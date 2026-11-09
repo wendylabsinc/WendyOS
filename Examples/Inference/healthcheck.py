@@ -6,6 +6,8 @@ import sys
 import urllib.request
 import urllib.error
 
+from http_transport import open_request
+
 
 def check(base="http://127.0.0.1:18090", key=None):
     pin = json.loads((Path(__file__).resolve().parent / "pins.json").read_text())
@@ -13,7 +15,7 @@ def check(base="http://127.0.0.1:18090", key=None):
     for path in ["/health", "/v1/models"]:
         request = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + key})
         try:
-            with urllib.request.urlopen(request, timeout=3) as response:
+            with open_request(request, timeout=3) as response:
                 data = json.load(response)
         except urllib.error.HTTPError as error:
             with error:

@@ -113,6 +113,8 @@ non-symlink model file's size and SHA-256 before starting, and aborts on missing
 or corrupt weights. It never mounts Scout's state, credentials or history.
 `healthcheck.py` checks actual `/health` readiness **and** the expected model
 alias at `/v1/models`; it exits nonzero for loading, wrong model or HTTP errors.
+Readiness and diagnostic requests reject HTTP redirects, so an origin change
+cannot forward their model/user keys. Configure the final approved origin.
 The Docker healthcheck declares this probe. A detached Wendy deployment alone
 is not health evidence; verify the API and logs separately.
 

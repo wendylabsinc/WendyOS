@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from http_transport import open_request
+
 ROOT = Path(__file__).resolve().parent
 PINS = json.loads((ROOT / "pins.json").read_text())
 MODEL = PINS["model"]["alias"]
@@ -70,7 +72,7 @@ class Client:
         request.add_header("X-Request-ID", request_id)
         started = time.monotonic()
         try:
-            response = urllib.request.urlopen(request, timeout=timeout)
+            response = open_request(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             self.record_transport(path, request_id, error.code, error.headers, started)
             raise

@@ -11,6 +11,9 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import urllib.error
+
+import healthcheck
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import serve
@@ -25,6 +28,66 @@ class ValidationTests(unittest.TestCase):
                 list(validate.events(io.BytesIO(raw)))
         self.assertEqual(list(validate.events(io.BytesIO(
             b': keepalive\r\ndata: {"choices":\r\ndata: []}\r\n\r\ndata: [DONE]\r\n\r\n'))), [{"choices": []}])
+
+    def test_authenticated_requests_reject_redirects_without_contacting_other_origin(self):
+        received = []
+
+        class Destination(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                received.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+            do_POST = do_GET
+
+        destination = ThreadingHTTPServer(("127.0.0.1", 0), Destination)
+
+        class Redirect(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(self.server.redirect_status)
+                self.send_header("Location", f"http://127.0.0.1:{destination.server_port}/stolen")
+                self.end_headers()
+
+            do_POST = do_GET
+
+        origin = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+        threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in (origin, destination)]
+        for thread in threads:
+            thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                base = f"http://127.0.0.1:{origin.server_port}"
+                client = validate.Client(base, "a" * 32, Path(directory))
+                for status in [301, 302, 303, 307, 308]:
+                    origin.redirect_status = status
+                    for body in [None, {"model": validate.MODEL}]:
+                        with self.subTest(status=status, method="GET" if body is None else "POST"):
+                            with self.assertRaises(urllib.error.HTTPError) as error:
+                                client.open("/health", body)
+                            self.assertEqual(error.exception.code, status)
+                            error.exception.close()
+                origin.redirect_status = 302
+                with self.assertRaisesRegex(ValueError, "HTTP 302"):
+                    healthcheck.check(base, "a" * 32)
+                result = subprocess.run([sys.executable, str(validate.ROOT / "validate.py"), "api",
+                    "--url", base, "--output", str(Path(directory) / "cli")],
+                    env=dict(os.environ, INFERENCE_API_KEY="a" * 32), capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(json.loads((Path(directory) / "cli/result.json").read_text())["status"], "failed")
+                self.assertEqual(received, [])  # No request or key reached the other origin.
+        finally:
+            for server in (origin, destination):
+                server.shutdown()
+                server.server_close()
+            for thread in threads:
+                thread.join()
 
     def test_corrupt_model_cache_fails(self):
         with tempfile.TemporaryDirectory() as directory:
