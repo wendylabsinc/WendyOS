@@ -6,7 +6,7 @@ CPU threads and a 5 GiB cgroup ceiling keep the experiment modest. Jetson GPU
 allocations can escape ordinary cgroup accounting; the limit is not proof of
 whole-device memory safety. Measure device RAM and GPU activity together.
 
-**Local preparation only.** No image build, model download, Nano inference,
+**Local preparation only.** No completed image build, model download, Nano inference,
 quality result, throughput, memory measurement or reclaim check has been
 performed for this example. Device ownership clearance remains unresolved.
 Historical enrollment/auth/agent restrictions do not establish a blanket
@@ -64,17 +64,24 @@ error frames and a corrupt model cache. This is client/parser evidence only.
 It does not test model quality, CUDA or the Wendy deployment path. Without
 `PILOT_TEST_PI` the Pi case is visibly skipped; that is not a full pass.
 
-Optional ARM64 image build, on an existing local container builder (no remote
+ARM64 image build using the existing Apple Container builder (no remote
 device builder):
 
 ```sh
-docker build --platform linux/arm64 -t wendy-inference:pilot .
+container build --platform linux/arm64 --progress plain -t wendy-inference:pilot .
 ```
 
-The prepared image has **not** been built in this environment, which has no
-Docker executable. The deployment command below also requires that existing
-local ARM64-capable Docker builder; it cannot currently run here. No builder
-was installed or changed. Do not claim build success from Python tests.
+Apple Container `1.6.1` is installed and its existing ARM64 builder is running
+with 2 CPUs and 2048 MiB RAM. Docker is not required: Wendy supports
+`--builder apple-container`. A local attempt on 2026-11-09 was cancelled at
+its fixed 600-second limit (wrapper exit 124, CLI: `interrupted: "exiting on
+signal 2"`). CMake confirmed `aarch64`, CUDA 12.6.85 and `87-real`; the last
+reported step was CUDA object 140 of 384. No compiler error or OOM appeared
+in the captured output. This is an **incomplete build**, not an established
+resource or compatibility failure. Final linking, `cuobjdump` verification
+and image export remain pending. No repeat build was started that day.
+No builder installation, restart, resize or configuration change was made.
+Python tests alone do not establish image build success.
 
 ## Deploy only after ownership clearance
 
@@ -105,7 +112,7 @@ There is no SSH requirement and no tunnel or Cloud forwarding change.
 
 ```sh
 export INFERENCE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-wendy --device "$PILOT_DEVICE" --json run --prefix . --build-type docker --detach --no-restart --skip-cloud-registration --env "INFERENCE_API_KEY=$INFERENCE_API_KEY" --env INFERENCE_HOST=192.168.50.251
+wendy --device "$PILOT_DEVICE" --json run --prefix . --build-type docker --builder apple-container --detach --no-restart --skip-cloud-registration --env "INFERENCE_API_KEY=$INFERENCE_API_KEY" --env INFERENCE_HOST=192.168.50.251
 ```
 
 This binds only the confirmed Nano LAN address, port 18090. Without
@@ -192,7 +199,7 @@ python3 validate.py stopped --url "$PILOT_URL" --output /tmp/inference-stopped-1
 wendy --device "$PILOT_DEVICE" --json device top --read-only > /tmp/inference-top-stopped.json
 ```
 
-`stopped` requires connection failure, not merely HTTP 401/500; on its own it
+`stopped` requires connection refusal; resets, timeouts and HTTP responses fail. It
 cannot distinguish app stop from device/network failure. The reachable-device
 and stopped-app checks above are required evidence. Do not label reclaim passed
 without them and the memory/GPU comparison. To remove the pilot container/image
