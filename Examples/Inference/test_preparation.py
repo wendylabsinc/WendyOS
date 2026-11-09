@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import custody
@@ -46,6 +47,25 @@ class PreparationTests(unittest.TestCase):
         row = {"status": "imported_or_verified", "path": custody.DESTINATION,
                "sha256": custody.PINS["model"]["sha256"], "bytes": custody.PINS["model"]["bytes"]}
         self.assertEqual(custody.receipt(json.dumps(row) + "\r\n"), row)
+
+    def test_host_shell_timeout_retains_partial_output_and_failure_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cli = root / "wendy"
+            cli.write_text(f"#!{sys.executable}\nimport sys,time\nsys.stdout.buffer.write(b'partial stdout\\r\\n');sys.stdout.flush()\nsys.stderr.buffer.write(b'partial stderr\\n');sys.stderr.flush()\ntime.sleep(5)\n")
+            cli.chmod(0o755)
+            output = root / "evidence"
+            with patch.dict(os.environ, {"PATH": str(root) + os.pathsep + os.environ.get("PATH", "")}):
+                code = custody.main(["--live-import", "--clearance-reference", "synthetic local subprocess only",
+                                     "--output", str(output)], timeout=0.5)
+            self.assertEqual(code, 1)
+            self.assertEqual((output / "host-shell.stdout.txt").read_bytes(), b"partial stdout\r\n")
+            self.assertEqual((output / "host-shell.stderr.txt").read_bytes(), b"partial stderr\n")
+            failure = json.loads((output / "result.json").read_text())
+            self.assertEqual(failure["status"], "failed")
+            self.assertEqual(failure["remote_outcome"], "unknown")
+            self.assertIn("timed out", failure["error"])
+            self.assertFalse((output / "receipt.json").exists())
 
     def test_health_requires_loaded_status_and_matching_model(self):
         state = {"healthy": False, "model": validate.MODEL}

@@ -133,8 +133,10 @@ Existing destination weights are verified and reused. A pre-existing partial
 file is refused and preserved. The wrapper requires both CLI success and the
 exact importer JSON receipt/digest; exit zero with EOF/empty output cannot pass.
 It needs Python 3 on the Thor host, not yet checked; it never installs anything.
-On timeout/failure preserve evidence and reconcile the owned destination before
-retrying. Do not delete other models or Scout's volume.
+The 900-second subprocess deadline preserves partial stdout/stderr and a
+failed `result.json` on timeout, with the remote outcome explicitly unknown.
+On failure reconcile the owned destination before retrying. Do not delete other
+models or Scout's volume.
 
 Future app deployment uses this exact selector, never a saved default/name:
 

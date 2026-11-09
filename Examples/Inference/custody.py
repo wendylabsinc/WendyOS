@@ -39,28 +39,47 @@ def payload(reference):
             " runpy.run_path(str(pathlib.Path(directory,'import_model.py')),run_name='__main__')\n")
 
 
-def main():
+def store_output(directory, stdout, stderr):
+    for name, value in [("stdout", stdout), ("stderr", stderr)]:
+        data = value.encode("utf-8") if isinstance(value, str) else value or b""
+        (directory / f"host-shell.{name}.txt").write_bytes(data)
+
+
+def failed(directory, error, *, remote_outcome="unknown"):
+    result = {"status": "failed", "error": error, "remote_outcome": remote_outcome}
+    (directory / "result.json").write_text(json.dumps(result, indent=2))
+    print(error, file=sys.stderr)
+    return 1
+
+
+def main(argv=None, *, timeout=900):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-import", action="store_true")
     parser.add_argument("--clearance-reference", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.live_import:
         parser.error("No Thor access without --live-import after renewed clearance and explicit deployment go")
     args.output.mkdir(parents=True, exist_ok=False)
     command = ["wendy", "--json", "--device", PINS["device"]["selector"], "device", "shell", "--",
                "python3", "-c", payload(args.clearance_reference)]
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
-    (args.output / "host-shell.stdout.txt").write_text(result.stdout)
-    (args.output / "host-shell.stderr.txt").write_text(result.stderr)
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        store_output(args.output, error.stdout, error.stderr)
+        return failed(args.output, f"Host import timed out after {timeout}s; remote outcome is unknown. Inspect retained output and destination before retrying")
+    except OSError as error:
+        store_output(args.output, None, None)
+        return failed(args.output, f"Unable to start host import: {type(error).__name__}: {error}", remote_outcome="not_started")
+    store_output(args.output, result.stdout, result.stderr)
     try:
         if result.returncode != 0:
             raise ValueError(f"Host import failed with CLI exit {result.returncode}; inspect retained output")
         verified = receipt(result.stdout)
-    except Exception as error:
-        print(str(error), file=sys.stderr)
-        return 1
+    except ValueError as error:
+        return failed(args.output, str(error))
     (args.output / "receipt.json").write_text(json.dumps(verified, indent=2))
+    (args.output / "result.json").write_text(json.dumps({"status": "verified", "receipt": verified}, indent=2))
     print(json.dumps(verified))
     return 0
 
