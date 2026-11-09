@@ -1,11 +1,11 @@
 {
   "appId": "sh.wendy.inference",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "platform": "linux",
   "entitlements": [
     {"type": "network", "mode": "host"},
     {"type": "gpu"},
     {"type": "persist", "name": "inference-models", "path": "/models"}
   ],
-  "resources": {"memory": "5Gi", "cpus": "4", "pids": 128}
+  "resources": {"memory": "48Gi", "cpus": "8", "pids": 256}
 }

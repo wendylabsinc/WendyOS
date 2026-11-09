@@ -1,15 +1,29 @@
 {
-  "llama": {
-    "version": "v0.9.0",
-    "commit": "cd959bae99ff4bed22bef2604f45241c09bbb8c8",
-    "source": "https://github.com/ggml-org/llama.cpp/releases/tag/v0.9.0"
+  "app_id": "sh.wendy.inference",
+  "device": {
+    "name": "kb-thor-1",
+    "selector": "cloud://api.dev.wendy.sh:443/tenant/45daaa8d-c04a-44b7-929e-b70aa6c124b9/asset/5f834335-6318-4dbd-963a-2dcadae07591",
+    "lan_address": "192.168.50.130"
+  },
+  "runtime": {
+    "image": "docker.io/ollama/ollama:0.40.14@sha256:a2be4eed855ab2df84585f25e608fa68088988d2470c14dc736166b4770946c5",
+    "binary": "/usr/lib/ollama/llama-server",
+    "observed_version": "0.8.0-dev (build 1, commit 39febd2ad)",
+    "observed_platform": "Linux aarch64"
   },
   "model": {
-    "repo": "Qwen/Qwen3-4B-GGUF",
-    "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
-    "file": "Qwen3-4B-Q4_K_M.gguf",
-    "bytes": 2497280256,
-    "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+    "alias": "qwen3-coder-30b-a3b-instruct",
+    "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+    "revision": "b17cb02dd882d5b6ab62fc777ad2995f19668350",
+    "file": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+    "bytes": 18556689568,
+    "sha256": "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad",
+    "custody_source": "/var/lib/wendy/volumes/wendy-scout/models/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+  },
+  "openwebui": {
+    "version": "v0.13.3-slim",
+    "commit": "b0e6098e940942281d9c83f3529ea117287a3a22",
+    "image": "ghcr.io/open-webui/open-webui:v0.13.3-slim@sha256:8faf917243afee55e042b10ddc08ed6ae6fa9c62522c7e14d81e7cf2922325ae"
   },
   "pi": {
     "version": "0.73.1",

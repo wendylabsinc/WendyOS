@@ -1,0 +1,81 @@
+{
+  "name": "wendy-inference-dev",
+  "services": {
+    "openwebui": {
+      "build": {
+        "context": "."
+      },
+      "image": "wendy-inference-openwebui:prep",
+      "network_mode": "host",
+      "restart": "no",
+      "cpus": 2,
+      "mem_limit": "3g",
+      "pids_limit": 256,
+      "volumes": [
+        "openwebui-data:/app/backend/data"
+      ],
+      "environment": {
+        "HOST": "127.0.0.1",
+        "PORT": "8080",
+        "WEBUI_URL": "${WEBUI_URL:?Set approved public HTTPS origin}",
+        "WEBUI_SECRET_KEY": "${WEBUI_SECRET_KEY:?Supply privately}",
+        "WEBUI_AUTH": "true",
+        "ENABLE_LOGIN_FORM": "false",
+        "ENABLE_PASSWORD_AUTH": "false",
+        "ENABLE_SIGNUP": "false",
+        "ENABLE_OAUTH_SIGNUP": "true",
+        "DEFAULT_USER_ROLE": "pending",
+        "ENABLE_OAUTH_PERSISTENT_CONFIG": "false",
+        "ENABLE_PERSISTENT_CONFIG": "false",
+        "OAUTH_PROVIDER_NAME": "Wendy Auth",
+        "OAUTH_CLIENT_ID": "${OAUTH_CLIENT_ID:?Register the interactive client first}",
+        "OAUTH_CLIENT_SECRET": "",
+        "OPENID_PROVIDER_URL": "${OPENID_PROVIDER_URL:?Set approved realm discovery URL}",
+        "OPENID_REDIRECT_URI": "${WEBUI_URL}/oauth/oidc/callback",
+        "OAUTH_TOKEN_ENDPOINT_AUTH_METHOD": "none",
+        "OAUTH_CODE_CHALLENGE_METHOD": "S256",
+        "OAUTH_SCOPES": "openid email profile",
+        "OAUTH_MERGE_ACCOUNTS_BY_EMAIL": "false",
+        "OAUTH_ALLOWED_DOMAINS": "${OAUTH_ALLOWED_DOMAINS:?Set approved email domains}",
+        "ENABLE_OAUTH_ROLE_MANAGEMENT": "false",
+        "ENABLE_OAUTH_GROUP_MANAGEMENT": "false",
+        "ENABLE_API_KEYS": "true",
+        "ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS": "true",
+        "API_KEYS_ALLOWED_ENDPOINTS": "/api/models,/api/chat/completions",
+        "ENABLE_OLLAMA_API": "false",
+        "ENABLE_OPENAI_API": "true",
+        "OPENAI_API_BASE_URLS": "${INFERENCE_CLOUD_BASE_URL:?Requires real verified Cloud connector}",
+        "OPENAI_API_KEYS": "${INFERENCE_API_KEY:?Supply the model-server key privately}",
+        "DEFAULT_MODELS": "qwen3-coder-30b-a3b-instruct",
+        "OFFLINE_MODE": "true",
+        "RAG_EMBEDDING_MODEL_AUTO_UPDATE": "false",
+        "RAG_RERANKING_MODEL_AUTO_UPDATE": "false",
+        "WHISPER_MODEL_AUTO_UPDATE": "false",
+        "WEBUI_AUTH_COOKIE_SECURE": "true",
+        "ENABLE_DIRECT_CONNECTIONS": "false",
+        "ENABLE_DIRECT_INTEGRATIONS": "false",
+        "OPENAI_API_CONFIGS": "{\"0\":{\"enable\":true,\"provider\":\"llama.cpp\",\"auth_type\":\"bearer\",\"model_ids\":[\"qwen3-coder-30b-a3b-instruct\"]}}",
+        "USER_PERMISSIONS_FEATURES_API_KEYS": "true",
+        "USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS": "false",
+        "USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS": "false",
+        "USER_PERMISSIONS_WORKSPACE_MODELS_IMPORT": "false",
+        "USER_PERMISSIONS_CHAT_CONTROLS": "false",
+        "USER_PERMISSIONS_CHAT_PARAMS": "false"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3).read()"
+        ],
+        "interval": "30s",
+        "timeout": "5s",
+        "retries": 3
+      }
+    }
+  },
+  "volumes": {
+    "openwebui-data": {}
+  }
+}

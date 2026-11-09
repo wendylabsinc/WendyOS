@@ -1,217 +1,303 @@
-# Inference: one Orin Nano pilot
+# Inference: Thor + central OpenWebUI preparation
 
-A single `sh.wendy.inference` Wendy app serves Qwen3-4B Q4_K_M through
-llama.cpp. One slot, 4096 tokens of context, 512 default output tokens, four
-CPU threads and a 5 GiB cgroup ceiling keep the experiment modest. Jetson GPU
-allocations can escape ordinary cgroup accounting; the limit is not proof of
-whole-device memory safety. Measure device RAM and GPU activity together.
+One `sh.wendy.inference` Wendy app serves the cached Qwen3-Coder-30B-A3B-Instruct
+Q4_K_M through llama.cpp. OpenWebUI supplies the human UI and user API keys;
+Pi uses its OpenAI-compatible API. This is local preparation, with explicit
+integration blockers. No device, GCP or Auth changes have been made.
+Run commands from `Examples/Inference/` unless a different directory is named.
 
-**Local preparation only.** No completed image build, model download, Nano inference,
-quality result, throughput, memory measurement or reclaim check has been
-performed for this example. Device ownership clearance remains unresolved.
-Historical enrollment/auth/agent restrictions do not establish a blanket
-reservation, but current idleness alone does not clear the deployment gate.
-Do not deploy until that gate is explicitly cleared. Only the Dev device
-`kb-jetson-orin-nano-03-dev` is in scope. No other devices, VPS, Cloud changes,
-forwarding configuration, OS/Agent updates, enrollment changes or power changes.
+**No Thor access now.** Scout is to run on `kb-thor-1` until the morning of
+2026-11-10, then Konstantin decides. The previous free-device handoff is no
+longer clearance. Do not probe, hash, copy, deploy, stop or run inference there
+before his renewed decision. Preparation approval is not deployment approval.
+The Nano example is superseded; no Nano work remains in this example.
 
-## Pins and architecture
+## What is runnable, and what is blocked
 
-`pins.json` is handwritten upstream metadata, checked on 2026-11-09:
+| Part | Prepared behavior | Remaining live evidence |
+| --- | --- | --- |
+| Thor app | Pinned runtime, fixed cached weights, OpenAI `/v1`, loopback port 18090, one 8192-token slot | GPU load, health, quality, latency, memory, cancellation and reclaim |
+| OpenWebUI | Pinned slim image, CPU-only Compose config, SQLite volume, public-PKCE settings, user API keys | Startup deliberately exits 2 until the real integrations below exist |
+| Pi | Pinned 0.73.1; isolated profile and one synthetic tool, including tool result → final model completion | Real Pi → OpenWebUI → Wendy Cloud → Thor run |
+| Acceptance | `e2e.py` records the blockers before network/device access | No LAN substitution, fake connector or user-supplied `cloud=true` proof |
 
-- [llama.cpp v0.9.0](https://github.com/ggml-org/llama.cpp/releases/tag/v0.9.0),
-  commit `cd959bae99ff4bed22bef2604f45241c09bbb8c8`.
-- [Official Qwen3-4B GGUF metadata](https://huggingface.co/api/models/Qwen/Qwen3-4B-GGUF/revision/bc640142c66e1fdd12af0bd68f40445458f3869b?blobs=true):
-  revision, 2,497,280,256 bytes and LFS SHA-256 pinned. No Hugging Face key is
-  needed. First start downloads to the `inference-models` persist volume;
-  every start verifies size and digest. A mismatch aborts. Redeploys retain it.
-- [NVIDIA CUDA images](https://hub.docker.com/r/nvidia/cuda/tags?name=12.6.3):
-  Dockerfile pins the ARM64 child manifests of the official CUDA 12.6.3 devel
-  and runtime images. Both registry manifest platforms were checked as
-  `linux/arm64`. Build source explicitly with `CMAKE_CUDA_ARCHITECTURES=87-real`
-  and inspect the emitted library with `cuobjdump`; a missing SM87 fails build.
-  This bundles CUDA 12 libraries rather than using a Thor-only binary.
-  [NVIDIA documents driver backward compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/why-cuda-compatibility.html).
-  **That is a compatibility rationale, not evidence of this image running on
-  WendyOS JetPack 7.2/CUDA 13.2.** Driver injection, library loading, actual GPU
-  offload and sustained behaviour must be verified on the cleared Nano.
-- [Pi 0.73.1](https://github.com/earendil-works/pi/releases/tag/v0.73.1): official
-  Darwin/Linux ARM64 archive hashes are recorded. The harness rejects a different
-  version. The npm alternative is `@mariozechner/pi-coding-agent@0.73.1`.
-  Local preparation used Node `v26.12.1`, Python `3.15.2` and Wendy CLI
-  `2026.10.26-150335`; record actual versions with each live run.
+Three implementation gaps keep central service readiness **blocked**:
 
-The network entitlement permits the public model download and serving on the
-host network. The GPU entitlement provides CDI devices/libraries; persistence
-holds only the pinned weights. There is no `admin` or `http` entitlement, no
-public forwarding registration, UI, scheduler or gateway. A failed startup
-exits nonzero. Deployment uses `--no-restart` so failure does not loop.
+1. **Wendy Auth SSO compatibility.** Wendy interactive clients use token auth
+   `none`, mandatory PKCE S256, default DPoP binding, optional per-client PAR.
+   Stock OpenWebUI/Authlib does not implement Wendy's DPoP code/refresh/UserInfo
+   flow. Its ID-token verifier must also be tested with ML-DSA-65/AKP, or an
+   explicitly supported per-client signing policy must be approved and tested.
+   If the registered client requires PAR, that flow must work too. Do not
+   silently disable DPoP/PAR, supply a fictitious client secret, or use a
+   trusted-header/auth-disabled workaround.
+2. **Unattended Wendy service identity/admission.** Current PKI refuses a service
+   principal's `create_tunnel` for Thor (only `create_lite_tunnel` is allowed).
+   CLI service-account login is token-only; the relay signer needs a certificate.
+   A scoped service-certificate bootstrap and admission implementation is needed.
+   OpenWebUI user API keys are not that machine identity. No human profile or
+   GCP service-account key may stand in for it.
+3. **Endpoint mTLS inside the relay.** Generic app forwarding carries plaintext
+   application bytes through the broker. AAA §5.8 requires endpoint mTLS; the
+   narrow Companion exception does not cover OpenWebUI. No Auth, PKI or Cloud
+   implementation changes are included here.
 
-## Prepare locally
+Once a genuine connector exists, retain its authenticated session/client logs
+and inspect the effective wiring to prove the exact Dev Thor and `tcp-18090`
+were used. This is acceptance evidence to collect, not a new attestation API.
+The current gates cannot be bypassed by environment variables or a route JSON.
 
-From this directory, install a private pinned Pi client outside the checkout:
+Source snapshot: [Wendy Auth client defaults](https://github.com/wendylabsinc/wendy-auth/blob/edc5a6621b31e4d5300cf1c145a5b76867218300/Sources/AuthServer/API/ClientAPIEndpoint.swift#L93-L123),
+[DPoP redemption](https://github.com/wendylabsinc/wendy-auth/blob/edc5a6621b31e4d5300cf1c145a5b76867218300/Sources/AuthServer/Endpoints/TokenEndpoint.swift#L344-L372),
+[PKI tunnel admission](https://github.com/wendylabsinc/pki-core/blob/9a1836d38b0e5772b99098b9ecdd06f9150ecf62/internal/fabric/tunnel_attestation_handler.go#L159-L165),
+[OpenWebUI v0.13.3 OAuth](https://github.com/open-webui/open-webui/blob/b0e6098e940942281d9c83f3529ea117287a3a22/backend/open_webui/utils/oauth.py),
+[Authlib 1.7.2 redirect flow](https://github.com/authlib/authlib/blob/v1.7.2/authlib/integrations/base_client/async_app.py#L93).
+AAA v0.25 remains authoritative at the Cloud/Auth/PKI boundaries.
+
+## Read-only Auth and Cloud findings
+
+The Dev issuer is `https://auth.dev.wendy.sh/realms/APPROVED-TENANT-REALM`.
+Append these paths to that issuer (the placeholder realm must be selected by
+its owner, never guessed):
+
+| Purpose | Path |
+| --- | --- |
+| OIDC discovery | `/.well-known/openid-configuration` |
+| Authorize / token | `/authorize` · `/oauth2/token` |
+| UserInfo / JWKS | `/userinfo` · `/.well-known/jwks.json` |
+| PAR / revoke / logout | `/par` · `/oauth2/revoke` · `/oauth2/logout` |
+
+Public Dev/system discovery returned HTTP 200 on 2026-11-09 and advertises
+`none`/`tls_client_auth`, S256 and optional PAR, but empty system scopes; this
+is metadata evidence only, not a configured tenant client or a successful SSO
+run. Registration is the authenticated console API, not a discovery-advertised
+client-secret/DCR flow. Human tokens carry `email` under the email scope and
+`name` under profile; refresh rotates and retains any DPoP key binding.
+
+Current Cloud generic `tcp-N` forwards to the device's `127.0.0.1:N`. Admission
+requires `tunnel:connect` and device-access entries. It has **no per-port
+allowlist or app-registry requirement**; registering the Inference app does not
+itself narrow tunnel authority to its port. Grants allow admission within ≤60s;
+relay lifetime defaults to 1800s and is capped at 3600s. An unattended connector
+needs tested renewal/reconnect and owner-reviewed device/authority scope. These
+are source findings, not an executed Inference tunnel. The service-principal
+and inner-mTLS blockers above remain; no Cloud forwarding configuration changed.
+
+## Thor app and model custody
+
+`pins.json` records the Dev asset and the publisher's exact model bytes/digest.
+The [publisher metadata](https://huggingface.co/api/models/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/revision/b17cb02dd882d5b6ab62fc777ad2995f19668350?blobs=true)
+matches the handed-off cached file: **18,556,689,568 bytes**, SHA-256
+`fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad`.
+There is no model download in either the image or startup path.
+
+The Dockerfile reuses the Thor-proven Ollama `0.40.14` image by digest and runs
+its `/usr/lib/ollama/llama-server` directly. CUDA 13 libraries use the same
+runtime paths as the prior Thor experiment. Its real ARM64 binary (`0.8.0-dev`, commit `39febd2ad`)'s `--help`
+was checked locally for the flags used here. This is distinct from executing
+the model on Thor: current GPU operation is still unverified.
+
+Serving uses one slot, 8192 context tokens, 1024 default output tokens, eight
+CPU threads, no RAM prompt cache, and no context shifting. Clients can override
+the default output count; context/slot limits remain fixed. A 48 GiB cgroup
+ceiling is a starting budget, not proof that all Jetson GPU memory is accounted
+there. Measure whole-device memory alongside container memory. The API is for
+trusted synthetic pilot clients; there is no custom gateway or scheduler.
+
+Only `inference-models` is mounted at `/models`. The runtime verifies a regular,
+non-symlink model file's size and SHA-256 before starting, and aborts on missing
+or corrupt weights. It never mounts Scout's state, credentials or history.
+`healthcheck.py` checks actual `/health` readiness **and** the expected model
+alias at `/v1/models`; it exits nonzero for loading, wrong model or HTTP errors.
+The Docker healthcheck declares this probe. A detached Wendy deployment alone
+is not health evidence; verify the API and logs separately.
+
+After renewed clearance **and explicit deployment/import go**, the operator can
+import only the named cached file through Wendy's authenticated host shell:
 
 ```sh
-npm install --prefix /tmp/inference-pi --no-audit --no-fund @mariozechner/pi-coding-agent@0.73.1
-export PILOT_TEST_PI=/tmp/inference-pi/node_modules/.bin/pi
-python3 -m unittest -v test_validation.py
+python3 custody.py --live-import --clearance-reference 'THE-ACTUAL-DECISION-RECORD' --output /tmp/inference-custody-1
 ```
 
-The local tests run **real Pi against a synthetic HTTP peer**, checking Pi's
-streaming parser, split tool arguments, execution, and the actual tool result
-replayed in a second model request. Other cases reject malformed/truncated SSE,
-error frames and a corrupt model cache. This is client/parser evidence only.
-It does not test model quality, CUDA or the Wendy deployment path. Without
-`PILOT_TEST_PI` the Pi case is visibly skipped; that is not a full pass.
+This stages three small Python/config files in a host temporary directory,
+then copies the one cached file into `/var/lib/wendy/volumes/inference-models/`.
+The source is read-only; the Coder-Next/Flash shards and all Scout state remain
+untouched. The destination is published only after full digest verification.
+Existing destination weights are verified and reused. A pre-existing partial
+file is refused and preserved. The wrapper requires both CLI success and the
+exact importer JSON receipt/digest; exit zero with EOF/empty output cannot pass.
+It needs Python 3 on the Thor host, not yet checked; it never installs anything.
+On timeout/failure preserve evidence and reconcile the owned destination before
+retrying. Do not delete other models or Scout's volume.
 
-ARM64 image build using the existing Apple Container builder (no remote
-device builder):
-
-```sh
-container build --platform linux/arm64 --progress plain -t wendy-inference:pilot .
-```
-
-Apple Container `1.6.1` is installed and its existing ARM64 builder is running
-with 2 CPUs and 2048 MiB RAM. Docker is not required: Wendy supports
-`--builder apple-container`. A local attempt on 2026-11-09 was cancelled at
-its fixed 600-second limit (wrapper exit 124, CLI: `interrupted: "exiting on
-signal 2"`). CMake confirmed `aarch64`, CUDA 12.6.85 and `87-real`; the last
-reported step was CUDA object 140 of 384. No compiler error or OOM appeared
-in the captured output. This is an **incomplete build**, not an established
-resource or compatibility failure. Final linking, `cuobjdump` verification
-and image export remain pending. No repeat build was started that day.
-No builder installation, restart, resize or configuration change was made.
-Python tests alone do not establish image build success.
-
-## Deploy only after ownership clearance
-
-Recheck the target identity, Dev tenant, current apps, recent logs, current LAN
-address and idle state. CLI examples below were checked against local help;
-none have been executed against the Nano by this example.
+Future app deployment uses this exact selector, never a saved default/name:
 
 ```sh
-export PILOT_DEVICE=cloud://api.dev.wendy.sh:443/tenant/45daaa8d-c04a-44b7-929e-b70aa6c124b9/asset/ba63b83c-09f3-4df3-8697-7ded683c7cbb
-wendy --device "$PILOT_DEVICE" --json device info --read-only
-wendy --device "$PILOT_DEVICE" --json device apps list
-wendy --device "$PILOT_DEVICE" --json device top --read-only
-```
-
-The dedicated, disposable pilot key must contain only ASCII letters/digits,
-at least 32 characters. Never reuse Wendy, Cloud, admin or model-provider
-credentials. The app writes its key to a mode-0600 file in the container's
-transient filesystem; it is not baked into the image or persisted with weights.
-Wendy keeps the configured environment in the container definition, so treat
-this key as available to device operators. Use only synthetic prompts/results.
-
-For a concrete direct-LAN client path, first verify that **this Nano** still
-owns `192.168.50.251`. If it does not, stop and update the explicit address
-allowlists in `serve.py` and `validate.py` after confirming the replacement.
-The endpoint uses HTTP on this private LAN, not encrypted transport; the key
-and synthetic traffic can be observed there. Only use the trusted pilot LAN.
-There is no SSH requirement and no tunnel or Cloud forwarding change.
-
-```sh
+export PILOT_DEVICE=cloud://api.dev.wendy.sh:443/tenant/45daaa8d-c04a-44b7-929e-b70aa6c124b9/asset/5f834335-6318-4dbd-963a-2dcadae07591
 export INFERENCE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-wendy --device "$PILOT_DEVICE" --json run --prefix . --build-type docker --builder apple-container --detach --no-restart --skip-cloud-registration --env "INFERENCE_API_KEY=$INFERENCE_API_KEY" --env INFERENCE_HOST=192.168.50.251
+wendy --device "$PILOT_DEVICE" --json run --prefix . --build-type docker --builder apple-container --detach --no-restart --skip-cloud-registration --env "INFERENCE_API_KEY=$INFERENCE_API_KEY"
 ```
 
-This binds only the confirmed Nano LAN address, port 18090. Without
-`INFERENCE_HOST`, the app defaults to loopback. Do not set a saved default
-device, build on a different device, add an HTTP entitlement, or change routing.
-First startup can take minutes for download/hash verification. `--detach`
-returning does not prove model readiness. Follow the app logs until llama.cpp
-reports model load, **all layers offloaded to CUDA**, SM87/Orin and server
-readiness. A CPU fallback, loader failure, OOM or wrong GPU is a failed pilot:
-stop the app, preserve the logs, and investigate locally.
+Keep that dedicated model key private; never reuse an operator/Cloud credential.
+It is stored in a mode-0600 transient file for llama-server; the container's
+configured environment is still visible to device operators. The endpoint
+binds `127.0.0.1:18090`. Generic Cloud `tcp-18090` targets that device loopback
+port, but the missing service-identity/mTLS pieces prohibit treating the
+current plaintext forwarder as the intended central connection. No HTTP
+entitlement, public forwarding registration, LAN or VPN fallback is added.
+Preserve WendyNotify, enrollment, Agent/OS, other model files and 70W mode.
+
+## OpenWebUI VM configuration
+
+`openwebui/compose.json` is standard Compose JSON. It builds a small wrapper on
+[OpenWebUI v0.13.3-slim](https://github.com/open-webui/open-webui/releases/tag/v0.13.3),
+pinned by the official GHCR index digest (amd64 and arm64). It contains no GPU
+reservation or local inference service. Environment settings are authoritative,
+local/password signup is off, OAuth-created later users start pending, and
+account merging/automatic role mapping is off. Direct Connections/integrations
+and user model-import/control permissions are disabled. The single connection
+uses `OPENAI_API_CONFIGS` with the pinned `model_ids` allowlist; `DEFAULT_MODELS`
+is only the default selection, not the restriction. **The first account becomes
+admin upstream**: bootstrap only the approved owner privately before exposure.
+
+The wrapper's preflight exits 2 with the three real integration gaps. This is
+intentional: it does not launch an insecure substitute. `env.example` contains
+empty values and Compose refuses missing required inputs. Configure the future
+Wendy interactive client through `POST /api/realms/{realm}/clients` with approved
+admin authority/CSRF, `openid email profile`, and exact
+`https://APPROVED-HOST/oauth/oidc/callback`. Use the approved tenant's Dev
+issuer discovery URL; live public system metadata is not a usable tenant
+configuration. Email/name claims are scope-gated. No registration was performed.
+
+Owner-selected prerequisites remain unset: **dedicated GCP project ID, billing,
+region, public HTTPS hostname/certificate, firewall and maintenance/backup owner**.
+A candidate is one CPU-only `e2-medium` (2 shared vCPUs/4 GiB), with the container
+capped at 2 CPUs/3 GiB and SQLite on a persistent volume. Validate memory before
+selecting it; no VM size or spend is approved by this file. No Cloud SQL, GPU,
+VPN, load balancer or fleet is provisioned. Price the selected region's VM,
+disks, IP and backups before go; no cost estimate can be finalized without it.
+
+Use a managed OS baseline, such as Container-Optimized OS with automated
+image/reboot maintenance. [COS includes Docker/containerd](https://docs.cloud.google.com/container-optimized-os/docs/concepts/features-and-benefits),
+but does not promise a Compose plugin: the VM owner must provide a pinned
+Compose runner or managed startup unit. The app listens on VM loopback port
+8080; an approved HTTPS reverse proxy is required before public access. The
+SQLite volume, stable `WEBUI_SECRET_KEY`, consistent backups and restore test
+must survive redeploys. No GCP keys are used; any VM GCP permissions must be
+separately scoped, never confused with Wendy's machine identity.
+
+From `openwebui/`, a standard Compose host can validate/build the configuration:
 
 ```sh
-wendy --device "$PILOT_DEVICE" --json device logs sh.wendy.inference --read-only --tail 200 --no-follow
+# Supply private reviewed values; never commit .env or print resolved secrets.
+cp env.example .env
+docker compose -f compose.json config --quiet
+docker compose -f compose.json build
+# Future deployment only after all gates: `docker compose -f compose.json up -d`.
+# Today this container deliberately refuses startup with exit 2.
 ```
 
-## Real validation and evidence
+[OpenWebUI SSO settings](https://docs.openwebui.com/features/authentication-access/auth/sso/)
+and [environment reference](https://docs.openwebui.com/reference/env-configuration/)
+are the upstream references. `OPENAI_API_BASE_URLS` must name the actual future
+Cloud connector's model API, ending `/v1`; `OPENAI_API_KEYS` is the Thor model
+key. This is separate from the **OpenWebUI user API key** Pi sends to
+`https://APPROVED-HOST/api/chat/completions`, with Pi base URL
+`https://APPROVED-HOST/api`. The allowed user-key routes are `/api/models` and
+`/api/chat/completions`. A user key grants app access, not Wendy tunnel authority.
 
-Keep evidence outside the repository. Create a fresh directory for every run.
-Run Pi on the operator's LAN workstation; its isolated temporary profile has
-no existing auth, extensions, context files or built-in tools. Its one supplied
-tool returns synthetic stock plus a random receipt unknown to the model until
-the tool runs. Automatic compaction and retries are disabled for this short
-4096-token experiment; overflow/errors must fail instead of hiding recovery.
+## Local checks and future acceptance
+
+Build on the existing local Apple Container builder without reconfiguring it:
 
 ```sh
-export PILOT_URL=http://192.168.50.251:18090
-python3 validate.py api --url "$PILOT_URL" --output /tmp/inference-api-1
-python3 validate.py pi --url "$PILOT_URL" --pi "$PILOT_TEST_PI" --output /tmp/inference-pi-1
+container build --platform linux/arm64 --progress plain -t wendy-inference:thor-prep .
+container build --platform linux/arm64 --progress plain -t wendy-inference-openwebui:prep openwebui
+PILOT_TEST_PI=/tmp/inference-pi/node_modules/.bin/pi python3 -m unittest -v test_validation.py test_preparation.py
 ```
 
-`api` requires healthy service, exactly one slot, rejection of a bad key and a
-malformed request; then exact JSON extraction, incident summary fields and a
-small prioritization/sum task. It records literal SSE, text, finish reason,
-time to first text and total duration. All task outputs must match the stated
-expectations with no fences or extra text. These are narrow useful-task checks,
-not a broad model benchmark. Run at least three fresh repetitions and report
-every failure and observed latency; do not turn misses into passing results.
+For a private local Pi installation, use
+`npm install --prefix /tmp/inference-pi --no-audit --no-fund @mariozechner/pi-coding-agent@0.73.1`.
+The tests run real Pi against synthetic HTTP peers at both `/v1` and `/api`,
+including split tool arguments, execution, replayed tool results and streamed
+final JSON with a random receipt. Other checks use real local sockets/files to
+reject corrupt cache/custody, empty shell success, bad health, truncated/error
+SSE and a still-listening stopped-app endpoint. These are local parser/control
+checks, **not** model-quality, SSO or Cloud-route results. Without the pinned
+Pi executable the two Pi tests are visibly skipped, not a full pass.
 
-It then cancels a real long HTTP stream, requires slot release within 10s and
-checks a fresh completion. Under contention, a second request must remain
-queued behind the occupied single slot, then finish after the first is
-cancelled; failure or malformed output fails the run. This tests **HTTP
-cancellation**, not Pi's interactive Ctrl-C handling. Pi cancellation remains
-a separate manual live check: interrupt an active Pi turn and confirm `/slots`
-returns idle within 10s and the next Pi turn succeeds.
-
-`pi` requires real streamed text, one actual tool execution, correct tool
-arguments/result, and a subsequent successful model completion containing the
-random receipt and stock count. A narrated call, partial tool-only response,
-error/aborted/truncated completion or wrong final JSON fails. `pi.jsonl` and
-`pi.stderr` retain the client evidence. No live Pi run has happened yet.
-
-Capture RAM/GPU/temperature **before deploy, loaded idle, during each suite,
-under contention, and after stop** in a separate terminal:
+Future one-Thor client acceptance command, with **separate** private model and
+OpenWebUI user API keys. The real gateway keeps its own scoped service identity;
+this client does not need a Wendy profile:
 
 ```sh
-wendy --device "$PILOT_DEVICE" --json device top --read-only > /tmp/inference-top-before.json
-# Repeat the same command with unique loaded/active/contended/stopped filenames.
+python3 e2e.py --cloud-url "$VERIFIED_CONNECTOR_ORIGIN" --openwebui-url "$APPROVED_WEBUI_HTTPS_ORIGIN" --pi "$PINNED_PI" --output /tmp/inference-e2e-1
 ```
 
-Snapshots can miss peaks. Sample repeatedly during requests as well as at the
-named points; retain timestamps and raw readings, not just the best value.
-Report device used/available RAM and app memory separately, GPU utilization,
-latency, OOM/crashes and thermal drift. Stop on OOM/crash or if available RAM
-falls below 1 GiB. Require no OOM/restarts, visible GPU work and at least 1 GiB
-available throughout the sampled run. Memory, sustained reliability and all
-performance numbers are pending real hardware checks.
+Today it exits 2, records `blocked`/`checks: not run`, and touches no endpoint.
+After the real integrations replace the gates, the prepared suite covers three
+rounds of health/model identity, bad keys, malformed requests, exact extraction/
+summary/small-task outputs, SSE time to first text/total duration, HTTP cancel
+and slot release, competing requests, and Pi's full tool roundtrip through
+OpenWebUI. It retains response request IDs/trace headers **where supplied**;
+a locally generated request ID alone does not prove cross-layer propagation.
+Parsed SSE frames (including partial output on failure) and Pi events remain outside the repo. Direct `validate.py`
+checks always label their route `unverified_diagnostic`; passing against a LAN
+or arbitrary endpoint can never establish Cloud success.
 
-## Owner reclaim / rollback
+`--live-reclaim --clearance-reference THE-ACTUAL-DECISION-RECORD` additionally
+stops **only `sh.wendy.inference`**, during active streaming. Run this from the
+operator workstation with `--operator-config "$OPERATOR_VALIDATION_PROFILE"`.
+`--live-observe` uses that same profile for optional read-only metrics. These
+operator steps require renewed clearance, are separate from gateway machine
+authority, and never copy a human profile to the VM. It requires stopped-app output, an interrupted client and
+upstream unavailability, then captures after-stop metrics. No flag means this
+live step remains pending. Scripted success still exits 3/incomplete until
+human SSO, route and memory evidence are reviewed. Existing connector/session
+logs plus inspected effective wiring must show the Dev asset/service; a URL
+label is insufficient. No script provisions a project, logs in, mints credentials
+or automatically restarts the stopped app.
 
-The owner can stop only this app. Do this once while idle and once during an
-active streamed request; the active client must fail/cancel, not report a
-successful completed answer. Verify the same device is still reachable via
-`device info`, its app is stopped, GPU activity ceases and memory falls toward
-the recorded baseline. A cached model file/page cache may remain on disk/in
-reclaimable RAM. Stopping removes serving/GPU allocation; it does not erase
-weights.
+## Go-live ownership and decisions
+
+| Gate | Accountable owner / decision |
+| --- | --- |
+| Thor availability after Scout's morning review | Konstantin's renewed explicit device decision; earlier release is superseded |
+| App, model custody and measured acceptance | Inference lane; only after explicit import/deployment go |
+| Dedicated GCP project, HTTPS, maintenance, backup/restore and budget | Proposed VM owner Sem must accept; no provisioning authorized yet |
+| DPoP/signature/PAR compatibility and client registration | Auth owner acceptance + reviewed implementation/policy; no silent downgrade |
+| Service certificate/bootstrap, Thor admission and inner mTLS | Auth/PKI/Cloud owners' separately approved changes and real tests |
+| Final deployment/publication and use | Konstantin; local preparation does not grant it |
+
+Before go, reconcile all of these with real evidence:
+
+- Confirm the exact Dev asset, Scout's renewed handoff, idle model/GPU state,
+  sufficient space for the additional 18.56 GB copy, host Python, and WendyNotify.
+  Preserve 70W, Agent/OS, enrollment and all unrelated apps/model shards.
+- Verify the custody receipt, GPU backend and full-layer offload in logs, real
+  readiness/alias, no crashes/restarts/OOM, and three unmodified quality/Pi rounds.
+- Sample device and app RAM/GPU/temperature before load, loaded idle, active,
+  contended and after stop, with timestamps at roughly 1s intervals during load.
+  Record sampled minimum available RAM, not a claimed absolute peak. A proposed
+  stop threshold is <32 GiB available or any OOM/restart; approve the operating
+  budget from the actual measurements before sharing the service.
+- Test Wendy Auth sign-in, email verification/claims, signature algorithm,
+  refresh/logout, and denied user/key behavior in the actual central deployment.
+  Bootstrap the intended first admin privately, then approve pending users/keys.
+- Review actual Cloud connector identity, asset/service wiring, admission/relay
+  lifetimes (admission ≤60s; relay default 1800s/max3600s), renewal/reconnect and
+  inner-mTLS evidence. Test cancel/slot release and Pi cancellation/recovery.
+- Reclaim only the Inference app while streaming; compare stopped state, memory,
+  GPU and WendyNotify before/after. Keep the model cache for rollback.
+
+Rollback after an authorized deployment:
 
 ```sh
 wendy --device "$PILOT_DEVICE" --json device apps stop sh.wendy.inference
-wendy --device "$PILOT_DEVICE" --json device apps list
-wendy --device "$PILOT_DEVICE" --json device info --read-only
-python3 validate.py stopped --url "$PILOT_URL" --output /tmp/inference-stopped-1
-wendy --device "$PILOT_DEVICE" --json device top --read-only > /tmp/inference-top-stopped.json
 ```
 
-`stopped` requires connection refusal; resets, timeouts and HTTP responses fail. It
-cannot distinguish app stop from device/network failure. The reachable-device
-and stopped-app checks above are required evidence. Do not label reclaim passed
-without them and the memory/GPU comparison. To remove the pilot container/image
-while keeping its cached weights:
-
-```sh
-wendy --device "$PILOT_DEVICE" --json device apps remove sh.wendy.inference --cleanup --force
-```
-
-Full teardown, when intentionally discarding the pilot weights, adds
-`--delete-volumes`. Do not delete unrelated apps/volumes or change the Agent.
-There was no previous deployment of this app to restore. Live deploy, warm/cold
-startup, GPU verification, three quality/Pi repetitions, HTTP and Pi cancel,
-contention, sampled memory/thermal behaviour, stop during generation, and
-reclaim/rollback are all **pending** until device clearance and real execution.
+Then independently verify the app state,
+GPU/memory and unrelated apps. Remove only that app/container if desired; do not
+use `--delete-volumes` or erase retained weights. On the VM stop OpenWebUI,
+preserve SQLite/secrets for a verified restore, and separately revoke its scoped
+service credential/user keys as appropriate. No rollback command has run.

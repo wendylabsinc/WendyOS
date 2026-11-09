@@ -88,6 +88,13 @@ class ValidationTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("PILOT_TEST_PI"), "Set PILOT_TEST_PI to pinned Pi executable")
     def test_actual_pi_streaming_and_tool_result_replay(self):
+        self.pi_peer("/v1")
+
+    @unittest.skipUnless(os.environ.get("PILOT_TEST_PI"), "Set PILOT_TEST_PI to pinned Pi executable")
+    def test_actual_pi_openwebui_api_boundary(self):
+        self.pi_peer("/api")
+
+    def pi_peer(self, prefix):
         # Captures real Pi HTTP requests and exercises its SSE/tool parser. The
         # synthetic peer supplies chunks; no quality or GPU claim follows.
         requests = []
@@ -101,7 +108,7 @@ class ValidationTests(unittest.TestCase):
                 try:
                     body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                     requests.append(body)
-                    validate.require(self.path == "/v1/chat/completions", self.path)
+                    validate.require(self.path == prefix + "/chat/completions", self.path)
                     validate.require(body["stream"] is True, "Pi did not stream")
                     if len(requests) == 1:
                         validate.require([x["function"]["name"] for x in body["tools"]] == ["pilot_inventory"],
@@ -127,7 +134,7 @@ class ValidationTests(unittest.TestCase):
                     self.end_headers()
                     for delta, finish in chunks:
                         row = {"id": "synthetic-pi-parser", "object": "chat.completion.chunk", "created": 1,
-                               "model": "qwen3-4b", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                               "model": validate.MODEL, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                         self.wfile.write(("data: " + json.dumps(row) + "\n\n").encode())
                         self.wfile.flush()
                     self.wfile.write(b"data: [DONE]\n\n")
@@ -140,7 +147,7 @@ class ValidationTests(unittest.TestCase):
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as directory:
-                client = validate.Client(f"http://127.0.0.1:{server.server_port}", "a" * 32, Path(directory))
+                client = validate.Client(f"http://127.0.0.1:{server.server_port}", "a" * 32, Path(directory), api_prefix=prefix)
                 validate.pi(client, os.environ["PILOT_TEST_PI"])
             self.assertEqual(failures, [])
             self.assertEqual(len(requests), 2)
