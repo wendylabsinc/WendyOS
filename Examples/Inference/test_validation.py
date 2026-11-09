@@ -1,0 +1,122 @@
+"""Local-only checks: real Pi against a synthetic HTTP peer, not model evidence."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import serve
+import validate
+
+
+class ValidationTests(unittest.TestCase):
+    def test_sse_rejects_errors_and_truncation(self):
+        for raw in (b'data: {"error":{"message":"out of memory"}}\n\n',
+                    b'data: {"choices":[]}\n\n', b'data: invalid\n\n', b'not-sse\n\n'):
+            with self.subTest(raw=raw), self.assertRaises((ValueError, AssertionError)):
+                list(validate.events(io.BytesIO(raw)))
+        self.assertEqual(list(validate.events(io.BytesIO(
+            b': keepalive\r\ndata: {"choices":\r\ndata: []}\r\n\r\ndata: [DONE]\r\n\r\n'))), [{"choices": []}])
+
+    def test_corrupt_model_cache_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.gguf"
+            path.write_bytes(b"wrong")
+            pin = {"file": path.name, "bytes": 5, "sha256": hashlib.sha256(b"right").hexdigest()}
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                serve.model(Path(directory), pin)
+            path.write_bytes(b"right")
+            self.assertEqual(serve.model(Path(directory), pin), path)
+
+    def test_stopped_requires_no_http_listener(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_error(503, "Model unavailable")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        with tempfile.TemporaryDirectory() as directory:
+            client = validate.Client(f"http://127.0.0.1:{server.server_port}", "a" * 32, Path(directory))
+            try:
+                with self.assertRaisesRegex(AssertionError, "HTTP listener"):
+                    validate.stopped(client)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+            validate.stopped(client)
+
+    @unittest.skipUnless(os.environ.get("PILOT_TEST_PI"), "Set PILOT_TEST_PI to pinned Pi executable")
+    def test_actual_pi_streaming_and_tool_result_replay(self):
+        # Captures real Pi HTTP requests and exercises its SSE/tool parser. The
+        # synthetic peer supplies chunks; no quality or GPU claim follows.
+        requests = []
+        failures = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    requests.append(body)
+                    validate.require(self.path == "/v1/chat/completions", self.path)
+                    validate.require(body["stream"] is True, "Pi did not stream")
+                    if len(requests) == 1:
+                        validate.require([x["function"]["name"] for x in body["tools"]] == ["pilot_inventory"],
+                                         "Unexpected tool permissions")
+                        chunks = [
+                            ({"role": "assistant", "tool_calls": [{"index": 0, "id": "pilot-1", "type": "function",
+                              "function": {"name": "pilot_inventory", "arguments": '{"item":'}}]}, None),
+                            ({"tool_calls": [{"index": 0, "function": {"arguments": '"widget"}'}}]}, None),
+                            ({}, "tool_calls"),
+                        ]
+                    else:
+                        validate.require(len(requests) == 2, "Unexpected extra model roundtrip: " + json.dumps(body["messages"]))
+                        result = body["messages"][-1]
+                        validate.require(result["role"] == "tool" and result["tool_call_id"] == "pilot-1", "Missing tool result replay")
+                        text = result["content"]
+                        if isinstance(text, list):
+                            text = "".join(c["text"] for c in text)
+                        validate.require(json.loads(text)["count"] == 17, "Incorrect actual tool output")
+                        chunks = [({"role": "assistant", "content": text[:20]}, None),
+                                  ({"content": text[20:]}, None), ({}, "stop")]
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for delta, finish in chunks:
+                        row = {"id": "synthetic-pi-parser", "object": "chat.completion.chunk", "created": 1,
+                               "model": "qwen3-4b", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+                        self.wfile.write(("data: " + json.dumps(row) + "\n\n").encode())
+                        self.wfile.flush()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                except Exception as error:
+                    failures.append(str(error))
+                    self.send_error(500, str(error))
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                client = validate.Client(f"http://127.0.0.1:{server.server_port}", "a" * 32, Path(directory))
+                validate.pi(client, os.environ["PILOT_TEST_PI"])
+            self.assertEqual(failures, [])
+            self.assertEqual(len(requests), 2)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+if __name__ == "__main__":
+    unittest.main()

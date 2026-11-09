@@ -1,0 +1,20 @@
+{
+  "llama": {
+    "version": "v0.9.0",
+    "commit": "cd959bae99ff4bed22bef2604f45241c09bbb8c8",
+    "source": "https://github.com/ggml-org/llama.cpp/releases/tag/v0.9.0"
+  },
+  "model": {
+    "repo": "Qwen/Qwen3-4B-GGUF",
+    "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+    "file": "Qwen3-4B-Q4_K_M.gguf",
+    "bytes": 2497280256,
+    "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5"
+  },
+  "pi": {
+    "version": "0.73.1",
+    "source": "https://github.com/earendil-works/pi/releases/tag/v0.73.1",
+    "darwin_arm64_sha256": "c64f501cad8fa0a581257dc9e878e1b2f351f295d0d85d573fe8d7967bfb1bee",
+    "linux_arm64_sha256": "f47455b6a7ff6e43752a37c7c0a08b8054efd82cae1efc06d007c94f06a56318"
+  }
+}
