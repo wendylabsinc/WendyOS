@@ -21,16 +21,20 @@ The Nano example is superseded; no Nano work remains in this example.
 | Pi | Pinned 0.73.1; isolated profile and one synthetic tool, including tool result → final model completion | Real Pi → OpenWebUI → Wendy Cloud → Thor run |
 | Acceptance | `e2e.py` records the blockers before network/device access | No LAN substitution, fake connector or user-supplied `cloud=true` proof |
 
-Three implementation gaps keep central service readiness **blocked**:
+Three integration gaps keep central service readiness **blocked**:
 
-1. **Wendy Auth SSO compatibility.** Wendy interactive clients use token auth
-   `none`, mandatory PKCE S256, default DPoP binding, optional per-client PAR.
-   Stock OpenWebUI/Authlib does not implement Wendy's DPoP code/refresh/UserInfo
-   flow. Its ID-token verifier must also be tested with ML-DSA-65/AKP, or an
-   explicitly supported per-client signing policy must be approved and tested.
-   If the registered client requires PAR, that flow must work too. Do not
-   silently disable DPoP/PAR, supply a fictitious client secret, or use a
-   trusted-header/auth-disabled workaround.
+1. **Wendy Auth SSO compatibility/policy.** Wendy interactive clients use token
+   auth `none`, mandatory PKCE S256, default DPoP binding and optional per-client
+   PAR. Auth already supports explicit per-client `dpopBound=false` and ES256
+   signing. For this dedicated **app-login** client, that may provide a
+   configuration-only route **if the Auth owner confirms the scoped policy**,
+   followed by real login, refresh, UserInfo, claims and signature tests. No
+   weakening has been selected or applied. Otherwise stock OpenWebUI/Authlib
+   needs compatibility work for Wendy's DPoP code/refresh/UserInfo flow and
+   ML-DSA-65/AKP signatures. PAR must work if the registered client requires it.
+   Keep startup blocked until one reviewed route is real; do not silently
+   disable DPoP/PAR, invent a client secret or bypass authentication. This
+   app-only policy choice does not relax key-bound Cloud machine identity.
 2. **Unattended Wendy service identity/admission.** Current PKI refuses a service
    principal's `create_tunnel` for Thor (only `create_lite_tunnel` is allowed).
    CLI service-account login is token-only; the relay signer needs a certificate.

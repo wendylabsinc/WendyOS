@@ -6,9 +6,9 @@ import sys
 import urllib.parse
 
 # Source-confirmed integration gaps, not switches an operator can assert away.
-# Replacing these gates requires implementation, evidence and a new review.
+# Unblocking these gates requires a reviewed real integration/policy and live evidence.
 BLOCKERS = {
-    "WENDY_AUTH_SSO": "Stock OpenWebUI/Authlib lacks Wendy's default DPoP code/refresh/UserInfo flow. Verify ML-DSA-65/AKP signatures or obtain an explicitly supported signing policy. PAR must work if the registered client requires it; no silent opt-outs.",
+    "WENDY_AUTH_SSO": "Stock OpenWebUI lacks Wendy's default DPoP flow. An Auth-owner-approved dedicated app client with explicit dpopBound=false and ES256 may be configuration-only after real login/refresh/UserInfo tests; no such policy is selected. Otherwise DPoP/signature compatibility work is needed. Required PAR must work. Cloud machine identity stays key-bound.",
     "WENDY_CLOUD_SERVICE_IDENTITY": "No scoped unattended service-certificate bootstrap/admission for Thor create_tunnel; CLI SA login is token-only. Never borrow a human operator's profile.",
     "WENDY_CLOUD_ENDPOINT_MTLS": "Generic app forwarding has no endpoint mTLS inside the relay; AAA 5.8's Companion exception does not cover OpenWebUI.",
 }
