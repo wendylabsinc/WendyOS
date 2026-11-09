@@ -3,6 +3,10 @@ import hashlib
 import io
 import json
 import os
+import socket
+import socketserver
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -53,6 +57,34 @@ class ValidationTests(unittest.TestCase):
                 server.server_close()
                 thread.join()
             validate.stopped(client)
+
+    def test_stopped_rejects_accepting_then_closing_listener(self):
+        class CloseRequest(socketserver.BaseRequestHandler):
+            def handle(self):
+                if self.request.recv(4096):
+                    self.request.shutdown(socket.SHUT_RDWR)
+
+        server = socketserver.TCPServer(("127.0.0.1", 0), CloseRequest)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                client = validate.Client(f"http://127.0.0.1:{server.server_address[1]}", "a" * 32, Path(directory))
+                output = Path(directory) / "evidence"
+                result = subprocess.run([sys.executable, str(validate.ROOT / "validate.py"), "stopped",
+                    "--url", client.base, "--output", str(output)],
+                    env=dict(os.environ, INFERENCE_API_KEY="a" * 32), capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                evidence = json.loads((output / "result.json").read_text())
+                self.assertEqual(evidence["status"], "failed")
+                self.assertIn("RemoteDisconnected", evidence["error"])
+                with socket.create_connection(server.server_address, timeout=1) as connection:
+                    connection.sendall(b"still-listening")
+                    self.assertEqual(connection.recv(1), b"")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     @unittest.skipUnless(os.environ.get("PILOT_TEST_PI"), "Set PILOT_TEST_PI to pinned Pi executable")
     def test_actual_pi_streaming_and_tool_result_replay(self):

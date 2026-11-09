@@ -2,7 +2,6 @@
 """Real endpoint/Pi checks. No model emulation; every failed check exits nonzero."""
 import argparse
 import concurrent.futures
-import http.client
 import json
 import os
 from pathlib import Path
@@ -245,7 +244,7 @@ def stopped(client):
         raise AssertionError("Stopped app still has an HTTP listener") from error
     except urllib.error.URLError as error:
         require(isinstance(error.reason, ConnectionRefusedError), f"Expected connection refusal, received: {error}")
-    except (ConnectionResetError, http.client.RemoteDisconnected):
+    except ConnectionRefusedError:
         pass
 
 
