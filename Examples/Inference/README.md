@@ -1,22 +1,27 @@
-# Inference: Thor + central OpenWebUI preparation
+# Inference: Thor pilot + central OpenWebUI preparation
 
 One `sh.wendy.inference` Wendy app serves the cached Qwen3-Coder-30B-A3B-Instruct
 Q4_K_M through llama.cpp. OpenWebUI supplies the human UI and user API keys;
-Pi uses its OpenAI-compatible API. This is local preparation, with explicit
-integration blockers. No device, GCP or Auth changes have been made.
+Pi uses its OpenAI-compatible API. The approved Dev Thor pilot is separate
+from the central service, whose integration blockers remain. No GCP, Auth,
+Cloud forwarding, Agent restart or OS change is included.
 Run commands from `Examples/Inference/` unless a different directory is named.
 
-**No Thor access now.** Scout is to run on `kb-thor-1` until the morning of
-2026-11-10, then Konstantin decides. The previous free-device handoff is no
-longer clearance. Do not probe, hash, copy, deploy, stop or run inference there
-before his renewed decision. Preparation approval is not deployment approval.
+**Bounded Dev Thor pilot authorized on 2026-11-10 after Scout wrapped up.**
+The current go covers the Agent pin file correction, model app, five identical
+probe starts unloaded / loaded idle / unloaded again, and minimal model readiness.
+Ask before further work. Do not run the updater, reboot, restart Agent, change
+OS/power/enrollment, expose LAN ports, add forwarding or use another device.
+The updater reads `/etc/default/wendy-agent`; its requested pin is
+`WENDYOS_AGENT_VERSION=2026.11.10-062304`. File readback is distinct from updater
+behavior, which must wait for a future unrelated boot journal.
 The Nano example is superseded; no Nano work remains in this example.
 
 ## What is runnable, and what is blocked
 
 | Part | Prepared behavior | Remaining live evidence |
 | --- | --- | --- |
-| Thor app | Pinned runtime, fixed cached weights, OpenAI `/v1`, loopback port 18090, one 8192-token slot | GPU load, health, quality, latency, memory, cancellation and reclaim |
+| Thor app | Pinned runtime, fixed cached weights, OpenAI `/v1`, loopback port 18090, one 8192-token slot | Bounded pilot below; broader quality, cancellation/contention and Pi acceptance remain pending |
 | OpenWebUI | Pinned slim image, CPU-only Compose config, SQLite volume, public-PKCE settings, user API keys | Startup deliberately exits 2 until the real integrations below exist |
 | Pi | Pinned 0.73.1; isolated profile and one synthetic tool, including tool result → final model completion | Real Pi → OpenWebUI → Wendy Cloud → Thor run |
 | Acceptance | `e2e.py` records the blockers before network/device access | No LAN substitution, fake connector or user-supplied `cloud=true` proof |
@@ -98,8 +103,10 @@ There is no model download in either the image or startup path.
 The Dockerfile reuses the Thor-proven Ollama `0.40.14` image by digest and runs
 its `/usr/lib/ollama/llama-server` directly. CUDA 13 libraries use the same
 runtime paths as the prior Thor experiment. Its real ARM64 binary (`0.8.0-dev`, commit `39febd2ad`)'s `--help`
-was checked locally for the flags used here. This is distinct from executing
-the model on Thor: current GPU operation is still unverified.
+was checked locally for the flags used here. The 2026-11-10 pilot also loaded
+these weights on Thor, observed its CUDA backend/GPU allocation and completed
+two tiny requests. Exact offloaded-layer count was not emitted by these logs;
+`--n-gpu-layers 99` is the requested setting, not a verified count.
 
 Serving uses one slot, 8192 context tokens, 1024 default output tokens, eight
 CPU threads, no RAM prompt cache, and no context shifting. Clients can override
@@ -132,19 +139,30 @@ untouched. The destination is published only after full digest verification.
 Existing destination weights are verified and reused. A pre-existing partial
 file is refused and preserved. The wrapper requires both CLI success and the
 exact importer JSON receipt/digest; exit zero with EOF/empty output cannot pass.
-It needs Python 3 on the Thor host, not yet checked; it never installs anything.
+It needs Python 3 on the Thor host (verified in the 2026-11-10 pilot); it never
+installs anything.
 The 900-second subprocess deadline preserves partial stdout/stderr and a
 failed `result.json` on timeout, with the remote outcome explicitly unknown.
 On failure reconcile the owned destination before retrying. Do not delete other
 models or Scout's volume.
 
-Future app deployment uses this exact selector, never a saved default/name:
+An authorized app deployment uses this exact selector, never a saved default/name.
+The same-device remote build uses the existing enabled builder; do not enable or
+reconfigure one implicitly. Local Apple Container is an alternative where already
+available. Image transfer/build time is separate from the start trials:
 
 ```sh
 export PILOT_DEVICE=cloud://api.dev.wendy.sh:443/tenant/45daaa8d-c04a-44b7-929e-b70aa6c124b9/asset/5f834335-6318-4dbd-963a-2dcadae07591
 export INFERENCE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-wendy --device "$PILOT_DEVICE" --json run --prefix . --build-type docker --builder apple-container --detach --no-restart --skip-cloud-registration --env "INFERENCE_API_KEY=$INFERENCE_API_KEY"
+# Existing enabled build-host role + BuildKit on this same authorized Thor:
+wendy --device "$PILOT_DEVICE" --json device build-host status
+wendy --device "$PILOT_DEVICE" --json run --prefix . --build-type docker --build-host="$PILOT_DEVICE" --deploy --no-restart --skip-cloud-registration --env "INFERENCE_API_KEY=$INFERENCE_API_KEY"
+# --deploy prepares the image/container without loading the model.
+wendy --device "$PILOT_DEVICE" --json device apps start sh.wendy.inference --detach
 ```
+
+`--detach` sets the saved restart policy to unless-stopped; explicit app stop
+disables that policy. The bounded pilot ends with the model stopped.
 
 Keep that dedicated model key private; never reuse an operator/Cloud credential.
 It is stored in a mode-0600 transient file for llama-server; the container's
@@ -154,6 +172,74 @@ port, but the missing service-identity/mTLS pieces prohibit treating the
 current plaintext forwarder as the intended central connection. No HTTP
 entitlement, public forwarding registration, LAN or VPN fallback is added.
 Preserve WendyNotify, enrollment, Agent/OS, other model files and 70W mode.
+
+## Bounded Thor pilot, 2026-11-10
+
+The Dev identity was checked before the first mutation. `/etc/default/wendy-agent`
+was absent; the requested one-line pin was created atomically and read back.
+The existing `/data/etc/default/wendy-agent` stayed byte-identical. No updater,
+Agent restart, reboot, power/OS/enrollment change or unrelated app stop occurred.
+Updater behavior remains unverified until a future unrelated boot journal.
+
+The custody receipt verified the exact 18,556,689,568-byte file and SHA256 above;
+the Scout source and other models were preserved. On the existing enabled Thor
+BuildKit, probe build/deploy took 13.56s and model build/deploy took 46.26s. Both
+were prepared with `--deploy` before the baseline. These are distinct from the
+repeated task starts below. There was no local container builder on this Mac.
+
+[The lightweight probe](probe/README.md) uses the same preloaded image, resources,
+loopback observer and start/stop procedure for all three phases. Each row is five
+starts of an existing deployed container task, not five full deploy/create runs.
+
+| Model state | Starts | Client ready median (range), s | Agent start median (range), ms | Agent new-task median, ms | Min available RAM, GiB |
+| --- | --- | --- | --- | --- | --- |
+| Unloaded | 5 | 4.223 (4.173–4.347) | 47.01 (46.62–55.01) | 32.39 | 119.33 |
+| Loaded idle | 5 | 4.223 (4.122–4.536) | 32.31 (30.67–33.32) | 21.59 | 100.72 |
+| Unloaded recovery | 5 | 4.184 (4.174–4.264) | 46.77 (46.22–49.85) | 31.71 | 119.40 |
+
+First starts (client / Agent) were 4.347s / 55.01ms initially,
+4.223s / 33.32ms loaded, and 4.174s / 48.36ms in recovery. The other four
+starts in each phase reused the same preloaded image; individual trials are
+retained in the evidence. These measurements did not reproduce the earlier
+128.6s runtime-task creation delay, and do not establish a general bound.
+
+Each trial retained a fresh instance UUID, CLI exit/status, resource samples and
+one matching Agent `container_name`/timestamp event. Client timing includes
+Cloud/CLI admission plus observer return latency. Agent timing measures the
+server's container-start work; it does not include model loading. All 15 trials
+passed, with no start failures/timeouts. No caches, power settings or host tools
+were changed between phases. PSI files were unavailable; CPU/iowait and disk
+counter deltas are proxies, and RAM minima are sampled, not absolute peaks.
+
+The model's own Agent start took 0.337s (new task 0.303s). Actual model readiness
+arrived about 59.2s after that event, including SHA verification and runtime load.
+Real `/health` and `/v1/models` checks passed; an invalid key returned 401. The
+first `17 + 25` request returned exactly `42` in 35.351s (24 prompt/3 completion
+tokens). Repeating it returned `42` in 0.098s, with **23 prompt tokens cached**
+and server-reported decode 57.6 tokens/s. This proves a tiny warm round trip,
+not general quality or uncached warm latency, which remains unmeasured. Logs
+reported one 8192-token slot;
+`/proc` showed the CUDA 13 backend and NVIDIA reported 18,560 MiB for the llama
+process. Exact full-layer offload remains unverified at this log verbosity.
+
+An additional in-container healthcheck invocation failed because nerdctl's
+prefix lookup matched both `sh.wendy.inference` and `.probe`. The failed
+diagnostic is retained; it is not a healthcheck pass or a server failure. The
+independent real HTTP/alias/auth/completion evidence above establishes readiness.
+The model was not reloaded merely to repeat this diagnostic.
+
+Final state: the model app stopped with its definition/image and inference-owned
+weights retained; the own probe removed after its final stop; both ports refused,
+no GPU compute process,
+and WendyNotify preserved. No LAN/public listener or forwarding was added.
+Pi, broad quality, cancellation/contention and central SSO/Cloud acceptance stay
+pending; the current authorization ends at this bounded pilot.
+
+Raw commands, observer/driver sources, CLI receipts, process/GPU snapshots,
+Agent journal and per-trial `summary.json` are retained outside the product tree
+in `spaces/inference/evidence/thor-pilot-20261110T175958Z/`. The API key is private
+there and is not committed. These local operator-shell checks do not demonstrate
+the missing unattended OpenWebUI-to-Cloud route.
 
 ## OpenWebUI VM configuration
 
@@ -270,8 +356,8 @@ or automatically restarts the stopped app.
 
 | Gate | Accountable owner / decision |
 | --- | --- |
-| Thor availability after Scout's morning review | Konstantin's renewed explicit device decision; earlier release is superseded |
-| App, model custody and measured acceptance | Inference lane; only after explicit import/deployment go |
+| Thor availability | Scout wrapped up; bounded Dev pilot handed off on 2026-11-10; ask before broader work |
+| App, model custody and measured acceptance | Inference lane; pin/model/start measurement go received; central/Pi acceptance remains separate |
 | Dedicated GCP project, HTTPS, maintenance, backup/restore and budget | Proposed VM owner Sem must accept; no provisioning authorized yet |
 | DPoP/signature/PAR compatibility and client registration | Auth owner acceptance + reviewed implementation/policy; no silent downgrade |
 | Service certificate/bootstrap, Thor admission and inner mTLS | Auth/PKI/Cloud owners' separately approved changes and real tests |
@@ -308,4 +394,5 @@ Then independently verify the app state,
 GPU/memory and unrelated apps. Remove only that app/container if desired; do not
 use `--delete-volumes` or erase retained weights. On the VM stop OpenWebUI,
 preserve SQLite/secrets for a verified restore, and separately revoke its scoped
-service credential/user keys as appropriate. No rollback command has run.
+service credential/user keys as appropriate. The bounded Thor pilot stops its
+Inference apps after measurement; no central VM/Cloud rollback has run.

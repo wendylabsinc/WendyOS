@@ -1,0 +1,8 @@
+{
+  "appId": "sh.wendy.inference.probe",
+  "version": "0.1.0",
+  "platform": "linux",
+  "entitlements": [{"type":"network","mode":"host"}],
+  "resources": {"memory":"64Mi","cpus":"0.5","pids":16},
+  "readiness": {"tcpSocket":{"port":18091},"timeoutSeconds":180}
+}
