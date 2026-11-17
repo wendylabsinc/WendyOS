@@ -1,10 +1,11 @@
 # PAIR on a local Wendy network
 
-Local preparation for one Wendy gateway and one Thor worker. The gateway runs
-PAIR without a model; the worker runs PAIR and a model in Ollama. Clients
-use the gateway's OpenAI-compatible API. This is not yet a validated Thor
-deployment: Linux image builds, GPU inference, peer pairing and Wendy Net access
-still need their acceptance runs.
+Pilot configuration for one Wendy gateway and one Thor worker. The gateway
+runs PAIR without a model; the worker runs PAIR and a model in Ollama. Linux
+image builds, LAN pairing and GPU-backed inference through the gateway's
+loopback OpenAI-compatible API passed the bounded hardware checks below.
+Developer, Pi and CI access through Wendy Net still needs integration and
+acceptance testing.
 
 ## What is packaged
 
@@ -18,11 +19,11 @@ still need their acceptance runs.
   service has GPU access. PAIR adopts it over loopback; no automatic model or
   engine installation occurs.
 
-The Ollama image's internal llama-server previously ran on the pilot Thor.
-That is evidence for the runtime candidate, **not proof of PAIR adoption, the
-full Ollama server, or coding-agent tool compatibility**. The bundled PAIR
-llama.cpp runtime instead targets CUDA 13.4; driver and GPU compatibility must
-be checked before choosing it. The wrapper accepts `PAIR_ENGINE=llamacpp` for
+The pilot verified PAIR adoption of the full Ollama server, GPU inference, and
+a structured tool call with its follow-up through the gateway API. This does
+not establish compatibility with a complete coding-agent session. The bundled
+PAIR llama.cpp runtime instead targets CUDA 13.4; driver and GPU compatibility
+must be checked before choosing it. The wrapper accepts `PAIR_ENGINE=llamacpp` for
 separate experiments, but this manifest uses Ollama.
 
 PAIR state is persisted in `pair-state`; models use `pair-models`. Each device
