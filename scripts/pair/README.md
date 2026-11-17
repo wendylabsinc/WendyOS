@@ -161,12 +161,15 @@ changes are part of this app.
 
 ## Wendy Net and later networks
 
-The current CLI's `wendy net forward` is the candidate developer entry path:
-it forwards a local port through the authenticated Agent connection. Its
-running-app port declaration and Net configuration still need validation with
-this app. This preparation does not provide a public HTTPS endpoint or claim
-end-to-end Wendy Net acceptance. CI service-identity admission is separate
-unfinished work. No borrowed human login is a CI solution.
+The current CLI's `wendy net forward` forwards a local port through the
+authenticated, mTLS Agent connection. However, its ingress registry tracks
+ports of isolated mesh-mode apps. This PAIR service uses host networking for
+mDNS, so its listener is not published into that registry. `net forward` cannot
+be used with this manifest unchanged: an integration or adapter needs designing
+and testing. No new transport adapter is included here. This preparation does
+not provide a public HTTPS endpoint or claim Wendy Net acceptance. CI
+service-identity admission is separate unfinished work. No borrowed human login
+is a CI solution.
 
 Keep PAIR peers on one LAN for this version. Cross-network discovery and peer
 communication through Wendy Net are a later extension.
