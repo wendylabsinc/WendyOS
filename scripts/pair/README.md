@@ -58,8 +58,17 @@ request finishes within nine seconds.
 It does not simulate or claim two-node routing.
 
 The Mac ARM64 bundle passed these checks on November 17, 2026. The Linux ARM64
-archive checksum and executable architecture were checked. No local container
-runtime was available for a Linux image build, and no Wendy device was changed.
+image was subsequently built with an existing Wendy BuildKit host and run on
+an Orin Nano gateway and a Thor worker. The gateway routed streaming inference,
+a structured tool call and its follow-up, and competing requests to the Thor
+using the retained Coder-30B GGUF imported into Ollama. The generated function
+passed five bounded checks including unhashable lists and dictionaries. Closing
+a client stream allowed a subsequent request; server-side cancellation timing
+was not measured. These are API checks through gateway loopback, not Pi or
+Wendy Net client acceptance. Stopping the worker released its GPU allocation;
+the gateway returned HTTP 502 after 15 seconds, and inference recovered after
+restart with pairing retained. Pilot apps were then stopped on both devices.
+A second worker and distribution remain untested.
 
 ## Deployment after devices are selected and free
 
@@ -71,18 +80,25 @@ setup for multi-service apps even when a service requests host networking.
 Its peer control/telemetry listeners must remain on the trusted network;
 telemetry is not authenticated. Do not expose these ports to the Internet.
 
-These deployment commands are prepared but have not been run. From this
-directory, the intended gateway deployment is:
+From this directory, a gateway deployment with an available image builder is:
 
 ```sh
-wendy --json run --device GATEWAY --service pair --detach --yes
+wendy --json run --device GATEWAY --service pair --detach --skip-cloud-registration --yes
 ```
 
 For the Thor, the full project starts both services:
 
 ```sh
-wendy --json run --device THOR --detach --yes
+wendy --json run --device THOR --detach --skip-cloud-registration --yes
 ```
+
+The pilot used `--build-host=THOR --max-concurrency 1` for both builds. Same-device
+Thor delivery worked. Gateway delivery worked initially, but subsequent remote
+transfers failed with `no authenticated local wendy net route` while Net was
+disabled. The gateway could reuse its already delivered image through Wendy's
+image-only Compose support and the same `wendy.json` runtime settings. This is
+not a reliable fresh-device deployment path until builder-to-device delivery is
+verified. Do not enable Net or install a builder implicitly.
 
 The API proxy has a fixed port, **11435**. Ollama binds only to
 `127.0.0.1:11434`. Existing owners of either port must be resolved before use;
