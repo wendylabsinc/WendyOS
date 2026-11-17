@@ -1,0 +1,26 @@
+{
+  "appId": "sh.wendy.pair",
+  "version": "0.1.0",
+  "platform": "linux",
+  "restartPolicy": "unless-stopped",
+  "services": {
+    "pair": {
+      "context": ".",
+      "resources": { "cpus": "1", "memory": "512Mi", "pids": 128 },
+      "entitlements": [
+        { "type": "network", "mode": "host" },
+        { "type": "persist", "name": "pair-state", "path": "/state" }
+      ]
+    },
+    "model": {
+      "context": "model",
+      "resources": { "cpus": "4", "memory": "48Gi", "pids": 256 },
+      "entitlements": [
+        { "type": "network", "mode": "host" },
+        { "type": "gpu" },
+        { "type": "persist", "name": "pair-models", "path": "/models" }
+      ]
+    }
+  },
+  "isolation": "isolated"
+}
