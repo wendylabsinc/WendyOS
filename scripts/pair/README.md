@@ -66,6 +66,8 @@ runtime was available for a Linux image build, and no Wendy device was changed.
 Use one gateway and the available Thor on the same trusted LAN. Check Dev enrollment,
 device ownership, existing apps, free disk/RAM, driver version, GPU use and
 port conflicts first. PAIR uses host networking for mDNS and peer connectivity.
+The manifest omits group isolation: `isolation: "isolated"` forces CNI bridge
+setup for multi-service apps even when a service requests host networking.
 Its peer control/telemetry listeners must remain on the trusted network;
 telemetry is not authenticated. Do not expose these ports to the Internet.
 

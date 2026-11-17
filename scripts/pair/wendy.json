@@ -21,6 +21,5 @@
         { "type": "persist", "name": "pair-models", "path": "/models" }
       ]
     }
-  },
-  "isolation": "isolated"
+  }
 }
