@@ -1,0 +1,18 @@
+{
+  "appId": "sh.wendy.pair-client",
+  "version": "0.1.0",
+  "platform": "linux",
+  "isolation": "isolated",
+  "restartPolicy": "unless-stopped",
+  "resources": { "cpus": "0.25", "memory": "32Mi", "pids": 32 },
+  "env": { "PAIR_CLIENT_MODE": "ingress" },
+  "entitlements": [
+    {
+      "type": "network",
+      "mode": "mesh",
+      "serviceCIDR": "10.99.0.0/16",
+      "ports": [{ "host": 18080, "container": 8080, "protocol": "tcp" }]
+    },
+    { "type": "persist", "name": "pair-client", "path": "/client" }
+  ]
+}

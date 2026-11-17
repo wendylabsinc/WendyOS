@@ -1,0 +1,4 @@
+*
+!Dockerfile
+!*.conf
+!start.sh

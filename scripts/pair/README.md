@@ -4,8 +4,9 @@ Pilot configuration for one Wendy gateway and one Thor worker. The gateway
 runs PAIR without a model; the worker runs PAIR and a model in Ollama. Linux
 image builds, LAN pairing and GPU-backed inference through the gateway's
 loopback OpenAI-compatible API passed the bounded hardware checks below.
-Developer, Pi and CI access through Wendy Net still needs integration and
-acceptance testing.
+Actual Pi streaming and tool execution through a Cloud-backed Wendy connection
+also passed; see [client setup](client/README.md). CI machine identity remains
+unfinished.
 
 ## What is packaged
 
@@ -21,7 +22,8 @@ acceptance testing.
 
 The pilot verified PAIR adoption of the full Ollama server, GPU inference, and
 a structured tool call with its follow-up through the gateway API. This does
-not establish compatibility with a complete coding-agent session. The bundled
+not establish broad coding quality. The subsequent Pi fixture verified a real
+read/edit tool round trip through the authenticated client connection. The bundled
 PAIR llama.cpp runtime instead targets CUDA 13.4; driver and GPU compatibility
 must be checked before choosing it. The wrapper accepts `PAIR_ENGINE=llamacpp` for
 separate experiments, but this manifest uses Ollama.
@@ -87,10 +89,11 @@ From this directory, a gateway deployment with an available image builder is:
 wendy --json run --device GATEWAY --service pair --detach --skip-cloud-registration --yes
 ```
 
-For the Thor, the full project starts both services:
+On the Thor, select only its worker services (the bridge is gateway-only):
 
 ```sh
-wendy --json run --device THOR --detach --skip-cloud-registration --yes
+wendy --json run --device THOR --service model --detach --skip-cloud-registration --yes
+wendy --json run --device THOR --service pair --detach --skip-cloud-registration --yes
 ```
 
 The pilot used `--build-host=THOR --max-concurrency 1` for both builds. Same-device
@@ -180,15 +183,14 @@ changes are part of this app.
 
 ## Wendy Net and later networks
 
-The current CLI's `wendy net forward` forwards a local port through the
-authenticated, mTLS Agent connection. However, its ingress registry tracks
-ports of isolated mesh-mode apps. This PAIR service uses host networking for
-mDNS, so its listener is not published into that registry. `net forward` cannot
-be used with this manifest unchanged: an integration or adapter needs designing
-and testing. No new transport adapter is included here. This preparation does
-not provide a public HTTPS endpoint or claim Wendy Net acceptance. CI
-service-identity admission is separate unfinished work. No borrowed human login
-is a CI solution.
+[The client adapter](client/README.md) connects the host-network API to an
+isolated app-port claim through a private Unix socket. An explicit Cloud asset
+selector makes `wendy net forward` carry the stream inside the authenticated
+operator-to-Agent mTLS connection through Wendy Cloud. Real Pi acceptance passed
+with P2P participation and all carriers disabled. This is one forwarded port,
+not Wendy Agent for Mac's full Mesh VPN interface; that client still lacks
+Cloud v2 UUID support. No public HTTP endpoint was added. CI service-identity
+admission remains unfinished; borrowed human credentials are not a CI solution.
 
 Keep PAIR peers on one LAN for this version. Cross-network discovery and peer
 communication through Wendy Net are a later extension.

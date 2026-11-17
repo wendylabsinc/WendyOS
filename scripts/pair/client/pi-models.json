@@ -1,0 +1,25 @@
+{
+  "providers": {
+    "wendy-pair": {
+      "name": "Wendy PAIR",
+      "baseUrl": "http://127.0.0.1:18080/v1",
+      "api": "openai-completions",
+      "apiKey": "wendy-net-local",
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": false,
+        "maxTokensField": "max_tokens"
+      },
+      "models": [{
+        "id": "inference-coder30b:latest",
+        "name": "Thor Coder 30B",
+        "reasoning": false,
+        "input": ["text"],
+        "contextWindow": 8192,
+        "maxTokens": 2048,
+        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+      }]
+    }
+  }
+}

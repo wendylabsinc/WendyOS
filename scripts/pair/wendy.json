@@ -12,6 +12,16 @@
         { "type": "persist", "name": "pair-state", "path": "/state" }
       ]
     },
+    "bridge": {
+      "context": "client",
+      "dependsOn": ["pair"],
+      "env": { "PAIR_CLIENT_MODE": "bridge" },
+      "resources": { "cpus": "0.25", "memory": "32Mi", "pids": 32 },
+      "entitlements": [
+        { "type": "network", "mode": "host" },
+        { "type": "persist", "name": "pair-client", "path": "/client" }
+      ]
+    },
     "model": {
       "context": "model",
       "resources": { "cpus": "4", "memory": "48Gi", "pids": 256 },
