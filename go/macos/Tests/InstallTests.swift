@@ -62,10 +62,24 @@ final class InstallTests: XCTestCase {
         XCTAssertNotEqual(sd.preparationVideo, nvme.preparationVideo)
         XCTAssertTrue(nvme.afterInstall.joined().contains("M.2 HAT"))
         let dragon = InstallGuide(board: .iq8275, method: .edl)
-        XCTAssertTrue(dragon.preparation.joined().contains("S2-8"))
+        XCTAssertTrue(dragon.preparation.joined().contains("Move only switch 3"))
+        XCTAssertEqual(dragon.edlSwitchNumber, "3")
         XCTAssertTrue(dragon.afterInstall.joined().contains("OFF"))
         let nano = InstallGuide(board: .orinNano, method: .recoveryNVMe)
         XCTAssertTrue(nano.preparation.joined().contains("pin 9 (GND) and pin 10 (FC REC)"))
+    }
+    func testOrangePiInstallsADiskImageFromMicroSD() {
+        XCTAssertEqual(InstallBoard.orangePi5Pro.methods, [.sd])
+        let guide = InstallGuide(board: .orangePi5Pro, method: .sd)
+        XCTAssertEqual(
+            guide.arguments,
+            ["install", "--device-type", "orange-pi-5-pro", "--storage", "sd"]
+        )
+        XCTAssertNil(guide.bootVideo, "the boot video shows a Raspberry Pi")
+        XCTAssertEqual(
+            guide.documentation.absoluteString,
+            "https://docs.wendy.dev/latest/installation/wendyos-orange-pi-5-pro"
+        )
     }
     @MainActor func testInstallerEnvironmentDoesNotInheritRemoteTargetOrAutomation() {
         let env = InstallSession.environment(source: [

@@ -48,7 +48,7 @@ wendy install --device-type linux-desktop --pre-enroll
 
 When you type `wendy install` in a terminal, it asks its questions even when its output goes to a pipe or a file, as in `wendy install | tee install.log`. The prompts are drawn on the terminal, together with the first-boot summary and the warning before each erase. The log keeps the rest of the output, including that summary and the flash steps.
 
-Without a terminal (CI, an agent's shell), nothing is asked. Pass `--wifi` or `--wifi-ssid`, or `--no-wifi`; without one of them the install stops before anything is downloaded or erased. Pass `--force` for the confirmations. Without `--device-name`, the device gets an auto-generated name. See [Running without a terminal](os/install.md#running-without-a-terminal) for every flag a script needs.
+Without a terminal (CI, an agent's shell), nothing is asked. Pass `--wifi` or `--wifi-ssid`, or `--no-wifi`; without one of them the install stops before anything is downloaded or erased. Pass `--force` for the confirmations. Without `--device-name`, the device gets an auto-generated name. See [Running without a terminal](./os/install.md#running-without-a-terminal) for every flag a script needs.
 
 Before anything is erased, the installer prints what first boot will apply, also with `--force`: the device name, the Wi-Fi networks and Cloud enrollment (Wendy Lite enrolls after flashing, so its summary has no Cloud line). Passwords are never printed.
 
@@ -58,7 +58,7 @@ See [`wendy os install`](./os/install.md) for the complete reference: the ESP32 
 
 ## Linux Desktop / Headless Mac
 
-Selecting **Linux Desktop** or **Headless Mac** in the interactive picker (or passing `--device-type linux-desktop` / `--device-type headless-mac`) does not write any drive. Instead it prints a `curl … | bash` one-liner for `agent.sh`, which auto-detects the platform. The Linux command adds `--network-access network` so the machine can be discovered and managed from your computer; for a Mac, choose **Allow Other Devices** when Wendy Agent first opens. When you are logged in and confirm (or pass `--pre-enroll`), it mints a short-lived (1 h) enrollment token and embeds it in the command so the freshly installed `wendy-agent` self-enrolls on first startup. Without a token the device is discovered over mDNS as described in the [Linux installation guide](/docs/installation/linux).
+Select **Linux Desktop** or **Headless Mac** to print the agent install command. The installer also offers Cloud enrollment and login when needed. See [desktop installation](./os/install.md#linux-desktop--headless-mac-path) for network access and enrollment details.
 
 ## Related
 

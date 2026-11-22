@@ -42,6 +42,7 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/appcgroup"
 	"github.com/wendylabsinc/wendy/go/internal/agent/avahibridge"
 	"github.com/wendylabsinc/wendy/go/internal/agent/board"
 	"github.com/wendylabsinc/wendy/go/internal/agent/cdi"
@@ -55,7 +56,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	sharedenv "github.com/wendylabsinc/wendy/go/internal/shared/env"
+	"github.com/wendylabsinc/wendy/go/internal/shared/oomscore"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -139,6 +140,11 @@ type Client struct {
 	// systemAPISocketProvider's nil-tolerant treatment above.
 	cameraLoopbackProvider CameraLoopbackProvider
 
+	// cameraShareProvider is the camera share manager, injected via
+	// SetCameraShareProvider (camera_share_wiring.go). Nil means no sharing:
+	// every share call is a no-op and camera apps get the real cameras.
+	cameraShareProvider CameraShareProvider
+
 	// appServices caches the services map for multi-service apps, keyed by appID.
 	// Populated on CreateContainerWithProgress; used by resolveStopOrder.
 	appServices map[string]map[string]*appconfig.ServiceConfig
@@ -189,6 +195,9 @@ type Client struct {
 	// ros2ExecRefs counts active ExecROS2 calls per sidecar name. Protected by mu.
 	// Teardown paths check this before SIGKILLing a sidecar (WDY-1702 H5).
 	ros2ExecRefs map[string]int
+
+	// Standalone inspectors share image preparation across request lifetimes.
+	ros2ImagePreparation ros2ImagePreparation
 
 	// chunkIndex maps CDC chunk hashes to byte ranges in uncompressed layer
 	// blobs (Model B). staging holds chunks received this session until the
@@ -246,6 +255,12 @@ type Client struct {
 	// tests construct a bare *Client) — suppressRestarts no-ops in that case,
 	// same nil-tolerant treatment as meshDNS above.
 	restartMonitor restartSuppressor
+
+	// appMemoryBudget configures the shared app cgroup; nil means no budget
+	// work. appMemoryBudgetLogged is the state last logged.
+	appMemoryBudget       func() appcgroup.Status
+	appMemoryBudgetMu     sync.Mutex
+	appMemoryBudgetLogged string
 
 	// freeBytes and forceGC are test seams for PruneCache's free-space
 	// measurement and forced-GC pass. NewClient defaults them to
@@ -482,6 +497,10 @@ func NewClient(logger *zap.Logger, address string, proxyMgr *dbusproxy.Manager) 
 // Close releases the underlying containerd client connection and stops all
 // D-Bus proxy processes.
 func (c *Client) Close() error {
+	if !c.ros2ImagePreparation.close() {
+		c.logger.Warn("ROS 2 inspector image preparation did not stop in time",
+			zap.Duration("waited", ros2ImageShutdownTimeout))
+	}
 	c.closeRecoveredTaskOutput()
 	c.meshIngressStopOnce.Do(func() {
 		if c.meshIngressStop != nil {
@@ -1472,6 +1491,12 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		// ROS_DOMAIN_ID, which silently lands it on the global default domain 0.
 		return fmt.Errorf("resolving ROS 2 environment for %q: %w", appID, err)
 	}
+	for _, entry := range ros2Env {
+		if entry == "CYCLONEDDS_URI="+cycloneDDSBeyondDeviceConfig(nil, false) {
+			c.logger.Info("ROS discovery uses loopback only at container creation; recreate the app after network interfaces change",
+				zap.String(logfields.AppID, appID))
+		}
+	}
 	env = append(env, ros2Env...)
 	env = injectOTELEnvIfNeeded(env, appCfg, appID)
 
@@ -1510,7 +1535,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 	if needsQualcommNPURuntime(appCfg) {
-		c.applyQualcommNPURuntime(spec)
+		c.applyQualcommNPURuntime(spec, true)
 	}
 
 	var hostResolvConfPath string
@@ -1603,17 +1628,14 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// collision risk that a hyphen separator would have introduced.
 	//   - Single-container: "system.slice:{systemdSvc}:{appID}"
 	//   - Multi-service:    "system.slice:{systemdSvc}:{appID}@{serviceName}"
+	// On cgroup v2 both sit under /wendy-apps, the shared app memory budget.
 	//
 	// INVARIANT: ApplyEntitlements and CDI helpers must not set CgroupsPath.
 	// The assertion below detects any future violation at runtime (SOC2-CC6).
 	if spec.Linux.CgroupsPath != "" {
 		return fmt.Errorf("security: CgroupsPath was unexpectedly set before assignment (%q); ApplyEntitlements or CDI must not set it", spec.Linux.CgroupsPath)
 	}
-	cgroupSuffix := appID
-	if serviceName != "" {
-		cgroupSuffix = appID + "@" + serviceName
-	}
-	spec.Linux.CgroupsPath = fmt.Sprintf("system.slice:%s:%s", sharedenv.SystemdServiceName(), cgroupSuffix)
+	spec.Linux.CgroupsPath = appcgroup.ContainerPath(appID, serviceName, appcgroup.Unified())
 
 	// Apply CPU/memory/PID ceilings from wendy.json (per-service overrides
 	// the app-level default). Malformed values are rejected here rather than
@@ -1646,6 +1668,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if desiredNetworkIdentity != "" {
 		labels[labelKeyNetworkIdentity] = desiredNetworkIdentity
 	}
+	// How a camera app gets its camera, set only at create: the label is what
+	// tells a sharing container from one made before sharing existed (R4).
+	addCameraShareLabel(labels, entCfg.Entitlements)
 
 	// Publish the resolved ROS 2 configuration as a container label so the
 	// agent can discover ROS 2 containers at runtime and configure the CLI
@@ -1764,14 +1789,16 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		oldHadData := false
 		retiredMesh := false
 		oldHadNAN := false
-		oldHadNPU := false
+		oldUsesFastRPC := false
+		oldSharedCamera := false
 		if oldLabels, labelErr := existing.Labels(ctx); labelErr == nil {
+			oldSharedCamera = sharesCamera(oldLabels)
 			oldEntitlements := parseEntitlementsFromAnnotations(oldLabels)
 			oldHadSystemAPI = entitlementsContain(oldEntitlements, appconfig.EntitlementNotifications)
 			oldHadData = entitlementsContain(oldEntitlements, appconfig.EntitlementEpisodeWrite)
 			oldHadNAN = hasNANEntitlement(oldEntitlements)
-			oldHadNPU = entitlementsContain(oldEntitlements, appconfig.EntitlementNPU)
 			oldSpec, _ := existing.Spec(ctx)
+			oldUsesFastRPC = entitlementsContain(oldEntitlements, appconfig.EntitlementNPU) && specMayUseFastRPC(oldSpec)
 			if oldLabels[labelKeyNetworkIdentity] == desiredNetworkIdentity {
 				reusedNetworkSandbox, _ = c.reusableNetworkSandbox(ctx, containerName, desiredNetworkIdentity)
 				if reusedNetworkSandbox == nil && oldSpec != nil {
@@ -1803,7 +1830,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		c.logger.Info("Removing existing container", zap.String("container_name", containerName))
 		// Terminate the old task's whole process group — not just init — and
 		// wait for it to exit. NAN apps get grace for supplicant cleanup;
-		// NPU apps must finish owner-directed SDK cleanup without forced kill.
+		// FastRPC NPU apps must finish owner-directed SDK cleanup without forced kill.
 		// A surviving process keeps devices/ports the new container needs
 		// (WDY-1818: /dev/video0 held for hours after replace).
 		if task, taskErr := existing.Task(ctx, nil); taskErr == nil {
@@ -1815,10 +1842,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			// The container and NAN operation keys retain ownership while
 			// graceful task exit waits outside the global metadata mutex.
 			c.mu.Unlock()
-			termErr := c.terminateReplacedTask(ctx, task, containerName, oldHadNAN, oldHadNPU)
+			termErr := c.terminateReplacedTask(ctx, task, containerName, oldHadNAN, oldUsesFastRPC)
 			c.mu.Lock()
 			if termErr != nil {
-				if oldHadNPU {
+				if oldUsesFastRPC {
 					oldNPUTaskRetained = true
 					return termErr
 				}
@@ -1838,8 +1865,8 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			}
 			// Task may be orphaned (shim crashed). Force-delete via the task
 			// service only when it is safe to use the legacy forced path.
-			if err := c.recoverReplacedTaskLookup(ctx, containerName, oldHadNPU, taskErr); err != nil {
-				oldNPUTaskRetained = oldHadNPU
+			if err := c.recoverReplacedTaskLookup(ctx, containerName, oldUsesFastRPC, taskErr); err != nil {
+				oldNPUTaskRetained = oldUsesFastRPC
 				return err
 			}
 		}
@@ -1856,10 +1883,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 				// The container and NAN operation keys retain ownership while
 				// graceful task exit waits outside the global metadata mutex.
 				c.mu.Unlock()
-				termErr := c.terminateReplacedTask(ctx, task, containerName, oldHadNAN, oldHadNPU)
+				termErr := c.terminateReplacedTask(ctx, task, containerName, oldHadNAN, oldUsesFastRPC)
 				c.mu.Lock()
 				if termErr != nil {
-					if oldHadNPU {
+					if oldUsesFastRPC {
 						oldNPUTaskRetained = true
 						return termErr
 					}
@@ -1877,6 +1904,18 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 		if delErr != nil && !errdefs.IsNotFound(delErr) {
 			return fmt.Errorf("deleting existing container %q during replace: %w", containerName, delErr)
+		}
+		// The old container's shares go before the new container's are made,
+		// and on this goroutine, so the removal never races the new
+		// container's CreateCameraShares for the same ID (Review Focus 1).
+		// Outside c.mu, like the NAN release below: the share manager may be
+		// busy with a sync, and other apps' lifecycle calls must not wait for
+		// it. The container's lifecycle lock keeps this Remove before the
+		// Create.
+		if oldSharedCamera {
+			c.mu.Unlock()
+			c.removeCameraShares(containerName)
+			c.mu.Lock()
 		}
 		if oldHadSystemAPI && c.systemAPISocketProvider != nil {
 			c.systemAPISocketProvider.Release(appID, serviceName)
@@ -2139,6 +2178,18 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// Hydration must not revive old sibling labels during group replacement.
 	c.appIsolation[appID] = appCfg.Isolation
 
+	// Make the new container's camera shares. It can take up to the share
+	// manager's 2 s budget, so c.mu is let go of meanwhile; the container's
+	// own lifecycle lock, held since the top, keeps its start (whose cover
+	// needs the shares), stop and delete waiting until they exist. Not bound
+	// to the request: the container exists now, and a share not made here is
+	// never made, so its app would get the real cameras.
+	if sharesCamera(labels) {
+		c.mu.Unlock()
+		c.createCameraShares(context.WithoutCancel(ctx), containerName, appID)
+		c.mu.Lock()
+	}
+
 	return nil
 }
 
@@ -2208,20 +2259,27 @@ func (c *Client) applyNvidiaCDISpec(spec *localoci.Spec, cdiSpec *cdi.CDISpecifi
 	return fmt.Errorf("CDI spec %s has no applicable device: %w", specPath, allErr)
 }
 
-// refreshAcceleratorDeviceNumbersForStart re-resolves every host device number pinned in
-// a GPU- or NPU-entitled container's stored spec, persists the spec when any of them
-// have moved, and refuses the start when any of them are gone.
+// addMissingAcceleratorAccess is behind a var so tests can stand in for the
+// host's accelerators.
+var addMissingAcceleratorAccess = localoci.AddMissingAcceleratorAccess
+
+// refreshAcceleratorAccessForStart re-resolves every host device number pinned
+// in a GPU- or NPU-entitled container's stored spec, adds the accelerator access
+// the host grants now and the spec lacks, persists the spec when either changed
+// it, and refuses the start when a pinned device is gone.
 //
-// Metadata-only annotation upgrades are best-effort. Once the stored bindings
-// are known to be wrong, a failed repair write must refuse the start rather
-// than hand those bindings to the runtime.
+// Metadata-only annotation upgrades and added access are best-effort: a failed
+// write starts the app with the stored spec. Once the stored bindings are known
+// to be wrong, a failed repair write must refuse the start rather than hand
+// those bindings to the runtime.
 //
 // The refusal half is not best-effort. A device that no longer exists cannot be
 // repaired, and starting the app regardless is what produces a crash loop whose
 // exit code names nothing — see ErrDeviceUnavailable.
-func (c *Client) refreshAcceleratorDeviceNumbersForStart(ctx context.Context, container containerd.Container, appName string, labels map[string]string) error {
+func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container containerd.Container, appName string, labels map[string]string) error {
 	appCfg := &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(labels)}
-	if !appCfg.HasEntitlement(appconfig.EntitlementGPU) && !appCfg.HasEntitlement(appconfig.EntitlementNPU) {
+	gpu, npu := appCfg.HasEntitlement(appconfig.EntitlementGPU), appCfg.HasEntitlement(appconfig.EntitlementNPU)
+	if !gpu && !npu {
 		return nil
 	}
 
@@ -2259,24 +2317,41 @@ func (c *Client) refreshAcceleratorDeviceNumbersForStart(ctx context.Context, co
 			ErrDeviceUnavailable, appName, strings.Join(refresh.Missing, ", "))
 	}
 
-	if refresh.SpecModified() {
-		if perr := c.persistRefreshedSpec(ctx, container, info, &spec, appName); perr != nil {
-			if refresh.Changed() {
-				return fmt.Errorf("persisting required device repair for %s: %w", appName, perr)
-			}
-			c.logger.Warn("Could not persist refreshed device numbers; starting with the stored spec",
-				zap.String("app_name", appName), zap.Error(perr))
-		} else if refresh.Changed() {
-			c.logger.Info("Re-resolved stale host device numbers before start",
-				zap.String("app_name", appName), zap.Strings("devices", refresh.Updated),
-				zap.Strings("removed_legacy_devices", refresh.Removed))
-		} else {
-			// One-time upgrade for a container created before pins were
-			// recorded: its device entries now have explicit provenance.
-			// Legacy cgroup-only bindings cannot be inferred from that list.
-			c.logger.Info("Recorded pinned device paths for an existing container",
-				zap.String("app_name", appName))
+	granted := addMissingAcceleratorAccess(&spec, gpu, npu)
+	runtimeMounts := 0
+	if npu {
+		// Every start: the transport may be staged only after the app was made.
+		runtimeMounts = c.applyQualcommNPURuntime(&spec, false)
+	}
+	addedAccess := len(granted) > 0 || runtimeMounts > 0
+
+	if !refresh.SpecModified() && !addedAccess {
+		return nil
+	}
+	if perr := c.persistRefreshedSpec(ctx, container, info, &spec, appName, addedAccess); perr != nil {
+		if refresh.Changed() {
+			return fmt.Errorf("persisting required device repair for %s: %w", appName, perr)
 		}
+		c.logger.Warn("Could not persist refreshed accelerator access; starting with the stored spec",
+			zap.String("app_name", appName), zap.Error(perr))
+		return nil
+	}
+	if refresh.Changed() {
+		c.logger.Info("Re-resolved stale host device numbers before start",
+			zap.String("app_name", appName), zap.Strings("devices", refresh.Updated),
+			zap.Strings("removed_legacy_devices", refresh.Removed))
+	}
+	if addedAccess {
+		c.logger.Info("Granted accelerator access the container lacked",
+			zap.String("app_name", appName), zap.Strings("devices", granted),
+			zap.Int("runtime_mounts", runtimeMounts))
+	}
+	if !refresh.Changed() && !addedAccess {
+		// One-time upgrade for a container created before pins were
+		// recorded: its device entries now have explicit provenance.
+		// Legacy cgroup-only bindings cannot be inferred from that list.
+		c.logger.Info("Recorded pinned device paths for an existing container",
+			zap.String("app_name", appName))
 	}
 
 	return nil
@@ -2287,8 +2362,11 @@ func (c *Client) refreshAcceleratorDeviceNumbersForStart(ctx context.Context, co
 // refreshSecondaryNamespaces does). Containerd accepts a spec update without
 // replacing the container's snapshot. Any stale task is cleaned up later in
 // startContainer, before NewTask consumes the repaired configuration.
-func (c *Client) persistRefreshedSpec(ctx context.Context, container containerd.Container, info containers.Container, spec *localoci.Spec, appName string) error {
+func (c *Client) persistRefreshedSpec(ctx context.Context, container containerd.Container, info containers.Container, spec *localoci.Spec, appName string, grantedAccess bool) error {
 	newSpecJSON, err := marshalRefreshedDeviceSpec(info.Spec.GetValue(), spec)
+	if err == nil && grantedAccess {
+		newSpecJSON, err = marshalGrantedAccessSpec(newSpecJSON, spec)
+	}
 	if err != nil {
 		return fmt.Errorf("encoding refreshed spec for %q: %w", appName, err)
 	}
@@ -2362,7 +2440,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	c.mu.Lock()
 	lockWait := time.Since(lockStarted)
 	var resolveDuration, staleTaskDuration, newTaskDuration, waitDuration, runtimeStartDuration, netnsAnchorDuration time.Duration
-	var cniDeleteDuration, cniAddDuration, networkFinalizeDuration time.Duration
+	var cniDeleteDuration, cniAddDuration, networkFinalizeDuration, cameraShareCoverDuration time.Duration
 	muHeld := true
 	defer func() {
 		if muHeld {
@@ -2520,9 +2598,15 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		if serialErr != nil {
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
-		if changed {
+		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
+		if changed || policyChanged {
 			if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
-				return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
+				if changed {
+					return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
+				}
+				// The task starts from the saved spec, in its old cgroup.
+				c.logger.Warn("could not save the app resource policy",
+					zap.String("app_name", appName), zap.Error(updateErr))
 			}
 		}
 	} else {
@@ -2544,8 +2628,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// writes an exact pair records the path it came from), so this covers both
 	// the GPU's own device entries and the bind-mounted, cgroup-only pins that
 	// AMD compute, i2c and serial use. Which containers are refreshed is still
-	// gated on a GPU or NPU entitlement here.
-	if devErr := c.refreshAcceleratorDeviceNumbersForStart(ctx, container, appName, containerLabels); devErr != nil {
+	// gated on a GPU or NPU entitlement here, and those also gain the
+	// accelerator access the host offers now and their spec lacks.
+	if devErr := c.refreshAcceleratorAccessForStart(ctx, container, appName, containerLabels); devErr != nil {
 		// Preflight: the app declared hardware this host no longer has. Starting
 		// anyway produces a container that runs, fails inside the vendor runtime,
 		// and crash-loops with an exit code that names nothing — the failure mode
@@ -3010,6 +3095,24 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, failPreparedTask(fmt.Errorf("starting avahi bridge for app %q: %w", appID, err))
 		}
 	}
+	// Cover the camera shares while the runtime still holds the entrypoint,
+	// so the app's first open of a camera path finds its share node. Never
+	// through failPreparedTask: sharing never stops or delays a start (R2),
+	// and a camera not covered is the real camera. A start that fails from
+	// here on lets go of the namespace the cover took.
+	if sharesCamera(containerLabels) {
+		sharingContainer := container.ID()
+		phaseStarted = time.Now()
+		covered := c.coverCameraShares(ctx, sharingContainer, appName, task.Pid())
+		cameraShareCoverDuration = time.Since(phaseStarted)
+		if covered {
+			defer func() {
+				if !taskStarted {
+					c.releaseCameraShares(sharingContainer)
+				}
+			}()
+		}
+	}
 	// Order the release of the entrypoint against whole-app StopContainer's
 	// appStopping marker. Per-container stop/delete also holds our keyed lock.
 	// The IO context survives RPC disconnect, but a request canceled during
@@ -3040,7 +3143,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	dbusProxyStartedForTask = false
 	avahiStartedForTask = false
 	c.logger.Info("Container started", zap.String("app_name", appName))
-	c.startPostStartAgentHook(postStartAgentCommand, appName)
+	c.startPostStartAgentHook(postStartAgentCommand, appName, services.ClientAuditFields(ctx)...)
 
 	c.logger.Info("Container start phase timings",
 		zap.String("container_name", appName),
@@ -3056,12 +3159,15 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		zap.Duration("cni_delete", cniDeleteDuration),
 		zap.Duration("cni_add", cniAddDuration),
 		zap.Duration("network_finalize", networkFinalizeDuration),
+		zap.Duration("camera_share_cover", cameraShareCoverDuration),
 		zap.Duration("total", time.Since(startStarted)),
 	)
 
 	// Stream output from the pipes.
 	outputCh := make(chan services.ContainerOutput, 64)
 	outputOwner := c.trackTaskOutput(appName, task.Pid())
+	// Set before streamOutput, its only reader, starts.
+	outputOwner.cameraShared = sharesCamera(containerLabels)
 	meshIngressStarted = true
 	nanStartLease.committed = true
 	go c.streamOutput(taskCtx, task, exitStatusCh, outputCh, appName, nanTaskAppID, meshIngressRun, outputOwner, stdoutR, stderrR, stdoutW, stderrW)
@@ -3133,12 +3239,9 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, fmt.Errorf("reading container spec for %q: %w", appName, err)
 	}
-	pspec := spec.Process
+	pspec := appExecProcess(spec.Process)
 	pspec.Terminal = tty
 	pspec.Args = command
-	// Defensive copy of Env before use (mirrors the ROS 2 exec path) so we never
-	// mutate the slice backing the cached container spec.
-	pspec.Env = append([]string(nil), pspec.Env...)
 
 	var ioCreator cio.Creator
 	if tty {
@@ -3154,9 +3257,28 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	if err != nil {
 		return -1, fmt.Errorf("exec in container %q: %w", appName, err)
 	}
-	defer func() { _, _ = proc.Delete(ctx, containerd.WithProcessKill) }()
+	return runExecProcess(ctx, proc, tty, resize, 5*time.Second)
+}
 
-	statusC, err := proc.Wait(ctx)
+// runExecProcess owns the exec from creation through deletion. The stream's
+// cancellation ends the command, but must not cancel the RPCs that kill and
+// remove it. WithoutCancel preserves the containerd namespace and tracing values.
+func runExecProcess(ctx context.Context, proc containerd.Process, tty bool, resize <-chan [2]uint32, cleanupTimeout time.Duration) (int, error) {
+	baseCtx := context.WithoutCancel(ctx)
+	waitCtx, cancelWait := context.WithCancel(baseCtx)
+	defer cancelWait()
+	defer func() {
+		if pio := proc.IO(); pio != nil {
+			pio.Cancel()
+		}
+		cleanupCtx, cancel := context.WithTimeout(baseCtx, cleanupTimeout)
+		defer cancel()
+		_, _ = proc.Delete(cleanupCtx, containerd.WithProcessKill)
+	}()
+
+	// A Wait bound to ctx can report cancellation while the process is still
+	// running. Keep observing real exit until cleanup finishes instead.
+	statusC, err := proc.Wait(waitCtx)
 	if err != nil {
 		return -1, fmt.Errorf("waiting on exec: %w", err)
 	}
@@ -3165,27 +3287,50 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 	}
 
 	if tty && resize != nil {
-		// proc.Resize takes (width=cols, height=rows). The initial size was sent
-		// by the handler as the first resize frame.
 		go func() {
-			for sz := range resize {
-				_ = proc.Resize(ctx, sz[1], sz[0])
+			for {
+				select {
+				case <-waitCtx.Done():
+					return
+				case sz, ok := <-resize:
+					if !ok {
+						return
+					}
+					// Resize takes width (columns), then height (rows).
+					_ = proc.Resize(ctx, sz[1], sz[0])
+				}
 			}
 		}()
 	}
 
 	select {
-	case st := <-statusC:
-		// Block until containerd's stdout/stderr copy goroutines have drained so
-		// the caller can send its final frame (e.g. an exit code) only after the
-		// last output byte, not racing in-flight output.
-		if pio := proc.IO(); pio != nil {
-			pio.Wait()
+	case st, ok := <-statusC:
+		if !ok {
+			return -1, fmt.Errorf("exec exit status stream closed without a status")
 		}
-		return int(st.ExitCode()), st.Error()
+		if err := st.Error(); err != nil {
+			return -1, err
+		}
+		// Preserve all output before returning an exit code. If the client
+		// disconnects during the drain, cleanup cancels the FIFO readers.
+		if pio := proc.IO(); pio != nil {
+			drained := make(chan struct{})
+			go func() { pio.Wait(); close(drained) }()
+			select {
+			case <-drained:
+			case <-ctx.Done():
+				return -1, ctx.Err()
+			}
+		}
+		return int(st.ExitCode()), nil
 	case <-ctx.Done():
-		_ = proc.Kill(ctx, syscall.SIGKILL)
-		<-statusC
+		cleanupCtx, cancel := context.WithTimeout(baseCtx, cleanupTimeout)
+		defer cancel()
+		_ = proc.Kill(cleanupCtx, syscall.SIGKILL)
+		select {
+		case <-statusC:
+		case <-cleanupCtx.Done():
+		}
 		return -1, ctx.Err()
 	}
 }
@@ -3376,16 +3521,18 @@ const cycloneDDSInlineConfig = `<CycloneDDS><Domain><SharedMemory><Enable>false<
 // every interface and no longer discovers anything beyond the device.
 //
 // interfaces limits discovery to the given peripheral interfaces; with none,
-// CycloneDDS picks the device's interface as it does without a configuration.
+// autodetermine retains CycloneDDS selection when an external IPv4 interface
+// exists. It must be false on loopback-only hosts: selecting lo explicitly and
+// again through autodetermine makes CycloneDDS refuse to create the domain.
 // The names come from rtps.PeripheralInterfaces, which only returns kernel
 // interface names, so they are safe to place in the XML.
-func cycloneDDSBeyondDeviceConfig(interfaces []string) string {
+func cycloneDDSBeyondDeviceConfig(interfaces []string, autodetermine bool) string {
 	var b strings.Builder
 	b.WriteString(`<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo" multicast="true"/>`)
 	for _, name := range interfaces {
 		b.WriteString(`<NetworkInterface name="` + name + `"/>`)
 	}
-	if len(interfaces) == 0 {
+	if autodetermine {
 		b.WriteString(`<NetworkInterface autodetermine="true"/>`)
 	}
 	b.WriteString(`</Interfaces></General>`)
@@ -3446,7 +3593,15 @@ func buildROS2Env(appCfg *appconfig.AppConfig, appID, serviceName string) ([]str
 		env = append(env, "RMW_IMPLEMENTATION="+rmw)
 		if rmw == appconfig.ROS2DefaultRMW {
 			if scope == appconfig.ROS2ScopePeripherals || scope == appconfig.ROS2ScopeNetwork {
-				env = append(env, "CYCLONEDDS_URI="+cycloneDDSBeyondDeviceConfig(peripherals))
+				autodetermine := false
+				if scope == appconfig.ROS2ScopeNetwork {
+					var err error
+					autodetermine, err = ros2HasExternalIPv4()
+					if err != nil {
+						return nil, fmt.Errorf("finding network interfaces for frameworks.ros2: %w", err)
+					}
+				}
+				env = append(env, "CYCLONEDDS_URI="+cycloneDDSBeyondDeviceConfig(peripherals, autodetermine))
 			} else {
 				env = append(env, "CYCLONEDDS_URI="+cycloneDDSInlineConfig)
 			}
@@ -3545,19 +3700,44 @@ var boardDetect = board.Detect
 
 // applyQualcommNPURuntime bind-mounts the host's Qualcomm AI runtime into an
 // npu-entitled container; a board with no DSP is left untouched.
-func (c *Client) applyQualcommNPURuntime(spec *localoci.Spec) {
-	result := cdi.ApplyQualcommNPURuntime(spec)
+func (c *Client) applyQualcommNPURuntime(spec *localoci.Spec, logApplied bool) int {
+	result := applyQualcommRuntime(spec)
 	if !result.HasDSP {
 		// No grantable FastRPC node, so the entitlement is inert on this board.
-		return
+		return 0
+	}
+	if !result.TransportApplied && !qualcommStageExists() {
+		// The DSP came up after the agent staged its runtime, or a reboot
+		// emptied /run under a stored bind.
+		qualcommStageMu.Lock()
+		stageQualcommRuntime(c.logger)
+		qualcommStageMu.Unlock()
+		retry := applyQualcommRuntime(spec)
+		result.Mounts += retry.Mounts
+		result.TransportApplied = retry.TransportApplied
 	}
 	if !result.TransportApplied {
 		c.logger.Warn("npu entitlement granted but Qualcomm FastRPC transport was not applied",
 			zap.Int("mounts", result.Mounts))
-		return
+		return result.Mounts
 	}
-	c.logger.Info("Applied Qualcomm NPU runtime", zap.Int("mounts", result.Mounts))
+	if logApplied && result.Mounts > 0 {
+		c.logger.Info("Applied Qualcomm NPU runtime", zap.Int("mounts", result.Mounts))
+	}
+	return result.Mounts
 }
+
+// The Qualcomm runtime calls are behind vars so tests need no DSP. Staging
+// rewrites one directory, so creates and starts take turns.
+var (
+	applyQualcommRuntime = cdi.ApplyQualcommNPURuntime
+	stageQualcommRuntime = cdi.EnsureQualcommNPURuntime
+	qualcommStageExists  = cdi.QualcommNPURuntimeStageExists
+	qualcommStageMu      sync.Mutex
+)
+
+// hostHasNVIDIAGPU is behind a var so tests need not run on a given GPU.
+var hostHasNVIDIAGPU = localoci.HostHasNVIDIAGPU
 
 // needsNvidiaCDI reports whether CreateContainer should apply the host's
 // NVIDIA CDI spec (library mounts, extra device nodes, driver env vars) to
@@ -3574,12 +3754,12 @@ func (c *Client) applyQualcommNPURuntime(spec *localoci.Spec) {
 // once display is requested, so this only fulfills what that entitlement
 // already declares.
 func needsNvidiaCDI(appCfg *appconfig.AppConfig) bool {
-	// An explicit GPU entitlement attempts NVIDIA CDI/CSV provisioning on every
-	// board, as it did before this change — including the warnings applyNvidiaCDI
-	// logs when the host has no NVIDIA provisioning at all, which are the point
-	// of asking for a GPU that isn't there.
+	// An explicit GPU entitlement attempts NVIDIA CDI/CSV provisioning wherever
+	// the GPU may be NVIDIA's — including the warnings applyNvidiaCDI logs when
+	// the host has no GPU at all, which are the point of asking for a GPU that
+	// isn't there. A host whose GPU is another vendor's is served by that grant.
 	if appCfg.HasEntitlement(appconfig.EntitlementGPU) {
-		return true
+		return hostHasNVIDIAGPU()
 	}
 	// A display entitlement only implies NVIDIA userspace on a Jetson. Gating on
 	// the same board check applyDisplay uses for NVIDIA_DRIVER_CAPABILITIES keeps
@@ -3634,13 +3814,15 @@ var startPostStartHookCommand = func(argv []string) (func() error, error) {
 		return nil, errors.New("postStart hook argv is empty")
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
+	oomscore.ResetChild(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	return cmd.Wait, nil
 }
 
-func (c *Client) startPostStartAgentHook(command, appName string) bool {
+// caller identifies who asked for the start, for the audit record.
+func (c *Client) startPostStartAgentHook(command, appName string, caller ...zap.Field) bool {
 	if command == "" {
 		return false
 	}
@@ -3670,25 +3852,27 @@ func (c *Client) startPostStartAgentHook(command, appName string) bool {
 			zap.String("configured_command", command),
 		)
 	}
+	// Audit (WDY-4398): this runs as root on the host, so record it like a
+	// host shell session. The command is logged as sent, before expansion:
+	// expanded agent environment values may hold secrets.
+	audit := append([]zap.Field{zap.String("app_name", appName), zap.String("command", command)}, caller...)
 	wait, err := startPostStartHookCommand(argv)
 	if err != nil {
-		c.logger.Warn("Failed to start postStart agent hook",
-			zap.String("app_name", appName),
-			zap.Error(err),
-		)
+		c.logger.Warn("post-start host command not started", append(audit, zap.Error(err))...)
 		return false
 	}
+	c.logger.Info("post-start host command started", audit...)
 	go func() {
-		if err := wait(); err != nil {
-			c.logger.Warn("postStart agent hook exited with error",
-				zap.String("app_name", appName),
-				zap.Error(err),
-			)
+		err := wait()
+		code := 0
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		} else if err != nil {
+			code = -1
 		}
+		c.logger.Info("post-start host command exited", append(audit, zap.Int("exit_code", code), zap.Error(err))...)
 	}()
-	c.logger.Info("Started postStart agent hook",
-		zap.String("app_name", appName),
-	)
 	return true
 }
 
@@ -3908,6 +4092,11 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 		),
 	)
 	if err != nil {
+		// The container is gone for good. Recreated, it keeps its ID and
+		// labels, and so its camera shares.
+		if sharesCamera(info.Labels) {
+			c.removeCameraShares(ctr.ID())
+		}
 		return fmt.Errorf("recreating container: %w", err)
 	}
 
@@ -3927,7 +4116,19 @@ var _ services.GroupRestarter = (*Client)(nil)
 // restart through RestartGroup instead of an independent StartContainer, which
 // would leave a secondary attached to the primary's now-dead namespace.
 func (c *Client) GroupRestartAppID(ctx context.Context, appName string) (string, bool) {
-	appID, svcName, err := ParseContainerName(appName)
+	// Underscores are valid in app IDs, so a container name alone cannot
+	// distinguish a service from a single-container app. Use its persisted
+	// ownership and require those labels to reconstruct this exact name.
+	ctx = c.withNamespace(ctx)
+	ctr, err := c.client.LoadContainer(ctx, appName)
+	if err != nil {
+		return "", false
+	}
+	labels, err := ctr.Labels(ctx)
+	if err != nil {
+		return "", false
+	}
+	appID, svcName, err := containerOwnerFromLabels(appName, labels)
 	if err != nil || svcName == "" {
 		return "", false
 	}
@@ -4150,6 +4351,11 @@ func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, pr
 		),
 	)
 	if err != nil {
+		// As in recreateContainer: only a container gone for good loses its
+		// camera shares.
+		if sharesCamera(info.Labels) {
+			c.removeCameraShares(name)
+		}
 		return fmt.Errorf("recreating container with refreshed namespaces: %w", err)
 	}
 	return nil
@@ -4276,6 +4482,14 @@ func (c *Client) streamOutput(
 
 	if taskExited {
 		c.withTaskOutputOwner(appName, outputOwner, func() {
+			// The task ended on its own (or was stopped): let go of its mount
+			// namespace now, not on the next start's path, where closing a
+			// dead container's last reference costs milliseconds. Run only
+			// while this run is current, under the container's lifecycle lock,
+			// so a replacement run's cover is never let go of.
+			if outputOwner != nil && outputOwner.cameraShared {
+				c.releaseCameraShares(appName)
+			}
 			recCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			c.recordContainerExit(recCtx, appName, int32(code), classifyExit(code, taskOOMKilled(recCtx, task)), exitedAt)
@@ -4477,6 +4691,10 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 	task, err := container.Task(ctx, nil)
 	if err != nil {
 		if errdefs.IsNotFound(err) {
+			// No task: a namespace held for its last run, if any, goes too.
+			if sharesCamera(labels) {
+				c.releaseCameraShares(containerID)
+			}
 			if _, meshApp := findMeshEntitlement(parseEntitlementsFromAnnotations(labels)); meshApp && !releasedSandbox {
 				if err := c.CNIDel(ctx, owner, containerID, networkSandboxPath(containerID)); err != nil {
 					return errors.Join(clearSandboxErr, err)
@@ -4535,16 +4753,21 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 	}
 
 	// Ordinary apps receive group-wide TERM and bounded escalation so no
-	// descendant retains devices/ports (WDY-1818). NPU apps must instead let
-	// their owner release SDK resources before descendants exit.
+	// descendant retains devices/ports. FastRPC NPU apps must instead let their
+	// owner release SDK resources before descendants exit.
 	var stopErr error
-	if entitlementsContain(parseEntitlementsFromAnnotations(labels), appconfig.EntitlementNPU) {
+	if entitlementsContain(parseEntitlementsFromAnnotations(labels), appconfig.EntitlementNPU) && specMayUseFastRPC(spec) {
 		stopErr = c.terminateNPUTask(ctx, task, containerID)
 	} else {
 		stopErr = c.terminateTask(ctx, task, containerID, syscall.SIGTERM, stopGracePeriod, killWaitTimeout)
 	}
 	if stopErr != nil {
 		return errors.Join(clearSandboxErr, stopErr)
+	}
+	// The task is gone: let go of the mount namespace its start's cover took.
+	// A failed stop returned above, so a task still running keeps it.
+	if sharesCamera(labels) {
+		c.releaseCameraShares(containerID)
 	}
 
 	if c.proxyManager != nil {
@@ -4888,7 +5111,16 @@ func (c *Client) deleteOne(ctx context.Context, ctr containerd.Container, wantIm
 		}
 	}
 	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
+		if errdefs.IsNotFound(err) && sharesCamera(persistedLabels) {
+			// Deleted meanwhile by someone else: its shares still go.
+			c.removeCameraShares(ctr.ID())
+		}
 		return "", fmt.Errorf("deleting container %q: %w", ctr.ID(), err)
+	}
+	// Every delete removes a sharing container's shares here, without waiting
+	// for its nodes to go; a sync would otherwise keep them for a minute.
+	if sharesCamera(persistedLabels) {
+		c.removeCameraShares(ctr.ID())
 	}
 	c.forgetTaskOutput(ctr.ID(), nil)
 	if c.proxyManager != nil {
@@ -5440,7 +5672,9 @@ func (c *Client) ListContainers(ctx context.Context) ([]*agentpb.AppContainer, e
 	var order []string
 
 	for _, ctr := range ctrs {
-		info, err := ctr.Info(ctx)
+		// Containers already fetched these records for this enumeration. Keep
+		// its metadata snapshot and still query each task's live status below.
+		info, err := ctr.Info(ctx, containerd.WithoutRefreshedMetadata)
 		if err != nil {
 			c.logger.Warn("Failed to get container info", zap.String("id", ctr.ID()), zap.Error(err))
 			continue

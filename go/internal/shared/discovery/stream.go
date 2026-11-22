@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/netip"
 	"slices"
@@ -14,6 +15,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
+
+// ErrLocalNetworkDenied means the platform denied the app permission to browse.
+var ErrLocalNetworkDenied = errors.New("local network access denied")
 
 // LANEventKind classifies a LANEvent emitted by a streaming LAN discovery scan.
 type LANEventKind int
@@ -70,7 +74,9 @@ type StreamOptions struct {
 	UseCache bool      // emit cached entries and persist discoveries
 	Prober   LANProber // nil = no probing (mDNS-only confirmation)
 	Exclude  LANFilter // nil = nothing is excluded
-	// OnBackendError, when non-nil, is called at most once, with the platform
+	// A definitive local network permission denial is always reported and
+	// waits for user action instead of restarting the backend.
+	// Otherwise OnBackendError, when non-nil, is called at most once, with the platform
 	// mDNS backend's last error, when the session never listened: the backend
 	// was down as the session ended (every restart failed, or it was waiting
 	// to retry) and no attempt had browsed for backendListenedAfter. A backend
@@ -185,13 +191,25 @@ var collectSettle = 500 * time.Millisecond
 // confirmed *something*: arming it on an empty cache would conclude an empty
 // scan long before mDNS has had a chance to answer.
 func CollectLAN(ctx context.Context, opts StreamOptions, timeout time.Duration) ([]models.LANDevice, error) {
+	return collectLAN(ctx, opts, timeout, true)
+}
+
+// CollectLANUntilTimeout collects confirmed LAN sightings for the entire
+// bounded window, without settling when an unrelated device answers first.
+// Name resolvers need this window to observe delayed conflicting name claims.
+// Cache-only rows remain excluded, and retracted sightings are removed.
+func CollectLANUntilTimeout(ctx context.Context, opts StreamOptions, timeout time.Duration) ([]models.LANDevice, error) {
+	return collectLAN(ctx, opts, timeout, false)
+}
+
+func collectLAN(ctx context.Context, opts StreamOptions, timeout time.Duration, batch bool) ([]models.LANDevice, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	out := make(chan LANEvent, streamEventBuffer)
 	go func() {
 		defer close(out)
-		runLANStream(sessionCtx, opts, out, true)
+		runLANStream(sessionCtx, opts, out, batch)
 	}()
 
 	devices := make(map[string]models.LANDevice)
@@ -526,6 +544,11 @@ func (s *lanStream) runBackend() {
 		err := lanBackendFn(s.ctx, wendyServiceType, emit)
 		if err == nil || s.ctx.Err() != nil {
 			return // browsed until the session ended (or stopped cleanly)
+		}
+		if errors.Is(err, ErrLocalNetworkDenied) {
+			// Time spent waiting for a privacy decision is not time spent listening.
+			s.reportNeverListened(false, err)
+			return
 		}
 		if time.Since(start) >= backendListenedAfter {
 			listened = true
@@ -1265,6 +1288,7 @@ func mdnsFieldsChanged(old, updated models.LANDevice) bool {
 		old.AssetID != updated.AssetID ||
 		old.OrgID != updated.OrgID ||
 		old.MeshName != updated.MeshName ||
+		old.CloudName != updated.CloudName ||
 		old.DeviceType != updated.DeviceType ||
 		old.NetworkInterface != updated.NetworkInterface
 }

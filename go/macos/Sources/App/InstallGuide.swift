@@ -5,6 +5,7 @@
         case pi5 = "raspberry-pi-5"
         case pi4 = "raspberry-pi-4"
         case pi3 = "raspberry-pi-3"
+        case orangePi5Pro = "orange-pi-5-pro"
         case orinNano = "jetson-orin-nano"
         case agxOrin = "jetson-agx-orin"
         case thor = "jetson-agx-thor"
@@ -18,6 +19,7 @@
             case .pi5: "Raspberry Pi 5"
             case .pi4: "Raspberry Pi 4"
             case .pi3: "Raspberry Pi 3"
+            case .orangePi5Pro: "Orange Pi 5 Pro"
             case .orinNano: "Jetson Orin Nano developer kit"
             case .agxOrin: "Jetson AGX Orin developer kit"
             case .thor: "Jetson AGX Thor developer kit"
@@ -29,7 +31,7 @@
         }
         var methods: [InstallMethod] {
             switch self {
-            case .pi3, .pi4: [.sd]
+            case .pi3, .pi4, .orangePi5Pro: [.sd]
             case .pi5: [.sd, .nvme]
             case .orinNano: [.recoveryNVMe, .rootfsNVMe, .rootfsSD]
             case .agxOrin: [.recoveryNVMe, .recoveryEMMC, .rootfsNVMe]
@@ -82,8 +84,10 @@
             // the interactive CLI. Never add --force or choose the first host disk.
             return args
         }
-        var edlPole: String { board == .iq8275 ? "S2-8" : "SW2-3" }
-        var edlSwitchNumber: String { board == .iq8275 ? "8" : "3" }
+        // IQ-8275 EDL uses SW2-3 in Qualcomm's current flashing guide:
+        // https://dragonwingdocs.qualcomm.com/Linux/devices/iq8275-evk/update-software/flash-using-qualcomm-launcher
+        var edlPole: String { "DIP switch 3" }
+        var edlSwitchNumber: String { "3" }
         var eraseScope: String {
             if method.isMedia {
                 return
@@ -141,7 +145,7 @@
             case .iq8275, .iq9075:
                 return [
                     "Power off the EVK. Connect its USB0 USB-C port to your Mac using a data cable.",
-                    "Find \(edlPole) and move only that pole toward the switch bank's printed ON marking. Leave the other switches unchanged.",
+                    "Find the four DIP switches numbered 1–4 in the MODE bank. Move only switch 3 toward the printed ON marking. Leave switches 1, 2 and 4 unchanged.",
                     "Power on the board. A blank display in EDL is expected. The switch stays on until you move it back.",
                 ]
             case .unoQ:
@@ -214,6 +218,7 @@
             let path: String
             switch board {
             case .pi3, .pi4, .pi5: path = "installation/wendyos-raspberry-pi-5"
+            case .orangePi5Pro: path = "installation/wendyos-orange-pi-5-pro"
             case .orinNano, .agxOrin: path = "installation/wendyos-nvidia-jetson-orin-nano"
             case .thor: path = "installation/wendyos-nvidia-jetson-agx-thor"
             default: path = "advanced/clients/wendy-cli/commands/install"
