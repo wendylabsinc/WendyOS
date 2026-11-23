@@ -88,6 +88,8 @@ func newDeviceCmd() *cobra.Command {
 		newDeviceShellCmd(),
 		newDeprecatedDeviceVersionCmd(),
 		newDeviceUnpinCmd(),
+		newDeviceAccessCmd(),
+		newDeviceKeysCmd(),
 		newDeviceBuildHostCmd(),
 		newRemovedDeviceDefaultCmd("set-default"),
 		newRemovedDeviceDefaultCmd("get-default"),
