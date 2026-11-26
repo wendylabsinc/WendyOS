@@ -26,6 +26,10 @@ func TestInstallPlanRoutesAndValidatesBeforeWriting(t *testing.T) {
 		{name: "new Orange Pi needs a target", opts: onboarding.Options{DeviceType: "orange-pi-5-pro"}, artifact: deviceVersion{Path: "opi.wic", SizeBytes: 1024}, method: "removable-media"},
 		{name: "unplanned board", opts: onboarding.Options{DeviceType: "future-board"}, wantErr: "does not yet cover"},
 		{name: "Orin defaults to recovery", opts: onboarding.Options{DeviceType: orinNanoDeviceType, Carrier: "developer-kit"}, artifact: recovery, method: "usb-recovery"},
+		{name: "Go2 defaults to NVMe USB recovery", opts: onboarding.Options{DeviceType: go2DeviceType}, artifact: recovery, method: "usb-recovery"},
+		{name: "Go2 rejects developer kit carrier", opts: onboarding.Options{DeviceType: go2DeviceType, Carrier: "developer-kit"}, wantErr: "Go2 EDU expansion dock"},
+		{name: "Go2 rejects rootfs-only", opts: onboarding.Options{DeviceType: go2DeviceType, RootfsOnly: true}, wantErr: "USB recovery"},
+		{name: "Go2 rejects SD", opts: onboarding.Options{DeviceType: go2DeviceType, Storage: "sd"}, wantErr: "NVMe only"},
 		{name: "Orin rootfs explicit", opts: onboarding.Options{DeviceType: orinNanoDeviceType, Carrier: "developer-kit", RootfsOnly: true, Drive: "/dev/test-disk"}, artifact: recovery, method: "rootfs-only"},
 		{name: "no generic custom carrier image", opts: onboarding.Options{DeviceType: orinNanoDeviceType, Carrier: "custom"}, wantErr: "vendor"},
 		{name: "no assumed carrier", opts: onboarding.Options{DeviceType: orinNanoDeviceType}, wantErr: "carrier"},
@@ -55,6 +59,9 @@ func TestInstallPlanRoutesAndValidatesBeforeWriting(t *testing.T) {
 			}
 			if p.Method != tc.method || p.Version != release {
 				t.Fatalf("unexpected plan: %+v", p)
+			}
+			if p.DeviceType == go2DeviceType && (p.Storage != "nvme" || !strings.Contains(strings.Join(p.Requirements, " "), "recessed recovery button")) {
+				t.Fatalf("unexpected Go2 recovery plan: %+v", p)
 			}
 			if p.Method != "usb-recovery" && tc.opts.Drive == "" {
 				if len(p.Command) != 0 {
