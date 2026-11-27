@@ -7,6 +7,44 @@ extension HTTPAppFixture {
         let description: String
     }
 
+    actor VolumeCleanup {
+        let name: String
+        private var ownedBytes: Int64 = 0
+        private var ambiguity: String?
+
+        init(name: String) { self.name = name }
+
+        func retain(_ reason: String) {
+            ambiguity = ambiguity ?? reason
+        }
+
+        func confirmFreshWrite(_ count: Int) {
+            ownedBytes = Int64(count)
+        }
+
+        func checkInventory(_ rows: [Volume], owner: String, route: String, minimumSize: Int) {
+            let matches = rows.filter { $0.name == name }
+            guard matches.count == 1, matches[0].usedBy == [owner] else {
+                let reason =
+                    "\(route) expected owner \(owner) for \(name), observed \(matches.map(\.usedBy))"
+                retain(reason)
+                Issue.record("\(reason)")
+                return
+            }
+            #expect(matches[0].sizeBytes >= Int64(minimumSize))
+        }
+
+        func requireOwnedContents(size: Int64) throws {
+            if let ambiguity { throw UnverifiedVolume(description: ambiguity) }
+            guard size == ownedBytes else {
+                throw UnverifiedVolume(
+                    description:
+                        "Residual \(name) contains \(size) bytes, but the fixture confirmed \(ownedBytes)"
+                )
+            }
+        }
+    }
+
     struct Volume: Decodable, Sendable {
         let name: String
         let path: String
@@ -34,15 +72,14 @@ extension HTTPAppFixture {
 
     func cleanVolume(
         _ cli: WendyE2ESession,
-        name: String,
+        volume: VolumeCleanup,
         initialApps: [App],
-        initialVolumes: [Volume],
-        ownershipError: UnverifiedVolume?
+        initialVolumes: [Volume]
     ) async throws {
+        let name = volume.name
         let remaining = try await volumes(cli)
         let matches = remaining.filter { $0.name == name }
         if !matches.isEmpty {
-            if let ownershipError { throw ownershipError }
             let apps = try await inventory(cli)
             try #require(
                 apps.sorted { $0.name < $1.name } == initialApps.sorted { $0.name < $1.name }
@@ -51,6 +88,7 @@ extension HTTPAppFixture {
                 matches.count == 1 && matches[0].usedBy.isEmpty,
                 "Residual volume has ambiguous ownership: \(name)"
             )
+            try await volume.requireOwnedContents(size: matches[0].sizeBytes)
             try await cli.sh("\(command) device volumes remove '\(name)' --force")
         }
         // Other apps may write to their own data while the test runs.
@@ -145,20 +183,30 @@ extension HTTPAppFixture {
 
     func writeFreshRecord(_ cli: WendyE2ESession, process: Response) async throws -> Data {
         try #require(process.version == "1.0.0")
-        let prior = try await record(cli, process: process)
-        guard prior == nil else {
-            throw UnverifiedVolume(description: "Fresh mount for \(app) already contains a record")
+        let volume = try #require(volume)
+        do {
+            let prior = try await record(cli, process: process)
+            try #require(prior == nil, "Fresh mount for \(app) already contains a record")
+            let value = UUID().uuidString
+            let bytes = Data(value.utf8)
+            let written = try await record(cli, process: process, writing: value)
+            try #require(written == bytes)
+            try await requireRecord(cli, process: process, bytes: bytes)
+            await volume.confirmFreshWrite(bytes.count)
+            return bytes
+        } catch {
+            await volume.retain("Fresh record and fixture write unverified: \(error)")
+            throw error
         }
-        let value = UUID().uuidString
-        let bytes = Data(value.utf8)
-        let written = try await record(cli, process: process, writing: value)
-        try #require(written == bytes)
-        try await requireRecord(cli, process: process, bytes: bytes)
-        return bytes
     }
 
     func requireRecord(_ cli: WendyE2ESession, process: Response, bytes: Data) async throws {
-        let stored = try await record(cli, process: process)
-        try #require(stored == bytes)
+        do {
+            let stored = try await record(cli, process: process)
+            try #require(stored == bytes)
+        } catch {
+            await volume?.retain("Stored record unverified: \(error)")
+            throw error
+        }
     }
 }

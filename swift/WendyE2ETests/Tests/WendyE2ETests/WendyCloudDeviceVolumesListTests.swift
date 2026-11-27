@@ -99,29 +99,36 @@ struct `'wendy cloud device volumes list'` {
     @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
     func `lists the same populated volume and owning app as the LAN device`() async throws {
         try await HTTPAppFixture.withPersistedApp { app, cli, observer, target in
-            let name = try #require(app.volumeName)
+            let volume = try #require(app.volume)
             let process = try await app.response(cli)
             let bytes = try await app.writeFreshRecord(cli, process: process)
-            let lan = try await app.volumes(cli)
-            let result = try await LocalCLIAssertions.run(
-                observer,
-                ["cloud", "device", "volumes", "list"] + target.flags,
-                exit: 0
-            )
-            CloudReferenceFixture.deviceRoute(result, target: target)
-            let cloud = try JSONDecoder().decode(
-                [HTTPAppFixture.Volume].self,
-                from: Data(result.stdout.utf8)
-            )
-            for inventory in [lan, cloud] {
-                let matches = inventory.filter { $0.name == name }
-                guard matches.count == 1, matches[0].usedBy == [app.app] else {
-                    throw HTTPAppFixture.UnverifiedVolume(
-                        description:
-                            "Volume \(name) expected owner \(app.app), observed \(matches.map(\.usedBy))"
-                    )
-                }
-                #expect(matches[0].sizeBytes >= Int64(bytes.count))
+            do {
+                let lan = try await app.volumes(cli)
+                await volume.checkInventory(
+                    lan,
+                    owner: app.app,
+                    route: "LAN",
+                    minimumSize: bytes.count
+                )
+                let result = try await LocalCLIAssertions.run(
+                    observer,
+                    ["cloud", "device", "volumes", "list"] + target.flags,
+                    exit: 0
+                )
+                CloudReferenceFixture.deviceRoute(result, target: target)
+                let cloud = try JSONDecoder().decode(
+                    [HTTPAppFixture.Volume].self,
+                    from: Data(result.stdout.utf8)
+                )
+                await volume.checkInventory(
+                    cloud,
+                    owner: app.app,
+                    route: "Cloud",
+                    minimumSize: bytes.count
+                )
+            } catch {
+                await volume.retain("Active volume inventory unverified: \(error)")
+                throw error
             }
         }
     }

@@ -9,7 +9,7 @@ struct HTTPAppFixture: Sendable {
     let app = "e2e-" + UUID().uuidString.lowercased()
     let port = Int.random(in: 30_000...49_999)
     let device: String
-    let volumeName: String?
+    let volume: VolumeCleanup?
     let mode: ProjectMode
 
     enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose }
@@ -23,7 +23,7 @@ struct HTTPAppFixture: Sendable {
     init(device: String, mode: ProjectMode, persistedData: Bool = false) throws {
         self.device = try Self.requireLANDevice(device)
         self.mode = mode
-        volumeName = persistedData ? app + "-data" : nil
+        volume = persistedData ? VolumeCleanup(name: app + "-data") : nil
     }
 
     static func requireLANDevice(_ device: String?) throws -> String {
@@ -166,11 +166,11 @@ struct HTTPAppFixture: Sendable {
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })
         var initialVolumes: [Volume]?
-        if let volume = fixture.volumeName {
+        if let name = fixture.volume?.name {
             let volumes = try await fixture.volumes(cli)
             try #require(
-                !volumes.contains { $0.name == volume },
-                "Volume already exists: \(volume)"
+                !volumes.contains { $0.name == name },
+                "Volume already exists: \(name)"
             )
             try #require(!before.contains { $0.httpPort == fixture.port })
             initialVolumes = volumes
@@ -208,18 +208,17 @@ struct HTTPAppFixture: Sendable {
             Issue.record("HTTP fixture cleanup failed for \(fixture.app): \(error)")
             primaryError = primaryError ?? error
         }
-        if let volume = fixture.volumeName, let initialVolumes {
+        if let volume = fixture.volume, let initialVolumes {
             do {
                 try await fixture.cleanVolume(
                     cli,
-                    name: volume,
+                    volume: volume,
                     initialApps: before,
-                    initialVolumes: initialVolumes,
-                    ownershipError: primaryError as? UnverifiedVolume
+                    initialVolumes: initialVolumes
                 )
             } catch {
                 Issue.record(
-                    "Verify residual volume \(volume) for \(fixture.app) on \(device): \(error)"
+                    "Verify residual volume \(volume.name) for \(fixture.app) on \(device): \(error)"
                 )
                 primaryError = primaryError ?? error
             }
@@ -380,7 +379,7 @@ struct HTTPAppFixture: Sendable {
         var entitlements: [[String: Any]] = [
             ["type": "network", "mode": "host"], ["type": "http", "port": port],
         ]
-        if let volumeName {
+        if let volumeName = volume?.name {
             entitlements.append(["type": "persist", "name": volumeName, "path": "/data"])
         }
         let config: [String: Any] = [
