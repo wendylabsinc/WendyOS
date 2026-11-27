@@ -51,23 +51,19 @@ enum CloudReferenceFixture {
         return target
     }
 
-    static func scenario(cliRole: CLIAndAgentScenario.CLIRole = .cli) throws -> CLIAndAgentScenario
-    {
+    static func scenario() throws -> CLIAndAgentScenario {
         try #require(
             WendyE2EEnvironment.isolation == .perTest,
             "Live credentials require per-test isolation"
         )
-        return CLIAndAgentScenario(
-            cliRole: cliRole,
-            after: { cli, _ in
-                // These are scenario-owned paths. Do not leave copied live credentials
-                // in test homes or recorded evidence, even after a failed assertion.
-                try await cli.sh(
-                    posix: "rm -rf \"$HOME/.wendy\" && rm -f .cloud-reference-before.json",
-                    power:
-                        "if (Test-Path '../.wendy') { Remove-Item -Recurse -Force '../.wendy' -ErrorAction Stop }; if (Test-Path '.cloud-reference-before.json') { Remove-Item -Force '.cloud-reference-before.json' -ErrorAction Stop }"
-                )
-            }
+        return CLIAndAgentScenario(after: { cli, _ in try await cleanUp(cli) })
+    }
+
+    static func cleanUp(_ cli: WendyE2ESession) async throws {
+        try await cli.sh(
+            posix: "rm -rf \"$HOME/.wendy\" && rm -f .cloud-reference-before.json",
+            power:
+                "if (Test-Path '../.wendy') { Remove-Item -Recurse -Force '../.wendy' -ErrorAction Stop }; if (Test-Path '.cloud-reference-before.json') { Remove-Item -Force '.cloud-reference-before.json' -ErrorAction Stop }"
         )
     }
 
@@ -205,9 +201,9 @@ enum CloudReferenceFixture {
         let matches = rows.filter { $0["id"] as? String == target.asset }
         try #require(matches.count == 1, "the explicit Cloud fixture asset must be present")
         let row = try #require(matches.first)
-        #expect(row["name"] as? String == target.name)
-        #expect(row["pkiDeviceName"] as? String == target.pkiName)
-        #expect(row["selector"] as? String == target.selector)
+        try #require(row["name"] as? String == target.name)
+        try #require(row["pkiDeviceName"] as? String == target.pkiName)
+        try #require(row["selector"] as? String == target.selector)
     }
 
     // Fixture expectations are independent of discovery rows and sibling CLI

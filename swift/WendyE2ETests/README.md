@@ -109,7 +109,8 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
 
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures
 from `.github/ci-tests/http-app-loop`. Select an explicit WendyOS device and
-an isolated CLI HOME. This fixture accepts plain dotted LAN hostnames or IPv4
+per-test isolation. Supply a dedicated single-account auth fixture without refresh
+or registry credentials before starting the runner. This fixture accepts plain dotted LAN hostnames or IPv4
 addresses only; it rejects cloud/provider/VM/socket selectors, explicit ports,
 credentials and unsupported IPv6 forms before scenario setup or inventory.
 The CLI host needs Python 3, curl, and OpenSSL. Before
@@ -158,6 +159,7 @@ To observe a running app from a separate Cloud CLI home, enable both
 `WENDY_E2E_HTTP_APP` and `WENDY_E2E_CLOUD_READ_ONLY`, supply the enrolled-device
 fixture described below, and select `lists a running HTTP app deployed over LAN`.
 The reserved LAN address must already be pinned to the Cloud asset's principal.
+The LAN CLI and Cloud observer share one scenario recording and coverage interval.
 The Cloud-selected inventory must identify the deployed app, running state and
 HTTP port. The command recording shows which transport the CLI selected.
 

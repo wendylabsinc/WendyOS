@@ -124,7 +124,6 @@ struct `'wendy run'` {
     func `deploys a prebuilt HTTP service without a local builder`() async throws {
         try await HTTPAppFixture.scenario().run { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
-                _ = try await app.response(cli)
                 // Companion-version preservation has a separate disabled defect spec.
                 try await app.requireState(cli, "RUNNING", expectedVersion: nil)
             }

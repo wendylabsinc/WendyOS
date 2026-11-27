@@ -133,7 +133,7 @@ struct `'wendy cloud device apps list'` {
         let lan = try HTTPAppFixture.scenario()
         let target = try CloudReferenceFixture.target()
         let address = try HTTPAppFixture.requireLANDevice(WendyE2EEnvironment.deviceAddress)
-        try await CloudReferenceFixture.scenario(cliRole: .cloudObserver).run { observer, _ in
+        try await lan.runWithCloudObserver { cli, observer in
             try await CloudReferenceFixture.prepare(observer, target: target)
             try await CloudReferenceFixture.requireLANBinding(
                 observer,
@@ -142,15 +142,13 @@ struct `'wendy cloud device apps list'` {
             )
             let rows = try await CloudReferenceFixture.roster(observer, target: target, all: false)
             try CloudReferenceFixture.selected(rows, target: target)
-            try await lan.run { cli, _ in
-                try await HTTPAppFixture.withComposeApp(cli: cli) { app in
-                    let result = try await list(observer, target: target)
-                    let inventory = try JSONDecoder().decode(
-                        [HTTPAppFixture.App].self,
-                        from: Data(result.stdout.utf8)
-                    )
-                    try app.requireState(inventory, "RUNNING", expectedVersion: nil)
-                }
+            try await HTTPAppFixture.withComposeApp(cli: cli) { app in
+                let result = try await list(observer, target: target)
+                let inventory = try JSONDecoder().decode(
+                    [HTTPAppFixture.App].self,
+                    from: Data(result.stdout.utf8)
+                )
+                try app.requireState(inventory, "RUNNING", expectedVersion: nil)
             }
             try await CloudReferenceFixture.preserved(observer)
         }

@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import WendyE2ETesting
 
 final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
@@ -7,14 +8,10 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     typealias Hook =
         @Sendable (_ cli: WendyE2ESession, _ agent: WendyE2ESession) async throws -> Void
 
-    enum CLIRole: String { case cli, cloudObserver }
-
     init(
-        cliRole: CLIRole = .cli,
         before: Hook? = nil,
         after: Hook? = nil
     ) {
-        self.cliRole = cliRole
         self.before = before
         self.after = after
     }
@@ -73,9 +70,53 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         return result!
     }
 
+    func runWithCloudObserver(
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        _ body: @Sendable (_ cli: WendyE2ESession, _ observer: WendyE2ESession) async throws -> Void
+    ) async throws {
+        try #require(WendyE2EEnvironment.isolation == .perTest && CloudReferenceFixture.enabled)
+        try await run(filePath: filePath, function: function, line: line) { cli, _ in
+            let home = try #require(cli.env["HOME"])
+            let testDirectory = Self.parentPath(Self.parentPath(home))
+            let sandbox = Self.roleSandbox(
+                role: "cloudObserver",
+                runDirectory: nil,
+                fallbackTestDirectory: testDirectory,
+                testName: "",
+                isolation: .perTest
+            )
+            // Keep the managed binary and per-test counters from the primary CLI.
+            let environment = cli.env.merging(
+                Self.roleEnvironment(sandbox: sandbox, binDirectory: nil, machineOS: cli.machine.os)
+            ) { _, observerValue in observerValue }
+            let observer = try await WendyE2ESession.begin(
+                for: cli.machine,
+                workingDirectory: sandbox.workingDirectory,
+                env: environment,
+                recorder: cli.recorder
+            )
+            var primaryError: (any Error)?
+            do {
+                try await Self.installCLIAuthFixture(into: observer)
+                try await body(cli, observer)
+            } catch { primaryError = error }
+            do { try await CloudReferenceFixture.cleanUp(observer) } catch {
+                Issue.record("Cloud observer cleanup failed: \(error)")
+                primaryError = primaryError ?? error
+            }
+            do { try await observer.end() } catch { primaryError = primaryError ?? error }
+            if let primaryError { throw primaryError }
+        }
+    }
+
+    private static var requiresLimitedAuth: Bool {
+        CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled || httpAppTestsEnabled
+    }
+
     // MARK: - Private
 
-    private let cliRole: CLIRole
     private let before: Hook?
     private let after: Hook?
 
@@ -87,14 +128,14 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         function: String,
         line: Int
     ) async throws -> (cli: WendyE2ESession, agent: WendyE2ESession) {
-        if authenticated && (CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled) {
+        if authenticated && Self.requiresLimitedAuth {
             guard isolation == .perTest, WendyE2EEnvironment.cliAuthConfigPath != nil else {
                 throw NSError(
                     domain: "CLIAndAgentScenario",
                     code: 1,
                     userInfo: [
                         NSLocalizedDescriptionKey:
-                            "Read-only hardware specs require per-test isolation and an explicit limited CLI auth fixture."
+                            "Hardware specs require per-test isolation and an explicit limited CLI auth fixture."
                     ]
                 )
             }
@@ -127,7 +168,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             let cliOS = cliMachine.os
             let agentOS = agentMachine.os
             let cliSandbox = Self.roleSandbox(
-                role: cliRole.rawValue,
+                role: "cli",
                 runDirectory: WendyE2EEnvironment.cliRunDirectory,
                 fallbackTestDirectory: fallbackTestDirectory,
                 testName: testDirectoryName,
@@ -252,7 +293,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
 
     private static func installCLIAuthFixture(into cli: WendyE2ESession) async throws {
         let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
-        if CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled {
+        if Self.requiresLimitedAuth {
             let repo = WendyE2EEnvironment.cliRepoDirectory ?? repositoryRootDirectoryURL().path
             let check = repo + "/swift/Scripts/E2EReadOnlyAuth.py"
             // Resolve the destination inside the sandbox. Check and copy as the original

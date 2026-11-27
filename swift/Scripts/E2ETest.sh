@@ -53,7 +53,7 @@ CLI_AUTH_CONFIG_PATH="$CLI_AUTH_CONFIG_EXPLICIT"
 CLI_DEVICE_CACHE_FIXTURE="${WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE:-}"
 CLI_DEVICE_CACHE_PATH=""
 LIMITED_AUTH=false
-if [[ "${WENDY_E2E_CLOUD_READ_ONLY:-}" == true || "${WENDY_E2E_LAN_READ_ONLY:-}" == true ]]; then
+if [[ "${WENDY_E2E_CLOUD_READ_ONLY:-}" == true || "${WENDY_E2E_LAN_READ_ONLY:-}" == true || "${WENDY_E2E_HTTP_APP:-}" == true ]]; then
   LIMITED_AUTH=true
 fi
 CLI_USER="${WENDY_E2E_CLI_USER:-}"
@@ -587,7 +587,7 @@ resolve_cli_auth_config_path() {
   fi
 
   if [[ "$LIMITED_AUTH" == true ]]; then
-    echo "ERROR: read-only hardware specs require an explicit limited --cli-auth-config fixture." >&2
+    echo "ERROR: hardware specs require an explicit limited --cli-auth-config fixture." >&2
     return 1
   fi
   if [[ -n "$CLI_ADDRESS" ]]; then
@@ -626,7 +626,7 @@ auth_config_path=$(shell_quote "$CLI_AUTH_CONFIG_PATH")
 wendy_path=$(shell_quote "$CLI_BIN_DIR/wendy")
 agent_address=$(shell_quote "$AGENT_ADDRESS")
 if [[ "$LIMITED_AUTH" == true && -n "\${WENDY_AGENT_SOCKET:-}" ]]; then
-  echo "ERROR: unset WENDY_AGENT_SOCKET for the read-only device preflight." >&2
+  echo "ERROR: unset WENDY_AGENT_SOCKET for the device preflight." >&2
   exit 1
 fi
 preflight_home="\${TMPDIR:-/tmp}/wendy-e2e-auth-preflight.\$\$"

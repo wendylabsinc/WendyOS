@@ -82,6 +82,7 @@ struct HTTPAppFixture: Sendable {
     }
 
     struct RunResult: Decodable, Sendable {
+        let device: String
         let app: String
         let status: String
         let readiness: String
@@ -225,6 +226,7 @@ struct HTTPAppFixture: Sendable {
     func response(
         _ cli: WendyE2ESession,
         endpoint: String? = nil,
+        resolve: String? = nil,
         retryStartup: Bool = true,
         expectedVersion: String = "1.0.0",
         timeoutSeconds: Int = 2
@@ -233,8 +235,9 @@ struct HTTPAppFixture: Sendable {
         let retry =
             retryStartup
             ? "--retry 20 --retry-delay 1 --retry-connrefused --retry-max-time 20" : "--retry 0"
+        let mapping = resolve.map { "--resolve " + Self.quote($0) } ?? ""
         let result = try await cli.sh(
-            "curl --fail --silent --show-error \(retry) --max-time \(timeoutSeconds) \(Self.quote(endpoint ?? url))"
+            "curl --noproxy '*' \(mapping) --fail --silent --show-error \(retry) --max-time \(timeoutSeconds) \(Self.quote(endpoint ?? url))"
         ) { result in
             try result.requireSuccess()
             return result
@@ -398,7 +401,7 @@ struct HTTPAppFixture: Sendable {
         ) { result in
             try #require(result.status.isSuccess)
             let output = try JSONDecoder().decode(RunResult.self, from: Data(result.stdout.utf8))
-            #expect(output.app == app)
+            try #require(output.app == app)
             #expect(output.status == (waitReady ? "ready" : "started"))
             #expect(output.readiness == (waitReady ? "passed" : "not_checked"))
             let endpoint = try #require(output.url)
@@ -406,8 +409,13 @@ struct HTTPAppFixture: Sendable {
                 try #require(output.endpoints == [.init(app: app, url: endpoint)])
             }
             let components = try #require(URLComponents(string: endpoint))
-            #expect(components.scheme == "http")
-            #expect(components.port == port)
+            let host = try #require(components.host)
+            try #require(components.port == port && endpoint == "http://\(host):\(port)")
+            let address = try await verifiedAddress(
+                cli,
+                reportedDevice: output.device,
+                urlHost: host
+            )
             if waitReady {
                 // Check the declared TCP readiness condition immediately. Retrying here
                 // would conceal a CLI that reports ready before the port accepts connections.
@@ -415,12 +423,55 @@ struct HTTPAppFixture: Sendable {
                     "python3 -c \(Self.quote("import socket; s=socket.socket(); s.settimeout(0.2); assert s.connect_ex((\(String(reflecting: device)), \(port))) == 0, 'CLI claimed readiness before declared TCP probe passed'"))"
                 )
             }
-            _ = try await response(
+            let reported = try await response(
                 cli,
                 endpoint: endpoint + "/ready",
+                resolve: "\(host):\(port):\(address)",
                 retryStartup: !waitReady,
                 expectedVersion: expectedVersion
             )
+            if mode == .prebuiltCompose {
+                let direct = try await response(
+                    cli,
+                    retryStartup: false,
+                    expectedVersion: expectedVersion
+                )
+                try #require(direct.instance == reported.instance)
+            }
+        }
+    }
+
+    private func verifiedAddress(
+        _ cli: WendyE2ESession,
+        reportedDevice: String,
+        urlHost: String
+    ) async throws -> String {
+        // Agent connections report a host or host:port. The entitlement URL may
+        // spell the same board as its IPv4 address or its DNS name.
+        let authority = reportedDevice.split(separator: ":", omittingEmptySubsequences: false)
+        try #require(authority.count == 1 || authority.count == 2)
+        if authority.count == 2 {
+            let agentPort = try #require(UInt16(authority[1]))
+            try #require(agentPort > 0)
+        }
+        func hostname(_ value: String) throws -> String {
+            try Self.requireLANDevice(value.hasSuffix(".") ? String(value.dropLast()) : value)
+        }
+        let agentHost = try hostname(String(authority[0]))
+        let httpHost = try hostname(urlHost)
+        let script = """
+            import socket, sys
+            def addresses(host):
+                return {row[4][0] for row in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)}
+            target, agent, http = map(addresses, sys.argv[1:])
+            if not (agent <= target and http <= target and agent & http):
+                sys.exit('detached device or HTTP host differs from selected LAN target')
+            print(sorted(agent & http)[0])
+            """
+        let args = [script, device, agentHost, httpHost].map(Self.quote).joined(separator: " ")
+        return try await cli.sh("python3 -I -c " + args) { result in
+            try result.requireSuccess()
+            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
