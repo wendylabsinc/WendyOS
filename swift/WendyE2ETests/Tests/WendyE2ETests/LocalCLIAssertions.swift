@@ -94,7 +94,7 @@ enum LocalCLIAssertions {
                 """,
             power: """
                 Get-ChildItem Env:WENDY* | Remove-Item
-                $env:WENDY_CONFIG_DIR = (Resolve-Path '../.wendy').Path
+                $env:WENDY_CONFIG_DIR = Join-Path $env:HOME '.wendy'
                 $env:WENDY_ANALYTICS = 'false'; $env:WENDY_NO_UPDATE_CHECK = '1'; $env:WENDY_SECRET_STORE = 'file'
                 $env:CI = '1'; $env:NO_COLOR = '1'
                 & \(powerCommand) @(\(powerArgs))

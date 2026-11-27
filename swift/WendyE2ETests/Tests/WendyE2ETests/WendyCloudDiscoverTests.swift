@@ -40,6 +40,18 @@ struct `'wendy cloud discover'` {
         let context = "device-access"
         try await CloudReferenceFixture.scenario().run { cli, _ in
             try await CloudReferenceFixture.prepare(cli, target: target, selectableAs: context)
+            let refused = try await LocalCLIAssertions.run(
+                cli,
+                ["cloud", "discover", "--json"],
+                exit: 1
+            )
+            try LocalCLIAssertions.error(
+                refused,
+                code: "error",
+                exit: 1,
+                message: "127.0.0.1:1 has no certificates or API token",
+                precedingLines: [LocalCLIAssertions.legacyDefaultDeviceNotice]
+            )
             _ = try await LocalCLIAssertions.run(cli, ["auth", "use", context], exit: 0)
             let rows = try await CloudReferenceFixture.roster(
                 cli,

@@ -245,10 +245,13 @@ device’s reserved LAN IP to check discovery and signed-out device info. Enable
 enabled, the tests also inspect the discovered LAN device using its existing
 principal binding. When the Cloud-selected device is reachable on the LAN, set
 `WENDY_E2E_CLOUD_LAN_ROUTE` to its expected route (for example
-`192.0.2.1:50052`) to validate the named LAN connection notice as well as the
-tunnel route. Use per-test isolation and a single-tenant auth fixture
+`192.0.2.1:50052`) to validate the notice for whichever route that call uses.
+A call that selects LAN does not exercise the broker relay. Use per-test isolation and a single-tenant auth fixture
 with a fresh access token, operator certificate and matching device pin.
-Exclude refresh and registry credentials before supplying the file to the runner.
+For either read-only opt-in, pass a dedicated limited file explicitly with
+`--cli-auth-config` or `WENDY_E2E_CLI_AUTH_CONFIG_PATH`. A signed-out-only
+run may supply an empty JSON object. Exclude refresh and registry credentials
+before supplying the file to the runner.
 
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or

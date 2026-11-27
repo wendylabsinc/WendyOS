@@ -225,7 +225,7 @@ struct `'wendy device info'` {
      */
     @Test
     func `'--device' reports an unreachable device`() async throws {
-        try await self.scenario.run(authenticated: false) { cli, _ in
+        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, _ in
             let host = "definitely-not-a-wendy-device.invalid"
             let result = try await LocalCLIAssertions.run(
                 cli,
@@ -376,7 +376,7 @@ struct `'wendy device info'` {
             let value = try #require(info[field] as? String, "Missing device info field \(field)")
             #expect(!value.isEmpty)
         }
-        #expect(info["hasGpu"] is Bool)
+        _ = try JSONDecoder().decode(DeviceInfoHardwareFlags.self, from: Data(stdout.utf8))
         // A saved osUpdate outcome can appear without an Agent release check.
         #expect(info["latestVersion"] == nil)
         #expect(info["updateAvailable"] == nil)
@@ -414,4 +414,11 @@ struct `'wendy device info'` {
         }
         return entries.joined(separator: ",")
     }
+}
+
+
+/// JSONDecoder distinguishes JSON booleans from numeric zero and one.
+struct DeviceInfoHardwareFlags: Decodable {
+    let hasGpu: Bool
+    let hasNpu: Bool
 }

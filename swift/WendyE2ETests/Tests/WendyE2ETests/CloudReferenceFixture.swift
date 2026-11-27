@@ -93,11 +93,6 @@ enum CloudReferenceFixture {
             expiry = datetime.datetime.fromisoformat(expiry_text.replace('Z', '+00:00'))
             remaining = (expiry - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
             assert remaining > 300, 'read-only fixture needs an access token valid for at least five more minutes; obtain a new Dev sign-in, never refresh a copied rotating token'
-            # A copied rotating handle can invalidate the original session. These
-            # read-only scenarios retain real access credentials, never refresh authority.
-            # AuthConfig uses refreshToken for both inline values and secret-store
-            # references; OAuthRefreshToken() has no separate reference field.
-            auth.pop('refreshToken', None)
             config['defaultDevice'] = 'unrelated-default.invalid'
             if context:
                 # Put the unrelated entry first so an implicit first-entry selection fails.
@@ -225,8 +220,7 @@ enum CloudReferenceFixture {
         #expect(info["deviceType"] as? String == target.deviceType)
         #expect(info["os"] as? String == target.os)
         #expect(info["cpuArchitecture"] as? String == target.architecture)
-        #expect(info["hasGpu"] is Bool)
-        #expect(info["hasNpu"] is Bool)
+        _ = try JSONDecoder().decode(DeviceInfoHardwareFlags.self, from: Data(result.stdout.utf8))
         let org = try #require(info["organization"] as? [String: Any])
         #expect(org["id"] as? String == target.tenant)
         return info

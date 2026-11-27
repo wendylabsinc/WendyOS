@@ -18,6 +18,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     func run<Result>(
         authenticated: Bool = true,
         useDeviceCache: Bool = false,
+        isolation: WendyE2EIsolation = WendyE2EEnvironment.isolation,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line,
@@ -26,6 +27,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         let (cli, agent) = try await self.setUp(
             authenticated: authenticated,
             useDeviceCache: useDeviceCache,
+            isolation: isolation,
             filePath: filePath,
             function: function,
             line: line
@@ -75,10 +77,23 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     private func setUp(
         authenticated: Bool,
         useDeviceCache: Bool,
+        isolation: WendyE2EIsolation,
         filePath: String,
         function: String,
         line: Int
     ) async throws -> (cli: WendyE2ESession, agent: WendyE2ESession) {
+        if authenticated && (CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled) {
+            guard isolation == .perTest, WendyE2EEnvironment.cliAuthConfigPath != nil else {
+                throw NSError(
+                    domain: "CLIAndAgentScenario",
+                    code: 1,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Read-only hardware specs require per-test isolation and an explicit limited CLI auth fixture."
+                    ]
+                )
+            }
+        }
         var cliSession: WendyE2ESession?
         var agentSession: WendyE2ESession?
 
@@ -99,7 +114,6 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 testName
             )
             let fallbackTestDirectory = testDirectoryURL.path
-            let isolation = WendyE2EEnvironment.isolation
             let resetDirectoriesOnFirstCommand =
                 isolation == .perRun
                 && !WendyE2EEnvironment.parallel
@@ -233,6 +247,17 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
 
     private static func installCLIAuthFixture(into cli: WendyE2ESession) async throws {
         let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
+        if CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled {
+            let repo = WendyE2EEnvironment.cliRepoDirectory ?? repositoryRootDirectoryURL().path
+            let check = repo + "/swift/Scripts/E2EReadOnlyAuth.py"
+            try await cli.sh(
+                posix:
+                    "python3 -I \(shellQuote(check)) \(shellQuote(source)) \"$HOME/.wendy/config.json\"",
+                power:
+                    "python -I \(powerShellQuote(check)) \(powerShellQuote(source)) (Join-Path $env:HOME '.wendy/config.json'); exit $LASTEXITCODE"
+            )
+            return
+        }
         try await cli.sh(
             posix: """
                 auth_config_source=

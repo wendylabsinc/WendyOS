@@ -49,7 +49,7 @@ def require_target_binding(auth_config, target):
     # cannot supply or replace this selected-name binding (dial_target.go).
 
 
-def prepare(cli, auth_config, target, fixture, output):
+def prepare(cli, auth_config, target, fixture, output, limited=False):
     started = time.monotonic()
     if os.environ.get("WENDY_AGENT_SOCKET"):
         raise ValueError("unset WENDY_AGENT_SOCKET when using an explicit device cache fixture")
@@ -72,7 +72,11 @@ def prepare(cli, auth_config, target, fixture, output):
     with tempfile.TemporaryDirectory(prefix="wendy-e2e-cache-preflight-") as home:
         config_dir = Path(home) / ".wendy"
         config_dir.mkdir(mode=0o700)
-        shutil.copyfile(auth_config, config_dir / "config.json")
+        if limited:
+            from E2EReadOnlyAuth import limited_auth
+            (config_dir / "config.json").write_bytes(limited_auth(auth_config))
+        else:
+            shutil.copyfile(auth_config, config_dir / "config.json")
         (config_dir / "config.json").chmod(0o600)
         if seed is not None:
             (config_dir / "devices.json").write_text(json.dumps(seed))
@@ -111,9 +115,10 @@ def main():
     parser.add_argument("--target", required=True)
     parser.add_argument("--fixture", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--limited-auth", action="store_true")
     args = parser.parse_args()
     try:
-        prepare(args.cli, args.auth_config, args.target, args.fixture, args.output)
+        prepare(args.cli, args.auth_config, args.target, args.fixture, args.output, args.limited_auth)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"ERROR: device cache fixture preflight failed: {error}", file=sys.stderr)
         return 1

@@ -52,6 +52,10 @@ CLI_AUTH_CONFIG_EXPLICIT="${WENDY_E2E_CLI_AUTH_CONFIG_PATH:-}"
 CLI_AUTH_CONFIG_PATH="$CLI_AUTH_CONFIG_EXPLICIT"
 CLI_DEVICE_CACHE_FIXTURE="${WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE:-}"
 CLI_DEVICE_CACHE_PATH=""
+LIMITED_AUTH=false
+if [[ "${WENDY_E2E_CLOUD_READ_ONLY:-}" == true || "${WENDY_E2E_LAN_READ_ONLY:-}" == true ]]; then
+  LIMITED_AUTH=true
+fi
 CLI_USER="${WENDY_E2E_CLI_USER:-}"
 CLI_ADDRESS="${WENDY_E2E_CLI_ADDRESS:-}"
 CLI_OS="${WENDY_E2E_CLI_OS:-}"
@@ -582,6 +586,10 @@ resolve_cli_auth_config_path() {
     return
   fi
 
+  if [[ "$LIMITED_AUTH" == true ]]; then
+    echo "ERROR: read-only hardware specs require an explicit limited --cli-auth-config fixture." >&2
+    return 1
+  fi
   if [[ -n "$CLI_ADDRESS" ]]; then
     run_cli_command 'printf "%s/.wendy/config.json" "$HOME"'
   else
@@ -595,6 +603,7 @@ preflight_cli_auth_fixture() {
     CLI_DEVICE_CACHE_PATH="$CLI_RUN_DIR/device-cache.json"
     local cache_command
     cache_command="python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")"
+    if [[ "$LIMITED_AUTH" == true ]]; then cache_command+=" --limited-auth"; fi
     if ! AGENT_INFO_JSON="$(run_cli_command "$cache_command")"; then
       echo "ERROR: CLI device cache fixture cannot validate $DEVICE_ADDRESS." >&2
       exit 1
@@ -606,7 +615,10 @@ preflight_cli_auth_fixture() {
 
   echo "==> Checking CLI auth fixture"
 
-  local command
+  local command copy_auth=cp
+  if [[ "$LIMITED_AUTH" == true ]]; then
+    copy_auth="python3 -I $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py")"
+  fi
   IFS= read -r -d '' command <<EOF || true
 set -euo pipefail
 
@@ -623,7 +635,7 @@ if [[ ! -f "\$auth_config_path" ]]; then
 fi
 
 mkdir -p "\$preflight_home/.wendy"
-cp "\$auth_config_path" "\$preflight_home/.wendy/config.json"
+$copy_auth "\$auth_config_path" "\$preflight_home/.wendy/config.json"
 HOME="\$preflight_home" "\$wendy_path" --json --device "\$agent_address" device info
 EOF
 
@@ -1226,7 +1238,11 @@ if [[ -z "$CLI_ADDRESS" ]]; then
     CLI_DEVICE_CACHE_FIXTURE="$(expand_local_path "$CLI_DEVICE_CACHE_FIXTURE")"
   fi
 fi
-prepare_managed_agent_auth_fixture
+if [[ "$LIMITED_AUTH" == true ]]; then
+  run_cli_command "python3 -I $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py") $(shell_quote "$CLI_AUTH_CONFIG_PATH")"
+else
+  prepare_managed_agent_auth_fixture
+fi
 
 build_cli
 if [[ "$MANAGED_AGENT" == "true" ]]; then
