@@ -106,6 +106,7 @@ extension HTTPAppFixture {
     }
 
     static func withPersistedApp(
+        brokerOnly: Bool = false,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line,
@@ -115,24 +116,16 @@ extension HTTPAppFixture {
             ) async throws -> Void
     ) async throws {
         let target = try CloudReferenceFixture.target()
-        let address = try requireLANDevice(WendyE2EEnvironment.deviceAddress)
         try await scenario().runWithCloudObserver(
             filePath: filePath,
             function: function,
             line: line
         ) { cli, observer in
-            try await CloudReferenceFixture.prepare(observer, target: target)
-            try await CloudReferenceFixture.requireLANBinding(
-                observer,
-                address: address,
-                target: target
-            )
-            let roster = try await CloudReferenceFixture.roster(
+            try await CloudReferenceFixture.prepareLANObserver(
                 observer,
                 target: target,
-                all: false
+                brokerOnly: brokerOnly
             )
-            try CloudReferenceFixture.selected(roster, target: target)
             try await withProject(
                 cli: cli,
                 imageMayBeImported: false,

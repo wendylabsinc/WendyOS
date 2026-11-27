@@ -96,9 +96,19 @@ struct `'wendy cloud device volumes list'` {
      volume. Each inventory identifies its owning app and accounts for at
      least the bytes that the app wrote.
      */
-    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    @Test(
+        .enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled),
+        .enabled(
+            if: CloudReferenceFixture.brokerHostSupported,
+            "Broker-only observation requires a local macOS CLI"
+        )
+    )
     func `lists the same populated volume and owning app as the LAN device`() async throws {
-        try await HTTPAppFixture.withPersistedApp { app, cli, observer, target in
+        try await HTTPAppFixture.withPersistedApp(brokerOnly: CloudReferenceFixture.brokerOnly) {
+            app,
+            cli,
+            observer,
+            target in
             let volume = try #require(app.volume)
             let process = try await app.response(cli)
             let bytes = try await app.writeFreshRecord(cli, process: process)
@@ -110,12 +120,12 @@ struct `'wendy cloud device volumes list'` {
                     route: "LAN",
                     minimumSize: bytes.count
                 )
-                let result = try await LocalCLIAssertions.run(
+                let result = try await CloudReferenceFixture.readDevice(
                     observer,
-                    ["cloud", "device", "volumes", "list"] + target.flags,
-                    exit: 0
+                    ["cloud", "device", "volumes", "list"],
+                    target: target,
+                    brokerOnly: CloudReferenceFixture.brokerOnly
                 )
-                CloudReferenceFixture.deviceRoute(result, target: target)
                 let cloud = try JSONDecoder().decode(
                     [HTTPAppFixture.Volume].self,
                     from: Data(result.stdout.utf8)

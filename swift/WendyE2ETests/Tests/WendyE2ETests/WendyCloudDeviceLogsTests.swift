@@ -101,12 +101,22 @@ struct `'wendy cloud device logs'` {
      another app writes to the same device. The two-batch tail excludes older
      requests and INFO output. When replay finishes, the process still serves HTTP.
      */
-    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    @Test(
+        .enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled),
+        .enabled(
+            if: CloudReferenceFixture.brokerHostSupported,
+            "Broker-only observation requires a local macOS CLI"
+        )
+    )
     func `replays recent errors from the selected HTTP app`() async throws {
         let scenario = try HTTPAppFixture.scenario()
         let target = try CloudReferenceFixture.target()
         try await scenario.runWithCloudObserver { cli, observer in
-            try await CloudReferenceFixture.prepareLANObserver(observer, target: target)
+            try await CloudReferenceFixture.prepareLANObserver(
+                observer,
+                target: target,
+                brokerOnly: CloudReferenceFixture.brokerOnly
+            )
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 // Read back each write before the next to produce distinct stored batches.
                 let early = try await app.response(cli)
@@ -124,15 +134,15 @@ struct `'wendy cloud device logs'` {
                 try await HTTPAppFixture.withComposeApp(cli: cli) { other in
                     let noise = try await other.response(cli)
                     _ = try await other.requireReplay(cli, containing: noise)
-                    let result = try await LocalCLIAssertions.run(
+                    let result = try await CloudReferenceFixture.readDevice(
                         observer,
                         [
                             "cloud", "device", "logs", "--app", app.app, "--level", "error",
                             "--tail", "2", "--no-follow",
-                        ] + target.flags,
-                        exit: 0
+                        ],
+                        target: target,
+                        brokerOnly: CloudReferenceFixture.brokerOnly
                     )
-                    CloudReferenceFixture.deviceRoute(result, target: target)
                     let entries = try HTTPAppFixture.decodeLogs(result.stdout)
                     let expectedMarkers = Set(
                         [middle, recent].map { "ERROR " + app.marker("stderr", $0) }

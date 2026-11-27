@@ -363,6 +363,25 @@ The LAN CLI and Cloud observer share one scenario recording and coverage interva
 The Cloud-selected inventory must identify the deployed app, running state and
 HTTP port. The command recording shows which transport the CLI selected.
 
+For a broker-only observer on a local Mac, also set
+`WENDY_E2E_CLOUD_BROKER_ONLY=true`. Select the same three populated reads
+with repeated filters:
+
+```sh
+--filter "lists a running HTTP app deployed over LAN" \
+--filter "replays recent errors from the selected HTTP app" \
+--filter "lists the same populated volume and owning app as the LAN device"
+```
+
+Before deployment the fixture verifies the process sandbox, the pinned target
+and the target's live Bonjour service port. This profile supports direct Agent
+ports 50051 and 50052 and their TLS successors (through 50053), and a Cloud
+endpoint on port 443. It requires a principal-bearing Bonjour advertisement.
+Only the populated observer command runs under the port restriction. Its exit
+status must be zero and its entire route output must be the selected device's
+tunnel notice. The ordinary fixture allows the CLI's usual LAN/tunnel race.
+Other CLI platforms explicitly skip the broker-only selection.
+
 The everyday update/log batch uses the same prebuilt service. Select the exact
 test-name filters `replays owned stdout`, `limits stored replay`,
 `keeps serving after output`, `redeploys changed HTTP`, and
