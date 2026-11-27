@@ -7,6 +7,8 @@ import WendyE2ETesting
 enum CloudReferenceFixture {
     static let enabled = ProcessInfo.processInfo.environment["WENDY_E2E_CLOUD_READ_ONLY"] == "true"
 
+    static let lanEnabled = ProcessInfo.processInfo.environment["WENDY_E2E_LAN_READ_ONLY"] == "true"
+
     struct Target: Sendable {
         let endpoint: String
         let tenant: String
@@ -17,6 +19,7 @@ enum CloudReferenceFixture {
         let os: String
         let architecture: String
 
+        var principal: String { "spiffe://wendy.sh/tenant/\(tenant)/device/\(pkiName)" }
         var selector: String { "cloud://\(endpoint)/tenant/\(tenant)/asset/\(asset)" }
         var flags: [String] { ["--cloud-grpc", endpoint, "--device", asset, "--json"] }
     }
@@ -64,7 +67,11 @@ enum CloudReferenceFixture {
         })
     }
 
-    static func prepare(_ cli: WendyE2ESession, target: Target) async throws {
+    static func prepare(
+        _ cli: WendyE2ESession,
+        target: Target,
+        selectableAs context: String? = nil
+    ) async throws {
         let home = try #require(cli.env["HOME"], "Live Cloud specs require an isolated HOME")
         try #require(cli.workingDirectory == home + (home.contains("\\") ? "\\work" : "/work"))
         // Read credentials only within the CLI sandbox, never through a recorded
@@ -72,7 +79,7 @@ enum CloudReferenceFixture {
         let script = """
             import datetime, json, os, pathlib, sys
             os.umask(0o077)
-            endpoint, tenant = sys.argv[1:]
+            endpoint, tenant, context = sys.argv[1:]
             path = pathlib.Path(os.environ['HOME']) / '.wendy/config.json'
             config = json.loads(path.read_text())
             entries = config.get('auth', [])
@@ -92,10 +99,36 @@ enum CloudReferenceFixture {
             # references; OAuthRefreshToken() has no separate reference field.
             auth.pop('refreshToken', None)
             config['defaultDevice'] = 'unrelated-default.invalid'
+            if context:
+                # Put the unrelated entry first so an implicit first-entry selection fails.
+                auth['name'] = context
+                config['auth'].insert(0, {'name': 'other', 'cloudGRPC': '127.0.0.1:1', 'cloudDashboard': ''})
+                config['currentContext'] = context
+            pathlib.Path('.cloud-reference-before.json').write_text(json.dumps(config))
+            if context:
+                config['currentContext'] = 'other'
             path.write_text(json.dumps(config))
-            pathlib.Path('.cloud-reference-before.json').write_bytes(path.read_bytes())
             """
-        try await python(cli, script, [target.endpoint, target.tenant])
+        try await python(cli, script, [target.endpoint, target.tenant, context ?? ""])
+    }
+
+    static func requireLANBinding(
+        _ cli: WendyE2ESession,
+        address: String,
+        target: Target
+    ) async throws {
+        // Trust comes from the fixture’s existing binding, independently of the LAN advertisement.
+        try await python(
+            cli,
+            """
+            import json, pathlib, sys
+            address, principal = sys.argv[1:]
+            original = json.loads(pathlib.Path('.cloud-reference-before.json').read_bytes())
+            pin = original.get('devicePins', {}).get(address, {})
+            assert pin.get('principal') == principal, 'LAN address needs its existing enrolled device binding'
+            """,
+            [address, target.principal]
+        )
     }
 
     static func preserved(_ cli: WendyE2ESession) async throws {
@@ -137,10 +170,12 @@ enum CloudReferenceFixture {
     static func roster(
         _ cli: WendyE2ESession,
         target: Target,
-        all: Bool
+        all: Bool,
+        useCurrentContext: Bool = false
     ) async throws -> [[String: Any]] {
         let args =
-            ["cloud", "discover", "--cloud-grpc", target.endpoint, "--json"]
+            ["cloud", "discover", "--json"]
+            + (useCurrentContext ? [] : ["--cloud-grpc", target.endpoint])
             + (all ? ["--all"] : [])
         let result = try await LocalCLIAssertions.run(cli, args, exit: 0)
         #expect(
@@ -195,6 +230,18 @@ enum CloudReferenceFixture {
         let org = try #require(info["organization"] as? [String: Any])
         #expect(org["id"] as? String == target.tenant)
         return info
+    }
+
+    static func deviceInfoRoute(_ result: WendyE2EShellResult, target: Target) {
+        let tunnel = "Connecting to \(target.name) via cloud tunnel...\n"
+        var notices = [tunnel]
+        if let address = ProcessInfo.processInfo.environment["WENDY_E2E_CLOUD_LAN_ROUTE"] {
+            let lan = "Connected to \(target.name) via LAN (\(address)).\n"
+            // A slower LAN connection may win after the tunnel attempt begins.
+            notices += [lan, tunnel + lan]
+        }
+        #expect(notices.contains(result.normalizedStderr))
+        #expect(!result.stdout.contains("\u{1B}"))
     }
 
     static func tunnelNotice(_ result: WendyE2EShellResult, target: Target) {

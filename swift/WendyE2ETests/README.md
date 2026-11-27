@@ -235,6 +235,21 @@ sandbox. Prefer a dedicated E2E fixture config instead of your live
 credential-related values directly in shell history. If the variable is not set,
 the runner uses the current CLI user's `~/.wendy/config.json` where possible.
 
+For the enrolled-device discovery specs, supply the owned target through
+`WENDY_E2E_CLOUD_ENDPOINT`, `WENDY_E2E_CLOUD_TENANT_UUID`, `WENDY_E2E_CLOUD_ASSET_ID`,
+`WENDY_E2E_CLOUD_DEVICE_NAME`, `WENDY_E2E_CLOUD_PKI_DEVICE_NAME`, `WENDY_E2E_CLOUD_DEVICE_TYPE`,
+`WENDY_E2E_CLOUD_OS` and `WENDY_E2E_CLOUD_CPU_ARCHITECTURE`. Enable
+`WENDY_E2E_LAN_READ_ONLY=true` and set `WENDY_E2E_DEVICE_ADDRESS` to the
+device’s reserved LAN IP to check discovery and signed-out device info. Enable
+`WENDY_E2E_CLOUD_READ_ONLY=true` for authenticated Cloud checks. With both
+enabled, the tests also inspect the discovered LAN device using its existing
+principal binding. When the Cloud-selected device is reachable on the LAN, set
+`WENDY_E2E_CLOUD_LAN_ROUTE` to its expected route (for example
+`192.0.2.1:50052`) to validate the named LAN connection notice as well as the
+tunnel route. Use per-test isolation and a single-tenant auth fixture
+with a fresh access token, operator certificate and matching device pin.
+Exclude refresh and registry credentials before supplying the file to the runner.
+
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or
 `WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE`) alongside `--device-address`. The first
