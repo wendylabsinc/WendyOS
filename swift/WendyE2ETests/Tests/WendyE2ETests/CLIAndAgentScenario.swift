@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import WendyE2ETesting
 
 final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
@@ -94,8 +95,17 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 )
             }
         }
+        let cacheSource = useDeviceCache ? WendyE2EEnvironment.cliDeviceCachePath : nil
+        if cacheSource != nil && !(authenticated && isolation == .perTest) {
+            throw NSError(
+                domain: "CLIAndAgentScenario", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Device cache fixtures require authenticated per-test isolation."]
+            )
+        }
         var cliSession: WendyE2ESession?
         var agentSession: WendyE2ESession?
+        // Only this setup attempt owns this name, even if a copy fails partway.
+        let stagedAuth = authenticated && isolation != .none ? "config-\(UUID().uuidString).tmp" : nil
 
         do {
             let recorder = try WendyE2ERecorder(
@@ -164,19 +174,9 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             )
             cliSession = cli
             if authenticated {
-                try await Self.installCLIAuthFixture(into: cli)
+                try await Self.installCLIAuthFixture(into: cli, filename: stagedAuth ?? "config.json")
             }
-            if useDeviceCache, let source = WendyE2EEnvironment.cliDeviceCachePath {
-                guard authenticated, isolation == .perTest else {
-                    throw NSError(
-                        domain: "CLIAndAgentScenario",
-                        code: 1,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Device cache fixtures require authenticated per-test isolation."
-                        ]
-                    )
-                }
+            if let source = cacheSource {
                 try await cli.sh(
                     posix: """
                         if [ -n "${WENDY_AGENT_SOCKET:-}" ]; then
@@ -203,8 +203,45 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             )
             agentSession = agent
 
+            if let stagedAuth {
+                let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
+                try await cli.sh(
+                    posix: """
+                        staged="$HOME/.wendy/\(stagedAuth)"
+                        target="$HOME/.wendy/config.json"
+                        if [ \(Self.shellQuote(source)) -ef "$target" ]; then
+                          rm -f "$staged"
+                        else
+                          test ! -d "$target" && mv -f "$staged" "$target"
+                        fi
+                        """,
+                    power: """
+                        $staged = Join-Path $env:HOME '.wendy/\(stagedAuth)'
+                        $target = Join-Path $env:HOME '.wendy/config.json'
+                        if ([IO.Path]::GetFullPath(\(Self.powerShellQuote(source))) -eq [IO.Path]::GetFullPath($target)) {
+                            [IO.File]::Delete($staged)
+                        } else {
+                            if ([IO.Directory]::Exists($target)) { throw 'Auth fixture target is a directory' }
+                            Move-Item -LiteralPath $staged -Destination $target -Force -ErrorAction Stop
+                        }
+                        """
+                )
+            }
             return (cli, agent)
         } catch {
+            if let stagedAuth, let cliSession {
+                do {
+                    try await cliSession.sh(
+                        posix: #"rm -f "$HOME/.wendy/\#(stagedAuth)""#,
+                        power: """
+                            try { [IO.File]::Delete((Join-Path $env:HOME '.wendy/\(stagedAuth)')) }
+                            catch [IO.DirectoryNotFoundException] { exit 0 }
+                            """
+                    )
+                } catch {
+                    Issue.record("Failed to remove the staged CLI auth fixture: \(error)")
+                }
+            }
             try? await Self.tearDown(
                 cli: cliSession,
                 agent: agentSession
@@ -245,7 +282,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         let workingDirectory: String?
     }
 
-    private static func installCLIAuthFixture(into cli: WendyE2ESession) async throws {
+    private static func installCLIAuthFixture(into cli: WendyE2ESession, filename: String = "config.json") async throws {
         let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
         if CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled {
             let repo = WendyE2EEnvironment.cliRepoDirectory ?? repositoryRootDirectoryURL().path
@@ -253,8 +290,8 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             // Resolve the destination inside the sandbox. Check and copy as the original
             // CLI user so the validator can recognize that user's default credential file.
             let destination = try await cli.sh(
-                posix: #"printf '%s/config.json' "$WENDY_CONFIG_DIR""#,
-                power: "[Console]::Write((Join-Path $env:WENDY_CONFIG_DIR 'config.json'))"
+                posix: #"printf '%s/\#(filename)' "$WENDY_CONFIG_DIR""#,
+                power: "[Console]::Write((Join-Path $env:WENDY_CONFIG_DIR '\(filename)'))"
             ) { result in
                 try result.requireSuccess()
                 return result.stdout
@@ -278,9 +315,10 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                   exit 1
                 fi
                 mkdir -p "$HOME/.wendy"
-                auth_config_target="$HOME/.wendy/config.json"
+                auth_config_target="$HOME/.wendy/\(filename)"
                 if [ "$auth_config_source" != "$auth_config_target" ]; then
-                  cp "$auth_config_source" "$auth_config_target"
+                  umask 077
+                  cp "$auth_config_source" "$auth_config_target" || exit $?
                 fi
                 chmod 600 "$auth_config_target" 2>/dev/null || true
                 """,
@@ -292,9 +330,9 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 }
                 $authConfigDirectory = Join-Path $env:HOME '.wendy'
                 New-Item -ItemType Directory -Force -Path $authConfigDirectory | Out-Null
-                $authConfigTarget = Join-Path $authConfigDirectory 'config.json'
+                $authConfigTarget = Join-Path $authConfigDirectory '\(filename)'
                 if ($authConfigSource -ne $authConfigTarget) {
-                    Copy-Item -LiteralPath $authConfigSource -Destination $authConfigTarget -Force
+                    Copy-Item -LiteralPath $authConfigSource -Destination $authConfigTarget -Force -ErrorAction Stop
                 }
                 """
         )
