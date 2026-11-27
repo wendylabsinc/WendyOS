@@ -250,12 +250,23 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         if CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled {
             let repo = WendyE2EEnvironment.cliRepoDirectory ?? repositoryRootDirectoryURL().path
             let check = repo + "/swift/Scripts/E2EReadOnlyAuth.py"
-            try await cli.sh(
-                posix:
-                    "python3 -I \(shellQuote(check)) \(shellQuote(source)) \"$HOME/.wendy/config.json\"",
-                power:
-                    "python -I \(powerShellQuote(check)) \(powerShellQuote(source)) (Join-Path $env:HOME '.wendy/config.json'); exit $LASTEXITCODE"
-            )
+            // Resolve the destination inside the sandbox. Check and copy as the original
+            // CLI user so the validator can recognize that user's default credential file.
+            let destination = try await cli.sh(
+                posix: #"printf '%s/config.json' "$WENDY_CONFIG_DIR""#,
+                power: "[Console]::Write((Join-Path $env:WENDY_CONFIG_DIR 'config.json'))"
+            ) { result in
+                try result.requireSuccess()
+                return result.stdout
+            }
+            try await WendyE2ESession.with(cli.machine) { caller in
+                try await caller.sh(
+                    posix:
+                        "python3 -I \(shellQuote(check)) \(shellQuote(source)) \(shellQuote(destination))",
+                    power:
+                        "python -I \(powerShellQuote(check)) \(powerShellQuote(source)) \(powerShellQuote(destination)); exit $LASTEXITCODE"
+                )
+            }
             return
         }
         try await cli.sh(

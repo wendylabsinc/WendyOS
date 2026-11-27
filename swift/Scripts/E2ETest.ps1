@@ -106,6 +106,9 @@ function Resolve-CLIAuthConfigPath {
 function Test-CLIAuthFixture {
     if (-not $script:AgentAddress) { return }
 
+    if ($script:LimitedAuth -and $env:WENDY_AGENT_SOCKET) {
+        throw 'Unset WENDY_AGENT_SOCKET for the read-only device preflight.'
+    }
     Write-Output '==> Checking CLI auth fixture'
 
     if (-not (Test-Path -LiteralPath $script:CLIAuthConfigPath -PathType Leaf)) {
@@ -114,6 +117,7 @@ function Test-CLIAuthFixture {
 
     $preflightHome = Join-Path ([System.IO.Path]::GetTempPath()) ("wendy-e2e-auth-preflight.{0}" -f [System.Guid]::NewGuid().ToString('N'))
     $oldHome = $env:HOME
+    $oldConfigDirectory = $env:WENDY_CONFIG_DIR
     $oldUserProfile = $env:USERPROFILE
     $oldAppData = $env:APPDATA
     $oldLocalAppData = $env:LOCALAPPDATA
@@ -129,6 +133,7 @@ function Test-CLIAuthFixture {
         }
 
         $env:HOME = $preflightHome
+        $env:WENDY_CONFIG_DIR = $wendyDirectory
         $env:USERPROFILE = $preflightHome
         $env:APPDATA = Join-Path $preflightHome 'AppData/Roaming'
         $env:LOCALAPPDATA = Join-Path $preflightHome 'AppData/Local'
@@ -143,6 +148,7 @@ function Test-CLIAuthFixture {
         }
     } finally {
         $env:HOME = $oldHome
+        $env:WENDY_CONFIG_DIR = $oldConfigDirectory
         $env:USERPROFILE = $oldUserProfile
         $env:APPDATA = $oldAppData
         $env:LOCALAPPDATA = $oldLocalAppData

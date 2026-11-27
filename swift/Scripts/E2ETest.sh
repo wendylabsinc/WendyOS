@@ -625,6 +625,10 @@ set -euo pipefail
 auth_config_path=$(shell_quote "$CLI_AUTH_CONFIG_PATH")
 wendy_path=$(shell_quote "$CLI_BIN_DIR/wendy")
 agent_address=$(shell_quote "$AGENT_ADDRESS")
+if [[ "$LIMITED_AUTH" == true && -n "\${WENDY_AGENT_SOCKET:-}" ]]; then
+  echo "ERROR: unset WENDY_AGENT_SOCKET for the read-only device preflight." >&2
+  exit 1
+fi
 preflight_home="\${TMPDIR:-/tmp}/wendy-e2e-auth-preflight.\$\$"
 trap 'rm -rf "\$preflight_home"' EXIT
 
@@ -636,7 +640,7 @@ fi
 
 mkdir -p "\$preflight_home/.wendy"
 $copy_auth "\$auth_config_path" "\$preflight_home/.wendy/config.json"
-HOME="\$preflight_home" "\$wendy_path" --json --device "\$agent_address" device info
+HOME="\$preflight_home" WENDY_CONFIG_DIR="\$preflight_home/.wendy" "\$wendy_path" --json --device "\$agent_address" device info
 EOF
 
   local agent_info_json
