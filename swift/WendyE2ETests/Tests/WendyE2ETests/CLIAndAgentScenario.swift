@@ -177,8 +177,18 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
                 needsAuthCopy = try await cli.sh(
                     """
-                    $target = Join-Path (Join-Path $env:HOME '.wendy') 'config.json'
-                    [Console]::Write([string]::Equals(\(Self.powerShellQuote(source)), $target) -and [IO.File]::Exists($target))
+                    $source = \(Self.powerShellQuote(source))
+                    $target = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:HOME '.wendy') 'config.json'))
+                    $sameConfig = $false
+                    if ($source -and (Test-Path -LiteralPath $source -PathType Leaf) -and [IO.File]::Exists($target)) {
+                        $selected = (Get-Item -LiteralPath $source -Force).FullName
+                        if ([string]::Equals($selected, $target, [StringComparison]::OrdinalIgnoreCase)) {
+                            # A case-sensitive directory can contain distinct files with case-only names.
+                            $sameConfig = [string]::Equals($selected, $target) -or
+                                (Get-FileHash -LiteralPath $selected).Hash -eq (Get-FileHash -LiteralPath $target).Hash
+                        }
+                    }
+                    [Console]::Write($sameConfig)
                     """
                 ) { result in
                     try result.requireSuccess()
