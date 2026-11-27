@@ -51,6 +51,14 @@ enum CloudReferenceFixture {
         return target
     }
 
+    static func prepareLANObserver(_ observer: WendyE2ESession, target: Target) async throws {
+        let address = try HTTPAppFixture.requireLANDevice(WendyE2EEnvironment.deviceAddress)
+        try await prepare(observer, target: target)
+        try await requireLANBinding(observer, address: address, target: target)
+        let rows = try await roster(observer, target: target, all: false)
+        try selected(rows, target: target)
+    }
+
     static func scenario() throws -> CLIAndAgentScenario {
         try #require(
             WendyE2EEnvironment.isolation == .perTest,

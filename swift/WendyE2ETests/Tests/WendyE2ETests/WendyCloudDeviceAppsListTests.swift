@@ -132,16 +132,8 @@ struct `'wendy cloud device apps list'` {
     func `lists a running HTTP app deployed over LAN`() async throws {
         let lan = try HTTPAppFixture.scenario()
         let target = try CloudReferenceFixture.target()
-        let address = try HTTPAppFixture.requireLANDevice(WendyE2EEnvironment.deviceAddress)
         try await lan.runWithCloudObserver { cli, observer in
-            try await CloudReferenceFixture.prepare(observer, target: target)
-            try await CloudReferenceFixture.requireLANBinding(
-                observer,
-                address: address,
-                target: target
-            )
-            let rows = try await CloudReferenceFixture.roster(observer, target: target, all: false)
-            try CloudReferenceFixture.selected(rows, target: target)
+            try await CloudReferenceFixture.prepareLANObserver(observer, target: target)
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let result = try await list(observer, target: target)
                 let inventory = try JSONDecoder().decode(

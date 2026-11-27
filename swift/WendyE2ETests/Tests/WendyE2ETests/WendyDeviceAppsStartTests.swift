@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -9,18 +10,42 @@ struct `'wendy device apps start'` {
      Starting a stopped prebuilt HTTP service with --detach confirms the app
      and its saved restart policy. Its endpoint responds from a different
      process instance while retaining the same app identity and payload version.
+     Resource snapshots show the same app running, stopped, and running again.
      */
     @Test(.enabled(if: httpAppTestsEnabled))
     func `restarts a prebuilt HTTP app as a new responding process`() async throws {
         try await HTTPAppFixture.scenario().run { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let original = try await app.response(cli)
+                try await requireSnapshot(cli, app: app, state: "running")
                 try await app.stop(cli, expectedVersion: nil)
+                try await requireSnapshot(cli, app: app, state: "stopped")
                 try await app.start(cli)
                 let restarted = try await app.response(cli)
                 #expect(restarted.instance != original.instance)
+                try await requireSnapshot(cli, app: app, state: "running")
                 try await app.requireState(cli, "RUNNING", expectedVersion: nil)
             }
+        }
+    }
+
+    private func requireSnapshot(
+        _ cli: WendyE2ESession,
+        app: HTTPAppFixture,
+        state: String
+    ) async throws {
+        struct Snapshot: Decodable {
+            struct Container: Decodable {
+                let name: String
+                let state: String
+            }
+            let containers: [Container]
+        }
+        try await cli.sh("\(app.command) device top") { result in
+            try result.requireSuccess()
+            let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(result.stdout.utf8))
+            let rows = snapshot.containers.filter { $0.name == app.app }
+            #expect(rows.map(\.state) == [state])
         }
     }
 

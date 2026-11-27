@@ -282,7 +282,11 @@ struct HTTPAppFixture: Sendable {
             try result.requireSuccess()
             return result
         }
-        return try result.stdout.split(separator: "\n").map {
+        return try Self.decodeLogs(result.stdout)
+    }
+
+    static func decodeLogs(_ stdout: String) throws -> [LogEntry] {
+        try stdout.split(separator: "\n").map {
             try JSONDecoder().decode(LogEntry.self, from: Data($0.utf8))
         }
     }
