@@ -104,8 +104,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         }
         var cliSession: WendyE2ESession?
         var agentSession: WendyE2ESession?
-        // Only this setup attempt owns this name, even if a copy fails partway.
-        let stagedAuth = authenticated ? "config-\(UUID().uuidString).tmp" : nil
+        var stagedAuth: String?
 
         do {
             let recorder = try WendyE2ERecorder(
@@ -173,8 +172,24 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 recorder: recorder
             )
             cliSession = cli
-            if let stagedAuth {
-                try await Self.installCLIAuthFixture(into: cli, filename: stagedAuth)
+            var needsAuthCopy = authenticated
+            if authenticated, isolation == .none, cliOS == .windows {
+                let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
+                needsAuthCopy = try await cli.sh(
+                    """
+                    $target = Join-Path (Join-Path $env:HOME '.wendy') 'config.json'
+                    [Console]::Write([string]::Equals(\(Self.powerShellQuote(source)), $target) -and [IO.File]::Exists($target))
+                    """
+                ) { result in
+                    try result.requireSuccess()
+                    return result.stdout != "True"
+                }
+            }
+            if needsAuthCopy {
+                // Record ownership before copying so a partial write can be removed.
+                let filename = "config-\(UUID().uuidString).tmp"
+                stagedAuth = filename
+                try await Self.installCLIAuthFixture(into: cli, filename: filename)
             }
             if let source = cacheSource {
                 try await cli.sh(
