@@ -182,10 +182,14 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                     $sameConfig = $false
                     if ($source -and (Test-Path -LiteralPath $source -PathType Leaf) -and [IO.File]::Exists($target)) {
                         $selected = (Get-Item -LiteralPath $source -Force).FullName
-                        if ([string]::Equals($selected, $target, [StringComparison]::OrdinalIgnoreCase)) {
+                        if ([string]::Equals($selected, $target, [StringComparison]::Ordinal)) {
+                            $sameConfig = $true
+                        } elseif ([string]::Equals($selected, $target, [StringComparison]::OrdinalIgnoreCase)) {
                             # A case-sensitive directory can contain distinct files with case-only names.
-                            $sameConfig = [string]::Equals($selected, $target) -or
-                                (Get-FileHash -LiteralPath $selected).Hash -eq (Get-FileHash -LiteralPath $target).Hash
+                            $selectedHash = (Get-FileHash -LiteralPath $selected -ErrorAction Stop).Hash
+                            $targetHash = (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash
+                            if (-not $selectedHash -or -not $targetHash) { throw 'Cannot verify both CLI config hashes.' }
+                            $sameConfig = $selectedHash -eq $targetHash
                         }
                     }
                     [Console]::Write($sameConfig)
