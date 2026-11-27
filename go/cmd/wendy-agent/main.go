@@ -911,6 +911,18 @@ func main() {
 							return nil, net.ErrClosed
 						}
 						return listener.Dial(ctx)
+					},
+					// A multiplexed forward admits the operators the
+					// management TLS admits, with the device's current identity.
+					ForwardTLS: func() (*tls.Config, error) {
+						certPEM, chainPEM, keyData := provisioningSvc.ProvisioningCerts()
+						defer clear(keyData)
+						cfg, err := mtls.NewOperatorTLSConfig(certPEM, chainPEM, string(keyData), logger, certNotBeforeFloor(certPEM), orgMode)
+						if err != nil {
+							return nil, err
+						}
+						cfg.NextProtos = []string{"h2"}
+						return cfg, nil
 					}}
 				client.Run(ctx)
 				return
