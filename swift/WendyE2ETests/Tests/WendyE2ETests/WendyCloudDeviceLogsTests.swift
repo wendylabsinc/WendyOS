@@ -134,22 +134,21 @@ struct `'wendy cloud device logs'` {
                     )
                     CloudReferenceFixture.deviceRoute(result, target: target)
                     let entries = try HTTPAppFixture.decodeLogs(result.stdout)
-                    for request in [middle, recent] {
-                        let expected = "ERROR " + app.marker("stderr", request)
-                        #expect(
-                            entries.contains {
-                                $0.body.trimmingCharacters(in: .newlines) == expected
-                                    && $0.attributes?["stream"] == "stderr"
-                                    && $0.severity == "ERROR"
-                            }
-                        )
-                    }
+                    let expectedMarkers = Set(
+                        [middle, recent].map { "ERROR " + app.marker("stderr", $0) }
+                    )
+                    let returnedMarkers = Set(
+                        entries.map { entry in
+                            entry.body.last?.isNewline == true
+                                ? String(entry.body.dropLast()) : entry.body
+                        }
+                    )
+                    // The tail counts matching batches. Each can contain multiple records.
+                    #expect(returnedMarkers == expectedMarkers)
                     #expect(
                         entries.allSatisfy {
-                            ["ERROR", "FATAL"].contains($0.severity)
-                                && !$0.body.contains("e2e stdout")
-                                && !$0.body.contains(other.app)
-                                && $0.body.trimmingCharacters(in: .newlines) != earlyError
+                            $0.service == app.app + "_web" && $0.attributes?["stream"] == "stderr"
+                                && $0.severity == "ERROR"
                         }
                     )
                     let after = try await app.response(cli, retryStartup: false)
