@@ -392,12 +392,16 @@ struct HTTPAppFixture: Sendable {
     func deploy(
         _ cli: WendyE2ESession,
         waitReady: Bool = false,
-        expectedVersion: String = "1.0.0"
+        expectedVersion: String = "1.0.0",
+        environment: [String: String] = [:]
     ) async throws {
         let flags = waitReady ? "--wait-ready --readiness-timeout 20s" : ""
+        let overrides = environment.sorted { $0.key < $1.key }.map { key, value in
+            "--env " + Self.quote("\(key)=\(value)")
+        }.joined(separator: " ")
         let builder = mode == .sourceBuild ? buildHostArgument : ""
         try await cli.sh(
-            "\(command) run --prefix \(Self.quote(app)) \(builder) --skip-cloud-registration --detach --no-restart \(flags)"
+            "\(command) run --prefix \(Self.quote(app)) \(builder) --skip-cloud-registration --detach --no-restart \(flags) \(overrides)"
         ) { result in
             try #require(result.status.isSuccess)
             let output = try JSONDecoder().decode(RunResult.self, from: Data(result.stdout.utf8))
