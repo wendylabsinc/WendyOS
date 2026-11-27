@@ -105,7 +105,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         var cliSession: WendyE2ESession?
         var agentSession: WendyE2ESession?
         // Only this setup attempt owns this name, even if a copy fails partway.
-        let stagedAuth = authenticated && isolation != .none ? "config-\(UUID().uuidString).tmp" : nil
+        let stagedAuth = authenticated ? "config-\(UUID().uuidString).tmp" : nil
 
         do {
             let recorder = try WendyE2ERecorder(
@@ -173,8 +173,8 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 recorder: recorder
             )
             cliSession = cli
-            if authenticated {
-                try await Self.installCLIAuthFixture(into: cli, filename: stagedAuth ?? "config.json")
+            if let stagedAuth {
+                try await Self.installCLIAuthFixture(into: cli, filename: stagedAuth)
             }
             if let source = cacheSource {
                 try await cli.sh(
@@ -218,11 +218,16 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                     power: """
                         $staged = Join-Path $env:HOME '.wendy/\(stagedAuth)'
                         $target = Join-Path $env:HOME '.wendy/config.json'
-                        if ([IO.Path]::GetFullPath(\(Self.powerShellQuote(source))) -eq [IO.Path]::GetFullPath($target)) {
-                            [IO.File]::Delete($staged)
+                        if ([IO.File]::Exists($target)) {
+                            # Keep existing links when the selected bytes are already in place.
+                            $existingHash = (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash
+                            if ($existingHash -eq (Get-FileHash -LiteralPath $staged -ErrorAction Stop).Hash) {
+                                [IO.File]::Delete($staged)
+                            } else {
+                                [IO.File]::Replace($staged, $target, [NullString]::Value)
+                            }
                         } else {
-                            if ([IO.Directory]::Exists($target)) { throw 'Auth fixture target is a directory' }
-                            Move-Item -LiteralPath $staged -Destination $target -Force -ErrorAction Stop
+                            [IO.File]::Move($staged, $target)
                         }
                         """
                 )
@@ -314,12 +319,13 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                   echo "ERROR: authenticated Wendy E2E scenario requires a CLI auth fixture config. Run 'wendy auth login' or set WENDY_E2E_CLI_AUTH_CONFIG_PATH." >&2
                   exit 1
                 fi
+                if [ "$auth_config_source" -ef "$HOME/.wendy/config.json" ]; then
+                  exit 0
+                fi
                 mkdir -p "$HOME/.wendy"
                 auth_config_target="$HOME/.wendy/\(filename)"
-                if [ "$auth_config_source" != "$auth_config_target" ]; then
-                  umask 077
-                  cp "$auth_config_source" "$auth_config_target" || exit $?
-                fi
+                umask 077
+                cp "$auth_config_source" "$auth_config_target" || exit $?
                 chmod 600 "$auth_config_target" 2>/dev/null || true
                 """,
             power: """
