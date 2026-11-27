@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -96,15 +97,69 @@ struct `'wendy cloud device logs'` {
     func `streams device logs`() async throws {}
 
     /**
-     With `--json`, emits newline-delimited or array-wrapped structured log
-     entries suitable for automation, without table formatting.
+     An error-level JSON replay returns the selected app's recent stderr after
+     another app writes to the same device. The two-batch tail excludes older
+     requests and INFO output. When replay finishes, the process still serves HTTP.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: JSON log framing needs seeded managed-agent telemetry records and bounded stream control."
-        )
-    )
-    func `prints structured log entries in JSON mode`() async throws {}
+    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    func `replays recent errors from the selected HTTP app`() async throws {
+        let scenario = try HTTPAppFixture.scenario()
+        let target = try CloudReferenceFixture.target()
+        try await scenario.runWithCloudObserver { cli, observer in
+            try await CloudReferenceFixture.prepareLANObserver(observer, target: target)
+            try await HTTPAppFixture.withComposeApp(cli: cli) { app in
+                // Read back each write before the next to produce distinct stored batches.
+                let early = try await app.response(cli)
+                _ = try await app.requireReplay(cli, containing: early)
+                let middle = try await app.response(cli)
+                _ = try await app.requireReplay(cli, containing: middle)
+                let recent = try await app.response(cli)
+                try #require(early.requests < middle.requests && middle.requests < recent.requests)
+                let history = try await app.requireReplay(cli, containing: recent)
+                let earlyError = "ERROR " + app.marker("stderr", early)
+                try #require(
+                    history.contains { $0.body.trimmingCharacters(in: .newlines) == earlyError }
+                )
+
+                try await HTTPAppFixture.withComposeApp(cli: cli) { other in
+                    let noise = try await other.response(cli)
+                    _ = try await other.requireReplay(cli, containing: noise)
+                    let result = try await LocalCLIAssertions.run(
+                        observer,
+                        [
+                            "cloud", "device", "logs", "--app", app.app, "--level", "error",
+                            "--tail", "2", "--no-follow",
+                        ] + target.flags,
+                        exit: 0
+                    )
+                    CloudReferenceFixture.deviceRoute(result, target: target)
+                    let entries = try HTTPAppFixture.decodeLogs(result.stdout)
+                    for request in [middle, recent] {
+                        let expected = "ERROR " + app.marker("stderr", request)
+                        #expect(
+                            entries.contains {
+                                $0.body.trimmingCharacters(in: .newlines) == expected
+                                    && $0.attributes?["stream"] == "stderr"
+                                    && $0.severity == "ERROR"
+                            }
+                        )
+                    }
+                    #expect(
+                        entries.allSatisfy {
+                            ["ERROR", "FATAL"].contains($0.severity)
+                                && !$0.body.contains("e2e stdout")
+                                && !$0.body.contains(other.app)
+                                && $0.body.trimmingCharacters(in: .newlines) != earlyError
+                        }
+                    )
+                    let after = try await app.response(cli, retryStartup: false)
+                    #expect(after.instance == recent.instance)
+                    #expect(after.requests > recent.requests)
+                }
+            }
+            try await CloudReferenceFixture.preserved(observer)
+        }
+    }
 
     /**
      Cancelling log streaming closes the remote stream without changing app or
