@@ -593,6 +593,12 @@ Prefer direct, useful assertions while a pattern is new:
 #expect(result.stdout.contains("Project Commands:"))
 ```
 
+Check which resource produced the observation, for example by reading the app ID
+inside the running app. For a filtered result, require every expected row and
+reject any row outside the filter. When a command should fail, verify that the
+child exited normally before checking its error. A timeout, signal, or test
+harness error must fail the test.
+
 When a pattern repeats, move it into a named helper so test bodies read like
 executable requirements.
 

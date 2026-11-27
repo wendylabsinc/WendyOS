@@ -33,8 +33,8 @@ struct `'wendy device attach'` {
                         environment: setting.map { ["E2E_HTTP_VERSION": $0] } ?? [:]
                     )
                     let result = try await attach(cli, app: app, python: inspect)
-                    #expect(result.status.isSuccess)
-                    #expect(result.normalizedStdout == "\(app.app) \(expected) \(app.port)\n")
+                    #expect(result.exitCode == 0)
+                    #expect(result.stdout == "\(app.app) \(expected) \(app.port)\n")
                 }
             }
         }
@@ -53,12 +53,17 @@ struct `'wendy device attach'` {
                 let result = try await attach(
                     cli,
                     app: app,
-                    python: "print('\(marker)', flush=True)\nraise SystemExit(7)"
+                    python: """
+                        import os
+                        print('\(marker)', os.environ['WENDY_APP_ID'], flush=True)
+                        raise SystemExit(7)
+                        """
                 )
-                #expect(result.status.isFailure)
-                #expect(result.normalizedStdout == marker + "\n")
+                #expect(result.exitCode > 0)
+                #expect(result.stdout == "\(marker) \(app.app)\n")
                 #expect(
-                    result.readableStderr.split(separator: "\n").first
+                    WendyE2EShellResult.readableErrorText(result.stderr).split(separator: "\n")
+                        .first
                         == "remote process exited with code 7"
                 )
                 let after = try await app.response(cli, retryStartup: false)
@@ -68,24 +73,37 @@ struct `'wendy device attach'` {
         }
     }
 
+    private struct AttachResult: Decodable {
+        let exitCode: Int
+        let stdout: String
+        let stderr: String
+    }
+
     private func attach(
         _ cli: WendyE2ESession,
         app: HTTPAppFixture,
         python: String
-    ) async throws -> WendyE2EShellResult {
-        // Attach allocates the app-side PTY. This command takes no input. Keep
-        // stdout and the CLI's local error channel separate, and reap the exact
-        // CLI child on timeout before the fixture tears down the app.
+    ) async throws -> AttachResult {
+        // The CLI allocates the app-side PTY. Only a completed child supplies
+        // an exit code and output. subprocess.run kills and reaps it on timeout.
+        // Text mode normalizes the remote terminal's line endings.
         let bounded = """
-            import subprocess, sys
-            result = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, timeout=30)
-            sys.exit(result.returncode)
+            import json, subprocess, sys
+            result = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, timeout=30,
+                                    capture_output=True, encoding='utf-8')
+            if result.returncode < 0:
+                sys.exit(f'attach CLI terminated by signal {-result.returncode}')
+            print(json.dumps(dict(exitCode=result.returncode, stdout=result.stdout, stderr=result.stderr)))
             """
         let args = [
             "wendy", "--json", "--device", app.device, "device", "attach", app.app, "--", "python3",
             "-c", python,
         ]
         let command = ([bounded] + args).map(LocalCLIAssertions.quote).joined(separator: " ")
-        return try await cli.sh("env WENDY_RUN_NO_CLOUD_FALLBACK=1 python3 -I -c " + command) { $0 }
+        return try await cli.sh("env WENDY_RUN_NO_CLOUD_FALLBACK=1 python3 -I -c " + command) {
+            wrapper in
+            try wrapper.requireSuccess()
+            return try JSONDecoder().decode(AttachResult.self, from: Data(wrapper.stdout.utf8))
+        }
     }
 }
