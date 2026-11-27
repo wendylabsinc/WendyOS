@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -89,6 +90,41 @@ struct `'wendy cloud device volumes list'` {
         )
     )
     func `lists persistent volumes`() async throws {}
+
+    /**
+     The selected Cloud device and its LAN address list the same populated
+     volume. Each inventory identifies its owning app and accounts for at
+     least the bytes that the app wrote.
+     */
+    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    func `lists the same populated volume and owning app as the LAN device`() async throws {
+        try await HTTPAppFixture.withPersistedApp { app, cli, observer, target in
+            let name = try #require(app.volumeName)
+            let process = try await app.response(cli)
+            let bytes = try await app.writeFreshRecord(cli, process: process)
+            let lan = try await app.volumes(cli)
+            let result = try await LocalCLIAssertions.run(
+                observer,
+                ["cloud", "device", "volumes", "list"] + target.flags,
+                exit: 0
+            )
+            CloudReferenceFixture.deviceRoute(result, target: target)
+            let cloud = try JSONDecoder().decode(
+                [HTTPAppFixture.Volume].self,
+                from: Data(result.stdout.utf8)
+            )
+            for inventory in [lan, cloud] {
+                let matches = inventory.filter { $0.name == name }
+                guard matches.count == 1, matches[0].usedBy == [app.app] else {
+                    throw HTTPAppFixture.UnverifiedVolume(
+                        description:
+                            "Volume \(name) expected owner \(app.app), observed \(matches.map(\.usedBy))"
+                    )
+                }
+                #expect(matches[0].sizeBytes >= Int64(bytes.count))
+            }
+        }
+    }
 
     /**
      With `--json`, emits volume objects with stable name, path, size, and
