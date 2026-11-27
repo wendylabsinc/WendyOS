@@ -7,10 +7,14 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     typealias Hook =
         @Sendable (_ cli: WendyE2ESession, _ agent: WendyE2ESession) async throws -> Void
 
+    enum CLIRole: String { case cli, cloudObserver }
+
     init(
+        cliRole: CLIRole = .cli,
         before: Hook? = nil,
         after: Hook? = nil
     ) {
+        self.cliRole = cliRole
         self.before = before
         self.after = after
     }
@@ -71,6 +75,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
 
     // MARK: - Private
 
+    private let cliRole: CLIRole
     private let before: Hook?
     private let after: Hook?
 
@@ -122,7 +127,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             let cliOS = cliMachine.os
             let agentOS = agentMachine.os
             let cliSandbox = Self.roleSandbox(
-                role: "cli",
+                role: cliRole.rawValue,
                 runDirectory: WendyE2EEnvironment.cliRunDirectory,
                 fallbackTestDirectory: fallbackTestDirectory,
                 testName: testDirectoryName,

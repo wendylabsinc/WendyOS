@@ -86,6 +86,12 @@ struct HTTPAppFixture: Sendable {
         let status: String
         let readiness: String
         let url: String?
+        let endpoints: [Endpoint]?
+
+        struct Endpoint: Decodable, Equatable {
+            let app: String
+            let url: String
+        }
     }
 
     static func scenario() throws -> CLIAndAgentScenario {
@@ -205,7 +211,11 @@ struct HTTPAppFixture: Sendable {
         _ state: String,
         expectedVersion: String? = "1.0.0"
     ) async throws {
-        let apps = try await inventory(cli).filter { $0.name == app }
+        try requireState(try await inventory(cli), state, expectedVersion: expectedVersion)
+    }
+
+    func requireState(_ inventory: [App], _ state: String, expectedVersion: String?) throws {
+        let apps = inventory.filter { $0.name == app }
         try #require(apps.count == 1, "Exactly one owned app must be listed")
         #expect(apps[0].runningState == state)
         if let expectedVersion { #expect(apps[0].version == expectedVersion) }
@@ -392,6 +402,9 @@ struct HTTPAppFixture: Sendable {
             #expect(output.status == (waitReady ? "ready" : "started"))
             #expect(output.readiness == (waitReady ? "passed" : "not_checked"))
             let endpoint = try #require(output.url)
+            if mode == .prebuiltCompose && !waitReady {
+                try #require(output.endpoints == [.init(app: app, url: endpoint)])
+            }
             let components = try #require(URLComponents(string: endpoint))
             #expect(components.scheme == "http")
             #expect(components.port == port)

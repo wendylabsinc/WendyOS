@@ -51,20 +51,24 @@ enum CloudReferenceFixture {
         return target
     }
 
-    static func scenario() throws -> CLIAndAgentScenario {
+    static func scenario(cliRole: CLIAndAgentScenario.CLIRole = .cli) throws -> CLIAndAgentScenario
+    {
         try #require(
             WendyE2EEnvironment.isolation == .perTest,
             "Live credentials require per-test isolation"
         )
-        return CLIAndAgentScenario(after: { cli, _ in
-            // These are scenario-owned paths. Do not leave copied live credentials
-            // in test homes or recorded evidence, even after a failed assertion.
-            try await cli.sh(
-                posix: "rm -rf \"$HOME/.wendy\" && rm -f .cloud-reference-before.json",
-                power:
-                    "if (Test-Path '../.wendy') { Remove-Item -Recurse -Force '../.wendy' -ErrorAction Stop }; if (Test-Path '.cloud-reference-before.json') { Remove-Item -Force '.cloud-reference-before.json' -ErrorAction Stop }"
-            )
-        })
+        return CLIAndAgentScenario(
+            cliRole: cliRole,
+            after: { cli, _ in
+                // These are scenario-owned paths. Do not leave copied live credentials
+                // in test homes or recorded evidence, even after a failed assertion.
+                try await cli.sh(
+                    posix: "rm -rf \"$HOME/.wendy\" && rm -f .cloud-reference-before.json",
+                    power:
+                        "if (Test-Path '../.wendy') { Remove-Item -Recurse -Force '../.wendy' -ErrorAction Stop }; if (Test-Path '.cloud-reference-before.json') { Remove-Item -Force '.cloud-reference-before.json' -ErrorAction Stop }"
+                )
+            }
+        )
     }
 
     static func prepare(
@@ -226,7 +230,7 @@ enum CloudReferenceFixture {
         return info
     }
 
-    static func deviceInfoRoute(_ result: WendyE2EShellResult, target: Target) {
+    static func deviceRoute(_ result: WendyE2EShellResult, target: Target) {
         let tunnel = "Connecting to \(target.name) via cloud tunnel...\n"
         var notices = [tunnel]
         if let address = ProcessInfo.processInfo.environment["WENDY_E2E_CLOUD_LAN_ROUTE"] {
@@ -235,11 +239,6 @@ enum CloudReferenceFixture {
             notices += [lan, tunnel + lan]
         }
         #expect(notices.contains(result.normalizedStderr))
-        #expect(!result.stdout.contains("\u{1B}"))
-    }
-
-    static func tunnelNotice(_ result: WendyE2EShellResult, target: Target) {
-        #expect(result.normalizedStderr == "Connecting to \(target.name) via cloud tunnel...\n")
         #expect(!result.stdout.contains("\u{1B}"))
     }
 }

@@ -154,6 +154,13 @@ that known failure, explicitly set both `WENDY_E2E_REPLAY_KNOWN_DEFECTS=true` an
 `WENDY_E2E_HTTP_APP=true` and filter `preserves the companion version`.
 The replay retains the original `1.0.0` assertion.
 
+To observe a running app from a separate Cloud CLI home, enable both
+`WENDY_E2E_HTTP_APP` and `WENDY_E2E_CLOUD_READ_ONLY`, supply the enrolled-device
+fixture described below, and select `lists a running HTTP app deployed over LAN`.
+The reserved LAN address must already be pinned to the Cloud asset's principal.
+The Cloud-selected inventory must identify the deployed app, running state and
+HTTP port. The command recording shows which transport the CLI selected.
+
 The everyday update/log batch uses the same prebuilt service. Select the exact
 test-name filters `replays owned stdout`, `limits stored replay`,
 `keeps serving after output`, `redeploys changed HTTP`, and

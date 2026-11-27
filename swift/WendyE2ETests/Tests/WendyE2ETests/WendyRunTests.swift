@@ -114,7 +114,8 @@ struct `'wendy run'` {
     /**
      A single prebuilt Compose service deploys and starts without a local
      builder. Detached JSON reports unchecked readiness and a usable HTTP
-     endpoint whose response identifies this app and version.
+     endpoint. The endpoint belongs to this app, matches the top-level URL,
+     and serves the requested app and version.
 
      The fixture pins a small public Python image by digest and removes its
      exact app afterward, retaining the shared public image cache.

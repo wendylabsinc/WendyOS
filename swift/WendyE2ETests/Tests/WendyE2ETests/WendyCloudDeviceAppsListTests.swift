@@ -82,9 +82,9 @@ struct `'wendy cloud device apps list'` {
     func `lists deployed applications`() async throws {}
 
     /**
-     Lists applications on the explicitly selected Cloud v2 device through its
-     Cloud tunnel. Stdout is a JSON array, including an empty array on an empty
-     device. Every entry has a name and running state; optional version, port,
+     Lists applications on the explicitly selected Cloud v2 device. Stdout is
+     a JSON array, empty on an empty device. Every entry has a name and running
+     state. Optional version, port,
      failure and service fields retain machine-readable types.
 
      The roster first verifies the fixture's tenant, asset UUID, name and PKI
@@ -98,12 +98,7 @@ struct `'wendy cloud device apps list'` {
             try await CloudReferenceFixture.prepare(cli, target: target)
             let rows = try await CloudReferenceFixture.roster(cli, target: target, all: false)
             try CloudReferenceFixture.selected(rows, target: target)
-            let result = try await LocalCLIAssertions.run(
-                cli,
-                ["cloud", "device", "apps", "list"] + target.flags,
-                exit: 0
-            )
-            CloudReferenceFixture.tunnelNotice(result, target: target)
+            let result = try await list(cli, target: target)
             let apps = try #require(
                 try JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [[String: Any]]
             )
@@ -127,6 +122,53 @@ struct `'wendy cloud device apps list'` {
             }
             try await CloudReferenceFixture.preserved(cli)
         }
+    }
+
+    /**
+     A prebuilt HTTP app deployed over LAN appears in the selected Cloud
+     device's inventory with its running state and declared HTTP port.
+     */
+    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    func `lists a running HTTP app deployed over LAN`() async throws {
+        let lan = try HTTPAppFixture.scenario()
+        let target = try CloudReferenceFixture.target()
+        let address = try HTTPAppFixture.requireLANDevice(WendyE2EEnvironment.deviceAddress)
+        try await CloudReferenceFixture.scenario(cliRole: .cloudObserver).run { observer, _ in
+            try await CloudReferenceFixture.prepare(observer, target: target)
+            try await CloudReferenceFixture.requireLANBinding(
+                observer,
+                address: address,
+                target: target
+            )
+            let rows = try await CloudReferenceFixture.roster(observer, target: target, all: false)
+            try CloudReferenceFixture.selected(rows, target: target)
+            try await lan.run { cli, _ in
+                try await HTTPAppFixture.withComposeApp(cli: cli) { app in
+                    let result = try await list(observer, target: target)
+                    let inventory = try JSONDecoder().decode(
+                        [HTTPAppFixture.App].self,
+                        from: Data(result.stdout.utf8)
+                    )
+                    try app.requireState(inventory, "RUNNING", expectedVersion: nil)
+                }
+            }
+            try await CloudReferenceFixture.preserved(observer)
+        }
+    }
+
+    private func list(
+        _ cli: WendyE2ESession,
+        target: CloudReferenceFixture.Target
+    ) async throws
+        -> WendyE2EShellResult
+    {
+        let result = try await LocalCLIAssertions.run(
+            cli,
+            ["cloud", "device", "apps", "list"] + target.flags,
+            exit: 0
+        )
+        CloudReferenceFixture.deviceRoute(result, target: target)
+        return result
     }
 
     /**
