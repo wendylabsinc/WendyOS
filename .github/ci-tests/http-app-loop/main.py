@@ -1,8 +1,10 @@
 """Small real service for the command-reference app lifecycle specs."""
+import base64
 import json
 import os
 import sys
 import uuid
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 INSTANCE = str(uuid.uuid4())
@@ -11,8 +13,56 @@ REQUESTS = 0
 
 
 class Handler(BaseHTTPRequestHandler):
+    def record(self, *, write=False):
+        # This endpoint exists only on the fixture's declared mount. Never take
+        # a filename from a request or fall back to the container filesystem.
+        if self.path != "/record" or not any(
+            line.split()[4] == "/data" for line in Path("/proc/self/mountinfo").read_text().splitlines()
+        ):
+            self.send_error(404)
+            return
+        path = Path("/data/e2e-record")
+        if write:
+            if self.headers.get("If-Match") != INSTANCE:
+                self.send_error(412)
+                return
+            length = self.headers.get("Content-Length", "")
+            if not (length.isascii() and length.isdigit() and len(length) <= 3 and 1 <= int(length) <= 256):
+                self.send_error(400)
+                return
+            self.connection.settimeout(2)
+            data = self.rfile.read(int(length))
+            if len(data) != int(length):
+                self.send_error(400)
+                return
+            try:
+                with path.open("xb") as record:
+                    record.write(data)
+            except FileExistsError:
+                self.send_error(409)
+                return
+        try:
+            with path.open("rb") as record:
+                raw = record.read(257)
+        except FileNotFoundError:
+            raw = None
+        if raw is not None and len(raw) > 256:
+            self.send_error(500)
+            return
+        self.json_response({
+            "app": os.environ["WENDY_APP_ID"], "instance": INSTANCE, "version": VERSION,
+            "present": raw is not None,
+            "bytes": base64.b64encode(raw).decode("ascii") if raw is not None else None,
+        })
+
+    def do_PUT(self):
+        self.record(write=True)
+
     def do_GET(self):
         global REQUESTS
+        if self.path == "/record":
+            self.record()
+            return
         if self.path not in ("/ready", "/burst"):
             self.send_error(404)
             return
@@ -32,13 +82,16 @@ class Handler(BaseHTTPRequestHandler):
                 sys.stderr.write(chunk)
                 sys.stderr.flush()
                 burst_bytes += len(chunk)
-        body = json.dumps({
+        self.json_response({
             "app": os.environ["WENDY_APP_ID"],
             "instance": INSTANCE,
             "version": VERSION,
             "requests": REQUESTS,
             "burstBytesPerStream": burst_bytes,
-        }).encode()
+        })
+
+    def json_response(self, value):
+        body = json.dumps(value).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
