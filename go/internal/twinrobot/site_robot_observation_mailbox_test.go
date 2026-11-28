@@ -163,7 +163,8 @@ func TestObservationIngressDrainsWhileConsumerBlockedAndKeepsNewestFreshData(t *
 	r, commands := readySiteRobot()
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	defer r.cancel()
-	r.observed.Pose = sitenav.Pose{}
+	// Readiness must come from the stream, including its first decoded cloud.
+	r.observed = sitenav.Observations{}
 	now := time.Now()
 	r.lastObservationLog, r.lastNavigationLog = now, now
 	stream := &mailboxTestStream{ctx: r.ctx, drained: make(chan struct{}), finish: make(chan struct{})}
