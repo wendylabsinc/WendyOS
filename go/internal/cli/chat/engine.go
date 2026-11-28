@@ -106,16 +106,18 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	place := requestedPlace(prompt)
 	var placeCommand *ToolCall
 	query, navigate := requestedObjectGoal(prompt)
+	roomScoped := strings.HasSuffix(strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!")), objectRoomScope)
 	if query != "" && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
-		objectSearch = &robotFindWorkflow{query: query, navigate: navigate}
+		objectSearch = &robotFindWorkflow{query: query, navigate: navigate, roomScoped: roomScoped}
 	}
 	// With saved context the model decides whether movement is permitted.
 	// Give it the actual next tool and bound arguments after a verified miss.
 	var searchAdvice *robotFindWorkflow
 	searchReminderSent := false
 	if query != "" && objectSearch == nil && e.allowAutomaticObjectSearch && automaticObjectSearchHistory(e.messages[:turnStart]) {
-		searchAdvice = &robotFindWorkflow{query: query, navigate: navigate}
+		searchAdvice = &robotFindWorkflow{query: query, navigate: navigate, roomScoped: roomScoped}
 	}
+	var cameraMiss string
 	memoryWarned := false
 	lastFailedTool, consecutiveFailures := "", 0
 	roundLimit := e.maxRounds
@@ -141,22 +143,26 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		if e.memory != nil {
 			messages = e.refreshMemoryHistory(ctx, messages)
 		}
-		var searchActionPending bool
+		var notes []MemoryEntry
+		var recallErr error
 		if e.MemoryEnabled() {
-			notes, recallErr := e.memory.store.Search(ctx, prompt, "", 8)
+			notes, recallErr = e.memory.store.Search(ctx, prompt, "", 8)
 			if recallErr != nil && !memoryWarned {
 				emit(Event{Type: "memory", Text: "Could not recall notes: " + recallErr.Error()})
 				memoryWarned = true
 			}
 			messages = withRecalledMemory(messages, notes)
-			if recallErr == nil {
-				var searchHint string
-				searchHint, searchActionPending = searchAdvice.searchHint(byName, notes)
-				if searchHint != "" {
-					messages = append(messages, Message{Role: "system", Content: searchHint})
-				}
-			}
 		}
+		searchHint, searchActionPending := searchAdvice.searchHint(byName, notes)
+		if recallErr != nil {
+			searchActionPending = false
+		} else if searchHint != "" {
+			if searchReminderSent {
+				searchHint += " The previous suggestion did not execute a tool. Execute the permitted next step or report the concrete blocker."
+			}
+			messages = append(messages, Message{Role: "system", Content: searchHint})
+		}
+		holdSearchText := searchActionPending || cameraMiss != ""
 		var message Message
 		if objectSearch != nil && !e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 			objectSearch = nil
@@ -211,7 +217,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		} else {
 			message, err = e.provider.Stream(ctx, messages, available, func(chunk string) {
 				streamed.WriteString(chunk)
-				emit(Event{Type: "text", Text: chunk})
+				if !holdSearchText {
+					emit(Event{Type: "text", Text: chunk})
+				}
 			})
 		}
 		if message.Usage != nil {
@@ -220,7 +228,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		if err != nil {
 			// Partial tool calls are never executed or recorded. Retaining only
 			// streamed prose allows the next turn to resume a valid conversation.
-			if streamed.Len() > 0 {
+			if streamed.Len() > 0 && !holdSearchText {
 				e.messages = append(e.messages, Message{Role: "assistant", Content: streamed.String()})
 			}
 			return fmt.Errorf("model response: %w", err)
@@ -229,7 +237,20 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		message.ToolCallID = ""
 		if message.Content == "" {
 			message.Content = streamed.String()
-		} else if streamed.Len() == 0 {
+		}
+		promise := len(message.ToolCalls) == 0 && (activeSearchPromise.MatchString(message.Content) || promisedSearchLocalization.MatchString(message.Content))
+		if searchActionPending {
+			if promise || (len(message.ToolCalls) == 0 && deferredObjectSearch.MatchString(message.Content)) || searchAdvice.rejectUnrelatedLocalization(&message) {
+				if searchReminderSent {
+					return errors.New("only the current camera view was checked; the model did not start the requested search")
+				}
+				searchReminderSent = true
+				continue
+			}
+		} else if cameraMiss != "" && promise {
+			message.Content = fmt.Sprintf("The Go2 camera did not see %q in the current view.", cameraMiss)
+		}
+		if message.Content != "" && (streamed.Len() == 0 || holdSearchText) {
 			emit(Event{Type: "text", Text: message.Content})
 		}
 		if stepped != nil {
@@ -271,13 +292,6 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		e.messages = append(e.messages, message)
 		if len(message.ToolCalls) == 0 {
-			if searchActionPending && (activeSearchPromise.MatchString(message.Content) || deferredObjectSearch.MatchString(message.Content)) {
-				if searchReminderSent {
-					return errors.New("only the current camera view was checked; the model did not start the active search")
-				}
-				searchReminderSent = true
-				continue
-			}
 			if e.robotControlMode && needsLocalizationContinuation(e.messages[turnStart:], message.Content) {
 				if localizationNudges >= 2 {
 					return errors.New("the model did not issue the promised localization command; the requested navigation has not completed")
@@ -288,6 +302,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			}
 			return ctx.Err()
 		}
+		cameraMiss = ""
 		var turnErr error
 		var terminalAnswer string
 		for i, call := range message.ToolCalls {
@@ -368,6 +383,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 						}
 					}
 					if ctx.Err() == nil {
+						if toolErr == nil && len(message.ToolCalls) == 1 && e.robotControlMode && call.Name == "robot_find_object" {
+							cameraMiss = verifiedCameraMiss(call, output)
+						}
 						if workflowErr := objectSearch.observeResult(call, output, toolErr); workflowErr != nil {
 							turnErr = workflowErr
 						}
@@ -389,6 +407,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 						e.memory.observe(call, output, toolErr)
 					}
 					if toolErr != nil {
+						if call.Name == "robot_find_object" && (objectSearch != nil || advised != nil) {
+							terminalAnswer = "Camera lookup failed. " + toolErr.Error()
+						}
 						var monitoringErr *robotMonitoringError
 						if errors.As(toolErr, &monitoringErr) || errors.Is(toolErr, errRobotReceiptUnknown) {
 							turnErr = toolErr

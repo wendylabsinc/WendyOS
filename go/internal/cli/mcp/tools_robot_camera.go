@@ -21,6 +21,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -197,6 +199,21 @@ type robotCameraClock interface {
 }
 
 func captureRobotCameraSnapshot(ctx context.Context, client robotCameraStreamer, clock robotCameraClock, serial string, decoder func(context.Context, agentpb.VideoCodec) (*exec.Cmd, error)) (cameraSnapshot, int64, error) {
+	// A paired robot's video stream may disconnect while its gateway is
+	// still reachable. Reopen it once under the original capture deadline.
+	shot, cutoff, err := captureFreshRobotFrame(ctx, client, clock, serial, decoder)
+	if ctx.Err() != nil || status.Code(err) != codes.Unavailable {
+		return shot, cutoff, err
+	}
+	select {
+	case <-ctx.Done():
+		return cameraSnapshot{}, 0, ctx.Err()
+	case <-time.After(250 * time.Millisecond):
+		return captureFreshRobotFrame(ctx, client, clock, serial, decoder)
+	}
+}
+
+func captureFreshRobotFrame(ctx context.Context, client robotCameraStreamer, clock robotCameraClock, serial string, decoder func(context.Context, agentpb.VideoCodec) (*exec.Cmd, error)) (cameraSnapshot, int64, error) {
 	clockReply, err := clock.GetClock(ctx, &pb.GetClockRequest{})
 	if err != nil {
 		return cameraSnapshot{}, 0, fmt.Errorf("checking gateway clock for video freshness: %w", err)

@@ -33,10 +33,20 @@ func standaloneRobotAnswer(prompt string, call ToolCall, outcome, raw string) st
 	switch args.Action {
 	case "find_active":
 		match := standaloneFind.FindStringSubmatch(text)
-		if state == "failed" && match != nil {
-			query := strings.ToLower(strings.TrimSpace(args.Query))
-			if query == match[1] || query == match[2] {
-				return "Search failed. " + message
+		switch state {
+		case "failed", "rejected", "canceled", "superseded":
+			target := searchTarget(args.Query)
+			if target == "" {
+				return ""
+			}
+			// A pronoun conveys no automatic movement authority. Once the
+			// controller has executed a search, name its actual target.
+			if match != nil && match[1] == "it" {
+				return fmt.Sprintf("Search for %q %s. %s", args.Query, state, message)
+			}
+			goal, _ := requestedObjectGoal(prompt)
+			if (match != nil && searchTarget(match[1]) == target) || searchTarget(goal) == target {
+				return "Search " + state + ". " + message
 			}
 		}
 	case "localize", "localize_active":

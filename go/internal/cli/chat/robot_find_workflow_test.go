@@ -536,8 +536,8 @@ func TestObjectSearchLocalizesAndContinuesInOneTurn(t *testing.T) {
 		prompt, query string
 		approach      bool
 	}{
-		{"Find the blue chair", "the blue chair", false},
-		{"Search for a blue chair", "a blue chair", false},
+		{"Find the blue chair in the room", "the blue chair", false},
+		{"Search for a blue chair in the room", "a blue chair", false},
 		{"Walk to the door", "the door", true},
 	} {
 		t.Run(tc.prompt, func(t *testing.T) {
@@ -627,7 +627,7 @@ func TestObjectSearchStopsAfterUnconfirmedLocalization(t *testing.T) {
 				return Message{}, nil
 			}), &robotCommandTools{base: base}, "")
 			enableObjectWorkflow(engine)
-			err := engine.Turn(context.Background(), "Search for a blue chair", nil, func(_ context.Context, call ToolCall) (bool, error) {
+			err := engine.Turn(context.Background(), "Search for a blue chair in the room", nil, func(_ context.Context, call ToolCall) (bool, error) {
 				return mode != "denied" || call.Name == "robot_find_object", nil
 			})
 			if mode == "denied" && len(base.calls) != 1 || mode != "denied" && (len(base.calls) != 2 || err == nil) {
@@ -684,7 +684,7 @@ func TestSavedContextGuidesLocalizationAndFreshCameraLookup(t *testing.T) {
 	engine := NewEngine(provider, NewMemoryTools(&robotCommandTools{base: base}, store), "")
 	enableObjectWorkflow(engine)
 	engine.SetMemoryEnabled(true)
-	if err := engine.Turn(context.Background(), "Search for a blue chair", nil, func(context.Context, ToolCall) (bool, error) { return true, nil }); err != nil {
+	if err := engine.Turn(context.Background(), "Search for a blue chair in the room", nil, func(context.Context, ToolCall) (bool, error) { return true, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if round != 4 || len(base.calls) != 3 {

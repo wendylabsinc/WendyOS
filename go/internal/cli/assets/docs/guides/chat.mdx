@@ -163,9 +163,9 @@ local. GStreamer must be installed on the computer running the CLI.
 `robot_find_object` uses a fresh Go2 snapshot and an installed vision model in
 Ollama on the robot gateway's loopback port 11434. This tool returns text and
 bounding-box evidence to chat; it does not send the image to the chat provider.
-In `device-control` chat, “Find a blue chair in the room” checks the current
-view. On a miss, an unaligned Go2 localizes automatically if it has one eligible
-saved room, then checks the camera again. A localized Go2 remembers where its
+In `device-control` chat, “Find a blue chair” checks the camera, then searches
+nearby viewpoints on a miss. Add “in the room” to localize against an eligible
+saved room before searching. A localized Go2 remembers where its
 camera and LiDAR last placed the object. Later searches check nearby viewpoints
 toward that spot first, using measured floor. Go2 can shorten a turn or back up
 once along a clear, recent approach. Add “without

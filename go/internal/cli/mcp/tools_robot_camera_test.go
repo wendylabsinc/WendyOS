@@ -22,17 +22,21 @@ import (
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type robotCameraFake struct {
 	grpc.ClientStream
-	frames    []*pb.UnitreeStreamMessage
-	ctx       context.Context
-	request   *pb.UnitreeStreamRequest
-	clock     int64
-	clockErr  error
-	clockRead bool
-	eof       bool
+	frames        []*pb.UnitreeStreamMessage
+	ctx           context.Context
+	request       *pb.UnitreeStreamRequest
+	clock         int64
+	clockErr      error
+	clockRead     bool
+	eof           bool
+	recvErrors    []error
+	subscriptions int
 }
 
 func (f *robotCameraFake) GetClock(context.Context, *pb.GetClockRequest, ...grpc.CallOption) (*pb.GetClockResponse, error) {
@@ -45,10 +49,17 @@ func (f *robotCameraFake) Stream(ctx context.Context, req *pb.UnitreeStreamReque
 		return nil, errors.New("stream opened before clock check")
 	}
 	f.ctx, f.request = ctx, req
+	f.subscriptions++
 	return f, nil
 }
 
 func (f *robotCameraFake) Recv() (*pb.UnitreeStreamMessage, error) {
+	if len(f.recvErrors) > 0 {
+		err := f.recvErrors[0]
+		f.recvErrors = f.recvErrors[1:]
+		f.clock += 10
+		return nil, err
+	}
 	if len(f.frames) != 0 {
 		frame := f.frames[0]
 		f.frames = f.frames[1:]
@@ -59,6 +70,33 @@ func (f *robotCameraFake) Recv() (*pb.UnitreeStreamMessage, error) {
 	}
 	<-f.ctx.Done()
 	return nil, f.ctx.Err()
+}
+
+func TestRobotCameraReopensUnavailableStreamOnce(t *testing.T) {
+	unavailable := status.Error(codes.Unavailable, "Go2 video disconnected")
+	for _, tc := range []struct {
+		name     string
+		errs     []error
+		wantCode codes.Code
+		streams  int
+	}{
+		{"recovered", []error{unavailable}, codes.OK, 2},
+		{"still unavailable", []error{unavailable, unavailable}, codes.Unavailable, 2},
+		{"permission denied", []error{status.Error(codes.PermissionDenied, "camera denied")}, codes.PermissionDenied, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &robotCameraFake{clock: 100, recvErrors: tc.errs, eof: true, frames: []*pb.UnitreeStreamMessage{
+				robotCameraFrame(robotCameraTestIDR, 105), robotCameraFrame(robotCameraTestIDR, 111),
+			}}
+			shot, cutoff, err := captureRobotCameraSnapshot(context.Background(), fake, fake, "test-go2", snapshotTestDecoder("jpeg", snapshotTestJPEG(t, 32, 24), nil))
+			if status.Code(err) != tc.wantCode || fake.subscriptions != tc.streams {
+				t.Fatalf("%d subscriptions, error %v", fake.subscriptions, err)
+			}
+			if err == nil && (cutoff != 110 || shot.timestampNS != 111) {
+				t.Fatalf("retry accepted old video: cutoff=%d image=%d", cutoff, shot.timestampNS)
+			}
+		})
+	}
 }
 
 func robotCameraFrame(data []byte, timestamp int64) *pb.UnitreeStreamMessage {
