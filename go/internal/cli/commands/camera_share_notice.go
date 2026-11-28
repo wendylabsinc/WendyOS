@@ -127,6 +127,87 @@ func servedNodeOf(c *cameraRow, asked string) (served, mode string) {
 	return "", ""
 }
 
+// sizeOfMode takes the size out of a mode as a camera row gives it, such as
+// "1280x720 YUYV, 30 fps".
+func sizeOfMode(mode string) (appconfig.CameraSize, bool) {
+	size, _, _ := strings.Cut(mode, " ")
+	return appconfig.ParseCameraSize(size)
+}
+
+// modeAt is a row's mode as it reads for a node of another size. The rate is
+// left out: the row gives it for the default size alone.
+func modeAt(mode string, size appconfig.CameraSize) string {
+	_, layout, _ := strings.Cut(mode, " ")
+	if rate := strings.LastIndex(layout, ", "); rate >= 0 {
+		layout = layout[:rate]
+	}
+	return size.String() + " " + layout
+}
+
+func largerCameraSize(a, b appconfig.CameraSize) appconfig.CameraSize {
+	pa, pb := uint64(a.Width)*uint64(a.Height), uint64(b.Width)*uint64(b.Height)
+	if pb > pa || (pb == pa && b.Width > a.Width) {
+		return b
+	}
+	return a
+}
+
+// nodeSizeOf returns the size the agent makes an app's node of the served
+// format at, and what to say of it: every app has a size for the camera, the
+// one its entitlement states or the default one, and the camera is captured
+// at the largest among the apps on it. A pixels node is at its app's size,
+// scaled down when the capture is larger; a node of the camera's own frames
+// is at the capture's size; and a node of H.264 the device encodes is at the
+// largest size among the apps that ask for H.264. The other apps' sizes are
+// read from the camera's share state; self is the app's own container, whose
+// node the deploy replaces. ok is false for a row whose mode gives no size.
+func nodeSizeOf(c *cameraRow, served, mode string, stated appconfig.CameraSize, self string) (size appconfig.CameraSize, notes []string, ok bool) {
+	props := c.GetProperties()
+	usual, ok := sizeOfMode(mode)
+	if !ok {
+		return appconfig.CameraSize{}, nil, false
+	}
+	own := usual
+	switch {
+	case stated == (appconfig.CameraSize{}) || stated == usual:
+	case stated.Width > camerashare.MaxNodeWidth || stated.Height > camerashare.MaxNodeHeight:
+		notes = append(notes, camerashare.DescribeSizeServedInstead(stated.String(), usual.String(), camerashare.SizeAboveLimit))
+	default:
+		own = stated
+		notes = append(notes, fmt.Sprintf("the size stated; a size the camera does not list is served at %s instead, and the node's status then says so", usual))
+	}
+	capture, encoded := own, own
+	for _, node := range camerashare.NodesInState(props[camerashare.KeyState]) {
+		if node.App == self {
+			continue
+		}
+		theirs, sized := appconfig.ParseCameraSize(node.Size)
+		if !sized {
+			theirs = usual
+		}
+		capture = largerCameraSize(capture, theirs)
+		if node.Format == appconfig.CameraFormatH264 {
+			encoded = largerCameraSize(encoded, theirs)
+		}
+	}
+	ownH264 := props[sharedCameraModeKey(appconfig.CameraFormatH264)] == props[sharedCameraModeKey(appconfig.CameraFormatNative)]
+	switch {
+	case served == appconfig.CameraFormatPixels:
+		size = own
+		if capture != own {
+			notes = append(notes, camerashare.DescribeScaledDown(capture.String()))
+		}
+	case served == appconfig.CameraFormatH264 && !ownH264:
+		size = encoded
+	default:
+		size = capture
+	}
+	if served != appconfig.CameraFormatPixels && size != own {
+		notes = append(notes, camerashare.DescribeLargerNode(size.String(), own.String()))
+	}
+	return size, notes, true
+}
+
 func sharedThroughANode(c *cameraRow) bool {
 	return slices.ContainsFunc(appconfig.CameraFormats, func(format string) bool {
 		return c.GetProperties()[sharedCameraModeKey(format)] != ""
@@ -162,7 +243,11 @@ func appendOnce(lines []string, line string) []string {
 // will share the camera(s) the agent reports a shared mode for, with the mode,
 // format and stamp of the node each config's entitlements give it. A camera
 // the agent cannot declare in the format asked for is served in another
-// format, and its entry says so with the agent's reason. The line is "" when
+// format, and its entry says so with the agent's reason. The mode is at the
+// size the node is made at, and the entry says when its pictures are scaled
+// down from a larger capture, when the node is larger than its app's size
+// because another app asked for more, and when a stated size is not served.
+// The line is "" when
 // nothing will be shared: no config asks for sharing, or no camera row carries
 // a share mode (an older agent, or no shareable camera).
 func cameraShareNotice(cfgs []*appconfig.AppConfig, cams []*cameraRow) string {
@@ -182,6 +267,15 @@ func cameraShareNotice(cfgs []*appconfig.AppConfig, cams []*cameraRow) string {
 					why = "the agent on this device does not offer that format"
 				}
 				instead = fmt.Sprintf(" (asked for %s; serving %s because %s)", asked, served, why)
+			}
+			stated := appconfig.CameraNodeSize(cfg.Entitlements, cameraIdentityOf(c))
+			if size, notes, ok := nodeSizeOf(c, served, mode, stated, cfg.ContainerName()); ok {
+				if usual, _ := sizeOfMode(mode); size != usual {
+					mode = modeAt(mode, size)
+				}
+				if len(notes) > 0 {
+					instead += " (" + strings.Join(notes, "; ") + ")"
+				}
 			}
 			entries = appendOnce(entries, fmt.Sprintf("%s at %s, format %s, stamp %s%s", c.GetDescription(), mode, served, stamp, instead))
 		}

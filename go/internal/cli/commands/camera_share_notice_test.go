@@ -615,3 +615,52 @@ func TestAgentWithoutNodeSettingsNotice_CoversAStatedPreset(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func sizedCfg(appID, format, size string) *appconfig.AppConfig {
+	return &appconfig.AppConfig{AppID: appID, Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementCamera, Format: format, Size: size}}}
+}
+
+// c920RowSharedBy is the camera's row while other apps share it, with the
+// share state the agent gives: an app whose entitlement states a size has it
+// among its settings.
+func c920RowSharedBy(state string) *hwCap {
+	row := c920Row()
+	row.Properties[camerashare.KeyState] = state
+	return row
+}
+
+const (
+	directHint = ` For the real device (its own formats, sizes and controls), set "mode": "direct" on the camera entitlement.`
+	c920Shares = `Camera: this app shares HD Pro Webcam C920: HD Pro Webc (video0) at `
+	// cvAAt1080 is the state of a camera another app asked 1920x1080 of.
+	cvAAt1080 = "cv-a [format native, stamp time, size 1920x1080] (reading)"
+)
+
+func TestCameraShareNotice_NamesTheSizeOfEachNode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  *appconfig.AppConfig
+		row  *hwCap
+		want string
+	}{
+		"pictures scaled down from a larger capture": {sizedCfg("cv-b", "", ""), c920RowSharedBy(cvAAt1080),
+			`1280x720 YUYV, 30 fps, format pixels, stamp time (pictures scaled down from the 1920x1080 the camera is captured at for another app).`},
+		"a native node larger than the app stated": {sizedCfg("cv-b", "native", "640x480"), c920RowSharedBy(cvAAt1080),
+			`1920x1080 MJPG, format native, stamp time (the size stated; a size the camera does not list is served at 1280x720 instead, and the node's status then says so; ` +
+				`larger than this app's 640x480 because another app on the camera asked for 1920x1080).`},
+		"a size above the limit": {sizedCfg("cv-b", "", "2560x1440"), c920Row(),
+			`1280x720 YUYV, 30 fps, format pixels, stamp time (asked for size 2560x1440; serving 1280x720 because a camera node is at most 1920x1080).`},
+		"a stated size": {sizedCfg("cv-b", "native", "1920x1080"), c920Row(),
+			`1920x1080 MJPG, format native, stamp time (the size stated; a size the camera does not list is served at 1280x720 instead, and the node's status then says so).`},
+		"H.264 at the largest size among the apps that ask for it": {sizedCfg("cv-b", "h264", ""),
+			c920RowSharedBy(cvAAt1080 + ", cv-c [format h264, stamp time, preset fast, size 640x480] (idle; a note, with a comma), cv-d [format h264, stamp time] (idle)"),
+			`1280x720 H264, 30 fps, format h264, stamp time.`},
+		"the app's own node holds it to no size": {sizedCfg("cv-a", "native", ""), c920RowSharedBy(cvAAt1080),
+			`1280x720 MJPG, 30 fps, format native, stamp time.`},
+		"no app states a size": {sizedCfg("cv-b", "", ""), c920RowSharedBy("cv-a [format native, stamp time] (idle)"),
+			`1280x720 YUYV, 30 fps, format pixels, stamp time.`},
+	} {
+		if got, want := cameraShareNotice([]*appconfig.AppConfig{tc.cfg}, []*hwCap{tc.row}), c920Shares+tc.want+directHint; got != want {
+			t.Errorf("%s:\ngot  %q\nwant %q", name, got, want)
+		}
+	}
+}
