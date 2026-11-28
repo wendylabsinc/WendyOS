@@ -306,7 +306,7 @@
             "size": {
               "type": "string",
               "pattern": "^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$",
-              "description": "The size the camera is captured at for the app's camera node, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size in the format the agent captures it in, up to 1920x1080 for a camera that produces JPEG; otherwise the node is made at the default size and the deploy says why. A camera is captured at one size: while another app shares it at another size, the node is made at that one. Omit for the default size."
+              "description": "The size the app asks of the camera, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size in the format the agent captures it in and it is at most 1920x1080; otherwise the app has the default size and the camera's status says why. Each app has its own size: the camera is captured at the largest among the apps on it, a pixels node is scaled down to its app's size, and a native node has the capture's size. Omit for the default size."
             }
           },
           "required": ["type"],
@@ -387,7 +387,7 @@
             "size": {
               "type": "string",
               "pattern": "^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$",
-              "description": "The size the camera is captured at for the app's camera node, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size in the format the agent captures it in, up to 1920x1080 for a camera that produces JPEG; otherwise the node is made at the default size and the deploy says why. A camera is captured at one size: while another app shares it at another size, the node is made at that one. Omit for the default size."
+              "description": "The size the app asks of the camera, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size in the format the agent captures it in and it is at most 1920x1080; otherwise the app has the default size and the camera's status says why. Each app has its own size: the camera is captured at the largest among the apps on it, a pixels node is scaled down to its app's size, and a native node has the capture's size. Omit for the default size."
             },
             "user": {
               "type": "string",
