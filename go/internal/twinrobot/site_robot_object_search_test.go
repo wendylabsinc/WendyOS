@@ -155,7 +155,7 @@ func TestObjectSearchUsesFixedDepartureAllowance(t *testing.T) {
 						r.observed.Pose.Position.X += command.Forward * .1
 						r.observed.Pose.Yaw += command.Yaw * .1
 					}
-					if r.moving && (r.departure == nil || *r.departure != origin) {
+					if r.moving && (r.departure == nil || r.departure.Position != origin.Position || r.departure.Yaw != origin.Yaw || r.departure.SearchStart != owner.startFloor) {
 						t.Fatal("departure allowance followed the moving robot")
 					}
 				}
@@ -200,7 +200,7 @@ func TestObjectSearchTurnRetainsStrictFloorUntilStop(t *testing.T) {
 
 func TestObjectSearchUsesPartialTurnOnMeasuredFloor(t *testing.T) {
 	r, commands := readySiteRobot()
-	r.allowUnobservedFloor, r.underBodyAllowance = true, true
+	r.underBodyAllowance = true
 	delete(r.observed.Grid.Floor, sitenav.Cell{X: 1, Y: 3})
 	p := r.observed.Pose
 	if !backtrackTurnRoom(r.observed.Grid, p.Position, p.Yaw) {

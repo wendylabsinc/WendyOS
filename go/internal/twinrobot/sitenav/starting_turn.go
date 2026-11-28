@@ -5,9 +5,8 @@ import (
 	"math"
 )
 
-// StartingTurnFloor holds only the cells already hidden when Go2 was standing
-// at the start of a turn. It is used only for rotation about that position.
-type StartingTurnFloor struct {
+// StanceFloor records cells hidden in one stationary scan, in odometry coordinates.
+type StanceFloor struct {
 	hidden map[Cell]bool
 	height float64
 	// At a reached viewpoint, remember the raw holes as well as the subset
@@ -23,14 +22,16 @@ func (g Grid) PlantedStance(d *Departure) bool {
 	return level && count == len(d.feet)
 }
 
-func (g Grid) StartingTurnFloor(d *Departure) *StartingTurnFloor {
-	if !g.PlantedStance(d) {
+// SearchStartFloor assumes solid ground in the body's turning footprint at the
+// original search pose. The same fixed cells can support the first step out.
+func (g Grid) SearchStartFloor(p Pose) *StanceFloor {
+	if !p.Position.Valid() || !finite(p.Yaw) || len(g.Floor) == 0 {
 		return nil
 	}
-	start := &StartingTurnFloor{hidden: make(map[Cell]bool), height: g.floorHeight}
+	start := &StanceFloor{hidden: make(map[Cell]bool), height: g.floorHeight}
 	// The rectangular body is symmetric under a half turn. Use the same
 	// swept cells and angular sampling as the live collision check.
-	g.turnCells(d.Position, d.Yaw, d.Yaw+math.Pi, func(c Cell) bool {
+	g.turnCells(p.Position, p.Yaw, p.Yaw+math.Pi, func(c Cell) bool {
 		if !g.Floor[c] && !g.Obstacles[c] && !g.belowFloor[c] {
 			start.hidden[c] = true
 		}
@@ -42,11 +43,11 @@ func (g Grid) StartingTurnFloor(d *Departure) *StartingTurnFloor {
 // ViewpointTurnFloor covers only cells beside a planted sole in a small
 // hole completely surrounded by measured floor. The reported Go2 shadow
 // occupied four connected 10 cm cells. A larger or open hole stays unknown.
-func (g Grid) ViewpointTurnFloor(d *Departure) *StartingTurnFloor {
+func (g Grid) ViewpointTurnFloor(d *Departure) *StanceFloor {
 	if !g.PlantedStance(d) {
 		return nil
 	}
-	start := &StartingTurnFloor{height: g.floorHeight, hidden: make(map[Cell]bool), pocket: make(map[Cell]bool)}
+	start := &StanceFloor{height: g.floorHeight, hidden: make(map[Cell]bool), pocket: make(map[Cell]bool)}
 	g.turnCells(d.Position, d.Yaw, d.Yaw+math.Pi, func(c Cell) bool {
 		if g.Floor[c] || start.hidden[c] {
 			return true
@@ -92,16 +93,20 @@ func (g Grid) enclosedTurnPocket(start Cell, frozen map[Cell]bool) map[Cell]bool
 	return pocket
 }
 
-func (g Grid) WithStartingTurnFloor(start *StartingTurnFloor) Grid {
+func (g Grid) WithStanceFloor(start *StanceFloor) Grid {
+	floor := maps.Clone(g.Floor)
+	g.applyStanceFloor(floor, start)
+	g.Floor = floor
+	return g
+}
+
+func (g Grid) applyStanceFloor(floor map[Cell]bool, start *StanceFloor) {
 	if start == nil || len(g.Floor) == 0 || math.Abs(g.floorHeight-start.height) > .06 {
-		return g
+		return
 	}
-	raw := g
-	g.Floor = maps.Clone(g.Floor)
 	for c := range start.hidden {
-		if !raw.Floor[c] && !raw.Obstacles[c] && !raw.belowFloor[c] && (start.pocket == nil || raw.enclosedTurnPocket(c, start.pocket) != nil) {
-			g.Floor[c] = true
+		if !g.Floor[c] && !g.Obstacles[c] && !g.belowFloor[c] && (start.pocket == nil || g.enclosedTurnPocket(c, start.pocket) != nil) {
+			floor[c] = true
 		}
 	}
-	return g
 }

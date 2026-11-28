@@ -30,15 +30,12 @@ func TestGo2SearchBeforeFirstOdometry(t *testing.T) {
 		replayStandingScan(t, r, now, 1795893465541050175, "go2-andreas-standing-floor.bin",
 			`"position":[-0.018143,0.192173,0.314398],"imu_state":{"quaternion":[0.999063,-0.013099,0.002429,0.041184]}`,
 			`"foot_force":[113,129,94,108],"motor_state":[{"q":0.085058},{"q":0.756771},{"q":-1.538523},{"q":0.065165},{"q":0.85484},{"q":-1.445874},{"q":0.050203},{"q":0.684675},{"q":-1.417534},{"q":-0.114103},{"q":0.738902},{"q":-1.509567}]`)
-		if err := owner.DiscoveryStep(2); !errors.Is(err, ErrDiscoveryBlocked) {
-			t.Fatalf("unexpected walk on captured shadow: %v", err)
-		}
-		if err := owner.Look(3, 0); err != nil {
+		if err := owner.DiscoveryStep(2); err != nil {
 			t.Fatal(err)
 		}
 		r.stepLocked(now)
-		if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || commands.commands[0].Forward != 0 || commands.commands[0].Yaw == 0 {
-			t.Fatalf("expected in-place look: %v", commands.commands)
+		if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || commands.commands[0].Forward <= 0 {
+			t.Fatalf("expected a forward step from the captured starting shadow: %v", commands.commands)
 		}
 	})
 }

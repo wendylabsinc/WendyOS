@@ -65,7 +65,7 @@ func (r *SiteRobot) DiscoveryStep(sequence, root uint64) error {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.discoveryStepLocked(root, lookSpeed, nil)
+	return r.discoveryStepLocked(root, lookSpeed, nil, nil)
 }
 
 // A fresh scan with insufficient floor can still support stationary localization.
@@ -79,7 +79,7 @@ func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
 	return nil
 }
 
-func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point) error {
+func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, startFloor *sitenav.StanceFloor) error {
 	if r.moving || r.stopUnconfirmed {
 		return errors.New("Stop Go2 before gathering another viewpoint.")
 	}
@@ -102,6 +102,9 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 		return fmt.Errorf("%w: the search has reached its three-viewpoint movement limit", ErrDiscoveryBlocked)
 	}
 	departure := r.departureLocked(now)
+	if departure != nil {
+		departure.SearchStart = startFloor
+	}
 	move, err := planDiscoveryView(r.observed.Grid.WithDeparture(departure), p, *history, turnSpeed, sighting)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrDiscoveryBlocked, err)

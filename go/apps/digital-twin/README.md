@@ -115,7 +115,7 @@ Chat localization and object search turn 10 to 60 degrees. With both floor allow
 
 ## Find an object
 
-Chat's `find_active` search walks on measured floor beyond the enabled under-body allowance at departure. If neither walking nor turning is possible, its failure reports both reasons.
+With the under-body and unobserved-floor allowances enabled, active searches treat missing floor cells in Go2’s initial turning footprint as solid ground. Obstacles and drops still block movement. If neither walking nor turning is possible, its failure reports both reasons.
 
 `POST /v1/robot` with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
 starts a mission on an aligned, ready Go2. Linux does the looking and walking:

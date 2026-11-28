@@ -64,7 +64,6 @@ func TestObjectSearchUsesLoadedDepartureFoot(t *testing.T) {
 				r, commands := readySiteRobot()
 				r.frame = ""
 				r.underBodyAllowance = fault != "disabled"
-				r.allowUnobservedFloor = true
 				delete(r.observed.Grid.Floor, foot)
 				now := time.Now()
 				last := now
@@ -95,7 +94,7 @@ func TestObjectSearchUsesLoadedDepartureFoot(t *testing.T) {
 				if r.observed.Grid.Floor[foot] {
 					t.Fatal("departure contact mutated the measured floor")
 				}
-				if fault != "none" && !(fault == "unknown-neighbor" && action == "look") {
+				if fault != "none" {
 					if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
 						t.Fatalf("unsafe departure: err=%v, moving=%v, commands=%v", err, r.moving, commands.commands)
 					}

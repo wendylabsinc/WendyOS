@@ -57,6 +57,8 @@ type Departure struct {
 	footCount int
 	level     bool
 	fringe    [4]solePatch
+
+	SearchStart *StanceFloor `json:"-"` // fixed for the lifetime of an owned search
 }
 
 // The sole diameter is smaller than a grid cell, so it touches at most four.
@@ -89,8 +91,8 @@ func (o *Observations) Departure(now time.Time) *Departure {
 }
 
 // A supervised, fixed departure footprint, never a moving bubble of free space.
-// Missing floor is allowed only in cells touched by the initial body envelope
-// or a bounded blind patch at a loaded foot. Hazards stay blocked.
+// Allow missing floor beneath the body, beside a loaded foot, or within the
+// search's original turning footprint. Check hazards against the live scan.
 func (g Grid) WithDeparture(d *Departure) Grid {
 	if d == nil || !d.Position.Valid() || !finite(d.Yaw) {
 		return g
@@ -101,8 +103,11 @@ func (g Grid) WithDeparture(d *Departure) Grid {
 	}
 	body := g.departureBody(d)
 	for c := range body {
-		floor[c] = true
+		if d.SearchStart == nil || !g.belowFloor[c] {
+			floor[c] = true
+		}
 	}
+	g.applyStanceFloor(floor, d.SearchStart)
 	for i, patch := range g.departureFootCells(d, body) {
 		foot := d.feet[i]
 		contact := cell(Point{foot.X, foot.Y})

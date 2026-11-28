@@ -18,7 +18,7 @@ type siteLookTurn struct {
 	speed                          float64
 	progressYaw                    float64
 	progressAt                     time.Time
-	startFloor                     *sitenav.StartingTurnFloor
+	startFloor                     *sitenav.StanceFloor
 }
 
 // LocalizationTurnCount bounds the number of search turns. A full step is 60 degrees.
@@ -124,15 +124,18 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *
 	}
 	p := r.observed.Pose
 	departure := r.departureLocked(now)
+	if departure != nil && owner != nil {
+		departure.SearchStart = owner.startFloor
+	}
 	grid := r.lookGridLocked(departure)
 	var side int
-	var startFloor *sitenav.StartingTurnFloor
+	var startFloor *sitenav.StanceFloor
 	if owner != nil {
 		side, angle, speed = planSearchLook(grid, p, direction)
 		floor := owner.stationaryTurnFloor(departure)
 		if side == 0 && floor != nil {
 			startFloor = floor
-			side, angle, speed = planSearchLook(r.observed.Grid.WithStartingTurnFloor(floor), p, direction)
+			side, angle, speed = planSearchLook(r.observed.Grid.WithStanceFloor(floor), p, direction)
 		}
 	} else {
 		side = clearLookDirection(grid, p, direction, angle, speed)
@@ -188,7 +191,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 	}
 	var grid sitenav.Grid
 	if turn.startFloor != nil {
-		grid = r.observed.Grid.WithStartingTurnFloor(turn.startFloor)
+		grid = r.observed.Grid.WithStanceFloor(turn.startFloor)
 	} else {
 		grid = r.lookGridLocked(r.departure)
 	}

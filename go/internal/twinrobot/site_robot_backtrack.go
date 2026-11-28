@@ -160,6 +160,9 @@ func (o *LocalizationSearchOwner) ObjectSearchBacktrack(logical uint64) error {
 		return fmt.Errorf("%w: Backtrack requires fresh stationary odometry and LiDAR after Stop.", ErrObservationUnavailable)
 	}
 	departure := r.departureLocked(now)
+	if departure != nil {
+		departure.SearchStart = o.startFloor
+	}
 	grid := r.observed.Grid.WithDeparture(departure)
 	s, c := math.Sincos(p.Yaw)
 	var target sitenav.Point
