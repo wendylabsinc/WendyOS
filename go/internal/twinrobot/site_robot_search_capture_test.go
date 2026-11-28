@@ -59,7 +59,7 @@ func removeCapturedBlindPatch(r *SiteRobot) {
 	}
 }
 
-func TestSearchFitsLookBesideCapturedBlindSpot(t *testing.T) {
+func TestSearchRejectsLookBesideBlindSpot(t *testing.T) {
 	for _, direction := range []int{0, -1} {
 		name := "automatic"
 		if direction < 0 {
@@ -84,41 +84,10 @@ func TestSearchFitsLookBesideCapturedBlindSpot(t *testing.T) {
 				t.Fatalf("walking across the blind patch: err=%v, commands=%v", err, commands.commands)
 			}
 			err = owner.Look(2, direction)
-			if direction < 0 {
-				if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
-					t.Fatalf("right turn lacks stopping room: err=%v, commands=%v", err, commands.commands)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			// 62.8 degrees clear to the left less the 44.1 degree stopping
-			// allowance at 0.8 rad/s leaves an 18 degree whole-degree target.
-			target := r.lookTurn.targetYaw
-			if angle := (target - p.Yaw) * 180 / math.Pi; math.Abs(angle-18) > .01 {
-				t.Fatalf("planned %.2f degree turn, want 18", angle)
-			}
-			r.stepLocked(time.Now())
-			if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE ||
-				commands.commands[0].Yaw != .8 || commands.commands[0].Forward != 0 || commands.commands[0].Lateral != 0 {
-				t.Fatalf("expected a left turn in place, got %v", commands.commands)
-			}
-			// Check the same scan from intermediate headings as the watchdog
-			// does before sending each subsequent MOVE.
-			start := p.Yaw
-			for _, fraction := range []float64{.25, .50, .75} {
-				p.Yaw = start + fraction*(target-start)
-				r.stepLocked(time.Now())
-				cmd := commands.commands[len(commands.commands)-1]
-				if !r.moving || cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || cmd.Yaw != .8 {
-					t.Fatalf("lost clearance at %.0f%%: %v", 100*fraction, cmd)
-				}
-			}
-			p.Yaw = target
-			r.stepLocked(time.Now())
-			if r.moving || r.lookState != 2 || len(commands.commands) != 5 || commands.commands[4].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
-				t.Fatalf("expected stop at measured heading, got %v", commands.commands)
+			// The best side has 62.8 degrees clear. Stopping at 1 rad/s
+			// requires 60.2 degrees in addition to the requested turn.
+			if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
+				t.Fatalf("turn lacks stopping room: err=%v, commands=%v", err, commands.commands)
 			}
 		})
 	}

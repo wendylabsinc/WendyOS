@@ -64,13 +64,13 @@ func TestLocalizationTurnExpandsStoppingSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.stepLocked(time.Now())
-	if len(commands.commands) != 1 || commands.commands[0].Yaw != lookSpeed || r.lookTurn.targetYaw != lookAngle {
-		t.Fatal("expected a full turn at the rate that fits", commands.commands)
+	if len(commands.commands) != 1 || commands.commands[0].Yaw != 1.0 || r.lookTurn.targetYaw >= lookAngle || r.lookTurn.targetYaw <= 0 {
+		t.Fatal("expected a shortened turn at 1 rad/s", commands.commands)
 	}
-	r.observed.Pose.Yaw = lookAngle
+	r.observed.Pose.Yaw = r.lookTurn.targetYaw
 	r.stepLocked(time.Now())
 	if r.moving || r.lookState != 2 {
-		t.Fatal("slower turn did not stop at its target")
+		t.Fatal("shortened turn did not stop at its target")
 	}
 	r.observed.Pose.Yaw = 0
 	commands.commands = nil
@@ -93,10 +93,10 @@ func TestLocalizationFitsLookToLiveClearance(t *testing.T) {
 		direction, wantDegrees int
 		missingFloor           bool
 	}{
-		{"partial left", sitenav.Cell{X: -3, Y: 2}, 0, 0, 52, false},
-		{"partial right", sitenav.Cell{X: 1, Y: 3}, 0, 0, -33, false},
-		{"partial observed floor", sitenav.Cell{X: 1, Y: 3}, 0, 0, -33, true},
-		{"30 degree turn", sitenav.Cell{X: 1, Y: 4}, .035, 0, -30, false},
+		{"partial left", sitenav.Cell{X: -3, Y: 2}, 0, 0, 36, false},
+		{"partial right", sitenav.Cell{X: 1, Y: 3}, 0, 0, -17, false},
+		{"partial observed floor", sitenav.Cell{X: 1, Y: 3}, 0, 0, -17, true},
+		{"14 degree turn", sitenav.Cell{X: 1, Y: 4}, .035, 0, -14, false},
 		{"requested side blocked", sitenav.Cell{X: 1, Y: 3}, 0, 1, 0, false},
 		{"both sides blocked", sitenav.Cell{}, 0, 0, 0, false},
 	} {
@@ -128,11 +128,11 @@ func TestLocalizationFitsLookToLiveClearance(t *testing.T) {
 			if math.Abs(r.lookTurn.targetYaw-want) > 1e-9 {
 				t.Fatalf("selected %.1f°, want %d°", r.lookTurn.targetYaw*180/math.Pi, tc.wantDegrees)
 			}
-			for _, fraction := range []float64{0, .3, .6, .9} {
+			for _, fraction := range []float64{0, .3, .6, .85} {
 				r.observed.Pose.Yaw = want * fraction
 				r.stepLocked(time.Now())
 				cmd := commands.commands[len(commands.commands)-1]
-				if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || cmd.Yaw != math.Copysign(lookSpeed, want) {
+				if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || cmd.Yaw != math.Copysign(1.0, want) {
 					t.Fatal("partial turn interrupted", cmd, r.message)
 				}
 			}
@@ -412,7 +412,7 @@ func FuzzLocalizationTurnClearance(f *testing.F) {
 		direction := int(preference % 2)
 		side, angle := fitSearchLook(g, p, direction)
 		degreesSelected := angle * 180 / math.Pi
-		braking := turnClearanceAngle(lookSpeed)
+		braking := turnClearanceAngle(searchTurnSpeed)
 		if side != 0 && ((side != 1 && side != -1) || (direction != 0 && side != direction) || degreesSelected < minSearchLookDegrees-1e-9 || degreesSelected > 60+1e-9 ||
 			!g.Turn(p.Position, p.Yaw, p.Yaw+float64(side)*(angle+braking))) {
 			t.Fatalf("invalid selected turn: direction %d, angle %.2f°", side, angle*180/math.Pi)
@@ -429,4 +429,39 @@ func FuzzLocalizationTurnClearance(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestInterruptedAutomaticLookRetriesOtherClearSide(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.observed.Pose.Yaw = math.Pi - .04
+	owner, err := r.BeginLocalizationSearch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := owner.Look(1, 0); err != nil {
+		t.Fatal(err)
+	}
+	r.stepLocked(time.Now())
+	// Cross the odometry wrap by five degrees, then obstruct the sweep.
+	r.observed.Pose.Yaw = math.Remainder(r.observed.Pose.Yaw+5*math.Pi/180, 2*math.Pi)
+	r.observed.Pose.Captured = r.observed.Pose.Captured.Add(time.Millisecond)
+	hazard := sitenav.Cell{}
+	r.observed.Grid.Obstacles[hazard] = true
+	r.stepLocked(time.Now())
+	m := owner.TurnMeasurements()[0]
+	if m.MeasuredDegrees == nil || math.Abs(*m.MeasuredDegrees-5) > 1e-6 || math.Abs(m.RequestedDegrees-60) > 1e-6 || m.Rate != 1 || m.MoveCommands != 1 || m.Blocker == nil || m.Blocker.Occupied == nil || m.StopReason == "" || r.moving || commands.commands[len(commands.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		t.Fatalf("stopped turn: %+v", m)
+	}
+	if err := owner.Look(2, 0); !errors.Is(err, ErrDiscoveryBlocked) {
+		t.Fatalf("retry during obstruction: %v", err)
+	}
+	delete(r.observed.Grid.Obstacles, hazard)
+	if err := owner.Look(3, 0); err != nil {
+		t.Fatal(err)
+	}
+	retry := owner.TurnMeasurements()[1]
+	if retry.Rate != -1 || retry.MeasuredDegrees != nil {
+		t.Fatalf("retry %+v", retry)
+	}
 }

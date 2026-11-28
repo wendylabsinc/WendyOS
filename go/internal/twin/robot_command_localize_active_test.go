@@ -60,6 +60,8 @@ func (o *activeOwnerTest) Look(uint64, int) error {
 	o.turns++
 	return errors.New("test turn must not run")
 }
+func (o *activeOwnerTest) TurnMeasurements() []twinrobot.SearchTurnMeasurement { return nil }
+
 func (o *activeOwnerTest) DiscoveryStepWithDiagnostics(seq uint64, _ *twinrobot.ViewpointDecision) error {
 	return o.DiscoveryStep(seq)
 }

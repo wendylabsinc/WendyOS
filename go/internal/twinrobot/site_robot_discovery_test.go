@@ -386,8 +386,20 @@ func TestDiscoveryChoosesAnotherHeadingWhenForwardIsBlocked(t *testing.T) {
 				r.observed.Pose.Position.Y += math.Sin(r.observed.Pose.Yaw) * cmd.Forward * .1
 			}
 		}
+		// At these headings a 100 ms pulse at 1 rad/s settles 0.024 rad
+		// short of the planned leg, which clips the obstacle. Verify the
+		// stop against the actual pose before accepting this outcome.
+		if yaw != 0 {
+			actual := r.observed.Pose
+			distance := move.origin.Distance(move.target)
+			end := sitenav.Point{X: actual.Position.X + distance*math.Cos(actual.Yaw), Y: actual.Position.Y + distance*math.Sin(actual.Yaw)}
+			if advanced || !stoppedTurn || r.moving || r.discoveryState != 3 || discoveryClearanceError(r.observed.Grid, actual.Position, end, actual.Yaw) == nil {
+				t.Fatal("unsafe settled leg", r.message)
+			}
+			continue
+		}
 		if !advanced || r.moving || r.discoveryState != 2 || r.frame != "" {
-			t.Fatalf("alternative viewpoint failed: advanced=%v state=%d message=%s", advanced, r.discoveryState, r.message)
+			t.Errorf("yaw=%.2f target=%.3f achieved=%.3f alternative viewpoint advanced=%v state=%d message=%s", yaw, move.yaw, r.observed.Pose.Yaw, advanced, r.discoveryState, r.message)
 		}
 	}
 }

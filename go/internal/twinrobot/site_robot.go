@@ -441,6 +441,11 @@ func (r *SiteRobot) command(command pb.UnitreeCommand, forward, turn float64) er
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 	_, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: command, Forward: forward, Yaw: turn})
+	if err == nil && command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && turn != 0 {
+		if m := r.turnMeasurement(); m != nil {
+			m.MoveCommands++
+		}
+	}
 	if err != nil && r.commandFaultSink != nil {
 		code, message := siteCommandError(err)
 		r.pendingCommandFaults = append(r.pendingCommandFaults, siteCommandFault{At: time.Now(), Command: command, Code: code.String(), Message: message, DurationMS: time.Since(started).Milliseconds()})
@@ -477,6 +482,10 @@ func (r *SiteRobot) stopForReplanLocked() {
 }
 
 func (r *SiteRobot) stopLocked() error {
+	if m := r.turnMeasurement(); m != nil {
+		m.observe(r)
+		defer func() { m.StopReason = r.message }()
+	}
 	lookActive, discoveryActive := r.lookTurn != nil, r.discoveryMove != nil
 	if lookActive || discoveryActive {
 		r.motionRecoveryAllowed = false

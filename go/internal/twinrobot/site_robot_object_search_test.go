@@ -215,11 +215,11 @@ func TestObjectSearchUsesPartialTurnOnMeasuredFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := r.lookTurn
-	if math.Abs(turn.targetYaw+33*math.Pi/180) > 1e-9 || turn.speed != lookSpeed {
-		t.Fatalf("expected a 33° right turn with measured stopping room, got %+v", turn)
+	if math.Abs(turn.targetYaw+17*math.Pi/180) > 1e-9 || turn.speed != searchTurnSpeed {
+		t.Fatalf("expected a 17° right turn with measured stopping room, got %+v", turn)
 	}
 	r.stepLocked(time.Now())
-	if len(commands.commands) != 1 || commands.commands[0].Yaw != -lookSpeed {
+	if len(commands.commands) != 1 || commands.commands[0].Yaw != -searchTurnSpeed {
 		t.Fatal("expected a bounded right turn", commands.commands)
 	}
 	r.observed.Pose.Yaw = turn.targetYaw
