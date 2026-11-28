@@ -20,6 +20,9 @@ var ErrObservationUnavailable = errors.New("robot observations are temporarily u
 const stopUnconfirmedMessage = "Stop was not acknowledged. Use the Go2 controller to verify it has stopped."
 
 type SiteRobotSnapshot struct {
+	// Search compares settled observations in odometry space before it has a room alignment.
+	Odometry       sitenav.Pose `json:"-"`
+	OdometryEpoch  uint64       `json:"-"`
 	Frame          string
 	Disconnected   bool
 	LookDirection  int
@@ -866,6 +869,7 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 		r.heartbeat = now
 	}
 	s := SiteRobotSnapshot{Frame: r.frame, Message: r.message, LastMotionFailure: r.motionFailure, Pose: sitenav.Fresh(r.observed.Pose.Received, now) && !r.closed, Aligned: r.frame != "", Moving: r.moving, FloorY: r.floorY}
+	s.Odometry, s.OdometryEpoch = r.observed.Pose, r.poseEpoch
 	s.PoseReceivedAgeMS = observationAgeMS(r.observed.Pose.Received, now)
 	s.PoseCaptureAgeMS = observationAgeMS(r.observed.Pose.Captured, now)
 	s.ScanAgeMS = observationAgeMS(r.observed.CloudAt, now)

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -31,7 +33,7 @@ type searchRobot struct {
 }
 
 func (r *searchRobot) Status() twinrobot.SiteRobotSnapshot {
-	state := twinrobot.SiteRobotSnapshot{MeasurementsReady: r.ready, ScanReady: r.ready, ScanReceivedUnixNanos: time.Now().UnixNano(), LookState: 2, LookDirection: -1, DiscoveryState: func() int {
+	state := twinrobot.SiteRobotSnapshot{Odometry: sitenav.Pose{Captured: time.Now(), Yaw: -float64(r.turns) * math.Pi / 3}, MeasurementsReady: r.ready, ScanReady: r.ready, ScanReceivedUnixNanos: time.Now().UnixNano(), LookState: 2, LookDirection: -1, DiscoveryState: func() int {
 		if r.discoveryFailed {
 			return 3
 		}
@@ -506,4 +508,118 @@ func TestCameraFallbackFollowsCompletedLidarMatch(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The Orin started five turns on November 28. Each was stopped by a fresh
+// clearance check before it could give localization another view of the room.
+func TestInterruptedLooksDoNotExhaustDistinctHeadings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, matchAfter: -1, discoveryBlocked: true}
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			state.Odometry.Yaw = float64(robot.turns%2) * 5 * math.Pi / 180
+			if robot.turns > 0 {
+				state.LookState = 3
+				state.MotionRecoveryAllowed = true
+				state.LastMotionFailure = "Look turn stopped: obstacle in the turning footprint."
+			}
+			return state
+		}
+		session := &robotSession{robot: robot, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+		if robot.turns != 5 || session.searchTurns != 5 || robot.moves != 0 || robot.stopped == 0 {
+			t.Fatalf("unexpected motion: %d starts, %d reported, %d moves, stop %d", robot.turns, session.searchTurns, robot.moves, robot.stopped)
+		}
+		for _, want := range []string{"5 turn attempts", "0 new headings", "obstacle in the turning footprint", "blocked at 1 heading."} {
+			if !strings.Contains(session.searchMessage, want) {
+				t.Fatalf("missing %q in %q", want, session.searchMessage)
+			}
+		}
+	})
+}
+
+func TestCameraFindsPoseAfterInterruptedTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, discoveryBlocked: true}
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			// The first full turn fixes the preferred direction. The second
+			// turn stops partway, across the odometry +/-pi boundary.
+			degrees := []float64{105, 165, -170}
+			state.Odometry.Yaw = degrees[min(robot.turns, 2)] * math.Pi / 180
+			if robot.turns >= 2 {
+				state.LookState, state.MotionRecoveryAllowed = 3, true
+			}
+			return state
+		}
+		robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+			report := twinrobot.SiteFusionReport{Tracking: sitenav.TrackingResult{Fits: []sitenav.RegistrationFit{{Plausible: true}}}}
+			if robot.visuals[len(robot.visuals)-1] != nil {
+				report.Candidates = []twinrobot.SiteRobotCandidate{{X: 1}}
+			}
+			return report, nil
+		}
+		var cameraTurns []int
+		camera := func(context.Context, time.Time) (*sitenav.VisualHint, bool) {
+			cameraTurns = append(cameraTurns, robot.turns)
+			if robot.turns == 2 {
+				return &sitenav.VisualHint{Inliers: 20}, true
+			}
+			return nil, true
+		}
+		session := &robotSession{robot: robot, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		(&Server{}).searchWithCamera(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true}, camera)
+		if session.searchState != "complete" || !slices.Equal(cameraTurns, []int{0, 1, 2}) || robot.turns != 2 {
+			t.Fatalf("state %s, camera attempts after turns %v, %d turns", session.searchState, cameraTurns, robot.turns)
+		}
+	})
+}
+
+func TestLocalizationReconsidersDirectionAfterMidTurnStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, discoveryBlocked: true, matchAfter: 3}
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			if robot.turns == 2 {
+				state.LookState, state.MotionRecoveryAllowed = 3, true
+				state.Odometry.Yaw = -65 * math.Pi / 180
+			}
+			return state
+		}
+		session := &robotSession{robot: robot, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+		if session.searchState != "complete" || !slices.Equal(robot.directions, []int{0, -1, 0}) {
+			t.Fatalf("state %s, turn directions %v", session.searchState, robot.directions)
+		}
+	})
+}
+
+func TestLocalizationUsesNewlyClearPathAfterInterruptedTurnBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, matchOnMove: true}
+		var lastTurnStopped time.Time
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			state.Odometry.Yaw = float64(robot.turns%2) * .08
+			if robot.turns > 0 {
+				state.LookState, state.MotionRecoveryAllowed = 3, true
+				state.LastMotionFailure = "Look turn stopped: occupied cell."
+			}
+			if robot.turns == 5 && lastTurnStopped.IsZero() {
+				lastTurnStopped = time.Now()
+			}
+			return state
+		}
+		robot.discoveryHook = func(int) error {
+			if lastTurnStopped.IsZero() || time.Since(lastTurnStopped) < 18*time.Second {
+				return twinrobot.ErrDiscoveryBlocked
+			}
+			return nil
+		}
+		session := &robotSession{robot: robot, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+		if session.searchState != "complete" || robot.turns != 5 || robot.moves != 1 {
+			t.Fatalf("state %s, %d turns, %d moves", session.searchState, robot.turns, robot.moves)
+		}
+	})
 }

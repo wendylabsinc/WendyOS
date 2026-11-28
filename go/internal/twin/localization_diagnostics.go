@@ -15,14 +15,15 @@ import (
 // Retain the first and latest planner decision on each heading so repeated
 // scans while waiting for clearance cannot grow the record without bound.
 type localizationDiagnostics struct {
-	mu        sync.Mutex
-	RequestID string                            `json:"requestId"`
-	Frame     string                            `json:"roomFrame"`
-	Started   time.Time                         `json:"started"`
-	State     string                            `json:"state"`
-	Message   string                            `json:"message,omitempty"`
-	Turns     []twinrobot.SearchTurnMeasurement `json:"turns,omitempty"`
-	Headings  []headingDiagnostics              `json:"headings"`
+	currentHeading int
+	mu             sync.Mutex
+	RequestID      string                            `json:"requestId"`
+	Frame          string                            `json:"roomFrame"`
+	Started        time.Time                         `json:"started"`
+	State          string                            `json:"state"`
+	Message        string                            `json:"message,omitempty"`
+	Turns          []twinrobot.SearchTurnMeasurement `json:"turns,omitempty"`
+	Headings       []headingDiagnostics              `json:"headings"`
 }
 
 type headingDiagnostics struct {
@@ -56,9 +57,18 @@ type cameraFit struct {
 	Verification bool      `json:"verification"`
 }
 
-// Called with d.mu held. A successful turn command opens the next heading.
+func (d *localizationDiagnostics) selectHeading(index int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if index == len(d.Headings) {
+		d.Headings = append(d.Headings, headingDiagnostics{})
+	}
+	d.currentHeading = index
+}
+
+// Called with d.mu held.
 func (d *localizationDiagnostics) heading() *headingDiagnostics {
-	return &d.Headings[len(d.Headings)-1]
+	return &d.Headings[d.currentHeading]
 }
 
 func (s *Server) localizationDiagnostics(w http.ResponseWriter, r *http.Request) {

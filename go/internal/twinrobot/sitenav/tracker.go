@@ -36,6 +36,11 @@ func compatiblePose(a, b PoseCandidate) bool {
 	return a.Position.Distance(b.Position) < .3 && math.Abs(math.Remainder(a.Rotation-b.Rotation, 2*math.Pi)) < .18
 }
 
+// DistinctViewpoint reports the minimum odometry change for a new localization view.
+func DistinctViewpoint(a, b Pose) bool {
+	return a.Position.Distance(b.Position) >= .20 || math.Abs(math.Remainder(a.Yaw-b.Yaw, 2*math.Pi)) >= .18
+}
+
 // Update replaces evidence from repeated accumulated maps. A new independent
 // view requires both new geometry and a changed viewpoint. Replaying packets
 // cannot make an ambiguous position become confident.
@@ -85,7 +90,7 @@ func (t *PoseTracker) Update(pose Pose, cloud SurfaceCloud, fits []RegistrationF
 	independent := len(t.views) == 0
 	if len(t.views) > 0 {
 		last := t.views[len(t.views)-1].pose
-		independent = novel >= .20 && (pose.Position.Distance(last.Position) >= .20 || math.Abs(math.Remainder(pose.Yaw-last.Yaw, 2*math.Pi)) >= .18)
+		independent = novel >= .20 && DistinctViewpoint(pose, last)
 	}
 	if independent && len(cells) >= 24 {
 		t.views = append(t.views, trackedView{at: now, pose: pose, cells: cells, fits: append([]RegistrationFit(nil), fits...)})
