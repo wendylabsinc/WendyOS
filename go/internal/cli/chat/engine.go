@@ -103,6 +103,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	e.messages = append(e.messages, Message{Role: "user", Content: prompt})
 	turnStart := len(e.messages) - 1
 	localizationNudges := 0
+	alignmentRequest := e.robotControlMode && standaloneAlignment.MatchString(strings.ToLower(strings.TrimSpace(prompt)))
 	var stepped *steppedRobotTurn
 	if e.robotControlMode {
 		stepped = requestedSteppedTurn(prompt)
@@ -192,7 +193,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			}
 			messages = append(messages, Message{Role: "system", Content: searchHint})
 		}
-		holdSearchText := searchActionPending || cameraMiss != ""
+		_, offersRobotCommand := byName["robot_command"]
+		holdAlignmentText := alignmentRequest && offersRobotCommand
+		holdText := searchActionPending || cameraMiss != "" || holdAlignmentText
 		var message Message
 		if objectSearch != nil && !e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 			if followUp != nil {
@@ -283,7 +286,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			}
 			message, err = e.provider.Stream(ctx, messages, modelTools, func(chunk string) {
 				streamed.WriteString(chunk)
-				if !holdSearchText {
+				if !holdText {
 					emit(Event{Type: "text", Text: chunk})
 				}
 			})
@@ -294,7 +297,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		if err != nil {
 			// Partial tool calls are never executed or recorded. Retaining only
 			// streamed prose allows the next turn to resume a valid conversation.
-			if streamed.Len() > 0 && !holdSearchText {
+			if streamed.Len() > 0 && !holdText {
 				e.messages = append(e.messages, Message{Role: "assistant", Content: streamed.String()})
 			}
 			return fmt.Errorf("model response: %w", err)
@@ -327,7 +330,12 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		} else if cameraMiss != "" && promise {
 			message.Content = fmt.Sprintf("The Go2 camera did not see %q in the current view.", cameraMiss)
 		}
-		if message.Content != "" && (streamed.Len() == 0 || holdSearchText) {
+		if holdAlignmentText && len(message.ToolCalls) == 1 {
+			if announcement := alignmentAnnouncement(message.ToolCalls[0]); announcement != "" {
+				message.Content = announcement
+			}
+		}
+		if message.Content != "" && (streamed.Len() == 0 || holdText) {
 			emit(Event{Type: "text", Text: message.Content})
 		}
 		if stepped != nil {

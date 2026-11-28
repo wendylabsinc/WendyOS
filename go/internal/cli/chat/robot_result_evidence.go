@@ -17,6 +17,21 @@ var turnDriftFailure = regexp.MustCompile(`^Discovery stopped: turn position dri
 // Match only an already executed search. This check confers no motion authority.
 var standaloneFind = regexp.MustCompile(`^(?:please )?(?:find|search for) ((?:the |an? )?([\pL\pN -]+))[.!]?$`)
 
+// Model prose can deny the same action its tool call requests. Describe the
+// request here and let the controller receipt report whether it ran.
+func alignmentAnnouncement(call ToolCall) string {
+	var args struct{ Action string }
+	if call.Name == "robot_command" && json.Unmarshal(call.Arguments, &args) == nil {
+		switch args.Action {
+		case "localize_active":
+			return "Requesting localization with motion."
+		case "localize":
+			return "Requesting localization without moving."
+		}
+	}
+	return ""
+}
+
 func standaloneRobotAnswer(prompt string, call ToolCall, outcome, raw string) string {
 	if call.Name != "robot_command" {
 		return ""

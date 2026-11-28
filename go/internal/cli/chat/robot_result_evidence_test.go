@@ -3,9 +3,66 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestStandaloneAlignmentWaitsForModelToolCall(t *testing.T) {
+	const refusal = "I can't perform that action."
+	const outcome = "Alignment confirmed."
+	for _, tc := range []struct {
+		prompt, action, announcement string
+	}{
+		{"localize with motion", "localize_active", "Requesting localization with motion."},
+		{"align without moving", "localize", "Requesting localization without moving."},
+		{"align", "", refusal},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			base := &engineTestExecutor{tools: []Tool{robotCommandTestTool()}}
+			base.run = func(context.Context, ToolCall) (string, error) {
+				if tc.action == "localize_active" && len(base.calls) == 1 {
+					return `{"state":"running","message":"Matching current observations."}`, nil
+				}
+				return `{"state":"completed","message":"Alignment confirmed.","snapshot":{"Aligned":true}}`, nil
+			}
+			provider := engineTestProvider(func(_ context.Context, _ []Message, _ []Tool, emit func(string)) (Message, error) {
+				emit(refusal)
+				var reply Message
+				if tc.action != "" {
+					reply.ToolCalls = []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(`{"action":"` + tc.action + `"}`)}}
+				}
+				return reply, nil
+			})
+			engine := NewEngine(provider, &robotCommandTools{base: base, followInterval: time.Millisecond}, "")
+			engine.robotControlMode = true
+			var visible []string
+			err := engine.Turn(context.Background(), tc.prompt, func(event Event) {
+				switch event.Type {
+				case "text":
+					visible = append(visible, event.Text)
+				case "tool_progress":
+					visible = append(visible, "progress")
+				}
+			}, func(context.Context, ToolCall) (bool, error) {
+				visible = append(visible, "approval")
+				return true, nil
+			})
+			want := []string{tc.announcement}
+			if tc.action != "" {
+				want = append(want, "approval")
+				if tc.action == "localize_active" {
+					want = append(want, "progress")
+				}
+				want = append(want, outcome)
+			}
+			if err != nil || !slices.Equal(visible, want) || engine.Messages()[1].Content != tc.announcement {
+				t.Fatalf("visible %q, history %v, error %v", visible, engine.Messages(), err)
+			}
+		})
+	}
+}
 
 const staleFaultReceipt = `{"state":"failed","message":"No unique room match after the bounded search.","snapshot":{"MeasurementsReady":true,"ReadinessMessage":"Fresh Go2 odometry and LiDAR measurements.","PoseReceivedAgeMS":42,"LatestObservationFault":{"at":"2026-11-26T18:02:10Z","error":"LiDAR needs fresh odometry","poseAgeMS":null},"LastMotionFailure":"Earlier turn blocked","Message":"Earlier operation failed","ScanReceivedUnixNanos":1795717000123456789,"Aligned":false}}`
 
