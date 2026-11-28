@@ -7,6 +7,7 @@ import (
 	"container/heap"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 	"time"
 )
@@ -55,13 +56,16 @@ type Departure struct {
 	feet      [4]Vertex
 	footCount int
 	level     bool
-	fringe    [4]footAllowance
+	fringe    [4]solePatch
 }
 
-type footAllowance struct {
-	cell Cell
-	ok   bool
+// The sole diameter is smaller than a grid cell, so it touches at most four.
+type solePatch struct {
+	cells [4]Cell
+	count int
 }
+
+func (p *solePatch) members() []Cell { return p.cells[:p.count] }
 
 // Departure snapshots the stance once. A loaded foot may occupy a cell just
 // outside the nominal body rectangle. Never project support between the feet.
@@ -86,7 +90,7 @@ func (o *Observations) Departure(now time.Time) *Departure {
 
 // A supervised, fixed departure footprint, never a moving bubble of free space.
 // Missing floor is allowed only in cells touched by the initial body envelope
-// or an isolated cell beside a loaded foot at departure. Hazards stay blocked.
+// or a bounded blind patch at a loaded foot. Hazards stay blocked.
 func (g Grid) WithDeparture(d *Departure) Grid {
 	if d == nil || !d.Position.Valid() || !finite(d.Yaw) {
 		return g
@@ -99,13 +103,12 @@ func (g Grid) WithDeparture(d *Departure) Grid {
 	for c := range body {
 		floor[c] = true
 	}
-	for i, allowance := range g.departureFootCells(d, body) {
-		if allowance.ok {
-			foot := d.feet[i]
-			// Revoke an unsafe cell on a newer scan, without transferring its
-			// allowance to another previously measured cell by the same foot.
-			if allowance.cell == cell(Point{foot.X, foot.Y}) || allowance == d.fringe[i] {
-				floor[allowance.cell] = true
+	for i, patch := range g.departureFootCells(d, body) {
+		foot := d.feet[i]
+		contact := cell(Point{foot.X, foot.Y})
+		for _, c := range patch.members() {
+			if c == contact || slices.Contains(d.fringe[i].members(), c) {
+				floor[c] = true
 			}
 		}
 	}
@@ -122,27 +125,77 @@ func (g Grid) departureBody(d *Departure) map[Cell]bool {
 	return body
 }
 
-func (g Grid) departureFootCells(d *Departure, body map[Cell]bool) [4]footAllowance {
+func (g Grid) departureFootCells(d *Departure, body map[Cell]bool) [4]solePatch {
+	supported, count, level := g.supportedFeet(d)
+	// A direct sole contact retains its original allowance. Its surrounding
+	// cells need at least three loaded feet standing at the same floor level.
+	fringe := level && count >= 3
+	var allowances [4]solePatch
+	for i, foot := range d.feet[:d.footCount] {
+		if supported[i] {
+			allowances[i] = g.departureSoleCells(foot, body, fringe)
+			if allowances[i].count == 0 {
+				if c, ok := g.departureFootCell(foot, body, fringe); ok {
+					allowances[i] = solePatch{cells: [4]Cell{c}, count: 1}
+				}
+			}
+		}
+	}
+	return allowances
+}
+
+func (g Grid) supportedFeet(d *Departure) ([4]bool, int, bool) {
 	var supported [4]bool
 	count := 0
 	low, high := math.Inf(1), math.Inf(-1)
 	for i, foot := range d.feet[:d.footCount] {
-		if math.Abs(foot.Z-g.floorHeight) <= .06 && !g.Obstacles[cell(Point{foot.X, foot.Y})] {
+		c := cell(Point{foot.X, foot.Y})
+		if math.Abs(foot.Z-g.floorHeight) <= .06 && !g.Obstacles[c] && !g.belowFloor[c] {
 			supported[i] = true
 			count++
 			low, high = math.Min(low, foot.Z), math.Max(high, foot.Z)
 		}
 	}
-	// A direct sole contact retains its original allowance. Its surrounding
-	// cells need at least three loaded feet standing at the same floor level.
-	fringe := d.level && count >= 3 && high-low <= .06
-	var allowances [4]footAllowance
-	for i, foot := range d.feet[:d.footCount] {
-		if supported[i] {
-			allowances[i].cell, allowances[i].ok = g.departureFootCell(foot, body, fringe)
+	return supported, count, d.level && high-low <= .06
+}
+
+// A single sole may cross a cell edge or corner. Treat the missing cells
+// touched by its 22 mm radius as one patch when the raw scan encloses it.
+func (g Grid) departureSoleCells(foot Vertex, body map[Cell]bool, stable bool) solePatch {
+	if !stable {
+		return solePatch{}
+	}
+	lo := cell(Point{foot.X - go2SoleRadius, foot.Y - go2SoleRadius})
+	hi := cell(Point{foot.X + go2SoleRadius, foot.Y + go2SoleRadius})
+	var patch solePatch
+	for y := lo.Y; y <= hi.Y; y++ {
+		for x := lo.X; x <= hi.X; x++ {
+			c := Cell{x, y}
+			if !body[c] && !g.Floor[c] && distanceToFootCell(foot, c) < go2SoleRadius {
+				patch.cells[patch.count] = c
+				patch.count++
+			}
 		}
 	}
-	return allowances
+	if patch.count < 2 {
+		return solePatch{}
+	}
+	for _, c := range patch.members() {
+		if !g.enclosedAtDeparture(c, body, false, patch.members()) {
+			return solePatch{}
+		}
+	}
+	if !g.enclosedFloorShadow(patch.cells[0], body) {
+		return solePatch{}
+	}
+	return patch
+}
+
+func distanceToFootCell(foot Vertex, c Cell) float64 {
+	p := center(c)
+	dx := math.Max(0, math.Abs(foot.X-p.X)-CellSize/2)
+	dy := math.Max(0, math.Abs(foot.Y-p.Y)-CellSize/2)
+	return math.Hypot(dx, dy)
 }
 
 // Prefer direct contact. Bridge at most one unambiguous cell per foot and
@@ -163,10 +216,7 @@ func (g Grid) departureFootCell(foot Vertex, body map[Cell]bool, fringe bool) (C
 			if g.Floor[c] || body[c] || g.Obstacles[c] || g.belowFloor[c] {
 				continue
 			}
-			p := center(c)
-			dx := math.Max(0, math.Abs(foot.X-p.X)-CellSize/2)
-			dy := math.Max(0, math.Abs(foot.Y-p.Y)-CellSize/2)
-			if math.Hypot(dx, dy) > reach || !g.enclosedAtDeparture(c, body, c == contact) {
+			if distanceToFootCell(foot, c) > reach || !g.enclosedAtDeparture(c, body, c == contact, nil) {
 				continue
 			}
 			if c == contact {
@@ -182,8 +232,8 @@ func (g Grid) departureFootCell(foot Vertex, body map[Cell]bool, fringe bool) (C
 }
 
 // Check the complete collar against this scan and the original body. Newly
-// permitted cells cannot enclose each other, even across a diagonal or feet.
-func (g Grid) enclosedAtDeparture(c Cell, body map[Cell]bool, directContact bool) bool {
+// permitted cells from a different sole cannot enclose this patch.
+func (g Grid) enclosedAtDeparture(c Cell, body map[Cell]bool, directContact bool, patch []Cell) bool {
 	besideBody := false
 	for y := c.Y - 1; y <= c.Y+1; y++ {
 		for x := c.X - 1; x <= c.X+1; x++ {
@@ -191,7 +241,7 @@ func (g Grid) enclosedAtDeparture(c Cell, body map[Cell]bool, directContact bool
 			if n == c {
 				continue
 			}
-			if g.Obstacles[n] || !body[n] && !g.Floor[n] {
+			if g.Obstacles[n] || g.belowFloor[n] || !body[n] && !g.Floor[n] && !slices.Contains(patch, n) {
 				return false
 			}
 			besideBody = besideBody || body[n]

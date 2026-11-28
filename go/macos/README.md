@@ -1159,7 +1159,7 @@ It never creates navigable floor and only the explicit fixed departure allowance
 can tolerate it.
 
 Use **Allow hidden floor beneath Go2** on level ground you have checked.
-It covers the starting body and isolated 10 cm cells under loaded feet.
+It covers the starting body and enclosed blind cells under loaded feet.
 With at least three feet planted, it can also admit a cell beside a foot
 when LiDAR sees floor around the blind patch. A small hole inside the patch
 can remain hidden. The allowance stays fixed at departure. Obstacles and

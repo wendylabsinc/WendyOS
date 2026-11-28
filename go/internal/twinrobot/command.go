@@ -128,7 +128,7 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 		var err error
 		if q.Action == "turn" {
 			angle := min(remaining, 60)
-			err = r.startLookLocked(direction, float64(angle)*math.Pi/180, lookSpeed, false)
+			err = r.startLookLocked(direction, float64(angle)*math.Pi/180, lookSpeed, nil)
 			remaining -= angle
 		} else if q.Action == "forward" {
 			err = r.forwardLocked(q.DistanceMeters)

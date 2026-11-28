@@ -21,6 +21,8 @@ type LocalizationSearchOwner struct {
 	generation, sequence, epoch       uint64
 	logical, matchLogical, matchToken uint64
 	closed                            bool
+	startPosition                     sitenav.Point
+	turnFloor                         *sitenav.StartingTurnFloor
 }
 
 func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
@@ -36,7 +38,7 @@ func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationS
 	r.heartbeat = time.Now()
 	r.localizations, r.preview = nil, nil
 	r.discoveryHistory = discoveryHistory{}
-	owner := &LocalizationSearchOwner{robot: r, ctx: life, cancel: cancel, generation: r.intentGeneration, sequence: r.commandSequence, epoch: r.poseEpoch}
+	owner := &LocalizationSearchOwner{robot: r, ctx: life, cancel: cancel, generation: r.intentGeneration, sequence: r.commandSequence, epoch: r.poseEpoch, startPosition: r.observed.Pose.Position}
 	r.mu.Unlock()
 	context.AfterFunc(life, owner.Close)
 	return owner, nil
@@ -128,7 +130,7 @@ func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
 	// Autonomous searches require measured floor beyond the fixed departure
 	// footprint, including during each subsequent turn command.
 	r.strictMeasuredFloor = true
-	if err := r.startLookLocked(direction, lookAngle, searchTurnSpeed, true); err != nil {
+	if err := r.startLookLocked(direction, lookAngle, searchTurnSpeed, o); err != nil {
 		r.strictMeasuredFloor = false
 		return err
 	}

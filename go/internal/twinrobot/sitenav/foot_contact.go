@@ -66,7 +66,7 @@ func (f *footContacts) update(q []float64, force []int16, tick *uint32, received
 			continue
 		}
 		shift := math.Hypot(math.Hypot(sole.X-foot.anchor.X, sole.Y-foot.anchor.Y), sole.Z-foot.anchor.Z)
-		if foot.firstCapture.IsZero() || shift > .01 || cell(Point{sole.X, sole.Y}) != cell(Point{foot.anchor.X, foot.anchor.Y}) {
+		if foot.firstCapture.IsZero() || shift > .01 {
 			*foot = plantedFoot{anchor: sole, firstCapture: pose.Captured, firstReceipt: received}
 		}
 		foot.sole = sole

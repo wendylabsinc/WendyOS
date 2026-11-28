@@ -338,3 +338,23 @@ func TestDepartureFootFringeCannotTransferToAnotherCell(t *testing.T) {
 		t.Fatal("new stationary departure did not assess the new gap")
 	}
 }
+
+func TestStationarySoleAtCellBoundary(t *testing.T) {
+	var contacts footContacts
+	at := time.Unix(100, 0)
+	pose := standingGo2Pose(at)
+	foot, ok := go2Sole(pose, 0, standingGo2Joints[:3])
+	if !ok {
+		t.Fatal("invalid standing joints")
+	}
+	base := pose.Position.X - foot.X
+	for i := 0; i < 4; i++ {
+		at = at.Add(50 * time.Millisecond)
+		pose.Captured, pose.Received = at, at
+		pose.Position.X = base + .0005*float64(2*(i%2)-1)
+		contacts.update(standingGo2Joints, []int16{90, 0, 0, 0}, nil, at, pose)
+	}
+	if len(contacts.soles(pose, .025, at)) != 1 {
+		t.Fatal("one millimetre of pose jitter across a grid line lost a planted foot")
+	}
+}

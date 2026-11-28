@@ -109,11 +109,11 @@ search status reads cannot renew the operator's motion lease. The existing
 600 ms operator watchdog and agent movement expiry remain in force. Restarting
 the service restores room geometry, not live robot handles, alignment or motion.
 Reconnect contributors explicitly. Search jobs allow up to six turns in five minutes.
-Chat localization and object search use measured floor clearance to choose turns between 10 and 60 degrees.
+Chat localization and object search turn 10 to 60 degrees. With hidden-floor and unobserved-floor allowances enabled, Go2 can turn in place over floor hidden at its initial four-foot stance.
 
 ## Find an object
 
-Chat's `find_active` search uses measured floor beyond the enabled under-body allowance at each movement's fixed starting footprint. If neither walking nor turning is possible, its failure reports both reasons.
+Chat's `find_active` search walks on measured floor beyond the enabled under-body allowance at departure. If neither walking nor turning is possible, its failure reports both reasons.
 
 `POST /v1/robot` with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
 starts a mission on an aligned, ready Go2. Linux does the looking and walking:

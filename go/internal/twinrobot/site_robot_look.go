@@ -18,6 +18,7 @@ type siteLookTurn struct {
 	speed                          float64
 	progressYaw                    float64
 	progressAt                     time.Time
+	startFloor                     *sitenav.StartingTurnFloor
 }
 
 // LocalizationTurnCount bounds the number of search turns. A full step is 60 degrees.
@@ -54,7 +55,7 @@ func (r *SiteRobot) Look(sequence uint64, direction int) error {
 }
 
 func (r *SiteRobot) lookLocked(direction int) error {
-	return r.startLookLocked(direction, lookAngle, lookSpeed, false)
+	return r.startLookLocked(direction, lookAngle, lookSpeed, nil)
 }
 
 func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure) sitenav.Grid {
@@ -105,7 +106,7 @@ func planSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, f
 	return side, angle, lookSpeed
 }
 
-func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, adaptive bool) error {
+func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *LocalizationSearchOwner) error {
 	if r.moving || r.stopUnconfirmed {
 		if err := r.stopLocked(); err != nil {
 			return err
@@ -125,8 +126,20 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, adaptiv
 	departure := r.departureLocked(now)
 	grid := r.lookGridLocked(departure)
 	var side int
-	if adaptive {
+	var startFloor *sitenav.StartingTurnFloor
+	if owner != nil {
 		side, angle, speed = planSearchLook(grid, p, direction)
+		// Freeze the initial occlusion before the first turn. Translation ends
+		// this fallback, even if a later viewpoint has the same floor shadow.
+		if r.allowUnobservedFloor && r.underBodyAllowance && r.discoveryHistory.starts == 0 {
+			if owner.turnFloor == nil && p.Position.Distance(owner.startPosition) <= .01 {
+				owner.turnFloor = r.observed.Grid.StartingTurnFloor(departure)
+			}
+			if side == 0 && owner.turnFloor != nil && r.observed.Grid.PlantedStance(departure) {
+				startFloor = owner.turnFloor
+				side, angle, speed = planSearchLook(r.observed.Grid.WithStartingTurnFloor(startFloor), p, direction)
+			}
+		}
 	} else {
 		side = clearLookDirection(grid, p, direction, angle, speed)
 	}
@@ -141,7 +154,7 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, adaptiv
 	r.clearMotionFailureLocked()
 	r.lookState = 1
 	r.lookDirection = direction
-	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now}
+	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor}
 	r.departure = departure
 	r.route = nil
 	r.preview = nil
@@ -179,7 +192,13 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		turn.progressYaw = p.Yaw
 		turn.progressAt = now
 	}
-	if !r.lookGridLocked(r.departure).Turn(p.Position, p.Yaw, p.Yaw+turn.direction*(remaining+turnClearanceAngle(turn.speed))) {
+	var grid sitenav.Grid
+	if turn.startFloor != nil {
+		grid = r.observed.Grid.WithStartingTurnFloor(turn.startFloor)
+	} else {
+		grid = r.lookGridLocked(r.departure)
+	}
+	if !grid.Turn(p.Position, p.Yaw, p.Yaw+turn.direction*(remaining+turnClearanceAngle(turn.speed))) {
 		r.message = "Look turn stopped: the scan marks an obstacle or drop in the turning footprint."
 		if !r.allowUnobservedFloor || r.strictMeasuredFloor {
 			r.message = "Look turn stopped: the scan marks blocked or unobserved floor in the turning footprint."
