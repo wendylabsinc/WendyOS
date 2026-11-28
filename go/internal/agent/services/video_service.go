@@ -2300,15 +2300,16 @@ func (s *VideoService) joinHubForCapture(ctx context.Context, key string, req *a
 		hub, id, ch, width, height, framerate, err = s.joinHubHeldBy(ctx, key, req, holder, kind, preset)
 		if err == nil && framerate == 0 {
 			// A shared camera's defaults are its shared mode. Its hub reports
-			// 0x0@0, or the stated size it was started at without a rate, and
+			// 0x0@0, or the stated size it is started at without a rate, and
 			// either as it stands would note a mismatch that is not: a capture
 			// that asked for the shared mode got it, and so did one that asked
-			// for nothing.
-			at := appconfig.CameraSize{Width: width, Height: height}
-			switch {
-			case admitted != nil && (at == noSize || at == admitted.size()):
+			// for nothing. A hub some viewer started at a size it named is
+			// reported as it is.
+			at, stated := appconfig.CameraSize{Width: width, Height: height}, s.sharedSizeOf(key)
+			switch atSharedDefaults := at == noSize || at == stated; {
+			case admitted != nil && atSharedDefaults:
 				width, height, framerate = admitted.Width, admitted.Height, admitted.FPS
-			case admitted == nil && at != noSize && at == s.sharedSizeOf(key):
+			case admitted == nil && atSharedDefaults:
 				width, height = 0, 0
 			}
 		}

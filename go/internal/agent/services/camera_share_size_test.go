@@ -1395,3 +1395,35 @@ func TestCameraShareReport_ReadsACamerasSizesOnceUntilItGoesAway(t *testing.T) {
 		t.Fatalf("the camera plugged in again: sizes %q after %d size listings, want its sizes read again", row["share_sizes"], cost.sizeListings)
 	}
 }
+
+// A viewer started the camera at 1280x720 without a rate before an app that
+// states no size shared it. A recording at the shared mode joins that hub and
+// reports what the hub was started with, as it did before a size could be
+// stated: only a hub started at a stated size without a rate is the shared
+// mode's own.
+func TestSharedMode_ARecordingOnAViewersHubAtTheChosenSizeReportsWhatTheHubNames(t *testing.T) {
+	const path = "/dev/video0"
+	h := newCSHarness(t, csBrio())
+	sfCanDeriveFrames(h.s)
+	installFakeProducers(h.s)
+	ctx := context.Background()
+	viewer, id, _, err := h.s.getOrCreateHub(ctx, path, &agentpb.StreamVideoRequest{Width: 1280, Height: 720}, hubHolderStreamClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.unsubscribe(id)
+	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", nil)
+	for name, req := range map[string]*agentpb.StreamVideoRequest{
+		"at the shared mode": {Width: 1280, Height: 720, Framerate: 30},
+		"without parameters": {},
+	} {
+		hub, id, _, w, hgt, fps, restarted, err := h.s.joinHubForCapture(ctx, path, req, encodedFrames, noPreset)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		hub.unsubscribe(id)
+		if w != 1280 || hgt != 720 || fps != 0 || restarted {
+			t.Errorf("a recording %s reports %dx%d@%d (restarted %v), want the hub's 1280x720@0", name, w, hgt, fps, restarted)
+		}
+	}
+}
