@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -111,6 +112,70 @@ func ownFrameSizes(path string, codec agentpb.VideoCodec) [][2]uint32 {
 	return enumerateRawFrameSizes(path, compressedNodeFormats[codec].v4l2)
 }
 
+// listedFrameSizes remembers, for each camera a listing has shown, the sizes
+// it lists in a codec up to the stated-size limit and the rate at each. A
+// camera's list does not change while it is plugged in, and reading it opens
+// the camera's node once and once more for each size, which every listing
+// would otherwise do within the budget it shares with its other cameras.
+type listedFrameSizes struct {
+	mu       sync.Mutex
+	byCamera map[string]map[agentpb.VideoCodec][]camerashare.SizeAtRate
+}
+
+// listedCameraKey tells a camera from another that a listing may show at its
+// path, by what the listing says of it.
+func listedCameraKey(dev *agentpb.VideoDevice) string {
+	return dev.GetPath() + "\x00" + dev.GetStableId() + "\x00" + dev.GetName()
+}
+
+// of lists the sizes dev offers its own frames of codec in, smallest first.
+func (l *listedFrameSizes) of(dev *agentpb.VideoDevice, codec agentpb.VideoCodec) []camerashare.SizeAtRate {
+	key := listedCameraKey(dev)
+	l.mu.Lock()
+	sizes, read := l.byCamera[key][codec]
+	l.mu.Unlock()
+	if read {
+		return sizes
+	}
+	format := compressedNodeFormats[codec].v4l2
+	for _, listed := range ownFrameSizes(dev.GetPath(), codec) {
+		if listed[0] == 0 || listed[1] == 0 || aboveStatedSizeLimit(listed[0], listed[1]) {
+			continue
+		}
+		size := camerashare.SizeAtRate{Width: listed[0], Height: listed[1], FPS: highestFrameRateFor(dev.GetPath(), format, listed[0], listed[1])}
+		if size.FPS == 0 {
+			size.FPS = defaultSharedFPS
+		}
+		if !slices.Contains(sizes, size) {
+			sizes = append(sizes, size)
+		}
+	}
+	slices.SortFunc(sizes, func(a, b camerashare.SizeAtRate) int {
+		return cmp.Or(cmp.Compare(uint64(a.Width)*uint64(a.Height), uint64(b.Width)*uint64(b.Height)), cmp.Compare(a.Width, b.Width))
+	})
+	l.mu.Lock()
+	if l.byCamera == nil {
+		l.byCamera = make(map[string]map[agentpb.VideoCodec][]camerashare.SizeAtRate)
+	}
+	if l.byCamera[key] == nil {
+		l.byCamera[key] = make(map[agentpb.VideoCodec][]camerashare.SizeAtRate)
+	}
+	l.byCamera[key][codec] = sizes
+	l.mu.Unlock()
+	return sizes
+}
+
+// keepOnly forgets every camera a listing no longer shows.
+func (l *listedFrameSizes) keepOnly(listed []*agentpb.VideoDevice) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for key := range l.byCamera {
+		if !slices.ContainsFunc(listed, func(dev *agentpb.VideoDevice) bool { return listedCameraKey(dev) == key }) {
+			delete(l.byCamera, key)
+		}
+	}
+}
+
 // statedSizeCodecs are the codecs a camera's own frames are handed on whole
 // in, in the order their capture sources are asked.
 var statedSizeCodecs = []agentpb.VideoCodec{agentpb.VideoCodec_VIDEO_CODEC_H264, videoCodecMJPEG}
@@ -119,43 +184,22 @@ var statedSizeCodecs = []agentpb.VideoCodec{agentpb.VideoCodec_VIDEO_CODEC_H264,
 // node, smallest first, each with the rate its capture runs at there, or says
 // why none can be stated. They are the sizes whyNotStated passes: those the
 // camera lists, up to the limit, in the codec its own frames are handed on
-// whole in.
-func (s *VideoService) statableSizes(dev *agentpb.VideoDevice) (sizes []camerashare.SizeAtRate, whyNone string) {
-	path := dev.GetPath()
-	chosen, declined, native := s.ownFramesFor(path, &agentpb.StreamVideoRequest{})
-	codec, whole := chosen.codec, native && declined == ""
+// whole in. chosen is what the capture has for nodes at the size it chooses.
+func (s *VideoService) statableSizes(dev *agentpb.VideoDevice, chosen nodeFrames) (sizes []camerashare.SizeAtRate, whyNone string) {
+	if chosen.refused != "" {
+		return nil, chosen.refused
+	}
+	codec, whole := chosen.own.codec, chosen.native && chosen.ownDeclined == ""
 	if !whole {
-		codec, whole = s.codecWholeAtAListedSize(path)
+		codec, whole = s.codecWholeAtAListedSize(dev)
 	}
 	if !whole {
-		return nil, fmt.Sprintf(ownFramesNotWhole, declined)
+		return nil, fmt.Sprintf(ownFramesNotWhole, chosen.ownDeclined)
 	}
-	format := compressedNodeFormats[codec].v4l2
-	for _, listed := range statableAmong(ownFrameSizes(path, codec)) {
-		size := camerashare.SizeAtRate{Width: listed[0], Height: listed[1], FPS: highestFrameRateFor(path, format, listed[0], listed[1])}
-		if size.FPS == 0 {
-			size.FPS = defaultSharedFPS
-		}
-		if !slices.Contains(sizes, size) {
-			sizes = append(sizes, size)
-		}
-	}
-	if len(sizes) == 0 {
+	if sizes = s.sizesListed.of(dev, codec); len(sizes) == 0 {
 		return nil, fmt.Sprintf("the camera lists no %s size up to %dx%d", compressedNodeFormats[codec].name, maxPictureWidth, maxPictureHeight)
 	}
-	slices.SortFunc(sizes, func(a, b camerashare.SizeAtRate) int {
-		return cmp.Or(cmp.Compare(uint64(a.Width)*uint64(a.Height), uint64(b.Width)*uint64(b.Height)), cmp.Compare(a.Width, b.Width))
-	})
 	return sizes, ""
-}
-
-func statableAmong(listed [][2]uint32) (statable [][2]uint32) {
-	for _, size := range listed {
-		if size[0] > 0 && size[1] > 0 && !aboveStatedSizeLimit(size[0], size[1]) {
-			statable = append(statable, size)
-		}
-	}
-	return statable
 }
 
 // codecWholeAtAListedSize is for a camera whose own frames are not handed on
@@ -164,13 +208,14 @@ func statableAmong(listed [][2]uint32) (statable [][2]uint32) {
 // hands frames on whole, apart from the size being listed and within the
 // limit, does not depend on the size, so the smallest size the camera lists in
 // a codec answers for all of them.
-func (s *VideoService) codecWholeAtAListedSize(path string) (codec agentpb.VideoCodec, whole bool) {
+func (s *VideoService) codecWholeAtAListedSize(dev *agentpb.VideoDevice) (codec agentpb.VideoCodec, whole bool) {
 	for _, codec := range statedSizeCodecs {
-		width, height := smallestFrameSize(statableAmong(ownFrameSizes(path, codec)))
-		if width == 0 || height == 0 {
+		sizes := s.sizesListed.of(dev, codec)
+		if len(sizes) == 0 {
 			continue
 		}
-		if own, whyNot := s.ownFramesAt(path, appconfig.CameraSize{Width: width, Height: height}); whyNot == "" && own.codec == codec {
+		smallest := appconfig.CameraSize{Width: sizes[0].Width, Height: sizes[0].Height}
+		if own, whyNot := s.ownFramesAt(dev.GetPath(), smallest); whyNot == "" && own.codec == codec {
 			return codec, true
 		}
 	}

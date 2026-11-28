@@ -1372,6 +1372,8 @@ type VideoService struct {
 	// Seams so tests describe cameras without sysfs; nil means the defaults.
 	cameraIdentity func(base string) (camera.Identity, error)
 	presentCameras func() map[string]camera.Identity
+
+	sizesListed listedFrameSizes
 	// cameraUSB reads what a camera's USB device says of itself
 	// (camera.USBOf); nil reads nothing, so a service whose cameras a test
 	// describes does not read the machine's sysfs for them.

@@ -292,20 +292,29 @@ func (s *VideoService) shareDecisionsFor(dev *agentpb.VideoDevice, formats ...st
 }
 
 func (s *VideoService) shareDecisionsAt(dev *agentpb.VideoDevice, size appconfig.CameraSize, formats ...string) map[string]shareDecision {
-	decisions := make(map[string]shareDecision, len(formats))
+	decisions, _ := s.shareDecisionsFromFramesAt(dev, size, formats...)
+	return decisions
+}
+
+// shareDecisionsFromFramesAt is shareDecisionsAt with what the capture said it
+// has for nodes, for a caller that has more to ask of it; asked is false on a
+// device where nothing was asked because no node can be made.
+func (s *VideoService) shareDecisionsFromFramesAt(dev *agentpb.VideoDevice, size appconfig.CameraSize, formats ...string) (decisions map[string]shareDecision, frames *nodeFrames) {
+	decisions = make(map[string]shareDecision, len(formats))
 	if s.loopback == nil || s.loopback.Available() != nil {
 		for _, format := range formats {
 			decisions[format] = shareDecision{Reason: "no compatible v4l2loopback module on this device"}
 		}
-		return decisions
+		return decisions, nil
 	}
-	frames := s.framesForNodes(dev, size)
+	asked := s.framesForNodes(dev, size)
+	frames = &asked
 	for _, format := range formats {
-		decision := shareDecisionOf(frames, format).namingSoftwareEncoderOf(frames).sayingWhyAPresetIsIgnoredOf(frames)
+		decision := shareDecisionOf(asked, format).namingSoftwareEncoderOf(asked).sayingWhyAPresetIsIgnoredOf(asked)
 		decision.Sized = decision.Shared && size != noSize
 		decisions[format] = decision
 	}
-	return decisions
+	return decisions, frames
 }
 
 // sizeNotCapturedNow is why a node made while other containers hold the

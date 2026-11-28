@@ -3458,6 +3458,7 @@ func (s *VideoService) CameraShareReport(ctx context.Context) map[string]map[str
 	// The rows say who shares the camera at each path now, not who shared the
 	// camera that was there last.
 	s.resolveAllShares()
+	s.sizesListed.keepOnly(listed.devices)
 	report := make(map[string]map[string]string)
 	for _, dev := range listed.devices {
 		switch dev.GetTransport() {
@@ -3475,9 +3476,9 @@ func (s *VideoService) CameraShareReport(ctx context.Context) map[string]map[str
 			var statable []camerashare.SizeAtRate
 			var whyNoSize string
 			if decisions, ok := withinBudget(ctx, func() map[string]shareDecision {
-				decisions := s.shareDecisionsFor(dev, appconfig.CameraFormats...)
-				if slices.ContainsFunc(appconfig.CameraFormats, func(format string) bool { return decisions[format].Shared }) {
-					statable, whyNoSize = s.statableSizes(dev)
+				decisions, chosen := s.shareDecisionsFromFramesAt(dev, noSize, appconfig.CameraFormats...)
+				if chosen != nil && slices.ContainsFunc(appconfig.CameraFormats, func(format string) bool { return decisions[format].Shared }) {
+					statable, whyNoSize = s.statableSizes(dev, *chosen)
 				}
 				return decisions
 			}); ok {

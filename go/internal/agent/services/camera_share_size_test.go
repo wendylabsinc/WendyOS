@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -871,7 +873,7 @@ func TestShareDecision_AStatedSizeAbove1920x1080IsNotServedForAnyCamera(t *testi
 			t.Errorf("%s at 3840x2160: %+v\nwant %+v", format, d, want)
 		}
 	}
-	sizes, whyNone := s.statableSizes(usbCam())
+	sizes, whyNone := s.statableSizes(usbCam(), s.framesForNodes(usbCam(), noSize))
 	if got := camerashare.FormatSizes(sizes); got != "640x480@30, 1280x720@30, 1920x1080@30" || whyNone != "" {
 		t.Errorf("sizes an entitlement can state = %q (%q), want none above 1920x1080", got, whyNone)
 	}
@@ -894,7 +896,7 @@ func TestShareDecision_AStatedSizeIsServedInTheFormatsTheChosenSizeIs(t *testing
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := service(t)
-			sizes, whyNone := s.statableSizes(usbCam())
+			sizes, whyNone := s.statableSizes(usbCam(), s.framesForNodes(usbCam(), noSize))
 			if len(sizes) < 2 {
 				t.Fatalf("sizes = %v (%q)", sizes, whyNone)
 			}
@@ -1290,7 +1292,7 @@ func TestCameraShareReport_ListsASizeTheAgentWouldServeWhenTheChosenSizeIsNotWho
 		t.Fatalf("at the chosen size: %+v, want pictures at 1280x720 in place of the frames the camera does not hand on whole there", chosen)
 	}
 
-	listed, whyNone := s.statableSizes(usbCam())
+	listed, whyNone := s.statableSizes(usbCam(), s.framesForNodes(usbCam(), noSize))
 	if got := camerashare.FormatSizes(listed); got != "320x240@30, 640x480@30" || whyNone != "" {
 		t.Fatalf("sizes an entitlement can state = %q (%q), want the two the camera has JPEG at", got, whyNone)
 	}
@@ -1303,5 +1305,93 @@ func TestCameraShareReport_ListsASizeTheAgentWouldServeWhenTheChosenSizeIsNotWho
 	}
 	if d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatNative, appconfig.CameraSize{Width: 1280, Height: 720}, nil); d != chosen {
 		t.Errorf("stated 1280x720, which the listing does not offer: %+v\nwant the node without a size, %+v", d, chosen)
+	}
+}
+
+// szListingCost counts what camera listings ask of a camera and of sysfs.
+type szListingCost struct {
+	sizeListings, jpegSizeChecks, rateListings, formatListings, defaultSizeReads, thermalProbes, identityReads, sysfsSweeps int64
+}
+
+// What one listing of the camera cost at 78642da03, before a row listed
+// sizes, measured with the fixture below.
+var szListingCostBeforeSizes = szListingCost{sizeListings: 1, jpegSizeChecks: 1, rateListings: 1, formatListings: 2, defaultSizeReads: 1, thermalProbes: 1, identityReads: 4, sysfsSweeps: 4}
+
+// A listing reads the camera's sizes and the rate at each in one pass, the
+// first time it sees the camera, and remembers them until the camera goes
+// away: every later listing asks the camera and sysfs no more than a listing
+// did before rows listed sizes. With 17 JPEG sizes, a listing that asked the
+// capture sources about each made 19 JPEG size checks, 19 rate listings, 20
+// format listings and 58 sysfs sweeps.
+func TestCameraShareReport_ReadsACamerasSizesOnceUntilItGoesAway(t *testing.T) {
+	many := [][2]uint32{{160, 90}, {160, 120}, {176, 144}, {320, 180}, {320, 240}, {352, 288}, {432, 240}, {640, 360}, {640, 480},
+		{800, 448}, {800, 600}, {864, 480}, {960, 720}, {1024, 576}, {1280, 720}, {1600, 896}, {1920, 1080}}
+	h := newCSHarness(t, csBrio())
+	sfCanDeriveFrames(h.s)
+	var cost szListingCost
+	var mu sync.Mutex
+	count := func(n *int64) {
+		mu.Lock()
+		*n++
+		mu.Unlock()
+	}
+	prevSizes, prevMJPEG, prevRates, prevBest, prevThermal := enumerateRawFrameSizes, deviceSupportsMJPEGSize, frameRatesFor, bestDefaultFrameSizeForDevice, thermalCaptureProfile
+	t.Cleanup(func() {
+		enumerateRawFrameSizes, deviceSupportsMJPEGSize, frameRatesFor, bestDefaultFrameSizeForDevice, thermalCaptureProfile = prevSizes, prevMJPEG, prevRates, prevBest, prevThermal
+	})
+	enumerateRawFrameSizes = func(_ string, pixfmt uint32) [][2]uint32 {
+		count(&cost.sizeListings)
+		if pixfmt == v4l2PixFmtMJPEG || pixfmt == v4l2PixFmtYUYV {
+			return many
+		}
+		return nil
+	}
+	deviceSupportsMJPEGSize = func(_ string, w, hgt uint32) bool {
+		count(&cost.jpegSizeChecks)
+		return slices.Contains(many, [2]uint32{w, hgt})
+	}
+	frameRatesFor = func(string, uint32, uint32, uint32) []uint32 { count(&cost.rateListings); return []uint32{30} }
+	bestDefaultFrameSizeForDevice = func(string) (uint32, uint32) { count(&cost.defaultSizeReads); return 1280, 720 }
+	thermalCaptureProfile = func(string) *agentpb.ThermalCamera { count(&cost.thermalProbes); return nil }
+	formats, identity, present := h.s.capturePixelFormats, h.s.cameraIdentity, h.s.presentCameras
+	h.s.capturePixelFormats = func(p string) ([]uint32, bool) { count(&cost.formatListings); return formats(p) }
+	h.s.cameraIdentity = func(b string) (camera.Identity, error) { count(&cost.identityReads); return identity(b) }
+	h.s.presentCameras = func() map[string]camera.Identity { count(&cost.sysfsSweeps); return present() }
+	listing := func() (map[string]string, szListingCost) {
+		mu.Lock()
+		cost = szListingCost{}
+		mu.Unlock()
+		row := h.reportOf("/dev/video0")
+		mu.Lock()
+		defer mu.Unlock()
+		return row, cost
+	}
+	const sizes = "160x90@30, 160x120@30, 176x144@30, 320x180@30, 320x240@30, 352x288@30, 432x240@30, 640x360@30, 640x480@30, " +
+		"800x448@30, 864x480@30, 800x600@30, 1024x576@30, 960x720@30, 1280x720@30, 1600x896@30, 1920x1080@30"
+
+	firstPass := szListingCostBeforeSizes
+	firstPass.sizeListings++
+	firstPass.rateListings += int64(len(many))
+	if row, cost := listing(); row["share_sizes"] != sizes || cost != firstPass {
+		t.Fatalf("the first listing: sizes %q\ncost %+v\nwant %+v: one listing of the sizes and one of the rate at each of %d more than before", row["share_sizes"], cost, firstPass, len(many))
+	}
+	for i := 0; i < 3; i++ {
+		if row, cost := listing(); row["share_sizes"] != sizes || cost != szListingCostBeforeSizes {
+			t.Fatalf("a later listing: sizes %q\ncost %+v\nwant %+v, what a listing cost before rows listed sizes", row["share_sizes"], cost, szListingCostBeforeSizes)
+		}
+	}
+
+	// The camera goes and another comes at its path with other sizes: the
+	// remembered list is not the new camera's.
+	h.takeOut("video0")
+	if row, _ := listing(); row != nil {
+		t.Fatalf("the unplugged camera is still listed: %v", row)
+	}
+	many = [][2]uint32{{640, 480}, {1280, 720}}
+	h.mu.Lock()
+	h.cams["video0"] = csBrio()
+	h.mu.Unlock()
+	if row, cost := listing(); row["share_sizes"] != "640x480@30, 1280x720@30" || cost.sizeListings != firstPass.sizeListings {
+		t.Fatalf("the camera plugged in again: sizes %q after %d size listings, want its sizes read again", row["share_sizes"], cost.sizeListings)
 	}
 }
