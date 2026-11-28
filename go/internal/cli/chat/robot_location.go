@@ -110,7 +110,16 @@ func (scope objectCountScope) answer(query string, matches int) string {
 }
 
 func go2CameraSource(source, model string) bool {
-	return source == "go2_onboard_camera_local_ollama" || source == "go2_onboard_camera_dino_sam2" && model == "grounding-dino-tiny+sam2.1-hiera-tiny"
+	switch source {
+	case "go2_onboard_camera_local_ollama":
+		return true
+	case "go2_onboard_camera_dino_sam3":
+		return model == "grounding-dino-tiny+sam3"
+	case "go2_onboard_camera_dino_sam2": // Older digital twins report this pair.
+		return model == "grounding-dino-tiny+sam2.1-hiera-tiny"
+	default:
+		return false
+	}
 }
 
 func stationaryLocationAnswer(query, serial string, output ToolResult, count objectCountScope) (string, error) {

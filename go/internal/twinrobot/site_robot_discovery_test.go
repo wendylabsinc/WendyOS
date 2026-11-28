@@ -97,7 +97,7 @@ func TestForwardFloorLimitUsesWholeCellsAndStaysAtLegStart(t *testing.T) {
 			pose := sitenav.Pose{Position: sitenav.Point{X: center.X + .47*c, Y: center.Y + .47*s}, Yaw: tt.yaw}
 			leg := sitenav.Departure{Position: sitenav.Point{X: pose.Position.X - tt.advance*c, Y: pose.Position.Y - tt.advance*s}, Yaw: tt.yaw}
 			target := sitenav.Point{X: pose.Position.X + .4*c, Y: pose.Position.Y + .4*s}
-			err := discoveryLegClearance(r.observed.Grid, pose, target, pose.Yaw, tt.speed, leg)
+			err := discoveryLegClearance(r.observed.Grid, pose, target, pose.Yaw, tt.speed, leg, nil)
 			if (err == nil) != tt.wantClear {
 				t.Fatalf("clearance = %v, want clear %t", err, tt.wantClear)
 			}

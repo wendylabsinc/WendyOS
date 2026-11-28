@@ -45,6 +45,8 @@ python "$src/score_survey.py" --scene "$room/scene.xml" --recording /tmp/go2-sur
 
 ## Camera perception trials
 
+The default segmenter requires access to [Meta's SAM 3 checkpoint](https://huggingface.co/facebook/sam3). After installing the perception dependencies, run `hf auth login` with an approved account before the first trial.
+
 Pass `--layout-seed 23` to `prepare.py` to reproduce a different arrangement of the bench, floor and rack boxes.
 
 Capture synchronized RGB-D and camera poses from both cameras. Pass `--truth` for instance labels and `--sensor-seed 7` to record 50 Hz simulated odometry and 5 Hz noisy LiDAR in `sensors.npz`.

@@ -117,7 +117,7 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 			if len(blockedHeadings) == 1 {
 				heading = "heading"
 			}
-			parts = append(parts, fmt.Sprintf("Nearby moves were blocked at %d %s: %s.", len(blockedHeadings), heading, strings.TrimSuffix(blockedReason, ".")))
+			parts = append(parts, fmt.Sprintf("Nearby moves were blocked at %d %s. Latest rejection: %s.", len(blockedHeadings), heading, strings.TrimSuffix(blockedReason, ".")))
 		}
 		return strings.Join(parts, " ")
 	}

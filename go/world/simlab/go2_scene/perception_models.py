@@ -10,10 +10,10 @@ import numpy as np
 
 
 DETECTOR_MODEL = "IDEA-Research/grounding-dino-tiny"
-SEGMENTER_MODEL = "facebook/sam2.1-hiera-tiny"
+SEGMENTER_MODEL = "facebook/sam3"
 _REVISIONS = {
     DETECTOR_MODEL: "a2bb814dd30d776dcf7e30523b00659f4f141c71",
-    SEGMENTER_MODEL: "de431c4043854a71d8101e17995dfe596bf101a5",
+    SEGMENTER_MODEL: Path(__file__).with_name("sam3-revision.txt").read_text().strip(),
 }
 Box = tuple[float, float, float, float]
 
@@ -96,8 +96,7 @@ def _source(model):
     return name, revision if separator else _REVISIONS.get(name)
 
 
-def _provenance(name, config):
-    revision = getattr(config, "_commit_hash", None)
+def _provenance(name, revision):
     if revision is None:
         # Transformers gives local directories no Hub revision. Identify local
         # weights and preprocessing together, including any sharded weights.
@@ -123,9 +122,9 @@ class GroundingDinoDetector:
         self.model = GroundingDinoForObjectDetection.from_pretrained(
             name, revision=revision, use_safetensors=True
         ).to(device).train(False)
-        self.provenance = {**_provenance(name, self.model.config), "device": str(device)}
+        self.provenance = {**_provenance(name, self.model.config._commit_hash), "device": str(device)}
         self.processor = GroundingDinoProcessor.from_pretrained(
-            name, revision=self.model.config._commit_hash, use_fast=True
+            name, revision=self.model.config._commit_hash, backend="torchvision"
         )
 
     def detect(self, rgb, labels, threshold):
@@ -162,17 +161,23 @@ class GroundingDinoDetector:
         return [BoxDetection(labels[classes[i]], float(scores[i]), tuple(boxes[i].tolist())) for i in keep]
 
 
-class Sam2Segmenter:
+class Sam3Segmenter:
     """Encode the RGB image once and decode one mask per detector box."""
 
     def __init__(self, model, device):
-        from transformers import Sam2Model, Sam2Processor
+        from transformers import Sam3TrackerConfig, Sam3TrackerModel, Sam3TrackerProcessor
 
         self.device = device
         name, revision = _source(model)
-        self.model = Sam2Model.from_pretrained(name, revision=revision, use_safetensors=True).to(device).train(False)
-        self.provenance = {**_provenance(name, self.model.config), "device": str(device)}
-        self.processor = Sam2Processor.from_pretrained(name, revision=self.model.config._commit_hash)
+        # The Hub checkpoint nests the tracker config inside a video config.
+        # Resolve the revision before Transformers extracts that subconfig.
+        config, _ = Sam3TrackerConfig.get_config_dict(name, revision=revision)
+        revision = config.get("_commit_hash")
+        self.model = Sam3TrackerModel.from_pretrained(
+            name, revision=revision, use_safetensors=True
+        ).to(device).eval()
+        self.processor = Sam3TrackerProcessor.from_pretrained(name, revision=revision)
+        self.provenance = {**_provenance(name, revision), "device": str(device)}
 
     def segment(self, rgb, boxes_xyxy):
         import torch
@@ -195,7 +200,7 @@ class Sam2Segmenter:
 
 
 def load_models(detector_model=DETECTOR_MODEL, segmenter_model=SEGMENTER_MODEL, device="auto", *,
-                detector_factory=GroundingDinoDetector, segmenter_factory=Sam2Segmenter):
+                detector_factory=GroundingDinoDetector, segmenter_factory=Sam3Segmenter):
     if device == "auto":
         import torch
         if torch.cuda.is_available():

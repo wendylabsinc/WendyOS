@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    socket = Path(sys.argv[1] if len(sys.argv) > 1 else "/perception/grounding.sock")
+    socket = Path(sys.argv[1] if len(sys.argv) > 1 else "/perception/grounding-sam3.sock")
     models = load_models(device="cpu")
     socket.unlink(missing_ok=True)
     with UnixStreamServer(str(socket), Handler) as server:

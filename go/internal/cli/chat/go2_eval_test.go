@@ -191,12 +191,12 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 		s.evidenceIssued = s.state.Visible && s.state.Navigable
 		s.evidenceID = ""
 		observation := map[string]any{"query": a["query"], "source": "go2_onboard_camera_local_ollama", "model": "simulated-vision", "robot_serial": "eval-go2", "seen": s.state.Visible, "navigable": s.evidenceIssued, "reason": "Only navigable=true verifies a current approach pose"}
-		if s.state.Detector == "dino_sam2" {
-			if model, _ := a["model"].(string); model != "" && model != "grounding-dino-tiny+sam2.1-hiera-tiny" {
+		if s.state.Detector == "dino_sam3" {
+			if model, _ := a["model"].(string); model != "" && model != "grounding-dino-tiny+sam3" {
 				return out, fmt.Errorf("requested model %q is unavailable", model)
 			}
-			observation["source"] = "go2_onboard_camera_dino_sam2"
-			observation["model"] = "grounding-dino-tiny+sam2.1-hiera-tiny"
+			observation["source"] = "go2_onboard_camera_dino_sam3"
+			observation["model"] = "grounding-dino-tiny+sam3"
 		}
 		if s.state.Visible {
 			if len(s.state.ObjectBoxes) > 1 {

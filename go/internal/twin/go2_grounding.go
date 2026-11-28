@@ -13,8 +13,8 @@ import (
 	"strings"
 )
 
-const groundingSocket = "/perception/grounding.sock"
-const groundingModel = "grounding-dino-tiny+sam2.1-hiera-tiny"
+const groundingSocket = "/perception/grounding-sam3.sock"
+const groundingModel = "grounding-dino-tiny+sam3"
 
 type go2ObjectVision struct {
 	activeObjectVision
@@ -25,7 +25,7 @@ func selectGo2ObjectVision(ctx context.Context, client *http.Client, preferred, 
 	if preferred == "" || preferred == groundingModel {
 		_, err := os.Stat(socket)
 		if err == nil {
-			return go2ObjectVision{gatewayGrounding{socket, client}, "go2_onboard_camera_dino_sam2", groundingModel}, nil
+			return go2ObjectVision{gatewayGrounding{socket, client}, "go2_onboard_camera_dino_sam3", groundingModel}, nil
 		}
 		if preferred == groundingModel || !errors.Is(err, os.ErrNotExist) {
 			return go2ObjectVision{}, fmt.Errorf("Go2 object detector unavailable: %w", err)

@@ -88,7 +88,7 @@ def survey_slides(bundle, recall):
         for x, camera, name in ((38, "go2_front", "Go2 front camera"), (656, "ip_camera", "Fixed IP camera")):
             label(card, (x, 164), name, 25, TEXT, True)
             fit(card, survey_view(cameras[camera], recall["target_id"]), (x, 215, 586, 330))
-        label(card, (38, 591), "Grounding DINO detects boxes. SAM 2 segments their visible pixels.", 27, TEXT)
+        label(card, (38, 591), "Grounding DINO detects boxes. SAM 3 segments their visible pixels.", 27, TEXT)
         label(card, (38, 643), "Gold marks the tan floor box when spatial memory assigns its ID.", 22, TAN)
         yield card
 

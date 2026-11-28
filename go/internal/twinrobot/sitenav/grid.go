@@ -395,18 +395,30 @@ func (g Grid) SweepWithMargin(a, b Point, yaw, margin float64) bool {
 // forward leg can restrict required floor observations to the area its body
 // can reach. The predicate receives the center of each missing floor cell.
 func (g Grid) CheckTranslation(a, b Point, yaw, margin float64, requiresFloor func(Point) bool) (clear bool, gap *Point) {
+	return g.CheckTranslationCells(a, b, yaw, margin, requiresFloor, nil)
+}
+
+func (g Grid) CheckTranslationCells(a, b Point, yaw, margin float64, requiresFloor func(Point) bool, evidence *ClearanceCells) (clear bool, gap *Point) {
 	if !finite(margin) || margin < 0 || margin > 1 {
 		return false, nil
 	}
 	blocked := false
 	distance := math.Inf(1)
 	valid := g.sweptCells(a, b, yaw, margin, func(c Cell) bool {
-		blocked = blocked || g.obstacleOverlaps(c, a, b, yaw, margin)
+		if !blocked && g.obstacleOverlaps(c, a, b, yaw, margin) {
+			blocked = true
+			if evidence != nil {
+				evidence.Occupied = &c
+			}
+		}
 		if !g.Floor[c] {
 			p := center(c)
 			if (requiresFloor == nil || requiresFloor(p)) && a.Distance(p) < distance {
 				distance = a.Distance(p)
 				gap = &p
+				if evidence != nil {
+					evidence.MissingFloor = &c
+				}
 			}
 		}
 		return true
@@ -432,11 +444,25 @@ func (g Grid) Turn(p Point, from, to float64) bool {
 
 // TurnWithMargin reserves a bounded drift allowance throughout the turn.
 func (g Grid) TurnWithMargin(p Point, from, to, margin float64) bool {
+	return g.CheckTurnCells(p, from, to, margin, nil)
+}
+
+func (g Grid) CheckTurnCells(p Point, from, to, margin float64, evidence *ClearanceCells) bool {
 	if !finite(margin) || margin < 0 || margin > 1 {
 		return false
 	}
 	return g.turnCellsAtMargin(p, from, to, margin, func(c Cell, yaw, padding float64) bool {
-		return g.Floor[c] && !g.obstacleOverlaps(c, p, p, yaw, padding)
+		floor := g.Floor[c]
+		occupied := g.obstacleOverlaps(c, p, p, yaw, padding)
+		if evidence != nil {
+			if !floor {
+				evidence.MissingFloor = &c
+			}
+			if occupied {
+				evidence.Occupied = &c
+			}
+		}
+		return floor && !occupied
 	})
 }
 

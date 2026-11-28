@@ -42,7 +42,7 @@ Linux has no references for that robot. Already present captures are not overwri
 captures stay removed. The client keeps only disposable render assets and node
 calibration locally. A service outage is shown as an error, not a new empty room.
 
-For Grounding DINO and SAM2 object checks, run `go/apps/go2-perception/prepare.sh /tmp/go2-perception` and deploy with `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. The twin uses the companion automatically once it is ready and uses local Ollama on gateways without it.
+For Grounding DINO and SAM 3 object checks, sign in with `hf auth login` using an account approved for [Meta's SAM 3 checkpoint](https://huggingface.co/facebook/sam3). Run `go/apps/go2-perception/prepare.sh /tmp/go2-perception`, then `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. The twin uses the companion once ready and uses local Ollama on gateways without it.
 
 ## Start with a robot
 
@@ -112,6 +112,8 @@ search status reads cannot renew the operator's motion lease. The existing
 the service restores room geometry, not live robot handles, alignment or motion.
 Reconnect contributors explicitly. Localization can replan after a small turn drift settles and keep matching while fresh observations add useful geometry, within the five-minute search limit of up to six turns. When saved rooms share a name, use the room ID shown in the localization response.
 Chat localization and object search turn 10 to 60 degrees. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
+
+Stationary chat localization uses LiDAR. For the latest movement-assisted chat search in the current observation session, read `GET /v1/robot/localization-diagnostics?serial=SERIAL` through the authenticated twin connection to inspect each heading’s LiDAR fit, camera matches and viewpoint decisions.
 
 ## Find an object
 

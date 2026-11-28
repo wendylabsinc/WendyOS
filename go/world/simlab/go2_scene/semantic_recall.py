@@ -100,7 +100,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", type=Path, required=True, help="Go2 RGB-D capture with sensors.npz")
     parser.add_argument("--out", type=Path, required=True, help="new directory for masks, room.sqlite and recall.json")
-    parser.add_argument("--device", default="cpu", help="inference device for Grounding DINO and SAM 2")
+    parser.add_argument("--device", default="cpu", help="inference device for Grounding DINO and SAM 3")
     args = parser.parse_args()
     recall = semantic_recall(args.capture, args.out, args.device)
     print(f"Recalled {recall['target_id']} from {recall['sightings']} sightings at {recall['position_m']}")

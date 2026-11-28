@@ -37,6 +37,8 @@ func TestActiveLocalizationVerifiesFreshCameraPairAtNewViewpoint(t *testing.T) {
 	owner := &parallelWallsCameraOwner{localizationCameraTestOwner: cameraOwner}
 	owner.matchAfterMove = true
 	session.searchRoot = 1
+	record := &localizationDiagnostics{RequestID: q.RequestID, Frame: frame, Headings: []headingDiagnostics{{}}}
+	session.diagnostics = record
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	owner.ctx = ctx
@@ -53,7 +55,7 @@ func TestActiveLocalizationVerifiesFreshCameraPairAtNewViewpoint(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.runActiveLocalization(ctx, cancel, session, q, 1, twinrobot.SiteFusionRequest{Frame: frame, Explore: true}, owner)
+		s.runActiveLocalization(ctx, cancel, session, q, 1, twinrobot.SiteFusionRequest{Frame: frame, Explore: true}, owner, record)
 	}()
 	initial, firstID := waitCameraDemand(t, session, "")
 	submitCameraTestFrame(initial, time.Now())
@@ -72,6 +74,13 @@ func TestActiveLocalizationVerifiesFreshCameraPairAtNewViewpoint(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("localization did not finish")
+	}
+	if record.State != "completed" || len(record.Headings) != 1 {
+		t.Fatalf("search diagnostics %+v", record.Headings)
+	}
+	h := record.Headings[0]
+	if h.Attempts != 1 || h.Registration == nil || h.Registration.Candidates != 1 || len(h.Camera) != 2 || h.Camera[0].State != "unavailable" || len(h.Camera[1].Frames) != 2 || !h.Camera[1].Frames[1].Verification || h.Camera[1].Frames[0].Inliers != cameraTestResult().Inliers {
+		t.Fatalf("missing per-view evidence: %+v", h)
 	}
 	result := activeReceipt(session, q.RequestID)
 	if result.State != "completed" || !result.Snapshot.Aligned || owner.confirms != 1 || owner.moves != 1 || owner.turns != 0 {

@@ -30,7 +30,7 @@ func TestGo2GroundingSelectionAndMaskBoxes(t *testing.T) {
 	go server.Serve(listener)
 	defer server.Close()
 	model, err := selectGo2ObjectVision(t.Context(), nil, "", socket)
-	if err != nil || model.model != groundingModel || model.source != "go2_onboard_camera_dino_sam2" {
+	if err != nil || model.model != groundingModel || model.source != "go2_onboard_camera_dino_sam3" {
 		t.Fatalf("default detector: %+v, %v", model, err)
 	}
 	_, seen, err := model.locate(context.Background(), []byte("current frame"), "The Blue Chair")

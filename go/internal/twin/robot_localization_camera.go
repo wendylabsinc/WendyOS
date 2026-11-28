@@ -28,6 +28,7 @@ type localizationCameraFrame struct {
 	captured time.Time
 }
 type localizationCameraJob struct {
+	fits     []cameraFit // written by the search goroutine
 	mu       sync.Mutex
 	ctx      context.Context
 	request  robotCommandRequest
@@ -72,7 +73,19 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	job := &localizationCameraJob{ctx: ctx, request: q, owner: cameraOwner, accepted: map[string]bool{}, frames: make(chan localizationCameraFrame, 1)}
 	session.searchMu.Lock()
 	session.localizationCamera = job
+	record := session.diagnostics
 	session.searchMu.Unlock()
+	if record != nil && record.RequestID == q.RequestID {
+		defer func() {
+			job.mu.Lock()
+			check := cameraDiagnostics{State: job.progress.State, Message: job.progress.Message, Frames: job.fits}
+			job.mu.Unlock()
+			record.mu.Lock()
+			h := record.heading()
+			h.Camera = append(h.Camera, check)
+			record.mu.Unlock()
+		}()
+	}
 	canRetry := false
 	unavailable := func(err error) (*sitenav.VisualHint, bool) {
 		s.cameraLocalizationProgress(session, job, "unavailable", "Camera support unavailable: "+err.Error()+" Continuing with LiDAR geometry.")
@@ -264,6 +277,9 @@ func (s *Server) solveLocalizationCamera(session *robotSession, job *localizatio
 				return twinvision.Result{}, err
 			}
 		case r := <-done:
+			if r.err == nil {
+				job.fits = append(job.fits, cameraFit{Captured: frame.captured, Matches: r.result.Matches, Inliers: r.result.Inliers, Reason: r.result.Reason, Verification: verification})
+			}
 			if r.err != nil {
 				return r.result, r.err
 			}

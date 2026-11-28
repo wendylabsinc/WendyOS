@@ -155,7 +155,7 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 				// different heading for the remainder of this search.
 				openGrid := r.observed.Grid
 				openGrid.Obstacles = nil
-				next, err := planDiscoveryView(openGrid, r.observed.Pose, r.discoveryHistory, lookSpeed, nil)
+				next, err := planDiscoveryView(openGrid, r.observed.Pose, r.discoveryHistory, lookSpeed, nil, nil)
 				if err != nil || !next.turning || r.discoveryHistory.blockedApproach.enters(next.origin, next.target) {
 					t.Fatalf("next viewpoint returns to blocked approach: %+v %v", next, err)
 				}

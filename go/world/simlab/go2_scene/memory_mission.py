@@ -77,7 +77,7 @@ def main():
     parser.add_argument("--scene", type=Path, required=True, help="prepared Go2 room with a LiDAR mount")
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
     parser.add_argument("--perception-python", default=sys.executable,
-                        help="Python with the Grounding DINO and SAM 2 dependencies")
+                        help="Python with the Grounding DINO and SAM 3 dependencies")
     parser.add_argument("--entities", type=Path, default=HERE / "entities.json")
     parser.add_argument("--model", default=MODEL, help="local Ollama vision model for the revisit")
     args = parser.parse_args()

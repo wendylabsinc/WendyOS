@@ -3,6 +3,7 @@ package twinrobot
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 type passiveLocalizationRequest struct {
@@ -50,7 +51,7 @@ func (r *SiteRobot) LocalizeCommand(ctx context.Context, input SiteFusionRequest
 	}
 	selected := report.Tracking.Selected
 	if report.WaitingForObservations || len(report.Candidates) != 1 || selected < 0 || selected >= len(report.Tracking.Fits) || !report.Tracking.Fits[selected].Valid {
-		message := report.Message
+		message := strings.Replace(report.Message, "A second direction or a verified camera match is needed.", "This stationary LiDAR check needs a second mapped wall direction.", 1)
 		if message == "" {
 			message = "Current observations do not identify one reliable room position."
 		}
