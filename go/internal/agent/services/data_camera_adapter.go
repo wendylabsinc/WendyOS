@@ -929,9 +929,10 @@ func (c *cameraCapture) rejoinAfterProducerDeath() error {
 	return lastErr
 }
 
-// reattachAfterRestart rejoins the device's hub after an explicit-parameter
-// capture takeover replaced the producer this parameter-less capture was
-// consuming. The old stream has ended; the new one must not be spliced into
+// reattachAfterRestart rejoins the device's hub after a takeover replaced the
+// producer this parameter-less capture was consuming: another episode's
+// explicit parameters, or an app's camera node at a stated size the capture
+// did not run at. The old stream has ended; the new one must not be spliced into
 // the current segment, because a segment holds one sequence parameter set and
 // downstream reads it as one timeline. Closing the segment forces the next
 // write through ensureSegment's random-access gate
@@ -939,6 +940,7 @@ func (c *cameraCapture) rejoinAfterProducerDeath() error {
 // independently decodable segment. Driver sequence numbers and access-unit
 // alignment are properties of the producer, so both classifications reset.
 func (c *cameraCapture) reattachAfterRestart() error {
+	forShare := c.hub.wasRestartedForShare()
 	c.carriedDrops += c.leaveNativeBeside()
 	c.carriedDrops += c.hub.unsubscribe(c.subID)
 	if err := c.rejoinSubscriptions(); err != nil {
@@ -946,6 +948,12 @@ func (c *cameraCapture) reattachAfterRestart() error {
 	}
 	if err := c.endProducerStreams(); err != nil {
 		return err
+	}
+	if width, height := c.hub.width, c.hub.height; forShare && width != 0 && height != 0 {
+		c.result.Discontinuities++
+		c.notes = append(c.notes, fmt.Sprintf("the camera's producer was restarted at %dx%d because an app started reading its camera node, which is made at that stated size; "+
+			"this capture reattached and continues in a new segment at %dx%d", width, height, width, height))
+		return nil
 	}
 	c.notes = append(c.notes, "camera producer was restarted at another episode's explicit capture parameters; this parameter-less capture reattached and continues in a new segment on the new stream")
 	return nil
