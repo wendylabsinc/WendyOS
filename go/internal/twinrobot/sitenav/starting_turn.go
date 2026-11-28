@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-// StanceFloor records cells hidden in one stationary scan, in odometry coordinates.
+// StanceFloor records a fixed floor allowance in odometry coordinates.
 type StanceFloor struct {
 	hidden map[Cell]bool
 	height float64
@@ -22,21 +22,27 @@ func (g Grid) PlantedStance(d *Departure) bool {
 	return level && count == len(d.feet)
 }
 
-// SearchStartFloor assumes solid ground in the body's turning footprint at the
-// original search pose. The same fixed cells can support the first step out.
+// SearchStartFloor fixes the supervised starting area to the first measured
+// pose. Include only whole grid cells within one metre of the body center.
 func (g Grid) SearchStartFloor(p Pose) *StanceFloor {
 	if !p.Position.Valid() || !finite(p.Yaw) || len(g.Floor) == 0 {
 		return nil
 	}
+	const radius = 1.0
 	start := &StanceFloor{hidden: make(map[Cell]bool), height: g.floorHeight}
-	// The rectangular body is symmetric under a half turn. Use the same
-	// swept cells and angular sampling as the live collision check.
-	g.turnCells(p.Position, p.Yaw, p.Yaw+math.Pi, func(c Cell) bool {
-		if !g.Floor[c] && !g.Obstacles[c] && !g.belowFloor[c] {
-			start.hidden[c] = true
+	low := cell(Point{p.Position.X - radius, p.Position.Y - radius})
+	high := cell(Point{p.Position.X + radius, p.Position.Y + radius})
+	for x := low.X; x <= high.X; x++ {
+		for y := low.Y; y <= high.Y; y++ {
+			c := Cell{x, y}
+			mid := center(c)
+			dx := math.Abs(mid.X-p.Position.X) + CellSize/2
+			dy := math.Abs(mid.Y-p.Position.Y) + CellSize/2
+			if dx*dx+dy*dy <= radius*radius && !g.Floor[c] && !g.Obstacles[c] {
+				start.hidden[c] = true
+			}
 		}
-		return true
-	})
+	}
 	return start
 }
 
@@ -105,8 +111,14 @@ func (g Grid) applyStanceFloor(floor map[Cell]bool, start *StanceFloor) {
 		return
 	}
 	for c := range start.hidden {
-		if !g.Floor[c] && !g.Obstacles[c] && !g.belowFloor[c] && (start.pocket == nil || g.enclosedTurnPocket(c, start.pocket) != nil) {
-			floor[c] = true
+		if g.Floor[c] || g.Obstacles[c] {
+			continue
 		}
+		// A lower-only return is still unknown unless the grid identified a
+		// drop. Away from the supervised start it also invalidates a foot pocket.
+		if start.pocket != nil && (g.belowFloor[c] || g.enclosedTurnPocket(c, start.pocket) == nil) {
+			continue
+		}
+		floor[c] = true
 	}
 }

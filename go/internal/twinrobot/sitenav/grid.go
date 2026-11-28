@@ -92,7 +92,7 @@ func (o *Observations) Departure(now time.Time) *Departure {
 
 // A supervised, fixed departure footprint, never a moving bubble of free space.
 // Allow missing floor beneath the body, beside a loaded foot, or within the
-// search's original turning footprint. Check hazards against the live scan.
+// search's fixed starting area. Check hazards against the live scan.
 func (g Grid) WithDeparture(d *Departure) Grid {
 	if d == nil || !d.Position.Valid() || !finite(d.Yaw) {
 		return g

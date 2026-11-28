@@ -111,11 +111,11 @@ search status reads cannot renew the operator's motion lease. The existing
 600 ms operator watchdog and agent movement expiry remain in force. Restarting
 the service restores room geometry, not live robot handles, alignment or motion.
 Reconnect contributors explicitly. Localization can replan after a small turn drift settles and keep matching while fresh observations add useful geometry, within the five-minute search limit of up to six turns. When saved rooms share a name, use the room ID shown in the localization response.
-Chat localization and object search turn 10 to 60 degrees. With both floor allowances enabled and four feet planted, Go2 can turn over its initial floor shadow or a small, enclosed gap beside a foot at a reached viewpoint.
+Chat localization and object search turn 10 to 60 degrees. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
 
 ## Find an object
 
-With the under-body and unobserved-floor allowances enabled, active searches treat missing floor cells in Go2’s initial turning footprint as solid ground. Obstacles and drops still block movement. If neither walking nor turning is possible, its failure reports both reasons.
+With the under-body and unobserved-floor allowances enabled, active searches treat unconfirmed floor within one metre of Go2’s starting center as solid ground. Obstacles and drops still block movement. If neither walking nor turning is possible, its failure reports both reasons.
 
 `POST /v1/robot` with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
 starts a mission on an aligned, ready Go2. Linux does the looking and walking:

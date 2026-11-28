@@ -2,25 +2,33 @@ package sitenav
 
 import "testing"
 
-func TestStartingTurnUsesOnlyOriginalBlindCells(t *testing.T) {
+func TestSearchStartFloorAroundGo2(t *testing.T) {
+	// Stationary andreas-dog replay: an isolated lower return in the cell
+	// beneath the body was classified as unknown, with no obstacle or drop.
+	pose := Pose{Position: Point{-.466, -.840}, Yaw: -1.41}
 	g := floorGrid()
-	hidden, measured, outside := Cell{1, 2}, Cell{-1, 2}, Cell{6, 0}
-	delete(g.Floor, hidden)
+	under := cell(pose.Position)
+	near := cell(Point{pose.Position.X + .65, pose.Position.Y})
+	outside := cell(Point{pose.Position.X + 1.2, pose.Position.Y})
+	delete(g.Floor, under)
+	delete(g.Floor, near)
 	delete(g.Floor, outside)
-	start := g.SearchStartFloor(Pose{})
-	delete(g.Floor, measured)
-	grid := g.WithStanceFloor(start)
-	if !grid.Floor[hidden] || grid.Floor[measured] || grid.Floor[outside] || g.Floor[hidden] {
-		t.Fatal("turn allowance moved, expanded, or changed the scan")
+	g.belowFloor = map[Cell]bool{under: true}
+	start := g.SearchStartFloor(pose)
+	lost := cell(Point{pose.Position.X - .65, pose.Position.Y})
+	delete(g.Floor, lost) // newly missing ground stays unknown
+	plan := g.WithStanceFloor(start)
+	if !plan.Floor[under] || !plan.Floor[near] || plan.Floor[outside] || plan.Floor[lost] || g.Floor[under] || g.Floor[near] {
+		t.Fatal("starting area failed to cover the local blind cells or escaped its bounds")
 	}
-	g.belowFloor = map[Cell]bool{hidden: true}
-	if g.WithStanceFloor(start).Floor[hidden] {
-		t.Fatal("lower return hidden by starting stance")
+	g.Obstacles[under] = true // confirmed drop or occupied voxel on the next scan
+	if plan = g.WithStanceFloor(start); plan.Floor[under] || plan.Turn(pose.Position, pose.Yaw, pose.Yaw+.5) {
+		t.Fatal("live hazard hidden by starting area")
 	}
-	delete(g.belowFloor, hidden)
+	delete(g.Obstacles, under)
 	g.floorHeight += .1
-	if g.WithStanceFloor(start).Floor[hidden] {
-		t.Fatal("turn allowance survived a change of floor height")
+	if g.WithStanceFloor(start).Floor[under] {
+		t.Fatal("starting area survived a change of floor height")
 	}
 }
 

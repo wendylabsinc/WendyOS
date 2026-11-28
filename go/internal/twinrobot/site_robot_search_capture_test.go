@@ -156,3 +156,35 @@ func TestSearchStopsWhenCapturedBlindSpotEntersBrakingSweep(t *testing.T) {
 		t.Fatalf("turn beyond stopping clearance: err=%v, commands=%v", err, commands.commands)
 	}
 }
+
+// Replay the stationary body-center gap reported by andreas-dog. The cloud is
+// cropped to 1.6 m around the measured pose, retaining its original voxel grid.
+func TestGo2SearchTurnOverCenterLowerReturn(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.underBodyAllowance, r.allowUnobservedFloor = true, true
+	now := time.Now()
+	replayStandingScan(t, r, now, 1795896644741056865, "go2-center-lower-return.bin",
+		`"position":[-0.465697,-0.839642,0.312241],"imu_state":{"quaternion":[-0.762777,0.020353,-0.013834,0.646193]}`,
+		`"foot_force":[98,112,93,100],"motor_state":[{"q":0.238383},{"q":0.6683},{"q":-1.535648},{"q":-0.061002},{"q":0.895866},{"q":-1.568917},{"q":0.004938},{"q":0.693152},{"q":-1.404059},{"q":0.023599},{"q":0.802061},{"q":-1.484719}]`)
+	center := sitenav.Cell{X: -5, Y: -9}
+	if r.observed.Grid.Floor[center] || r.observed.Grid.Obstacles[center] {
+		t.Fatal("capture no longer reproduces the unknown cell beneath the body")
+	}
+	owner, err := r.BeginLocalizationSearch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := owner.Look(1, 0); err != nil {
+		t.Fatal(err)
+	}
+	r.stepLocked(now)
+	if len(commands.commands) != 1 || commands.commands[0].Yaw == 0 || commands.commands[0].Forward != 0 {
+		t.Fatalf("expected a search turn: %v", commands.commands)
+	}
+	r.observed.Grid.Obstacles[center] = true
+	r.stepLocked(now.Add(100 * time.Millisecond))
+	if r.moving || len(commands.commands) != 2 || commands.commands[1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		t.Fatal("new hazard failed to stop the turn")
+	}
+}
