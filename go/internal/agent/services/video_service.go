@@ -1389,6 +1389,9 @@ type VideoService struct {
 	hubs map[string]*deviceHub
 	// cameraHolds has, per hub key, the turn its captures take (holdCamera).
 	cameraHolds map[string]chan struct{}
+	// ownCameraRelease has, per camera node, until when the camera can be busy
+	// by the agent's own doing (noteOwnCameraUse).
+	ownCameraRelease map[string]time.Time
 	// sampleSeqs holds one sample counter per source (sampleSeqKey), outliving
 	// the hubs so a producer restart, or a camera that comes back at another
 	// device path, does not reissue sample identities the harness has already
@@ -2604,6 +2607,62 @@ func (s *VideoService) holdCamera(ctx context.Context, key string, wait *cameraW
 	return func() { <-hold }, true
 }
 
+// How long after a use of its own the agent takes a busy camera to be busy by
+// that use, and how often a capture start asks again meanwhile.
+const (
+	// A capture has closed the camera by the time it returns; the kernel's
+	// release of it is given a moment.
+	ownCaptureRelease = time.Second
+	// PipeWire keeps the camera it opened for the agent's client (the format
+	// probe nodeServesJPEG, or the capture of a held camera) after that client
+	// has left, until the session manager suspends the idle node: 5 s by
+	// WirePlumber's default. A capture start in that time is refused as busy,
+	// and one that took PipeWire for another client would capture through it
+	// again and keep it there for as long as captures follow each other.
+	pipeWireRelease       = 6 * time.Second
+	ownCameraReleaseEvery = 500 * time.Millisecond
+)
+
+// noteOwnCameraUse records that a use of the camera at path by the agent, or
+// by PipeWire for the agent, has just ended, and that the camera can be busy
+// by it for within from now.
+func (s *VideoService) noteOwnCameraUse(path string, within time.Duration) {
+	until := time.Now().Add(within)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ownCameraRelease == nil {
+		s.ownCameraRelease = make(map[string]time.Time)
+	}
+	if until.After(s.ownCameraRelease[path]) {
+		s.ownCameraRelease[path] = until
+	}
+}
+
+// awaitOwnCameraRelease is asked by a capture start that found the camera
+// busy. It reports whether the agent's own last use of the camera can still be
+// what has it, after a pause, so the start is made again; false says the
+// holder is another client, or that ctx ended. first is the start's first
+// refusal, which is the one logged.
+func (s *VideoService) awaitOwnCameraRelease(ctx context.Context, path string, first bool) bool {
+	s.mu.Lock()
+	until := s.ownCameraRelease[path]
+	s.mu.Unlock()
+	left := time.Until(until)
+	if left <= 0 {
+		return false
+	}
+	if first {
+		s.logger.Info("camera busy after the agent's own use of it; starting the capture again until it is released",
+			zap.String("device", path), zap.Duration("at_most", left))
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(min(left, ownCameraReleaseEvery)):
+		return true
+	}
+}
+
 // captureNode captures a camera by opening its /dev/video node.
 func (s *VideoService) captureNode(ctx context.Context, broadcast func([]byte, frameTimestamp, agentpb.VideoCodec) bool, path string, req *agentpb.StreamVideoRequest, h *deviceHub) error {
 	transport, _ := s.classifyTransport(filepath.Base(path))
@@ -2728,10 +2787,22 @@ func (s *VideoService) captureLocalCamera(ctx context.Context, broadcast func([]
 	}
 	send := cam.sendDeciding(nil)
 
-	whyNotNative, err := s.captureNatively(ctx, cam)
-	if whyNotNative != "" {
-		s.logger.Info("no native capture, falling back to GStreamer", zap.String("device", path), zap.String("reason", whyNotNative))
-		err = s.streamGStreamer(ctx, send, path, req, transport, libcameraID, pipeWireSource{}, gstSink(whyNotNative))
+	capture := func() error {
+		whyNotNative, err := s.captureNatively(ctx, cam)
+		if whyNotNative != "" {
+			s.logger.Info("no native capture, falling back to GStreamer", zap.String("device", path), zap.String("reason", whyNotNative))
+			err = s.streamGStreamer(ctx, send, path, req, transport, libcameraID, pipeWireSource{}, gstSink(whyNotNative))
+		}
+		return err
+	}
+	err := capture()
+	// Busy just after the agent's own use of the camera is not yet another
+	// client: the capture starts again until that use has had its time to end.
+	for refused := 0; isCameraInUse(err) && !delivered.Load() && s.awaitOwnCameraRelease(ctx, path, refused == 0); refused++ {
+		err = capture()
+	}
+	if !isCameraInUse(err) {
+		s.noteOwnCameraUse(path, ownCaptureRelease)
 	}
 	if !isCameraInUse(err) || delivered.Load() || ctx.Err() != nil {
 		return err
@@ -2763,6 +2834,7 @@ func (s *VideoService) captureLocalCamera(ctx context.Context, broadcast func([]
 	// can act on, and a graph error names a pipeline they did not ask for. Once the shared
 	// stream has shipped frames the camera is demonstrably readable, so its own error wins.
 	pwErr := s.streamGStreamer(ctx, send, path, req, transport, libcameraID, pipeWireSource{serial: serial}, sink)
+	s.noteOwnCameraUse(path, pipeWireRelease)
 	if pwErr == nil || ctx.Err() != nil || isCameraInUse(pwErr) || delivered.Load() {
 		return pwErr
 	}

@@ -130,8 +130,9 @@ func isBusyErrno(err error) bool {
 // retryWhileBusy re-runs op once, briefly, while it reports EBUSY, so a holder that is closing
 // the device gets a moment; against one that stays, retrying cannot succeed. A hub's capture
 // starts after the hub's earlier one has released the device (holdCamera), so its holder is
-// another process. A depth capture (captureDepthZ16) takes no such turn, and its holder can be
-// the agent's own earlier capture of the node.
+// another process: another client's, or PipeWire still keeping the camera it opened for the
+// agent, which the start waits for (awaitOwnCameraRelease). A depth capture (captureDepthZ16)
+// takes no such turn, and its holder can be the agent's own earlier capture of the node.
 func retryWhileBusy(ctx context.Context, op func() unix.Errno) unix.Errno {
 	const (
 		retries = 1
