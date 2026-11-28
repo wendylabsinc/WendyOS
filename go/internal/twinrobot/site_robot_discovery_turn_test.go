@@ -31,6 +31,46 @@ func TestDiscoveryTurnBrakesAndSettlesWithDelayedJitteredOdometry(t *testing.T) 
 	}
 }
 
+func TestDiscoveryTakesShorterClearTurnBeforeDriftLimit(t *testing.T) {
+	r, commands := readySiteRobot()
+	// A hazard directly ahead blocks both 30-degree legs. A 45-degree
+	// leg clears it on either side without the drift of a 60-degree turn.
+	for _, y := range []int{-1, 0} {
+		r.observed.Grid.Obstacles[sitenav.Cell{X: 6, Y: y}] = true
+	}
+	if err := r.discoveryStepLocked(1, searchTurnSpeed, nil); err != nil {
+		t.Fatal(err)
+	}
+	plannedAngle := math.Abs(r.discoveryMove.yaw - r.discoveryMove.startYaw)
+	// Nine odometry updates at the search turn rate reach the reported
+	// 0.885 rad. Model the 6.2 cm displacement as gradual turn drift.
+	const interval = 98333 * time.Microsecond
+	start := time.Now()
+	for tick := 0; r.moving && tick < 60; tick++ {
+		at := start.Add(time.Duration(tick) * interval)
+		p := &r.observed.Pose
+		p.Received, p.Captured, r.observed.CloudAt, r.heartbeat = at, at, at, at
+		before := len(commands.commands)
+		r.stepLocked(at)
+		if len(commands.commands) == before {
+			continue
+		}
+		cmd := commands.commands[before]
+		if cmd.Yaw != 0 {
+			p.Yaw += interval.Seconds() * cmd.Yaw
+			p.Position.X = -math.Abs(p.Yaw) * .062 / .885
+		}
+		p.Position.X += interval.Seconds() * cmd.Forward * math.Cos(p.Yaw)
+		p.Position.Y += interval.Seconds() * cmd.Forward * math.Sin(p.Yaw)
+	}
+	if r.moving || r.discoveryState != 2 {
+		t.Fatalf("did not reach a measured viewpoint: %s", r.message)
+	}
+	if math.Abs(plannedAngle-math.Pi/4) > 1e-9 {
+		t.Fatalf("expected a 45-degree turn, planned %.1f degrees", plannedAngle*180/math.Pi)
+	}
+}
+
 func TestLocalizationViewpointBrakesBeforeCoastAndAvoidsExtraPulse(t *testing.T) {
 	for _, direction := range []float64{-1, 1} {
 		for _, coast := range []float64{.10, .157} {

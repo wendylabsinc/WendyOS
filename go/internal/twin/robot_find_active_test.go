@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,7 @@ type objectSearchTestVision struct {
 	place         string
 	mu            sync.Mutex
 	calls, seenAt int
+	counts        []int
 	started       chan struct{}
 	release       chan struct{}
 }
@@ -160,9 +162,19 @@ func (v *objectSearchTestVision) locate(ctx context.Context, _ []byte, _ string)
 	if release != nil {
 		<-release
 	} // Deliberately return a late success even after cancellation.
+	if number <= len(v.counts) {
+		if n := v.counts[number-1]; n > 1 {
+			return [4]float64{}, false, make(multipleObjectMatches, n)
+		}
+		return [4]float64{.1, .2, .3, .4}, v.counts[number-1] == 1, nil
+	}
 	return [4]float64{.1, .2, .3, .4}, v.seenAt > 0 && number >= v.seenAt, nil
 }
 func activeObjectFixture(t *testing.T, vision *objectSearchTestVision) (*Server, *robotSession, *activeObjectJob, *objectSearchTestOwner) {
+	t.Helper()
+	return activeObjectFixtureAction(t, vision, "find_active")
+}
+func activeObjectFixtureAction(t *testing.T, vision *objectSearchTestVision, action string) (*Server, *robotSession, *activeObjectJob, *objectSearchTestOwner) {
 	t.Helper()
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -170,7 +182,7 @@ func activeObjectFixture(t *testing.T, vision *objectSearchTestVision) (*Server,
 	session := &robotSession{robot: robot, serial: "go2", commandReceipts: map[string]robotCommandReceipt{}}
 	server := &Server{Context: life, observers: map[string]*robotSession{"go2": session}}
 	owner := &objectSearchTestOwner{state: twinrobot.SiteRobotSnapshot{MeasurementsReady: true}}
-	request := robotCommandRequest{Serial: "go2", Action: "find_active", RequestID: "find-this-object", Query: "blue chair"}
+	request := robotCommandRequest{Serial: "go2", Action: action, RequestID: "find-this-object", Query: "blue chair"}
 	requestCtx, requestDone := context.WithCancel(context.Background())
 	initial, launch := server.prepareActiveObjectSearchUsing(requestCtx, session, request, vision, func(context.Context, robotControl) (activeObjectOwner, error) { return owner, nil })
 	if launch == nil || initial.State != "running" {
@@ -239,6 +251,31 @@ func awaitObjectToken(t *testing.T, job *activeObjectJob) string {
 	waitSetupCondition(t, func() bool { job.mu.Lock(); defer job.mu.Unlock(); token = job.progress.ViewID; return token != "" })
 	return token
 }
+func TestRoomCountUsesStationaryViewsAndStopsOnRejectedTurn(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("blocked=%t", blocked), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				counts := []int{0, 1, 2, 2, 1, 0}
+				server, _, job, owner := activeObjectFixtureAction(t, &objectSearchTestVision{counts: counts}, "count_active")
+				wantTurns, wantState := 5, "completed"
+				if blocked {
+					owner.mu.Lock()
+					owner.lookFault = errors.New("turn blocked by measured obstacle")
+					owner.mu.Unlock()
+					counts, wantTurns, wantState = counts[:1], 0, "failed"
+				}
+				result := awaitObjectResult(t, server, job, true)
+				owner.mu.Lock()
+				defer owner.mu.Unlock()
+				if result.State != wantState || result.ObjectSearch == nil || !slices.Equal(result.ObjectSearch.Counts, counts) ||
+					result.ObjectSearch.Turns != wantTurns || owner.turns != wantTurns || owner.moves != 0 || owner.backtrackChecks != 0 || !owner.closed {
+					t.Fatalf("result=%+v counts=%+v turns=%d moves=%d", result, result.ObjectSearch, owner.turns, owner.moves)
+				}
+			})
+		})
+	}
+}
+
 func TestActiveObjectSearchFindsAfterMeasuredViewpointWithoutRoom(t *testing.T) {
 	vision := &objectSearchTestVision{seenAt: 2}
 	server, _, job, owner := activeObjectFixture(t, vision)

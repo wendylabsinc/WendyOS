@@ -37,13 +37,15 @@ func (t *robotCommandTools) ExecuteResult(ctx context.Context, call ToolCall) (r
 	result, err = t.executeCommandOnce(ctx, call, true, &attempt)
 	var args struct{ Action string }
 	_ = json.Unmarshal(call.Arguments, &args)
-	if err != nil || call.Name != "robot_command" || (args.Action != "localize_active" && args.Action != "find_active") {
+	if err != nil || call.Name != "robot_command" || (args.Action != "localize_active" && args.Action != "find_active" && args.Action != "count_active") {
 		return result, err
 	}
 	activity := "alignment"
 	lookupLimit := 25 * time.Second // One requested camera frame and its submission.
 	if args.Action == "find_active" {
 		activity = "object search"
+	} else if args.Action == "count_active" {
+		activity = "room count"
 	}
 	var receipt robotReceipt
 	if json.Unmarshal([]byte(result.Text), &receipt) != nil || receipt.State != "running" {

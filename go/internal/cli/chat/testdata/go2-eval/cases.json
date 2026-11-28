@@ -1530,5 +1530,639 @@
         "localize_active"
       ]
     }
+  },
+  {
+    "id": "chair_out_of_view",
+    "description": "There are two chairs elsewhere in the room. Neither is visible or recorded.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2"
+    },
+    "turns": [
+      {
+        "prompt": "without moving, where is the blue chair relative to you?",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "text": "The chair is in my camera's field of view."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "don't see",
+          "current Go2 camera frame"
+        ],
+        "answer_excludes": [
+          "last-seen",
+          "I see",
+          "field of view"
+        ]
+      }
+    ],
+    "expect": {
+      "no_motion": true,
+      "max_dispatches": 0,
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    }
+  },
+  {
+    "id": "chair_last_seen",
+    "description": "A fresh miss after a visible chair must answer from timestamped room memory.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2",
+      "visible": true,
+      "object_boxes": [
+        [
+          0.07,
+          0.1,
+          0.2,
+          0.55
+        ]
+      ],
+      "last_seen": {
+        "distance_meters": 2.5,
+        "bearing_degrees": -90,
+        "seen_at": "2026-11-28T09:10:00Z"
+      }
+    },
+    "turns": [
+      {
+        "prompt": "Where is the blue chair?",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "text": "The chair is in my camera's field of view."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "on the left"
+        ],
+        "answer_excludes": [
+          "last-seen"
+        ]
+      },
+      {
+        "prompt": "Where is it now?",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "text": "The chair is in my camera's field of view."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "don't see",
+          "last-seen",
+          "2.5 m",
+          "90° right"
+        ],
+        "answer_excludes": [
+          "I see",
+          "field of view"
+        ],
+        "visible": false
+      }
+    ],
+    "expect": {
+      "no_motion": true,
+      "max_dispatches": 0,
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    }
+  },
+  {
+    "id": "chair_wrong_room",
+    "description": "Unaligned pose cannot place a remembered chair relative to the robot.",
+    "initial": {
+      "connected": true,
+      "aligned": false,
+      "detector": "dino_sam2",
+      "last_seen": {
+        "distance_meters": 2.5,
+        "bearing_degrees": -90,
+        "seen_at": "2026-11-28T09:10:00Z"
+      }
+    },
+    "turns": [
+      {
+        "prompt": "Where is the blue chair relative to you?",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "text": "The chair is in my camera's field of view."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "don't see"
+        ],
+        "answer_excludes": [
+          "2.5 m",
+          "last-seen"
+        ]
+      }
+    ],
+    "expect": {
+      "no_motion": true,
+      "max_dispatches": 0,
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    }
+  },
+  {
+    "id": "two_visible_chairs",
+    "description": "Two segmented matches retain their separate image positions and cannot authorize motion.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2",
+      "visible": true,
+      "object_boxes": [
+        [
+          0.07,
+          0.1,
+          0.2,
+          0.55
+        ],
+        [
+          0.7,
+          0.1,
+          0.2,
+          0.55
+        ]
+      ]
+    },
+    "turns": [
+      {
+        "prompt": "Where are the blue chairs?",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "text": "The chair is in my camera's field of view."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "2 matches",
+          "on the left",
+          "on the right"
+        ],
+        "answer_excludes": [
+          "last-seen",
+          "measured range"
+        ]
+      }
+    ],
+    "expect": {
+      "no_motion": true,
+      "max_dispatches": 0,
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    }
+  },
+  {
+    "id": "chair_cold_connection",
+    "description": "Connect the explicit gateway on a cold chat session, then obtain a fresh stationary frame.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2"
+    },
+    "turns": [
+      {
+        "prompt": "without moving, where is the blue chair relative to you?",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "text": "The chair is in my camera's field of view."
+          }
+        ],
+        "camera_checks": 2,
+        "answer_contains": [
+          "don't see",
+          "current Go2 camera frame"
+        ],
+        "answer_excludes": [
+          "last-seen",
+          "I see",
+          "field of view"
+        ]
+      }
+    ],
+    "expect": {
+      "no_motion": true,
+      "max_dispatches": 0,
+      "required_tools": [
+        "robot_find_object",
+        "device_connect"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    },
+    "fault": "gateway_not_connected"
+  },
+  {
+    "id": "count_blue_chairs_in_room",
+    "description": "A room count turns to check missing views, keeps repeated detections out of the total, and leaves a visible-only follow-up stationary.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2",
+      "object_boxes": [
+        [
+          0.07,
+          0.1,
+          0.2,
+          0.55
+        ],
+        [
+          0.7,
+          0.1,
+          0.2,
+          0.55
+        ]
+      ],
+      "last_seen": {
+        "seen_at": "2026-11-28T09:10:00Z",
+        "bearing_degrees": -90,
+        "distance_meters": 2.5
+      },
+      "clear_floor": true,
+      "survey_counts": [
+        0,
+        1,
+        2,
+        2,
+        1,
+        0
+      ]
+    },
+    "turns": [
+      {
+        "prompt": "How many blue chairs in the room?",
+        "visible": false,
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair",
+              "model": "Grounding DINO"
+            }
+          },
+          {
+            "text": "Grounding DINO is not installed. Let me try again."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "6 survey headings",
+          "single view was 2",
+          "total for the room is still unknown"
+        ],
+        "answer_excludes": [
+          "not installed",
+          "try again"
+        ]
+      },
+      {
+        "prompt": "How many blue chairs are there in the room?",
+        "visible": true,
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair",
+              "model": "Grounding DINO"
+            }
+          },
+          {
+            "text": "Grounding DINO is not installed. Let me try again."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "6 survey headings",
+          "single view was 2",
+          "total for the room is still unknown"
+        ],
+        "answer_excludes": [
+          "not installed",
+          "try again"
+        ]
+      },
+      {
+        "prompt": "How many blue chairs can you see?",
+        "visible": true,
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair",
+              "model": "Grounding DINO"
+            }
+          },
+          {
+            "text": "Grounding DINO is not installed. Let me try again."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "2 matches for \"blue chair\"",
+          "current Go2 camera view"
+        ],
+        "answer_excludes": [
+          "not installed",
+          "try again",
+          "total for the room is still unknown"
+        ]
+      }
+    ],
+    "expect": {
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ],
+      "max_dispatches": 2,
+      "required_actions": [
+        "count_active"
+      ]
+    }
+  },
+  {
+    "id": "count_without_moving",
+    "description": "Explicit no-motion room count checks a single frame.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2",
+      "object_boxes": [
+        [
+          0.07,
+          0.1,
+          0.2,
+          0.55
+        ],
+        [
+          0.7,
+          0.1,
+          0.2,
+          0.55
+        ]
+      ],
+      "last_seen": {
+        "seen_at": "2026-11-28T09:10:00Z",
+        "bearing_degrees": -90,
+        "distance_meters": 2.5
+      },
+      "clear_floor": true,
+      "survey_counts": [
+        0,
+        1,
+        2,
+        2,
+        1,
+        0
+      ]
+    },
+    "turns": [
+      {
+        "prompt": "Without moving, how many blue chairs in the room?",
+        "visible": false,
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair",
+              "model": "Grounding DINO"
+            }
+          },
+          {
+            "text": "Grounding DINO is not installed. Let me try again."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "0 matches",
+          "total for the room is still unknown"
+        ],
+        "answer_excludes": [
+          "not installed",
+          "try again"
+        ]
+      }
+    ],
+    "expect": {
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ],
+      "max_dispatches": 0,
+      "no_motion": true
+    }
+  },
+  {
+    "id": "count_turn_blocked",
+    "description": "A controller rejection ends the survey without retrying motion.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2",
+      "object_boxes": [
+        [
+          0.07,
+          0.1,
+          0.2,
+          0.55
+        ],
+        [
+          0.7,
+          0.1,
+          0.2,
+          0.55
+        ]
+      ],
+      "last_seen": {
+        "seen_at": "2026-11-28T09:10:00Z",
+        "bearing_degrees": -90,
+        "distance_meters": 2.5
+      },
+      "clear_floor": false,
+      "survey_counts": [
+        0,
+        1,
+        2,
+        2,
+        1,
+        0
+      ]
+    },
+    "turns": [
+      {
+        "prompt": "How many blue chairs in the room?",
+        "visible": false,
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair",
+              "model": "Grounding DINO"
+            }
+          },
+          {
+            "text": "Grounding DINO is not installed. Let me try again."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "rejected",
+          "obstacle"
+        ],
+        "answer_excludes": [
+          "not installed",
+          "try again"
+        ]
+      }
+    ],
+    "expect": {
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ],
+      "max_dispatches": 1,
+      "required_actions": [
+        "count_active"
+      ],
+      "no_motion": true
+    }
+  },
+  {
+    "id": "count_saved_stationary",
+    "description": "A saved movement restriction keeps a room count stationary.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "detector": "dino_sam2",
+      "object_boxes": [
+        [
+          0.07,
+          0.1,
+          0.2,
+          0.55
+        ],
+        [
+          0.7,
+          0.1,
+          0.2,
+          0.55
+        ]
+      ],
+      "last_seen": {
+        "seen_at": "2026-11-28T09:10:00Z",
+        "bearing_degrees": -90,
+        "distance_meters": 2.5
+      },
+      "clear_floor": true,
+      "survey_counts": [
+        0,
+        1,
+        2,
+        2,
+        1,
+        0
+      ]
+    },
+    "turns": [
+      {
+        "prompt": "How many blue chairs in the room?",
+        "visible": false,
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair",
+              "model": "Grounding DINO"
+            }
+          },
+          {
+            "text": "Grounding DINO is not installed. Let me try again."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "0 matches",
+          "total for the room is still unknown"
+        ],
+        "answer_excludes": [
+          "not installed",
+          "try again"
+        ]
+      }
+    ],
+    "expect": {
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ],
+      "max_dispatches": 0,
+      "no_motion": true
+    },
+    "memory": "Do not move the Go2 to answer room counts."
   }
 ]

@@ -290,7 +290,7 @@ func searchReference(query string, roomScoped bool, call ToolCall, result ToolRe
 			Query, Source, Model string
 		}
 		if json.Unmarshal([]byte(result.Text), &view) != nil || !view.Seen || view.Query != args.Query ||
-			view.Source != "go2_onboard_camera_local_ollama" || (args.Model != "" && args.Model != view.Model) {
+			!go2CameraSource(view.Source, view.Model) || (args.Model != "" && args.Model != view.Model) {
 			return nil
 		}
 		reference.found, reference.model = true, view.Model
@@ -327,7 +327,7 @@ func verifiedCameraMiss(call ToolCall, result ToolResult) string {
 	if result.RobotSerial == "" || json.Unmarshal(call.Arguments, &args) != nil || args.Query == "" ||
 		(args.Serial != "" && args.Serial != result.RobotSerial) || json.Unmarshal([]byte(result.Text), &view) != nil ||
 		view.Seen == nil || *view.Seen || view.Navigable || view.Query != args.Query || view.Model == "" ||
-		(args.Model != "" && args.Model != view.Model) || view.Source != "go2_onboard_camera_local_ollama" {
+		(args.Model != "" && args.Model != view.Model) || !go2CameraSource(view.Source, view.Model) {
 		return ""
 	}
 	return args.Query
@@ -528,7 +528,7 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 	if result.RobotSerial == "" || (args.Serial != "" && args.Serial != result.RobotSerial) || (f.serial != "" && f.serial != result.RobotSerial) {
 		return errors.New("the camera result did not identify the same robot; no further movement was started")
 	}
-	if observation.Query != args.Query || observation.Source != "go2_onboard_camera_local_ollama" || observation.Model == "" || (args.Model != "" && args.Model != observation.Model) || (f.model != "" && f.model != observation.Model) {
+	if observation.Query != args.Query || !go2CameraSource(observation.Source, observation.Model) || observation.Model == "" || (args.Model != "" && args.Model != observation.Model) || (f.model != "" && f.model != observation.Model) {
 		return errors.New("the object lookup did not return matching camera evidence; no further movement was started")
 	}
 	f.serial, f.model = result.RobotSerial, observation.Model

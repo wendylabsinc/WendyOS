@@ -20,10 +20,10 @@ import (
 
 func (s *mcpServer) registerRobotFindTools(srv *server.MCPServer) {
 	opts := []mcpgo.ToolOption{
-		mcpgo.WithDescription("Find a described object such as a blue chair using the paired Go2 onboard camera and an already installed vision model on the selected gateway's local Ollama runtime. Captures one fresh frame; no cloud inference and no robot motion. A visual match alone is not navigable: calibrated camera projection, matching 3D LiDAR, a stationary localized robot, and measured clear-floor approach are required. Returns seen/navigable and an opaque evidence_id when an approach is available. For a user-requested approach call robot_command action go_to_object using exactly that evidence_id. This tool does not turn or explore. Requires camera approval."),
+		mcpgo.WithDescription("Find a described object such as a blue chair using the paired Go2 onboard camera and the gateway's local object detector. Captures one fresh frame; no cloud inference and no robot motion. A visual match alone is not navigable: calibrated camera projection, matching 3D LiDAR, a stationary localized robot, and measured clear-floor approach are required. Returns seen/navigable, image boxes for ambiguous matches, last_seen on a miss with a measured room sighting and current pose, and an opaque evidence_id when an approach is available. For a user-requested approach call robot_command action go_to_object using exactly that evidence_id. This tool does not turn or explore. Requires camera approval."),
 		mcpgo.WithString("serial", mcpgo.Description("Saved paired Go2 serial; omit only for exactly one paired robot.")),
 		mcpgo.WithString("query", mcpgo.Required(), mcpgo.Description("One object description, including distinguishing color or shape.")),
-		mcpgo.WithString("model", mcpgo.Description("Optional preferred already-installed local vision model name. The gateway chooses an installed vision-capable model if omitted.")),
+		mcpgo.WithString("model", mcpgo.Description("Omit for automatic gateway detector selection. Set only for an explicit operator request using an installed model ID or to repeat the exact model ID from a prior camera result.")),
 	}
 	opts = append(opts, mutating()...)
 	opts = append(opts, openWorld()...)

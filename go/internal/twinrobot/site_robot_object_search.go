@@ -11,6 +11,8 @@ import (
 // ObjectSearchProgress describes observation and bounded exploration, never a
 // model-generated destination. Visual detection alone cannot authorize approach.
 type ObjectSearchProgress struct {
+	// Verified simultaneous matches per stationary view during a count survey.
+	Counts     []int      `json:"counts,omitempty"`
 	Query      string     `json:"query"`
 	ViewID     string     `json:"view_id,omitempty"`
 	Views      int        `json:"views"`

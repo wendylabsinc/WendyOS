@@ -70,7 +70,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	if q.Action == "stop" {
 		s.cancelCommandSetups(q.Serial)
 	}
-	autoEligible := q.Action == "turn" || q.Action == "forward" || q.Action == "go_to" || q.Action == "localize" || q.Action == "localize_active" || q.Action == "find_active"
+	autoEligible := q.Action == "turn" || q.Action == "forward" || q.Action == "go_to" || q.Action == "localize" || q.Action == "localize_active" || isObjectSearchAction(q.Action)
 	if autoEligible {
 		// Register before checking observations so Stop orders setup and dispatch
 		// cancellation consistently, even when requests arrive together.
@@ -243,7 +243,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		finish(s.localizeCommand(r.Context(), session, q, controller))
 		return
 	}
-	if q.Action == "find_active" {
+	if isObjectSearchAction(q.Action) {
 		initial, launch := s.prepareActiveObjectSearch(r.Context(), session, q)
 		finish(initial)
 		if launch != nil {
@@ -331,14 +331,14 @@ func validateRobotCommand(q robotCommandRequest) error {
 	switch q.Action {
 	case "connect", "status":
 		return nil
-	case "stop", "turn", "forward", "go_to", "remember", "go_to_object", "receipt", "localize", "localize_active", "find_active":
+	case "stop", "turn", "forward", "go_to", "remember", "go_to_object", "receipt", "localize", "localize_active", "find_active", "count_active":
 	default:
-		return errors.New("choose connect, status, stop, turn, forward, go_to, go_to_object, remember, localize, localize_active, or find_active")
+		return errors.New("choose connect, status, stop, turn, forward, go_to, go_to_object, remember, localize, localize_active, find_active, or count_active")
 	}
 	if len(q.RequestID) < 8 || len(q.RequestID) > 80 {
 		return errors.New("request_id must contain 8 to 80 characters; reuse it for retries")
 	}
-	if q.Action == "find_active" && (strings.TrimSpace(q.Query) == "" || len(q.Query) > 160 || strings.ContainsFunc(q.Query, unicode.IsControl) || len(q.Model) > 128 || strings.ContainsFunc(q.Model, unicode.IsControl)) {
+	if isObjectSearchAction(q.Action) && (strings.TrimSpace(q.Query) == "" || len(q.Query) > 160 || strings.ContainsFunc(q.Query, unicode.IsControl) || len(q.Model) > 128 || strings.ContainsFunc(q.Model, unicode.IsControl)) {
 		return errors.New("describe one object with 1 to 160 printable characters and an optional installed local model")
 	}
 	if q.Action == "turn" && (q.Degrees == 0 || q.Degrees < -180 || q.Degrees > 180) {
@@ -575,4 +575,8 @@ func waitCommandMeasurements(ctx context.Context, robot robotControl, idle bool)
 		case <-poll.C:
 		}
 	}
+}
+
+func isObjectSearchAction(action string) bool {
+	return action == "find_active" || action == "count_active"
 }

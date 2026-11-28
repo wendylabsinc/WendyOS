@@ -36,6 +36,8 @@ type Engine struct {
 	robotControlMode           bool
 	allowAutomaticObjectSearch bool
 	lastObjectSearch           *objectSearchReference
+	robotSession               robotSessionMemory
+	preferredDevice            string
 }
 
 func NewEngine(provider Provider, executor Executor, system string) *Engine {
@@ -49,6 +51,7 @@ func (e *Engine) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.messages = nil
+	e.robotSession = robotSessionMemory{}
 	e.lastObjectSearch = nil
 	if e.system != "" {
 		e.messages = []Message{{Role: "system", Content: e.system}}
@@ -109,6 +112,22 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	var placeCommand *ToolCall
 	query, navigate := requestedObjectGoal(prompt)
 	roomScoped := strings.HasSuffix(strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!")), objectRoomScope)
+	location, locationSerial, locationQuestion, countScope := stationaryObject(prompt, e.robotSession)
+	locationQuestion = locationQuestion && e.allowAutomaticObjectSearch
+	if e.robotControlMode {
+		defer e.robotSession.rememberRestriction(prompt)
+		subject := simplePhysicalObject(query)
+		if locationQuestion && location != "" {
+			subject = location
+		}
+		if subject != "" && subject != e.robotSession.target {
+			e.robotSession.target, e.robotSession.serial = subject, ""
+		}
+	}
+	locationTool := "robot_find_object"
+	var roomSurvey *robotFindWorkflow
+	var firstViewCount int
+	reconnected := false
 	previousSearch := e.lastObjectSearch
 	followUp := previousSearch.followUp(prompt)
 	e.lastObjectSearch = nil
@@ -150,7 +169,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		emit(Event{Type: "status", Text: "Thinking…"})
 		var streamed strings.Builder
-		messages := cloneMessages(e.messages)
+		messages := e.modelMessages(turnStart)
 		if e.memory != nil {
 			messages = e.refreshMemoryHistory(ctx, messages)
 		}
@@ -208,11 +227,39 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 				forced = &next
 			}
 		}
+		if locationQuestion {
+			if location == "" {
+				return errors.New("which object should I check in the current camera view?")
+			}
+			args := map[string]string{"query": location}
+			if locationSerial != "" {
+				args["serial"] = locationSerial
+			}
+			if locationTool == "device_connect" {
+				args = map[string]string{"device": e.preferredDevice}
+			}
+			encoded, _ := json.Marshal(args)
+			tool, ok := byName[locationTool]
+			if !ok || validateArguments(tool, encoded) != nil {
+				return fmt.Errorf("stationary Go2 lookup requires %s under the current tool policy", locationTool)
+			}
+			forced = &ToolCall{Name: tool.Name, Arguments: encoded}
+		}
+		if roomSurvey != nil && roomSurvey.queued != nil && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
+			tool, ok := byName["robot_command"]
+			if !ok || validateArguments(tool, roomSurvey.queued.Arguments) != nil {
+				return errors.New("the connected gateway does not offer a room-count survey")
+			}
+			forced = roomSurvey.queued
+		}
 		if forced == nil {
 			forced = e.robotEvidenceCall(prompt, available, round)
 		}
 		if forced != nil {
 			message = Message{ToolCalls: []ToolCall{*forced}}
+			if roomSurvey != nil && forced == roomSurvey.queued {
+				message.Content = "The current view cannot establish a room total. I'll turn in place to check other headings."
+			}
 			if forced == placeCommand {
 				message.Content = "I'll move to " + place + "."
 			}
@@ -378,7 +425,13 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					turnErr = ctx.Err()
 					result = "Tool was not executed because the turn was canceled."
 				case !allowed:
-					if followUp != nil {
+					if roomSurvey != nil {
+						terminalAnswer = countScope.answer(location, firstViewCount) + " The look-around was declined."
+					}
+					if locationQuestion {
+						terminalAnswer = "I could not check the current view because camera access was declined."
+					}
+					if followUp != nil && roomSurvey == nil {
 						terminalAnswer = "The requested action stopped because approval was declined."
 					}
 					if forced != nil && forced == placeCommand {
@@ -404,6 +457,62 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					result = output.Text
 					if toolErr == nil {
 						images, toolErr = validateImages(output.Images)
+					}
+					if e.robotControlMode && toolErr == nil {
+						if call.Name == "device_connect" || call.Name == "device_disconnect" || call.Name == "cloud_connect" || (output.RobotSerial != "" && e.robotSession.serial != "" && e.robotSession.serial != output.RobotSerial) {
+							e.robotSession.target, e.robotSession.serial = "", ""
+						}
+						if call.Name == "robot_find_object" && output.RobotSerial != "" {
+							var binding struct{ Query, Serial string }
+							if json.Unmarshal(call.Arguments, &binding) == nil && (binding.Serial == "" || binding.Serial == output.RobotSerial) {
+								e.robotSession.target, e.robotSession.serial = simplePhysicalObject(binding.Query), output.RobotSerial
+							}
+						}
+					}
+					if roomSurvey != nil && call.Name == "robot_command" && ctx.Err() == nil {
+						var args struct{ Action string }
+						_ = json.Unmarshal(call.Arguments, &args)
+						if args.Action == "count_active" {
+							if toolErr != nil {
+								turnErr = toolErr
+							} else {
+								terminalAnswer, turnErr = roomSurveyAnswer(location, roomSurvey.serial, firstViewCount, output)
+							}
+						} else if args.Action == "stop" && toolErr == nil {
+							terminalAnswer = "Room count stopped."
+						}
+					}
+					if locationQuestion && ctx.Err() == nil {
+						switch {
+						case toolErr != nil && call.Name == "robot_find_object" && !reconnected && e.preferredDevice != "" && strings.HasPrefix(strings.TrimSpace(output.Text), "[NOT_CONNECTED]"):
+							locationTool = "device_connect"
+							reconnected = true
+						case toolErr != nil:
+							turnErr = toolErr
+						case call.Name == "device_connect":
+							locationTool = "robot_find_object"
+						default:
+							terminalAnswer, turnErr = stationaryLocationAnswer(location, locationSerial, output, countScope)
+							if turnErr == nil && countScope == roomCount && !stationaryInstruction.MatchString(prompt) && len(e.robotSession.restrictions) == 0 && recallErr == nil {
+								var view struct {
+									Seen  bool
+									Model string
+									Boxes [][]float64
+								}
+								_ = json.Unmarshal([]byte(output.Text), &view)
+								if view.Seen {
+									firstViewCount = max(1, len(view.Boxes))
+								}
+								survey := &robotFindWorkflow{query: location, serial: output.RobotSerial, model: view.Model}
+								survey.queue("robot_command", map[string]string{"action": "count_active", "query": location, "serial": output.RobotSerial, "model": view.Model})
+								_, canSurvey := survey.searchHint(byName, notes)
+								if canSurvey {
+									roomSurvey, followUp, searchAdvice = survey, survey, survey
+									locationQuestion = false
+									terminalAnswer = ""
+								}
+							}
+						}
 					}
 					if place != "" && round == 0 && forced != nil && forced.Name == "robot_status" && toolErr == nil && ctx.Err() == nil {
 						placeCommand, terminalAnswer = namedPlaceNavigation(place, output)
@@ -435,8 +544,14 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 						if toolErr == nil && turnErr == nil && e.allowAutomaticObjectSearch && query != "" && !navigate {
 							if reference := searchReference(query, roomScoped, call, output); reference != nil {
 								e.lastObjectSearch = reference
+								e.robotSession.target, e.robotSession.serial = simplePhysicalObject(reference.query), reference.serial
 								if reference.found {
-									terminalAnswer = fmt.Sprintf("The Go2 camera found a match for %q.", simplePhysicalObject(query))
+									target := simplePhysicalObject(query)
+									terminalAnswer = fmt.Sprintf("The Go2 camera found a match for %q.", target)
+									var matches struct{ Boxes [][4]float64 }
+									if call.Name == "robot_find_object" && json.Unmarshal([]byte(output.Text), &matches) == nil && len(matches.Boxes) > 1 {
+										terminalAnswer = fmt.Sprintf("The Go2 camera found %d matches for %q.", len(matches.Boxes), target)
+									}
 								} else if followUp != nil {
 									var receipt robotReceipt
 									_ = json.Unmarshal([]byte(output.Text), &receipt)

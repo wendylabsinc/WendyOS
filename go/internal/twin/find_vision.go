@@ -192,9 +192,20 @@ func (v visionModel) inspect(ctx context.Context, jpeg []byte, prompt, field str
 }
 
 func parseGrounding(content string) (box [4]float64, found bool, err error) {
+	return parseGroundingForLabel(content, "")
+}
+
+type multipleObjectMatches [][4]float64
+
+func (multipleObjectMatches) Error() string {
+	return "multiple matching objects are visible; describe which one before navigating"
+}
+
+func parseGroundingForLabel(content, label string) (box [4]float64, found bool, err error) {
 	var result struct {
 		Objects []struct {
-			Box []float64 `json:"box"`
+			Label string    `json:"label"`
+			Box   []float64 `json:"box"`
 		} `json:"objects"`
 	}
 	if err = json.Unmarshal([]byte(content), &result); err != nil {
@@ -206,8 +217,11 @@ func parseGrounding(content string) (box [4]float64, found bool, err error) {
 	if len(result.Objects) > 5 {
 		return box, false, errors.New("the vision model returned too many matches")
 	}
-	matches := 0
+	var matches multipleObjectMatches
 	for _, object := range result.Objects {
+		if label != "" && object.Label != label {
+			return box, false, errors.New("object detector returned a different label")
+		}
 		b := object.Box
 		if len(b) != 4 || slices.ContainsFunc(b, func(v float64) bool { return math.IsNaN(v) || v < 0 || v > 1000 || math.Trunc(v) != v }) {
 			return box, false, errors.New("the vision model returned an invalid box")
@@ -217,11 +231,11 @@ func parseGrounding(content string) (box [4]float64, found bool, err error) {
 		if width < .02 || height < .02 {
 			return box, false, errors.New("the vision model returned an inverted or too-small box")
 		}
-		matches++
 		box, found = [4]float64{b[0] / 1000, b[1] / 1000, width, height}, true
+		matches = append(matches, box)
 	}
-	if matches > 1 {
-		return [4]float64{}, false, errors.New("multiple matching objects are visible; describe which one before navigating")
+	if len(matches) > 1 {
+		return [4]float64{}, false, matches
 	}
 	return box, found, nil
 }

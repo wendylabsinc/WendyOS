@@ -160,18 +160,17 @@ camera?” to capture it with `robot_camera_snapshot`. An empty gateway
 your selected chat model; use a local vision-capable model to keep that inference
 local. GStreamer must be installed on the computer running the CLI.
 
-`robot_find_object` uses a fresh Go2 snapshot and an installed vision model in
-Ollama on the robot gateway's loopback port 11434. This tool returns text and
+`robot_find_object` uses a fresh Go2 snapshot and the gateway's Grounding DINO and SAM2 service when installed, or a local Ollama vision model. This tool returns text and
 bounding-box evidence to chat; it does not send the image to the chat provider.
 In `device-control` chat, “Find a blue chair” checks the camera, then searches
 nearby viewpoints on a miss. Add “in the room” to localize against an eligible
 saved room before searching. A localized Go2 remembers where its
 camera and LiDAR last placed the object. Later searches check nearby viewpoints
 toward that spot first, using measured floor. Go2 can shorten a turn or back up
-once along a clear, recent approach. Add “without
-moving” for a stationary check. After a match, say “approach” to check the same
+once along a clear, recent approach. Ask “Where is the blue chair relative to you?” for a stationary camera check and its last measured position if it is out of view. After a match, say “approach” to check the same
 object again and move if LiDAR confirms a route. After a failed search, “try
 again” checks the same Go2 and object with a fresh camera view.
+For a room count, Go2 checks other headings by turning in place. It reports the highest count seen in one view. Ask how many are visible for a stationary count.
 Objects can be visible without a usable distance or route. Camera calibration
 and receipt-time alignment are estimates; object association is a candidate,
 not proof of semantic identity. Ambiguous evidence is reported without a goal.

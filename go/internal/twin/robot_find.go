@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image/jpeg"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -35,17 +36,26 @@ type robotFindRequest struct {
 	Received   int64  `json:"gateway_received_unix_nanos"`
 }
 
+type rememberedObjectPosition struct {
+	SeenAt         time.Time `json:"seen_at"`
+	BearingDegrees float64   `json:"bearing_degrees"` // Positive to the robot's left.
+	DistanceMeters float64   `json:"distance_meters"`
+}
+
 type robotFindResponse struct {
-	Seen                  bool                    `json:"seen"`
-	Navigable             bool                    `json:"navigable"`
-	LocalizationAvailable bool                    `json:"localization_available,omitempty"`
-	Query                 string                  `json:"query"`
-	Model                 string                  `json:"model"`
-	Source                string                  `json:"source"`
-	Box                   [4]float64              `json:"box,omitempty"`
-	EvidenceID            string                  `json:"evidence_id,omitempty"`
-	Target                *twinrobot.ObjectTarget `json:"target,omitempty"`
-	Message               string                  `json:"message"`
+	Boxes                 [][4]float64              `json:"boxes,omitempty"`
+	LastSeen              *rememberedObjectPosition `json:"last_seen,omitempty"`
+	RangeMeters           float64                   `json:"range_meters,omitempty"`
+	Seen                  bool                      `json:"seen"`
+	Navigable             bool                      `json:"navigable"`
+	LocalizationAvailable bool                      `json:"localization_available,omitempty"`
+	Query                 string                    `json:"query"`
+	Model                 string                    `json:"model"`
+	Source                string                    `json:"source"`
+	Box                   [4]float64                `json:"box,omitempty"`
+	EvidenceID            string                    `json:"evidence_id,omitempty"`
+	Target                *twinrobot.ObjectTarget   `json:"target,omitempty"`
+	Message               string                    `json:"message"`
 }
 
 // Only authenticated twin transport can reach this endpoint. Images go to the
@@ -101,7 +111,7 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	defer cancel()
 	// Explicit transport has no environment proxy or redirect path to a remote
 	// hosted provider. Model selection is confined to already installed models.
-	model, err := selectVisionModel(ctx, client, 11434, q.Model)
+	model, err := selectGo2ObjectVision(ctx, client, q.Model, groundingSocket)
 	if err != nil {
 		respond(w, nil, err)
 		return
@@ -109,11 +119,16 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	endInference := s.visionPriority.startSearch()
 	box, seen, err := model.locate(ctx, q.Image, q.Query)
 	endInference()
+	var matches multipleObjectMatches
+	if errors.As(err, &matches) {
+		respond(w, robotFindResponse{Seen: true, Query: q.Query, Model: model.model, Source: model.source, Boxes: matches, Message: matches.Error()}, nil)
+		return
+	}
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
-	out := robotFindResponse{Seen: seen, Query: q.Query, Model: model.model, Source: "go2_onboard_camera_local_ollama", Box: box, Message: "No clear match in the current Go2 camera image. No movement was sent."}
+	out := robotFindResponse{Seen: seen, Query: q.Query, Model: model.model, Source: model.source, Box: box, Message: "No clear match in the current Go2 camera image. No movement was sent."}
 	if geometryErr == nil && ctx.Err() == nil {
 		if p, valid := observer.PlaceInObjectView(view); valid {
 			s.labelSearchView(model, q.Image, p)
@@ -125,7 +140,12 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 		s.mu.Lock()
 		current := s.observers[q.Serial]
 		s.mu.Unlock()
-		if current == nil || !current.robot.Status().Aligned {
+		var state twinrobot.SiteRobotSnapshot
+		if current != nil {
+			state = current.robot.Status()
+			out.LastSeen = s.relativeSighting(state, q.Query)
+		}
+		if !state.Aligned {
 			_, roomErr := s.localizationRoom("")
 			out.LocalizationAvailable = roomErr == nil
 		}
@@ -140,6 +160,9 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	}
 	target, err := observer.LocateObjectView(view, box)
 	s.rememberMeasuredObject(q.Query, target)
+	if !target.CapturedAt.IsZero() {
+		out.RangeMeters = target.RangeMeters
+	}
 	if err != nil {
 		out.Message += err.Error() + ". No navigable target was created."
 		respond(w, out, nil)
@@ -168,6 +191,18 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	out.Target = &target
 	out.Message = "Object found in the Go2 camera with a candidate association to matching measured 3D geometry using the community camera preset (estimated calibration). A stand-off route exists on observed clear floor. No movement was sent. Use go_to_object with this evidence_id to approach; geometry is rechecked at dispatch."
 	respond(w, out, nil)
+}
+
+func (s *Server) relativeSighting(state twinrobot.SiteRobotSnapshot, query string) *rememberedObjectPosition {
+	if state.Disconnected || state.Moving || !state.Pose || !(state.MeasurementsReady || state.IdleMeasurementsReady) {
+		return nil
+	}
+	hint := s.objectSearchHint(state, query)
+	if hint == nil || hint.place.SeenUnix <= 0 {
+		return nil
+	}
+	distance, angle := hint.relative(state)
+	return &rememberedObjectPosition{SeenAt: time.Unix(hint.place.SeenUnix, int64(hint.place.SeenNanos)).UTC(), DistanceMeters: distance, BearingDegrees: angle * 180 / math.Pi}
 }
 
 // Both chat search paths share the room's last-seen index with the map client.

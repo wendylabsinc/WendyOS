@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,7 +78,7 @@ func (s *Server) prepareActiveObjectSearch(ctx context.Context, session *robotSe
 	client := localVisionClient()
 	setup, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	vision, err := selectVisionModel(setup, client, 11434, q.Model)
+	vision, err := selectGo2ObjectVision(setup, client, q.Model, groundingSocket)
 	if err != nil {
 		return twinrobot.CommandResult{State: "rejected", Message: err.Error(), Snapshot: session.robot.Status()}, nil
 	}
@@ -125,6 +126,9 @@ func (s *Server) prepareActiveObjectSearchUsing(requestContext context.Context, 
 	}
 	job := &activeObjectJob{ctx: life, cancel: cancel, owner: owner, vision: vision, request: q, progress: twinrobot.ObjectSearchProgress{Query: strings.TrimSpace(q.Query), Viewpoints: 1}, accepted: map[string]bool{}, frames: make(chan activeObjectFrame, 1)}
 	job.result = twinrobot.CommandResult{State: "running", Message: "Starting bounded camera search using measured local floor. No saved room or alignment is required; finding an object will not approach it.", Snapshot: session.robot.Status()}
+	if q.Action == "count_active" {
+		job.result.Message = "Starting a room count from the Go2 camera. Checking up to six headings with turns in place."
+	}
 	progress := job.progress
 	job.result.ObjectSearch = &progress
 	session.activeObjectMu.Lock()
@@ -167,6 +171,9 @@ func activeObjectError(job *activeObjectJob, err error) (string, string) {
 		return "superseded", "Object search was superseded by another robot command."
 	}
 	if errors.Is(job.ctx.Err(), context.DeadlineExceeded) {
+		if job.request.Action == "count_active" {
+			return "failed", "Room count reached its five-minute limit."
+		}
 		return "failed", "Object search reached its five-minute limit without finding the object."
 	}
 	if job.ctx.Err() != nil {
@@ -197,18 +204,21 @@ func (s *Server) objectSearchHint(state twinrobot.SiteRobotSnapshot, query strin
 	return hint
 }
 
+func (h *objectSearchHint) relative(state twinrobot.SiteRobotSnapshot) (distance, angle float64) {
+	dx, dz := h.place.X-state.X, h.place.Z-state.Z
+	return math.Hypot(dx, dz), math.Remainder(math.Atan2(-dz, dx)-state.Yaw, 2*math.Pi)
+}
+
 // Site yaw increases toward negative Z. Within half a search turn the camera
 // already faces the sighting; select a closer viewpoint if one is needed.
 func (h *objectSearchHint) next(state twinrobot.SiteRobotSnapshot) (turn int, useful bool) {
 	if !state.Aligned || !state.Pose || state.Frame != h.frame {
 		return 0, false
 	}
-	dx, dz := h.place.X-state.X, h.place.Z-state.Z
-	distance := math.Hypot(dx, dz)
+	distance, angle := h.relative(state)
 	if distance < .2 {
 		return 0, false
 	}
-	angle := math.Remainder(math.Atan2(-dz, dx)-state.Yaw, 2*math.Pi)
 	if math.Abs(angle) > math.Pi/6+.03 {
 		return int(math.Copysign(1, angle)), true
 	}
@@ -290,6 +300,15 @@ cameraViews:
 			fail(ownerErr)
 			return
 		}
+		matches := 0
+		if seen {
+			matches = 1
+		}
+		var multiple multipleObjectMatches
+		if job.request.Action == "count_active" && errors.As(err, &multiple) {
+			matches = len(multiple)
+			err = nil
+		}
 		if err != nil {
 			fail(fmt.Errorf("Local vision could not inspect the camera: %w", err))
 			return
@@ -300,6 +319,38 @@ cameraViews:
 		}
 		if p, valid := job.owner.PlaceInSearchView(frame.view); valid {
 			s.labelSearchView(job.vision, frame.image, p)
+		}
+		if job.request.Action == "count_active" {
+			job.mu.Lock()
+			// Receipts share snapshots of progress. Never mutate a published slice.
+			job.progress.Counts = slices.Concat(job.progress.Counts, []int{matches})
+			job.progress.Seen = job.progress.Seen || matches > 0
+			job.mu.Unlock()
+			if turns >= twinrobot.LocalizationTurnCount-1 {
+				s.finishActiveObject(session, job, "completed", "Finished checking six camera headings from this position.")
+				return
+			}
+			sequence++
+			if err := job.owner.Look(sequence, direction); err != nil {
+				fail(err)
+				return
+			}
+			turns++
+			job.mu.Lock()
+			job.progress.Turns = turns
+			job.mu.Unlock()
+			s.objectProgress(session, job, "Turning in place to count from another heading.")
+			state, err := waitObjectMotion(job, false)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if state.LookState != 2 {
+				fail(errors.New(searchMotionStopMessage(state)))
+				return
+			}
+			direction = state.LookDirection
+			continue cameraViews
 		}
 		if seen {
 			target, err := job.owner.FinishSearchCameraView(frame.view, box)

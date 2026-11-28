@@ -1041,6 +1041,8 @@ func (m *chatModel) handleEvent(event Event) {
 		var args struct{ Action string }
 		if event.Call != nil && event.Call.Name == "robot_command" && json.Unmarshal(event.Call.Arguments, &args) == nil {
 			switch args.Action {
+			case "count_active":
+				m.status = "Following room count"
 			case "find_active":
 				m.status = "Following object search"
 			case "localize_active":

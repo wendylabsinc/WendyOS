@@ -126,7 +126,13 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 // site alignment or permitting the general unobserved-floor navigation policy.
 func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64, sighting *sitenav.Point) (*discoveryMove, error) {
 	var lastErr error
-	angles := []float64{0, math.Pi / 6, -math.Pi / 6, math.Pi / 3, -math.Pi / 3, math.Pi / 2, -math.Pi / 2}
+	// Prefer the smallest clear turn. A viewpoint between the 30-degree
+	// headings can avoid accumulating drift during a longer rotation.
+	angles := []float64{0}
+	for degrees := 15; degrees <= 90; degrees += 15 {
+		angle := float64(degrees) * math.Pi / 180
+		angles = append(angles, angle, -angle)
+	}
 	if sighting != nil {
 		bearing := sitenav.Heading(pose.Position, *sighting) - pose.Yaw
 		sort.SliceStable(angles, func(i, j int) bool {

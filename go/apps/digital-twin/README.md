@@ -42,6 +42,8 @@ Linux has no references for that robot. Already present captures are not overwri
 captures stay removed. The client keeps only disposable render assets and node
 calibration locally. A service outage is shown as an error, not a new empty room.
 
+For Grounding DINO and SAM2 object checks, run `go/apps/go2-perception/prepare.sh /tmp/go2-perception` and deploy with `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. The twin uses the companion automatically once it is ready and uses local Ollama on gateways without it.
+
 ## Start with a robot
 
 A Go2 already paired with this Linux gateway can start a space without an Apple

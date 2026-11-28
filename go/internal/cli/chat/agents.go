@@ -145,6 +145,7 @@ func sessionEngine(provider Provider, executor Executor, opts SessionOptions) (*
 		prompt += "\nThis is an unattended service task. Only the configured mutation tools are authorized; unavailable tools are blocked. There is no terminal user to answer approval prompts. Report missing capabilities explicitly."
 	}
 	engine := NewEngine(provider, memory, prompt)
+	engine.preferredDevice = opts.Device
 	engine.robotControlMode = opts.Profile.Name == "device-control"
 	engine.allowAutomaticObjectSearch = engine.robotControlMode && opts.SystemInstructions == "" && opts.ApprovedTools == nil
 	engine.skipAutomaticLearning = compactLocalControl(opts)

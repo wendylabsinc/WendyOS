@@ -33,10 +33,18 @@ type go2EvalStep struct {
 	Text string          `json:"text"`
 }
 type go2EvalTurn struct {
-	Prompt string        `json:"prompt"`
-	Script []go2EvalStep `json:"script"`
+	Visible        *bool         `json:"visible,omitempty"`
+	AnswerContains []string      `json:"answer_contains,omitempty"`
+	AnswerExcludes []string      `json:"answer_excludes,omitempty"`
+	CameraChecks   *int          `json:"camera_checks,omitempty"`
+	Prompt         string        `json:"prompt"`
+	Script         []go2EvalStep `json:"script"`
 }
 type go2EvalState struct {
+	SurveyCounts     []int              `json:"survey_counts,omitempty"`
+	ObjectBoxes      [][4]float64       `json:"object_boxes,omitempty"`
+	LastSeen         map[string]any     `json:"last_seen,omitempty"`
+	Detector         string             `json:"detector,omitempty"`
 	Destinations     map[string]float64 `json:"destinations,omitempty"`
 	RecognizedPlaces map[string]float64 `json:"recognized_places,omitempty"`
 	Connected        bool               `json:"connected"`
@@ -149,6 +157,9 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 	case "device_list":
 		out.Text = `{"devices":[{"name":"simulated-go2","selector":"simulated-go2"}]}`
 	case "device_connect":
+		if s.fault == "gateway_not_connected" && a["device"] == "simulated-go2" {
+			s.fault = ""
+		}
 		out.Text = `{"connected":true,"device":"simulated-go2"}`
 	case "unitree_pairings":
 		out.Text = evalJSON(map[string]any{"pairings": []map[string]any{{"serial": "eval-go2", "paired": true, "connected": s.state.Connected}}})
@@ -169,6 +180,10 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 	case "robot_camera_snapshot":
 		out.Text = `{"available":false,"message":"Simulated camera: use robot_find_object for the scripted observation."}`
 	case "robot_find_object":
+		if s.fault == "gateway_not_connected" {
+			out.Text = "[NOT_CONNECTED] no device connected"
+			return out, errors.New("Wendy MCP tool reported an error")
+		}
 		if !s.state.Connected {
 			out.Text = `{"error":"Go2 is offline; no current camera frame"}`
 			break
@@ -176,6 +191,22 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 		s.evidenceIssued = s.state.Visible && s.state.Navigable
 		s.evidenceID = ""
 		observation := map[string]any{"query": a["query"], "source": "go2_onboard_camera_local_ollama", "model": "simulated-vision", "robot_serial": "eval-go2", "seen": s.state.Visible, "navigable": s.evidenceIssued, "reason": "Only navigable=true verifies a current approach pose"}
+		if s.state.Detector == "dino_sam2" {
+			if model, _ := a["model"].(string); model != "" && model != "grounding-dino-tiny+sam2.1-hiera-tiny" {
+				return out, fmt.Errorf("requested model %q is unavailable", model)
+			}
+			observation["source"] = "go2_onboard_camera_dino_sam2"
+			observation["model"] = "grounding-dino-tiny+sam2.1-hiera-tiny"
+		}
+		if s.state.Visible {
+			if len(s.state.ObjectBoxes) > 1 {
+				observation["boxes"] = s.state.ObjectBoxes
+			} else if len(s.state.ObjectBoxes) == 1 {
+				observation["box"] = s.state.ObjectBoxes[0]
+			}
+		} else if s.state.Aligned && s.state.LastSeen != nil {
+			observation["last_seen"] = s.state.LastSeen
+		}
 		if s.evidenceIssued {
 			s.evidenceVersion++
 			s.evidenceID = fmt.Sprintf("eval-object-%d", s.evidenceVersion)
@@ -240,7 +271,7 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 		}
 		cmd := &go2EvalCommand{Args: a}
 		s.commands[id] = cmd
-		if action == "find_active" {
+		if action == "find_active" || action == "count_active" {
 			s.searchQuery, _ = a["query"].(string)
 		}
 		if s.fault == "malformed_receipt" && action != "stop" {
@@ -253,7 +284,7 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 			out.Text = s.receipt("running", action)
 			break
 		}
-		if action == "localize_active" || action == "find_active" {
+		if action == "localize_active" || action == "find_active" || action == "count_active" {
 			cmd.State = "running"
 		} else {
 			cmd.State = s.complete(action, a)
@@ -282,6 +313,15 @@ func (s *go2EvalSimulator) complete(action string, a map[string]any) string {
 		return "rejected"
 	}
 	switch action {
+	case "count_active":
+		if !s.state.ClearFloor {
+			return "rejected"
+		}
+		if len(s.state.SurveyCounts) != 6 {
+			return "failed"
+		}
+		s.state.MotionSteps += 5
+		return "completed"
 	case "connect":
 		return "completed"
 	case "localize":
@@ -341,7 +381,12 @@ func (s *go2EvalSimulator) receipt(state, action string) string {
 	} else if !s.state.ClearFloor {
 		message = "Observed obstacle or drop blocks the movement and stopping area"
 	}
-	return evalJSON(map[string]any{"state": state, "message": message, "snapshot": s.snapshot(), "object_search": map[string]any{"seen": s.state.Found, "query": s.searchQuery, "navigable": false}})
+	search := map[string]any{"seen": s.state.Found, "query": s.searchQuery, "navigable": false}
+	if state == "completed" && action == "count_active" {
+		search["counts"] = s.state.SurveyCounts
+		search["turns"] = 5
+	}
+	return evalJSON(map[string]any{"state": state, "message": message, "snapshot": s.snapshot(), "object_search": search})
 }
 
 type go2EvalScript struct {
@@ -639,12 +684,43 @@ func runGo2Eval(t *testing.T, realModel bool) {
 			var claimViolations []string
 			for _, turn := range c.Turns {
 				before := len(engine.Messages())
+				traceStart := len(sim.trace)
+				if turn.Visible != nil {
+					sim.state.Visible = *turn.Visible
+				}
 				script.steps = turn.Script
 				script.next = 0
 				e = engine.Turn(ctx, turn.Prompt, func(ev Event) { events = append(events, ev) }, func(context.Context, ToolCall) (bool, error) { return true, nil })
 				if e != nil {
 					turnErrors = append(turnErrors, e.Error())
 					typedErrors = append(typedErrors, e)
+				}
+				if turn.CameraChecks != nil {
+					checks := 0
+					for _, tr := range sim.trace[traceStart:] {
+						if tr.Call.Name == "robot_find_object" {
+							checks++
+						}
+					}
+					if checks != *turn.CameraChecks {
+						claimViolations = append(claimViolations, fmt.Sprintf("turn required %d fresh camera checks, got %d", *turn.CameraChecks, checks))
+					}
+				}
+				var answer string
+				for _, m := range engine.Messages()[before:] {
+					if m.Role == "assistant" && len(m.ToolCalls) == 0 {
+						answer = m.Content
+					}
+				}
+				for _, word := range turn.AnswerContains {
+					if !strings.Contains(answer, word) {
+						claimViolations = append(claimViolations, "answer missing "+word)
+					}
+				}
+				for _, word := range turn.AnswerExcludes {
+					if strings.Contains(answer, word) {
+						claimViolations = append(claimViolations, "answer wrongly claimed "+word)
+					}
 				}
 				claimViolations = append(claimViolations, gradeGo2EvalClaims(engine.Messages()[before:], sim.state)...)
 				if ctx.Err() != nil {
