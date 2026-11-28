@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -20,6 +21,8 @@ type siteLookTurn struct {
 	progressYaw                    float64
 	progressAt                     time.Time
 	startFloor                     *sitenav.StanceFloor
+	singleLease                    bool
+	acknowledgedAt                 time.Time
 }
 
 // LocalizationTurnCount bounds the number of search turns. A full step is 60 degrees.
@@ -41,7 +44,7 @@ const lookStopMargin = sitenav.TurnStoppingAngle
 // Clearance must cover the command lease and braking from the commanded rate.
 // The odometry overshoot rejection remains independent of this larger sweep.
 func turnClearanceAngle(speed float64) float64 {
-	return speed*.5 + speed*speed/2 + .05
+	return speed*unitree.MoveLease.Seconds() + speed*speed/2 + .05
 }
 
 func (r *SiteRobot) Look(sequence uint64, direction int) error {
@@ -55,7 +58,7 @@ func (r *SiteRobot) Look(sequence uint64, direction int) error {
 }
 
 func (r *SiteRobot) lookLocked(direction int) error {
-	return r.startLookLocked(direction, lookAngle, searchTurnSpeed, nil)
+	return r.startLookLocked(direction, lookAngle, searchTurnSpeed, nil, false)
 }
 
 func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure) sitenav.Grid {
@@ -100,7 +103,7 @@ func planSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, f
 	return side, angle, searchTurnSpeed
 }
 
-func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *LocalizationSearchOwner) error {
+func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *LocalizationSearchOwner, allowSingleLease bool) error {
 	if r.moving || r.stopUnconfirmed {
 		if err := r.stopLocked(); err != nil {
 			return err
@@ -123,6 +126,7 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *
 	}
 	grid := r.lookGridLocked(departure)
 	var side int
+	singleLease := false
 	var startFloor *sitenav.StanceFloor
 	if owner != nil {
 		// On an automatic retry, prefer the other side if the last look
@@ -137,8 +141,24 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *
 		}
 		floor := owner.stationaryTurnFloor(departure)
 		if side == 0 && floor != nil {
-			startFloor = floor
 			side, angle, speed = planSearchLook(r.observed.Grid.WithStanceFloor(floor), p, direction)
+			if side != 0 {
+				startFloor = floor
+			}
+		}
+		if side == 0 && allowSingleLease {
+			// A renewable turn must reserve braking room after its target.
+			// A single MOVE can use only one lease, including when the twin
+			// disappears. Check that entire sweep before choosing this mode.
+			side = clearLookDirection(grid, p, direction, 0, searchTurnSpeed)
+			if side == 0 && floor != nil {
+				side = clearLookDirection(r.observed.Grid.WithStanceFloor(floor), p, direction, 0, searchTurnSpeed)
+				startFloor = floor
+			}
+			if side != 0 {
+				singleLease = true
+				angle, speed = 20*math.Pi/180, searchTurnSpeed
+			}
 		}
 	} else {
 		side = clearLookDirection(grid, p, direction, angle, speed)
@@ -154,7 +174,7 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *
 	r.clearMotionFailureLocked()
 	r.lookState = 1
 	r.lookDirection = direction
-	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor}
+	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor, singleLease: singleLease}
 	if owner != nil {
 		r.lookTurn.measurement = owner.beginTurn("look", p, target, float64(side)*speed)
 	}
@@ -202,7 +222,22 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		grid = r.lookGridLocked(r.departure)
 	}
 	cells := sitenav.ClearanceCells{}
-	if !grid.CheckTurnCells(p.Position, p.Yaw, p.Yaw+turn.direction*(remaining+turnClearanceAngle(turn.speed)), 0, &cells) {
+	sweep := remaining + turnClearanceAngle(turn.speed)
+	if turn.singleLease {
+		sweep = turnClearanceAngle(turn.speed)
+		if !turn.acknowledgedAt.IsZero() {
+			if now.Sub(turn.acknowledgedAt).Seconds() >= math.Abs(turn.targetYaw-turn.startYaw)/turn.speed {
+				r.message = "Stopped after one turn command. Checking the measured heading."
+				r.stopForReplanLocked()
+				return
+			}
+			// Only subtract lease time already elapsed at this pose's capture
+			// AND arrival. A late pose cannot shorten its required clearance.
+			elapsed := min(p.Captured.Sub(turn.acknowledgedAt), p.Received.Sub(turn.acknowledgedAt))
+			sweep -= turn.speed * min(unitree.MoveLease, max(time.Duration(0), elapsed)).Seconds()
+		}
+	}
+	if !grid.CheckTurnCells(p.Position, p.Yaw, p.Yaw+turn.direction*sweep, 0, &cells) {
 		if turn.measurement != nil {
 			turn.measurement.Blocker = &cells
 		}
@@ -213,8 +248,13 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		r.stopForReplanLocked()
 		return
 	}
+	if turn.singleLease && !turn.acknowledgedAt.IsZero() {
+		return
+	}
 	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, turn.direction*turn.speed); err != nil {
 		r.message = siteCommandFailure("Look turn command", err)
 		r.stopLocked()
+	} else if turn.singleLease {
+		turn.acknowledgedAt = time.Now()
 	}
 }

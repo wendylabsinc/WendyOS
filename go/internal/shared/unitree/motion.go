@@ -16,6 +16,9 @@ import (
 const MotionForwardLimit = 0.8
 const MotionLateralLimit = 0.5
 const MotionYawLimit = 1.0
+
+// MoveLease bounds the time a gateway holds a velocity command without renewal.
+const MoveLease = 500 * time.Millisecond
 const sportTopic = "rt/api/sport/request"
 const avoidanceTopic = "rt/api/obstacles_avoid/request"
 

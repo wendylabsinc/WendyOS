@@ -157,6 +157,14 @@ func (o *LocalizationSearchOwner) stationaryTurnFloor(d *sitenav.Departure) *sit
 }
 
 func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
+	return o.look(logical, direction, false)
+}
+
+func (o *LocalizationSearchOwner) LookForLocalization(logical uint64, direction int) error {
+	return o.look(logical, direction, true)
+}
+
+func (o *LocalizationSearchOwner) look(logical uint64, direction int, allowSingleLease bool) error {
 	r := o.robot
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -167,7 +175,7 @@ func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
 	// Autonomous searches require measured floor beyond the fixed departure
 	// footprint, including during each subsequent turn command.
 	r.strictMeasuredFloor = true
-	if err := r.startLookLocked(direction, lookAngle, searchTurnSpeed, o); err != nil {
+	if err := r.startLookLocked(direction, lookAngle, searchTurnSpeed, o, allowSingleLease); err != nil {
 		r.strictMeasuredFloor = false
 		return err
 	}

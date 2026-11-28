@@ -23,6 +23,7 @@ type searchMotionOwner interface {
 }
 
 type activeSearchOwner interface {
+	LookForLocalization(uint64, int) error
 	TurnMeasurements() []twinrobot.SearchTurnMeasurement
 	DiscoveryStepWithDiagnostics(uint64, *twinrobot.ViewpointDecision) error
 	searchMotionOwner
@@ -86,7 +87,7 @@ func (r *ownedLocalizationRobot) FuseLocalization(seq uint64, input twinrobot.Si
 	return report, err
 }
 func (r *ownedLocalizationRobot) Look(seq uint64, direction int) error {
-	return r.activeSearchOwner.Look(seq, direction)
+	return r.activeSearchOwner.LookForLocalization(seq, direction)
 }
 
 func (r *ownedLocalizationRobot) DiscoveryStep(seq, _ uint64) error {
