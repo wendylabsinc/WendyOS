@@ -640,12 +640,15 @@ func navigationGrid(points []Vertex, floor float64) Grid {
 }
 
 func navigationGridForBody(points []Vertex, floor, bodyTop, resolution float64) Grid {
-	g := Grid{Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}, floorHeight: floor}
+	g := Grid{Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}, belowFloor: map[Cell]bool{}, floorHeight: floor}
 	lower := map[Cell]float64{}
 	for _, v := range points {
 		c, h := cell(Point{v.X, v.Y}), v.Z-floor
 		if math.Abs(h) <= .06+1e-6 {
 			g.Floor[c] = true
+			delete(g.belowFloor, c)
+		} else if h < 0 && !g.Floor[c] {
+			g.belowFloor[c] = true
 		}
 		if h > .08 && h-resolution/2 <= bodyTop {
 			g.addObstacleVoxel(Point{v.X, v.Y}, resolution)

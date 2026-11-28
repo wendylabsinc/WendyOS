@@ -26,6 +26,7 @@ const (
 	footPairWindow = 100 * time.Millisecond
 	footMaxAge     = 200 * time.Millisecond
 	footSettleTime = 100 * time.Millisecond
+	go2SoleRadius  = .022
 	// Raw lowstate sensor counts. Standing on the tested Go2 gives 86-94.
 	// Require sustained substantial loading as well as a stationary sole at floor height.
 	minFootLoad = 60
@@ -123,5 +124,5 @@ func go2Sole(pose Pose, leg int, q []float64) (Vertex, bool) {
 	sy, cy := math.Sincos(pose.Yaw)
 	y, z = cr*y-sr*z, sr*y+cr*z
 	x, z = cp*x+sp*z, -sp*x+cp*z
-	return Vertex{pose.Position.X + cy*x - sy*y, pose.Position.Y + sy*x + cy*y, pose.Height + z - .022}, true
+	return Vertex{pose.Position.X + cy*x - sy*y, pose.Position.Y + sy*x + cy*y, pose.Height + z - go2SoleRadius}, true
 }

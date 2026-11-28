@@ -32,6 +32,7 @@ type Grid struct {
 	// Occupied voxels retain their measured footprint within the coarse grid.
 	// A blocked cell without voxel detail is a drop or a full-cell obstacle.
 	voxels       map[Cell][]obstacleVoxel
+	belowFloor   map[Cell]bool // lower returns without level floor above them
 	stoppingRoom bool
 	floorHeight  float64
 }
@@ -53,6 +54,13 @@ type Departure struct {
 	Yaw       float64
 	feet      [4]Vertex
 	footCount int
+	level     bool
+	fringe    [4]footAllowance
+}
+
+type footAllowance struct {
+	cell Cell
+	ok   bool
 }
 
 // Departure snapshots the stance once. A loaded foot may occupy a cell just
@@ -68,12 +76,17 @@ func (o *Observations) Departure(now time.Time) *Departure {
 			d.footCount++
 		}
 	}
+	// A neighboring cell needs a level standing body as well as planted feet.
+	d.level = d.footCount >= 3 && math.Cos(p.Roll)*math.Cos(p.Pitch) >= math.Cos(10*math.Pi/180)
+	if d.level {
+		d.fringe = o.Grid.departureFootCells(d, o.Grid.departureBody(d))
+	}
 	return d
 }
 
 // A supervised, fixed departure footprint, never a moving bubble of free space.
 // Missing floor is allowed only in cells touched by the initial body envelope
-// or an isolated loaded-foot cell at departure. Hazards stay blocked.
+// or an isolated cell beside a loaded foot at departure. Hazards stay blocked.
 func (g Grid) WithDeparture(d *Departure) Grid {
 	if d == nil || !d.Position.Valid() || !finite(d.Yaw) {
 		return g
@@ -82,31 +95,137 @@ func (g Grid) WithDeparture(d *Departure) Grid {
 	for c, v := range g.Floor {
 		floor[c] = v
 	}
-	g.sweptCells(d.Position, d.Position, d.Yaw, 0, func(c Cell) bool { floor[c] = true; return true })
-	// Require a collar of measured floor outside the original body. A foot
-	// at a ledge must never fill the first cell of a larger unknown patch.
-	// Check every contact before inserting any, including on later scans.
-	var supported [4]bool
-	for i, foot := range d.feet[:d.footCount] {
-		contact := cell(Point{foot.X, foot.Y})
-		supported[i] = math.Abs(foot.Z-g.floorHeight) <= .06 && !g.Obstacles[contact]
-		for y := -1; y <= 1 && supported[i]; y++ {
-			for x := -1; x <= 1; x++ {
-				neighbor := Cell{contact.X + x, contact.Y + y}
-				if neighbor != contact && (!floor[neighbor] || g.Obstacles[neighbor]) {
-					supported[i] = false
-					break
-				}
-			}
-		}
+	body := g.departureBody(d)
+	for c := range body {
+		floor[c] = true
 	}
-	for i, foot := range d.feet[:d.footCount] {
-		if supported[i] {
-			floor[cell(Point{foot.X, foot.Y})] = true
+	for i, allowance := range g.departureFootCells(d, body) {
+		if allowance.ok {
+			foot := d.feet[i]
+			// Revoke an unsafe cell on a newer scan, without transferring its
+			// allowance to another previously measured cell by the same foot.
+			if allowance.cell == cell(Point{foot.X, foot.Y}) || allowance == d.fringe[i] {
+				floor[allowance.cell] = true
+			}
 		}
 	}
 	g.Floor = floor
 	return g
+}
+
+func (g Grid) departureBody(d *Departure) map[Cell]bool {
+	body := make(map[Cell]bool)
+	g.sweptCells(d.Position, d.Position, d.Yaw, 0, func(c Cell) bool {
+		body[c] = true
+		return true
+	})
+	return body
+}
+
+func (g Grid) departureFootCells(d *Departure, body map[Cell]bool) [4]footAllowance {
+	var supported [4]bool
+	count := 0
+	low, high := math.Inf(1), math.Inf(-1)
+	for i, foot := range d.feet[:d.footCount] {
+		if math.Abs(foot.Z-g.floorHeight) <= .06 && !g.Obstacles[cell(Point{foot.X, foot.Y})] {
+			supported[i] = true
+			count++
+			low, high = math.Min(low, foot.Z), math.Max(high, foot.Z)
+		}
+	}
+	// A direct sole contact retains its original allowance. Its surrounding
+	// cells need at least three loaded feet standing at the same floor level.
+	fringe := d.level && count >= 3 && high-low <= .06
+	var allowances [4]footAllowance
+	for i, foot := range d.feet[:d.footCount] {
+		if supported[i] {
+			allowances[i].cell, allowances[i].ok = g.departureFootCell(foot, body, fringe)
+		}
+	}
+	return allowances
+}
+
+// Prefer direct contact. Bridge at most one unambiguous cell per foot and
+// measure the distance to its closest point from the collision sphere.
+func (g Grid) departureFootCell(foot Vertex, body map[Cell]bool, fringe bool) (Cell, bool) {
+	contact := cell(Point{foot.X, foot.Y})
+	const reach = CellSize + go2SoleRadius
+	lo, hi := contact, contact
+	if fringe {
+		lo = cell(Point{foot.X - reach, foot.Y - reach})
+		hi = cell(Point{foot.X + reach, foot.Y + reach})
+	}
+	var candidate Cell
+	count := 0
+	for y := lo.Y; y <= hi.Y; y++ {
+		for x := lo.X; x <= hi.X; x++ {
+			c := Cell{x, y}
+			if g.Floor[c] || body[c] || g.Obstacles[c] || g.belowFloor[c] {
+				continue
+			}
+			p := center(c)
+			dx := math.Max(0, math.Abs(foot.X-p.X)-CellSize/2)
+			dy := math.Max(0, math.Abs(foot.Y-p.Y)-CellSize/2)
+			if math.Hypot(dx, dy) > reach || !g.enclosedAtDeparture(c, body, c == contact) {
+				continue
+			}
+			if c == contact {
+				return c, true
+			}
+			if g.enclosedFloorShadow(c, body) {
+				candidate = c
+				count++
+			}
+		}
+	}
+	return candidate, count == 1
+}
+
+// Check the complete collar against this scan and the original body. Newly
+// permitted cells cannot enclose each other, even across a diagonal or feet.
+func (g Grid) enclosedAtDeparture(c Cell, body map[Cell]bool, directContact bool) bool {
+	besideBody := false
+	for y := c.Y - 1; y <= c.Y+1; y++ {
+		for x := c.X - 1; x <= c.X+1; x++ {
+			n := Cell{x, y}
+			if n == c {
+				continue
+			}
+			if g.Obstacles[n] || !body[n] && !g.Floor[n] {
+				return false
+			}
+			besideBody = besideBody || body[n]
+		}
+	}
+	return directContact || besideBody
+}
+
+// Follow missing raw floor beneath the body as well. A measured collar at
+// one foot must not hide a ledge reaching the far side of the standing body.
+func (g Grid) enclosedFloorShadow(start Cell, body map[Cell]bool) bool {
+	seen := map[Cell]bool{start: true}
+	queue := []Cell{start}
+	for i := 0; i < len(queue); i++ {
+		c := queue[i]
+		besideBody := false
+		for y := c.Y - 1; y <= c.Y+1; y++ {
+			for x := c.X - 1; x <= c.X+1; x++ {
+				n := Cell{x, y}
+				besideBody = besideBody || body[n]
+				if g.Obstacles[n] || g.belowFloor[n] {
+					return false
+				}
+				if !g.Floor[n] && !seen[n] {
+					seen[n] = true
+					queue = append(queue, n)
+				}
+			}
+		}
+		if !besideBody {
+			return false
+		}
+	}
+	return true
 }
 
 // WithUnobservedFloor is an explicit supervised traversal policy. It admits

@@ -1158,12 +1158,12 @@ enough. Irregular lower occupancy remains unknown, including under the robot.
 It never creates navigable floor and only the explicit fixed departure allowance
 can tolerate it.
 
-**Allow hidden floor beneath Go2** is off by default on every connection. An
-operator may enable it after checking that Go2 stands on a clear, level floor.
-It permits missing floor in 10 cm cells under the starting body. An isolated
-cell under a loaded foot also qualifies when LiDAR sees the surrounding floor
-outside the body. The allowance stays fixed at the departure pose. Obstacles and measured
-drops remain blocked, and destinations require fully observed clearance.
+Use **Allow hidden floor beneath Go2** on level ground you have checked.
+It covers the starting body and isolated 10 cm cells under loaded feet.
+With at least three feet planted, it can also admit a cell beside a foot
+when LiDAR sees floor around the blind patch. A small hole inside the patch
+can remain hidden. The allowance stays fixed at departure. Obstacles and
+measured drops still block movement, and destinations require observed clearance.
 Changing this option stops active motion and discards the route and candidates.
 
 The client measures the authenticated gateway clock when connecting, using
