@@ -11,6 +11,58 @@ func navigationStatusTool() Tool {
 	return Tool{Name: "robot_status", Parameters: json.RawMessage(`{"type":"object","properties":{"serial":{"type":"string"}},"additionalProperties":false}`)}
 }
 
+func TestRecognizedNavigationRespectsCurrentMapAndOwnership(t *testing.T) {
+	for _, tc := range []struct{ name, status, answer string }{
+		{"several rooms", `{"snapshot":{"Aligned":true},"destinations":{"Bedroom 1":{}},"recognized_places":{"bedroom 2":{}}}`, "Bedroom 1, bedroom 2"},
+		{"ambiguous explicit names", `{"snapshot":{"Aligned":true},"destinations":{"Bedroom":{},"bedroom":{}}}`, "multiple destinations"},
+		{"unknown destination", `{"snapshot":{"Aligned":true},"recognized_places":{"garden":{}}}`, "no destination"},
+		{"requires localization", `{"snapshot":{"Aligned":false},"recognized_places":{"bedroom":{}}}`, ""},
+		{"pending receipt", `{"snapshot":{"Aligned":true},"recognized_places":{"bedroom":{}},"pending_command_receipt":{"state":"running"}}`, ""},
+		{"pending unknown", `{"snapshot":{"Aligned":true},"recognized_places":{"bedroom":{}},"pending_command_outcome":"unverified"}`, ""},
+		{"moving", `{"snapshot":{"Aligned":true,"Moving":true},"recognized_places":{"bedroom":{}}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotoCall, answer := namedPlaceNavigation("bedroom", ToolResult{Text: tc.status, RobotSerial: "robot-a"})
+			if gotoCall != nil || (tc.answer == "" && answer != "") || !strings.Contains(answer, tc.answer) {
+				t.Fatal(gotoCall, answer)
+			}
+		})
+	}
+}
+
+func TestRecognizedNavigationHonorsDenialAndPriorInstructions(t *testing.T) {
+	for _, restricted := range []bool{true, false} {
+		base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{robotCommandTestTool(), navigationStatusTool()}}}
+		base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
+			if call.Name != "robot_status" || restricted {
+				t.Fatal("unexpected dispatch", call, restricted)
+			}
+			return ToolResult{Text: `{"snapshot":{"Aligned":true},"recognized_places":{"garden":{}}}`, RobotSerial: "robot-a"}, nil
+		}
+		provider := engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
+			if !restricted {
+				t.Fatal("denied movement returned to model")
+			}
+			return Message{Content: "Holding position."}, nil
+		})
+		engine := NewEngine(provider, &robotCommandTools{base: base}, "")
+		enableObjectWorkflow(engine)
+		if restricted {
+			engine.messages = append(engine.messages, Message{Role: "user", Content: "Do not move."})
+		}
+		approvals := 0
+		if err := engine.Turn(context.Background(), "Go to the garden", nil, func(_ context.Context, call ToolCall) (bool, error) {
+			if restricted || call.Name != "robot_command" || !strings.Contains(string(call.Arguments), `"serial":"robot-a"`) {
+				t.Fatal(call)
+			}
+			approvals++
+			return false, nil
+		}); err != nil || (!restricted && (approvals != 1 || len(base.calls) != 1)) || (restricted && len(base.calls) != 0) {
+			t.Fatal(err, approvals, base.calls)
+		}
+	}
+}
+
 func TestNavigationPreflightAllowsLocalizationBeforeOriginalDispatch(t *testing.T) {
 	aligned := false
 	base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{robotCommandTestTool(), navigationStatusTool()}}}

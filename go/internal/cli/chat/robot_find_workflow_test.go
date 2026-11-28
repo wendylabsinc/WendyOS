@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/shared/places"
 )
 
 func findObjectWorkflowTool() Tool {
@@ -16,11 +16,19 @@ func findObjectWorkflowTool() Tool {
 }
 
 func TestRecognizedPlacesStayOnNamedNavigationPath(t *testing.T) {
-	for _, label := range unitree.RecognizedPlaceLabels() {
+	for _, label := range places.Labels() {
 		for _, prompt := range []string{"Go to the " + label, "Go to " + label + " 2", "Navigate to the " + label} {
 			if query, _ := requestedObjectGoal(prompt); query != "" {
 				t.Errorf("%q would start a camera search for %q", prompt, query)
 			}
+			if requestedPlace(prompt) == "" {
+				t.Errorf("%q lost recognized destination", prompt)
+			}
+		}
+	}
+	for _, prompt := range []string{"Go to the kitchen without moving", "Tell me how to go to the garden", "Go to bedroom 2 if I say yes", "Go to bedroom 2 and the kitchen", "Go to the blue chair"} {
+		if requestedPlace(prompt) != "" {
+			t.Errorf("%q authorized named navigation", prompt)
 		}
 	}
 }

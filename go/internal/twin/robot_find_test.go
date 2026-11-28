@@ -57,7 +57,6 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 			s.Store = store
 			room := saveLocalizeTestRoom(t, store, "Office", mode != "roomless-miss")
 			frame := room.Site.ID + "/" + room.Site.ModelRevision
-			robot.placePosition = twinrobot.CameraPlacePosition{Frame: frame, X: -3, Z: 5, Captured: time.Now()}
 			robot.target = twinrobot.ObjectTarget{Frame: frame, X: 2, Z: -1, ApproachX: 1, Support: 3, CapturedAt: time.Now(), Calibration: "community-estimated"}
 			if mode == "blocked-route" {
 				robot.routeErr = errors.New("measured floor does not support an approach")
@@ -93,7 +92,7 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 					}
 					content := `{"objects":[{"box":[100,100,500,800]}]}`
 					if absent {
-						content = `{"objects":[],"place":{"label":"kitchen","cues":["hob","kitchen sink"]}}`
+						content = `{"objects":[]}`
 					}
 					output := map[string]any{"done": true, "message": map[string]string{"content": content}}
 					if mode == "model-error" {
@@ -135,10 +134,6 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 			var result robotFindResponse
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
-			}
-			wantPlace := absent && !noObserver
-			if (result.RecognizedPlace == "kitchen") != wantPlace || (len(remembered.RecognizedPlaces["kitchen"]) != 0) != wantPlace {
-				t.Fatalf("unexpected place after %s: %+v", mode, remembered.RecognizedPlaces)
 			}
 			if result.Seen == absent || result.Navigable != (mode == "grounded") || calls != 3 {
 				t.Fatalf("%+v calls%d", result, calls)

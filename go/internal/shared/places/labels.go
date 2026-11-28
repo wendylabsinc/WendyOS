@@ -1,4 +1,4 @@
-package unitree
+package places
 
 import (
 	"slices"
@@ -11,9 +11,9 @@ var placeLabels = []string{
 	"kitchen", "laundry room", "living room", "office",
 }
 
-func RecognizedPlaceLabels() []string { return slices.Clone(placeLabels) }
+func Labels() []string { return slices.Clone(placeLabels) }
 
-func CanonicalPlaceLabel(label string) string {
+func CanonicalLabel(label string) string {
 	label = strings.Join(strings.Fields(strings.ToLower(label)), " ")
 	if slices.Contains(placeLabels, label) {
 		return label

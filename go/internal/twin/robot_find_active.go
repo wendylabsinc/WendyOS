@@ -29,7 +29,8 @@ type activeObjectOwner interface {
 	FinishSearchCameraView(*twinrobot.SearchCameraView, [4]float64) (twinrobot.ObjectTarget, error)
 }
 type activeObjectVision interface {
-	observe(context.Context, []byte, string) (cameraObservation, error)
+	placeVision
+	locate(context.Context, []byte, string) ([4]float64, bool, error)
 }
 type activeObjectOwnerFactory func(context.Context, robotControl) (activeObjectOwner, error)
 type activeObjectFrame struct {
@@ -215,8 +216,6 @@ func (h *objectSearchHint) next(state twinrobot.SiteRobotSnapshot) (turn int, us
 
 func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 	defer job.cancel()
-	endInference := s.visionPriority.startSearch()
-	defer endInference()
 	fail := func(err error) {
 		state, message := activeObjectError(job, err)
 		s.finishActiveObject(session, job, state, message)
@@ -277,8 +276,9 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 		job.mu.Unlock()
 		s.objectProgress(session, job, "Checking the Go2 camera with the local vision model.")
 		thinking, done := context.WithTimeout(job.ctx, 90*time.Second)
-		observation, err := job.vision.observe(thinking, frame.image, job.progress.Query)
-		box, seen := observation.Box, observation.Seen
+		endInference := s.visionPriority.startSearch()
+		box, seen, err := job.vision.locate(thinking, frame.image, job.progress.Query)
+		endInference()
 		done()
 		if job.ctx.Err() != nil {
 			fail(job.ctx.Err())
@@ -296,11 +296,8 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 			fail(err)
 			return
 		}
-		if observation.Place != "" {
-			position, valid := job.owner.PlaceInSearchView(frame.view)
-			if valid {
-				s.saveCameraPlace(observation.Place, position)
-			}
+		if p, valid := job.owner.PlaceInSearchView(frame.view); valid {
+			s.labelSearchView(job.vision, frame.image, p)
 		}
 		if seen {
 			target, err := job.owner.FinishSearchCameraView(frame.view, box)

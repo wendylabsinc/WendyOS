@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/shared/places"
 )
 
 // Only a complete instruction to go to a recognized place can select this
@@ -24,13 +24,13 @@ func requestedPlace(prompt string) string {
 			continue
 		}
 		name = strings.TrimSpace(strings.TrimPrefix(name, "the "))
-		if label := unitree.CanonicalPlaceLabel(name); label != "" {
+		if label := places.CanonicalLabel(name); label != "" {
 			return label
 		}
 		words := strings.Fields(name)
 		if len(words) >= 2 {
 			n, err := strconv.Atoi(words[len(words)-1])
-			label := unitree.CanonicalPlaceLabel(strings.Join(words[:len(words)-1], " "))
+			label := places.CanonicalLabel(strings.Join(words[:len(words)-1], " "))
 			if err == nil && n > 0 && n <= 64 && label != "" && strconv.Itoa(n) == words[len(words)-1] {
 				return label + " " + strconv.Itoa(n)
 			}

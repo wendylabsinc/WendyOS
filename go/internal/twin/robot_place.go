@@ -18,15 +18,10 @@ type placeObserver interface {
 	PlaceInObjectView(*twinrobot.ObjectView) (twinrobot.CameraPlacePosition, bool)
 }
 
-func (s *Server) saveCameraPlace(label string, p twinrobot.CameraPlacePosition) bool {
-	if s.Store == nil {
-		return false
-	}
+func (s *Server) saveCameraPlace(label string, p twinrobot.CameraPlacePosition) {
 	if err := s.Store.SaveRecognizedPlace(p.Frame, label, RoomObject{X: p.X, Z: p.Z, SeenUnix: p.Captured.Unix()}); err != nil {
 		log.Printf("place %q: viewpoint not saved: %v", label, err)
-		return false
 	}
-	return true
 }
 
 // Snapshot labeling is opportunistic. Search inference has priority over it
@@ -65,6 +60,29 @@ func (v *visionPriority) trySnapshot(parent context.Context) (context.Context, f
 		v.background = nil
 		v.mu.Unlock()
 	}, true
+}
+
+type placeVision interface {
+	recognizePlace(context.Context, []byte) (string, error)
+}
+
+// Reuse the search frame and the robot position verified for that capture.
+// The next detector request can preempt this job before sending inference.
+func (s *Server) labelSearchView(vision placeVision, image []byte, p twinrobot.CameraPlacePosition) {
+	if s.Context == nil || s.Store == nil {
+		return
+	}
+	ctx, finish, ok := s.visionPriority.trySnapshot(s.Context)
+	if !ok {
+		return
+	}
+	go func() {
+		defer finish()
+		label, err := vision.recognizePlace(ctx, image)
+		if err == nil && label != "" && ctx.Err() == nil {
+			s.saveCameraPlace(label, p)
+		}
+	}()
 }
 
 type placeSnapshot struct {
@@ -123,10 +141,10 @@ func (s *Server) robotSnapshotPlaceUsing(w http.ResponseWriter, r *http.Request,
 	}
 	model, err := selectVisionModel(ctx, client, 11434, "")
 	if err == nil {
-		recognition, err := model.observe(ctx, q.Image, "")
-		if err == nil && recognition.Place != "" && ctx.Err() == nil {
+		label, err := model.recognizePlace(ctx, q.Image)
+		if err == nil && label != "" && ctx.Err() == nil {
 			if p, valid := observer.PlaceInObjectView(view); valid {
-				s.saveCameraPlace(recognition.Place, p)
+				s.saveCameraPlace(label, p)
 			}
 		}
 	}

@@ -7,14 +7,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/shared/places"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 // Keep the first measured viewpoint. Updating its position on each observation
 // could move a destination across the room or around a wall over time.
 func (s *Store) SaveRecognizedPlace(frame, label string, at RoomObject) error {
-	label = unitree.CanonicalPlaceLabel(label)
+	label = places.CanonicalLabel(label)
 	point := sitenav.Point{X: at.X, Y: -at.Z}
 	if label == "" || !point.Valid() || at.SeenUnix <= 0 {
 		return errors.New("invalid recognized place or map pose")

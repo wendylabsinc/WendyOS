@@ -36,7 +36,6 @@ type robotFindRequest struct {
 }
 
 type robotFindResponse struct {
-	RecognizedPlace       string                  `json:"recognized_place,omitempty"`
 	Seen                  bool                    `json:"seen"`
 	Navigable             bool                    `json:"navigable"`
 	LocalizationAvailable bool                    `json:"localization_available,omitempty"`
@@ -102,24 +101,22 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	defer cancel()
 	// Explicit transport has no environment proxy or redirect path to a remote
 	// hosted provider. Model selection is confined to already installed models.
-	endInference := s.visionPriority.startSearch()
-	defer endInference()
 	model, err := selectVisionModel(ctx, client, 11434, q.Model)
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
-	observation, err := model.observe(ctx, q.Image, q.Query)
-	box, seen := observation.Box, observation.Seen
+	endInference := s.visionPriority.startSearch()
+	box, seen, err := model.locate(ctx, q.Image, q.Query)
+	endInference()
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
 	out := robotFindResponse{Seen: seen, Query: q.Query, Model: model.model, Source: "go2_onboard_camera_local_ollama", Box: box, Message: "No clear match in the current Go2 camera image. No movement was sent."}
-	if observation.Place != "" && geometryErr == nil && ctx.Err() == nil {
-		position, valid := observer.PlaceInObjectView(view)
-		if valid && s.saveCameraPlace(observation.Place, position) {
-			out.RecognizedPlace = observation.Place
+	if geometryErr == nil && ctx.Err() == nil {
+		if p, valid := observer.PlaceInObjectView(view); valid {
+			s.labelSearchView(model, q.Image, p)
 		}
 	}
 	if !seen {

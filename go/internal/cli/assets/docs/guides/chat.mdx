@@ -189,10 +189,10 @@ Stop.
 ```
 
 Forward distance is bounded to 0.1–2 meters and measured by odometry. Named
-navigation needs localization in the current map. During snapshots and object
-searches, the gateway's local vision model can label Go2's current position as a
-place such as a kitchen, living room, bedroom, or garden. Ask “Go to the kitchen”
-to return. An explicitly saved kitchen takes priority. A rejected or superseded
+navigation needs localization in the current map. After a snapshot or object search,
+the gateway's local vision model can label the camera position as a kitchen, living
+room, bedroom, or garden. Ask “Which places do you remember?” to see the saved names
+or “Go to the kitchen” to return. A name you saved takes priority. A rejected or superseded
 command is not completion. These commands require the updated digital-twin
 app; its container ID is not an AppStore installation identifier.
 

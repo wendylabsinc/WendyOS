@@ -137,7 +137,11 @@ type objectSearchTestVision struct {
 	release       chan struct{}
 }
 
-func (v *objectSearchTestVision) observe(ctx context.Context, _ []byte, _ string) (cameraObservation, error) {
+func (v *objectSearchTestVision) recognizePlace(context.Context, []byte) (string, error) {
+	return v.place, nil
+}
+
+func (v *objectSearchTestVision) locate(ctx context.Context, _ []byte, _ string) ([4]float64, bool, error) {
 	v.mu.Lock()
 	v.calls++
 	number := v.calls
@@ -150,7 +154,7 @@ func (v *objectSearchTestVision) observe(ctx context.Context, _ []byte, _ string
 	if release != nil {
 		<-release
 	} // Deliberately return a late success even after cancellation.
-	return cameraObservation{Box: [4]float64{.1, .2, .3, .4}, Seen: v.seenAt > 0 && number >= v.seenAt, Place: v.place}, nil
+	return [4]float64{.1, .2, .3, .4}, v.seenAt > 0 && number >= v.seenAt, nil
 }
 func activeObjectFixture(t *testing.T, vision *objectSearchTestVision) (*Server, *robotSession, *activeObjectJob, *objectSearchTestOwner) {
 	t.Helper()
@@ -276,6 +280,7 @@ func TestActiveSearchUpdatesMovedObjectWithoutApproach(t *testing.T) {
 		if result.State != "completed" || !result.ObjectSearch.Seen || result.ObjectSearch.Navigable || owner.turns != 0 || owner.moves != 0 {
 			t.Fatalf("unexpected search outcome: %+v", result)
 		}
+		synctest.Wait()
 		saved, err := store.Frame(frame)
 		if err != nil {
 			t.Fatal(err)
