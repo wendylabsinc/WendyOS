@@ -341,11 +341,12 @@ func (s *VideoService) makeCameraShare(ctx context.Context, containerID, appID s
 	// logged with that reason. shareDecisionFor can block well past the
 	// budget (its GStreamer element listing is not context-aware), so it runs
 	// on its own goroutine.
+	var held *sharedCapture
 	decision, ok := withinBudget(ctx, func() shareDecision {
-		if held, shared := s.sharedCaptureOfCamera(dev.GetPath(), containerID); shared {
-			return s.shareDecisionStating(dev, format, stated, &held)
+		if capture, shared := s.sharedCaptureOfCamera(dev.GetPath(), containerID); shared {
+			held = &capture
 		}
-		return s.shareDecisionStating(dev, format, stated, nil)
+		return s.shareDecisionStating(dev, format, stated, held)
 	})
 	if !ok {
 		s.logRealCamera(true, containerID, dev, shareSetupStopped(ctx.Err()))
@@ -409,7 +410,7 @@ func (s *VideoService) makeCameraShare(ctx context.Context, containerID, appID s
 		askedFormat: decision.AskedFormat, askedWhyNot: decision.AskedWhyNot, askedSize: decision.AskedSize, sizeWhy: decision.SizeWhy,
 		settingsNote: settingsNote, node: nr, camera: id, nodeMade: made,
 		siblings: sameModelPorts(id, s.presentCameraIdentities())}
-	start, refused := s.storeShare(containerID, appID, r, node, creation)
+	start, refused := s.storeShare(containerID, appID, r, node, creation, held)
 	if refused != "" {
 		s.closeShareWriter(path, node)
 		s.unmakeShareNode(nr, dev.GetName(), made)
@@ -974,7 +975,7 @@ func (s *VideoService) finishShareRemoval(rm *shareRemoval) {
 // the check and the store share one lock with Remove's snapshot of the
 // container's records, so a racing Remove either takes this record or makes
 // the creation refuse it.
-func (s *VideoService) storeShare(containerID, appID string, r *shareRecord, node shareNodeIO, creation *shareCreation) (start func(), refused string) {
+func (s *VideoService) storeShare(containerID, appID string, r *shareRecord, node shareNodeIO, creation *shareCreation, decidedWith *sharedCapture) (start func(), refused string) {
 	s.shares.mu.Lock()
 	defer s.shares.mu.Unlock()
 	switch {
@@ -983,7 +984,11 @@ func (s *VideoService) storeShare(containerID, appID string, r *shareRecord, nod
 	case creation != nil && creation.removed:
 		return nil, shareRefusedRemoved
 	}
-	if held, shared := s.sharedCaptureLocked(containerID, sharesCamera(r.cameraPath, &r.camera)); shared && held.size() != r.captureSize() {
+	// The record was decided with what the camera's other records said then.
+	// One at another size than they say now is stored only when it was decided
+	// knowing that size, as a node the camera could not be captured at it for.
+	if held, shared := s.sharedCaptureLocked(containerID, sharesCamera(r.cameraPath, &r.camera)); shared && held.size() != r.captureSize() &&
+		(decidedWith == nil || decidedWith.size() != held.size()) {
 		return nil, shareSizeTaken
 	}
 	if s.shares.containers == nil {
@@ -1032,8 +1037,21 @@ func (s *VideoService) attachSharePumpLocked(containerID string, r *shareRecord,
 func (s *VideoService) shareUnserved(r *shareRecord) string {
 	s.shares.mu.Lock()
 	path, absent := r.cameraPath, r.cameraAbsent
+	var own string
+	for id, c := range s.shares.containers {
+		if slices.Contains(c.shares, r) {
+			own = id
+		}
+	}
 	s.shares.mu.Unlock()
-	if absent || s.nodeUnservedAt(path, r.mode, r.stamp) == "" {
+	if absent {
+		return ""
+	}
+	if at := s.sharedSizeOf(path); at != r.captureSize() {
+		others, _ := s.sharedCaptureOf(path, own)
+		return fmt.Sprintf(nodeSizeNotCaptured, others.mode.size(), strings.Join(others.apps, ", "), r.mode)
+	}
+	if s.nodeUnservedAt(path, r.mode, r.stamp) == "" {
 		return ""
 	}
 	path, ok := s.currentSharePath(r)

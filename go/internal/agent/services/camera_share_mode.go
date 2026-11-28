@@ -293,8 +293,17 @@ func (s *VideoService) sharedCaptureLocked(except string, shares func(*shareReco
 	slices.Sort(apps)
 	// Records of one camera can differ in format; their size and rate, which
 	// is all the rules compare, are the camera's. Taking the first container's
-	// keeps the answer deterministic.
+	// keeps the answer deterministic. A record at a stated size goes before
+	// one that is not: a node made at the chosen size because the camera could
+	// not be captured at its stated one does not take the camera from the
+	// nodes that have that size.
 	first := records[apps[0]]
+	for _, id := range apps {
+		if records[id].sized {
+			first = records[id]
+			break
+		}
+	}
 	return sharedCapture{mode: first.mode, sized: first.sized, apps: apps}, true
 }
 

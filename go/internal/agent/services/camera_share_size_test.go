@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/camerashare"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -961,5 +962,122 @@ func TestCreateCameraShares_AnAppThatStatesNoSizeIsToldWhyItsNodeHasAnother(t *t
 	}
 	if v := h.stateFile()["version"]; v != float64(1) {
 		t.Errorf("state file version = %v, want 1 once no node is at a stated size", v)
+	}
+}
+
+// A node is never refused for a size. The camera is shared at a stated size
+// and then stops handing its own frames on whole, as it does for ten minutes
+// after a derived layer gave up. An app deployed then still gets a node, as it
+// does beside an app that states no size: at the size a capture chooses,
+// saying why, and that it gets no frames while the camera is held to the
+// other size.
+func TestCreateCameraShares_ACameraNoLongerCapturedWholeAtItsSharedSizeStillGivesANode(t *testing.T) {
+	for name, size := range map[string]string{"shared at a stated size": "1920x1080", "shared at the chosen size": ""} {
+		t.Run(name, func(t *testing.T) {
+			// The app that holds the size is named after the one deployed next:
+			// the camera's size is not the first app's in the alphabet.
+			h := newCSHarness(t, csBrio())
+			sfCanDeriveFrames(h.s)
+			fp := installFakeProducers(h.s)
+			h.s.CreateCameraShares(context.Background(), "cv-z", "sh.wendy.cv-z", []appconfig.Entitlement{szCameraEntitlement("", size)})
+			if len(h.records("cv-z")) != 1 {
+				t.Fatalf("no cv-z share: %v", h.logs.All())
+			}
+			h.s.derivedFailures.remember(h.s.cameraIdentityKey("/dev/video0"), "x264enc exited", false)
+			h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
+
+			b := h.records("cv-b")
+			if len(b) != 1 || b[0].mode != sfPixelsMode || b[0].sized {
+				t.Fatalf("cv-b's records = %+v, want one node at the chosen size; logs: %v", b, h.logs.All())
+			}
+			if n := h.logged("cv-b gets the real camera"); n != 0 {
+				t.Errorf("cv-b was refused a node; logs: %v", h.logs.All())
+			}
+			b[0].io.(*csNode).send(t, 1)
+			if size == "" {
+				if b[0].sizeWhy != "" || !csWaitFor(2*time.Second, func() bool { return fp.count() == 1 }) {
+					t.Errorf("beside an app that states no size: because %q, %d captures", b[0].sizeWhy, fp.count())
+				}
+				return
+			}
+			const why = "the camera is shared with cv-z at 1920x1080 and is not captured at that size now: "
+			if !strings.HasPrefix(b[0].sizeWhy, why) || h.logged("camera share: cv-b: Brio 101 (/dev/video0): serving size 1280x720 because "+why) != 1 {
+				t.Errorf("cv-b's node has the chosen size because %q, want %q...; logs: %v", b[0].sizeWhy, why, h.logs.All())
+			}
+			if !csWaitFor(2*time.Second, func() bool {
+				return strings.Contains(h.reportOf("/dev/video0")["share_state"], "cv-b [format pixels, stamp time] (cannot serve: the camera is captured at 1920x1080 for cv-z and the node declares 1280x720 YUYV, 30 fps")
+			}) {
+				t.Errorf("share_state = %q, want cv-b's node to say the camera is captured at another size", h.reportOf("/dev/video0")["share_state"])
+			}
+			if n := fp.count(); n != 0 {
+				t.Errorf("reading a node the camera's shared size does not fit started the camera %d times", n)
+			}
+		})
+	}
+}
+
+// The camera cannot be captured at the size it is held to at all: another
+// camera answers at the path a record still names, and it lists JPEG only up
+// to 1280x720. The app gets a node at the size a capture chooses, which says
+// why, and reading it does not restart the camera over and over.
+func TestCreateCameraShares_ACameraThatCannotHaveItsSharedSizeGivesANodeAtTheChosenSize(t *testing.T) {
+	h := newCSHarness(t, csBrio())
+	sfCanDeriveFrames(h.s)
+	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", []appconfig.Entitlement{szCameraEntitlement("", "1920x1080")})
+	state, err := os.ReadFile(cameraSharesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.Shutdown()
+
+	other := csCamera{"video0", "C270", []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG}, camera.Identity{Device: csPort("1-2.3"), Index: "0", Name: "C270"}}
+	h = newCSHarness(t, other)
+	sfCanDeriveFrames(h.s)
+	sfRecheckEvery(t, 20*time.Millisecond)
+	fp := installFakeProducers(h.s)
+	upTo720 := func(sizes [][2]uint32) (kept [][2]uint32) {
+		for _, size := range sizes {
+			if size[0] <= 1280 && size[1] <= 720 {
+				kept = append(kept, size)
+			}
+		}
+		return kept
+	}
+	listed, offered := enumerateRawFrameSizes, deviceSupportsMJPEGSize
+	enumerateRawFrameSizes = func(path string, pixfmt uint32) [][2]uint32 { return upTo720(listed(path, pixfmt)) }
+	deviceSupportsMJPEGSize = func(path string, w, hgt uint32) bool { return w <= 1280 && hgt <= 720 && offered(path, w, hgt) }
+	h.loop.aux[255] = "Brio 101"
+	h.writeState(string(state))
+	h.s.loadCameraShares()
+	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
+
+	b := h.records("cv-b")
+	if len(b) != 1 {
+		t.Fatalf("cv-b has %d nodes, want one; logs: %v", len(b), h.logs.All())
+	}
+	const why = "the camera is shared with cv-a at 1920x1080 and is not captured at that size now: "
+	if b[0].mode != sfPixelsMode || b[0].sized || !strings.HasPrefix(b[0].sizeWhy, why) {
+		t.Errorf("cv-b holds %s (sized %v) because %q, want the chosen size because %q...", b[0].mode, b[0].sized, b[0].sizeWhy, why)
+	}
+	if n := h.logged("camera share: cv-b: C270 (/dev/video0): serving size 1280x720 because " + why); n != 1 {
+		t.Errorf("why cv-b's node has the chosen size was logged %d times; logs: %v", n, h.logs.All())
+	}
+
+	b[0].io.(*csNode).send(t, 1)
+	time.Sleep(300 * time.Millisecond)
+	if n := fp.count(); n > 1 {
+		t.Errorf("reading a node the camera's shared size does not fit started the camera %d times", n)
+	}
+	if state := h.reportOf("/dev/video0")["share_state"]; !strings.Contains(state, "cv-b [format pixels, stamp time] (cannot serve: the camera is captured at 1920x1080 for cv-a") {
+		t.Errorf("share_state = %q, want cv-b's node to say the camera is captured at another size", state)
+	}
+	// The first sync finds cv-a's camera gone: nothing holds this one to
+	// another size, and the node is fed.
+	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}, {ID: "cv-b"}})
+	if !csWaitFor(2*time.Second, func() bool { return fp.count() == 1 }) {
+		t.Fatalf("the camera did not start for cv-b's node once cv-a's record was found to be of a camera that is gone; state %q", h.reportOf("/dev/video0")["share_state"])
+	}
+	if req := fp.request(0); req.GetWidth() != 0 || req.GetHeight() != 0 {
+		t.Errorf("the camera was started with %dx%d, want no size", req.GetWidth(), req.GetHeight())
 	}
 }

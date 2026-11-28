@@ -82,14 +82,28 @@ func aboveStatedSizeLimit(width, height uint32) bool {
 }
 
 // ownFramesAt is what a capture asked for size hands on of the camera's own
-// frames, or why it hands on none whole. Only a capture that does serves a
-// size an entitlement states.
+// frames, or why it hands on none whole.
 func (s *VideoService) ownFramesAt(path string, size appconfig.CameraSize) (own ownFrames, whyNot string) {
 	own, declined, native := s.ownFramesFor(path, &agentpb.StreamVideoRequest{Width: size.Width, Height: size.Height})
 	if !native || declined != "" {
 		return ownFrames{}, fmt.Sprintf(ownFramesNotWholeAt, size, declined)
 	}
 	return own, ""
+}
+
+// whyNotStated is why an entitlement cannot state size for the camera at
+// path, or "": a stated size is at most the largest picture a node carries,
+// and one the camera lists in the format its own frames are handed on whole
+// in.
+func (s *VideoService) whyNotStated(path string, size appconfig.CameraSize) string {
+	if aboveStatedSizeLimit(size.Width, size.Height) {
+		return fmt.Sprintf(statedSizeAboveLimit, size, maxPictureWidth, maxPictureHeight)
+	}
+	own, whyNot := s.ownFramesAt(path, size)
+	if whyNot == "" && !slices.Contains(ownFrameSizes(path, own.codec), [2]uint32{size.Width, size.Height}) {
+		whyNot = fmt.Sprintf("the camera lists no %s at %s", compressedNodeFormats[own.codec].name, size)
+	}
+	return whyNot
 }
 
 // ownFrameSizes lists the sizes the camera offers its own frames of codec in.
@@ -142,24 +156,11 @@ func (s *VideoService) framesForNodes(dev *agentpb.VideoDevice, size appconfig.C
 		return nodeFrames{refused: "GStreamer is not installed on this device"}
 	}
 	var frames nodeFrames
-	if size == noSize {
-		frames.own, frames.ownDeclined, frames.native = s.ownFramesFor(dev.GetPath(), &agentpb.StreamVideoRequest{})
-	} else {
-		if aboveStatedSizeLimit(size.Width, size.Height) {
-			return nodeFrames{refused: fmt.Sprintf(statedSizeAboveLimit, size, maxPictureWidth, maxPictureHeight)}
-		}
-		own, whyNot := s.ownFramesAt(dev.GetPath(), size)
-		if whyNot == "" && !slices.Contains(ownFrameSizes(dev.GetPath(), own.codec), [2]uint32{size.Width, size.Height}) {
-			whyNot = fmt.Sprintf("the camera lists no %s at %s", compressedNodeFormats[own.codec].name, size)
-		}
-		if whyNot != "" {
-			return nodeFrames{refused: whyNot}
-		}
-		frames.own, frames.native = own, true
-	}
+	asked := &agentpb.StreamVideoRequest{Width: size.Width, Height: size.Height}
+	frames.own, frames.ownDeclined, frames.native = s.ownFramesFor(dev.GetPath(), asked)
 	switch {
 	case !frames.native:
-		frames.pictures, frames.pictureRate, frames.picturesWhyNot = tappedPictures(dev.GetPath(), gstPath, available)
+		frames.pictures, frames.pictureRate, frames.picturesWhyNot = tappedPictures(dev.GetPath(), asked, gstPath, available)
 	case frames.ownDeclined == "":
 		// The layer that decodes the pictures has chosen the encoder too. A
 		// camera with no pictures has no layer to ask.
@@ -183,11 +184,11 @@ func (s *VideoService) decodedPictures(path string, own ownFrames) (pictures *ag
 	return layer.pictures, ""
 }
 
-// tappedPictures are the pictures a pipeline capture of a camera tees to its
-// tap, and the rate it captures at, or why it has none.
-func tappedPictures(path, gstPath string, available map[string]bool) (pictures *agentpb.RawFormat, rate uint32, whyNot string) {
+// tappedPictures are the pictures a pipeline capture of a camera for asked
+// tees to its tap, and the rate it captures at, or why it has none.
+func tappedPictures(path string, asked *agentpb.StreamVideoRequest, gstPath string, available map[string]bool) (pictures *agentpb.RawFormat, rate uint32, whyNot string) {
 	plan, err := planGStreamerPipelineShaped(pipelineShape{encode: false}, gstPath, path,
-		&agentpb.StreamVideoRequest{}, "", false, camera.TransportUSB, "", pipeWireSource{}, available)
+		asked, "", false, camera.TransportUSB, "", pipeWireSource{}, available)
 	if err != nil && !errors.Is(err, errNoTapOnlyPipeline) {
 		return nil, 0, "no shared mode: " + err.Error()
 	}

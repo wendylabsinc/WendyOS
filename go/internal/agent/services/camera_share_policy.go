@@ -308,16 +308,30 @@ func (s *VideoService) shareDecisionsAt(dev *agentpb.VideoDevice, size appconfig
 	return decisions
 }
 
+// sizeNotCapturedNow is why a node made while other containers hold the
+// camera at a stated size has the size a capture chooses all the same.
+const sizeNotCapturedNow = "the camera is shared with %s at %s and is not captured at that size now: %s"
+
 // shareDecisionStating is shareDecisionFor for an app whose entitlement
 // states a size for the camera's node, or none. A camera is captured at one
 // size: while other containers share it, held is how, and the node is made
 // at that size whatever the app states. Otherwise a stated size the camera
-// is captured at is the node's, and one it is not captured at leaves the node
-// at the size a capture chooses.
+// is captured at is the node's. A size never costs the app its node: where
+// the camera is not captured at it, the node has the size a capture chooses.
 func (s *VideoService) shareDecisionStating(dev *agentpb.VideoDevice, format string, stated appconfig.CameraSize, held *sharedCapture) shareDecision {
 	if held != nil {
+		at := held.mode.size()
 		decision := s.shareDecisionAt(dev, held.size(), format)
-		switch at := held.mode.size(); {
+		switch {
+		case !decision.Shared && held.sized:
+			chosen := s.shareDecisionAt(dev, noSize, format)
+			if chosen.Shared {
+				chosen.SizeWhy = fmt.Sprintf(sizeNotCapturedNow, strings.Join(held.apps, ", "), at, decision.Reason)
+				if stated != chosen.Mode.size() {
+					chosen.AskedSize = stated
+				}
+			}
+			return chosen
 		case !decision.Shared:
 		case stated != noSize && stated != at:
 			decision.AskedSize, decision.SizeWhy = stated, camerashare.SizeSharedWith(held.apps, at.String())
@@ -330,11 +344,15 @@ func (s *VideoService) shareDecisionStating(dev *agentpb.VideoDevice, format str
 	if stated == noSize || !chosen.Shared || chosen.Mode.size() == stated {
 		return chosen
 	}
-	sized := s.shareDecisionAt(dev, stated, format)
-	if sized.Shared {
-		return sized
+	whyNot := s.whyNotStated(dev.GetPath(), stated)
+	if whyNot == "" {
+		sized := s.shareDecisionAt(dev, stated, format)
+		if sized.Shared {
+			return sized
+		}
+		whyNot = sized.Reason
 	}
-	chosen.AskedSize, chosen.SizeWhy = stated, sized.Reason
+	chosen.AskedSize, chosen.SizeWhy = stated, whyNot
 	return chosen
 }
 
@@ -403,6 +421,7 @@ const (
 	picturesWithoutFrameNumbers = `the camera's own frames are not captured whole (%s), so its pictures carry no frame number for the "frame" stamp`
 	picturesNotMade             = `no pictures are made from this camera's frames (%s); deploy the app again and its node carries the camera's own frames, or set "format": "native" on its camera entitlement`
 	nodeModeNotDelivered        = `the camera now delivers %s and the node declares %s; deploy the app again to get a node for what the camera delivers`
+	nodeSizeNotCaptured         = `the camera is captured at %s for %s and the node declares %s; deploy the app again to get a node at the size the camera is captured at`
 )
 
 // nodeUnservedAt is why a default capture of the camera at path, which is how
