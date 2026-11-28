@@ -111,7 +111,7 @@ type shareContainer struct {
 
 // shareRecord is one camera shared with one container through one node.
 // cameraName, mode, sized, stamp, askedFormat, askedWhyNot, askedSize and
-// askedSizeWhyNot never change once the record is stored. Everything else
+// sizeWhy never change once the record is stored. Everything else
 // is guarded by cameraShares.mu: cameraPath follows the camera, and
 // cameraAbsent says its last resolve did not find it; camera moves to the
 // camera's new port when it is followed there; node and nodeMade change when
@@ -139,12 +139,13 @@ type shareRecord struct {
 	// camera could not be declared in it and the node serves another format
 	// instead; askedWhyNot is why it could not. Both are empty otherwise.
 	askedFormat, askedWhyNot string
-	// askedSize is the size the app's entitlement states when the node is made
-	// at another one, and askedSizeWhyNot is why. Both are empty otherwise.
-	askedSize       appconfig.CameraSize
-	askedSizeWhyNot string
-	node            int
-	camera          camera.Identity
+	// sizeWhy is why the node is made at a size that is neither the one the
+	// app's entitlement states nor the default one, and askedSize the size it
+	// states then, if any. Both are empty otherwise.
+	askedSize appconfig.CameraSize
+	sizeWhy   string
+	node      int
+	camera    camera.Identity
 	// siblings are the ports (Identity.Device) of cameras of the same name and
 	// index seen present while this record's camera was present too, sorted.
 	// A camera on one of them is another camera, so the record never follows

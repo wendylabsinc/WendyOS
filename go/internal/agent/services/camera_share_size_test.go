@@ -32,10 +32,10 @@ var (
 	}
 )
 
-const (
-	szNotWholeAt = "the camera's own frames are not captured whole at %s: " + sfNoOwnFrames
-	szSharedWith = "the camera is shared with %s at %s, and a camera is captured at one size"
-)
+// szSharedWith is why a node has the size other apps share its camera at.
+func szSharedWith(size string, apps ...string) string {
+	return camerashare.SizeSharedWith(apps, size)
+}
 
 func szCameraEntitlement(format, size string, allowlist ...string) appconfig.Entitlement {
 	return appconfig.Entitlement{Type: appconfig.EntitlementCamera, Format: format, Size: size, Allowlist: allowlist}
@@ -119,7 +119,7 @@ func TestShareDecision_AStatedSizeTheCameraIsNotCapturedAtLeavesTheChosenSizeAnd
 				t.Fatalf("without a size: %+v", chosen)
 			}
 			want := chosen
-			want.AskedSize, want.AskedSizeWhyNot = tc.stated, tc.whyNot
+			want.AskedSize, want.SizeWhy = tc.stated, tc.whyNot
 			if d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatPixels, tc.stated, nil); d != want {
 				t.Errorf("decision = %+v\nwant       %+v", d, want)
 			}
@@ -152,7 +152,7 @@ func TestShareDecision_ACameraThatProducesH264IsCapturedAtAStatedSizeItLists(t *
 	unlisted := appconfig.CameraSize{Width: 1600, Height: 900}
 	d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatNative, unlisted, nil)
 	if !d.Shared || d.Sized || d.Mode.size() != (appconfig.CameraSize{Width: 1280, Height: 720}) ||
-		d.AskedSize != unlisted || d.AskedSizeWhyNot != "the camera lists no H.264 at 1600x900" {
+		d.AskedSize != unlisted || d.SizeWhy != "the camera lists no H.264 at 1600x900" {
 		t.Errorf("a size the camera does not list: %+v", d)
 	}
 }
@@ -164,20 +164,27 @@ func TestShareDecision_ACameraOtherAppsShareIsDecidedAtTheirSize(t *testing.T) {
 
 	d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatPixels, szSmall, atFull)
 	want := shareDecision{Shared: true, Mode: szFullModes[appconfig.CameraFormatPixels], Sized: true, AskedSize: szSmall,
-		AskedSizeWhyNot: "the camera is shared with cv-a, cv-b at 1920x1080, and a camera is captured at one size"}
+		SizeWhy: szSharedWith("1920x1080", "cv-a", "cv-b")}
 	if d != want {
 		t.Errorf("another size than the camera is shared at: %+v\nwant %+v", d, want)
 	}
-	for name, stated := range map[string]appconfig.CameraSize{"the same size": szFull, "no size": noSize} {
-		want.AskedSize, want.AskedSizeWhyNot = noSize, ""
-		if d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatPixels, stated, atFull); d != want {
-			t.Errorf("%s: %+v\nwant %+v", name, d, want)
-		}
+	// An app that states no size is at a size it did not ask for either, and
+	// is told why; one that states the camera's size got what it asked for.
+	want.AskedSize = noSize
+	if d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatPixels, noSize, atFull); d != want {
+		t.Errorf("no size: %+v\nwant %+v", d, want)
+	}
+	want.SizeWhy = ""
+	if d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatPixels, szFull, atFull); d != want {
+		t.Errorf("the same size: %+v\nwant %+v", d, want)
+	}
+	if d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatPixels, noSize, atChosen); d != s.shareDecisionFor(context.Background(), usbCam(), appconfig.CameraFormatPixels) {
+		t.Errorf("no size on a camera shared at the size its capture chose: %+v, want nothing said of its size", d)
 	}
 
 	d = s.shareDecisionStating(usbCam(), appconfig.CameraFormatPixels, szFull, atChosen)
 	want = shareDecision{Shared: true, Mode: sfPixelsMode, AskedSize: szFull,
-		AskedSizeWhyNot: "the camera is shared with cv-a at 1280x720, and a camera is captured at one size"}
+		SizeWhy: szSharedWith("1280x720", "cv-a")}
 	if d != want {
 		t.Errorf("a size stated for a camera shared at the size its capture chose: %+v\nwant %+v", d, want)
 	}
@@ -197,7 +204,7 @@ func TestCreateCameraShares_ANodeIsMadeAtTheSizeItsEntitlementStates(t *testing.
 				t.Fatalf("records = %d; logs: %v", len(records), h.logs.All())
 			}
 			r := records[0]
-			if r.mode != want || !r.sized || r.askedSize != noSize || r.askedSizeWhyNot != "" {
+			if r.mode != want || !r.sized || r.askedSize != noSize || r.sizeWhy != "" {
 				t.Fatalf("record holds %s (sized %v, asked %q), want %s at its stated size", r.mode, r.sized, r.askedSize, want)
 			}
 			if opened := r.io.(*csNode).mode; opened != want {
@@ -267,8 +274,8 @@ func TestCreateCameraShares_ASizeTheCameraIsNotCapturedAtGetsTheChosenSizeNodeTh
 		t.Fatalf("the app got no node for a size that cannot be had; logs: %v", h.logs.All())
 	}
 	r := records[0]
-	if r.mode != sfPixelsMode || r.sized || r.askedSize != (appconfig.CameraSize{Width: 1600, Height: 900}) || r.askedSizeWhyNot != whyNot {
-		t.Fatalf("record holds %s (sized %v, asked %q because %q)", r.mode, r.sized, r.askedSize, r.askedSizeWhyNot)
+	if r.mode != sfPixelsMode || r.sized || r.askedSize != (appconfig.CameraSize{Width: 1600, Height: 900}) || r.sizeWhy != whyNot {
+		t.Fatalf("record holds %s (sized %v, asked %q because %q)", r.mode, r.sized, r.askedSize, r.sizeWhy)
 	}
 	if n := h.logged("camera share: cv-a: Brio 101 (/dev/video0): " + told); n != 1 {
 		t.Errorf("the size not served was warned of %d times; logs: %v", n, h.logs.All())
@@ -284,7 +291,7 @@ func TestCreateCameraShares_ASizeTheCameraIsNotCapturedAtGetsTheChosenSizeNodeTh
 		t.Errorf("the camera was started with %dx%d, want no size", req.GetWidth(), req.GetHeight())
 	}
 	share := h.stateShares("cv-a")[0]
-	if share["askedSize"] != "1600x900" || share["askedSizeWhyNot"] != whyNot || share["sized"] != nil {
+	if share["askedSize"] != "1600x900" || share["sizeWhy"] != whyNot || share["sized"] != nil {
 		t.Errorf("state file share = %v", share)
 	}
 	if v := h.stateFile()["version"]; v != float64(1) {
@@ -306,7 +313,10 @@ func TestCreateCameraShares_ASecondAppGetsTheSizeTheCameraIsSharedAt(t *testing.
 		h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", []appconfig.Entitlement{szCameraEntitlement("", "640x480")})
 		h.s.CreateCameraShares(context.Background(), "cv-c", "sh.wendy.cv-c", nil)
 
-		const told = "asked for size 640x480; serving 1920x1080 because the camera is shared with cv-a at 1920x1080, and a camera is captured at one size"
+		const told = "asked for size 640x480; serving 1920x1080 because the camera is shared with cv-a at 1920x1080, and a camera is captured at one size; " +
+			"for another size, remove cv-a, deploy this app, then deploy cv-a again"
+		const toldUnasked = "serving size 1920x1080 because the camera is shared with cv-a, cv-b at 1920x1080, and a camera is captured at one size; " +
+			"for another size, remove cv-a, cv-b, deploy this app, then deploy them again"
 		b, c := h.records("cv-b"), h.records("cv-c")
 		if len(b) != 1 || len(c) != 1 {
 			t.Fatalf("records: cv-b %d, cv-c %d; logs: %v", len(b), len(c), h.logs.All())
@@ -315,15 +325,17 @@ func TestCreateCameraShares_ASecondAppGetsTheSizeTheCameraIsSharedAt(t *testing.
 		if b[0].mode != pixels || !b[0].sized || b[0].askedSize != szSmall {
 			t.Errorf("cv-b holds %s (sized %v, asked %q), want the camera's %s", b[0].mode, b[0].sized, b[0].askedSize, pixels)
 		}
-		if c[0].mode != pixels || !c[0].sized || c[0].askedSize != noSize {
-			t.Errorf("cv-c, which states no size, holds %s (sized %v, asked %q), want the camera's %s", c[0].mode, c[0].sized, c[0].askedSize, pixels)
+		if c[0].mode != pixels || !c[0].sized || c[0].askedSize != noSize || c[0].sizeWhy != szSharedWith("1920x1080", "cv-a", "cv-b") {
+			t.Errorf("cv-c, which states no size, holds %s (sized %v, asked %q, because %q), want the camera's %s and why", c[0].mode, c[0].sized, c[0].askedSize, c[0].sizeWhy, pixels)
 		}
-		if n := h.logged("camera share: cv-b: Brio 101 (/dev/video0): " + told); n != 1 {
-			t.Errorf("cv-b's size was warned of %d times; logs: %v", n, h.logs.All())
+		for app, said := range map[string]string{"cv-b": told, "cv-c": toldUnasked} {
+			if n := h.logged("camera share: " + app + ": Brio 101 (/dev/video0): " + said); n != 1 {
+				t.Errorf("%s's size was warned of %d times; logs: %v", app, n, h.logs.All())
+			}
 		}
 		want := "cv-a [format native, stamp time, size 1920x1080] (idle), " +
 			"cv-b [format pixels, stamp time, size 1920x1080] (idle; " + told + "), " +
-			"cv-c [format pixels, stamp time, size 1920x1080] (idle)"
+			"cv-c [format pixels, stamp time, size 1920x1080] (idle; " + toldUnasked + ")"
 		if got := h.reportOf("/dev/video0")["share_state"]; got != want {
 			t.Errorf("share_state = %q\nwant          %q", got, want)
 		}
@@ -354,7 +366,7 @@ func TestCreateCameraShares_ASecondAppGetsTheSizeTheCameraIsSharedAt(t *testing.
 		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 		h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", []appconfig.Entitlement{szCameraEntitlement("", "1920x1080")})
 
-		const told = "asked for size 1920x1080; serving 1280x720 because the camera is shared with cv-a at 1280x720, and a camera is captured at one size"
+		told := "asked for size 1920x1080; serving 1280x720 because " + szSharedWith("1280x720", "cv-a")
 		b := h.records("cv-b")
 		if len(b) != 1 || b[0].mode != sfPixelsMode || b[0].sized || b[0].askedSize != szFull {
 			t.Fatalf("cv-b's records = %+v, want one at the size cv-a shares the camera at; logs: %v", b, h.logs.All())
@@ -404,8 +416,8 @@ func TestCreateCameraShares_TwoCreatesAtOnceSettleOnOneSize(t *testing.T) {
 		t.Errorf("cv-b, stored first, holds %s (asked %q), want its stated %s", b[0].mode, b[0].askedSize, small)
 	}
 	if a[0].mode != small || !a[0].sized || a[0].askedSize != szFull ||
-		a[0].askedSizeWhyNot != "the camera is shared with cv-b at 640x480, and a camera is captured at one size" {
-		t.Errorf("cv-a, stored second, holds %s (asked %q because %q), want the camera's %s", a[0].mode, a[0].askedSize, a[0].askedSizeWhyNot, small)
+		a[0].sizeWhy != szSharedWith("640x480", "cv-b") {
+		t.Errorf("cv-a, stored second, holds %s (asked %q because %q), want the camera's %s", a[0].mode, a[0].askedSize, a[0].sizeWhy, small)
 	}
 	if n := h.logged(shareSizeTaken); n != 0 {
 		t.Errorf("a share that was made on its second attempt was logged as not made; logs: %v", h.logs.All())
@@ -426,17 +438,17 @@ func TestCameraShareState_AStatedSizeSurvivesAnAgentRestartAndTheSameNodesComeBa
 	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", entitlements["cv-a"])
 	h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", entitlements["cv-b"])
 	type node struct {
-		nr              int
-		mode            sharedMode
-		sized           bool
-		askedSize       appconfig.CameraSize
-		askedSizeWhyNot string
+		nr        int
+		mode      sharedMode
+		sized     bool
+		askedSize appconfig.CameraSize
+		sizeWhy   string
 	}
 	nodesOf := func(h *csHarness) map[string]node {
 		nodes := map[string]node{}
 		for _, id := range []string{"cv-a", "cv-b"} {
 			for _, r := range h.records(id) {
-				nodes[id] = node{r.node, r.mode, r.sized, r.askedSize, r.askedSizeWhyNot}
+				nodes[id] = node{r.node, r.mode, r.sized, r.askedSize, r.sizeWhy}
 			}
 		}
 		return nodes
@@ -444,7 +456,7 @@ func TestCameraShareState_AStatedSizeSurvivesAnAgentRestartAndTheSameNodesComeBa
 	before := nodesOf(h)
 	want := map[string]node{
 		"cv-a": {255, szFullModes[appconfig.CameraFormatNative], true, noSize, ""},
-		"cv-b": {254, szFullModes[appconfig.CameraFormatPixels], true, szSmall, "the camera is shared with cv-a at 1920x1080, and a camera is captured at one size"},
+		"cv-b": {254, szFullModes[appconfig.CameraFormatPixels], true, szSmall, szSharedWith("1920x1080", "cv-a")},
 	}
 	if len(before) != 2 || before["cv-a"] != want["cv-a"] || before["cv-b"] != want["cv-b"] {
 		t.Fatalf("created %+v\nwant    %+v", before, want)
@@ -820,7 +832,7 @@ func TestCreateCameraShares_ACameraThatMovedWhileTheAgentWasDownIsStillSharedAtI
 
 	b := h.records("cv-b")
 	if len(b) != 1 || b[0].mode != szFullModes[appconfig.CameraFormatPixels] || !b[0].sized || b[0].askedSize != szSmall ||
-		b[0].askedSizeWhyNot != "the camera is shared with cv-a at 1920x1080, and a camera is captured at one size" {
+		b[0].sizeWhy != szSharedWith("1920x1080", "cv-a") {
 		t.Fatalf("cv-b's records = %+v, want one at the size cv-a shares the camera at; logs: %v", b, h.logs.All())
 	}
 }
@@ -852,7 +864,7 @@ func TestShareDecision_AStatedSizeAbove1920x1080IsNotServedForAnyCamera(t *testi
 		if !want.Shared || want.Mode.size() != (appconfig.CameraSize{Width: 1280, Height: 720}) {
 			t.Fatalf("%s without a size: %+v", format, want)
 		}
-		want.AskedSize, want.AskedSizeWhyNot = large, "3840x2160 is above 1920x1080, the largest size a node is made at for a stated size"
+		want.AskedSize, want.SizeWhy = large, "3840x2160 is above 1920x1080, the largest size a node is made at for a stated size"
 		if d := s.shareDecisionStating(usbCam(), format, large, nil); d != want {
 			t.Errorf("%s at 3840x2160: %+v\nwant %+v", format, d, want)
 		}
@@ -897,5 +909,57 @@ func TestShareDecision_AStatedSizeIsServedInTheFormatsTheChosenSizeIs(t *testing
 				}
 			}
 		})
+	}
+}
+
+// The app that stated the size is gone and the others, which never stated
+// one, are deployed again one at a time: each finds the other's node at that
+// size, so the camera keeps it. Every such node says why and what gives the
+// camera another size.
+func TestCreateCameraShares_AnAppThatStatesNoSizeIsToldWhyItsNodeHasAnother(t *testing.T) {
+	h := newCSHarness(t, csBrio())
+	sfCanDeriveFrames(h.s)
+	ctx := context.Background()
+	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", []appconfig.Entitlement{szCameraEntitlement("", "1920x1080")})
+	h.s.CreateCameraShares(ctx, "cv-b", "sh.wendy.cv-b", nil)
+	h.s.CreateCameraShares(ctx, "cv-c", "sh.wendy.cv-c", nil)
+	h.s.RemoveCameraShares("cv-a")
+	h.drainRemovals()
+	for round := 0; round < 3; round++ {
+		for _, id := range []string{"cv-b", "cv-c"} {
+			h.s.RemoveCameraShares(id)
+			h.drainRemovals()
+			h.s.CreateCameraShares(ctx, id, "sh.wendy."+id, nil)
+		}
+	}
+	other := map[string]string{"cv-b": "cv-c", "cv-c": "cv-b"}
+	for id, holder := range other {
+		r := h.records(id)[0]
+		why := "the camera is shared with " + holder + " at 1920x1080, and a camera is captured at one size; for another size, remove " + holder +
+			", deploy this app, then deploy " + holder + " again"
+		if r.mode != szFullModes[appconfig.CameraFormatPixels] || !r.sized || r.askedSize != noSize || r.sizeWhy != why {
+			t.Errorf("%s holds %s (sized %v) because %q\nwant 1920x1080 because %q", id, r.mode, r.sized, r.sizeWhy, why)
+		}
+		if n := h.logged("camera share: " + id + ": Brio 101 (/dev/video0): serving size 1920x1080 because " + why); n == 0 {
+			t.Errorf("%s's log does not say why its node is at 1920x1080; logs: %v", id, h.logs.All())
+		}
+		if state := h.reportOf("/dev/video0")["share_state"]; !strings.Contains(state, id+" [format pixels, stamp time, size 1920x1080] (idle; serving size 1920x1080 because "+why+")") {
+			t.Errorf("%s's status does not say why its node is at 1920x1080: %q", id, state)
+		}
+	}
+
+	// What the reason says to do: with the others removed, the app deployed
+	// first has the default size again, and the others follow it.
+	h.s.RemoveCameraShares("cv-b")
+	h.s.RemoveCameraShares("cv-c")
+	h.drainRemovals()
+	for _, id := range []string{"cv-b", "cv-c"} {
+		h.s.CreateCameraShares(ctx, id, "sh.wendy."+id, nil)
+		if r := h.records(id)[0]; r.mode != sfPixelsMode || r.sized || r.sizeWhy != "" {
+			t.Errorf("%s holds %s (sized %v, because %q) after both were removed, want the default size", id, r.mode, r.sized, r.sizeWhy)
+		}
+	}
+	if v := h.stateFile()["version"]; v != float64(1) {
+		t.Errorf("state file version = %v, want 1 once no node is at a stated size", v)
 	}
 }

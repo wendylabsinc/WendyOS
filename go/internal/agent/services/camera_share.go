@@ -406,7 +406,7 @@ func (s *VideoService) makeCameraShare(ctx context.Context, containerID, appID s
 
 	decision.Mode = node.Mode()
 	r := &shareRecord{cameraName: dev.GetName(), cameraPath: dev.GetPath(), mode: decision.Mode, sized: decision.Sized, stamp: stamp, preset: preset,
-		askedFormat: decision.AskedFormat, askedWhyNot: decision.AskedWhyNot, askedSize: decision.AskedSize, askedSizeWhyNot: decision.AskedSizeWhyNot,
+		askedFormat: decision.AskedFormat, askedWhyNot: decision.AskedWhyNot, askedSize: decision.AskedSize, sizeWhy: decision.SizeWhy,
 		settingsNote: settingsNote, node: nr, camera: id, nodeMade: made,
 		siblings: sameModelPorts(id, s.presentCameraIdentities())}
 	start, refused := s.storeShare(containerID, appID, r, node, creation)
@@ -426,9 +426,9 @@ func (s *VideoService) makeCameraShare(ctx context.Context, containerID, appID s
 		s.shareLogger().Warn(fmt.Sprintf("camera share: %s: %s (%s): %s", containerID, dev.GetName(), dev.GetPath(),
 			describeServedInstead(decision.AskedFormat, decision.Mode.Format, decision.AskedWhyNot)))
 	}
-	if decision.AskedSize != noSize {
+	if decision.SizeWhy != "" {
 		s.shareLogger().Warn(fmt.Sprintf("camera share: %s: %s (%s): %s", containerID, dev.GetName(), dev.GetPath(),
-			camerashare.DescribeSizeServedInstead(decision.AskedSize.String(), decision.Mode.size().String(), decision.AskedSizeWhyNot)))
+			camerashare.DescribeSizeServed(decision.AskedSize.String(), decision.Mode.size().String(), decision.SizeWhy)))
 	}
 	if decision.SoftwareEncoder != "" {
 		s.shareLogger().Warn(fmt.Sprintf(`camera share: %s: %s (%s): its %s node is fed by the software encoder %s%s for as long as the app reads it; "format": "native" or "pixels" run no encoder`,
@@ -1987,10 +1987,10 @@ type cameraShareStateShare struct {
 	AskedWhyNot string `json:"askedWhyNot,omitempty"`
 	// Sized is the record's; a file with one that is set is version 3.
 	Sized bool `json:"sized,omitempty"`
-	// AskedSize and AskedSizeWhyNot are the record's, written in any version
-	// like the asked format.
-	AskedSize       string `json:"askedSize,omitempty"`
-	AskedSizeWhyNot string `json:"askedSizeWhyNot,omitempty"`
+	// AskedSize and SizeWhy are the record's, written in any version like the
+	// asked format.
+	AskedSize string `json:"askedSize,omitempty"`
+	SizeWhy   string `json:"sizeWhy,omitempty"`
 	// SettingsNote is the record's, written like the two above.
 	SettingsNote string `json:"settingsNote,omitempty"`
 	Node         int    `json:"node"`
@@ -2050,17 +2050,17 @@ func (s *VideoService) persistCameraShares() {
 				Path:   r.cameraPath,
 				Mode: cameraShareStateMode{Width: r.mode.Width, Height: r.mode.Height, Fourcc: r.mode.Fourcc,
 					BytesPerLine: r.mode.BytesPerLine, FPS: r.mode.FPS, MaxFrameBytes: r.mode.MaxFrameBytes},
-				Format:          r.mode.Format,
-				Stamp:           r.stamp,
-				Preset:          r.preset.String(),
-				AskedFormat:     r.askedFormat,
-				AskedWhyNot:     r.askedWhyNot,
-				Sized:           r.sized,
-				AskedSize:       r.askedSize.String(),
-				AskedSizeWhyNot: r.askedSizeWhyNot,
-				SettingsNote:    r.settingsNote,
-				Node:            r.node,
-				SameModelPorts:  append([]string(nil), r.siblings...),
+				Format:         r.mode.Format,
+				Stamp:          r.stamp,
+				Preset:         r.preset.String(),
+				AskedFormat:    r.askedFormat,
+				AskedWhyNot:    r.askedWhyNot,
+				Sized:          r.sized,
+				AskedSize:      r.askedSize.String(),
+				SizeWhy:        r.sizeWhy,
+				SettingsNote:   r.settingsNote,
+				Node:           r.node,
+				SameModelPorts: append([]string(nil), r.siblings...),
 			})
 		}
 		state.Containers[id] = sc
@@ -2159,17 +2159,17 @@ func (s *VideoService) loadCameraShares() {
 				cameraPath: sh.Path,
 				mode: sharedMode{Width: sh.Mode.Width, Height: sh.Mode.Height, Fourcc: sh.Mode.Fourcc,
 					BytesPerLine: sh.Mode.BytesPerLine, FPS: sh.Mode.FPS, Format: format, MaxFrameBytes: sh.Mode.MaxFrameBytes},
-				sized:           sh.Sized,
-				stamp:           stamp,
-				preset:          preset,
-				askedFormat:     sh.AskedFormat,
-				askedWhyNot:     sh.AskedWhyNot,
-				askedSize:       askedSize,
-				askedSizeWhyNot: sh.AskedSizeWhyNot,
-				settingsNote:    sh.SettingsNote,
-				node:            sh.Node,
-				camera:          camera.Identity{Device: sh.Camera.Device, Index: sh.Camera.Index, Name: sh.Camera.Name},
-				siblings:        append([]string(nil), sh.SameModelPorts...),
+				sized:        sh.Sized,
+				stamp:        stamp,
+				preset:       preset,
+				askedFormat:  sh.AskedFormat,
+				askedWhyNot:  sh.AskedWhyNot,
+				askedSize:    askedSize,
+				sizeWhy:      sh.SizeWhy,
+				settingsNote: sh.SettingsNote,
+				node:         sh.Node,
+				camera:       camera.Identity{Device: sh.Camera.Device, Index: sh.Camera.Index, Name: sh.Camera.Name},
+				siblings:     append([]string(nil), sh.SameModelPorts...),
 			}
 			_, formatKnown := shareFrameKinds[format]
 			if r.node < ipcam.IDBandStart || r.node > ipcam.IDBandEnd || r.mode.pixelFormat() == 0 || r.mode.bufferBytes() <= 0 ||
@@ -3573,7 +3573,7 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		mode               sharedMode
 		sized              bool
 		askedSize          appconfig.CameraSize
-		askedSizeWhyNot    string
+		sizeWhy            string
 	}
 	var snaps []snap
 	s.shares.mu.Lock()
@@ -3584,7 +3584,7 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		for _, r := range c.shares {
 			if r != nil && r.cameraPath == path && !r.cameraAbsent {
 				snaps = append(snaps, snap{id, r.pump, r.tookRealCamera, r.coverFailed, r.modeNote, r.mode.Format, r.stamp, r.preset, r.askedFormat, r.askedWhyNot, r.settingsNote,
-					r.mode, r.sized, r.askedSize, r.askedSizeWhyNot})
+					r.mode, r.sized, r.askedSize, r.sizeWhy})
 				break
 			}
 		}
@@ -3637,8 +3637,8 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		if sn.asked != "" {
 			text += "; " + describeServedInstead(sn.asked, sn.format, sn.askedWhyNot)
 		}
-		if sn.askedSize != noSize {
-			text += "; " + camerashare.DescribeSizeServedInstead(sn.askedSize.String(), sn.mode.size().String(), sn.askedSizeWhyNot)
+		if sn.sizeWhy != "" {
+			text += "; " + camerashare.DescribeSizeServed(sn.askedSize.String(), sn.mode.size().String(), sn.sizeWhy)
 		}
 		if sn.settingsNote != "" {
 			text += "; " + sn.settingsNote

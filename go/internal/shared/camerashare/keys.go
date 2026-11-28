@@ -110,16 +110,27 @@ func SizeOfMode(mode string) string {
 	return size
 }
 
-// DescribeSizeServedInstead says that a node is made at another size than its
-// app's entitlement states, with the agent's reason.
-func DescribeSizeServedInstead(asked, served, why string) string {
+// DescribeSizeServed says that a node is made at a size that is neither the
+// one its app's entitlement states (asked, "" for none) nor the default one,
+// with the reason.
+func DescribeSizeServed(asked, served, why string) string {
+	if asked == "" {
+		return fmt.Sprintf("serving size %s because %s", served, why)
+	}
 	return fmt.Sprintf("asked for size %s; serving %s because %s", asked, served, why)
 }
 
 // SizeSharedWith is why an app's node is made at the size other apps share
-// the camera at.
+// the camera at, and what gives the camera another size: a node keeps the
+// size it was made with, so the camera has that size for as long as one of
+// those apps has a node for it.
 func SizeSharedWith(apps []string, size string) string {
-	return fmt.Sprintf("the camera is shared with %s at %s, and a camera is captured at one size", strings.Join(apps, ", "), size)
+	listed, them := strings.Join(apps, ", "), "them"
+	if len(apps) == 1 {
+		them = apps[0]
+	}
+	return fmt.Sprintf("the camera is shared with %s at %s, and a camera is captured at one size; for another size, remove %s, deploy this app, then deploy %s again",
+		listed, size, listed, them)
 }
 
 // SizeNotAmong is why a size is not served by a camera whose KeySizes value

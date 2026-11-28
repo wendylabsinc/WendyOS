@@ -677,14 +677,26 @@ func TestCameraShareNotice_ACameraOtherAppsShareIsServedAtTheirSize(t *testing.T
 		return row
 	}
 	got := cameraShareNotice([]*appconfig.AppConfig{sizedCfg("cv-b", "640x480")}, []*hwCap{sharedBy("cv-a")})
-	want := at1080 + ` (asked for size 640x480; serving 1920x1080 because the camera is shared with cv-a at 1920x1080, and a camera is captured at one size).` + directHint
+	want := at1080 + ` (asked for size 640x480; serving 1920x1080 because the camera is shared with cv-a at 1920x1080, and a camera is captured at one size; ` +
+		`for another size, remove cv-a, deploy this app, then deploy cv-a again).` + directHint
 	if got != want {
 		t.Errorf("another size than the camera is shared at:\ngot  %q\nwant %q", got, want)
 	}
-	for name, cfg := range map[string]*appconfig.AppConfig{"the same size": sizedCfg("cv-b", "1920x1080"), "no size": sizedCfg("cv-b", "")} {
-		if got := cameraShareNotice([]*appconfig.AppConfig{cfg}, []*hwCap{sharedBy("cv-a, cv-c")}); got != at1080+"."+directHint {
-			t.Errorf("%s:\ngot  %q\nwant %q", name, got, at1080+"."+directHint)
-		}
+	if got := cameraShareNotice([]*appconfig.AppConfig{sizedCfg("cv-b", "1920x1080")}, []*hwCap{sharedBy("cv-a, cv-c")}); got != at1080+"."+directHint {
+		t.Errorf("the same size:\ngot  %q\nwant %q", got, at1080+"."+directHint)
+	}
+
+	// An app that states no size is at a size it did not ask for either.
+	got = cameraShareNotice([]*appconfig.AppConfig{sizedCfg("cv-b", "")}, []*hwCap{sharedBy("cv-a, cv-c")})
+	want = at1080 + ` (serving size 1920x1080 because the camera is shared with cv-a, cv-c at 1920x1080, and a camera is captured at one size; ` +
+		`for another size, remove cv-a, cv-c, deploy this app, then deploy them again).` + directHint
+	if got != want {
+		t.Errorf("no size on a camera shared at a stated size:\ngot  %q\nwant %q", got, want)
+	}
+	atChosen := sharedBy("cv-a")
+	atChosen.Properties[camerashare.KeySize] = "1280x720@30"
+	if got := cameraShareNotice([]*appconfig.AppConfig{sizedCfg("cv-b", "")}, []*hwCap{atChosen}); got != c920SharedPlain {
+		t.Errorf("no size on a camera shared at the default size:\ngot  %q\nwant %q", got, c920SharedPlain)
 	}
 
 	// A deploy replaces the app's own node, so the size it has now holds no

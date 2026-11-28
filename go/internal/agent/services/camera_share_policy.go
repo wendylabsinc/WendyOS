@@ -169,8 +169,9 @@ func (m sharedMode) admits(req *agentpb.StreamVideoRequest) bool {
 // an h264 node is not applied, and is empty for an h264 node whose encoder
 // takes one and for a node of another format. Sized says the camera is
 // captured at Mode's size because an app's entitlement states it, where a
-// capture that names no size chooses another. AskedSize is set when the node
-// is made at another size than its app states, and AskedSizeWhyNot says why.
+// capture that names no size chooses another. SizeWhy is why the node is made
+// at a size that is neither the one its app states nor the default one, and
+// AskedSize is the size the app states then, if it states one.
 type shareDecision struct {
 	Shared                   bool
 	Mode                     sharedMode
@@ -180,7 +181,7 @@ type shareDecision struct {
 	PresetIgnored            string
 	Sized                    bool
 	AskedSize                appconfig.CameraSize
-	AskedSizeWhyNot          string
+	SizeWhy                  string
 }
 
 // describePresetWhenRead says at which preset an encoder that takes one will
@@ -316,8 +317,12 @@ func (s *VideoService) shareDecisionsAt(dev *agentpb.VideoDevice, size appconfig
 func (s *VideoService) shareDecisionStating(dev *agentpb.VideoDevice, format string, stated appconfig.CameraSize, held *sharedCapture) shareDecision {
 	if held != nil {
 		decision := s.shareDecisionAt(dev, held.size(), format)
-		if at := held.mode.size(); decision.Shared && stated != noSize && stated != at {
-			decision.AskedSize, decision.AskedSizeWhyNot = stated, camerashare.SizeSharedWith(held.apps, at.String())
+		switch at := held.mode.size(); {
+		case !decision.Shared:
+		case stated != noSize && stated != at:
+			decision.AskedSize, decision.SizeWhy = stated, camerashare.SizeSharedWith(held.apps, at.String())
+		case stated == noSize && held.sized:
+			decision.SizeWhy = camerashare.SizeSharedWith(held.apps, at.String())
 		}
 		return decision
 	}
@@ -329,7 +334,7 @@ func (s *VideoService) shareDecisionStating(dev *agentpb.VideoDevice, format str
 	if sized.Shared {
 		return sized
 	}
-	chosen.AskedSize, chosen.AskedSizeWhyNot = stated, sized.Reason
+	chosen.AskedSize, chosen.SizeWhy = stated, sized.Reason
 	return chosen
 }
 

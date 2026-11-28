@@ -39,8 +39,14 @@ func TestSizeSentences(t *testing.T) {
 	if got := SizeOfMode("1280x720 YUYV, 30 fps"); got != "1280x720" {
 		t.Errorf("SizeOfMode = %q", got)
 	}
-	if got, want := DescribeSizeServedInstead("640x480", "1920x1080", SizeSharedWith([]string{"cv-a", "cv-b"}, "1920x1080")),
-		"asked for size 640x480; serving 1920x1080 because the camera is shared with cv-a, cv-b at 1920x1080, and a camera is captured at one size"; got != want {
+	if got, want := DescribeSizeServed("640x480", "1920x1080", SizeSharedWith([]string{"cv-a", "cv-b"}, "1920x1080")),
+		"asked for size 640x480; serving 1920x1080 because the camera is shared with cv-a, cv-b at 1920x1080, and a camera is captured at one size; "+
+			"for another size, remove cv-a, cv-b, deploy this app, then deploy them again"; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if got, want := DescribeSizeServed("", "1920x1080", SizeSharedWith([]string{"cv-a"}, "1920x1080")),
+		"serving size 1920x1080 because the camera is shared with cv-a at 1920x1080, and a camera is captured at one size; "+
+			"for another size, remove cv-a, deploy this app, then deploy cv-a again"; got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 	for want, sizes := range map[string][]SizeAtRate{

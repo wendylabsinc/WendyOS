@@ -130,10 +130,11 @@ func servedNodeOf(c *cameraRow, asked string) (served, mode string) {
 const agentReadsNoSize = "the agent on this device does not read a camera entitlement's size"
 
 // nodeSizeOf returns the size and rate the agent makes an app's node at when
-// that is not the size of the camera's mode, and why a size the app states is
-// not the one served. A camera other containers share is served at their
-// size; self is the app's own container, whose node the deploy replaces.
-func nodeSizeOf(c *cameraRow, stated appconfig.CameraSize, self string) (at *camerashare.SizeAtRate, whyNot string) {
+// that is not chosen, the size of the camera's mode, and why the node's size
+// is neither the one the app states nor chosen. A camera other containers
+// share is served at their size; self is the app's own container, whose node
+// the deploy replaces.
+func nodeSizeOf(c *cameraRow, stated appconfig.CameraSize, self, chosen string) (at *camerashare.SizeAtRate, whyNot string) {
 	props := c.GetProperties()
 	var others []string
 	for _, app := range strings.Split(props[camerashare.KeyWith], ", ") {
@@ -142,8 +143,8 @@ func nodeSizeOf(c *cameraRow, stated appconfig.CameraSize, self string) (at *cam
 		}
 	}
 	if held := camerashare.ParseSizes(props[camerashare.KeySize]); len(others) > 0 && len(held) > 0 {
-		if stated != (appconfig.CameraSize{}) && stated.String() != held[0].Size() {
-			whyNot = camerashare.SizeSharedWith(others, held[0].Size())
+		if at := held[0].Size(); at != stated.String() && (stated != (appconfig.CameraSize{}) || at != chosen) {
+			whyNot = camerashare.SizeSharedWith(others, at)
 		}
 		return &held[0], whyNot
 	}
@@ -222,12 +223,12 @@ func cameraShareNotice(cfgs []*appconfig.AppConfig, cams []*cameraRow) string {
 				instead = fmt.Sprintf(" (asked for %s; serving %s because %s)", asked, served, why)
 			}
 			stated := appconfig.CameraNodeSize(cfg.Entitlements, cameraIdentityOf(c))
-			at, whyNotSize := nodeSizeOf(c, stated, cfg.ContainerName())
+			at, whyNotSize := nodeSizeOf(c, stated, cfg.ContainerName(), camerashare.SizeOfMode(mode))
 			if at != nil {
 				mode = camerashare.ModeAt(mode, *at)
 			}
 			if whyNotSize != "" {
-				instead += fmt.Sprintf(" (%s)", camerashare.DescribeSizeServedInstead(stated.String(), camerashare.SizeOfMode(mode), whyNotSize))
+				instead += fmt.Sprintf(" (%s)", camerashare.DescribeSizeServed(stated.String(), camerashare.SizeOfMode(mode), whyNotSize))
 			}
 			entries = appendOnce(entries, fmt.Sprintf("%s at %s, format %s, stamp %s%s", c.GetDescription(), mode, served, stamp, instead))
 		}

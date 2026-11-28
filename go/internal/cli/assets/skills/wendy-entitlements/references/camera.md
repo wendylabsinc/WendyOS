@@ -21,8 +21,9 @@ device and leaves no node to configure.
 A camera that cannot provide the `format` asked for is served in another one,
 and `wendy run` says which and why. A `size` the camera is not captured at
 leaves the node at the default size. A camera is captured at one size, so a
-node made while another app shares the camera has that app's size. `wendy run`
-says which size is served and why. Where the device encodes the `"h264"` of a
+node made while another app shares the camera has that app's size, also when
+its own entry states none. `wendy run` says which size is served, why, and
+which apps to remove to change it. Where the device encodes the `"h264"` of a
 camera that produces JPEG in software, the encoder runs for as long as the app
 reads its node, and `wendy run` says so; `"native"` and `"pixels"` run no
 encoder.

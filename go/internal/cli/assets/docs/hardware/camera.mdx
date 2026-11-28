@@ -213,10 +213,16 @@ largest frame is the image size the node reports; a larger frame is dropped.
 
 A `size` the camera is not captured at leaves the node at the default size. A
 camera is captured at one size, so a node made while another app shares the
-camera has that app's size, and a node keeps the size it was made with. The
-deploy notice, the agent's log and the camera's status say
-`asked for size <size>; serving <size> because <reason>`. Viewers and
-recordings are held to that size as to any shared mode.
+camera has that app's size, also when its own entry states none, and a node
+keeps the size it was made with. The camera therefore keeps a size for as long
+as one app has a node for it at that size, and deploying those apps again one
+at a time does not change it: remove the apps that share the camera, deploy
+the app whose size is to count, then deploy the others. The deploy notice, the
+agent's log and the camera's status say
+`asked for size <size>; serving <size> because <reason>`, or
+`serving size <size> because <reason>` for an app that states none, and name
+the apps to remove. Viewers and recordings are held to that size as to any
+shared mode.
 
 A node keeps the format it was made with. When a camera stops providing it
 while the app runs, for example because pictures can no longer be decoded from
