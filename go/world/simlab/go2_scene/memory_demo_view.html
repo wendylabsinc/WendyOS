@@ -1,0 +1,831 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Go2 memory mission · Wendy</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #131816;
+        --card: #202723;
+        --rule: #3a443d;
+        --ink: #f1f1e7;
+        --dim: #afbab0;
+        --mint: #7de2cc;
+        --gold: #f2ba66;
+        font:
+          16px/1.45 system-ui,
+          -apple-system,
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+      }
+      main,
+      header {
+        max-width: 1460px;
+        margin: auto;
+        padding: 0 clamp(16px, 4vw, 64px);
+      }
+      header {
+        height: 60px;
+        border-bottom: 1px solid var(--rule);
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        color: var(--dim);
+        font-size: 0.88rem;
+      }
+      .brand {
+        font-size: 1.4rem;
+        color: var(--ink);
+        font-weight: 780;
+        letter-spacing: -0.075em;
+      }
+      .brand + span {
+        padding-left: 14px;
+        border-left: 1px solid var(--rule);
+      }
+      .intro {
+        display: flex;
+        align-items: end;
+        justify-content: space-between;
+        gap: 1.5rem;
+        padding: clamp(18px, 3.4vh, 40px) 0 22px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(2rem, 3.3vw, 3.4rem);
+        line-height: 1.06;
+        letter-spacing: -0.06em;
+        font-weight: 690;
+      }
+      .intro .actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .actions a {
+        font-size: 0.9rem;
+      }
+      .intro p {
+        color: var(--dim);
+        margin-top: 10px;
+        max-width: 62ch;
+      }
+      button,
+      select {
+        font: inherit;
+      }
+      button,
+      select,
+      a.button {
+        background: #2a332d;
+        color: var(--ink);
+        border: 1px solid #4d5a50;
+        border-radius: 7px;
+        padding: 6px 11px;
+        cursor: pointer;
+      }
+      button:hover,
+      select:hover,
+      a.button:hover {
+        background: #364138;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--gold);
+        outline-offset: 3px;
+      }
+      button.primary {
+        background: var(--ink);
+        border-color: var(--ink);
+        color: var(--bg);
+        font-weight: 650;
+        white-space: nowrap;
+        padding: 10px 18px;
+      }
+      .primary:hover {
+        background: white;
+      }
+      button[aria-pressed="true"] {
+        color: var(--mint);
+        border-color: var(--mint);
+      }
+      .tabs {
+        display: flex;
+        gap: 6px;
+        border-bottom: 1px solid var(--rule);
+        margin-bottom: 18px;
+      }
+      .tabs button {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: var(--dim);
+        font-weight: 600;
+        padding: 10px 14px 12px;
+        border-bottom: 2px solid transparent;
+      }
+      .tabs button[aria-pressed="true"] {
+        color: var(--ink);
+        border-bottom-color: var(--mint);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.44fr) minmax(300px, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+      .panel {
+        background: var(--card);
+        border: 1px solid var(--rule);
+        border-radius: 12px;
+        overflow: hidden;
+        min-width: 0;
+      }
+      .panelhead,
+      .controls,
+      .caption,
+      .meta,
+      .mapcontrols,
+      .asidefoot {
+        padding: 12px 16px;
+      }
+      .panelhead,
+      .controls,
+      .mapcontrols,
+      .asidefoot {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        justify-content: space-between;
+      }
+      .panelhead {
+        height: 52px;
+      }
+      .panelhead h2 {
+        font-size: 1rem;
+        letter-spacing: -0.02em;
+      }
+      .panelhead select,
+      .mapcontrols {
+        font-size: 0.83rem;
+      }
+      .dim,
+      .asidefoot,
+      .time,
+      .meta dt,
+      .small {
+        color: var(--dim);
+      }
+      .time,
+      .value,
+      .meta dd,
+      .asidefoot,
+      .label {
+        font-variant-numeric: tabular-nums;
+      }
+      .view {
+        position: relative;
+        background: #101512;
+        display: grid;
+        place-items: center;
+        aspect-ratio: 16 / 9;
+        width: 100%;
+        overflow: hidden;
+      }
+      .pictures {
+        position: relative;
+        max-height: 100%;
+        max-width: 100%;
+        width: 100%;
+        height: 100%;
+      }
+      .pictures img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+      .pictures .mask {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      .view .label {
+        position: absolute;
+        bottom: 9px;
+        left: 12px;
+        background: rgba(14, 24, 19, 0.87);
+        color: white;
+        padding: 3px 8px;
+        border-radius: 4px;
+        font:
+          0.73rem/1.4 ui-monospace,
+          monospace;
+      }
+      .key {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        margin-right: 6px;
+        background: var(--mint);
+      }
+      .key.gold {
+        background: var(--gold);
+      }
+      .caption {
+        border-top: 1px solid var(--rule);
+        min-height: 76px;
+      }
+      .caption strong {
+        display: block;
+        line-height: 1.3;
+        margin-bottom: 4px;
+      }
+      .caption p,
+      .small {
+        font-size: 0.9rem;
+        color: var(--dim);
+      }
+      .controls {
+        border-top: 1px solid var(--rule);
+      }
+      .controls button {
+        padding: 3px 9px;
+      }
+      .controls input {
+        min-width: 30px;
+        flex: 1;
+        accent-color: var(--mint);
+        cursor: pointer;
+      }
+      .controls output {
+        min-width: 5.3ch;
+        text-align: right;
+        color: var(--dim);
+        font:
+          0.8rem ui-monospace,
+          monospace;
+      }
+      #cloud {
+        display: block;
+        width: 100%;
+        height: clamp(240px, 24vw, 348px);
+        background: #101713;
+        touch-action: none;
+        cursor: grab;
+      }
+      #cloud:active {
+        cursor: grabbing;
+      }
+      .mapcontrols {
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        border-top: 1px solid var(--rule);
+        padding-top: 9px;
+        padding-bottom: 9px;
+        color: var(--dim);
+      }
+      .mapcontrols label {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .mapcontrols input {
+        accent-color: var(--mint);
+      }
+      .meta {
+        margin: 0;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px 15px;
+        border-top: 1px solid var(--rule);
+      }
+      .meta dt {
+        font-size: 0.77rem;
+      }
+      .meta dd {
+        margin: 2px 0 0;
+        font-size: 0.9rem;
+      }
+      .asidefoot {
+        border-top: 1px solid var(--rule);
+        font-size: 0.8rem;
+        flex-wrap: wrap;
+      }
+      .asidefoot a {
+        color: var(--mint);
+      }
+      .evidence {
+        margin: 18px 0 32px;
+        padding: 12px 1px;
+        border-top: 1px solid var(--rule);
+        color: var(--dim);
+        font-size: 0.9rem;
+      }
+      .evidence summary {
+        cursor: pointer;
+        width: max-content;
+        color: var(--ink);
+      }
+      #links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 20px;
+        margin: 10px 0;
+      }
+      a {
+        color: var(--mint);
+      }
+      #mapinfo {
+        color: var(--dim);
+        font-size: 0.78rem;
+      }
+      @media (max-width: 850px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        .intro {
+          align-items: start;
+        }
+        .tabs {
+          gap: 0;
+        }
+        .tabs button {
+          padding-left: 10px;
+          padding-right: 10px;
+        }
+        #cloud {
+          height: 300px;
+        }
+      }
+      @media (max-width: 560px) {
+        header {
+          height: 46px;
+        }
+        .intro {
+          display: block;
+        }
+        .intro button {
+          margin-top: 14px;
+        }
+        .tabs button {
+          font-size: 0.86rem;
+        }
+        .view {
+          aspect-ratio: 4/3;
+        }
+        .panelhead,
+        .controls,
+        .caption,
+        .meta,
+        .mapcontrols,
+        .asidefoot {
+          padding-left: 12px;
+          padding-right: 12px;
+        }
+        .panelhead h2 {
+          font-size: 0.9rem;
+        }
+        .panelhead select {
+          max-width: 8.5rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header><span class="brand">wendy</span><span>MuJoCo replay</span></header>
+    <main>
+      <div class="intro">
+        <div>
+          <h1>Go2 memory mission</h1>
+          <p>Follow the simulated Go2 from its room survey to the box it recalled.</p>
+        </div>
+        <div class="actions">
+          <a id="video" hidden>Watch video</a
+          ><button id="play" class="primary">Play mission</button>
+        </div>
+      </div>
+      <nav class="tabs" aria-label="Mission stage">
+        <button data-stage="survey">Record the room</button
+        ><button data-stage="recall">Recall the box</button
+        ><button data-stage="approach">Approach and stop</button>
+      </nav>
+      <div class="grid">
+        <section class="panel" aria-label="Recorded camera playback">
+          <div class="panelhead">
+            <h2 id="source"></h2>
+            <select id="camera" aria-label="Survey camera"></select>
+          </div>
+          <div class="view">
+            <div class="pictures">
+              <img id="photo" alt="Recorded simulator camera frame" /><img
+                id="mask"
+                class="mask"
+                alt=""
+              />
+            </div>
+            <span class="label" id="stamp"></span>
+          </div>
+          <div class="controls">
+            <button id="previous" aria-label="Previous frame">‹</button
+            ><input id="scrub" type="range" min="0" value="0" aria-label="Recorded frame" /><button
+              id="next"
+              aria-label="Next frame"
+            >
+              ›</button
+            ><output id="count"></output>
+          </div>
+          <div class="caption">
+            <strong id="caption"></strong>
+            <p id="detail"></p>
+          </div>
+        </section>
+        <aside class="panel">
+          <div class="panelhead">
+            <h2>Reconstructed room</h2>
+            <span id="mapinfo">Drag to orbit</span>
+          </div>
+          <canvas
+            id="cloud"
+            aria-label="3D LiDAR and spatial memory map. Use arrow keys to rotate."
+            tabindex="0"
+          ></canvas>
+          <div class="mapcontrols">
+            <label id="lidarlabel"><input type="checkbox" id="lidar" checked /> LiDAR</label
+            ><label><input type="checkbox" id="voxels" checked /> Memory voxels</label
+            ><span><i class="key gold"></i>Recalled box</span>
+          </div>
+          <dl class="meta" id="metrics"></dl>
+          <div class="asidefoot">
+            <span id="outcome"></span><a id="replay" hidden>Open 3D approach replay</a>
+          </div>
+        </aside>
+      </div>
+      <details class="evidence">
+        <summary>Run evidence</summary>
+        <div id="links"></div>
+        <p id="provenance"></p>
+      </details>
+    </main>
+    <script id="data" type="application/json">
+      __MISSION_DATA__
+    </script>
+    <script>
+      "use strict";
+      const data = JSON.parse(document.getElementById("data").textContent);
+      const $ = (id) => document.getElementById(id);
+      const stages = ["survey", "recall", "approach"];
+      const names = { ip_camera: "IP camera", go2_front: "Go2 front camera" };
+      const title = (s) => s.replaceAll("_", " ");
+      const fnum = (n, d = 2) => (Number.isFinite(n) ? n.toFixed(d) : "—");
+      const cameraName = (n) => names[n] || title(n);
+      const recallFrames = data.frames.filter((f) =>
+        f.boxes.some((box) => box.id === data.target.id),
+      );
+      let stage = "survey",
+        index = 0,
+        playing = null;
+      for (const cam of new Set(data.frames.map((f) => f.camera))) {
+        let opt = document.createElement("option");
+        opt.value = cam;
+        opt.textContent = cameraName(cam);
+        $("camera").append(opt);
+      }
+      const items = () =>
+        stage === "approach"
+          ? data.steps
+          : stage === "recall"
+            ? recallFrames
+            : data.frames.filter((f) => f.camera === $("camera").value);
+      function render() {
+        const rows = items(),
+          row = rows[index];
+        if (!row) return;
+        document
+          .querySelectorAll("[data-stage]")
+          .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.stage === stage)));
+        $("camera").hidden = stage !== "survey";
+        $("scrub").max = rows.length - 1;
+        $("scrub").value = index;
+        $("count").value = index + 1 + " / " + rows.length;
+        $("previous").disabled = index === 0;
+        $("next").disabled = index === rows.length - 1;
+        if (stage === "approach") {
+          $("source").textContent = "Go2 front camera";
+          $("photo").src = row.image;
+          $("mask").hidden = !row.mask;
+          if (row.mask) $("mask").src = row.mask;
+          const origin =
+            row.source === "spatial_memory"
+              ? "Spatial memory"
+              : row.source === "qwen"
+                ? "Qwen"
+                : "Controller";
+          $("stamp").textContent =
+            row.action === "Final view"
+              ? "After stopping"
+              : origin +
+                " · command " +
+                (index + 1) +
+                (Number.isFinite(row.time) ? " · " + fnum(row.time, 1) + " s" : "");
+          $("caption").textContent = title(row.action);
+          $("detail").textContent = row.message;
+        } else {
+          $("source").textContent =
+            stage === "recall" ? "Sightings of the recalled box" : "Semantic perception";
+          $("photo").src = row.rgb;
+          $("mask").src = row.mask;
+          $("mask").hidden = false;
+          $("stamp").textContent = cameraName(row.camera) + " · " + fnum(row.t, 1) + " s";
+          const hasTarget = row.boxes.some((b) => b.id === data.target.id);
+          $("caption").textContent =
+            stage === "recall"
+              ? "Matched to the same memory object"
+              : row.boxes.length + " camera detection" + (row.boxes.length === 1 ? "" : "s");
+          const gap = data.frames.at(-1).t - data.target.last_seen_s;
+          $("detail").textContent =
+            stage === "recall"
+              ? "The target was last seen at " +
+                fnum(data.target.last_seen_s, 1) +
+                " s, " +
+                fnum(gap, 1) +
+                " s before the final exposure." +
+                (data.handoff?.lidar_lookup?.matches_replay
+                  ? " Its recalled position matches an occupied cell in the reconstructed room."
+                  : "")
+              : hasTarget
+                ? "Gold marks the recalled box. Teal marks other detections."
+                : "Teal marks detections in this frame.";
+        }
+      }
+      function pause() {
+        if (playing !== null) clearInterval(playing);
+        playing = null;
+        $("play").textContent = "Play mission";
+      }
+      function changeStage(next, keepPlaying = false) {
+        if (!keepPlaying) pause();
+        stage = next;
+        index = 0;
+        render();
+      }
+      function advance() {
+        if (index + 1 < items().length) {
+          index++;
+          render();
+          return;
+        }
+        const n = stages.indexOf(stage) + 1;
+        if (n < stages.length) {
+          changeStage(stages[n], true);
+          return;
+        }
+        pause();
+      }
+      $("play").onclick = () => {
+        if (playing !== null) {
+          pause();
+          return;
+        }
+        if (stage === "approach" && index === items().length - 1) changeStage("survey");
+        $("play").textContent = "Pause mission";
+        playing = setInterval(advance, 1350);
+      };
+      document
+        .querySelectorAll("[data-stage]")
+        .forEach((b) => (b.onclick = () => changeStage(b.dataset.stage)));
+      $("camera").onchange = () => {
+        pause();
+        index = 0;
+        render();
+      };
+      $("scrub").oninput = (e) => {
+        pause();
+        index = Number(e.target.value);
+        render();
+      };
+      $("previous").onclick = () => {
+        pause();
+        index = Math.max(0, index - 1);
+        render();
+      };
+      $("next").onclick = () => {
+        pause();
+        index = Math.min(items().length - 1, index + 1);
+        render();
+      };
+      const target = data.target,
+        phys = data.physical;
+      function metric(key, value) {
+        let group = document.createElement("div");
+        let dt = document.createElement("dt"),
+          dd = document.createElement("dd");
+        dt.textContent = key;
+        dd.textContent = value;
+        group.append(dt, dd);
+        $("metrics").append(group);
+      }
+      const memoryDrives = data.steps.filter((s) => s.source === "spatial_memory").length,
+        qwenDrives = data.steps.filter((s) => s.source === "qwen").length;
+      if (memoryDrives && qwenDrives)
+        document.querySelector(".intro p").textContent =
+          "Spatial memory guided " +
+          memoryDrives +
+          " turns toward the recalled box. Qwen chose the next " +
+          qwenDrives +
+          " remote commands from the Go2 camera.";
+      metric(
+        "Survey recording",
+        data.frames.length +
+          " RGB-D frames" +
+          (Number.isFinite(data.receipt.lidar_scans)
+            ? " · " + data.receipt.lidar_scans + " scans"
+            : ""),
+      );
+      metric(
+        "Stored memory",
+        data.objects.length + " objects · " + recallFrames.length + " target sightings",
+      );
+      metric(
+        "Recalled surface · x, y, z",
+        [target.x, target.y, target.z].map((x) => fnum(x)).join(", ") + " m",
+      );
+      metric(
+        "Final clearance",
+        fnum(phys.final_clearance_m) + " m / " + fnum(phys.threshold_m) + " m limit",
+      );
+      $("outcome").textContent =
+        (data.passed ? "Passed" : "Failed") +
+        (typeof phys.touched_target === "boolean"
+          ? phys.touched_target
+            ? " · box contact"
+            : " · no box contact"
+          : "");
+      for (const [label, path] of Object.entries(data.files)) {
+        let a = document.createElement("a");
+        a.href = path;
+        a.textContent = label;
+        $("links").append(a);
+        if (label === "Mission video") {
+          $("video").hidden = false;
+          $("video").href = path;
+        }
+        if (label === "3D approach replay") {
+          $("replay").hidden = false;
+          $("replay").href = path;
+        }
+      }
+      const origin = data.receipt.origin || "MuJoCo simulation";
+      const models = Object.values(data.models)
+        .map((m) => m.model || m)
+        .join(" and ");
+      const counts = Number.isFinite(data.receipt.lidar_scans)
+        ? " The recording contains " +
+          data.receipt.lidar_scans +
+          " LiDAR scans and " +
+          data.receipt.odom_samples +
+          " odometry samples."
+        : "";
+      $("provenance").textContent =
+        "Source · " +
+        origin +
+        "." +
+        counts +
+        " Perception used " +
+        models +
+        ". The blue line traces the survey in the completed room map.";
+      if (!recallFrames.length) throw new Error("Missing sighting of recalled object");
+      render();
+    </script>
+    <script>
+      const canvas = $("cloud"),
+        ctx = canvas.getContext("2d");
+      const voxelPoints = data.voxels.map((cell) => cell.map((x) => (x + 0.5) * data.cell));
+      const cloudPoints = [
+        ...voxelPoints,
+        ...data.lidar,
+        [target.x, target.y, target.z],
+        ...data.survey,
+      ];
+      const low = [Infinity, Infinity, Infinity],
+        high = [-Infinity, -Infinity, -Infinity];
+      for (const p of cloudPoints)
+        for (let k = 0; k < 3; k++) {
+          low[k] = Math.min(low[k], p[k]);
+          high[k] = Math.max(high[k], p[k]);
+        }
+      const center = low.map((v, k) => (v + high[k]) / 2),
+        span = Math.max(0.1, ...low.map((v, k) => high[k] - v));
+      let azimuth = -0.75,
+        elevation = 0.56;
+      function draw() {
+        const w = canvas.clientWidth,
+          h = canvas.clientHeight,
+          dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const scale = Math.min(w * 0.81, h * 1.06) / span,
+          ca = Math.cos(azimuth),
+          sa = Math.sin(azimuth),
+          ce = Math.cos(elevation),
+          se = Math.sin(elevation);
+        function project(p) {
+          let x = p[0] - center[0],
+            y = p[1] - center[1],
+            z = p[2] - center[2];
+          return [
+            w / 2 + (x * ca - y * sa) * scale,
+            h * 0.5 + ((x * sa + y * ca) * se - z * ce) * scale,
+          ];
+        }
+        function points(rows, fill, size) {
+          ctx.fillStyle = fill;
+          for (const p of rows) {
+            let [x, y] = project(p);
+            ctx.fillRect(x, y, size, size);
+          }
+        }
+        if ($("voxels").checked) points(voxelPoints, "rgba(125,226,204,.39)", 1.85);
+        if ($("lidar").checked) points(data.lidar, "rgba(224,233,221,.56)", 1.12);
+        if (data.survey.length) {
+          ctx.strokeStyle = "#96aef2";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          data.survey.forEach((p, i) => {
+            let [x, y] = project(p);
+            if (i) ctx.lineTo(x, y);
+            else ctx.moveTo(x, y);
+          });
+          ctx.stroke();
+        }
+        for (const o of data.objects) {
+          if (o.id === target.id || o.state === "cleared") continue;
+          let [x, y] = project([o.x, o.y, o.z]);
+          ctx.fillStyle = "#74ddc8";
+          ctx.beginPath();
+          ctx.arc(x, y, 3, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+        let [x, y] = project([target.x, target.y, target.z]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#f2ba66";
+        ctx.beginPath();
+        ctx.arc(x, y, 8, 0, 2 * Math.PI);
+        ctx.stroke();
+        ctx.fillStyle = "#f2ba66";
+        ctx.beginPath();
+        ctx.arc(x, y, 3, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+      let drag = null;
+      canvas.onpointerdown = (e) => {
+        drag = { x: e.clientX, y: e.clientY };
+        canvas.setPointerCapture(e.pointerId);
+      };
+      canvas.onpointermove = (e) => {
+        if (!drag) return;
+        azimuth += (e.clientX - drag.x) * 0.009;
+        elevation = Math.max(0.05, Math.min(1.48, elevation + (e.clientY - drag.y) * 0.009));
+        drag = { x: e.clientX, y: e.clientY };
+        draw();
+      };
+      canvas.onpointerup = canvas.onpointercancel = () => {
+        drag = null;
+      };
+      canvas.onkeydown = (e) => {
+        if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+        e.preventDefault();
+        if (e.key === "ArrowLeft") azimuth -= 0.12;
+        if (e.key === "ArrowRight") azimuth += 0.12;
+        if (e.key === "ArrowUp") elevation = Math.min(1.48, elevation + 0.1);
+        if (e.key === "ArrowDown") elevation = Math.max(0.05, elevation - 0.1);
+        draw();
+      };
+      $("lidarlabel").hidden = !data.lidar.length;
+      $("lidar").onchange = $("voxels").onchange = draw;
+      new ResizeObserver(draw).observe(canvas);
+      draw();
+    </script>
+  </body>
+</html>

@@ -113,6 +113,8 @@ five minutes and still use live obstacle and sensor checks.
 
 ## Find an object
 
+Chat's `find_active` search uses measured floor beyond the enabled under-body allowance at each movement's fixed starting footprint. If neither walking nor turning is possible, its failure reports both reasons.
+
 `POST /v1/robot` with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
 starts a mission on an aligned, ready Go2. Linux does the looking and walking:
 
@@ -176,12 +178,12 @@ needs current robot measurements but does not require a map alignment. Turns
 are limited to 180 degrees and use the existing controller in steps of at most
 60 degrees, with an acknowledged stop between steps.
 
-For navigation, first localize Go2 in its map. Say "remember this spot as the
-kitchen", then "go to the kitchen" to return to that saved position. Named
-positions belong to the map revision and are stored separately from object
-sightings. Chat does not infer traversable coordinates from a room name or an
-image. The existing planner still checks the route and destination against live
-observations. Unknown names and missing localization return a concrete blocker.
+Localize Go2 before navigation. If asked to reposition it, choose clear floor
+facing a mapped corner or doorway, then retry. Say "remember this spot as the
+kitchen", then "go to the kitchen" to return. Named positions belong to the map
+revision and are stored separately from object sightings. Chat does not infer
+traversable coordinates from a name or image. The planner checks live route
+and destination clearance. Unknown names and missing localization return a reason.
 
 A motion call waits at most 30 seconds and reports completion, cancellation,
 failure, or replacement by a newer operator command. Interrupting the call stops

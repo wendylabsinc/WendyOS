@@ -291,6 +291,10 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 			sequence++
 			err = job.owner.ObjectSearchLook(sequence, direction)
 			if err != nil {
+				if blocked != nil && errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+					fail(fmt.Errorf("Object was not seen and no safe next view is available. Viewpoint: %v; turn: %w", blocked, err))
+					return
+				}
 				fail(fmt.Errorf("Object was not seen and no safe next view is available: %w", err))
 				return
 			}

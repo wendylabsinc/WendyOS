@@ -153,3 +153,121 @@ func TestRobotTerminalOutcomeSurvivesLargeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStandaloneAlignmentEndsOnControllerFailure(t *testing.T) {
+	const earlierTiming = "LiDAR arrivals and odometry are delayed, repeated or out of sync."
+	for _, tc := range []struct {
+		prompt, reason, want string
+	}{
+		{"Localize with motion", "Discovery stopped: turn position drift 0.064 m exceeds 0.060 m (rotation 0.998/1.571 rad; odometry epoch 0).", "6.4 cm of position drift, above its 6.0 cm limit"},
+		{"Align the robot", "Position search exhausted its available viewpoints without confirming alignment. Only parallel surface directions match. A second direction or a verified camera match is needed. Nearby moves were blocked at 2 headings: Discovery stopped: An obstacle or drop overlaps the movement or stopping area, including the safety margin.", "A corner with two mapped wall directions or a verified camera match could distinguish them. Nearby moves were blocked at 2 headings"},
+		{"Align", "Stop was not acknowledged. Use the Go2 controller to verify it has stopped.", "Stop was not acknowledged."},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			raw, err := json.Marshal(map[string]any{
+				"state": "failed", "message": tc.reason,
+				"snapshot": map[string]any{"LatestObservationFault": map[string]string{"error": earlierTiming}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := &engineTestExecutor{tools: []Tool{{Name: "robot_command", RequiresApproval: true}}}
+			base.run = func(context.Context, ToolCall) (string, error) { return string(raw), nil }
+			rounds := 0
+			agent := engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
+				rounds++
+				if rounds != 1 {
+					t.Fatal("asked the model to reinterpret the terminal failure or try another heading")
+				}
+				return Message{ToolCalls: []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active"}`)}}}, nil
+			})
+			e := NewEngine(agent, base, "")
+			var outcome, rawResult, answer string
+			if err := e.Turn(context.Background(), tc.prompt, func(event Event) {
+				switch event.Type {
+				case "robot_outcome":
+					outcome = event.Text
+				case "tool_result":
+					rawResult = event.Text
+				case "text":
+					answer += event.Text
+				}
+			}, func(context.Context, ToolCall) (bool, error) { return true, nil }); err != nil {
+				t.Fatal(err)
+			}
+			if len(base.calls) != 1 || rawResult != string(raw) || outcome != "failed: "+tc.reason {
+				t.Fatalf("lost terminal receipt or issued another command: %v %q %q", base.calls, rawResult, outcome)
+			}
+			if !strings.Contains(answer, tc.want) || strings.Contains(answer, earlierTiming) {
+				t.Fatalf("final answer was not grounded in the receipt: %q", answer)
+			}
+			history := e.Messages()
+			if history[len(history)-1].Role != "assistant" || history[len(history)-1].Content != answer {
+				t.Fatal("final answer missing from conversation")
+			}
+		})
+	}
+}
+
+func TestAlignmentFailureLeavesOtherRequestsAndReceiptsToChat(t *testing.T) {
+	call := ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active"}`)}
+	for _, prompt := range []string{"Align, then inspect the camera", "Why did localization fail?", "Align the robot and compare both attempts", "Can we align the robot?", "Go to the kitchen"} {
+		if got := standaloneRobotAnswer(prompt, call, "failed: search exhausted", ""); got != "" {
+			t.Fatalf("ended %q early: %q", prompt, got)
+		}
+	}
+	for _, state := range []string{"completed", "rejected", "canceled", "running", "unknown"} {
+		if got := standaloneRobotAnswer("Align", call, state+": controller message", ""); got != "" {
+			t.Fatalf("used %q as a verified alignment failure", state)
+		}
+	}
+	call.Arguments = json.RawMessage(`{"action":"stop"}`)
+	raw := `{"state":"completed","message":"Stop acknowledged."}`
+	_, notice := robotResultEvidence(call, raw)
+	if notice != "completed: Stop acknowledged." || standaloneRobotAnswer("Align", call, notice, raw) != "" {
+		t.Fatalf("changed independent Stop receipt: %q", notice)
+	}
+}
+
+func TestStandaloneRobotOutcomeFinishesTurnWithCompactHistory(t *testing.T) {
+	geometry := "[" + strings.Repeat(`{"X":0.125,"Z":1.234},`, 2048) + "{}]"
+	for _, tc := range []struct{ prompt, args, state, message string }{
+		{"Localize with motion", `{"action":"localize_active"}`, "completed", "Go2's position was confirmed."},
+		{"Find the pile of boxes", `{"action":"find_active","query":"pile of boxes"}`, "failed", "No safe next heading is available."},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			raw := `{"state":"` + tc.state + `","message":"` + tc.message + `","snapshot":{"Aligned":true,"Hazards":` + geometry + `}}`
+			executor := &engineTestExecutor{tools: []Tool{{Name: "robot_command"}}}
+			executor.run = func(context.Context, ToolCall) (string, error) { return raw, nil }
+			rounds := 0
+			provider := engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
+				rounds++
+				if rounds > 1 {
+					t.Fatal("requested another model response after the terminal receipt")
+				}
+				return Message{ToolCalls: []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(tc.args)}}}, nil
+			})
+			engine := NewEngine(provider, executor, "")
+			if err := engine.Turn(context.Background(), tc.prompt, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			history := engine.Messages()
+			reply, evidence := history[len(history)-1], history[len(history)-2]
+			if reply.Role != "assistant" || !strings.Contains(reply.Content, tc.message) {
+				t.Fatalf("missing final receipt message: %q", reply.Content)
+			}
+			if evidence.Role != "tool" || !json.Valid([]byte(evidence.Content)) || !strings.Contains(evidence.Content, `"HazardsCount":2049`) || len(evidence.Content) > 2048 {
+				t.Fatal("oversized or incomplete robot evidence in next turn's history")
+			}
+		})
+	}
+}
+
+func TestFailedSearchOnlyFinishesMatchingRequest(t *testing.T) {
+	call := ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"find_active","query":"pile of boxes"}`)}
+	for _, prompt := range []string{"Find the chair", "Find the pile of boxes and tell me why the last search failed", "Go to the pile of boxes"} {
+		if standaloneRobotAnswer(prompt, call, "failed: No safe heading.", "") != "" {
+			t.Fatalf("ended %q early", prompt)
+		}
+	}
+}

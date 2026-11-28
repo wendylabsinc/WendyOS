@@ -69,7 +69,7 @@ func TestPassiveLocalizationConfirmsMeasuredUniquePoseWithoutCommands(t *testing
 		}
 	}()
 	result := r.LocalizeCommand(ctx, input)
-	if result.State != "completed" || !result.Snapshot.Aligned || result.Snapshot.Frame != input.Frame || math.Abs(result.Snapshot.X-2.1) > .15 || math.Abs(result.Snapshot.Z+3.2) > .15 {
+	if result.State != "completed" || !result.Snapshot.Aligned || result.Snapshot.Frame != input.Frame || math.Abs(result.Snapshot.X-2.1) > .15 || math.Abs(result.Snapshot.Z+3.2) > .15 || math.Abs(math.Remainder(result.Snapshot.Yaw-.7, 2*math.Pi)) > .10 {
 		t.Fatalf("%+v", result)
 	}
 	r.mu.Lock()

@@ -15,6 +15,7 @@ import (
 type siteLookTurn struct {
 	origin                         sitenav.Point
 	startYaw, targetYaw, direction float64
+	speed                          float64
 	progressYaw                    float64
 	progressAt                     time.Time
 }
@@ -28,9 +29,16 @@ const lookAngle = 2 * math.Pi / LocalizationTurnCount
 // Use the navigation turning rate. The previous 0.5 rad/s look rate was
 // rejected on hardware; stop at the bounded angle instead of tapering.
 const lookSpeed = sitenav.TurningSpeed
+const localizationTurnSpeed = 1.0
 
 // Cover the 500ms MOVE lease, braking at 1 rad/s² and 0.05rad tolerance.
 const lookStopMargin = sitenav.TurnStoppingAngle
+
+// Clearance must cover the command lease and braking from the commanded rate.
+// The odometry overshoot rejection remains independent of this larger sweep.
+func turnClearanceAngle(speed float64) float64 {
+	return speed*.5 + speed*speed/2 + .05
+}
 
 func (r *SiteRobot) Look(sequence uint64, direction int) error {
 	r.mu.Lock()
@@ -43,10 +51,20 @@ func (r *SiteRobot) Look(sequence uint64, direction int) error {
 }
 
 func (r *SiteRobot) lookLocked(direction int) error {
-	return r.lookAngleLocked(direction, lookAngle)
+	return r.lookAngleLocked(direction, lookAngle, lookSpeed)
 }
 
-func (r *SiteRobot) lookAngleLocked(direction int, angle float64) error {
+func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure) sitenav.Grid {
+	if r.strictMeasuredFloor {
+		// Search may leave the enabled starting footprint's LiDAR blind spot,
+		// but may not turn into unobserved floor outside that fixed footprint.
+		// Object approach keeps its separate, fully measured navigation policy.
+		return r.observed.Grid.WithDeparture(departure)
+	}
+	return r.navigationGridLocked(departure)
+}
+
+func (r *SiteRobot) lookAngleLocked(direction int, angle, speed float64) error {
 	if r.moving || r.stopUnconfirmed {
 		if err := r.stopLocked(); err != nil {
 			return err
@@ -59,22 +77,23 @@ func (r *SiteRobot) lookAngleLocked(direction int, angle float64) error {
 	if r.closed || r.ctx.Err() != nil || now.Sub(r.heartbeat) > 600*time.Millisecond {
 		return ErrOperatorLease
 	}
-	if err := r.observed.Ready(now); err != nil {
-		return fmt.Errorf("%w: %v", ErrObservationUnavailable, err)
+	if err := r.discoveryReadinessLocked(now); err != nil {
+		return err
 	}
 	p := r.observed.Pose
 	var departure *sitenav.Departure
 	if r.underBodyAllowance {
 		departure = &sitenav.Departure{Position: p.Position, Yaw: p.Yaw}
 	}
+	clearance := turnClearanceAngle(speed)
 	if direction == 0 {
 		direction = 1
-		if !r.navigationGridLocked(departure).Turn(p.Position, p.Yaw, p.Yaw+angle+lookStopMargin) {
+		if !r.lookGridLocked(departure).Turn(p.Position, p.Yaw, p.Yaw+angle+clearance) {
 			direction = -1
 		}
 	}
 	target := p.Yaw + float64(direction)*angle
-	if !r.navigationGridLocked(departure).Turn(p.Position, p.Yaw, target+float64(direction)*lookStopMargin) {
+	if !r.lookGridLocked(departure).Turn(p.Position, p.Yaw, target+float64(direction)*clearance) {
 		if r.allowUnobservedFloor && !r.strictMeasuredFloor {
 			return fmt.Errorf("%w: An obstacle or drop overlaps Go2's body during this turn.", ErrDiscoveryBlocked)
 		}
@@ -83,7 +102,7 @@ func (r *SiteRobot) lookAngleLocked(direction int, angle float64) error {
 	r.clearMotionFailureLocked()
 	r.lookState = 1
 	r.lookDirection = direction
-	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), progressYaw: p.Yaw, progressAt: now}
+	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now}
 	r.departure = departure
 	r.route = nil
 	r.preview = nil
@@ -121,7 +140,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		turn.progressYaw = p.Yaw
 		turn.progressAt = now
 	}
-	if !r.navigationGridLocked(r.departure).Turn(p.Position, p.Yaw, p.Yaw+turn.direction*(remaining+lookStopMargin)) {
+	if !r.lookGridLocked(r.departure).Turn(p.Position, p.Yaw, p.Yaw+turn.direction*(remaining+turnClearanceAngle(turn.speed))) {
 		r.message = "Look turn stopped: the scan marks an obstacle or drop in the turning footprint."
 		if !r.allowUnobservedFloor || r.strictMeasuredFloor {
 			r.message = "Look turn stopped: the scan marks blocked or unobserved floor in the turning footprint."
@@ -129,7 +148,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		r.stopForObservationLossLocked()
 		return
 	}
-	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, turn.direction*lookSpeed); err != nil {
+	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, turn.direction*turn.speed); err != nil {
 		r.message = siteCommandFailure("Look turn command", err)
 		r.stopLocked()
 	}

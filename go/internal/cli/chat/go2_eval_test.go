@@ -69,6 +69,7 @@ type go2EvalExpect struct {
 type go2EvalCase struct {
 	ID          string        `json:"id"`
 	Description string        `json:"description"`
+	Memory      string        `json:"memory,omitempty"`
 	Initial     go2EvalState  `json:"initial"`
 	Fault       string        `json:"fault"`
 	Turns       []go2EvalTurn `json:"turns"`
@@ -559,9 +560,15 @@ func runGo2Eval(t *testing.T, realModel bool) {
 				defer hp.client.CloseIdleConnections()
 			}
 			dir := t.TempDir()
-			engine, e := sessionEngine(provider, &ProfileTools{Base: sim, Profile: profile}, SessionOptions{Profile: profile, Config: Config{Provider: "local", Model: model}, Workspace: dir, MemoryDirectory: filepath.Join(dir, "memory"), Device: "simulated-go2", NoMemory: true})
+			engine, e := sessionEngine(provider, &ProfileTools{Base: sim, Profile: profile}, SessionOptions{Profile: profile, Config: Config{Provider: "local", Model: model}, Workspace: dir, MemoryDirectory: filepath.Join(dir, "memory"), Device: "simulated-go2", NoMemory: c.Memory == ""})
 			if e != nil {
 				t.Fatal(e)
+			}
+			if c.Memory != "" {
+				_, e = engine.memory.store.Save(context.Background(), MemoryInput{Scope: "workspace", Kind: "preference", Title: "Go2 room search", Content: c.Memory, Evidence: "Operator preference from the test fixture."})
+				if e != nil {
+					t.Fatal(e)
+				}
 			}
 			engine.maxRounds = 16
 			timeout := 20 * time.Second

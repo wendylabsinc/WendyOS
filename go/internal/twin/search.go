@@ -6,15 +6,50 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 // Fresh observations may resolve an ambiguous final view, but an exhausted
 // search must not spend the rest of its five-minute budget standing still.
 const localizationFinalObservationWindow = 10 * time.Second
+const localizationBlockedObservationWindow = 30 * time.Second
+const localizationBlockedViewLimit = 90 * time.Second
+
+// Count new surfaces against the last meaningful gain. Small oscillations in
+// the size of an accumulated scan do not extend a stationary search.
+type blockedLocalizationView struct {
+	deadline, limit time.Time
+	surfaces, views int
+	reason          string
+}
+
+func (v *blockedLocalizationView) start(now time.Time, reason string, report twinrobot.SiteFusionReport) {
+	if !v.deadline.IsZero() {
+		return
+	}
+	*v = blockedLocalizationView{deadline: now.Add(localizationBlockedObservationWindow), limit: now.Add(localizationBlockedViewLimit),
+		surfaces: report.Accepted, views: report.Tracking.IndependentViews, reason: reason}
+}
+
+func (v *blockedLocalizationView) observe(now time.Time, report twinrobot.SiteFusionReport) {
+	if v.deadline.IsZero() || !now.Before(v.deadline) || report.WaitingForObservations {
+		return
+	}
+	if report.Accepted < v.surfaces+max(8, v.surfaces/10) && report.Tracking.IndependentViews <= v.views {
+		return
+	}
+	v.surfaces = max(v.surfaces, report.Accepted)
+	v.views = max(v.views, report.Tracking.IndependentViews)
+	v.deadline = now.Add(localizationBlockedObservationWindow)
+	if v.limit.Before(v.deadline) {
+		v.deadline = v.limit
+	}
+}
 
 func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
 	var input twinrobot.SiteFusionRequest
@@ -51,6 +86,10 @@ func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
 	return nil
 }
 func (s *Server) search(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest) {
+	s.searchWithCamera(ctx, cancel, session, root, input, nil)
+}
+
+func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest, recheckCamera func(context.Context) *sitenav.VisualHint) {
 	defer cancel()
 	sequence := root
 	direction := 0
@@ -140,8 +179,21 @@ func (s *Server) search(ctx context.Context, cancel context.CancelFunc, session 
 		maxTurns--
 	}
 	var finalObservationDeadline time.Time
+	var blocked blockedLocalizationView
+	// Keep one camera check for a later translation or two completed scan turns.
+	// Early views can all face the same wall, even if the search later sees a doorway.
+	cameraRetries := 3
+	turnsSinceCamera := 0
+	translatedSinceCamera := false
+	retriedBlockedView := false
+	cameraUsedHere := false
+	blockedFailure := func() string {
+		return fmt.Sprintf("No clear viewpoint became available. %s. Reposition Go2 on clear floor facing a mapped corner or doorway, then retry. %s", strings.TrimSuffix(blocked.reason, "."), details())
+	}
+	var lastSensorLog time.Time
 searchLoop:
 	for turn := 0; turn <= maxTurns; {
+		var revision uint64
 		for {
 			if !wait() {
 				fail("Position search ended. " + details())
@@ -152,8 +204,18 @@ searchLoop:
 				fail(state.Message)
 				return
 			}
+			if !state.MeasurementsReady && time.Since(lastSensorLog) >= 5*time.Second {
+				lastSensorLog = time.Now()
+				lastMatchIssue = state.ReadinessMessage
+				ages, _ := json.Marshal(map[string]*float64{"poseArrivalAgeMS": state.PoseReceivedAgeMS, "poseCaptureAgeMS": state.PoseCaptureAgeMS, "scanAgeMS": state.ScanAgeMS})
+				log.Printf("localization waiting for measurements turn=%d arrivalTiming=%t ages=%s reason=%q", turn, state.UsingArrivalTiming, ages, state.ReadinessMessage)
+			}
 			if recoveringMotion && !state.MotionRecoveryAllowed {
 				fail("Discovery cannot resume automatically after control or Stop confirmation was lost.")
+				return
+			}
+			if !blocked.deadline.IsZero() && !time.Now().Before(blocked.deadline) {
+				fail(blockedFailure())
 				return
 			}
 			if !finalObservationDeadline.IsZero() && !time.Now().Before(finalObservationDeadline) {
@@ -162,6 +224,7 @@ searchLoop:
 			}
 			if state.MeasurementsReady && !state.Moving && !time.Now().Before(settledAfter) &&
 				(!waitingForScan || state.ScanReceivedUnixNanos > scanAfter) {
+				revision = state.ObservationRevision
 				waitingForScan = false
 				recoveringMotion = false
 				break
@@ -172,10 +235,21 @@ searchLoop:
 			return
 		}
 		phase("matching")
-		sequence++
-		report, err := session.robot.FuseLocalization(sequence, input)
-		// The initial camera hint is checked against fresh paired odometry by
-		// FuseLocalization. Never reuse that captured view after a search turn.
+		var report twinrobot.SiteFusionReport
+		var err error
+		// A new packet can clear a movement preflight without changing the wall
+		// evidence. Recheck clearance below even when registration can be skipped.
+		if !blocked.deadline.IsZero() && input.Visual == nil && lastReport != nil && !lastReport.WaitingForObservations && revision != 0 && revision == lastReport.ObservationRevision {
+			report = *lastReport
+		} else {
+			sequence++
+			report, err = session.robot.FuseLocalization(sequence, input)
+		}
+		if err == nil {
+			blocked.observe(time.Now(), report)
+		}
+		// Each verified camera pair belongs to one settled pose and fusion call.
+		cameraUsedHere = cameraUsedHere || report.VisualUsed
 		input.Visual = nil
 		if err != nil {
 			lastMatchIssue = err.Error()
@@ -186,7 +260,11 @@ searchLoop:
 			lastMatchIssue = ""
 			lastReport = &report
 			if report.Message != "" {
-				lastReason = report.Message
+				if !report.WaitingForObservations {
+					lastReason = report.Message
+				} else {
+					lastMatchIssue = report.Message
+				}
 			}
 		}
 		log.Printf("localization turn=%d candidates=%d accepted=%d rejected=%d reason=%q", turn, len(report.Candidates), report.Accepted, report.Rejected, details())
@@ -224,6 +302,37 @@ searchLoop:
 			awaitObservations(turn, report.Message, false)
 			continue
 		}
+		// Use LiDAR alone first at each new viewpoint. Only an unresolved match
+		// warrants another camera pair. Never carry an old hint across motion.
+		blockedRetry := !blocked.deadline.IsZero() && !retriedBlockedView && !cameraUsedHere
+		newView := translatedSinceCamera || turnsSinceCamera > 0
+		plausibleView := newView && slices.ContainsFunc(report.Tracking.Fits, func(fit sitenav.RegistrationFit) bool { return fit.Plausible || fit.Valid })
+		earlyRetry := cameraRetries > 1 && (plausibleView || blockedRetry)
+		reservedRetry := cameraRetries == 1 && plausibleView && (translatedSinceCamera || turnsSinceCamera >= 2)
+		if recheckCamera != nil && err == nil && (earlyRetry || reservedRetry) {
+			cameraRetries--
+			turnsSinceCamera = 0
+			translatedSinceCamera = false
+			if blockedRetry {
+				retriedBlockedView = true
+			}
+			deadline := time.Now().Add(25 * time.Second)
+			for _, limit := range []time.Time{blocked.deadline, finalObservationDeadline} {
+				if !limit.IsZero() && limit.Before(deadline) {
+					deadline = limit
+				}
+			}
+			attempt, end := context.WithDeadline(ctx, deadline)
+			input.Visual = recheckCamera(attempt)
+			end()
+			// Both the scan and any shorter observation deadline can change while
+			// waiting for camera frames. Recheck them even if verification failed.
+			continue
+		}
+		if !blocked.deadline.IsZero() && !time.Now().Before(blocked.deadline) {
+			fail(blockedFailure())
+			return
+		}
 		// Translation and turn budgets are independent. Started translations
 		// count even when aborted, because they may already have moved the robot.
 		// Exhausting them must not discard the remaining permitted headings.
@@ -250,6 +359,7 @@ searchLoop:
 			}
 			if err == nil {
 				moves++
+				blocked = blockedLocalizationView{}
 				phase("advancing")
 				session.searchMu.Lock()
 				if session.searchRoot == root {
@@ -276,6 +386,8 @@ searchLoop:
 						return
 					}
 					if state.DiscoveryState == 2 && !state.Moving {
+						translatedSinceCamera = true
+						cameraUsedHere = false
 						break
 					}
 				}
@@ -299,6 +411,9 @@ searchLoop:
 		phase("turning")
 		sequence++
 		if err = session.robot.Look(sequence, direction); err != nil {
+			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) || blockedHeadings[turn] && errors.Is(err, twinrobot.ErrObservationUnavailable) {
+				blocked.start(time.Now(), err.Error(), report)
+			}
 			if errors.Is(err, twinrobot.ErrObservationUnavailable) || errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
 				awaitObservations(turn, err.Error(), input.Explore)
 				continue
@@ -313,6 +428,7 @@ searchLoop:
 		}
 		session.searchMu.Unlock()
 		turn++
+		blocked = blockedLocalizationView{}
 		for {
 			if !wait() {
 				fail("Position search ended. " + details())
@@ -330,6 +446,8 @@ searchLoop:
 				return
 			}
 			if state.LookState == 2 && !state.Moving {
+				turnsSinceCamera++
+				cameraUsedHere = false
 				if direction == 0 && (state.LookDirection == 1 || state.LookDirection == -1) {
 					direction = state.LookDirection
 				}

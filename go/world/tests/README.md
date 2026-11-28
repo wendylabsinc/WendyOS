@@ -1,5 +1,8 @@
 # World verification tests
 
+For selectable Go2, IP-camera and ESP32 SensorLink contracts and simulated build
+updates, use the [simulation development suite](../simlab/README.md).
+
 Run deterministic Python checks from `go/world`:
 
 ```sh

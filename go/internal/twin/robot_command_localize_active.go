@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 const activeLocalizationLimit = 5 * time.Minute
@@ -164,14 +165,26 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 
 func (s *Server) runActiveLocalization(ctx context.Context, cancel context.CancelFunc, session *robotSession, q robotCommandRequest, root uint64, input twinrobot.SiteFusionRequest, owner activeSearchOwner) {
 	defer cancel()
-	input.Visual = s.initialLocalizationCamera(ctx, session, q, input.Frame, owner)
+	var received bool
+	input.Visual, received = s.matchLocalizationCamera(ctx, session, q, input.Frame, owner)
+	var camera func(context.Context) *sitenav.VisualHint
+	if received {
+		camera = func(attempt context.Context) *sitenav.VisualHint {
+			if !received {
+				return nil
+			}
+			var hint *sitenav.VisualHint
+			hint, received = s.matchLocalizationCamera(attempt, session, q, input.Frame, owner)
+			return hint
+		}
+	}
 	// Search's cancel-on-completion applies only to its loop. Its separate owner
 	// remains valid long enough to confirm the unique, corroborated candidate.
 	searchContext, cancelSearch := context.WithCancel(ctx)
 	defer cancelSearch()
 	job := &robotSession{robot: &ownedLocalizationRobot{robotControl: session.robot, activeSearchOwner: owner}, serial: session.serial, searchRoot: 1, searchState: "searching", searchPhase: "matching"}
 	done := make(chan struct{})
-	go func() { defer close(done); s.search(searchContext, cancelSearch, job, 1, input) }()
+	go func() { defer close(done); s.searchWithCamera(searchContext, cancelSearch, job, 1, input, camera) }()
 	progress := time.NewTicker(500 * time.Millisecond)
 	defer progress.Stop()
 	for {
@@ -180,13 +193,17 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 			job.searchMu.Lock()
 			message, phase, turns, moves := job.searchMessage, job.searchPhase, job.searchTurns, job.searchMoves
 			job.searchMu.Unlock()
+			cameraProgress := localizationCameraProgress(session, q.RequestID)
+			if cameraProgress != nil && (cameraProgress.State == "waiting" || cameraProgress.State == "matching") {
+				message, phase = cameraProgress.Message, "matching"
+			}
 			session.searchMu.Lock()
 			if session.searchRoot == root {
 				session.searchMessage, session.searchPhase = message, phase
 				session.searchTurns, session.searchMoves = turns, moves
 			}
 			session.searchMu.Unlock()
-			updateActiveReceipt(session, q, twinrobot.CommandResult{LocalizationCamera: localizationCameraProgress(session, q.RequestID), State: "running", Message: activeLocalizationProgress(ctx, message, turns, moves), Snapshot: session.robot.Status()})
+			updateActiveReceipt(session, q, twinrobot.CommandResult{LocalizationCamera: cameraProgress, State: "running", Message: activeLocalizationProgress(ctx, message, turns, moves), Snapshot: session.robot.Status()})
 		case <-done:
 			result := s.concludeActiveLocalization(ctx, job, input, owner)
 			owner.Close()
@@ -199,7 +216,7 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 }
 
 func activeLocalizationProgress(ctx context.Context, message string, turns, moves int) string {
-	text := fmt.Sprintf("Movement-assisted localization: %s (%d turns, %d viewpoint moves).", message, turns, moves)
+	text := fmt.Sprintf("Movement-assisted localization: %s · Commands started (turns %d, viewpoint moves %d).", message, turns, moves)
 	if deadline, ok := ctx.Deadline(); ok {
 		// Update a stationary wait every thirty seconds without flooding chat on
 		// every receipt poll. This is an upper bound, never a renewed deadline.

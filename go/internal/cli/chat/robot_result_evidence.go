@@ -1,6 +1,74 @@
 package chat
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Only complete a standalone alignment request. Diagnosis, conditional
+// requests and compound goals still need a model turn with the full evidence.
+var standaloneAlignment = regexp.MustCompile(`^(?:(?:can|could) you )?(?:please )?(?:align|locali[sz]e)(?: (?:the go2|my go2|go2|the robot|my robot|yourself|it))?(?: (?:with motion|without moving))?[.!?]?$`)
+
+var turnDriftFailure = regexp.MustCompile(`^Discovery stopped: turn position drift ([0-9]+\.[0-9]{3}) m exceeds ([0-9]+\.[0-9]{3}) m \(rotation -?[0-9]+\.[0-9]{3}/[0-9]+\.[0-9]{3} rad; odometry epoch [0-9]+\)\.$`)
+
+// Match only an already executed search. This check confers no motion authority.
+var standaloneFind = regexp.MustCompile(`^(?:please )?find ((?:the |an? )?([\pL\pN -]+))[.!]?$`)
+
+func standaloneRobotAnswer(prompt string, call ToolCall, outcome, raw string) string {
+	if call.Name != "robot_command" {
+		return ""
+	}
+	var args struct{ Action, Query string }
+	if json.Unmarshal(call.Arguments, &args) != nil {
+		return ""
+	}
+	text := strings.ToLower(strings.TrimSpace(prompt))
+	state, message, ok := strings.Cut(outcome, ": ")
+	if !ok || message == "" {
+		return ""
+	}
+	switch args.Action {
+	case "find_active":
+		match := standaloneFind.FindStringSubmatch(text)
+		if state == "failed" && match != nil {
+			query := strings.ToLower(strings.TrimSpace(args.Query))
+			if query == match[1] || query == match[2] {
+				return "Search failed. " + message
+			}
+		}
+	case "localize", "localize_active":
+		if !standaloneAlignment.MatchString(text) {
+			return ""
+		}
+		if state == "failed" {
+			return alignmentFailureAnswer(message)
+		}
+		if state == "completed" {
+			var receipt struct{ Snapshot struct{ Aligned bool } }
+			if json.Unmarshal([]byte(raw), &receipt) == nil && receipt.Snapshot.Aligned {
+				return message
+			}
+		}
+	}
+	return ""
+}
+
+func alignmentFailureAnswer(reason string) string {
+	if drift := turnDriftFailure.FindStringSubmatch(reason); drift != nil {
+		measured, err1 := strconv.ParseFloat(drift[1], 64)
+		limit, err2 := strconv.ParseFloat(drift[2], 64)
+		if err1 == nil && err2 == nil {
+			return fmt.Sprintf("Alignment failed. During the turn the controller measured %.1f cm of position drift, above its %.1f cm limit.", 100*measured, 100*limit)
+		}
+	}
+	reason = strings.Replace(reason,
+		"Only parallel surface directions match. A second direction or a verified camera match is needed.",
+		"Several positions along the same wall fit the scan. A corner with two mapped wall directions or a verified camera match could distinguish them.", 1)
+	return "Alignment failed. " + reason
+}
 
 // Shape only the model-facing copy. The transcript's raw tool result and the
 // controller's cached receipts retain every original field unchanged.
@@ -61,6 +129,17 @@ func splitRobotSnapshotEvidence(body map[string]json.RawMessage, includeCurrent 
 	var snapshot map[string]json.RawMessage
 	if json.Unmarshal(body["snapshot"], &snapshot) != nil || snapshot == nil {
 		return current, history
+	}
+	// Large coordinate arrays can exhaust the model's tool-result budget.
+	// Preserve the original geometry in the raw receipt.
+	for _, field := range []string{"Hazards", "Route"} {
+		if raw := snapshot[field]; len(raw) > 1024 {
+			var points []json.RawMessage
+			if json.Unmarshal(raw, &points) == nil {
+				delete(snapshot, field)
+				snapshot[field+"Count"] = json.RawMessage(strconv.Itoa(len(points)))
+			}
+		}
 	}
 	for _, key := range robotHistoricalFields {
 		if value, exists := snapshot[key]; exists {

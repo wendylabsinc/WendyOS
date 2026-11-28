@@ -870,7 +870,7 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 	s.LookState = r.lookState
 	s.DiscoveryState = r.discoveryState
 	s.LookDirection = r.lookDirection
-	s.ObservationRevision = r.observed.Surfaces.Fingerprint()
+	s.ObservationRevision = r.observed.LocalizationRevision()
 	if !r.observed.CloudAt.IsZero() {
 		s.ScanReceivedUnixNanos = r.observed.CloudAt.UnixNano()
 	}

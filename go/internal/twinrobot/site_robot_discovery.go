@@ -25,17 +25,18 @@ const discoveryMargin = .10 // 6 cm lateral drift plus the footprint swept by 0.
 var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoint")
 
 type discoveryMove struct {
-	origin, target                        sitenav.Point
-	yaw, progress                         float64
-	progressAt                            time.Time
-	epoch                                 uint64
-	relative                              bool
-	turning                               bool
-	startYaw, turnDirection, turnProgress float64
-	turnStopping, turnPulse               bool
-	turnStopAt, turnSampleAt              time.Time
-	turnSampleYaw                         float64
-	turnSamplePosition                    sitenav.Point
+	origin, target           sitenav.Point
+	yaw, progress            float64
+	progressAt               time.Time
+	epoch                    uint64
+	relative                 bool
+	turning                  bool
+	turnSpeed                float64
+	startYaw, turnDirection  float64
+	turnStopping, turnPulse  bool
+	turnStopAt, turnSampleAt time.Time
+	turnSampleYaw            float64
+	turnSamplePosition       sitenav.Point
 }
 
 type discoveryHistory struct {
@@ -54,10 +55,21 @@ func (r *SiteRobot) DiscoveryStep(sequence, root uint64) error {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.discoveryStepLocked(root)
+	return r.discoveryStepLocked(root, lookSpeed)
 }
 
-func (r *SiteRobot) discoveryStepLocked(root uint64) error {
+// A fresh scan with insufficient floor can still support stationary localization.
+func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
+	if err := r.observed.MeasurementsReady(now); err != nil {
+		return fmt.Errorf("%w: %v", ErrObservationUnavailable, err)
+	}
+	if r.observed.FloorFault != "" {
+		return fmt.Errorf("%w: %s", ErrDiscoveryBlocked, r.observed.FloorFault)
+	}
+	return nil
+}
+
+func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64) error {
 	if r.moving || r.stopUnconfirmed {
 		return errors.New("Stop Go2 before gathering another viewpoint.")
 	}
@@ -65,8 +77,8 @@ func (r *SiteRobot) discoveryStepLocked(root uint64) error {
 	if r.closed || r.ctx.Err() != nil || now.Sub(r.heartbeat) > 600*time.Millisecond {
 		return ErrOperatorLease
 	}
-	if err := r.observed.Ready(now); err != nil {
-		return fmt.Errorf("%w: %v", ErrObservationUnavailable, err)
+	if err := r.discoveryReadinessLocked(now); err != nil {
+		return err
 	}
 	p := r.observed.Pose
 	if r.discoveryHistory.root != root || len(r.discoveryHistory.visited) == 0 {
@@ -83,7 +95,7 @@ func (r *SiteRobot) discoveryStepLocked(root uint64) error {
 	if r.underBodyAllowance {
 		departure = &sitenav.Departure{Position: p.Position, Yaw: p.Yaw}
 	}
-	move, err := planDiscoveryView(r.observed.Grid.WithDeparture(departure), p, *history)
+	move, err := planDiscoveryView(r.observed.Grid.WithDeparture(departure), p, *history, turnSpeed)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrDiscoveryBlocked, err)
 	}
@@ -105,11 +117,11 @@ func (r *SiteRobot) discoveryStepLocked(root uint64) error {
 // viewpoint needs separation from earlier samples, not an exact forward target.
 // Use the same swept-body geometry as waypoint navigation, without requiring a
 // site alignment or permitting the general unobserved-floor navigation policy.
-func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory) (*discoveryMove, error) {
+func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64) (*discoveryMove, error) {
 	var lastErr error
 	for _, angle := range []float64{0, math.Pi / 6, -math.Pi / 6, math.Pi / 3, -math.Pi / 3, math.Pi / 2, -math.Pi / 2} {
 		yaw := pose.Yaw + angle
-		if angle != 0 && !grid.TurnWithMargin(pose.Position, pose.Yaw, yaw+math.Copysign(lookStopMargin, angle), discoveryMargin) {
+		if angle != 0 && !grid.TurnWithMargin(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(turnSpeed), angle), discoveryMargin) {
 			continue
 		}
 		for _, distance := range []float64{discoveryDistance, .6, .3} {
@@ -130,8 +142,8 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 				lastErr = err
 				continue
 			}
-			return &discoveryMove{origin: pose.Position, target: target, yaw: yaw, turning: angle != 0,
-				startYaw: pose.Yaw, turnDirection: math.Copysign(1, angle), turnProgress: pose.Yaw}, nil
+			return &discoveryMove{origin: pose.Position, target: target, yaw: yaw, turning: angle != 0, turnSpeed: turnSpeed,
+				startYaw: pose.Yaw, turnDirection: math.Copysign(1, angle)}, nil
 		}
 	}
 	if lastErr == nil {
@@ -196,13 +208,10 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	if move.relative {
 		operation = "Forward movement"
 	}
-	if now.Sub(r.started) > 12*time.Second || now.Sub(move.progressAt) > 2*time.Second || move.epoch != r.poseEpoch {
+	if now.Sub(r.started) > 12*time.Second || move.epoch != r.poseEpoch {
 		var faults []string
 		if now.Sub(r.started) > 12*time.Second {
 			faults = append(faults, fmt.Sprintf("movement elapsed %.2f s exceeds 12.00 s", now.Sub(r.started).Seconds()))
-		}
-		if now.Sub(move.progressAt) > 2*time.Second {
-			faults = append(faults, fmt.Sprintf("no progress for %.2f s exceeds 2.00 s", now.Sub(move.progressAt).Seconds()))
 		}
 		if move.epoch != r.poseEpoch {
 			faults = append(faults, fmt.Sprintf("odometry epoch changed from %d to %d", move.epoch, r.poseEpoch))
@@ -240,6 +249,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
+	if r.stopForDiscoveryStallLocked(now, progress, distance) {
+		return
+	}
 	if progress >= distance-.025 {
 		r.discoveryState = 2
 		if move.relative {
@@ -253,9 +265,6 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		}
 		return
 	}
-	if progress-move.progress >= .025 {
-		move.progress, move.progressAt = progress, now
-	}
 	if err := discoveryClearanceErrorAtSpeed(r.observed.Grid.WithDeparture(r.departure), p.Position, move.target, p.Yaw, discoveryMoveSpeed(move), p.Yaw); err != nil {
 		r.message = operation + " stopped: " + err.Error()
 		r.stopForObservationLossLocked()
@@ -265,6 +274,36 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.message = siteCommandFailure(operation, err)
 		r.stopLocked()
 	}
+}
+
+// Credit measured progress toward the goal before checking the stall deadline.
+// Braking and settling can produce the latest useful yaw measurement. Resending
+// a command, replaying a pose or rocking across the same angle cannot buy time.
+func (r *SiteRobot) stopForDiscoveryStallLocked(now time.Time, progress, target float64) bool {
+	move, pose := r.discoveryMove, r.observed.Pose
+	measured := math.Min(progress, target)
+	afterStop := !move.turnStopping || (pose.Captured.After(move.turnStopAt) && pose.Received.After(move.turnStopAt))
+	if afterStop && pose.Captured.After(move.progressAt) && !pose.Captured.After(now) && measured-move.progress >= .025 {
+		move.progress, move.progressAt = measured, pose.Captured
+	}
+	stalled := now.Sub(move.progressAt)
+	if stalled <= 2*time.Second {
+		return false
+	}
+	operation := "Discovery"
+	if move.relative {
+		operation = "Forward movement"
+	}
+	phase := fmt.Sprintf("advancing, forward progress %.3f/%.3f m", progress, target)
+	if move.turning {
+		phase = fmt.Sprintf("turning, rotation %.3f/%.3f rad", progress, target)
+		if move.turnStopping {
+			phase = fmt.Sprintf("waiting for fresh stationary odometry after Stop, rotation %.3f/%.3f rad", progress, target)
+		}
+	}
+	r.message = fmt.Sprintf("%s stopped: no progress for %.2f s exceeds 2.00 s (%s).", operation, stalled.Seconds(), phase)
+	r.stopLocked()
+	return true
 }
 
 // Finish the selected heading before translating. The initial departure
@@ -296,6 +335,9 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 	if remaining*move.turnDirection < -.1 {
 		r.message = fmt.Sprintf("Discovery stopped: viewpoint turn overshot by %.3f rad (maximum 0.100 rad).", math.Abs(remaining))
 		r.stopLocked()
+		return
+	}
+	if r.stopForDiscoveryStallLocked(now, progress, angle) {
 		return
 	}
 	if move.turnStopping {
@@ -335,7 +377,7 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 			}
 			move.origin, move.target, move.yaw = pose.Position, target, pose.Yaw
 			move.turning, move.turnStopping = false, false
-			move.progressAt = now
+			move.progress, move.progressAt = 0, now
 			return
 		}
 		// A conservative brake can stop short. Advance for one controller
@@ -344,7 +386,7 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 		move.turnSampleAt = time.Time{}
 	} else {
 		age := math.Max(now.Sub(pose.Captured).Seconds(), now.Sub(pose.Received).Seconds())
-		brake := .04 + lookSpeed*(math.Max(0, age)+.1)
+		brake := .04 + move.turnSpeed*(math.Max(0, age)+.1)
 		if remaining*move.turnDirection <= brake || move.turnPulse {
 			if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
 				r.message = siteCommandFailure("Discovery turn stop", err)
@@ -359,16 +401,13 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 			return
 		}
 	}
-	if math.Abs(math.Remainder(pose.Yaw-move.turnProgress, 2*math.Pi)) >= .025 {
-		move.turnProgress, move.progressAt = pose.Yaw, now
-	}
 	grid := r.observed.Grid.WithDeparture(r.departure)
-	if !grid.TurnWithMargin(pose.Position, pose.Yaw, move.yaw+move.turnDirection*lookStopMargin, discoveryMargin) {
+	if !grid.TurnWithMargin(pose.Position, pose.Yaw, move.yaw+move.turnDirection*turnClearanceAngle(move.turnSpeed), discoveryMargin) {
 		r.message = "Discovery stopped: blocked or unobserved floor in the viewpoint turn."
 		r.stopForObservationLossLocked()
 		return
 	}
-	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, move.turnDirection*lookSpeed); err != nil {
+	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, move.turnDirection*move.turnSpeed); err != nil {
 		r.message = siteCommandFailure("Discovery turn", err)
 		r.stopLocked()
 	}

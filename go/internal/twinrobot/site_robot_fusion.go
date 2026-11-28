@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
+	"os"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -22,12 +24,48 @@ type SiteScanPoint struct {
 	X, Y, Z float64
 	Class   int
 }
+
+// ScanAgeMS uses the accepted scan clock. With arrival timing, scan-to-pose
+// skew compares receipt times because the firmware rounds scan capture times.
+type LocalizationSampleTiming struct {
+	PoseArrivalAgeMS *float64 `json:"poseArrivalAgeMS"`
+	PoseCaptureAgeMS *float64 `json:"poseCaptureAgeMS"`
+	ScanAgeMS        *float64 `json:"scanAgeMS"`
+	ScanMinusPoseMS  *float64 `json:"scanMinusLatestPoseMS"`
+	ArrivalTiming    bool     `json:"arrivalTiming"`
+}
+
+func localizationSampleTiming(p sitenav.Pose, scan time.Time, arrival bool, now time.Time) LocalizationSampleTiming {
+	pose := p.Captured
+	if arrival {
+		pose = p.Received
+	}
+	var skew *float64
+	if !scan.IsZero() {
+		skew = observationAgeMS(pose, scan)
+	}
+	return LocalizationSampleTiming{
+		PoseArrivalAgeMS: observationAgeMS(p.Received, now),
+		PoseCaptureAgeMS: observationAgeMS(p.Captured, now),
+		ScanAgeMS:        observationAgeMS(scan, now),
+		ScanMinusPoseMS:  skew,
+		ArrivalTiming:    arrival,
+	}
+}
+
+type LocalizationMatchTiming struct {
+	Before         LocalizationSampleTiming  `json:"before"`
+	After          *LocalizationSampleTiming `json:"after,omitempty"`
+	RegistrationMS *float64                  `json:"registrationMS,omitempty"`
+}
+
 type SiteFusionReport struct {
-	Message                string                 `json:"message"`
-	Candidates             []SiteRobotCandidate   `json:"candidates"`
-	Tracking               sitenav.TrackingResult `json:"tracking"`
-	Overlay                []SiteScanPoint        `json:"overlay"`
-	Reference              []sitenav.Surface      `json:"reference"`
+	Timing                 *LocalizationMatchTiming `json:"timing,omitempty"`
+	Message                string                   `json:"message"`
+	Candidates             []SiteRobotCandidate     `json:"candidates"`
+	Tracking               sitenav.TrackingResult   `json:"tracking"`
+	Overlay                []SiteScanPoint          `json:"overlay"`
+	Reference              []sitenav.Surface        `json:"reference"`
 	Accepted, Rejected     int
 	VisualUsed             bool   `json:"visualUsed"`
 	WaitingForObservations bool   `json:"waitingForObservations"`
@@ -58,8 +96,7 @@ func (r *SiteRobot) fuseLocalization(sequence uint64, request SiteFusionRequest,
 	return r.fuseLocalizationOwned(sequence, request, passive, nil)
 }
 
-func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionRequest, passive *passiveLocalizationRequest, owner *LocalizationSearchOwner) (SiteFusionReport, error) {
-	var report SiteFusionReport
+func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionRequest, passive *passiveLocalizationRequest, owner *LocalizationSearchOwner) (report SiteFusionReport, err error) {
 	if len(request.Frame) == 0 || len(request.Frame) > 200 || len(request.Reference) > 3000 {
 		return report, errors.New("Invalid localization request.")
 	}
@@ -116,7 +153,19 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	if passive != nil {
 		measurementsReady, surfaceReady = r.observed.IdleMeasurementsReady, r.observed.IdleSurfaceReady
 	}
-	if err = measurementsReady(time.Now()); err != nil {
+	before := time.Now()
+	inputPose, inputScan, arrival := r.observed.Pose, r.observed.CloudAt, r.observed.UsingArrivalTime
+	timing := &LocalizationMatchTiming{Before: localizationSampleTiming(inputPose, inputScan, arrival, before)}
+	report.Timing = timing
+	defer func() {
+		// Readiness failures return a separate, empty candidate report.
+		report.Timing = timing
+		if owner != nil || os.Getenv("WENDY_LOCALIZATION_DIAGNOSTICS") == "1" {
+			data, _ := json.Marshal(timing)
+			log.Printf("localization timing frame=%q match=%d timing=%s reason=%q error=%v", request.Frame, sequence, data, report.Message, err)
+		}
+	}()
+	if err = measurementsReady(before); err != nil {
 		r.mu.Unlock()
 		return waitingForFusionObservations(err), nil
 	}
@@ -125,7 +174,7 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 		return report, err
 	}
 	pose, cloud, epoch := r.observed.Pose, r.observed.Surfaces, r.poseEpoch
-	report.ObservationRevision = cloud.Fingerprint()
+	report.ObservationRevision = r.observed.LocalizationRevision()
 	input := sitenav.RegistrationInput{Cloud: cloud, Pose: pose, ClearFloor: r.observed.Grid.ObservedClearFloor(), Reference: request.Reference}
 	input.Visual = pairedVisualHint(request.Visual, r.poseHistory, pose, time.Now())
 	report.VisualUsed = input.Visual != nil
@@ -146,12 +195,18 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	defer cancel()
 	stopRuntimeCancel := context.AfterFunc(r.ctx, cancel)
 	defer stopRuntimeCancel()
+	started := time.Now()
+	timing.Before = localizationSampleTiming(inputPose, inputScan, arrival, started)
 	fits, err := sitenav.RegisterSurfaces(ctx, model, input)
+	elapsedMS := time.Since(started).Seconds() * 1000
+	timing.RegistrationMS = &elapsedMS
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	after := localizationSampleTiming(r.observed.Pose, r.observed.CloudAt, r.observed.UsingArrivalTime, time.Now())
+	timing.After = &after
 	if err != nil {
 		return report, localizationMatchError(parent, r.ctx, err)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if owner != nil {
 		if err := owner.checkLocked(true); err != nil {
 			return report, err

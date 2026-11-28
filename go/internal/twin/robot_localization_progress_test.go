@@ -13,7 +13,7 @@ func TestActiveLocalizationProgressBoundsStationaryWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 44*time.Second)
 	defer cancel()
 	message := activeLocalizationProgress(ctx, "Only parallel surfaces match; floor coverage is incomplete.", 5, 0)
-	for _, want := range []string{"Only parallel surfaces", "floor coverage", "5 turns, 0 viewpoint moves", "At most 60 seconds"} {
+	for _, want := range []string{"Only parallel surfaces", "floor coverage", "Commands started (turns 5, viewpoint moves 0)", "At most 60 seconds"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("progress lost %q: %s", want, message)
 		}

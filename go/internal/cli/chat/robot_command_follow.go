@@ -64,11 +64,17 @@ func (t *robotCommandTools) ExecuteResult(ctx context.Context, call ToolCall) (r
 		interval = time.Second
 	}
 	lastMessage, failures := "", 0
-	for {
-		if receipt.Message != lastMessage {
-			emitRobotProgress(ctx, call, receipt.Message+" Esc cancels monitoring; the robot search continues until Stop or its bounded end.")
-			lastMessage = receipt.Message
+	reportProgress := func(message string) {
+		if message == "" {
+			message = "Waiting for " + activity + " progress."
 		}
+		if message != lastMessage {
+			emitRobotProgress(ctx, call, message+" Esc cancels monitoring. Use Stop to end the robot search.")
+			lastMessage = message
+		}
+	}
+	reportProgress(receipt.Message)
+	for {
 		timer := time.NewTimer(interval)
 		select {
 		case <-watch.Done():
@@ -87,17 +93,19 @@ func (t *robotCommandTools) ExecuteResult(ctx context.Context, call ToolCall) (r
 			if failures >= 3 || errors.Is(lookupErr, errRobotReceiptUnknown) {
 				return result, fmt.Errorf("could not confirm the %s outcome; no movement was restarted: %w", activity, lookupErr)
 			}
-			emitRobotProgress(ctx, call, "Robot receipt temporarily unavailable; retrying the same receipt without restarting movement.")
+			reportProgress("Robot receipt temporarily unavailable. Retrying the same receipt.")
 			continue
 		}
 		failures = 0
 		result = next
+		receipt = robotReceipt{}
 		if json.Unmarshal([]byte(result.Text), &receipt) != nil || receipt.State == "" {
 			return result, fmt.Errorf("invalid %s receipt; completion is unverified", activity)
 		}
 		if receipt.State != "running" {
 			return result, nil
 		}
+		reportProgress(receipt.Message)
 	}
 }
 

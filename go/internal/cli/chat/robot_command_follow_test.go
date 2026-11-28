@@ -90,6 +90,43 @@ func TestAlignmentFollowCancellationErrorsAndTerminalStates(t *testing.T) {
 	}
 }
 
+func TestRobotProgressRestoresPhaseAfterTemporaryReceiptFailure(t *testing.T) {
+	base := &engineTestExecutor{tools: []Tool{robotCommandTestTool()}}
+	base.run = func(_ context.Context, _ ToolCall) (string, error) {
+		switch len(base.calls) {
+		case 1, 4:
+			return `{"state":"running","message":"Matching current view"}`, nil
+		case 2, 3:
+			return "", errors.New("receipt temporarily unavailable")
+		case 5:
+			return `{"state":"running"}`, nil
+		default:
+			return `{"state":"failed","message":"Unable to align"}`, nil
+		}
+	}
+	tools := &robotCommandTools{base: base, followInterval: time.Millisecond}
+	var messages []string
+	ctx := context.WithValue(context.Background(), turnRuntimeKey{}, &turnRuntime{emit: func(e Event) {
+		messages = append(messages, e.Text)
+	}})
+	_, err := tools.ExecuteResult(ctx, ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Matching current view", "Robot receipt temporarily unavailable", "Matching current view", "Waiting for alignment progress"}
+	if len(messages) != len(want) {
+		t.Fatalf("progress = %q, want phases %q", messages, want)
+	}
+	for i, prefix := range want {
+		if !strings.HasPrefix(messages[i], prefix) || !strings.Contains(messages[i], "Esc cancels monitoring") || !strings.Contains(messages[i], "Stop") {
+			t.Errorf("progress %d = %q", i, messages[i])
+		}
+		if strings.Contains(messages[i], "seconds remain") {
+			t.Errorf("progress reported time without a controller estimate: %q", messages[i])
+		}
+	}
+}
+
 func TestAcknowledgedStopReconcilesOnlyMatchingRobot(t *testing.T) {
 	for _, stopTarget := range []string{"robot-a", "robot-b", ""} {
 		for _, state := range []string{"completed", "failed", "unknown"} {

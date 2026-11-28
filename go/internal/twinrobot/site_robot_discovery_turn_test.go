@@ -17,7 +17,8 @@ func discoveryTurnFixture(direction float64, now time.Time) (*SiteRobot, *robotC
 	start := direction * 3.05
 	target := start + direction*math.Pi/6
 	r.observed.Pose.Yaw = start
-	r.discoveryMove = &discoveryMove{origin: sitenav.Point{}, target: sitenav.Point{X: .4 * math.Cos(target), Y: .4 * math.Sin(target)}, yaw: target, turning: true, startYaw: start, turnDirection: direction, turnProgress: start, progressAt: now, epoch: r.poseEpoch}
+	r.discoveryMove = &discoveryMove{origin: sitenav.Point{}, target: sitenav.Point{X: .4 * math.Cos(target), Y: .4 * math.Sin(target)}, yaw: target, turning: true, startYaw: start, turnDirection: direction, progressAt: now, epoch: r.poseEpoch}
+	r.discoveryMove.turnSpeed = lookSpeed
 	r.discoveryHistory = discoveryHistory{visited: []sitenav.Point{{}}}
 	r.started, r.heartbeat = now, now
 	r.discoveryState, r.moving = 1, true
@@ -25,10 +26,18 @@ func discoveryTurnFixture(direction float64, now time.Time) (*SiteRobot, *robotC
 }
 
 func TestDiscoveryTurnBrakesAndSettlesWithDelayedJitteredOdometry(t *testing.T) {
+	for name, speed := range map[string]float64{"default": lookSpeed, "localization": localizationTurnSpeed} {
+		t.Run(name, func(t *testing.T) { checkDelayedDiscoveryTurn(t, speed) })
+	}
+}
+
+func checkDelayedDiscoveryTurn(t *testing.T, speed float64) {
+	t.Helper()
 	for _, direction := range []float64{-1, 1} {
 		for _, lag := range []time.Duration{0, 180 * time.Millisecond, 300 * time.Millisecond} {
 			start := time.Now()
 			r, commands := discoveryTurnFixture(direction, start)
+			r.discoveryMove.turnSpeed = speed
 			type sample struct {
 				at  time.Duration
 				yaw float64
@@ -76,7 +85,7 @@ func TestDiscoveryTurnBrakesAndSettlesWithDelayedJitteredOdometry(t *testing.T) 
 					advanced = true
 					break
 				}
-				if math.Abs(cmd.Yaw) != lookSpeed || cmd.Yaw*direction <= 0 {
+				if math.Abs(cmd.Yaw) != speed || cmd.Yaw*direction <= 0 {
 					t.Fatal("unsupported or reversed turn", cmd)
 				}
 				velocity = cmd.Yaw

@@ -120,6 +120,23 @@ func TestRobotStatusEvidencePrecedesModelAndStopKeepsApproval(t *testing.T) {
 	}
 }
 
+func TestRobotProgressShowsMonitoredAction(t *testing.T) {
+	m := newChatModel(context.Background(), UIOptions{})
+	for _, tc := range []struct {
+		call *ToolCall
+		want string
+	}{
+		{&ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"find_active"}`)}, "Following object search"},
+		{&ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active"}`)}, "Following robot alignment"},
+		{nil, "Following robot command"},
+	} {
+		m.handleEvent(Event{Type: "tool_progress", Call: tc.call, Text: "Waiting for the next view"})
+		if m.status != tc.want {
+			t.Errorf("progress status = %q, want %q", m.status, tc.want)
+		}
+	}
+}
+
 func TestExactStopInterruptsMonitoringQueue(t *testing.T) {
 	m := newChatModel(context.Background(), UIOptions{})
 	ctx, cancel := context.WithCancel(context.Background())

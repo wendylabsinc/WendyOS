@@ -46,6 +46,10 @@ func requestedObjectGoal(prompt string) (string, bool) {
 		return "", false
 	}
 	query := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(text[len(prefix):]), ".!"))
+	const roomScope = " in the room"
+	if prefix == "find " && len(query) > len(roomScope) && strings.EqualFold(query[len(query)-len(roomScope):], roomScope) {
+		query = strings.TrimSpace(query[:len(query)-len(roomScope)])
+	}
 	if simplePhysicalObject(query) == "" {
 		return "", false
 	}
@@ -88,6 +92,10 @@ func simplePhysicalObject(query string) string {
 // explicit motion restrictions defer to the model, which sees their scope.
 // Ordinary chat history must not silently turn off movement prerequisites.
 var stationaryInstruction = regexp.MustCompile(`(?i)\b(?:(?:do not|don't|don’t|never|without|no)\s+(?:\w+\s+){0,3}(?:move|moving|motion|movement|walk|walking|turn|turning|rotate|rotation)|(?:stay|remain|remaining|keep|stand)\s+(?:\w+\s+){0,3}(?:still|stationary|here|there|place|where you are)|(?:feet|foot)\s+(?:\w+\s+){0,2}planted|(?:ask|confirm|approval|permission)\s+(?:\w+\s+){0,4}(?:mov\w*|walk\w*|turn\w*))\b`)
+
+// A model may announce its next search in prose even when no tool was
+// called. A reminder asks it to resolve that promise, without dispatching.
+var activeSearchPromise = regexp.MustCompile(`(?im)(?:^|[.!]\s+)(?:i will|i'll|i’ll|i am going to) (?:now )?(?:search nearby|look around|(?:start|perform) an active search|call [\x60']?find_active)\b`)
 
 func automaticObjectSearchHistory(messages []Message) bool {
 	for _, message := range messages {
@@ -142,6 +150,35 @@ type robotFindWorkflow struct {
 	queued            *ToolCall
 	activeAttempted   bool
 	stopped           bool
+}
+
+// For a find-only request, a confirmed visual match completes the task.
+// Keep the model from interpreting it as a new request to approach.
+func confirmedFindOnlyMatch(query string, call ToolCall, result ToolResult) bool {
+	var args struct{ Action, Query, Serial string }
+	if result.RobotSerial == "" || json.Unmarshal(call.Arguments, &args) != nil ||
+		(args.Serial != "" && args.Serial != result.RobotSerial) || simplePhysicalObject(args.Query) != simplePhysicalObject(query) {
+		return false
+	}
+	switch call.Name {
+	case "robot_find_object":
+		var view struct {
+			Seen          bool
+			Query, Source string
+		}
+		return json.Unmarshal([]byte(result.Text), &view) == nil && view.Seen && view.Query == args.Query && view.Source == "go2_onboard_camera_local_ollama"
+	case "robot_command":
+		var receipt struct {
+			State  string
+			Search struct {
+				Query string
+				Seen  bool
+			} `json:"object_search"`
+		}
+		return args.Action == "find_active" && json.Unmarshal([]byte(result.Text), &receipt) == nil &&
+			receipt.State == "completed" && receipt.Search.Seen && receipt.Search.Query == args.Query
+	}
+	return false
 }
 
 func (f *robotFindWorkflow) nextCall(available []Tool, round int) (*ToolCall, error) {

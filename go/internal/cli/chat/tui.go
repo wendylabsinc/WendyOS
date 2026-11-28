@@ -90,10 +90,11 @@ func Run(ctx context.Context, opts UIOptions) error {
 }
 
 type chatEntry struct {
-	kind   string
-	title  string
-	text   string
-	memory *memoryDisplay
+	kind         string
+	title        string
+	text         string
+	memory       *memoryDisplay
+	progressCall string
 }
 
 type approvalRequest struct {
@@ -1030,8 +1031,22 @@ func (m *chatModel) handleEvent(event Event) {
 		m.appendEntry("result", "Result · "+name, event.Text)
 		m.status = "Thinking"
 	case "tool_progress":
-		m.appendEntry("notice", "Robot progress", event.Text)
-		m.status = "Following robot alignment"
+		entry := chatEntry{kind: "notice", title: "Robot progress", text: event.Text}
+		if event.Call != nil {
+			entry.progressCall = event.Call.ID
+		}
+		m.transcript = append(m.transcript, entry)
+		m.refreshTranscript()
+		m.status = "Following robot command"
+		var args struct{ Action string }
+		if event.Call != nil && event.Call.Name == "robot_command" && json.Unmarshal(event.Call.Arguments, &args) == nil {
+			switch args.Action {
+			case "find_active":
+				m.status = "Following object search"
+			case "localize_active":
+				m.status = "Following robot alignment"
+			}
+		}
 	case "robot_outcome":
 		m.appendEntry("notice", "Robot outcome", event.Text)
 		m.status = "Robot command finished"
@@ -1074,10 +1089,27 @@ func (m *chatModel) transcriptContent(width int) (string, []int) {
 		}
 	}
 	plain := lipgloss.NewStyle()
+	// Polls share one tool call. Keep its latest update in chronological order
+	// even when other commands or notices arrive between its polls.
+	latestProgress := make(map[string]int)
+	if !m.showToolDetails {
+		for i, entry := range m.transcript {
+			if entry.progressCall != "" {
+				latestProgress[entry.progressCall] = i
+			}
+		}
+	}
 	for i := 0; i < len(m.transcript); i++ {
 		entry := m.transcript[i]
-		if i > 0 {
+		if latest, exists := latestProgress[entry.progressCall]; exists && latest != i {
+			continue
+		}
+		if len(rows) > 0 {
 			appendBlock("", plain, false)
+		}
+		if !m.showToolDetails && entry.progressCall != "" {
+			appendBlock("Robot progress · "+chatSingleLine(entry.text), chatDim, false)
+			continue
 		}
 		if !m.showToolDetails && isActivityEntry(entry) {
 			end := i + 1

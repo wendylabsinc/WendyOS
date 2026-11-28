@@ -163,9 +163,10 @@ local. GStreamer must be installed on the computer running the CLI.
 `robot_find_object` uses a fresh Go2 snapshot and an installed vision model in
 Ollama on the robot gateway's loopback port 11434. This tool returns text and
 bounding-box evidence to chat; it does not send the image to the chat provider.
-It does not download models or move the robot. “Find the blue chair and go to
-it” first finds the object, then uses `robot_command` with `go_to_object` only
-when the result supplies a navigable evidence ID. The controller checks current
+In `device-control` chat, “Find a blue chair in the room” checks the current
+view, then can search nearby viewpoints until it sees a match. Add “without
+moving” for a stationary check. An approach requires a request to go to the
+object and a navigable evidence ID. The controller checks current
 pose, LiDAR geometry, and measured floor before accepting the approach.
 Objects can be visible without a usable distance or route. Camera calibration
 and receipt-time alignment are estimates; object association is a candidate,

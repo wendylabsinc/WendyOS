@@ -26,7 +26,7 @@ type localizationCameraTestOwner struct {
 	viewErr error
 }
 
-func (o *localizationCameraTestOwner) SearchCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error) {
+func (o *localizationCameraTestOwner) LocalizationCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error) {
 	return &twinrobot.SearchCameraView{}, nil
 }
 func (o *localizationCameraTestOwner) CheckSearchCameraView(*twinrobot.SearchCameraView) error {
@@ -99,7 +99,7 @@ func TestLocalizationCameraNeedsTwoFreshVerifiedFrames(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		v := s.initialLocalizationCamera(context.Background(), session, q, frame, owner)
+		v, _ := s.matchLocalizationCamera(context.Background(), session, q, frame, owner)
 		r := result{hint: v != nil}
 		if v != nil {
 			r.at = v.At
@@ -107,8 +107,12 @@ func TestLocalizationCameraNeedsTwoFreshVerifiedFrames(t *testing.T) {
 		done <- r
 	}()
 	job, first := waitCameraDemand(t, session, "")
-	submitCameraTestFrame(job, time.Now().Add(-time.Second))
+	firstAt := time.Now()
+	submitCameraTestFrame(job, firstAt)
 	_, second := waitCameraDemand(t, session, first)
+	if time.Since(firstAt) < 500*time.Millisecond {
+		t.Fatal("requested a verification frame before it could be accepted")
+	}
 	if second == first {
 		t.Fatal("reused first frame demand")
 	}
@@ -144,7 +148,10 @@ func TestLocalizationCameraFailsClosedAfterMovementDuringSolve(t *testing.T) {
 		return cameraTestResult(), nil
 	}
 	done := make(chan bool, 1)
-	go func() { done <- s.initialLocalizationCamera(context.Background(), session, q, frame, owner) != nil }()
+	go func() {
+		hint, _ := s.matchLocalizationCamera(context.Background(), session, q, frame, owner)
+		done <- hint != nil
+	}()
 	job, _ := waitCameraDemand(t, session, "")
 	submitCameraTestFrame(job, time.Now())
 	<-started
@@ -179,7 +186,13 @@ func TestLocalizationCameraFailureKeepsExactReasonForLiDARFallback(t *testing.T)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan bool, 1)
-			go func() { done <- s.initialLocalizationCamera(ctx, session, q, frame, owner) != nil }()
+			go func() {
+				hint, received := s.matchLocalizationCamera(ctx, session, q, frame, owner)
+				if received != (mode == "worker-failure") {
+					t.Errorf("wrong camera retry eligibility for %s: %t", mode, received)
+				}
+				done <- hint != nil
+			}()
 			if mode != "missing-map" {
 				job, _ := waitCameraDemand(t, session, "")
 				if mode == "canceled" {

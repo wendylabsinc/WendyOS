@@ -23,19 +23,23 @@ func enableObjectWorkflow(e *Engine) {
 }
 
 func TestObjectFindWorkflowLooksThenSearchesOneOriginalReceipt(t *testing.T) {
-	for _, terminal := range []string{"completed", "failed"} {
-		t.Run(terminal, func(t *testing.T) {
+	for _, tc := range []struct{ terminal, prompt, query string }{
+		{"completed", "Find the blue chair", "the blue chair"},
+		{"failed", "Find the blue chair", "the blue chair"},
+		{"completed", "Find a blue chair in the room", "a blue chair"},
+	} {
+		t.Run(tc.terminal+"/"+tc.prompt, func(t *testing.T) {
 			base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{findObjectWorkflowTool(), robotCommandTestTool()}}}
 			base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
 				var args map[string]any
 				_ = json.Unmarshal(call.Arguments, &args)
 				if call.Name == "robot_find_object" {
-					if args["query"] != "the blue chair" {
+					if args["query"] != tc.query {
 						t.Fatal(args)
 					}
-					return missedObjectResult("the blue chair"), nil
+					return missedObjectResult(tc.query), nil
 				}
-				if args["action"] != "find_active" || args["query"] != "the blue chair" || args["serial"] != "robot-a" || args["model"] != "vision-a" {
+				if args["action"] != "find_active" || args["query"] != tc.query || args["serial"] != "robot-a" || args["model"] != "vision-a" {
 					t.Fatal("search changed camera target/model/query", args)
 				}
 				if len(base.calls) == 2 {
@@ -47,7 +51,7 @@ func TestObjectFindWorkflowLooksThenSearchesOneOriginalReceipt(t *testing.T) {
 				if args["receipt_only"] != true || commandIdentity(t, call) != commandIdentity(t, base.calls[1]) {
 					t.Fatal("search motion was restarted", args)
 				}
-				return ToolResult{Text: `{"state":"` + terminal + `","object_search":{"seen":` + map[bool]string{true: "true", false: "false"}[terminal == "completed"] + `,"navigable":false}}`, RobotSerial: "robot-a"}, nil
+				return ToolResult{Text: `{"state":"` + tc.terminal + `","object_search":{"seen":` + map[bool]string{true: "true", false: "false"}[tc.terminal == "completed"] + `,"navigable":false}}`, RobotSerial: "robot-a"}, nil
 			}
 			providerCalls, approvals := 0, 0
 			provider := engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
@@ -59,7 +63,14 @@ func TestObjectFindWorkflowLooksThenSearchesOneOriginalReceipt(t *testing.T) {
 			})
 			engine := NewEngine(provider, &robotCommandTools{base: base, followInterval: time.Millisecond}, "")
 			enableObjectWorkflow(engine)
-			if err := engine.Turn(context.Background(), "Find the blue chair", nil, func(context.Context, ToolCall) (bool, error) { approvals++; return true, nil }); err != nil {
+			if err := engine.Turn(context.Background(), tc.prompt, nil, func(_ context.Context, call ToolCall) (bool, error) {
+				var args struct{ Query string }
+				if err := json.Unmarshal(call.Arguments, &args); err != nil || args.Query != tc.query {
+					t.Fatalf("wrong target in approval: %s", call.Arguments)
+				}
+				approvals++
+				return true, nil
+			}); err != nil {
 				t.Fatal(err)
 			}
 			if approvals != 2 || providerCalls != 1 || len(base.calls) != 3 {
@@ -143,6 +154,18 @@ func TestObjectFindWorkflowPreservesApprovalCancellationAndPolicy(t *testing.T) 
 }
 
 func TestObjectFindWorkflowRejectsAmbiguousScopeAndPriorRestrictions(t *testing.T) {
+	for _, prompt := range []string{
+		"Find a blue chair in the room without moving",
+		"Find a blue chair without moving in the room",
+		"Find a blue chair in the room if it is safe",
+		"Find a blue chair in the room on camera only",
+		"Find a blue chair in the other room",
+		"Walk to a blue chair in the room",
+	} {
+		if query := requestedObjectSearch(prompt); query != "" {
+			t.Fatalf("unexpected automatic search for %q: %q", prompt, query)
+		}
+	}
 	for _, prompt := range []string{"Find README", "Find the bug", "Find my position", "Find the blue chair without moving", "Find the blue chair, remain where you are", "Find the blue chair, freeze", "Find the blue chair if the floor is clear", "Find the blue chair in this image", "What does the Go2 see?", "Say 'Find the blue chair'", "\"Find the blue chair\"", "If asked, find the blue chair", "Walk to the nearest human without moving", "Make the go2 find a chair in this image", "Navigate to the door if I approve"} {
 		if got := requestedObjectSearch(prompt); got != "" {
 			t.Fatalf("ambiguous request authorized movement: %q -> %q", prompt, got)
@@ -207,6 +230,34 @@ func TestObjectFindWorkflowRejectsUnboundEvidenceAndStops(t *testing.T) {
 		if f.queued != nil {
 			t.Fatal("Stop or active attempt did not cancel repeated fallback")
 		}
+	}
+}
+
+func TestFindOnlyMatchEndsBatchBeforeUnrequestedApproach(t *testing.T) {
+	base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{findObjectWorkflowTool(), robotCommandTestTool()}}}
+	base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
+		if call.Name != "robot_find_object" {
+			t.Fatalf("unexpected dispatch: %s", call.Name)
+		}
+		return ToolResult{RobotSerial: "robot-a", Text: `{"query":"blue chair","seen":true,"source":"go2_onboard_camera_local_ollama"}`}, nil
+	}
+	rounds := 0
+	provider := engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
+		rounds++
+		return Message{ToolCalls: []ToolCall{
+			{Name: "robot_find_object", Arguments: json.RawMessage(`{"query":"blue chair"}`)},
+			{Name: "robot_command", Arguments: json.RawMessage(`{"action":"go_to_object","evidence_id":"guessed"}`)},
+		}}, nil
+	})
+	engine := NewEngine(provider, base, "")
+	enableObjectWorkflow(engine)
+	engine.messages = append(engine.messages, Message{Role: "user", Content: "Keep the Go2 stationary."})
+	err := engine.Turn(context.Background(), "Find a blue chair in the room", nil, func(context.Context, ToolCall) (bool, error) { return true, nil })
+	if err != nil || rounds != 1 || len(base.calls) != 1 {
+		t.Fatalf("err=%v, rounds=%d, calls=%v", err, rounds, base.calls)
+	}
+	if got := engine.messages[len(engine.messages)-1].Content; !strings.Contains(got, "match for") {
+		t.Fatal(got)
 	}
 }
 

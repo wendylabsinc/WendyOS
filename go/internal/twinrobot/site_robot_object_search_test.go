@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 func TestObjectSearchCameraEvidenceNeedsNoRoomButBindsMotionAndTiming(t *testing.T) {
@@ -73,7 +74,7 @@ func TestObjectSearchCameraEvidenceNeedsNoRoomButBindsMotionAndTiming(t *testing
 		})
 	}
 }
-func TestObjectSearchIgnoresManualUnknownFloorAllowances(t *testing.T) {
+func TestObjectSearchRejectsUnknownFloorBeyondDeparture(t *testing.T) {
 	for _, action := range []string{"turn", "viewpoint"} {
 		t.Run(action, func(t *testing.T) {
 			r, commands := readySiteRobot()
@@ -100,10 +101,84 @@ func TestObjectSearchIgnoresManualUnknownFloorAllowances(t *testing.T) {
 		})
 	}
 }
+
+func TestObjectSearchUsesFixedDepartureAllowance(t *testing.T) {
+	for _, action := range []string{"turn", "viewpoint"} {
+		for _, fault := range []string{"none", "disabled", "obstacle", "outside"} {
+			t.Run(action+"/"+fault, func(t *testing.T) {
+				r, commands := readySiteRobot()
+				r.frame = ""
+				r.allowUnobservedFloor = true
+				r.underBodyAllowance = fault != "disabled"
+				// Model the LiDAR blind spot beneath the starting body. Cells
+				// outside that footprint remain measured, including stopping room.
+				origin := sitenav.Departure{Position: r.observed.Pose.Position, Yaw: r.observed.Pose.Yaw}
+				body := (sitenav.Grid{}).WithDeparture(&origin)
+				for cell := range body.Floor {
+					delete(r.observed.Grid.Floor, cell)
+				}
+				switch fault {
+				case "obstacle":
+					// Full-cell hazards also represent measured drops. The
+					// departure allowance must not erase either kind of hazard.
+					r.observed.Grid.Obstacles[sitenav.Cell{}] = true
+				case "outside":
+					r.observed.Grid.Floor = map[sitenav.Cell]bool{}
+				}
+				owner, err := r.BeginLocalizationSearch(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer owner.Close()
+				if action == "turn" {
+					err = owner.ObjectSearchLook(1, 1)
+				} else {
+					err = owner.ObjectSearchStep(1)
+				}
+				if fault != "none" {
+					if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
+						t.Fatalf("unsafe search start: %v, commands=%v", err, commands.commands)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("search rejected enabled departure allowance: %v", err)
+				}
+				start := time.Now()
+				for tick := 0; tick < 30 && r.moving; tick++ {
+					now := start.Add(time.Duration(tick) * 100 * time.Millisecond)
+					r.heartbeat = now
+					r.observed.Pose.Received, r.observed.Pose.Captured, r.observed.CloudAt = now, now, now
+					r.stepLocked(now)
+					command := commands.commands[len(commands.commands)-1]
+					if command.Command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE {
+						r.observed.Pose.Position.X += command.Forward * .1
+						r.observed.Pose.Yaw += command.Yaw * .1
+					}
+					if r.moving && (r.departure == nil || *r.departure != origin) {
+						t.Fatal("departure allowance followed the moving robot")
+					}
+				}
+				if r.moving || (action == "turn" && r.lookState != 2) || (action == "viewpoint" && r.discoveryState != 2) {
+					t.Fatalf("search did not finish its bounded movement: %s", r.message)
+				}
+				if len(commands.commands) < 2 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || commands.commands[len(commands.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+					t.Fatal("expected movement followed by Stop", commands.commands)
+				}
+				for cell := range body.Floor {
+					if r.observed.Grid.Floor[cell] {
+						t.Fatal("departure allowance became measured floor")
+					}
+				}
+			})
+		}
+	}
+}
 func TestObjectSearchTurnRetainsStrictFloorUntilStop(t *testing.T) {
 	r, commands := readySiteRobot()
 	r.frame = ""
 	r.allowUnobservedFloor = true
+	r.underBodyAllowance = true
 	owner, err := r.BeginLocalizationSearch(context.Background())
 	if err != nil {
 		t.Fatal(err)

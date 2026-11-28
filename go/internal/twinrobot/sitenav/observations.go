@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"math/bits"
 	"sort"
@@ -46,6 +47,7 @@ type Observations struct {
 	ClockOffset            time.Duration
 	Pose                   Pose
 	Grid                   Grid
+	gridRevision           uint64
 	LocalNavigationSamples []Vertex
 	CloudAt                time.Time
 	CloudCapture           float64
@@ -61,6 +63,18 @@ type Observations struct {
 	Fault                  string
 	FloorFault             string
 	PoseFault              string
+}
+
+// Floor evidence can distinguish poses even when wall returns stay the same.
+func (o *Observations) LocalizationRevision() uint64 {
+	return o.Surfaces.Fingerprint() ^ (o.gridRevision * 1099511628211)
+}
+
+func (o *Observations) setGrid(g Grid) {
+	if !maps.Equal(o.Grid.Floor, g.Floor) || !maps.Equal(o.Grid.Obstacles, g.Obstacles) {
+		o.gridRevision++
+	}
+	o.Grid = g
 }
 
 // Timing changes invalidate the old map; a new packet must pass all checks.
@@ -79,7 +93,7 @@ func (o *Observations) ClearCloud(message string) {
 	o.CloudAt = time.Time{}
 	// Keep the capture/arrival high-water marks so clearing the cache does
 	// not let a replayed packet establish fresh observations.
-	o.Grid = Grid{}
+	o.setGrid(Grid{})
 	o.LocalNavigationSamples = nil
 	o.Landmarks = nil
 	o.Surfaces = SurfaceCloud{}
@@ -382,11 +396,11 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	o.UsingArrivalTime = usingArrival
 	o.CloudAt = captured
 	o.Fault = ""
-	o.Grid = Grid{}
 	o.FloorFault = ""
 	o.Surfaces = SurfaceCloud{}
 	floor, err := observedFloorHeight(points, o.Pose.Position)
 	if err != nil {
+		o.setGrid(Grid{})
 		o.FloorFault = err.Error()
 		return nil
 	}
@@ -415,10 +429,11 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 		}
 	}
 	if len(g.Floor) < 100 {
+		o.setGrid(Grid{})
 		o.FloorFault = "The current scan does not show enough level floor."
 		return nil
 	}
-	o.Grid = g
+	o.setGrid(g)
 	o.FloorHeight = floor
 	return nil
 }

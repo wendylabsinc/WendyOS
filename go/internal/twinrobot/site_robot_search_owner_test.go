@@ -8,8 +8,86 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
+
+func TestLocalizationTurnRateIsScopedToLocalization(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		objectSearch, viewpoint bool
+		want                    float64
+	}{
+		{"localization scan", false, false, 1.0},
+		{"localization viewpoint", false, true, 1.0},
+		{"object search scan", true, false, .8},
+		{"object search viewpoint", true, true, .8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, commands := readySiteRobot()
+			owner, err := r.BeginLocalizationSearch(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.Close()
+			if tc.viewpoint {
+				r.observed.Grid.Obstacles[sitenav.Cell{X: 6}] = true // requires turning before walking
+				if tc.objectSearch {
+					err = owner.ObjectSearchStep(1)
+				} else {
+					err = owner.DiscoveryStep(1, 1)
+				}
+			} else if tc.objectSearch {
+				err = owner.ObjectSearchLook(1, 1)
+			} else {
+				err = owner.Look(1, 1)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.stepLocked(time.Now())
+			if len(commands.commands) != 1 {
+				t.Fatal(commands.commands)
+			}
+			cmd := commands.commands[0]
+			if math.Abs(cmd.Yaw) != tc.want || cmd.Forward != 0 || cmd.Lateral != 0 || !unitree.ValidMotion(cmd.Forward, cmd.Lateral, cmd.Yaw) {
+				t.Fatalf("unexpected turn command: %v", cmd)
+			}
+		})
+	}
+}
+
+func TestLocalizationTurnExpandsStoppingSweep(t *testing.T) {
+	if math.Abs(turnClearanceAngle(lookSpeed)-sitenav.TurnStoppingAngle) > 1e-12 || turnClearanceAngle(localizationTurnSpeed) != 1.05 {
+		t.Fatal("turning clearance must cover the MOVE lease, braking and tolerance")
+	}
+	r, commands := readySiteRobot()
+	owner, err := r.BeginLocalizationSearch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	grid := r.observed.Grid
+	// At this cell only the extra 0.28 rad of stopping arc intersects the hazard.
+	hazard := sitenav.Cell{X: -4, Y: 2}
+	grid.Obstacles[hazard] = true
+	if !grid.Turn(sitenav.Point{}, 0, lookAngle+lookStopMargin) {
+		t.Fatal("hazard fixture blocks the original stopping arc")
+	}
+	if err := owner.Look(1, 1); !errors.Is(err, ErrDiscoveryBlocked) || len(commands.commands) != 0 {
+		t.Fatal("unsafe preflight", err, commands.commands)
+	}
+	delete(grid.Obstacles, hazard)
+	if err := owner.Look(2, 1); err != nil {
+		t.Fatal(err)
+	}
+	grid.Obstacles[hazard] = true
+	r.stepLocked(time.Now())
+	if r.moving || len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		t.Fatal("turn ignored newly occupied stopping arc", commands.commands)
+	}
+}
 
 func TestLocalizationSearchOwnerPreservesDesktopSequenceAndNewerMovement(t *testing.T) {
 	r, commands := readySiteRobot()

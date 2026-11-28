@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -24,7 +25,8 @@ type objectSearchTestOwner struct {
 	moves, turns int
 	closed       bool
 	fault        error
-	blocked      bool
+	stepFault    error
+	lookFault    error
 	rejectView   bool
 	abortStep    bool
 	staleScan    bool
@@ -46,6 +48,9 @@ func (o *objectSearchTestOwner) ObjectSearchLook(_ uint64, direction int) error 
 	if o.fault != nil {
 		return o.fault
 	}
+	if o.lookFault != nil {
+		return o.lookFault
+	}
 	o.turns++
 	o.state.LookState = 2
 	o.state.LookDirection = 1
@@ -57,8 +62,8 @@ func (o *objectSearchTestOwner) ObjectSearchStep(uint64) error {
 	if o.fault != nil {
 		return o.fault
 	}
-	if o.blocked {
-		return twinrobot.ErrDiscoveryBlocked
+	if o.stepFault != nil {
+		return o.stepFault
 	}
 	o.moves++
 	o.state.DiscoveryState = 2
@@ -217,6 +222,27 @@ func TestActiveObjectSearchStopsAtMovementAndTurnLimits(t *testing.T) {
 	if result.State != "failed" || result.ObjectSearch.Seen || owner.moves != 3 || owner.turns != 6 || !owner.closed {
 		t.Fatalf("unbounded search: %s moves%d turns%d", result.Message, owner.moves, owner.turns)
 	}
+}
+
+func TestSearchBlockedReasons(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, _, job, owner := activeObjectFixture(t, &objectSearchTestVision{})
+		owner.mu.Lock()
+		owner.stepFault = fmt.Errorf("%w: missing floor ahead", twinrobot.ErrDiscoveryBlocked)
+		owner.lookFault = fmt.Errorf("%w: blocked turning footprint", twinrobot.ErrDiscoveryBlocked)
+		owner.mu.Unlock()
+		result := awaitObjectResult(t, server, job, true)
+		owner.mu.Lock()
+		defer owner.mu.Unlock()
+		if result.State != "failed" || owner.moves != 0 || owner.turns != 0 || !owner.closed {
+			t.Fatalf("blocked search moved or failed to close: %+v", result)
+		}
+		for _, reason := range []string{"missing floor ahead", "blocked turning footprint"} {
+			if !strings.Contains(result.Message, reason) {
+				t.Fatalf("lost preflight reason %q: %s", reason, result.Message)
+			}
+		}
+	})
 }
 
 func TestActiveObjectSearchRecoversBlockedTranslationWithSafeTurn(t *testing.T) {

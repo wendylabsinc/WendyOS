@@ -30,6 +30,9 @@ func TestSearchOwnerExpiryPreservesBlockedFloorReason(t *testing.T) {
 	if session.searchState != "failed" || !strings.Contains(session.searchMessage, "LiDAR floor coverage is incomplete") || !strings.Contains(session.searchMessage, "Several room positions still fit") {
 		t.Fatalf("lost reason on owner expiry: %s", session.searchMessage)
 	}
+	if robot.discoveryAttempts == 0 || session.searchMoves != 0 {
+		t.Fatalf("a viewpoint rejected before dispatch counted as a start: attempts=%d starts=%d", robot.discoveryAttempts, session.searchMoves)
+	}
 }
 
 func TestSearchPreservesLatchedMotionCauseAfterLaterPacketRejection(t *testing.T) {
@@ -79,6 +82,9 @@ func TestSearchPreservesLatchedMotionCauseAfterLaterPacketRejection(t *testing.T
 				}
 				if motion == "turn" && robot.turns != 1 || motion == "viewpoint" && robot.moves != 1 {
 					t.Fatal("failure retried motion")
+				}
+				if session.searchTurns != robot.turns || session.searchMoves != robot.moves {
+					t.Fatalf("a start that later stopped was lost from the command counts: turns=%d moves=%d", session.searchTurns, session.searchMoves)
 				}
 			})
 		}

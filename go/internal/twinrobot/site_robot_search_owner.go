@@ -123,7 +123,7 @@ func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
 		return err
 	}
 	r.heartbeat = time.Now()
-	return r.lookLocked(direction)
+	return r.lookAngleLocked(direction, lookAngle, localizationTurnSpeed)
 }
 
 func (o *LocalizationSearchOwner) DiscoveryStep(logical, _ uint64) error {
@@ -134,7 +134,7 @@ func (o *LocalizationSearchOwner) DiscoveryStep(logical, _ uint64) error {
 		return err
 	}
 	r.heartbeat = time.Now()
-	return r.discoveryStepLocked(o.generation)
+	return r.discoveryStepLocked(o.generation, localizationTurnSpeed)
 }
 
 func (o *LocalizationSearchOwner) ConfirmLocalization(logical, matchLogical uint64, frame string, index int) error {

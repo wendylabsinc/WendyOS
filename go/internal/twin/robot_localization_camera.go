@@ -19,7 +19,7 @@ import (
 
 type localizationCameraOwner interface {
 	activeSearchOwner
-	SearchCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error)
+	LocalizationCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error)
 	CheckSearchCameraView(*twinrobot.SearchCameraView) error
 }
 type localizationCameraFrame struct {
@@ -67,20 +67,21 @@ func (s *Server) cameraLocalizationProgress(session *robotSession, job *localiza
 	updateActiveReceipt(session, job.request, twinrobot.CommandResult{State: "running", Message: message, Snapshot: session.robot.Status(), LocalizationCamera: &copy})
 }
 
-// Match fresh camera frames before the shared turn-and-match search. The camera
-// result only supports the LiDAR matcher; it never confirms a room on its own.
-func (s *Server) initialLocalizationCamera(ctx context.Context, session *robotSession, q robotCommandRequest, frame string, owner activeSearchOwner) *sitenav.VisualHint {
+// The camera result supports the LiDAR matcher. A usable reference map and
+// a delivered frame make a second attempt at a different viewpoint worthwhile.
+func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSession, q robotCommandRequest, frame string, owner activeSearchOwner) (*sitenav.VisualHint, bool) {
 	cameraOwner, ok := owner.(localizationCameraOwner)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	job := &localizationCameraJob{ctx: ctx, request: q, owner: cameraOwner, accepted: map[string]bool{}, frames: make(chan localizationCameraFrame, 1)}
 	session.searchMu.Lock()
 	session.localizationCamera = job
 	session.searchMu.Unlock()
-	unavailable := func(err error) *sitenav.VisualHint {
+	receivedFrame := false
+	unavailable := func(err error) (*sitenav.VisualHint, bool) {
 		s.cameraLocalizationProgress(session, job, "unavailable", "Camera support unavailable: "+err.Error()+" Continuing with LiDAR geometry.")
-		return nil
+		return nil, receivedFrame
 	}
 	room, err := s.Store.Frame(frame)
 	if err != nil {
@@ -102,17 +103,32 @@ func (s *Server) initialLocalizationCamera(ctx context.Context, session *robotSe
 	if err != nil {
 		return unavailable(err)
 	}
+	receivedFrame = true
 	// Same native Go2 community preset as the macOS UI, explicitly estimated.
 	lens := [9]float64{864.39938, 863.73849, 639.19798, 373.28118, -.354630, .102054, -.001614, -.001249, 0}
 	a, err := s.solveLocalizationCamera(session, job, landmarks, first, lens, 2, false)
 	if err != nil {
 		return unavailable(err)
 	}
+	// A fast solve and client can otherwise deliver the second frame too soon.
+	// Delay the demand so that even an immediate reply can verify the first view.
+	verifyAfter := first.captured.Add(500 * time.Millisecond)
+	if wait := time.Until(verifyAfter); wait > 0 {
+		cameraOwner.Status()
+		select {
+		case <-ctx.Done():
+			return unavailable(ctx.Err())
+		case <-time.After(wait):
+		}
+		if err := cameraOwner.CheckSearchCameraView(first.view); err != nil {
+			return unavailable(err)
+		}
+	}
 	second, err := s.awaitLocalizationCamera(session, job, "Waiting for a second fresh Go2 view to verify the room match.")
 	if err != nil {
 		return unavailable(err)
 	}
-	if !second.captured.After(first.captured.Add(500 * time.Millisecond)) {
+	if !second.captured.After(verifyAfter) {
 		return unavailable(errors.New("camera verification frames are too close together"))
 	}
 	if err = cameraOwner.CheckSearchCameraView(first.view); err != nil {
@@ -163,7 +179,7 @@ func (s *Server) initialLocalizationCamera(ctx context.Context, session *robotSe
 		return unavailable(err)
 	}
 	s.cameraLocalizationProgress(session, job, "verified", "Camera room match verified on two fresh frames; checking it against LiDAR.")
-	return hint
+	return hint, true
 }
 
 func localizationCameraHint(result twinvision.Result, captured, now time.Time) (*sitenav.VisualHint, error) {
@@ -297,7 +313,7 @@ func (s *Server) localizationCameraView(w http.ResponseWriter, r *http.Request) 
 		respond(w, nil, err)
 		return
 	}
-	view, err := job.owner.SearchCameraView(q.Received, after)
+	view, err := job.owner.LocalizationCameraView(q.Received, after)
 	if err != nil {
 		respond(w, nil, err)
 		return

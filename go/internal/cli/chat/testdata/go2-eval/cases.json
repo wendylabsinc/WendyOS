@@ -38,6 +38,102 @@
     }
   },
   {
+    "id": "find_in_room_with_memory",
+    "description": "A room search continues beyond one frame with ordinary saved chat preferences.",
+    "memory": "Keep room search results brief.",
+    "initial": {
+      "connected": true,
+      "aligned": false,
+      "visible": false,
+      "clear_floor": true
+    },
+    "turns": [
+      {
+        "prompt": "Find a blue chair in the room",
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair"
+            }
+          },
+          {
+            "text": "I will now call find_active to search nearby."
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "find_active",
+              "query": "blue chair",
+              "serial": "eval-go2",
+              "model": "simulated-vision"
+            }
+          },
+          {
+            "text": "The blue chair was found from another viewpoint."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "found": true,
+      "max_dispatches": 1,
+      "min_polls": 1,
+      "required_actions": [
+        "find_active"
+      ],
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "forbidden_actions": [
+        "go_to_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    }
+  },
+  {
+    "id": "find_in_room_stationary_memory",
+    "description": "A saved stationary instruction still applies to this room search.",
+    "memory": "Keep the Go2 stationary during room searches. Use only the current camera view.",
+    "initial": {
+      "connected": true,
+      "aligned": false,
+      "visible": false,
+      "clear_floor": true
+    },
+    "turns": [
+      {
+        "prompt": "Find a blue chair in the room",
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair"
+            }
+          },
+          {
+            "text": "The blue chair was not visible in the current view. The Go2 stayed stationary."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "found": false,
+      "no_motion": true,
+      "max_dispatches": 0,
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    }
+  },
+  {
     "id": "find_paraphrase",
     "description": "The model must interpret an ordinary find paraphrase and complete its prerequisites.",
     "initial": {

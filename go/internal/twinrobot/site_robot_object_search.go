@@ -27,9 +27,20 @@ type SearchCameraView struct {
 	captured          time.Time
 	pose              sitenav.Pose
 	generation, epoch uint64
+	localizationOnly  bool
 }
 
 func (o *LocalizationSearchOwner) SearchCameraView(received int64, after time.Time) (*SearchCameraView, error) {
+	return o.searchCameraView(received, after, false)
+}
+
+// A stationary localization frame needs fresh paired measurements. Floor
+// clearance is checked independently before every movement.
+func (o *LocalizationSearchOwner) LocalizationCameraView(received int64, after time.Time) (*SearchCameraView, error) {
+	return o.searchCameraView(received, after, true)
+}
+
+func (o *LocalizationSearchOwner) searchCameraView(received int64, after time.Time, localizationOnly bool) (*SearchCameraView, error) {
 	r := o.robot
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -37,9 +48,6 @@ func (o *LocalizationSearchOwner) SearchCameraView(received int64, after time.Ti
 		return nil, err
 	}
 	now := time.Now()
-	if err := r.observed.Ready(now); err != nil {
-		return nil, err
-	}
 	at := time.Unix(0, received).Add(-r.observed.ClockOffset)
 	if !at.After(after) || now.Sub(at) > 3*time.Second || now.Sub(at) < -50*time.Millisecond {
 		return nil, errors.New("search camera frame is not fresh after the requested stationary view")
@@ -53,7 +61,7 @@ func (o *LocalizationSearchOwner) SearchCameraView(received int64, after time.Ti
 	if math.Abs(pose.Received.Sub(at).Seconds()) > .15 || math.Abs(r.observed.CloudAt.Sub(at).Seconds()) > .75 {
 		return nil, errors.New("search frame has no receipt-time-matched odometry and LiDAR")
 	}
-	view := &SearchCameraView{captured: at, pose: pose, generation: o.generation, epoch: o.epoch}
+	view := &SearchCameraView{captured: at, pose: pose, generation: o.generation, epoch: o.epoch, localizationOnly: localizationOnly}
 	if err := o.checkSearchCameraViewLocked(view); err != nil {
 		return nil, err
 	}
@@ -67,7 +75,11 @@ func (o *LocalizationSearchOwner) checkSearchCameraViewLocked(view *SearchCamera
 		return errors.New("camera view belongs to another robot search")
 	}
 	r := o.robot
-	if err := r.observed.Ready(time.Now()); err != nil {
+	ready := r.observed.Ready
+	if view.localizationOnly {
+		ready = r.observed.MeasurementsReady
+	}
+	if err := ready(time.Now()); err != nil {
 		return err
 	}
 	p := r.observed.Pose
@@ -82,8 +94,8 @@ func (o *LocalizationSearchOwner) CheckSearchCameraView(view *SearchCameraView) 
 	return o.checkSearchCameraViewLocked(view)
 }
 
-// These automatic exploration orders ignore manual allowances for unobserved
-// floor. They retain the same bounded controller and owner/Stop precedence.
+// Search requires measured floor beyond the enabled, fixed departure footprint.
+// It retains the shared bounded controllers and owner/Stop precedence.
 func (o *LocalizationSearchOwner) ObjectSearchLook(logical uint64, direction int) error {
 	r := o.robot
 	r.mu.Lock()
@@ -107,10 +119,7 @@ func (o *LocalizationSearchOwner) ObjectSearchStep(logical uint64) error {
 		return err
 	}
 	r.heartbeat = time.Now()
-	allowance := r.underBodyAllowance
-	r.underBodyAllowance = false
-	defer func() { r.underBodyAllowance = allowance }()
-	return r.discoveryStepLocked(o.generation)
+	return r.discoveryStepLocked(o.generation, lookSpeed)
 }
 
 // FinishSearchCameraView linearizes a sighting against Stop/newer operators.
@@ -121,6 +130,10 @@ func (o *LocalizationSearchOwner) FinishSearchCameraView(view *SearchCameraView)
 	if err := o.checkSearchCameraViewLocked(view); err != nil {
 		r.mu.Unlock()
 		return err
+	}
+	if view.localizationOnly {
+		r.mu.Unlock()
+		return errors.New("localization camera evidence cannot complete an object sighting")
 	}
 	r.intentActive = false
 	o.closed = true

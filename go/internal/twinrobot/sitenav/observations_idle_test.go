@@ -48,3 +48,18 @@ func TestIdleObservationToleranceDoesNotRelaxScanOrFutureClockChecks(t *testing.
 		})
 	}
 }
+
+func TestLocalizationRevisionIncludesChangedFloor(t *testing.T) {
+	o := Observations{}
+	floor := map[Cell]bool{{X: 1}: true, {Y: 2}: true}
+	o.setGrid(Grid{Floor: floor})
+	initial := o.LocalizationRevision()
+	o.setGrid(Grid{Floor: map[Cell]bool{{Y: 2}: true, {X: 1}: true}})
+	if o.LocalizationRevision() != initial {
+		t.Fatal("redelivered floor changed revision")
+	}
+	o.setGrid(Grid{Floor: floor, Obstacles: map[Cell]bool{{X: 1}: true}})
+	if o.LocalizationRevision() == initial {
+		t.Fatal("newly blocked floor did not change revision")
+	}
+}

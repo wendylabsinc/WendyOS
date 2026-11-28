@@ -99,8 +99,15 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	turnStart := len(e.messages) - 1
 	localizationNudges := 0
 	var objectSearch *robotFindWorkflow
-	if query, navigate := requestedObjectGoal(prompt); e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) && query != "" {
+	query, navigate := requestedObjectGoal(prompt)
+	if query != "" && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 		objectSearch = &robotFindWorkflow{query: query, navigate: navigate}
+	}
+	// With saved context the model decides whether movement is permitted.
+	// Give it the actual next tool and bound arguments after a verified miss.
+	var searchAdvice *robotFindWorkflow
+	if query != "" && !navigate && objectSearch == nil && e.allowAutomaticObjectSearch && automaticObjectSearchHistory(e.messages[:turnStart]) {
+		searchAdvice = &robotFindWorkflow{query: query}
 	}
 	memoryWarned := false
 	lastFailedTool, consecutiveFailures := "", 0
@@ -215,6 +222,13 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		e.messages = append(e.messages, message)
 		if len(message.ToolCalls) == 0 {
+			if searchAdvice != nil && searchAdvice.queued != nil && activeSearchPromise.MatchString(message.Content) {
+				if _, offered := byName["robot_command"]; offered {
+					e.messages = append(e.messages, Message{Role: "system", Content: "The active object search you just announced has not started. If authorized under the current instructions, execute the tool call rather than describing it: robot_command " + string(searchAdvice.queued.Arguments) + ". If movement is restricted, say that only the current camera view was checked."})
+					searchAdvice = nil
+					continue
+				}
+			}
 			if e.robotControlMode && needsLocalizationContinuation(e.messages[turnStart:], message.Content) {
 				if localizationNudges >= 2 {
 					return errors.New("the model did not issue the promised localization command; the requested navigation has not completed")
@@ -226,8 +240,12 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			return ctx.Err()
 		}
 		var turnErr error
+		var terminalAnswer string
 		for i, call := range message.ToolCalls {
 			objectSearch.observeCall(call)
+			if call.Name == "robot_command" || len(message.ToolCalls) != 1 {
+				searchAdvice = nil
+			}
 			var result string
 			var images []Image
 			var callFailure error
@@ -238,6 +256,8 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			case ctx.Err() != nil:
 				turnErr = ctx.Err()
 				result = "Tool was not executed because the turn was canceled."
+			case terminalAnswer != "":
+				result = "Tool was not executed because the requested search is complete."
 			case validation[i] != nil:
 				callFailure = validation[i]
 				result = "Tool error: " + validation[i].Error()
@@ -254,6 +274,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					turnErr = ctx.Err()
 					result = "Tool was not executed because the turn was canceled."
 				case !allowed:
+					searchAdvice = nil
 					result = "User denied permission. Tool was not executed; do not retry this action without new user instructions."
 				default:
 					emit(Event{Type: "status", Text: "Running " + call.Name + "…", Call: &call})
@@ -271,6 +292,14 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					if ctx.Err() == nil {
 						if workflowErr := objectSearch.observeResult(call, output, toolErr); workflowErr != nil {
 							turnErr = workflowErr
+						}
+						if searchAdvice != nil && call.Name == "robot_find_object" {
+							if err := searchAdvice.observeResult(call, output, toolErr); err != nil || searchAdvice.queued == nil {
+								searchAdvice = nil
+							}
+						}
+						if toolErr == nil && turnErr == nil && e.allowAutomaticObjectSearch && query != "" && !navigate && confirmedFindOnlyMatch(query, call, output) {
+							terminalAnswer = fmt.Sprintf("The Go2 camera found a match for %q.", simplePhysicalObject(query))
 						}
 					}
 					if e.memory != nil && ctx.Err() == nil {
@@ -313,6 +342,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 				modelResult, outcome = robotResultEvidence(call, result)
 				if outcome != "" {
 					emit(Event{Type: "robot_outcome", Text: outcome, Call: &call})
+					if len(message.ToolCalls) == 1 && terminalAnswer == "" {
+						terminalAnswer = standaloneRobotAnswer(prompt, call, outcome, result)
+					}
 				}
 			}
 			result = truncateOutput(result)
@@ -323,6 +355,11 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		// Every announced tool call now has a result, including on cancellation.
 		if turnErr != nil {
 			return turnErr
+		}
+		if terminalAnswer != "" {
+			e.messages = append(e.messages, Message{Role: "assistant", Content: terminalAnswer})
+			emit(Event{Type: "text", Text: terminalAnswer})
+			return ctx.Err()
 		}
 	}
 	return fmt.Errorf("stopped after %d model rounds; send another message to continue", e.maxRounds)
