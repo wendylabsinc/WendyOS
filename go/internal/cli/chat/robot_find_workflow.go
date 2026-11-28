@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"regexp"
@@ -181,6 +182,137 @@ type robotFindWorkflow struct {
 	activeAttempted       bool
 	localizationRequested bool
 	stopped               bool
+	approachingMatch      bool
+}
+
+// Keep the referent of the last search, never its movement evidence or ID.
+type objectSearchReference struct {
+	query, serial, model string
+	found, roomScoped    bool
+}
+
+func (r *objectSearchReference) followUp(prompt string) *robotFindWorkflow {
+	if r == nil {
+		return nil
+	}
+	text := strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!"))
+	text = strings.TrimPrefix(text, "please ")
+	f := &robotFindWorkflow{query: r.query, serial: r.serial, model: r.model, roomScoped: r.roomScoped}
+	switch {
+	case r.found && (text == "approach" || text == "approach it"):
+		f.navigate, f.approachingMatch = true, true
+		f.queue("robot_command", map[string]string{"action": "connect", "serial": r.serial})
+	case !r.found && (text == "try again" || text == "retry" || text == "search again"):
+		f.queueCameraCheck()
+	default:
+		return nil
+	}
+	return f
+}
+
+func (f *robotFindWorkflow) queueCameraCheck() {
+	args := map[string]string{"query": f.query, "serial": f.serial}
+	if f.model != "" {
+		args["model"] = f.model
+	}
+	f.queue("robot_find_object", args)
+}
+
+// The model still decides whether saved instructions permit the next step.
+// Its tool menu identifies the target and step, without asking it to copy IDs.
+func (f *robotFindWorkflow) followUpMenu(offered map[string]Tool) []Tool {
+	var menu []Tool
+	var binding map[string]string
+	_ = json.Unmarshal(f.queued.Arguments, &binding)
+	for _, name := range []string{"robot_find_object", "robot_command"} {
+		tool, ok := offered[name]
+		if !ok {
+			continue
+		}
+		properties := map[string]any{}
+		var required []string
+		switch name {
+		case "robot_command":
+			actions := []string{"stop"}
+			if f.queued.Name == name && validateArguments(tool, f.queued.Arguments) == nil {
+				actions = append(actions, binding["action"])
+			}
+			properties["action"] = map[string]any{"type": "string", "enum": actions}
+			required = []string{"action"}
+		case "robot_find_object":
+			if f.queued.Name != name || validateArguments(tool, f.queued.Arguments) != nil {
+				continue
+			}
+		}
+		schema := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+		if len(required) > 0 {
+			schema["required"] = required
+		}
+		tool.Parameters, _ = json.Marshal(schema)
+		tool.Description = fmt.Sprintf("Continue the requested %q task on Go2 %q. Chat supplies its verified target arguments.", f.query, f.serial)
+		menu = append(menu, tool)
+	}
+	return menu
+}
+
+func (f *robotFindWorkflow) bindFollowUp(call *ToolCall) bool {
+	var got, want map[string]string
+	if json.Unmarshal(call.Arguments, &got) != nil || got == nil {
+		return false
+	}
+	if call.Name == "robot_command" && got["action"] == "stop" && (got["serial"] == "" || got["serial"] == f.serial) {
+		call.Arguments, _ = json.Marshal(map[string]string{"action": "stop", "serial": f.serial})
+		return true
+	}
+	if f.queued == nil || call.Name != f.queued.Name || json.Unmarshal(f.queued.Arguments, &want) != nil || got["action"] != want["action"] {
+		return false
+	}
+	for field, value := range got {
+		if expected, exists := want[field]; !exists || expected != value {
+			return false
+		}
+	}
+	call.Arguments = f.queued.Arguments
+	return true
+}
+
+func searchReference(query string, roomScoped bool, call ToolCall, result ToolResult) *objectSearchReference {
+	var args struct{ Action, Query, Serial, Model string }
+	if query == "" || result.RobotSerial == "" || json.Unmarshal(call.Arguments, &args) != nil ||
+		searchTarget(args.Query) != searchTarget(query) || (args.Serial != "" && args.Serial != result.RobotSerial) {
+		return nil
+	}
+	reference := &objectSearchReference{query: args.Query, serial: result.RobotSerial, model: args.Model, roomScoped: roomScoped}
+	switch call.Name {
+	case "robot_find_object":
+		var view struct {
+			Seen                 bool
+			Query, Source, Model string
+		}
+		if json.Unmarshal([]byte(result.Text), &view) != nil || !view.Seen || view.Query != args.Query ||
+			view.Source != "go2_onboard_camera_local_ollama" || (args.Model != "" && args.Model != view.Model) {
+			return nil
+		}
+		reference.found, reference.model = true, view.Model
+	case "robot_command":
+		var receipt struct {
+			State  string
+			Search struct {
+				Seen  bool
+				Query string
+			} `json:"object_search"`
+		}
+		if args.Action != "find_active" || json.Unmarshal([]byte(result.Text), &receipt) != nil || receipt.Search.Query != args.Query {
+			return nil
+		}
+		reference.found = receipt.State == "completed" && receipt.Search.Seen
+		if !reference.found && (receipt.State != "failed" || receipt.Search.Seen) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return reference
 }
 
 // A verified camera miss can replace an unexecuted final promise. It never
@@ -199,35 +331,6 @@ func verifiedCameraMiss(call ToolCall, result ToolResult) string {
 		return ""
 	}
 	return args.Query
-}
-
-// For a find-only request, a confirmed visual match completes the task.
-// Keep the model from interpreting it as a new request to approach.
-func confirmedFindOnlyMatch(query string, call ToolCall, result ToolResult) bool {
-	var args struct{ Action, Query, Serial string }
-	if result.RobotSerial == "" || json.Unmarshal(call.Arguments, &args) != nil ||
-		(args.Serial != "" && args.Serial != result.RobotSerial) || searchTarget(args.Query) == "" || searchTarget(args.Query) != searchTarget(query) {
-		return false
-	}
-	switch call.Name {
-	case "robot_find_object":
-		var view struct {
-			Seen          bool
-			Query, Source string
-		}
-		return json.Unmarshal([]byte(result.Text), &view) == nil && view.Seen && view.Query == args.Query && view.Source == "go2_onboard_camera_local_ollama"
-	case "robot_command":
-		var receipt struct {
-			State  string
-			Search struct {
-				Query string
-				Seen  bool
-			} `json:"object_search"`
-		}
-		return args.Action == "find_active" && json.Unmarshal([]byte(result.Text), &receipt) == nil &&
-			receipt.State == "completed" && receipt.Search.Seen && receipt.Search.Query == args.Query
-	}
-	return false
 }
 
 // A camera miss is intermediate evidence. With saved context the model must
@@ -347,6 +450,17 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 	if json.Unmarshal(call.Arguments, &args) != nil {
 		return nil
 	}
+	if f.approachingMatch && call.Name == "robot_command" && args.Action == "connect" {
+		if err != nil {
+			return err
+		}
+		var receipt robotReceipt
+		if args.Serial != f.serial || result.RobotSerial != f.serial || json.Unmarshal([]byte(result.Text), &receipt) != nil || receipt.State != "completed" {
+			return errors.New("could not confirm observations on the Go2 that found the object")
+		}
+		f.queueCameraCheck()
+		return nil
+	}
 	if f.localizationRequested && call.Name == "robot_command" && args.Action == "localize_active" {
 		if err != nil {
 			return err
@@ -400,8 +514,12 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 		Query, Model, Source  string
 		EvidenceID            string `json:"evidence_id"`
 		LocalizationAvailable bool   `json:"localization_available"`
+		Message               string
 	}
 	if json.Unmarshal([]byte(result.Text), &observation) != nil || observation.Seen == nil || (!*observation.Seen && observation.Navigable) {
+		if f.approachingMatch {
+			return errors.New("the camera returned incomplete approach evidence")
+		}
 		return nil
 	}
 	if *observation.Seen && !f.navigate {
@@ -414,6 +532,12 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 		return errors.New("the object lookup did not return matching camera evidence; no further movement was started")
 	}
 	f.serial, f.model = result.RobotSerial, observation.Model
+	if f.approachingMatch && (!*observation.Seen || !observation.Navigable || strings.TrimSpace(observation.EvidenceID) == "") {
+		if observation.Message != "" {
+			return fmt.Errorf("cannot approach %q. %s", f.query, observation.Message)
+		}
+		return fmt.Errorf("the fresh camera and LiDAR check did not confirm a route to %q", f.query)
+	}
 	if *observation.Seen {
 		if observation.Navigable && strings.TrimSpace(observation.EvidenceID) != "" {
 			f.queue("robot_command", map[string]string{"action": "go_to_object", "serial": f.serial, "evidence_id": observation.EvidenceID})

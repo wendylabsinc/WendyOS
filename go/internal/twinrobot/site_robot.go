@@ -152,14 +152,18 @@ func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string) (*S
 	if err != nil {
 		return nil, err
 	}
-	paired := false
+	connected := false
 	for _, robot := range listed.GetRobots() {
-		if robot.Serial == serial && robot.Paired && robot.Connected {
-			paired = true
+		if robot.Serial == serial && robot.Paired {
+			if !robot.Connected {
+				return nil, errors.New("The Go2 is paired but currently disconnected from this gateway. Check its link and retry once it is connected")
+			}
+			connected = true
+			break
 		}
 	}
-	if !paired {
-		return nil, errors.New("Pair and connect the robot on this Linux gateway first")
+	if !connected {
+		return nil, errors.New("This robot serial has no saved pairing on the selected gateway. Check the selected robot and gateway")
 	}
 
 	life, cancel := context.WithCancel(ctx)

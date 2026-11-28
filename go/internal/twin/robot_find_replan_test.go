@@ -72,7 +72,7 @@ func TestObjectSearchRechecksBlockedFirstViewOnNewScan(t *testing.T) {
 }
 
 func TestObjectSearchReplansWhileBacktrackWaitsForStopEvidence(t *testing.T) {
-	for _, outcome := range []string{"heading clears", "retreat settles", "never settles"} {
+	for _, outcome := range []string{"heading clears", "retreat settles", "never settles", "no trail then heading clears", "no trail and floor stays blocked"} {
 		t.Run(outcome, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				server, _, job, owner := activeObjectFixture(t, &objectSearchTestVision{seenAt: 2})
@@ -80,6 +80,9 @@ func TestObjectSearchReplansWhileBacktrackWaitsForStopEvidence(t *testing.T) {
 				owner.stepFault, owner.lookFault = twinrobot.ErrDiscoveryBlocked, twinrobot.ErrDiscoveryBlocked
 				owner.allowBacktrack = true
 				owner.backtrackFault = fmt.Errorf("%w: waiting for post-Stop odometry", twinrobot.ErrObservationUnavailable)
+				if strings.HasPrefix(outcome, "no trail") {
+					owner.backtrackFault = twinrobot.ErrNoBacktrackTrail
+				}
 				owner.mu.Unlock()
 				token := awaitObjectToken(t, job)
 				time.Sleep(time.Nanosecond)
@@ -94,7 +97,7 @@ func TestObjectSearchReplansWhileBacktrackWaitsForStopEvidence(t *testing.T) {
 				})
 				owner.mu.Lock()
 				switch outcome {
-				case "heading clears":
+				case "heading clears", "no trail then heading clears":
 					owner.lookFault = nil
 				case "retreat settles":
 					owner.backtrackFault = nil
@@ -108,7 +111,7 @@ func TestObjectSearchReplansWhileBacktrackWaitsForStopEvidence(t *testing.T) {
 					t.Fatal("started a blocked translation")
 				}
 				switch outcome {
-				case "heading clears":
+				case "heading clears", "no trail then heading clears":
 					if result.State != "completed" || owner.turns != 1 || owner.retreats != 0 || result.ObjectSearch.Views != 2 {
 						t.Fatalf("missed the newly clear turn: %s", result.Message)
 					}
@@ -116,10 +119,14 @@ func TestObjectSearchReplansWhileBacktrackWaitsForStopEvidence(t *testing.T) {
 					if result.State != "completed" || owner.turns != 0 || owner.retreats != 1 || result.ObjectSearch.Views != 2 {
 						t.Fatalf("failed to start one measured retreat: %s", result.Message)
 					}
-				case "never settles":
+				case "never settles", "no trail and floor stays blocked":
+					reason := "post-Stop odometry"
+					if outcome == "no trail and floor stays blocked" {
+						reason = twinrobot.ErrNoBacktrackTrail.Error()
+					}
 					if result.State != "failed" || owner.turns+owner.retreats != 0 || result.ObjectSearch.Views != 1 ||
 						owner.backtrackChecks < 2 || time.Since(start) < objectSearchReplanWindow ||
-						time.Since(start) > objectSearchReplanWindow+time.Second || !strings.Contains(result.Message, "post-Stop odometry") {
+						time.Since(start) > objectSearchReplanWindow+time.Second || !strings.Contains(result.Message, reason) {
 						t.Fatalf("settling wait lost its deadline or cause: %s", result.Message)
 					}
 				}

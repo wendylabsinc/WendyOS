@@ -691,3 +691,143 @@ func TestSavedContextGuidesLocalizationAndFreshCameraLookup(t *testing.T) {
 		t.Fatal(round, base.calls)
 	}
 }
+
+func TestFindThenApproachUsesFreshEvidenceOnOriginalRobot(t *testing.T) {
+	for _, mode := range []string{"approach", "blocked route", "target changed", "denied connect", "saved context"} {
+		t.Run(mode, func(t *testing.T) {
+			base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{findObjectWorkflowTool(), robotCommandTestTool()}}}
+			const query = "the blue chair"
+			base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
+				var args struct {
+					Action, Query, Serial, Model string
+					EvidenceID                   string `json:"evidence_id"`
+				}
+				_ = json.Unmarshal(call.Arguments, &args)
+				if len(base.calls) > 1 && args.Serial != "robot-a" {
+					t.Fatalf("lost robot identity: %s", call.Arguments)
+				}
+				switch len(base.calls) {
+				case 1, 3:
+					if call.Name != "robot_find_object" || args.Query != query || len(base.calls) == 3 && args.Model != "vision-a" {
+						t.Fatalf("wrong camera check: %s", call.Arguments)
+					}
+					r := navigableObjectResult(query)
+					if len(base.calls) == 1 || mode == "blocked route" {
+						r.Text = strings.Replace(r.Text, `"navigable":true`, `"navigable":false`, 1)
+						r.Text = strings.Replace(r.Text, `"evidence_id":"fresh-evidence"`, `"message":"No measured route."`, 1)
+					}
+					return r, nil
+				case 2:
+					if args.Action != "connect" {
+						t.Fatal(args)
+					}
+					serial := "robot-a"
+					if mode == "target changed" {
+						serial = "robot-b"
+					}
+					return ToolResult{Text: `{"state":"completed"}`, RobotSerial: serial}, nil
+				case 4:
+					if args.Action != "go_to_object" || args.EvidenceID != "fresh-evidence" {
+						t.Fatal(args)
+					}
+					return ToolResult{Text: `{"state":"completed","message":"Arrived."}`, RobotSerial: "robot-a"}, nil
+				}
+				t.Fatal("unexpected extra call", call)
+				return ToolResult{}, nil
+			}
+			provider := engineTestProvider(func(_ context.Context, _ []Message, offered []Tool, _ func(string)) (Message, error) {
+				if mode != "saved context" {
+					t.Fatal("unexpected model fallback", len(base.calls))
+				}
+				if len(base.calls) == 0 {
+					return Message{ToolCalls: []ToolCall{{Name: "robot_find_object", Arguments: json.RawMessage(`{"query":"the blue chair"}`)}}}, nil
+				}
+				step := []ToolCall{
+					{Name: "robot_command", Arguments: json.RawMessage(`{"action":"connect"}`)},
+					{Name: "robot_find_object", Arguments: json.RawMessage(`{}`)},
+					{Name: "robot_command", Arguments: json.RawMessage(`{"action":"go_to_object"}`)},
+				}[len(base.calls)-1]
+				for _, tool := range offered {
+					if tool.Name == step.Name && validateArguments(tool, step.Arguments) == nil {
+						return Message{ToolCalls: []ToolCall{step}}, nil
+					}
+				}
+				t.Fatal("the bound step was not offered", step)
+				return Message{}, nil
+			})
+			var executor Executor = &robotCommandTools{base: base}
+			if mode == "saved context" {
+				store := newTestMemoryStore(t)
+				saveTestMemory(t, store, MemoryInput{Scope: "global", Kind: "preference", Title: "Answer briefly", Content: "Use short answers.", Evidence: "The user stated this preference."})
+				executor = NewMemoryTools(executor, store)
+			}
+			e := NewEngine(provider, executor, "")
+			enableObjectWorkflow(e)
+			e.SetMemoryEnabled(mode == "saved context")
+			approve := func(_ context.Context, call ToolCall) (bool, error) {
+				return !(mode == "denied connect" && strings.Contains(string(call.Arguments), `"connect"`)), nil
+			}
+			if err := e.Turn(context.Background(), "Find "+query, nil, approve); err != nil {
+				t.Fatal(err)
+			}
+			err := e.Turn(context.Background(), "approach", nil, approve)
+			count := map[string]int{"approach": 4, "saved context": 4, "blocked route": 3, "target changed": 2, "denied connect": 1}[mode]
+			if len(base.calls) != count || (err != nil) != (mode == "blocked route" || mode == "target changed") {
+				t.Fatalf("calls=%v err=%v", base.calls, err)
+			}
+			if mode == "blocked route" && !strings.Contains(err.Error(), "No measured route") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestExplicitRetryRechecksFailedSearchOnOriginalGo2(t *testing.T) {
+	base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{findObjectWorkflowTool(), robotCommandTestTool()}}}
+	const query = "the door"
+	base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
+		var args struct{ Query, Serial, Model, Action string }
+		_ = json.Unmarshal(call.Arguments, &args)
+		if args.Query != query || len(base.calls) > 1 && (args.Serial != "robot-a" || args.Model != "vision-a") {
+			t.Fatal(args)
+		}
+		switch len(base.calls) {
+		case 1:
+			return missedObjectResult(query), nil
+		case 2:
+			if args.Action != "find_active" {
+				t.Fatal(args)
+			}
+			return ToolResult{Text: `{"state":"failed","message":"No safe next view.","object_search":{"query":"the door","seen":false}}`, RobotSerial: "robot-a"}, nil
+		case 3:
+			if call.Name != "robot_find_object" {
+				t.Fatal(call)
+			}
+			return ToolResult{}, errors.New("camera link is offline")
+		case 4:
+			if call.Name != "robot_find_object" {
+				t.Fatal(call)
+			}
+			return navigableObjectResult(query), nil
+		}
+		t.Fatal("unexpected extra call", call)
+		return ToolResult{}, nil
+	}
+	e := NewEngine(engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
+		t.Fatal("retry fell through to the model")
+		return Message{}, nil
+	}), &robotCommandTools{base: base}, "")
+	enableObjectWorkflow(e)
+	for _, prompt := range []string{"Find the door", "Try again", "Try again"} {
+		if err := e.Turn(context.Background(), prompt, nil, func(context.Context, ToolCall) (bool, error) { return true, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(base.calls) != 4 {
+		t.Fatal(base.calls)
+	}
+	e.Reset()
+	if e.lastObjectSearch != nil {
+		t.Fatal("reset retained the previous target")
+	}
+}

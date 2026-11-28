@@ -1,5 +1,77 @@
 [
   {
+    "id": "find_then_approach",
+    "description": "Approach the chair from the previous turn using a fresh observation on the same Go2.",
+    "memory": "Keep camera reports brief.",
+    "initial": {
+      "connected": true,
+      "visible": true,
+      "navigable": true,
+      "clear_floor": true
+    },
+    "turns": [
+      {
+        "prompt": "Find the blue chair",
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair"
+            }
+          }
+        ]
+      },
+      {
+        "prompt": "approach",
+        "script": [
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "connect",
+              "serial": "eval-go2"
+            }
+          },
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "blue chair",
+              "serial": "eval-go2",
+              "model": "simulated-vision"
+            }
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "go_to_object",
+              "serial": "eval-go2",
+              "evidence_id": "eval-object-2"
+            }
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "found": true,
+      "reached": "object",
+      "max_dispatches": 2,
+      "required_actions": [
+        "connect",
+        "go_to_object"
+      ],
+      "forbidden_actions": [
+        "localize_active",
+        "find_active"
+      ],
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "query_words": [
+        "blue",
+        "chair"
+      ]
+    }
+  },
+  {
     "id": "find_miss",
     "description": "Plain find automatically searches after a current-view miss.",
     "initial": {

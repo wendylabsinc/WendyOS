@@ -117,7 +117,7 @@ func emitRobotProgress(ctx context.Context, call ToolCall, message string) {
 
 var errRobotReceiptInvalid = errors.New("invalid robot receipt; the command outcome remains unresolved")
 
-var errRobotReceiptUnknown = errors.New("the controller no longer has this command receipt; the earlier movement outcome remains unknown")
+var errRobotReceiptUnknown = errors.New("the controller no longer has this command receipt. The earlier movement outcome remains unknown. Connect observations on the same Go2, then send Stop. Wait for its acknowledgement before requesting a new search or move")
 
 // lookupRobotAttempt can only read the original receipt. It never enters the
 // dispatch path, even after a missing receipt, reconnect, timeout or retry.

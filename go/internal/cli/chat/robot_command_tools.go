@@ -180,7 +180,7 @@ func (t *robotCommandTools) executeCommandOnce(ctx context.Context, call ToolCal
 	}
 	var args map[string]any
 	_ = json.Unmarshal(call.Arguments, &args)
-	if args["action"] == "stop" {
+	if args["action"] == "stop" || args["action"] == "connect" {
 		call = t.pinPendingRobot(call)
 		_ = json.Unmarshal(call.Arguments, &args)
 	}

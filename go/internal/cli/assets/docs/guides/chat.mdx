@@ -169,9 +169,9 @@ saved room before searching. A localized Go2 remembers where its
 camera and LiDAR last placed the object. Later searches check nearby viewpoints
 toward that spot first, using measured floor. Go2 can shorten a turn or back up
 once along a clear, recent approach. Add “without
-moving” for a stationary check. An approach requires a request to go to the
-object and a navigable evidence ID. The controller checks current
-pose, LiDAR geometry, and measured floor before accepting the approach.
+moving” for a stationary check. After a match, say “approach” to check the same
+object again and move if LiDAR confirms a route. After a failed search, “try
+again” checks the same Go2 and object with a fresh camera view.
 Objects can be visible without a usable distance or route. Camera calibration
 and receipt-time alignment are estimates; object association is a candidate,
 not proof of semantic identity. Ambiguous evidence is reported without a goal.

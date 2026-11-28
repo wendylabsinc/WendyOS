@@ -125,6 +125,9 @@ func (r *SiteRobot) settledForBacktrack() bool {
 	return false
 }
 
+// Fresh scans can reveal a safe step or turn even when there is no trail to retrace.
+var ErrNoBacktrackTrail = errors.New("no recent straight approach to retrace")
+
 func (o *LocalizationSearchOwner) ObjectSearchBacktrack(logical uint64) error {
 	r := o.robot
 	r.mu.Lock()
@@ -143,7 +146,7 @@ func (o *LocalizationSearchOwner) ObjectSearchBacktrack(logical uint64) error {
 	// A search can hit its first blocked viewpoint without having moved.
 	// Waiting for post-Stop samples in that case can never establish a trail.
 	if r.lastStopAt.IsZero() {
-		return errors.New("No acknowledged Stop from a previous approach to retrace.")
+		return fmt.Errorf("%w: no acknowledged Stop from a previous approach", ErrNoBacktrackTrail)
 	}
 	if err := r.discoveryReadinessLocked(now); err != nil {
 		return err
@@ -151,7 +154,7 @@ func (o *LocalizationSearchOwner) ObjectSearchBacktrack(logical uint64) error {
 	p := r.observed.Pose
 	distance := r.approachTrail.straightDistance(p)
 	if distance < .10 {
-		return errors.New("No recent straight approach of at least 10 cm to retrace.")
+		return fmt.Errorf("%w: at least 10 cm are required", ErrNoBacktrackTrail)
 	}
 	if !r.settledForBacktrack() {
 		return fmt.Errorf("%w: Backtrack requires fresh stationary odometry and LiDAR after Stop.", ErrObservationUnavailable)

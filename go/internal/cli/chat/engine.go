@@ -35,6 +35,7 @@ type Engine struct {
 	skipAutomaticLearning      bool
 	robotControlMode           bool
 	allowAutomaticObjectSearch bool
+	lastObjectSearch           *objectSearchReference
 }
 
 func NewEngine(provider Provider, executor Executor, system string) *Engine {
@@ -48,6 +49,7 @@ func (e *Engine) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.messages = nil
+	e.lastObjectSearch = nil
 	if e.system != "" {
 		e.messages = []Message{{Role: "system", Content: e.system}}
 	}
@@ -107,15 +109,24 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	var placeCommand *ToolCall
 	query, navigate := requestedObjectGoal(prompt)
 	roomScoped := strings.HasSuffix(strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!")), objectRoomScope)
-	if query != "" && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
-		objectSearch = &robotFindWorkflow{query: query, navigate: navigate, roomScoped: roomScoped}
+	previousSearch := e.lastObjectSearch
+	followUp := previousSearch.followUp(prompt)
+	e.lastObjectSearch = nil
+	workflow := followUp
+	if workflow != nil {
+		query, navigate, roomScoped = workflow.query, workflow.navigate, workflow.roomScoped
+	} else if query != "" {
+		workflow = &robotFindWorkflow{query: query, navigate: navigate, roomScoped: roomScoped}
+	}
+	if workflow != nil && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
+		objectSearch = workflow
 	}
 	// With saved context the model decides whether movement is permitted.
 	// Give it the actual next tool and bound arguments after a verified miss.
 	var searchAdvice *robotFindWorkflow
 	searchReminderSent := false
-	if query != "" && objectSearch == nil && e.allowAutomaticObjectSearch && automaticObjectSearchHistory(e.messages[:turnStart]) {
-		searchAdvice = &robotFindWorkflow{query: query, navigate: navigate, roomScoped: roomScoped}
+	if workflow != nil && objectSearch == nil && e.allowAutomaticObjectSearch && (followUp != nil || automaticObjectSearchHistory(e.messages[:turnStart])) {
+		searchAdvice = workflow
 	}
 	var cameraMiss string
 	memoryWarned := false
@@ -165,6 +176,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		holdSearchText := searchActionPending || cameraMiss != ""
 		var message Message
 		if objectSearch != nil && !e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
+			if followUp != nil {
+				searchAdvice = followUp
+			}
 			objectSearch = nil
 		}
 		forced, workflowErr := objectSearch.nextCall(available, round)
@@ -215,7 +229,12 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 				}
 			}
 		} else {
-			message, err = e.provider.Stream(ctx, messages, available, func(chunk string) {
+			modelTools := available
+			if followUp != nil && searchAdvice != nil && searchAdvice.queued != nil {
+				modelTools = searchAdvice.followUpMenu(byName)
+				messages = append(messages, Message{Role: "system", Content: "For this follow-up the tool is already bound to the previous robot and target. Use the offered tool for the next permitted step. Chat supplies the serial, query, model and any fresh evidence ID. If a restriction prevents the action, explain it."})
+			}
+			message, err = e.provider.Stream(ctx, messages, modelTools, func(chunk string) {
 				streamed.WriteString(chunk)
 				if !holdSearchText {
 					emit(Event{Type: "text", Text: chunk})
@@ -237,6 +256,17 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		message.ToolCallID = ""
 		if message.Content == "" {
 			message.Content = streamed.String()
+		}
+		if followUp != nil && forced == nil && len(message.ToolCalls) > 0 {
+			// A model considering saved instructions can decline or Stop. It
+			// cannot substitute another target, an old ID or a movement step.
+			if len(message.ToolCalls) != 1 || !followUp.bindFollowUp(&message.ToolCalls[0]) {
+				if searchActionPending && !searchReminderSent {
+					searchReminderSent = true
+					continue
+				}
+				return errors.New("the proposed action did not match the next verified step for this robot and object")
+			}
 		}
 		promise := len(message.ToolCalls) == 0 && (activeSearchPromise.MatchString(message.Content) || promisedSearchLocalization.MatchString(message.Content))
 		if searchActionPending {
@@ -348,6 +378,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					turnErr = ctx.Err()
 					result = "Tool was not executed because the turn was canceled."
 				case !allowed:
+					if followUp != nil {
+						terminalAnswer = "The requested action stopped because approval was declined."
+					}
 					if forced != nil && forced == placeCommand {
 						terminalAnswer = "Navigation stopped because approval was declined."
 					}
@@ -391,7 +424,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 						}
 						if advised != nil {
 							if err := advised.observeResult(call, output, toolErr); err != nil {
-								if advised.localizationRequested {
+								if advised.localizationRequested || followUp != nil {
 									turnErr = err
 								}
 								searchAdvice = nil
@@ -399,8 +432,17 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 								searchAdvice = nil
 							}
 						}
-						if toolErr == nil && turnErr == nil && e.allowAutomaticObjectSearch && query != "" && !navigate && confirmedFindOnlyMatch(query, call, output) {
-							terminalAnswer = fmt.Sprintf("The Go2 camera found a match for %q.", simplePhysicalObject(query))
+						if toolErr == nil && turnErr == nil && e.allowAutomaticObjectSearch && query != "" && !navigate {
+							if reference := searchReference(query, roomScoped, call, output); reference != nil {
+								e.lastObjectSearch = reference
+								if reference.found {
+									terminalAnswer = fmt.Sprintf("The Go2 camera found a match for %q.", simplePhysicalObject(query))
+								} else if followUp != nil {
+									var receipt robotReceipt
+									_ = json.Unmarshal([]byte(output.Text), &receipt)
+									terminalAnswer = "Search failed. " + receipt.Message
+								}
+							}
 						}
 					}
 					if e.memory != nil && ctx.Err() == nil {
@@ -409,6 +451,11 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					if toolErr != nil {
 						if call.Name == "robot_find_object" && (objectSearch != nil || advised != nil) {
 							terminalAnswer = "Camera lookup failed. " + toolErr.Error()
+							if followUp != nil && !navigate && !followUp.activeAttempted && !followUp.localizationRequested {
+								// A failed stationary retry leaves the same search available
+								// if the user retries again after the link recovers.
+								e.lastObjectSearch = previousSearch
+							}
 						}
 						var monitoringErr *robotMonitoringError
 						if errors.As(toolErr, &monitoringErr) || errors.Is(toolErr, errRobotReceiptUnknown) {
@@ -448,6 +495,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					emit(Event{Type: "robot_outcome", Text: outcome, Call: &call})
 					if len(message.ToolCalls) == 1 && terminalAnswer == "" {
 						terminalAnswer = standaloneRobotAnswer(prompt, call, outcome, result)
+						if followUp != nil && followUp.approachAttempted {
+							terminalAnswer = outcome
+						}
 						if forced != nil && forced == placeCommand {
 							terminalAnswer = outcome
 						}

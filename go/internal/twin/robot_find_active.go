@@ -341,6 +341,10 @@ cameraViews:
 				waitErr := waitObjectSearchScan(wait, job.owner, state.ScanReceivedUnixNanos, time.Time{}, recovering)
 				cancel()
 				if waitErr != nil {
+					if errors.Is(waitErr, context.DeadlineExceeded) && job.ctx.Err() == nil && errors.Is(waitReason, twinrobot.ErrNoBacktrackTrail) {
+						fail(fmt.Errorf("No safe viewpoint became available before the scan deadline. %w", waitReason))
+						return
+					}
 					fail(fmt.Errorf("%v. %w", waitReason, waitErr))
 					return
 				}
@@ -463,7 +467,7 @@ cameraViews:
 			sequence++
 			if retreatErr := job.owner.ObjectSearchBacktrack(sequence); retreatErr != nil {
 				err = fmt.Errorf("No safe next view. %v; retreat: %w", err, retreatErr)
-				if errors.Is(retreatErr, twinrobot.ErrObservationUnavailable) {
+				if errors.Is(retreatErr, twinrobot.ErrObservationUnavailable) || errors.Is(retreatErr, twinrobot.ErrNoBacktrackTrail) {
 					waitReason = err
 					continue
 				}
