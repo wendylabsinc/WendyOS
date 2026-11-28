@@ -200,7 +200,7 @@ func newTwin(ctx context.Context, configs []cameraConfig, dir, wendy, siteDir, h
 			return nil, err
 		}
 		poseSite := siteDir
-		if _, err := os.Stat(filepath.Join(siteDir, "visual-map.json")); err != nil {
+		if _, err := os.Stat(camerapose.VisualMapPath(siteDir)); err != nil {
 			poseSite = ""
 		}
 		p, err := camerapose.New(camerapose.Config{Helper: helper, SiteDir: poseSite, WorkDir: filepath.Join(cameraDir, "localization"), CalibrationProfilePath: cfg.CalibrationProfile, CalibrationBinding: cfg.CalibrationBinding}, s)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"image"
@@ -112,6 +113,41 @@ func TestReferenceMapBoundToExactModelAndRevision(t *testing.T) {
 		})
 	}
 }
+func TestBinaryReferenceMatchesLegacyAndTakesPrecedence(t *testing.T) {
+	cfg, _ := fixture(t)
+	legacy, err := loadReference(cfg.SiteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, err := json.Marshal(map[string]any{"version": 1, "frameCount": 4, "capturedAt": 800000000,
+		"landmarkCount": 120, "modelRevision": legacy.site.ModelRevision, "modelSHA256": legacy.site.ModelSHA256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := binary.BigEndian.AppendUint32([]byte("WENDYVM1"), uint32(len(header)))
+	data = append(data, header...)
+	data = append(data, legacy.landmarks...)
+	path := filepath.Join(cfg.SiteDir, "visual-map.bin")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadReference(cfg.SiteDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.mapPath != path || got.site != legacy.site || !bytes.Equal(got.landmarks, legacy.landmarks) {
+		t.Fatal("binary and legacy maps differ")
+	}
+	for _, bad := range [][]byte{data[:8], data[:12], data[:len(data)-1], data[:len(data)-524], append([]byte("WENDYVM1"), 255, 255, 255, 255)} {
+		if err := os.WriteFile(path, bad, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadReference(cfg.SiteDir); err == nil {
+			t.Fatal("accepted damaged binary map")
+		}
+	}
+}
+
 func TestPoseKeepsEvidenceAndInvalidatesAfterDisconnect(t *testing.T) {
 	cfg, s := fixture(t)
 	var modes []string

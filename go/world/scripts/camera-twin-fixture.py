@@ -4,7 +4,6 @@
 This geometry and imagery are generated test inputs, not a physical room scan.
 """
 import argparse
-import base64
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +11,8 @@ import struct
 import subprocess
 import uuid
 import zipfile
+
+from wendy_site import MAP_FILENAME, pack_visual_map
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--solver-fixture', required=True, type=Path)
@@ -61,10 +62,9 @@ revision = str(uuid.uuid4())
 metadata = {'version': 1, 'id': str(uuid.uuid4()), 'name': 'Synthetic studio',
             'modelRevision': revision, 'metresPerModelUnit': 1, 'cameras': []}
 (site / 'site.json').write_text(json.dumps(metadata))
-(site / 'visual-map.json').write_text(json.dumps({
+(site / MAP_FILENAME).write_bytes(pack_visual_map({
     'version': 1, 'modelRevision': revision, 'modelSHA256': hashlib.sha256(model).hexdigest(),
-    'frameCount': 1, 'capturedAt': 0,
-    'landmarks': base64.b64encode((args.solver_fixture / 'map.f32').read_bytes()).decode()}))
+    'frameCount': 1, 'capturedAt': 0}, (args.solver_fixture / 'map.f32').read_bytes()))
 subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-i', str(args.solver_fixture / 'first.pgm'),
                 '-frames:v', '1', '-q:v', '1', '-pix_fmt', 'yuvj444p', str(out / 'frame.jpg')], check=True)
 (out / 'provenance.json').write_text(json.dumps({'origin': 'simulated',

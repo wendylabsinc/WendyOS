@@ -1,4 +1,4 @@
-"""Private, byte-preserving import/export of Wendy's WENDYST1/2 site archives.
+"""Private import/export of Wendy's WENDYST1/2 site archives.
 
 The native Wendy iPhone app owns scanning and lens calibration. This adapter
 accepts its shared site without exporting credentials or rewriting source data.
@@ -15,6 +15,9 @@ MODEL_LIMIT = 128 * 1024 * 1024
 MAP_LIMIT = 12 * 1024 * 1024
 MANIFEST_LIMIT = 1024 * 1024
 ARCHIVE_LIMIT = MODEL_LIMIT + MAP_LIMIT + MANIFEST_LIMIT + 20
+MAP_MAGIC = b'WENDYVM1'
+MAP_FILENAME = 'visual-map.bin'
+LANDMARK_BYTES = 131 * 4
 
 
 def read_bounded(path, limit):
@@ -26,6 +29,37 @@ def read_bounded(path, limit):
     if len(data) > limit:
         raise ValueError('Site input exceeds its size limit')
     return data
+
+
+def visual_map_path(directory):
+    path = directory / MAP_FILENAME
+    return path if path.exists() or path.is_symlink() else directory / 'visual-map.json'
+
+
+def unpack_visual_map(data):
+    if data.startswith(MAP_MAGIC):
+        if len(data) < 12:
+            raise ValueError('Truncated visual map header')
+        size, = struct.unpack_from('>I', data, 8)
+        if not 0 < size <= 4096 or 12 + size >= len(data):
+            raise ValueError('Invalid visual map header size')
+        header = json.loads(data[12:12 + size])
+        if not isinstance(header, dict):
+            raise ValueError('Invalid visual map header')
+        count = header.pop('landmarkCount', None)
+        if type(count) is not int or not 120 <= count <= 12000 or len(data) - 12 - size != count * LANDMARK_BYTES:
+            raise ValueError('Invalid binary visual map landmark count')
+        return header, data[12 + size:]
+    header = json.loads(data)
+    landmarks = base64.b64decode(header.pop('landmarks'), validate=True)
+    return header, landmarks
+
+
+def pack_visual_map(header, landmarks):
+    metadata = json.dumps(dict(header, landmarkCount=len(landmarks) // LANDMARK_BYTES), separators=(',', ':')).encode()
+    if len(metadata) > 4096:
+        raise ValueError('Visual map header exceeds its size limit')
+    return MAP_MAGIC + struct.pack('>I', len(metadata)) + metadata + landmarks
 
 
 def validate(manifest, model, visual=None):
@@ -59,15 +93,14 @@ def validate(manifest, model, visual=None):
     if not 4 <= len(model) <= MODEL_LIMIT or not model.startswith(b'PK\x03\x04'):
         raise ValueError('Invalid USDZ model')
     if visual is not None:
-        reference = json.loads(visual)
+        reference, landmarks = unpack_visual_map(visual)
         if reference.get('version') != 1 or reference.get('modelRevision') != site['modelRevision'] or reference.get('modelSHA256') != hashlib.sha256(model).hexdigest():
             raise ValueError('Visual references do not match this exact model and revision')
         frames = reference.get('frameCount')
         captured = reference.get('capturedAt')
         if not isinstance(frames, int) or isinstance(frames, bool) or not 1 <= frames <= 200 or not isinstance(captured, (int, float)) or not math.isfinite(captured):
             raise ValueError('Invalid visual reference metadata')
-        landmarks = base64.b64decode(reference['landmarks'], validate=True)
-        if len(landmarks) % 524 or not 120 <= len(landmarks) // 524 <= 12000:
+        if len(landmarks) % LANDMARK_BYTES or not 120 <= len(landmarks) // LANDMARK_BYTES <= 12000:
             raise ValueError('Invalid visual reference count')
         for index, (value,) in enumerate(struct.iter_unpack('<f', landmarks)):
             if not math.isfinite(value) or (abs(value) > 1000 if index % 131 < 3 else not 0 <= value <= 512):
@@ -81,7 +114,7 @@ def read_site(directory):
         raise ValueError('Choose a regular site directory')
     manifest = read_bounded(directory / 'site.json', MANIFEST_LIMIT)
     model = read_bounded(directory / 'model.usdz', MODEL_LIMIT)
-    path = directory / 'visual-map.json'
+    path = visual_map_path(directory)
     visual = read_bounded(path, MAP_LIMIT) if path.exists() or path.is_symlink() else None
     return validate(manifest, model, visual), manifest, model, visual
 
@@ -110,9 +143,11 @@ def decode_archive(path):
 
 def import_archive(path, destination):
     manifest, model, visual = decode_archive(path)
+    if visual is not None:
+        visual = pack_visual_map(*unpack_visual_map(visual))
     destination = Path(destination)
     destination.mkdir(mode=0o700, parents=False, exist_ok=False)
-    for name, data in (('site.json', manifest), ('model.usdz', model), ('visual-map.json', visual)):
+    for name, data in (('site.json', manifest), ('model.usdz', model), (MAP_FILENAME, visual)):
         if data is not None:
             with (destination / name).open('xb') as stream:
                 stream.write(data)
@@ -125,6 +160,10 @@ def export_archive(directory, destination):
     if visual is None:
         header = b'WENDYST1' + struct.pack('>I', len(manifest))
     else:
+        if visual.startswith(MAP_MAGIC):
+            metadata, landmarks = unpack_visual_map(visual)
+            metadata['landmarks'] = base64.b64encode(landmarks).decode('ascii')
+            visual = json.dumps(metadata, separators=(',', ':')).encode()
         header = b'WENDYST2' + struct.pack('>III', len(manifest), len(model), len(visual))
     with Path(destination).open('xb') as stream:
         stream.write(header)
@@ -144,7 +183,7 @@ def list_sites(root):
             try:
                 site = json.loads(read_bounded(directory / 'site.json', MANIFEST_LIMIT))
                 result.append({'id': site['id'], 'name': site['name'], 'path': str(directory),
-                               'visual_references': (directory / 'visual-map.json').is_file()})
+                               'visual_references': visual_map_path(directory).is_file()})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
     return result

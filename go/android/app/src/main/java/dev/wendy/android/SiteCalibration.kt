@@ -189,7 +189,7 @@ class SiteLocalizationException(val kind: Kind, val reason: Int = 0, val matches
     }
 }
 
-/** The scan's landmark map, saved beside a model (iOS SiteVisualMap, Swift Codable JSON). */
+/** The scan's landmark map, saved beside a model. Archives use the Swift Codable JSON representation. */
 class SiteVisualMap(val version: Int, val modelRevision: String, val modelSHA256: String, val capturedAt: Double, val frameCount: Int, val landmarks: ByteArray) {
     val count get() = landmarks.size / (SiteLocalizationLimits.LANDMARK_FLOATS * 4)
 
@@ -204,18 +204,40 @@ class SiteVisualMap(val version: Int, val modelRevision: String, val modelSHA256
         floats().forEachIndexed { i, v -> if (!v.isFinite() || (if (i % SiteLocalizationLimits.LANDMARK_FLOATS < 3) abs(v) > 1000 else v < 0 || v > 512)) throw invalid }
     }
 
-    fun json(): JSONObject = JSONObject().put("version", version).put("modelRevision", modelRevision).put("modelSHA256", modelSHA256)
-        .put("capturedAt", capturedAt).put("frameCount", frameCount).put("landmarks", java.util.Base64.getEncoder().encodeToString(landmarks))
+    private fun header(): JSONObject = JSONObject().put("version", version).put("modelRevision", modelRevision).put("modelSHA256", modelSHA256)
+        .put("capturedAt", capturedAt).put("frameCount", frameCount)
+
+    fun json(): JSONObject = header().put("landmarks", java.util.Base64.getEncoder().encodeToString(landmarks))
+
+    fun fileData(): ByteArray {
+        val header = header().put("landmarkCount", count).toString().toByteArray(Charsets.UTF_8)
+        return ByteBuffer.allocate(12 + header.size + landmarks.size)
+            .put(MAGIC).putInt(header.size).put(header).put(landmarks).array()
+    }
 
     companion object {
+        const val FILENAME = "visual-map.bin"
+        private val MAGIC = "WENDYVM1".toByteArray(Charsets.US_ASCII)
         const val MAXIMUM_BYTES = 12 * 1024 * 1024
         fun digest(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
         fun parse(bytes: ByteArray): SiteVisualMap {
             if (bytes.size > MAXIMUM_BYTES) throw SiteLocalizationException(SiteLocalizationException.Kind.InvalidMap)
             return try {
-                val v = JSONObject(String(bytes, Charsets.UTF_8))
-                SiteVisualMap(v.getInt("version"), v.getString("modelRevision"), v.getString("modelSHA256"), v.getDouble("capturedAt"), v.getInt("frameCount"),
-                    java.util.Base64.getDecoder().decode(v.getString("landmarks")))
+                val v: JSONObject
+                val landmarks: ByteArray
+                if (bytes.size >= MAGIC.size && MAGIC.indices.all { bytes[it] == MAGIC[it] }) {
+                    val size = ByteBuffer.wrap(bytes).getInt(8)
+                    require(size in 1..4096 && 12 + size < bytes.size)
+                    v = JSONObject(String(bytes, 12, size, Charsets.UTF_8))
+                    val count = v.getInt("landmarkCount")
+                    require(count in 120..SiteLocalizationLimits.MAX_LANDMARKS &&
+                        bytes.size - 12 - size == count * SiteLocalizationLimits.LANDMARK_FLOATS * 4)
+                    landmarks = bytes.copyOfRange(12 + size, bytes.size)
+                } else {
+                    v = JSONObject(String(bytes, Charsets.UTF_8))
+                    landmarks = java.util.Base64.getDecoder().decode(v.getString("landmarks"))
+                }
+                SiteVisualMap(v.getInt("version"), v.getString("modelRevision"), v.getString("modelSHA256"), v.getDouble("capturedAt"), v.getInt("frameCount"), landmarks)
             } catch (e: Exception) { throw SiteLocalizationException(SiteLocalizationException.Kind.InvalidMap) }
         }
     }

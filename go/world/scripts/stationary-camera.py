@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from wendy_site import import_archive, export_archive, list_sites, read_site
+from wendy_site import import_archive, export_archive, list_sites, read_site, visual_map_path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -48,7 +48,7 @@ def main():
     parser.add_argument('--out', type=Path, help='new private run directory outside the repository')
     parser.add_argument('--state-dir', type=Path, help='reuse a previous private state directory to reopen evidence')
     parser.add_argument('--app', type=Path, help='integrated Wendy.app or WendyDesktop executable (also WENDY_DESKTOP_APP)')
-    parser.add_argument('--site-dir', type=Path, help='existing Wendy site directory with model.usdz, site.json and visual-map.json')
+    parser.add_argument('--site-dir', type=Path, help='existing Wendy site directory with model.usdz, site.json and optional visual references')
     parser.add_argument('--list-sites', action='store_true', help='list available Wendy iPhone scans without opening a camera')
     parser.add_argument('--site', help='choose an existing Wendy site by UUID or exact unique name')
     parser.add_argument('--choose-site', action='store_true', help='open the native picker for a shared .wendysite file')
@@ -146,7 +146,7 @@ def main():
         for name in ('site.json', 'model.usdz'):
             if not (site / name).is_file():
                 parser.error('The selected site needs ' + name)
-        has_references = (site / 'visual-map.json').is_file()
+        has_references = visual_map_path(site).is_file()
         pose_helper = args.pose_helper.expanduser().resolve() if args.pose_helper else out / 'world-site-localize' if has_references else None
         if has_references and not args.pose_helper:
             print('Building the existing Wendy markerless localization adapter...', flush=True)

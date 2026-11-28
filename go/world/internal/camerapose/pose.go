@@ -118,6 +118,7 @@ type reference struct {
 	site       Site
 	landmarks  []byte
 	mapDigest  [32]byte
+	mapPath    string
 	signatures [3]string
 }
 type Controller struct {
@@ -320,8 +321,11 @@ func (c *Controller) Snapshot() State {
 	return out
 }
 func (c *Controller) referencesUnchanged() bool {
-	for i, name := range []string{"site.json", "visual-map.json", "model.usdz"} {
-		if signature(filepath.Join(c.cfg.SiteDir, name)) != c.ref.signatures[i] {
+	if VisualMapPath(c.cfg.SiteDir) != c.ref.mapPath {
+		return false
+	}
+	for i, path := range referencePaths(c.cfg.SiteDir, c.ref.mapPath) {
+		if signature(path) != c.ref.signatures[i] {
 			return false
 		}
 	}
@@ -678,11 +682,59 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	}
 	return data, nil
 }
+
+// VisualMapPath prefers the binary map and falls back to older site directories.
+func VisualMapPath(dir string) string {
+	path := filepath.Join(dir, "visual-map.bin")
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return filepath.Join(dir, "visual-map.json")
+	}
+	return path
+}
+
+func referencePaths(dir, visualMap string) [3]string {
+	return [3]string{filepath.Join(dir, "site.json"), visualMap, filepath.Join(dir, "model.usdz")}
+}
+
+type visualMap struct {
+	Version                    int
+	ModelRevision, ModelSHA256 string
+	CapturedAt                 float64
+	FrameCount, LandmarkCount  int
+	Landmarks                  []byte
+}
+
+func decodeVisualMap(data []byte) (visualMap, error) {
+	var m visualMap
+	if !bytes.HasPrefix(data, []byte("WENDYVM1")) {
+		err := json.Unmarshal(data, &m)
+		return m, err
+	}
+	if len(data) < 12 {
+		return m, errors.New("invalid visual map header")
+	}
+	size := binary.BigEndian.Uint32(data[8:12])
+	if size == 0 || size > 4096 || 12+int(size) >= len(data) {
+		return m, errors.New("invalid visual map header size")
+	}
+	end := 12 + int(size)
+	if err := json.Unmarshal(data[12:end], &m); err != nil {
+		return m, err
+	}
+	if m.LandmarkCount < 120 || m.LandmarkCount > 12000 || len(data)-end != m.LandmarkCount*131*4 {
+		return m, errors.New("invalid binary visual map landmark count")
+	}
+	m.Landmarks = data[end:]
+	return m, nil
+}
+
 func loadReference(dir string) (reference, error) {
 	var ref reference
+	ref.mapPath = VisualMapPath(dir)
+	paths := referencePaths(dir, ref.mapPath)
 	var before [3]string
-	for i, name := range []string{"site.json", "visual-map.json", "model.usdz"} {
-		before[i] = signature(filepath.Join(dir, name))
+	for i, path := range paths {
+		before[i] = signature(path)
 		if before[i] == "" {
 			return ref, errors.New("reference files are unavailable")
 		}
@@ -695,18 +747,12 @@ func loadReference(dir string) (reference, error) {
 	if json.Unmarshal(siteBytes, &site) != nil || site.ID == "" || site.ModelRevision == "" || len(site.ID) > 128 || len(site.ModelRevision) > 128 || len(site.Name) > 256 {
 		return ref, errors.New("invalid site metadata")
 	}
-	mapBytes, err := readBounded(filepath.Join(dir, "visual-map.json"), 12<<20)
+	mapBytes, err := readBounded(ref.mapPath, 12<<20)
 	if err != nil {
 		return ref, errors.New("visual references are unavailable")
 	}
-	var m struct {
-		Version                    int
-		ModelRevision, ModelSHA256 string
-		CapturedAt                 float64
-		FrameCount                 int
-		Landmarks                  []byte
-	}
-	if json.Unmarshal(mapBytes, &m) != nil || m.Version != 1 || m.ModelRevision != site.ModelRevision || m.FrameCount < 1 || m.FrameCount > 200 || !finite(m.CapturedAt) || len(m.Landmarks)%(131*4) != 0 || len(m.Landmarks)/(131*4) < 120 || len(m.Landmarks)/(131*4) > 12000 {
+	m, err := decodeVisualMap(mapBytes)
+	if err != nil || m.Version != 1 || m.ModelRevision != site.ModelRevision || m.FrameCount < 1 || m.FrameCount > 200 || !finite(m.CapturedAt) || len(m.Landmarks)%(131*4) != 0 || len(m.Landmarks)/(131*4) < 120 || len(m.Landmarks)/(131*4) > 12000 {
 		return ref, errors.New("invalid visual reference map")
 	}
 	for i := 0; i < len(m.Landmarks)/4; i++ {
@@ -733,8 +779,11 @@ func loadReference(dir string) (reference, error) {
 	ref.site = Site{site.ID, site.Name, site.ModelRevision, strings.ToLower(m.ModelSHA256)}
 	ref.landmarks = m.Landmarks
 	ref.mapDigest = sha256.Sum256(mapBytes)
-	for i, name := range []string{"site.json", "visual-map.json", "model.usdz"} {
-		ref.signatures[i] = signature(filepath.Join(dir, name))
+	if ref.mapPath != VisualMapPath(dir) {
+		return ref, errors.New("reference files changed")
+	}
+	for i, path := range paths {
+		ref.signatures[i] = signature(path)
 		if ref.signatures[i] == "" || ref.signatures[i] != before[i] {
 			return ref, errors.New("reference files changed")
 		}

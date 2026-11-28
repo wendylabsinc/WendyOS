@@ -13,6 +13,48 @@ public struct SiteVisualMap: Codable, Sendable {
     var landmarks: Data
     var count: Int { landmarks.count / (131 * MemoryLayout<Float>.size) }
 
+    static let filename = "visual-map.bin"
+    static let legacyFilename = "visual-map.json"
+    private static let magic = Data("WENDYVM1".utf8)
+    private struct Header: Codable {
+        var version: Int
+        var modelRevision: UUID
+        var modelSHA256: String
+        var capturedAt: Date
+        var frameCount: Int
+        var landmarkCount: Int
+    }
+
+    static func storedURL(in folder: URL) -> URL {
+        let binary = folder.appendingPathComponent(filename)
+        return FileManager.default.fileExists(atPath: binary.path) ? binary : folder.appendingPathComponent(legacyFilename)
+    }
+
+    // WENDYVM1, a big-endian UInt32 JSON header length, the header, then raw little-endian float32 landmarks.
+    func fileData() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let header = try encoder.encode(Header(version: version, modelRevision: modelRevision,
+            modelSHA256: modelSHA256, capturedAt: capturedAt, frameCount: frameCount, landmarkCount: count))
+        var result = Self.magic
+        withUnsafeBytes(of: UInt32(header.count).bigEndian) { result.append(contentsOf: $0) }
+        result.append(header)
+        result.append(landmarks)
+        return result
+    }
+
+    static func decodeFile(_ data: Data) throws -> Self {
+        guard data.starts(with: magic) else { return try JSONDecoder().decode(Self.self, from: data) }
+        guard data.count >= 12 else { throw SiteLocalizationError.invalidMap }
+        let size = data.dropFirst(8).prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+        guard (1...4096).contains(size), 12 + size < data.count else { throw SiteLocalizationError.invalidMap }
+        let header = try JSONDecoder().decode(Header.self, from: data.subdata(in: 12..<(12 + size)))
+        guard (120...12000).contains(header.landmarkCount),
+              data.count - 12 - size == header.landmarkCount * 131 * 4 else { throw SiteLocalizationError.invalidMap }
+        return Self(version: header.version, modelRevision: header.modelRevision, modelSHA256: header.modelSHA256,
+            capturedAt: header.capturedAt, frameCount: header.frameCount, landmarks: data.subdata(in: (12 + size)..<data.count))
+    }
+
     func validate(modelRevision: UUID, model: Data? = nil) throws {
         guard version == 1, self.modelRevision == modelRevision, (1...200).contains(frameCount),
               (120...12000).contains(count), landmarks.count == count*131*4,
@@ -33,7 +75,7 @@ public struct SiteVisualMap: Codable, Sendable {
         let attributes = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
         guard attributes.isRegularFile == true, attributes.isSymbolicLink != true,
               let size = attributes.fileSize, size <= maximumBytes else { throw SiteLocalizationError.invalidMap }
-        let map = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        let map = try decodeFile(Data(contentsOf: url))
         try map.validate(modelRevision: revision, model: model)
         return map
     }

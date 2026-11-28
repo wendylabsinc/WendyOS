@@ -157,7 +157,7 @@ final class RobotVisualLocalization: RobotVisualMatching {
             SiteVisualMap.digest(try Data(contentsOf: model))
         }
         guard loadedFrame != frame || loadedDigest != digest else { return }
-        let visualURL = model.deletingLastPathComponent().appendingPathComponent("visual-map.json")
+        let visualURL = SiteVisualMap.storedURL(in: model.deletingLastPathComponent())
         let (map, bytes) = try await BlockingWork.run(on: .global(qos: .userInitiated)) {
             let bytes = try Data(contentsOf: model)
             let original = try SiteVisualMap.read(visualURL, revision: revision, model: bytes)
