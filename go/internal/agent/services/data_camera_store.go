@@ -76,7 +76,7 @@ func (s *VideoService) ownFramesForecast(hubKey string, req *agentpb.StreamVideo
 			return ownFrames{}, "", false, false
 		}
 	}
-	own, declined, native = s.ownFramesFor(hubKey, req)
+	own, declined, native = s.ownFramesFor(hubKey, s.atSharedSize(hubKey, req))
 	return own, declined, native, true
 }
 
@@ -711,8 +711,8 @@ func (c *cameraCapture) encoderChangedAt(frame *videoFrame) bool {
 	if first {
 		c.videoStoredAt = make(map[appconfig.EncodePreset]uint64)
 	}
-	changed := !first && frame.encodedAt != c.lastVideoAt
-	c.lastVideoAt = frame.encodedAt
+	changed := !first && (frame.encodedAt != c.lastVideoAt || frame.encodedSize != c.lastVideoSize)
+	c.lastVideoAt, c.lastVideoSize = frame.encodedAt, frame.encodedSize
 	return changed
 }
 

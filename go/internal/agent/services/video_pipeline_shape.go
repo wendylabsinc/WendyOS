@@ -22,22 +22,38 @@ type pipelineShape struct {
 	// branch and for an encoder that takes none, so that a preset never tells
 	// two shapes apart unless both run an encoder it changes.
 	preset appconfig.EncodePreset
+	// encodeSize is the size the encode branch scales pictures down to before
+	// it encodes them. Unset without that branch and for an encoder that runs
+	// at the size the camera is captured at, as a preset is.
+	encodeSize appconfig.CameraSize
+	// scaled lists the sizes below the capture's that pictures are scaled down
+	// to, one branch each. Only a derived layer's pipeline has any.
+	scaled pictureSizes
 }
 
 func (s pipelineShape) lacksBranchOf(wanted pipelineShape) bool {
-	return (wanted.encode && !s.encode) || (wanted.pixels && !s.pixels)
+	return (wanted.encode && !s.encode) || (wanted.pixels && !s.pixels) || !s.scaled.holds(wanted.scaled)
 }
 
 func (s pipelineShape) hasBranchNotIn(wanted pipelineShape) bool {
-	return (s.encode && !wanted.encode) || (s.pixels && !wanted.pixels)
+	return (s.encode && !wanted.encode) || (s.pixels && !wanted.pixels) || !wanted.scaled.holds(s.scaled)
 }
 
+// A size joins the preset in both rules: an encoder that runs below the size
+// its consumers call for is restarted at once, as one slower than they call
+// for is, and one above it after the idle grace, as one faster is.
 func (s pipelineShape) encodesSlowerThan(wanted pipelineShape) bool {
-	return wanted.preset.FasterThan(s.preset)
+	return wanted.preset.FasterThan(s.preset) || (s.encode && wanted.encode && encodesBelow(s.encodeSize, wanted.encodeSize))
 }
 
 func (s pipelineShape) encodesFasterThan(wanted pipelineShape) bool {
-	return s.preset.FasterThan(wanted.preset)
+	return s.preset.FasterThan(wanted.preset) || (s.encode && wanted.encode && encodesBelow(wanted.encodeSize, s.encodeSize))
+}
+
+// encodesBelow reports whether an encoder at size a makes smaller pictures
+// than one at size b, where noSize is the capture's size, the largest there is.
+func encodesBelow(a, b appconfig.CameraSize) bool {
+	return a != noSize && (b == noSize || sizeIsLarger(b, a))
 }
 
 // graceReason is what the idle grace of a running pipeline waits for.
@@ -169,6 +185,8 @@ func runPipelinesShapedBy(ctx context.Context, demand encodeDemand, grace time.D
 		shape.encode = shape.encode || noTap
 		if shape.encode {
 			shape.preset = encoderPreset(encoder, demand.statedPreset())
+		} else {
+			shape.encodeSize = noSize
 		}
 		return shape
 	}
@@ -184,6 +202,9 @@ func runPipelinesShapedBy(ctx context.Context, demand encodeDemand, grace time.D
 		}
 		demand.setPipelineEncodes(shape.encode)
 		demand.setEncoderPreset(shape.preset)
+		if sized, ok := demand.(sizeDemand); ok {
+			sized.setEncoderSize(shape.encodeSize)
+		}
 		switched, err := superviseShape(ctx, demand, grace, shape, wanted, launch)
 		if switched {
 			continue

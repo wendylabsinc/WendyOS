@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/oomscore"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -319,7 +320,43 @@ func (l *derivedLayer) needs(demand encodeDemand) pipelineShape {
 		}
 	}
 	shape.pixels = shape.pixels && l.pictures != nil
+	return l.sizedFor(demand, shape)
+}
+
+// sizedFor is shape with what the sizes the subscribers state add to it: one
+// branch of scaled pictures for each size below the capture's that a pixel
+// subscriber states, and the size the encoder's pictures are scaled down to.
+// Nothing is scaled up, and a layer whose pictures no subscriber takes at
+// the capture's size converts none at it unless it encodes.
+func (l *derivedLayer) sizedFor(demand encodeDemand, shape pipelineShape) pipelineShape {
+	sized, ok := demand.(sizeDemand)
+	if !ok {
+		return shape
+	}
+	capture := appconfig.CameraSize{Width: l.width, Height: l.height}
+	var scaled []appconfig.CameraSize
+	whole := false
+	for _, size := range sized.statedPictureSizes() {
+		if size != noSize && sizeIsLarger(capture, size) && l.transform.pictures(size.Width, size.Height) != nil {
+			scaled = append(scaled, size)
+		} else {
+			whole = true
+		}
+	}
+	shape.scaled = pictureSizesOf(scaled)
+	if shape.pixels && !whole && (!shape.encode || rawFormatBytes(l.pictures) > maxRawFrameBytes) {
+		shape.pixels = false
+	}
+	if size := sized.statedEncodeSize(); l.transform.encodes && size != noSize && sizeIsLarger(capture, size) {
+		shape.encodeSize = size
+	}
 	return shape
+}
+
+// scaleStages scales decoded pictures down to size, the one step between the
+// decoder and whatever reads pictures of that size.
+func scaleStages(size appconfig.CameraSize) string {
+	return fmt.Sprintf("videoscale ! video/x-raw,width=%d,height=%d", size.Width, size.Height)
 }
 
 func (l *derivedLayer) run(ctx context.Context) error {
@@ -341,24 +378,37 @@ func outputFDs(shape pipelineShape) (pictures, encoded int) {
 func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 	picturesFD, encodedFD := outputFDs(shape)
 	decode := "fdsrc fd=0 ! gdpdepay ! " + l.decoder.stages
-	pictures := fmt.Sprintf("%s ! %s ! gdppay ! fdsink fd=%d", rawTapQueue, l.transform.pictureStages, picturesFD)
-	encoded := fmt.Sprintf("%s ! %s ! gdppay ! fdsink fd=%d", leakyRawQueue,
-		encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate), shape.preset), encodedFD)
-	var pipeline string
-	switch {
-	case shape.encode && shape.pixels:
-		pipeline = fmt.Sprintf("%s ! tee name=%s %s. ! %s %s. ! %s",
-			decode, derivedTeeName, derivedTeeName, pictures, derivedTeeName, encoded)
-	case shape.encode:
-		pipeline = decode + " ! " + encoded
-	default:
-		pipeline = decode + " ! " + pictures
+	var branches []string
+	next := rawTapFD
+	if shape.pixels {
+		branches = append(branches, fmt.Sprintf("%s ! %s ! gdppay ! fdsink fd=%d", rawTapQueue, l.transform.pictureStages, picturesFD))
+		next++
+	}
+	if shape.encode {
+		scale := ""
+		if shape.encodeSize != noSize {
+			scale = scaleStages(shape.encodeSize) + " ! "
+		}
+		branches = append(branches, fmt.Sprintf("%s ! %s%s ! gdppay ! fdsink fd=%d", leakyRawQueue, scale,
+			encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate), shape.preset), encodedFD))
+		next++
+	}
+	for _, size := range shape.scaled.list() {
+		branches = append(branches, fmt.Sprintf("%s ! %s ! %s ! gdppay ! fdsink fd=%d", rawTapQueue, scaleStages(size), l.transform.pictureStages, next))
+		next++
+	}
+	pipeline := decode + " ! " + strings.Join(branches, "")
+	if len(branches) > 1 {
+		pipeline = decode + " ! tee name=" + derivedTeeName
+		for _, branch := range branches {
+			pipeline += " " + derivedTeeName + ". ! " + branch
+		}
 	}
 	return append([]string{l.gstPath, "-q"}, strings.Fields(pipeline)...)
 }
 
 func (l *derivedLayer) launch(ctx context.Context, shape pipelineShape) error {
-	if !shape.encode && !shape.pixels {
+	if !shape.encode && !shape.pixels && shape.scaled == "" {
 		<-ctx.Done()
 		return ctx.Err()
 	}
@@ -414,6 +464,23 @@ func (l *derivedLayer) picturesOutput(pipe *os.File) derivedOutput {
 		}}
 }
 
+// scaledOutput reads the pictures scaled down to size. Each is its source's
+// picture at another size, so it keeps that frame's number and capture time
+// as a picture at the capture's size does.
+func (l *derivedLayer) scaledOutput(size appconfig.CameraSize) func(pipe *os.File) derivedOutput {
+	format := l.transform.pictures(size.Width, size.Height)
+	return func(pipe *os.File) derivedOutput {
+		return derivedOutput{name: "pictures at " + size.String(), pipe: pipe, maxPayload: maxPictureBytes,
+			wanted: func() bool { return true },
+			usable: func(payloadBytes int64) bool {
+				return payloadBytes == int64(format.GetBytesPerLine())*int64(format.GetHeight())
+			},
+			frame: func(payload []byte) *videoFrame {
+				return &videoFrame{data: payload, codec: agentpb.VideoCodec_VIDEO_CODEC_RAW, rawFmt: format, scaled: true}
+			}}
+	}
+}
+
 func (l *derivedLayer) encodedOutput(pipe *os.File) derivedOutput {
 	return derivedOutput{name: "H.264", pipe: pipe, maxPayload: maxFrameBytes, wanted: l.demand.wantEncoded,
 		usable: func(payloadBytes int64) bool { return payloadBytes > 0 },
@@ -453,10 +520,15 @@ func (l *derivedLayer) runChild(ctx context.Context, shape pipelineShape) (stopp
 	cmd.Stdin = stdinR
 	childEnds := []*os.File{stdinR}
 	var outputs []derivedOutput
-	for _, output := range []struct {
+	type shapeOutput struct {
 		inShape bool
 		reads   func(*os.File) derivedOutput
-	}{{shape.pixels, l.picturesOutput}, {shape.encode, l.encodedOutput}} {
+	}
+	shapeOutputs := []shapeOutput{{shape.pixels, l.picturesOutput}, {shape.encode, l.encodedOutput}}
+	for _, size := range shape.scaled.list() {
+		shapeOutputs = append(shapeOutputs, shapeOutput{true, l.scaledOutput(size)})
+	}
+	for _, output := range shapeOutputs {
 		if !output.inShape {
 			continue
 		}
@@ -478,7 +550,8 @@ func (l *derivedLayer) runChild(ctx context.Context, shape pipelineShape) (stopp
 	}
 	l.childRuns.Add(1)
 	l.logger.Info("derived frame pipeline started", zap.String("device", l.device), zap.String("decoder", l.decoder.element),
-		zap.String("encoder", l.encoder.element), zap.Bool("encodes", shape.encode), zap.Bool("pictures", shape.pixels))
+		zap.String("encoder", l.encoder.element), zap.Bool("encodes", shape.encode), zap.Bool("pictures", shape.pixels),
+		zap.String("scaled_pictures", string(shape.scaled)), zap.Stringer("encode_size", shape.encodeSize))
 	before := l.counts()
 
 	l.tags.clear()

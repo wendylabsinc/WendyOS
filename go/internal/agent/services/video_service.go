@@ -533,6 +533,12 @@ type videoFrame struct {
 	// encodedAt is the preset the agent's encoder made this frame at, as its
 	// producer reported it to the hub; unset for a frame no such encoder made.
 	encodedAt appconfig.EncodePreset
+	// encodedSize is the size the agent's encoder scaled its pictures down to
+	// for this frame; unset for an encoder that runs at the capture's size.
+	encodedSize appconfig.CameraSize
+	// scaled marks a picture a derived layer scaled down from the capture's
+	// size. Only the subscribers that state its size are handed it.
+	scaled bool
 }
 
 type frameTimestamp struct {
@@ -588,6 +594,10 @@ type hubSubscriber struct {
 	// preset is what the subscriber states for the camera's encoder. Only an
 	// encoded subscriber's counts (statedPreset).
 	preset appconfig.EncodePreset
+	// size is the size the subscriber states: of the pictures a pixel
+	// subscriber is handed, and for the camera's encoder by an encoded one
+	// (statedEncodeSize). Unset for a subscriber that takes the capture's.
+	size appconfig.CameraSize
 	// closed and err are set together, under h.mu, when the producer closes this
 	// subscriber early (its kind was asked for and is not offered). closed keeps
 	// broadcast and the final teardown from touching the channel twice.
@@ -652,6 +662,13 @@ type deviceHub struct {
 	// Protected by h.mu.
 	restarted         bool
 	restartedForShare bool
+	// restartedBecause is the cause of a restart that is not a takeover at
+	// another client's parameters: the size the camera is captured at for the
+	// apps that share it changed. Protected by h.mu.
+	restartedBecause string
+	// startedForShares says the hub was started at the size the apps that
+	// share the camera called for, not at one its first client named.
+	startedForShares bool
 	// captureFree is made on demand for a share waiting on a recording
 	// (camera_share_mode.go) and closed by unsubscribe once no subscriber
 	// holds the hub's parameters as an episode capture. Protected by h.mu.
@@ -773,6 +790,12 @@ func (h *deviceHub) subscribeKind(kind frameKind) (int, chan *videoFrame, error)
 // rawRefusal check runs in a separate h.mu section, so a producer's
 // rawNotOffered can land between it and this one.
 func (h *deviceHub) subscribeAsKind(explicitHolder string, kind frameKind, preset appconfig.EncodePreset) (int, chan *videoFrame, error) {
+	return h.subscribeSized(explicitHolder, kind, preset, noSize)
+}
+
+// subscribeSized is subscribeAsKind for a subscriber that states a size
+// (hubSubscriber.size), stated under the same lock as its preset is.
+func (h *deviceHub) subscribeSized(explicitHolder string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (int, chan *videoFrame, error) {
 	ch := make(chan *videoFrame, 4)
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
@@ -798,7 +821,7 @@ func (h *deviceHub) subscribeAsKind(explicitHolder string, kind frameKind, prese
 	}
 	id := h.nextID
 	h.nextID++
-	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset}
+	h.subs[id] = &hubSubscriber{ch: ch, kind: kind, preset: preset, size: size}
 	if h.subDrops == nil {
 		h.subDrops = make(map[int]uint64)
 	}
@@ -872,6 +895,14 @@ func (h *deviceHub) wasRestarted() bool {
 
 // wasRestartedForShare reports whether the takeover that restarted this hub
 // was a camera share's rather than an episode capture's.
+// restartCause is why this hub's producer was restarted, when the cause is
+// one a subscriber is told in its own words, and "" otherwise.
+func (h *deviceHub) restartCause() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.restartedBecause
+}
+
 func (h *deviceHub) wasRestartedForShare() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1070,10 +1101,10 @@ func (h *deviceHub) broadcast(frame *videoFrame) bool {
 		frame.webmWhole = h.webmJoins.whole
 	}
 	if !frame.native && encodedFrames.receives(frame) {
-		frame.encodedAt = h.demand.preset
+		frame.encodedAt, frame.encodedSize = h.demand.preset, h.demand.encodeSize
 	}
 	for id, sub := range h.subs {
-		if sub.closed || !sub.kind.receives(frame) {
+		if sub.closed || !sub.kind.receives(frame) || !sub.takes(frame) {
 			continue
 		}
 		select {
@@ -2101,11 +2132,19 @@ func (s *VideoService) getOrCreateHub(ctx context.Context, path string, req *age
 }
 
 func (s *VideoService) getOrCreateHubKind(ctx context.Context, path string, req *agentpb.StreamVideoRequest, origin string, kind frameKind, preset appconfig.EncodePreset) (h *deviceHub, id int, ch chan *videoFrame, err error) {
+	return s.getOrCreateHubSized(ctx, path, req, origin, kind, preset, noSize)
+}
+
+// getOrCreateHubSized is getOrCreateHubKind for a subscriber that states a
+// size. Whoever starts the camera without parameters starts it at the size
+// the apps that share it call for (atSharedSize).
+func (s *VideoService) getOrCreateHubSized(ctx context.Context, path string, req *agentpb.StreamVideoRequest, origin string, kind frameKind, preset appconfig.EncodePreset, size appconfig.CameraSize) (h *deviceHub, id int, ch chan *videoFrame, err error) {
 	explicitHolder := ""
 	if streamRequestAssertsParams(req) {
 		explicitHolder = origin
 	}
 	seqKey := s.sampleSeqKey(path)
+	start := s.atSharedSize(path, req)
 	for retries := 0; ; retries++ {
 		if retries >= maxHubRetries {
 			s.logger.Warn("hub retry limit exceeded", zap.String("device", path), zap.Int("retries", retries))
@@ -2140,7 +2179,7 @@ func (s *VideoService) getOrCreateHubKind(ctx context.Context, path string, req 
 			// subscribeAsKind checks every refusal again under h.mu: the
 			// producer may refuse raw after the check above, and refuses
 			// the other kinds only there.
-			id, ch, err = h.subscribeAsKind(explicitHolder, kind, preset)
+			id, ch, err = h.subscribeSized(explicitHolder, kind, preset, size)
 			s.mu.Unlock()
 			if err != nil {
 				if st, _ := status.FromError(err); st.Code() == codes.Unavailable {
@@ -2166,24 +2205,25 @@ func (s *VideoService) getOrCreateHubKind(ctx context.Context, path string, req 
 
 	hctx, cancel := context.WithCancel(s.ctx)
 	h = &deviceHub{
-		subs:      make(map[int]*hubSubscriber),
-		subDrops:  make(map[int]uint64),
-		ctx:       hctx,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		width:     req.GetWidth(),
-		height:    req.GetHeight(),
-		framerate: req.GetFramerate(),
-		sampleSeq: s.sampleSeqLocked(seqKey),
-		receipt:   s.receiptClock,
+		subs:             make(map[int]*hubSubscriber),
+		subDrops:         make(map[int]uint64),
+		ctx:              hctx,
+		cancel:           cancel,
+		done:             make(chan struct{}),
+		width:            start.GetWidth(),
+		height:           start.GetHeight(),
+		framerate:        start.GetFramerate(),
+		startedForShares: start != req,
+		sampleSeq:        s.sampleSeqLocked(seqKey),
+		receipt:          s.receiptClock,
 	}
 	// New hub: the first subscriber is always within the cap, and nothing has
 	// been refused yet.
-	id, ch, _ = h.subscribeAsKind(explicitHolder, kind, preset)
+	id, ch, _ = h.subscribeSized(explicitHolder, kind, preset, size)
 	s.hubs[path] = h
 	s.mu.Unlock()
 
-	s.startProducer(hctx, h, path, req)
+	s.startProducer(hctx, h, path, start)
 	return h, id, ch, nil
 }
 
@@ -2271,7 +2311,7 @@ func (s *VideoService) joinHubForCapture(ctx context.Context, key string, req *a
 	}
 	if !streamRequestAssertsParams(req) {
 		hub, id, ch, width, height, framerate, err = s.joinHubReportingParams(ctx, key, req, kind, preset)
-		if err == nil && admitted != nil && width == 0 && height == 0 && framerate == 0 {
+		if err == nil && admitted != nil && framerate == 0 && ((width == 0 && height == 0) || (width == admitted.Width && height == admitted.Height)) {
 			// A shared camera's defaults are its shared mode, which is what this
 			// capture asked for; reporting 0x0@0 would note a mismatch that is not.
 			width, height, framerate = admitted.Width, admitted.Height, admitted.FPS
@@ -3092,6 +3132,9 @@ func (s *VideoService) pumpFrames(stream grpc.ServerStreamingServer[agentpb.Vide
 					cause := "episode capture restarted the camera producer at the campaign's requested parameters"
 					if h.wasRestartedForShare() {
 						cause = shareRestartCause
+					}
+					if because := h.restartCause(); because != "" {
+						cause = because
 					}
 					// Machine-readable so a client can tell this apart from
 					// every other Unavailable and rejoin by itself; the CLI's

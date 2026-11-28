@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -64,9 +65,10 @@ func (s *VideoService) notCapturedForNodes(dev *agentpb.VideoDevice) string {
 	return ""
 }
 
-// framesForNodes asks the capture sources what a camera has for nodes. It
-// captures nothing.
-func (s *VideoService) framesForNodes(dev *agentpb.VideoDevice) nodeFrames {
+// framesForNodes asks the capture sources what a camera captured at size, or
+// at the size its capture chooses for noSize, has for nodes. It captures
+// nothing.
+func (s *VideoService) framesForNodes(dev *agentpb.VideoDevice, size appconfig.CameraSize) nodeFrames {
 	if refused := s.notCapturedForNodes(dev); refused != "" {
 		return nodeFrames{refused: refused}
 	}
@@ -75,7 +77,15 @@ func (s *VideoService) framesForNodes(dev *agentpb.VideoDevice) nodeFrames {
 		return nodeFrames{refused: "GStreamer is not installed on this device"}
 	}
 	var frames nodeFrames
-	frames.own, frames.ownDeclined, frames.native = s.ownFramesFor(dev.GetPath(), &agentpb.StreamVideoRequest{})
+	if size == noSize {
+		frames.own, frames.ownDeclined, frames.native = s.ownFramesFor(dev.GetPath(), &agentpb.StreamVideoRequest{})
+	} else {
+		own, whyNot := s.ownFramesAt(dev.GetPath(), size)
+		if whyNot != "" {
+			return nodeFrames{refused: whyNot}
+		}
+		frames.own, frames.native = own, true
+	}
 	switch {
 	case !frames.native:
 		frames.pictures, frames.pictureRate, frames.picturesWhyNot = tappedPictures(dev.GetPath(), gstPath, available)

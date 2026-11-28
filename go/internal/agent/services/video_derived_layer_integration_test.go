@@ -1224,6 +1224,120 @@ func TestDerivedLayerPairsNoPictureOfAnH264StreamItsDecoderReorders(t *testing.T
 	}
 }
 
+// Real gst-launch-1.0 and a real videoscale: a pixel subscriber that states a
+// size below the capture's is handed pictures scaled down to it and no others,
+// each under the frame number and capture time of the frame it was decoded
+// from, beside a subscriber that takes the pictures at the capture's size and
+// alone, where the layer converts no picture at the capture's size at all.
+func TestDerivedLayerGivesAScaledPictureItsSourceIdentity(t *testing.T) {
+	t.Run("beside a reader at the capture's size", func(t *testing.T) { derivedLayerGivesAScaledPictureItsSourceIdentity(t, true) })
+	t.Run("alone", func(t *testing.T) { derivedLayerGivesAScaledPictureItsSourceIdentity(t, false) })
+}
+
+func derivedLayerGivesAScaledPictureItsSourceIdentity(t *testing.T, besideWhole bool) {
+	const frames = 12
+	small := appconfig.CameraSize{Width: derivedTestWidth / 2, Height: derivedTestHeight / 2}
+	gstPath, available, skip := derivedTestGStreamer(t)
+	if !available["videoscale"] {
+		skip("this GStreamer has no videoscale")
+	}
+	hub, cancelHub := newTestHub(t)
+	defer cancelHub()
+	hub.sampleSeq = new(atomic.Uint64)
+	layer, err := newDerivedLayer(derivedLayerConfig{
+		logger: zap.NewNop(), device: "/dev/video44", format: videoCodecMJPEG,
+		gstPath: gstPath, available: available, width: derivedTestWidth, height: derivedTestHeight, framerate: 30,
+		grace: time.Minute, demand: hub,
+		publish: func(source, derived *videoFrame) (bool, error) { return hub.broadcastDerivedFrom(source, derived) },
+	})
+	if err != nil {
+		skip("this GStreamer cannot run the derived layer: " + err.Error())
+	}
+	idScaled, chScaled, err := hub.subscribeSized("", pixelFrames, noPreset, small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int{idScaled}
+	var whole, scaled derivedFramesSeen
+	var collecting sync.WaitGroup
+	collecting.Go(func() { scaled.collect(chScaled) })
+	if besideWhole {
+		idWhole, chWhole, err := hub.subscribePixels()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, idWhole)
+		collecting.Go(func() { whole.collect(chWhole) })
+	}
+	if shape := layer.needs(hub); shape.pixels != besideWhole || shape.encode || shape.scaled != pictureSizesOf([]appconfig.CameraSize{small}) {
+		t.Fatalf("the layer's shape is %+v, want one branch scaled to %s, and pictures at the capture's size only for a reader of them", shape, small)
+	}
+	defer func() {
+		hub.mu.Lock()
+		for _, id := range ids {
+			if sub := hub.subs[id]; sub != nil && !sub.closed {
+				sub.closed = true
+				close(sub.ch)
+			}
+		}
+		hub.mu.Unlock()
+		collecting.Wait()
+	}()
+	defer hub.feedDerivedLayer(layer)()
+	layer.offerTo(hub)
+	layerCtx, stopLayer := context.WithCancel(context.Background())
+	layerDone := make(chan error, 1)
+	go func() { layerDone <- layer.run(layerCtx) }()
+	defer func() {
+		stopLayer()
+		<-layerDone
+	}()
+	waitUntil(t, "the child takes frames", layer.feeding.Load)
+
+	jpegs := derivedTestJPEGs(t)
+	captureTime := func(sampleID uint64) uint64 { return derivedTestCaptureEpoch + sampleID*derivedTestFramePeriod }
+	for range frames {
+		sampleID := hub.sampleSeq.Load() + 1
+		wantWhole, wantScaled := 0, scaled.count()+1
+		if besideWhole {
+			wantWhole = whole.count() + 1
+		}
+		hub.produceCaptured(jpegs[sampleID%derivedTestShades], frameTimestamp{wallNs: captureTime(sampleID), nativeNs: int64(sampleID),
+			nativeClock: "CLOCK_MONOTONIC_V4L2", sequence: uint32(sampleID), sequenceValid: true, auAligned: true, native: true}, videoCodecMJPEG)
+		deadline := time.Now().Add(20 * time.Second)
+		for whole.count() < wantWhole || scaled.count() < wantScaled {
+			if time.Now().After(deadline) {
+				t.Fatalf("sample %d came back as %d of %d pictures and %d of %d scaled pictures (layer counts %+v)",
+					sampleID, whole.count(), wantWhole, scaled.count(), wantScaled, layer.counts())
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	gray := &decodedGray{}
+	for _, picture := range whole.all() {
+		if pictureSizeOf(picture.rawFmt) == small || picture.scaled {
+			t.Fatalf("the subscriber that states no size was handed a scaled picture: %v", picture.rawFmt)
+		}
+	}
+	if scaled.count() != frames {
+		t.Fatalf("%d frames gave %d scaled pictures", frames, scaled.count())
+	}
+	for i, picture := range scaled.all() {
+		if !picture.scaled || picture.codec != agentpb.VideoCodec_VIDEO_CODEC_RAW || pictureSizeOf(picture.rawFmt) != small ||
+			picture.rawFmt.GetFourcc() != fourccYUYV || picture.rawFmt.GetBytesPerLine() != small.Width*2 || len(picture.data) != int(small.Width*2*small.Height) {
+			t.Fatalf("scaled picture %d: scaled=%v codec=%v bytes=%d format=%v, want a whole %s YUYV picture", i, picture.scaled, picture.codec, len(picture.data), picture.rawFmt, small)
+		}
+		id := picture.sampleID
+		if id != uint64(i+1) || picture.sequence != uint32(id) || !picture.sequenceValid || picture.tsNs != captureTime(id) || picture.nativeNs != int64(id) {
+			t.Fatalf("scaled picture %d carries sample %d, frame number %d, capture time %d and kernel time %d; want those of frame %d (%d)",
+				i, id, picture.sequence, picture.tsNs, picture.nativeNs, i+1, captureTime(uint64(i+1)))
+		}
+		if luma, shade := yuyvMeanLuma(picture.data), derivedTestShade(id%derivedTestShades); !gray.shows(luma, shade) {
+			t.Fatalf("scaled picture %d carries sample %d but shows luma %d; that sample's frame shows %s", i, id, luma, gray.lumasOf(shade))
+		}
+	}
+}
+
 // Real gst-launch-1.0 and real elements at 1920x1080, where one picture is
 // larger than a default gRPC message: each must come through the child's pipe
 // and the hub whole, under the identity of its own frame, from a camera that

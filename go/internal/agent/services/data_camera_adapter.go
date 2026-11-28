@@ -564,8 +564,12 @@ type cameraCapture struct {
 	// at another preset than the one before it until a frame that decoding can
 	// start on opens a segment for that encoder's video; the frames between
 	// decode from neither file and are left out.
-	videoStoredAt          map[appconfig.EncodePreset]uint64
-	lastVideoAt            appconfig.EncodePreset
+	videoStoredAt map[appconfig.EncodePreset]uint64
+	lastVideoAt   appconfig.EncodePreset
+	lastVideoSize appconfig.CameraSize
+	// restartedBecause is the cause the hub this capture last left gave for
+	// its restart (deviceHub.restartCause).
+	restartedBecause       string
 	awaitNewEncoderSegment bool
 	// presetNotApplied is why this device does not apply the preset the
 	// source states to the camera's video (VideoService.forecastVideoOf).
@@ -939,6 +943,7 @@ func (c *cameraCapture) rejoinAfterProducerDeath() error {
 // independently decodable segment. Driver sequence numbers and access-unit
 // alignment are properties of the producer, so both classifications reset.
 func (c *cameraCapture) reattachAfterRestart() error {
+	c.restartedBecause = c.hub.restartCause()
 	c.carriedDrops += c.leaveNativeBeside()
 	c.carriedDrops += c.hub.unsubscribe(c.subID)
 	if err := c.rejoinSubscriptions(); err != nil {
@@ -947,7 +952,11 @@ func (c *cameraCapture) reattachAfterRestart() error {
 	if err := c.endProducerStreams(); err != nil {
 		return err
 	}
-	c.notes = append(c.notes, "camera producer was restarted at another episode's explicit capture parameters; this parameter-less capture reattached and continues in a new segment on the new stream")
+	cause := "at another episode's explicit capture parameters"
+	if because := c.restartedBecause; because != "" {
+		cause = "because " + because
+	}
+	c.notes = append(c.notes, "camera producer was restarted "+cause+"; this parameter-less capture reattached and continues in a new segment on the new stream")
 	return nil
 }
 

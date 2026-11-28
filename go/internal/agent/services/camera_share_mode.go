@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -123,7 +122,18 @@ type shareRecord struct {
 	// different camera that takes the path does not inherit them.
 	cameraAbsent bool
 	mode         sharedMode
-	stamp        string
+	// size is the size the app has for the camera: the one its entitlement
+	// states when that is served (sized), and otherwise the size a capture
+	// that names none chooses. A pixels node is at it. encoded says the node
+	// carries frames the agent encodes, and so is at the largest size among
+	// the camera's records that do.
+	size           appconfig.CameraSize
+	sized, encoded bool
+	// askedSize is the size the app's entitlement states when it is not
+	// served, and askedSizeWhyNot is why. Both are empty otherwise.
+	askedSize       appconfig.CameraSize
+	askedSizeWhyNot string
+	stamp           string
 	// preset is what the app states for the encoder of its h264 node; unset
 	// for a node of another format.
 	preset appconfig.EncodePreset
@@ -195,31 +205,8 @@ const shareRestartCause = "an app started sharing the camera, so its producer re
 // path); the records are resolved on every camera node that appears, on every
 // pump join, by every sync and by the camera listing.
 func (s *VideoService) sharedModeOf(path string) (mode sharedMode, apps []string, ok bool) {
-	s.shares.mu.Lock()
-	defer s.shares.mu.Unlock()
-	modes := make(map[string]sharedMode)
-	for id, c := range s.shares.containers {
-		if c == nil {
-			continue
-		}
-		for _, r := range c.shares {
-			if r != nil && r.cameraPath == path && !r.cameraAbsent {
-				modes[id] = r.mode
-				break
-			}
-		}
-	}
-	if len(modes) == 0 {
-		return sharedMode{}, nil, false
-	}
-	for id := range modes {
-		apps = append(apps, id)
-	}
-	slices.Sort(apps)
-	// Records of one camera can differ in format; their size and rate, which
-	// is all the rules compare, are the camera's. Taking the first container's
-	// keeps the answer deterministic.
-	return modes[apps[0]], apps, true
+	capture, ok := s.sharedCaptureOf(path)
+	return capture.mode, capture.apps, ok
 }
 
 // withoutStreamParams returns a copy of req with no width, height or
@@ -272,7 +259,26 @@ func (s *VideoService) applySharedModeToCapture(path string, req *agentpb.Stream
 // viewer's. A hub at defaults runs at the shared mode, which is the camera's
 // default mode; so does one a viewer started with only --fps 30.
 func runsAtSharedMode(h *deviceHub, mode sharedMode) bool {
-	return mode.admits(&agentpb.StreamVideoRequest{Width: h.width, Height: h.height, Framerate: h.framerate})
+	return sharedCapture{mode: mode}.runs(h)
+}
+
+// runsAsShared reports whether a hub's producer captures the camera at path as
+// the containers that share it call for (sharedCapture.runs).
+func (s *VideoService) runsAsShared(h *deviceHub, path string, mode sharedMode) bool {
+	if capture, shared := s.sharedCaptureOf(path); shared {
+		return capture.runs(h)
+	}
+	return runsAtSharedMode(h, mode)
+}
+
+// subscriberSizeOf is the size a node of mode states to the camera's hub: its
+// own for pictures and for H.264, which are made at it, and none for the
+// camera's own frames.
+func subscriberSizeOf(mode sharedMode, kind frameKind) appconfig.CameraSize {
+	if kind == nativeFrames {
+		return noSize
+	}
+	return mode.size()
 }
 
 // heldByCaptureLocked reports whether any current subscriber is an episode
@@ -349,9 +355,9 @@ func (s *VideoService) joinHubForShare(ctx context.Context, path string, devID u
 	}
 	req := &agentpb.StreamVideoRequest{DeviceId: devID}
 	for attempt := 0; attempt < maxHubRetries; attempt++ {
-		h, id, ch, err := s.getOrCreateHubKind(ctx, path, req, hubHolderStreamClient, kind, preset)
+		h, id, ch, err := s.getOrCreateHubSized(ctx, path, req, hubHolderStreamClient, kind, preset, subscriberSizeOf(mode, kind))
 		switch {
-		case err == nil && runsAtSharedMode(h, mode):
+		case err == nil && s.runsAsShared(h, path, mode):
 			return &hubShareSubscription{hub: h, id: id, ch: ch}, nil
 		case err == nil:
 			h.unsubscribe(id)
@@ -381,10 +387,15 @@ func (s *VideoService) joinHubForShare(ctx context.Context, path string, devID u
 // liveHubAtOtherMode reports whether a live hub for path runs at a mode the
 // shared mode does not admit.
 func (s *VideoService) liveHubAtOtherMode(path string, mode sharedMode) bool {
+	// Read before s.mu: the share records have their own lock, never nested.
+	capture, shared := s.sharedCaptureOf(path)
+	if !shared {
+		capture = sharedCapture{mode: mode}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h, ok := s.hubs[path]
-	return ok && h.ctx.Err() == nil && !runsAtSharedMode(h, mode)
+	return ok && h.ctx.Err() == nil && !capture.runs(h)
 }
 
 // takeOverHubForShare is takeOverDefaultedHub with the roles swapped: the
@@ -394,7 +405,12 @@ func (s *VideoService) liveHubAtOtherMode(path string, mode sharedMode) bool {
 // under s.mu and the old hub's mu, so no recording can join between them.
 func (s *VideoService) takeOverHubForShare(path string, req *agentpb.StreamVideoRequest, mode sharedMode, kind frameKind, preset appconfig.EncodePreset) (sub shareSubscription, retry bool, err error) {
 	// Read before s.mu: the share records have their own lock, never nested.
-	_, apps, _ := s.sharedModeOf(path)
+	capture, shared := s.sharedCaptureOf(path)
+	if !shared {
+		capture = sharedCapture{mode: mode}
+	}
+	apps := capture.apps
+	req = capture.startRequest(req)
 	seqKey := s.sampleSeqKey(path)
 	ended := status.Errorf(codes.InvalidArgument,
 		"video stream ended: camera %s is now shared with %s and runs only at its shared mode, %s; reconnect without a size or rate",
@@ -402,7 +418,7 @@ func (s *VideoService) takeOverHubForShare(path string, req *agentpb.StreamVideo
 
 	s.mu.Lock()
 	old, exists := s.hubs[path]
-	if !exists || old.ctx.Err() != nil || runsAtSharedMode(old, mode) {
+	if !exists || old.ctx.Err() != nil || capture.runs(old) {
 		s.mu.Unlock()
 		return nil, true, nil
 	}
@@ -423,15 +439,18 @@ func (s *VideoService) takeOverHubForShare(path string, req *agentpb.StreamVideo
 
 	hctx, cancel := context.WithCancel(s.ctx)
 	h := &deviceHub{
-		subs:      make(map[int]*hubSubscriber),
-		subDrops:  make(map[int]uint64),
-		ctx:       hctx,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		sampleSeq: s.sampleSeqLocked(seqKey),
-		receipt:   s.receiptClock,
+		subs:             make(map[int]*hubSubscriber),
+		subDrops:         make(map[int]uint64),
+		ctx:              hctx,
+		cancel:           cancel,
+		done:             make(chan struct{}),
+		width:            req.GetWidth(),
+		height:           req.GetHeight(),
+		startedForShares: true,
+		sampleSeq:        s.sampleSeqLocked(seqKey),
+		receipt:          s.receiptClock,
 	}
-	id, ch, _ := h.subscribeAsKind("", kind, preset)
+	id, ch, _ := h.subscribeSized("", kind, preset, subscriberSizeOf(mode, kind))
 	s.hubs[path] = h
 	// End each viewer that asked for its mode, with the reason; it is told
 	// before the producer stops, so pumpFrames reads this, not a restart.
@@ -447,6 +466,7 @@ func (s *VideoService) takeOverHubForShare(path string, req *agentpb.StreamVideo
 	}
 	old.restarted = true
 	old.restartedForShare = true
+	old.restartedBecause = capture.restartCauseFor(old)
 	old.mu.Unlock()
 	old.cancel()
 	s.mu.Unlock()

@@ -59,6 +59,11 @@ const cameraShareSyncGrace = time.Minute
 // knows only version 1 ignores a version 2 file, and the nodes of running apps
 // then get no writer, so version 2 is written only while some share needs it.
 const (
+	// Version 3 says some app has a size its entitlement states. An agent
+	// that knows only version 2 would capture such a camera at the size a
+	// capture chooses, which its nodes do not declare, so version 3 is
+	// written only while some share has a stated size.
+	cameraShareStateVersionWithStatedSize  = 3
 	cameraShareStateVersion                = 2
 	cameraShareStateVersionWithoutSettings = 1
 )
@@ -214,6 +219,11 @@ func (s *VideoService) CreateCameraShares(ctx context.Context, containerID, appI
 		}
 		s.createCameraShare(ctx, containerID, appID, dev, entitlements, creation)
 	}
+	// The sizes this container's apps have may have changed the size its
+	// cameras are captured at, or their encoders run at, for other apps.
+	for _, dev := range cams {
+		s.squareSizes(dev.GetPath())
+	}
 }
 
 // shareCreation is one CreateCameraShares call in flight. removed (guarded by
@@ -313,15 +323,18 @@ func (s *VideoService) noteFreshStartSupport(err error) {
 
 // createCameraShare shares one camera with a container, or logs why not.
 func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID string, dev *agentpb.VideoDevice, entitlements []appconfig.Entitlement, creation *shareCreation) {
-	format, stamp, preset, conflicts := appconfig.CameraNodeSettings(entitlements,
-		appconfig.CameraIdentity{Path: dev.GetPath(), StableID: dev.GetStableId(), Name: dev.GetName()})
+	named := appconfig.CameraIdentity{Path: dev.GetPath(), StableID: dev.GetStableId(), Name: dev.GetName()}
+	format, stamp, preset, conflicts := appconfig.CameraNodeSettings(entitlements, named)
+	stated := appconfig.CameraNodeSize(entitlements, named)
 	settingsNote := strings.Join(conflicts, "; ")
 	noted := s.noteSettingsOnRecord(containerID, dev, settingsNote, creation)
 	// The policy goes first, so a camera it refuses (CSI, thermal, depth) is
 	// logged with that reason. shareDecisionFor can block well past the
 	// budget (its GStreamer element listing is not context-aware), so it runs
 	// on its own goroutine.
-	decision, ok := withinBudget(ctx, func() shareDecision { return s.shareDecisionFor(ctx, dev, format) })
+	decision, ok := withinBudget(ctx, func() shareDecision {
+		return s.shareDecisionSized(dev, format, stated, s.sizesInUse(dev.GetPath(), containerID))
+	})
 	if !ok {
 		s.logRealCamera(true, containerID, dev, shareSetupStopped(ctx.Err()))
 		return
@@ -344,7 +357,8 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 		preset = noPreset
 	}
 	if existing := s.shareOfCamera(containerID, id); existing != nil {
-		if existing.mode.asksWhat(decision.Mode) && existing.stamp == stamp && existing.preset == preset && existing.askedFormat == decision.AskedFormat {
+		if existing.mode.asksWhat(decision.Mode) && existing.stamp == stamp && existing.preset == preset && existing.askedFormat == decision.AskedFormat &&
+			existing.appSize() == decision.Size && existing.askedSize == decision.AskedSize {
 			return
 		}
 		// A record left from an earlier container of this name: this
@@ -354,8 +368,8 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 			return
 		}
 		s.shareLogger().Info(fmt.Sprintf("camera share: %s was created again: its share of %s was %s and is made again as %s",
-			containerID, dev.GetName(), describeShareNode(existing.mode, existing.stamp)+describeStatedPreset(existing.preset),
-			describeShareNode(decision.Mode, stamp)+describeStatedPreset(preset)))
+			containerID, dev.GetName(), describeShareNode(existing.mode, existing.stamp)+describeStatedPreset(existing.preset)+describeAppSize(existing.size, existing.sized),
+			describeShareNode(decision.Mode, stamp)+describeStatedPreset(preset)+describeAppSize(decision.Size, decision.Size != decision.Default)))
 	}
 
 	nr, made, reason := s.makeShareNode(ctx, dev.GetName())
@@ -380,6 +394,8 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 
 	decision.Mode = node.Mode()
 	r := &shareRecord{cameraName: dev.GetName(), cameraPath: dev.GetPath(), mode: decision.Mode, stamp: stamp, preset: preset,
+		size: decision.Size, sized: decision.Size != decision.Default, encoded: decision.Encoded,
+		askedSize: decision.AskedSize, askedSizeWhyNot: decision.AskedSizeWhyNot,
 		askedFormat: decision.AskedFormat, askedWhyNot: decision.AskedWhyNot, settingsNote: settingsNote, node: nr, camera: id, nodeMade: made,
 		siblings: sameModelPorts(id, s.presentCameraIdentities())}
 	start, refused := s.storeShare(containerID, appID, r, node, creation)
@@ -391,8 +407,16 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 	}
 	s.persistCameraShares()
 	start()
-	s.shareLogger().Info(fmt.Sprintf("camera share: %s shares %s (%s) through %s at %s",
-		containerID, dev.GetName(), dev.GetPath(), path, describeShareNode(decision.Mode, stamp)+describeStatedPreset(preset)))
+	sizeNote := describeNodeSize(decision.Mode, decision.Size, decision.Capture)
+	if sizeNote != "" {
+		sizeNote = " (" + sizeNote + ")"
+	}
+	s.shareLogger().Info(fmt.Sprintf("camera share: %s shares %s (%s) through %s at %s%s",
+		containerID, dev.GetName(), dev.GetPath(), path, describeShareNode(decision.Mode, stamp)+describeStatedPreset(preset)+describeAppSize(r.size, r.sized), sizeNote))
+	if decision.AskedSize != noSize {
+		s.shareLogger().Warn(fmt.Sprintf("camera share: %s: %s (%s): %s", containerID, dev.GetName(), dev.GetPath(),
+			camerashare.DescribeSizeServedInstead(decision.AskedSize.String(), decision.Size.String(), decision.AskedSizeWhyNot)))
+	}
 	if decision.AskedFormat != "" {
 		s.shareLogger().Warn(fmt.Sprintf("camera share: %s: %s (%s): %s", containerID, dev.GetName(), dev.GetPath(),
 			describeServedInstead(decision.AskedFormat, decision.Mode.Format, decision.AskedWhyNot)))
@@ -1315,6 +1339,7 @@ func (s *VideoService) RemoveCameraShares(containerID string) {
 	}
 	s.shareLogger().Info(fmt.Sprintf("camera share: removing %s's share nodes", containerID))
 	s.retireShares(containerID, recs)
+	s.squareSizesOfLocked(recs)
 }
 
 // retireShares stops recs, then takes them out of the container's shares and
@@ -1457,6 +1482,7 @@ func (s *VideoService) SyncCameraShares(ctx context.Context, containers []Camera
 		for _, id := range ids {
 			s.shareLogger().Info(fmt.Sprintf("camera share: %s no longer exists; removing its share nodes", id))
 			s.retireShares(id, gone[id])
+			s.squareSizesOfLocked(gone[id])
 		}
 	}
 
@@ -1607,8 +1633,16 @@ func (s *VideoService) checkAdoptedMode(ctx context.Context, containerID string,
 	if dev == nil {
 		return
 	}
-	decision, ok := withinBudget(ctx, func() shareDecision { return s.shareDecisionsFor(dev, r.mode.Format)[r.mode.Format] })
-	if !ok || !decision.Shared || decision.Mode.asksWhat(r.mode) {
+	decision, ok := withinBudget(ctx, func() shareDecision {
+		stated := noSize
+		if r.sized {
+			stated = r.size
+		}
+		// The format the node serves is asked for, so no other is served
+		// instead of it here.
+		return s.shareDecisionSized(dev, r.mode.Format, stated, s.sizesInUse(path, containerID))
+	})
+	if !ok || !decision.Shared || decision.Mode.Format != r.mode.Format || decision.Mode.asksWhat(r.mode) {
 		return
 	}
 	note := fmt.Sprintf("redeploy the app: its node keeps %s, and the camera's shared mode is now %s", r.mode, decision.Mode)
@@ -1948,6 +1982,16 @@ type cameraShareStateShare struct {
 	// know them ignores them, so they are written in either version.
 	AskedFormat string `json:"askedFormat,omitempty"`
 	AskedWhyNot string `json:"askedWhyNot,omitempty"`
+	// Size is the size the record's app has for the camera, and Sized says
+	// its entitlement states it; a file with a share that is sized is version
+	// 3. Encoded is the record's. AskedSize and AskedSizeWhyNot are written in
+	// any version, like the asked format. A file from before sizes has none
+	// of them, and its records then have the size of their mode.
+	Size            string `json:"size,omitempty"`
+	Sized           bool   `json:"sized,omitempty"`
+	Encoded         bool   `json:"encoded,omitempty"`
+	AskedSize       string `json:"askedSize,omitempty"`
+	AskedSizeWhyNot string `json:"askedSizeWhyNot,omitempty"`
 	// SettingsNote is the record's, written like the two above.
 	SettingsNote string `json:"settingsNote,omitempty"`
 	Node         int    `json:"node"`
@@ -1997,7 +2041,10 @@ func (s *VideoService) persistCameraShares() {
 		sc := cameraShareStateContainer{App: c.app, Shares: make([]cameraShareStateShare, 0, len(c.shares))}
 		for _, r := range c.shares {
 			if r.mode.Format != appconfig.CameraFormatPixels || r.stamp != appconfig.CameraStampTime || r.preset != noPreset {
-				state.Version = cameraShareStateVersion
+				state.Version = max(state.Version, cameraShareStateVersion)
+			}
+			if r.sized {
+				state.Version = cameraShareStateVersionWithStatedSize
 			}
 			sc.Shares = append(sc.Shares, cameraShareStateShare{
 				Camera: cameraShareStateCamera{Device: r.camera.Device, Index: r.camera.Index, Name: r.camera.Name},
@@ -2012,7 +2059,12 @@ func (s *VideoService) persistCameraShares() {
 				SettingsNote:   r.settingsNote,
 				Node:           r.node,
 				SameModelPorts: append([]string(nil), r.siblings...),
+				Sized:          r.sized, Encoded: r.encoded,
+				AskedSize: r.askedSize.String(), AskedSizeWhyNot: r.askedSizeWhyNot,
 			})
+			if r.sized || r.appSize() != r.mode.size() {
+				sc.Shares[len(sc.Shares)-1].Size = r.appSize().String()
+			}
 		}
 		state.Containers[id] = sc
 	}
@@ -2069,17 +2121,17 @@ func (s *VideoService) loadCameraShares() {
 	var head struct {
 		Version int `json:"version"`
 	}
-	if json.Unmarshal(data, &head) == nil && head.Version > cameraShareStateVersion {
+	if json.Unmarshal(data, &head) == nil && head.Version > cameraShareStateVersionWithStatedSize {
 		s.shares.stateNewer = true
 		log.Warn(fmt.Sprintf("camera share: %s is version %d, written by a newer agent; this agent reads version %d, so it leaves the file as it is "+
 			"and does not save its own shares to it: shares made before this agent started are not adopted, and shares it makes are not adopted after it restarts",
-			path, head.Version, cameraShareStateVersion))
+			path, head.Version, cameraShareStateVersionWithStatedSize))
 		return
 	}
 	var state cameraShareState
 	err = json.Unmarshal(data, &state)
-	if err == nil && state.Version != cameraShareStateVersion && state.Version != cameraShareStateVersionWithoutSettings {
-		err = fmt.Errorf("version %d, this agent reads versions %d and %d", state.Version, cameraShareStateVersionWithoutSettings, cameraShareStateVersion)
+	if err == nil && (state.Version < cameraShareStateVersionWithoutSettings || state.Version > cameraShareStateVersionWithStatedSize) {
+		err = fmt.Errorf("version %d, this agent reads versions %d to %d", state.Version, cameraShareStateVersionWithoutSettings, cameraShareStateVersionWithStatedSize)
 	}
 	if err != nil {
 		corrupt := path + ".corrupt"
@@ -2116,7 +2168,12 @@ func (s *VideoService) loadCameraShares() {
 				node:         sh.Node,
 				camera:       camera.Identity{Device: sh.Camera.Device, Index: sh.Camera.Index, Name: sh.Camera.Name},
 				siblings:     append([]string(nil), sh.SameModelPorts...),
+				sized:        sh.Sized,
+				encoded:      sh.Encoded,
 			}
+			r.size, _ = appconfig.ParseCameraSize(sh.Size)
+			r.askedSize, _ = appconfig.ParseCameraSize(sh.AskedSize)
+			r.askedSizeWhyNot = sh.AskedSizeWhyNot
 			_, formatKnown := shareFrameKinds[format]
 			if r.node < ipcam.IDBandStart || r.node > ipcam.IDBandEnd || r.mode.pixelFormat() == 0 || r.mode.bufferBytes() <= 0 ||
 				!formatKnown || !slices.Contains(appconfig.CameraStamps, stamp) {
@@ -3502,7 +3559,12 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		preset             appconfig.EncodePreset
 		asked, askedWhyNot string
 		settingsNote       string
+		mode               sharedMode
+		size, askedSize    appconfig.CameraSize
+		sized              bool
+		askedSizeWhyNot    string
 	}
+	capture := s.sizesInUse(path, "").capture
 	var snaps []snap
 	s.shares.mu.Lock()
 	for id, c := range s.shares.containers {
@@ -3511,7 +3573,8 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		}
 		for _, r := range c.shares {
 			if r != nil && r.cameraPath == path && !r.cameraAbsent {
-				snaps = append(snaps, snap{id, r.pump, r.tookRealCamera, r.coverFailed, r.modeNote, r.mode.Format, r.stamp, r.preset, r.askedFormat, r.askedWhyNot, r.settingsNote})
+				snaps = append(snaps, snap{id, r.pump, r.tookRealCamera, r.coverFailed, r.modeNote, r.mode.Format, r.stamp, r.preset, r.askedFormat, r.askedWhyNot, r.settingsNote,
+					r.mode, r.appSize(), r.askedSize, r.sized, r.askedSizeWhyNot})
 				break
 			}
 		}
@@ -3564,11 +3627,18 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		if sn.asked != "" {
 			text += "; " + describeServedInstead(sn.asked, sn.format, sn.askedWhyNot)
 		}
+		if note := describeNodeSize(sn.mode, sn.size, capture); note != "" {
+			text += "; " + note
+		}
+		if sn.askedSize != noSize {
+			text += "; " + camerashare.DescribeSizeServedInstead(sn.askedSize.String(), sn.size.String(), sn.askedSizeWhyNot)
+		}
 		if sn.settingsNote != "" {
 			text += "; " + sn.settingsNote
 		}
 		ids = append(ids, sn.id)
-		states = append(states, fmt.Sprintf("%s [%s] (%s)", sn.id, describeShareSettings(sn.format, sn.stamp)+describeStatedPreset(sn.preset), text))
+		states = append(states, fmt.Sprintf("%s [%s] (%s)", sn.id,
+			describeShareSettings(sn.format, sn.stamp)+describeStatedPreset(sn.preset)+describeAppSize(sn.size, sn.sized), text))
 	}
 	return ids, states
 }

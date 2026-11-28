@@ -162,6 +162,16 @@ type shareDecision struct {
 	AskedFormat, AskedWhyNot string
 	SoftwareEncoder          string
 	PresetIgnored            string
+	// The sizes of a decision made for an app's size (shareDecisionSized):
+	// Default is the size a capture that names none chooses, Size the app's
+	// own, and Capture the size the camera is captured at with this app on
+	// it. Encoded says the node carries frames the agent encodes. AskedSize is
+	// set when the app states a size that is not served, and AskedSizeWhyNot
+	// says why.
+	Default, Size, Capture appconfig.CameraSize
+	Encoded                bool
+	AskedSize              appconfig.CameraSize
+	AskedSizeWhyNot        string
 }
 
 // describePresetWhenRead says at which preset an encoder that takes one will
@@ -243,8 +253,14 @@ const defaultSharedFPS = 30
 // (appconfig.CameraFormatsServedFor). A camera with no mode at all gives the
 // reason it has no pictures.
 func (s *VideoService) shareDecisionFor(_ context.Context, dev *agentpb.VideoDevice, format string) shareDecision {
+	return s.shareDecisionAt(dev, noSize, format)
+}
+
+// shareDecisionAt is shareDecisionFor with the camera captured at size, or at
+// the size its capture chooses for noSize.
+func (s *VideoService) shareDecisionAt(dev *agentpb.VideoDevice, size appconfig.CameraSize, format string) shareDecision {
 	candidates := appconfig.CameraFormatsServedFor(format)
-	decisions := s.shareDecisionsFor(dev, candidates...)
+	decisions := s.shareDecisionsAt(dev, size, candidates...)
 	for _, served := range candidates {
 		decision := decisions[served]
 		if !decision.Shared {
@@ -262,6 +278,10 @@ func (s *VideoService) shareDecisionFor(_ context.Context, dev *agentpb.VideoDev
 // served instead. What the camera has for a node is the capture's to say
 // (framesForNodes); this only declares a mode for it.
 func (s *VideoService) shareDecisionsFor(dev *agentpb.VideoDevice, formats ...string) map[string]shareDecision {
+	return s.shareDecisionsAt(dev, noSize, formats...)
+}
+
+func (s *VideoService) shareDecisionsAt(dev *agentpb.VideoDevice, size appconfig.CameraSize, formats ...string) map[string]shareDecision {
 	decisions := make(map[string]shareDecision, len(formats))
 	if s.loopback == nil || s.loopback.Available() != nil {
 		for _, format := range formats {
@@ -269,7 +289,7 @@ func (s *VideoService) shareDecisionsFor(dev *agentpb.VideoDevice, formats ...st
 		}
 		return decisions
 	}
-	frames := s.framesForNodes(dev)
+	frames := s.framesForNodes(dev, size)
 	for _, format := range formats {
 		decisions[format] = shareDecisionOf(frames, format).namingSoftwareEncoderOf(frames).sayingWhyAPresetIsIgnoredOf(frames)
 	}
@@ -334,6 +354,12 @@ func (s *VideoService) ownFramesAtDefaults(path string) (own ownFrames, declined
 	return s.ownFramesFor(path, &agentpb.StreamVideoRequest{})
 }
 
+// ownFramesAsShared is ownFramesAtDefaults for the capture the camera's
+// shares run: at the size the apps on it call for.
+func (s *VideoService) ownFramesAsShared(path string) (own ownFrames, declined string, native bool) {
+	return s.ownFramesFor(path, s.atSharedSize(path, &agentpb.StreamVideoRequest{}))
+}
+
 // Why a node gets no frames from a camera that is captured. Each says what
 // the developer can do: a node keeps the mode it was made with, so the way to
 // another one is another deploy.
@@ -349,7 +375,7 @@ const (
 // is not what they listed when the node was made once one of them has refused
 // the camera or the pictures decoded from it have been given up.
 func (s *VideoService) nodeUnservedAt(path string, mode sharedMode, stamp string) string {
-	own, declined, native := s.ownFramesAtDefaults(path)
+	own, declined, native := s.ownFramesAsShared(path)
 	switch {
 	case declined != "" && mode.compressed():
 		return fmt.Sprintf(ownFramesNotWhole, declined)
@@ -368,7 +394,7 @@ func (s *VideoService) nodeUnservedAt(path string, mode sharedMode, stamp string
 	switch {
 	case pictures == nil:
 		return fmt.Sprintf(picturesNotMade, whyNot)
-	case !mode.carries(&videoFrame{rawFmt: pictures}):
+	case !mode.carries(&videoFrame{rawFmt: scaledDownTo(pictures, mode.size())}):
 		return fmt.Sprintf(nodeModeNotDelivered, describeRawFormat(pictures), mode)
 	}
 	return ""
