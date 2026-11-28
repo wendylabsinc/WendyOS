@@ -1274,3 +1274,34 @@ func TestCreateCameraShares_AfterARestartOnlyALiveRecordOfTheCameraHoldsItsSize(
 		}
 	})
 }
+
+// A camera whose capture chooses a size it has no JPEG at, and has JPEG at a
+// smaller one: its own frames are not handed on whole at the chosen size, and
+// are at the smaller one. The listing says what a stated size would get.
+func TestCameraShareReport_ListsASizeTheAgentWouldServeWhenTheChosenSizeIsNotWhole(t *testing.T) {
+	sizes := map[uint32][][2]uint32{
+		v4l2PixFmtYUYV:  {{640, 480}, {1280, 720}},
+		v4l2PixFmtMJPEG: {{320, 240}, {640, 480}},
+	}
+	s := shareTestService(t, []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG}, sizes, []uint32{30})
+	sfCanDeriveFrames(s)
+	chosen := s.shareDecisionFor(context.Background(), usbCam(), appconfig.CameraFormatNative)
+	if chosen.Mode.size() != (appconfig.CameraSize{Width: 1280, Height: 720}) || chosen.AskedFormat != appconfig.CameraFormatNative {
+		t.Fatalf("at the chosen size: %+v, want pictures at 1280x720 in place of the frames the camera does not hand on whole there", chosen)
+	}
+
+	listed, whyNone := s.statableSizes(usbCam())
+	if got := camerashare.FormatSizes(listed); got != "320x240@30, 640x480@30" || whyNone != "" {
+		t.Fatalf("sizes an entitlement can state = %q (%q), want the two the camera has JPEG at", got, whyNone)
+	}
+	for _, size := range listed {
+		stated := appconfig.CameraSize{Width: size.Width, Height: size.Height}
+		d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatNative, stated, nil)
+		if !d.Shared || !d.Sized || d.Mode.size() != stated || d.Mode.Format != appconfig.CameraFormatNative || d.Mode.FPS != size.FPS {
+			t.Errorf("stated %s, which the listing offers: %+v", size.Size(), d)
+		}
+	}
+	if d := s.shareDecisionStating(usbCam(), appconfig.CameraFormatNative, appconfig.CameraSize{Width: 1280, Height: 720}, nil); d != chosen {
+		t.Errorf("stated 1280x720, which the listing does not offer: %+v\nwant the node without a size, %+v", d, chosen)
+	}
+}

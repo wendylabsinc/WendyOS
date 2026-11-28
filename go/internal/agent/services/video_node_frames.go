@@ -111,23 +111,28 @@ func ownFrameSizes(path string, codec agentpb.VideoCodec) [][2]uint32 {
 	return enumerateRawFrameSizes(path, compressedNodeFormats[codec].v4l2)
 }
 
+// statedSizeCodecs are the codecs a camera's own frames are handed on whole
+// in, in the order their capture sources are asked.
+var statedSizeCodecs = []agentpb.VideoCodec{agentpb.VideoCodec_VIDEO_CODEC_H264, videoCodecMJPEG}
+
 // statableSizes lists the sizes an entitlement can state for the camera's
 // node, smallest first, each with the rate its capture runs at there, or says
-// why none can be stated.
+// why none can be stated. They are the sizes whyNotStated passes: those the
+// camera lists, up to the limit, in the codec its own frames are handed on
+// whole in.
 func (s *VideoService) statableSizes(dev *agentpb.VideoDevice) (sizes []camerashare.SizeAtRate, whyNone string) {
-	chosen, declined, native := s.ownFramesFor(dev.GetPath(), &agentpb.StreamVideoRequest{})
-	if !native || declined != "" {
+	path := dev.GetPath()
+	chosen, declined, native := s.ownFramesFor(path, &agentpb.StreamVideoRequest{})
+	codec, whole := chosen.codec, native && declined == ""
+	if !whole {
+		codec, whole = s.codecWholeAtAListedSize(path)
+	}
+	if !whole {
 		return nil, fmt.Sprintf(ownFramesNotWhole, declined)
 	}
-	for _, listed := range ownFrameSizes(dev.GetPath(), chosen.codec) {
-		if aboveStatedSizeLimit(listed[0], listed[1]) {
-			continue
-		}
-		own, whyNot := s.ownFramesAt(dev.GetPath(), appconfig.CameraSize{Width: listed[0], Height: listed[1]})
-		if whyNot != "" {
-			continue
-		}
-		size := camerashare.SizeAtRate{Width: listed[0], Height: listed[1], FPS: own.framerate}
+	format := compressedNodeFormats[codec].v4l2
+	for _, listed := range statableAmong(ownFrameSizes(path, codec)) {
+		size := camerashare.SizeAtRate{Width: listed[0], Height: listed[1], FPS: highestFrameRateFor(path, format, listed[0], listed[1])}
 		if size.FPS == 0 {
 			size.FPS = defaultSharedFPS
 		}
@@ -136,12 +141,40 @@ func (s *VideoService) statableSizes(dev *agentpb.VideoDevice) (sizes []camerash
 		}
 	}
 	if len(sizes) == 0 {
-		return nil, "the camera lists no size its own frames are captured whole at"
+		return nil, fmt.Sprintf("the camera lists no %s size up to %dx%d", compressedNodeFormats[codec].name, maxPictureWidth, maxPictureHeight)
 	}
 	slices.SortFunc(sizes, func(a, b camerashare.SizeAtRate) int {
 		return cmp.Or(cmp.Compare(uint64(a.Width)*uint64(a.Height), uint64(b.Width)*uint64(b.Height)), cmp.Compare(a.Width, b.Width))
 	})
 	return sizes, ""
+}
+
+func statableAmong(listed [][2]uint32) (statable [][2]uint32) {
+	for _, size := range listed {
+		if size[0] > 0 && size[1] > 0 && !aboveStatedSizeLimit(size[0], size[1]) {
+			statable = append(statable, size)
+		}
+	}
+	return statable
+}
+
+// codecWholeAtAListedSize is for a camera whose own frames are not handed on
+// whole at the size a capture chooses: they can be at another one, as with a
+// camera that has JPEG only below that size. What decides whether a source
+// hands frames on whole, apart from the size being listed and within the
+// limit, does not depend on the size, so the smallest size the camera lists in
+// a codec answers for all of them.
+func (s *VideoService) codecWholeAtAListedSize(path string) (codec agentpb.VideoCodec, whole bool) {
+	for _, codec := range statedSizeCodecs {
+		width, height := smallestFrameSize(statableAmong(ownFrameSizes(path, codec)))
+		if width == 0 || height == 0 {
+			continue
+		}
+		if own, whyNot := s.ownFramesAt(path, appconfig.CameraSize{Width: width, Height: height}); whyNot == "" && own.codec == codec {
+			return codec, true
+		}
+	}
+	return 0, false
 }
 
 // framesForNodes asks the capture sources what a camera captured at size, or
