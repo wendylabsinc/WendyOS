@@ -671,10 +671,7 @@ func (r *SiteRobot) destinationWithPolicyLocked(frame string, x, z float64, move
 		}
 	}()
 	r.preview = nil
-	r.departure = nil
-	if r.underBodyAllowance {
-		r.departure = &sitenav.Departure{Position: r.observed.Pose.Position, Yaw: r.observed.Pose.Yaw}
-	}
+	r.departure = r.departureLocked(time.Now())
 	path, err := r.navigationGridLocked(r.departure).PlanPose(r.observed.Pose.Position, r.observed.Pose.Yaw, goal)
 	if err != nil {
 		r.departure = nil
@@ -783,6 +780,13 @@ func (r *SiteRobot) SetAllowUnobservedFloor(sequence uint64, enabled bool) error
 	r.localizations = nil
 	r.message = "Supervised navigation changed. Choose a destination to preview its route."
 	return nil
+}
+
+func (r *SiteRobot) departureLocked(now time.Time) *sitenav.Departure {
+	if !r.underBodyAllowance {
+		return nil
+	}
+	return r.observed.Departure(now)
 }
 
 // Never use this planning-only grid as measured evidence for localization.
@@ -923,10 +927,7 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 		}
 		s.Ready = s.Aligned && !r.closed && !r.stopUnconfirmed
 		if s.Ready && !r.moving {
-			var departure *sitenav.Departure
-			if r.underBodyAllowance {
-				departure = &sitenav.Departure{Position: r.observed.Pose.Position, Yaw: r.observed.Pose.Yaw}
-			}
+			departure := r.departureLocked(now)
 			if err := r.navigationGridLocked(departure).PoseClearanceError(r.observed.Pose.Position, r.observed.Pose.Yaw, "Go2"); err != nil {
 				s.Ready = false
 				s.Message = err.Error()

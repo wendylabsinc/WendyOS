@@ -109,7 +109,7 @@ search status reads cannot renew the operator's motion lease. The existing
 600 ms operator watchdog and agent movement expiry remain in force. Restarting
 the service restores room geometry, not live robot handles, alignment or motion.
 Reconnect contributors explicitly. Search jobs allow up to six turns in five minutes.
-Chat localization uses live clearance to choose turns between 30 and 60 degrees.
+Chat localization and object search use measured floor clearance to choose turns between 10 and 60 degrees.
 
 ## Find an object
 

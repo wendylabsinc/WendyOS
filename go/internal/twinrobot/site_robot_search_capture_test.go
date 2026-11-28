@@ -1,0 +1,84 @@
+package twinrobot
+
+import (
+	"context"
+	"errors"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+)
+
+func TestSearchFitsLookBesideCapturedBlindSpot(t *testing.T) {
+	for _, direction := range []int{0, -1} {
+		name := "automatic"
+		if direction < 0 {
+			name = "right only"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, commands := readySiteRobot()
+			r.underBodyAllowance, r.allowUnobservedFloor = true, true
+			// Retain only the blind patch beside the base and the pose's
+			// offset within the 10 cm grid from a stationary hardware capture.
+			// Of these cells, only (-3, 1) extends past the starting footprint.
+			p := &r.observed.Pose
+			p.Position = sitenav.Point{X: -.027526, Y: .011203}
+			p.Yaw = 30.4 * math.Pi / 180
+			for _, c := range []sitenav.Cell{
+				{X: -3, Y: -1}, {X: -3}, {X: -3, Y: 1},
+				{X: -2, Y: -2}, {X: -2, Y: -1}, {X: -2}, {X: -2, Y: 1},
+				{X: -1, Y: -2}, {X: -1, Y: -1}, {X: -1}, {X: -1, Y: 1}, {X: -1, Y: 2},
+				{Y: -2}, {Y: -1}, {Y: 1}, {X: 1, Y: -1}, {X: 1, Y: 1},
+			} {
+				delete(r.observed.Grid.Floor, c)
+			}
+			owner, err := r.BeginLocalizationSearch(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.Close()
+			if err := owner.DiscoveryStep(1); !errors.Is(err, ErrDiscoveryBlocked) || len(commands.commands) != 0 {
+				t.Fatalf("walking across the blind patch: err=%v, commands=%v", err, commands.commands)
+			}
+			err = owner.Look(2, direction)
+			if direction < 0 {
+				if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
+					t.Fatalf("right turn lacks stopping room: err=%v, commands=%v", err, commands.commands)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// 62.8 degrees clear to the left less the 44.1 degree stopping
+			// allowance at 0.8 rad/s leaves an 18 degree whole-degree target.
+			target := r.lookTurn.targetYaw
+			if angle := (target - p.Yaw) * 180 / math.Pi; math.Abs(angle-18) > .01 {
+				t.Fatalf("planned %.2f degree turn, want 18", angle)
+			}
+			r.stepLocked(time.Now())
+			if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE ||
+				commands.commands[0].Yaw != .8 || commands.commands[0].Forward != 0 || commands.commands[0].Lateral != 0 {
+				t.Fatalf("expected a left turn in place, got %v", commands.commands)
+			}
+			// Check the same scan from intermediate headings as the watchdog
+			// does before sending each subsequent MOVE.
+			start := p.Yaw
+			for _, fraction := range []float64{.25, .50, .75} {
+				p.Yaw = start + fraction*(target-start)
+				r.stepLocked(time.Now())
+				cmd := commands.commands[len(commands.commands)-1]
+				if !r.moving || cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || cmd.Yaw != .8 {
+					t.Fatalf("lost clearance at %.0f%%: %v", 100*fraction, cmd)
+				}
+			}
+			p.Yaw = target
+			r.stepLocked(time.Now())
+			if r.moving || r.lookState != 2 || len(commands.commands) != 5 || commands.commands[4].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+				t.Fatalf("expected stop at measured heading, got %v", commands.commands)
+			}
+		})
+	}
+}

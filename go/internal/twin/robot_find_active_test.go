@@ -20,6 +20,10 @@ import (
 )
 
 type objectSearchTestOwner struct {
+	target                 twinrobot.ObjectTarget
+	recallFrame            string
+	recallX, recallZ       float64
+	recallBlocked          bool
 	mu                     sync.Mutex
 	state                  twinrobot.SiteRobotSnapshot
 	moves, turns, retreats int
@@ -28,6 +32,7 @@ type objectSearchTestOwner struct {
 	fault                  error
 	stepFault              error
 	lookFault              error
+	placePosition          twinrobot.CameraPlacePosition
 	rejectView             bool
 	abortStep              bool
 	staleScan              bool
@@ -43,7 +48,7 @@ func (o *objectSearchTestOwner) Status() twinrobot.SiteRobotSnapshot {
 }
 func (o *objectSearchTestOwner) Check() error { o.mu.Lock(); defer o.mu.Unlock(); return o.fault }
 func (o *objectSearchTestOwner) Close()       { o.mu.Lock(); defer o.mu.Unlock(); o.closed = true }
-func (o *objectSearchTestOwner) ObjectSearchLook(_ uint64, direction int) error {
+func (o *objectSearchTestOwner) Look(_ uint64, direction int) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.fault != nil {
@@ -68,7 +73,17 @@ func (o *objectSearchTestOwner) ObjectSearchBacktrack(uint64) error {
 	o.state.DiscoveryState = 2
 	return nil
 }
-func (o *objectSearchTestOwner) ObjectSearchStep(uint64) error {
+func (o *objectSearchTestOwner) DiscoveryStepToward(logical uint64, frame string, x, z float64) error {
+	o.mu.Lock()
+	o.recallFrame, o.recallX, o.recallZ = frame, x, z
+	blocked := o.recallBlocked
+	o.mu.Unlock()
+	if blocked {
+		return twinrobot.ErrDiscoveryBlocked
+	}
+	return o.DiscoveryStep(logical)
+}
+func (o *objectSearchTestOwner) DiscoveryStep(uint64) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.fault != nil {
@@ -100,22 +115,29 @@ func (o *objectSearchTestOwner) CheckSearchCameraView(*twinrobot.SearchCameraVie
 	return o.Check()
 }
 
-func (o *objectSearchTestOwner) FinishSearchCameraView(view *twinrobot.SearchCameraView) error {
+func (o *objectSearchTestOwner) FinishSearchCameraView(view *twinrobot.SearchCameraView, _ [4]float64) (twinrobot.ObjectTarget, error) {
 	if err := o.CheckSearchCameraView(view); err != nil {
-		return err
+		return twinrobot.ObjectTarget{}, err
 	}
 	o.Close()
-	return nil
+	return o.target, nil
+}
+
+func (o *objectSearchTestOwner) PlaceInSearchView(*twinrobot.SearchCameraView) (twinrobot.CameraPlacePosition, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.placePosition, o.placePosition.Frame != ""
 }
 
 type objectSearchTestVision struct {
+	place         string
 	mu            sync.Mutex
 	calls, seenAt int
 	started       chan struct{}
 	release       chan struct{}
 }
 
-func (v *objectSearchTestVision) locate(ctx context.Context, _ []byte, _ string) ([4]float64, bool, error) {
+func (v *objectSearchTestVision) observe(ctx context.Context, _ []byte, _ string) (cameraObservation, error) {
 	v.mu.Lock()
 	v.calls++
 	number := v.calls
@@ -128,7 +150,7 @@ func (v *objectSearchTestVision) locate(ctx context.Context, _ []byte, _ string)
 	if release != nil {
 		<-release
 	} // Deliberately return a late success even after cancellation.
-	return [4]float64{.1, .2, .3, .4}, v.seenAt > 0 && number >= v.seenAt, nil
+	return cameraObservation{Box: [4]float64{.1, .2, .3, .4}, Seen: v.seenAt > 0 && number >= v.seenAt, Place: v.place}, nil
 }
 func activeObjectFixture(t *testing.T, vision *objectSearchTestVision) (*Server, *robotSession, *activeObjectJob, *objectSearchTestOwner) {
 	t.Helper()
@@ -226,6 +248,48 @@ func TestActiveObjectSearchFindsAfterMeasuredViewpointWithoutRoom(t *testing.T) 
 		t.Fatalf("unexpected search result %+v owner%+v", result, owner)
 	}
 }
+func TestActiveSearchUpdatesMovedObjectWithoutApproach(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, err := NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		room := saveLocalizeTestRoom(t, store, "Office", true)
+		frame := room.Site.ID + "/" + room.Site.ModelRevision
+		if err := store.SaveObject(frame, "blue chair", RoomObject{X: 10, Z: 4, SeenUnix: time.Now().Unix() - 60}); err != nil {
+			t.Fatal(err)
+		}
+		state := twinrobot.SiteRobotSnapshot{MeasurementsReady: true, Pose: true, Aligned: true, Frame: frame}
+		owner := &objectSearchTestOwner{state: state, target: twinrobot.ObjectTarget{Frame: frame, X: 2, Z: -1, CapturedAt: time.Now()}}
+		session := &robotSession{robot: &setupTestRobot{state: state}, serial: "go2"}
+		s := &Server{Store: store, Context: t.Context(), observers: map[string]*robotSession{"go2": session}}
+		owner.placePosition = twinrobot.CameraPlacePosition{Frame: frame, X: 0.1, Z: 0.2, Captured: time.Now()}
+		q := robotCommandRequest{Action: "find_active", Serial: "go2", Query: "the Blue Chair", RequestID: "updated-location"}
+		initial, launch := s.prepareActiveObjectSearchUsing(t.Context(), session, q, &objectSearchTestVision{seenAt: 1, place: "garden"}, func(context.Context, robotControl) (activeObjectOwner, error) {
+			return owner, nil
+		})
+		if initial.State != "running" || launch == nil {
+			t.Fatal(initial)
+		}
+		launch()
+		result := awaitObjectResult(t, s, session.activeObject, true)
+		if result.State != "completed" || !result.ObjectSearch.Seen || result.ObjectSearch.Navigable || owner.turns != 0 || owner.moves != 0 {
+			t.Fatalf("unexpected search outcome: %+v", result)
+		}
+		saved, err := store.Frame(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if views := saved.RecognizedPlaces["garden"]; len(views) != 1 || views[0].X != owner.placePosition.X || views[0].Z != owner.placePosition.Z {
+			t.Fatalf("missing garden viewpoint: %+v", views)
+		}
+		got := saved.Objects["blue chair"]
+		if got.X != 2 || got.Z != -1 || got.SeenUnix != owner.target.CapturedAt.Unix() {
+			t.Fatalf("stale room sighting: %+v", got)
+		}
+	})
+}
+
 func TestActiveObjectSearchStopsAtMovementAndTurnLimits(t *testing.T) {
 	server, _, job, owner := activeObjectFixture(t, &objectSearchTestVision{})
 	result := awaitObjectResult(t, server, job, true)

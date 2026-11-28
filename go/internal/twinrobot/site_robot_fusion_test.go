@@ -130,7 +130,7 @@ func TestStationaryLocalizationCameraWithBlockedFloor(t *testing.T) {
 	if _, err := owner.SearchCameraView(now.UnixNano(), now.Add(-time.Second)); err == nil {
 		t.Fatal("object search accepted missing floor")
 	}
-	if owner.FinishSearchCameraView(view) == nil || owner.DiscoveryStep(1, 0) == nil || len(commands.commands) != 0 {
+	if _, err := owner.FinishSearchCameraView(view, [4]float64{}); err == nil || owner.DiscoveryStep(1) == nil || len(commands.commands) != 0 {
 		t.Fatal("a localization image authorized another action")
 	}
 	r.observed.CloudAt = now.Add(-2 * time.Second)

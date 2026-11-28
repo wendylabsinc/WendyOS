@@ -39,6 +39,7 @@ type commandTarget struct {
 }
 
 type mcpServer struct {
+	snapshotLabelMu      sync.Mutex
 	robotDial            func(context.Context, *grpcclient.AgentConnection) (net.Conn, error)
 	cfg                  *config.Config
 	connectFn            ConnectFunc

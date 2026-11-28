@@ -91,8 +91,8 @@ func (a *approachSegment) enters(start, target sitenav.Point) bool {
 }
 
 func backtrackTurnRoom(grid sitenav.Grid, pos sitenav.Point, yaw float64) bool {
-	angle := lookAngle + turnClearanceAngle(lookSpeed)
-	return grid.Turn(pos, yaw, yaw+angle) || grid.Turn(pos, yaw, yaw-angle)
+	side, _, _ := planSearchLook(grid, sitenav.Pose{Position: pos, Yaw: yaw}, 0)
+	return side != 0
 }
 
 func (m *discoveryMove) operation() string {
@@ -151,10 +151,7 @@ func (o *LocalizationSearchOwner) ObjectSearchBacktrack(logical uint64) error {
 	if distance < .10 {
 		return errors.New("No recent straight approach of at least 10 cm to retrace.")
 	}
-	var departure *sitenav.Departure
-	if r.underBodyAllowance {
-		departure = &sitenav.Departure{Position: p.Position, Yaw: p.Yaw}
-	}
+	departure := r.departureLocked(now)
 	grid := r.observed.Grid.WithDeparture(departure)
 	s, c := math.Sincos(p.Yaw)
 	var target sitenav.Point

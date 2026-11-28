@@ -5,8 +5,82 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 )
+
+// Only a complete instruction to go to a recognized place can select this
+// path. The place must also appear in the selected robot's live status.
+func requestedPlace(prompt string) string {
+	text := strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!"))
+	text = strings.TrimPrefix(text, "please ")
+	for _, prefix := range []string{"go to ", "walk to ", "navigate to "} {
+		name, ok := strings.CutPrefix(text, prefix)
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(strings.TrimPrefix(name, "the "))
+		if label := unitree.CanonicalPlaceLabel(name); label != "" {
+			return label
+		}
+		words := strings.Fields(name)
+		if len(words) >= 2 {
+			n, err := strconv.Atoi(words[len(words)-1])
+			label := unitree.CanonicalPlaceLabel(strings.Join(words[:len(words)-1], " "))
+			if err == nil && n > 0 && n <= 64 && label != "" && strconv.Itoa(n) == words[len(words)-1] {
+				return label + " " + strconv.Itoa(n)
+			}
+		}
+	}
+	return ""
+}
+
+func namedPlaceNavigation(name string, status ToolResult) (*ToolCall, string) {
+	var state struct {
+		Snapshot     struct{ Aligned, Moving, Disconnected bool }
+		Destinations map[string]json.RawMessage
+		Recognized   map[string]json.RawMessage `json:"recognized_places"`
+		Pending      json.RawMessage            `json:"pending_command_receipt"`
+		Unverified   json.RawMessage            `json:"pending_command_outcome"`
+	}
+	if status.RobotSerial == "" || json.Unmarshal([]byte(status.Text), &state) != nil || !state.Snapshot.Aligned || state.Snapshot.Moving || state.Snapshot.Disconnected || state.Pending != nil || state.Unverified != nil {
+		return nil, ""
+	}
+	for _, places := range []map[string]json.RawMessage{state.Destinations, state.Recognized} {
+		match := ""
+		for label := range places {
+			if strings.EqualFold(label, name) {
+				if match != "" {
+					return nil, fmt.Sprintf("The map contains multiple destinations named %q.", name)
+				}
+				match = label
+			}
+		}
+		if match != "" {
+			args, _ := json.Marshal(map[string]string{"action": "go_to", "destination": match, "serial": status.RobotSerial})
+			return &ToolCall{Name: "robot_command", Arguments: args}, ""
+		}
+	}
+	var choices []string
+	for _, places := range []map[string]json.RawMessage{state.Destinations, state.Recognized} {
+		for label := range places {
+			if suffix, ok := strings.CutPrefix(strings.ToLower(label), name+" "); ok {
+				if _, err := strconv.Atoi(suffix); err == nil {
+					choices = append(choices, label)
+				}
+			}
+		}
+	}
+	if len(choices) != 0 {
+		sort.Strings(choices)
+		return nil, "Which destination do you mean? The map lists " + strings.Join(choices, ", ") + "."
+	}
+	return nil, fmt.Sprintf("The current map has no destination named %q.", name)
+}
 
 // Saved destinations require a map frame. Check before allocating an identity:
 // a rejected controller receipt is immutable and must never be replayed as a

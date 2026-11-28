@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image/jpeg"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"testing"
 	"time"
@@ -285,4 +289,38 @@ func TestRobotCameraRealGStreamerRequiresNativeCalibrationMode(t *testing.T) {
 	if g < 200*257 || r > 45*257 || b > 45*257 {
 		t.Fatalf("native JPEG wrong pixels RGB=%d,%d,%d", r/257, g/257, b/257)
 	}
+}
+
+func TestSnapshotLabelBackgroundRequestIsBoundedAndUsesExactFrame(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	shot := cameraSnapshot{jpeg: []byte("already captured"), timestampNS: 123}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Serial   string
+			Image    []byte
+			Received int64 `json:"gateway_received_unix_nanos"`
+		}
+		if r.URL.Path != "/v1/robot/snapshot-place" || json.NewDecoder(r.Body).Decode(&q) != nil || q.Serial != "go2" || q.Received != 123 || !bytes.Equal(q.Image, shot.jpeg) {
+			t.Error("unexpected label request", q)
+		}
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusNotFound) // An older twin still permits viewing the snapshot.
+	}))
+	defer server.Close()
+	defer close(release)
+	var s mcpServer
+	s.labelSnapshot(t.Context(), "go2", shot, func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("no background upload")
+	}
+	s.labelSnapshot(t.Context(), "go2", shot, func(context.Context) (net.Conn, error) {
+		t.Error("queued a second label")
+		return nil, context.Canceled
+	})
 }

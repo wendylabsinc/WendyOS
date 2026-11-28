@@ -33,6 +33,7 @@ type findFixture struct {
 	exploreErr            error
 	stopped               uint64
 	destinations, barkCnt int
+	inferenceStarted      time.Time
 }
 
 func (f *findFixture) Status() twinrobot.SiteRobotSnapshot {
@@ -92,6 +93,7 @@ func (f *findFixture) Bark() error {
 func (f *findFixture) locate(context.Context, []byte, string) ([4]float64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.inferenceStarted = time.Now()
 	if f.seeAt == [2]int{f.viewpoint, f.heading} {
 		return [4]float64{.4, .5, .2, .2}, true, nil
 	}
@@ -143,6 +145,10 @@ func TestFindTurnsWalksOverRemembersAndBarks(t *testing.T) {
 	// Stand off 0.8 m short of the object 3 m ahead.
 	if len(saved) != 1 || saved[0].X != 3 || robot.x < 2.19 || robot.x > 2.21 {
 		t.Fatalf("saved=%+v robot.x=%v", saved, robot.x)
+	}
+	received := time.Unix(saved[0].SeenUnix, int64(saved[0].SeenNanos))
+	if saved[0].SeenUnix == 0 || received.After(robot.inferenceStarted) {
+		t.Fatalf("saved time %v should record frame receipt before inference at %v", received, robot.inferenceStarted)
 	}
 }
 
@@ -216,7 +222,8 @@ func TestFindViewsAreMatchedToTheirRequest(t *testing.T) {
 }
 
 func TestNormalizeObjectAndStandOff(t *testing.T) {
-	if normalizeObject("  The   Toolbox ") != "toolbox" || normalizeObject("a red\ncup") != "red cup" || normalizeObject("x\x00y") != "" || normalizeObject(strings.Repeat("a", 81)) != "" {
+	long := strings.Repeat("a", 160)
+	if normalizeObject("  The   Toolbox ", 80) != "toolbox" || normalizeObject("a red\ncup", 80) != "red cup" || normalizeObject("x\x00y", 80) != "" || normalizeObject(strings.Repeat("a", 81), 80) != "" || normalizeObject(long, 160) != long || normalizeObject(long+"x", 160) != "" {
 		t.Fatal("object names are not normalized")
 	}
 	if x, z, far := standOff(0, 0, 3, 4, 1); !far || x < 2.39 || x > 2.41 || z < 3.19 || z > 3.21 {

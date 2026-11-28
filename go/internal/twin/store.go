@@ -53,20 +53,27 @@ type Room struct {
 	Objects map[string]RoomObject `json:"objects,omitempty"`
 	// Operator-named destinations are separate from transient object sightings.
 	Waypoints map[string]RoomObject `json:"waypoints,omitempty"`
+	// Each recognized place is anchored to a localized camera viewpoint.
+	RecognizedPlaces map[string][]RoomObject `json:"recognizedPlaces,omitempty"`
 }
 type RoomObject struct {
-	X        float64 `json:"x"`
-	Z        float64 `json:"z"`
-	SeenUnix int64   `json:"seenUnix"`
+	X         float64 `json:"x"`
+	Z         float64 `json:"z"`
+	SeenUnix  int64   `json:"seenUnix"`
+	SeenNanos int     `json:"seenNanos,omitempty"`
+}
+
+func (a RoomObject) olderThan(b RoomObject) bool {
+	return a.SeenUnix < b.SeenUnix || (a.SeenUnix == b.SeenUnix && a.SeenNanos < b.SeenNanos)
 }
 
 // SaveObject records a sighting. It keeps at most 64 objects, dropping the oldest.
 func (s *Store) SaveObject(frame, name string, object RoomObject) error {
-	return s.withFrame(frame, func() error {
-		r, e := s.read(strings.Split(frame, "/")[0])
-		if e != nil {
-			return e
+	return s.withRoomFrame(frame, func(entry *cachedRoom) error {
+		if previous, ok := entry.room.Objects[name]; ok && !previous.olderThan(object) {
+			return nil
 		}
+		r := cloneRoom(entry.room)
 		if r.Objects == nil {
 			r.Objects = map[string]RoomObject{}
 		}
@@ -74,7 +81,7 @@ func (s *Store) SaveObject(frame, name string, object RoomObject) error {
 		for len(r.Objects) > 64 {
 			oldest := name
 			for key, v := range r.Objects {
-				if v.SeenUnix < r.Objects[oldest].SeenUnix {
+				if v.olderThan(r.Objects[oldest]) {
 					oldest = key
 				}
 			}
@@ -297,6 +304,7 @@ func (s *Store) Put(r Room) (Room, error) {
 		r.References = old.References
 		r.Objects = old.Objects
 		r.Waypoints = old.Waypoints
+		r.RecognizedPlaces = old.RecognizedPlaces
 		r.Points = old.Points
 		r.PointLayers = old.PointLayers
 		r.LegacyPoints = old.LegacyPoints
@@ -325,6 +333,7 @@ func (s *Store) Put(r Room) (Room, error) {
 		r.References = nil
 		r.Objects = nil
 		r.Waypoints = nil
+		r.RecognizedPlaces = nil
 		r.Sources = nil
 	}
 	r.Revision++
@@ -515,6 +524,11 @@ func (s *Store) SaveReferences(frame, serial string, points []sitenav.Surface) e
 // withFrame prevents a room being removed between validation and committing an
 // alignment for it. Camera metadata has its own independent CAS revision.
 func (s *Store) withFrame(frame string, commit func() error) error {
+	return s.withRoomFrame(frame, func(*cachedRoom) error { return commit() })
+}
+
+// The callback runs under Store.mu. Clone the cached room before changing it.
+func (s *Store) withRoomFrame(frame string, use func(*cachedRoom) error) error {
 	parts := strings.Split(frame, "/")
 	if len(parts) != 2 {
 		return errors.New("invalid room frame")
@@ -528,7 +542,7 @@ func (s *Store) withFrame(frame string, commit func() error) error {
 	if entry.room.Removed || !strings.EqualFold(entry.room.Site.ModelRevision, parts[1]) {
 		return errors.New("room frame changed")
 	}
-	return commit()
+	return use(entry)
 }
 
 // SaveWaypoint stores a user-named map destination without evicting other places.

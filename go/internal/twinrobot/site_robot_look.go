@@ -28,7 +28,11 @@ const lookAngle = 2 * math.Pi / LocalizationTurnCount
 // Use the navigation turning rate. The previous 0.5 rad/s look rate was
 // rejected on hardware; stop at the bounded angle instead of tapering.
 const lookSpeed = sitenav.TurningSpeed
-const localizationTurnSpeed = 1.0
+const searchTurnSpeed = 1.0
+
+// Small looks still shift the camera view in a tight space. At the fallback
+// rate, 10 degrees takes over two 100 ms controller ticks.
+const minSearchLookDegrees = 10
 
 // Cover the 500ms MOVE lease, braking at 1 rad/s² and 0.05rad tolerance.
 const lookStopMargin = sitenav.TurnStoppingAngle
@@ -77,18 +81,28 @@ func clearLookDirection(grid sitenav.Grid, pose sitenav.Pose, direction int, ang
 
 // The grid samples each sweep at different headings. A shorter sweep can
 // touch a conservatively padded cell that a longer sweep clears.
-func fitLocalizationLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, float64) {
+func fitSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, float64) {
 	if side := clearLookDirection(grid, pose, direction, lookAngle, lookSpeed); side != 0 {
 		return side, lookAngle
 	}
 	const degree = math.Pi / 180
-	for degrees := int(math.Round(lookAngle/degree)) - 1; degrees >= 30; degrees-- {
+	for degrees := int(math.Round(lookAngle/degree)) - 1; degrees >= minSearchLookDegrees; degrees-- {
 		angle := float64(degrees) * degree
 		if side := clearLookDirection(grid, pose, direction, angle, lookSpeed); side != 0 {
 			return side, angle
 		}
 	}
 	return 0, 0
+}
+
+// Use the same rate and stopping sweep when evaluating a retreat endpoint
+// and when starting the turn from the resulting camera viewpoint.
+func planSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, float64, float64) {
+	if side := clearLookDirection(grid, pose, direction, lookAngle, searchTurnSpeed); side != 0 {
+		return side, lookAngle, searchTurnSpeed
+	}
+	side, angle := fitSearchLook(grid, pose, direction)
+	return side, angle, lookSpeed
 }
 
 func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, adaptive bool) error {
@@ -108,15 +122,13 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, adaptiv
 		return err
 	}
 	p := r.observed.Pose
-	var departure *sitenav.Departure
-	if r.underBodyAllowance {
-		departure = &sitenav.Departure{Position: p.Position, Yaw: p.Yaw}
-	}
+	departure := r.departureLocked(now)
 	grid := r.lookGridLocked(departure)
-	side := clearLookDirection(grid, p, direction, angle, speed)
-	if side == 0 && adaptive {
-		speed = lookSpeed
-		side, angle = fitLocalizationLook(grid, p, direction)
+	var side int
+	if adaptive {
+		side, angle, speed = planSearchLook(grid, p, direction)
+	} else {
+		side = clearLookDirection(grid, p, direction, angle, speed)
 	}
 	if side == 0 {
 		if r.allowUnobservedFloor && !r.strictMeasuredFloor {

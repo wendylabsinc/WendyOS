@@ -21,14 +21,15 @@ type ObjectView struct {
 }
 
 type ObjectTarget struct {
-	Frame       string  `json:"frame"`
-	X           float64 `json:"x"`
-	Z           float64 `json:"z"`
-	ApproachX   float64 `json:"approach_x"`
-	ApproachZ   float64 `json:"approach_z"`
-	RangeMeters float64 `json:"range_meters"`
-	Support     int     `json:"support"`
-	Calibration string  `json:"calibration"`
+	CapturedAt  time.Time `json:"-"`
+	Frame       string    `json:"frame"`
+	X           float64   `json:"x"`
+	Z           float64   `json:"z"`
+	ApproachX   float64   `json:"approach_x"`
+	ApproachZ   float64   `json:"approach_z"`
+	RangeMeters float64   `json:"range_meters"`
+	Support     int       `json:"support"`
+	Calibration string    `json:"calibration"`
 }
 
 // Community front_camera_720 preset, normalized to preserve aspect-ratio
@@ -77,7 +78,7 @@ func (r *SiteRobot) BeginObjectView(received int64, width, height int) (*ObjectV
 	if now.Sub(at) < -50*time.Millisecond || now.Sub(at) > 3*time.Second {
 		return nil, errors.New("camera receipt is stale or clocks disagree")
 	}
-	if err := r.observed.Ready(now); err != nil {
+	if err := r.observed.MeasurementsReady(now); err != nil {
 		return nil, err
 	}
 	if !validObjectPose(r.observed.Pose) {
@@ -101,7 +102,11 @@ func (r *SiteRobot) BeginObjectView(received int64, width, height int) (*ObjectV
 	if pose.Position.Distance(r.observed.Pose.Position) > .03 || math.Abs(math.Remainder(pose.Yaw-r.observed.Pose.Yaw, 2*math.Pi)) > .03 {
 		return nil, errors.New("Go2 moved since the camera frame")
 	}
-	return &ObjectView{at: at, pose: pose, alignment: r.alignment, frame: r.frame, sequence: r.commandSequence, generation: r.intentGeneration, epoch: r.poseEpoch, samples: objectSamples(r.observed)}, nil
+	return r.objectViewLocked(at, pose), nil
+}
+
+func (r *SiteRobot) objectViewLocked(at time.Time, pose sitenav.Pose) *ObjectView {
+	return &ObjectView{at: at, pose: pose, alignment: r.alignment, frame: r.frame, sequence: r.commandSequence, generation: r.intentGeneration, epoch: r.poseEpoch, samples: objectSamples(r.observed)}
 }
 
 func validObjectBox(b [4]float64) bool {
@@ -201,36 +206,57 @@ func (r *SiteRobot) LocateObjectView(view *ObjectView, box [4]float64) (ObjectTa
 	return r.locateObjectViewLocked(view, box)
 }
 
-func (r *SiteRobot) locateObjectViewLocked(view *ObjectView, box [4]float64) (ObjectTarget, error) {
-	var result ObjectTarget
+func (r *SiteRobot) validateObjectViewLocked(view *ObjectView, ownerActive bool) error {
 	now := time.Now()
 	if !validObjectPose(r.observed.Pose) {
-		return result, errors.New("camera pose is invalid; find the object again")
+		return errors.New("camera pose is invalid; find the object again")
 	}
-	if view == nil || now.Sub(view.at) > 2*time.Minute || now.Before(view.at) || r.closed || r.moving || r.intentActive || r.stopUnconfirmed || r.frame != view.frame || r.alignment != view.alignment || r.commandSequence != view.sequence || r.intentGeneration != view.generation || r.poseEpoch != view.epoch {
-		return result, errors.New("object evidence expired or the robot/controller alignment changed; find the object again")
+	if view == nil || now.Sub(view.at) > 2*time.Minute || now.Before(view.at) || r.closed || r.moving || r.intentActive != ownerActive || r.stopUnconfirmed || r.frame == "" || r.frame != view.frame || r.alignment != view.alignment || r.commandSequence != view.sequence || r.intentGeneration != view.generation || r.poseEpoch != view.epoch {
+		return errors.New("object evidence expired or the robot/controller alignment changed; find the object again")
 	}
-	if err := r.observed.Ready(now); err != nil {
-		return result, err
+	if err := r.observed.MeasurementsReady(now); err != nil {
+		return err
 	}
 	if !validObjectPose(view.pose) || objectPostureChanged(view.pose, r.observed.Pose) {
-		return result, errors.New("Go2 camera posture changed; find the object again")
+		return errors.New("Go2 camera posture changed; find the object again")
 	}
 	if view.pose.Position.Distance(r.observed.Pose.Position) > .03 || math.Abs(math.Remainder(view.pose.Yaw-r.observed.Pose.Yaw, 2*math.Pi)) > .03 {
-		return result, errors.New("Go2 moved since the camera frame; find the object again")
+		return errors.New("Go2 moved since the camera frame; find the object again")
+	}
+	return nil
+}
+
+func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, ownerActive bool) (sitenav.Point, ObjectTarget, error) {
+	if err := r.validateObjectViewLocked(view, ownerActive); err != nil {
+		return sitenav.Point{}, ObjectTarget{}, err
 	}
 	point, count, err := projectedObject(view.samples, view.pose, box)
 	if err != nil {
-		return result, err
+		return sitenav.Point{}, ObjectTarget{}, err
 	}
 	current, _, err := projectedObject(objectSamples(r.observed), r.observed.Pose, box)
 	if err != nil {
-		return result, err
+		return sitenav.Point{}, ObjectTarget{}, err
 	}
 	if point.Distance(current) > .2 {
-		return result, errors.New("the object's measured geometry changed; find it again")
+		return sitenav.Point{}, ObjectTarget{}, errors.New("the object's measured geometry changed; find it again")
 	}
-	distance := point.Distance(r.observed.Pose.Position)
+	target := view.alignment.ToSite(point)
+	return point, ObjectTarget{Frame: view.frame, X: target.X, Z: -target.Y, CapturedAt: view.at,
+		RangeMeters: point.Distance(r.observed.Pose.Position), Support: count, Calibration: "go2-front-720p-community-estimated"}, nil
+}
+
+// A measured object can be remembered even if no route to it exists. Only a
+// nil error establishes the stand-off goal used for an approach command.
+func (r *SiteRobot) locateObjectViewLocked(view *ObjectView, box [4]float64) (ObjectTarget, error) {
+	point, result, err := r.measureObjectViewLocked(view, box, false)
+	if err != nil {
+		return ObjectTarget{}, err
+	}
+	if err := r.observed.Ready(time.Now()); err != nil {
+		return result, err
+	}
+	distance := result.RangeMeters
 	if distance < .9 {
 		return result, errors.New("object is already within the approach stand-off")
 	}
@@ -252,6 +278,7 @@ func (r *SiteRobot) locateObjectViewLocked(view *ObjectView, box [4]float64) (Ob
 	if !found {
 		return result, errors.New("object is visible and ranged, but no approach route is supported by measured clear floor")
 	}
-	target, goal := r.alignment.ToSite(point), r.alignment.ToSite(approach)
-	return ObjectTarget{Frame: view.frame, X: target.X, Z: -target.Y, ApproachX: goal.X, ApproachZ: -goal.Y, RangeMeters: distance, Support: count, Calibration: "go2-front-720p-community-estimated"}, nil
+	goal := r.alignment.ToSite(approach)
+	result.ApproachX, result.ApproachZ = goal.X, -goal.Y
+	return result, nil
 }

@@ -15,7 +15,7 @@ var standaloneAlignment = regexp.MustCompile(`^(?:(?:can|could) you )?(?:please 
 var turnDriftFailure = regexp.MustCompile(`^Discovery stopped: turn position drift ([0-9]+\.[0-9]{3}) m exceeds ([0-9]+\.[0-9]{3}) m \(rotation -?[0-9]+\.[0-9]{3}/[0-9]+\.[0-9]{3} rad; odometry epoch [0-9]+\)\.$`)
 
 // Match only an already executed search. This check confers no motion authority.
-var standaloneFind = regexp.MustCompile(`^(?:please )?find ((?:the |an? )?([\pL\pN -]+))[.!]?$`)
+var standaloneFind = regexp.MustCompile(`^(?:please )?(?:find|search for) ((?:the |an? )?([\pL\pN -]+))[.!]?$`)
 
 func standaloneRobotAnswer(prompt string, call ToolCall, outcome, raw string) string {
 	if call.Name != "robot_command" {

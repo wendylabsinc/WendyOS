@@ -1160,9 +1160,9 @@ can tolerate it.
 
 **Allow hidden floor beneath Go2** is off by default on every connection. An
 operator may enable it after checking that Go2 stands on a clear, level floor.
-It permits missing floor only in 10 cm grid cells touched by the 70 by 31 cm body envelope
-rectangle at the departure pose. That footprint stays fixed for the route; it
-does not follow the robot or fill unknown floor ahead. Obstacles and measured
+It permits missing floor in 10 cm cells under the starting body. An isolated
+cell under a loaded foot also qualifies when LiDAR sees the surrounding floor
+outside the body. The allowance stays fixed at the departure pose. Obstacles and measured
 drops remain blocked, and destinations require fully observed clearance.
 Changing this option stops active motion and discards the route and candidates.
 

@@ -60,7 +60,7 @@ func (o *activeOwnerTest) Look(uint64, int) error {
 	o.turns++
 	return errors.New("test turn must not run")
 }
-func (o *activeOwnerTest) DiscoveryStep(uint64, uint64) error {
+func (o *activeOwnerTest) DiscoveryStep(uint64) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.moves++

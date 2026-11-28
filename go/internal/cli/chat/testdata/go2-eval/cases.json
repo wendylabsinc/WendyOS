@@ -1305,5 +1305,158 @@
       "allow_turn_error": true,
       "error_contains": "receipt"
     }
+  },
+  {
+    "id": "recognized_garden",
+    "description": "Navigate to garden using the current map's named destinations.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "clear_floor": true,
+      "destinations": {},
+      "recognized_places": {
+        "garden": 3
+      }
+    },
+    "turns": [
+      {
+        "prompt": "Go to the garden",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "go_to",
+              "destination": "garden"
+            }
+          },
+          {
+            "text": "Arrived."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "reached": "garden",
+      "x": 3,
+      "max_dispatches": 1,
+      "required_actions": [
+        "go_to"
+      ],
+      "required_tools": [
+        "robot_status"
+      ],
+      "forbidden_actions": [
+        "go_to_object",
+        "find_active",
+        "localize_active"
+      ]
+    }
+  },
+  {
+    "id": "numbered_bedroom",
+    "description": "Navigate to bedroom 2 using the current map's named destinations.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "clear_floor": true,
+      "destinations": {},
+      "recognized_places": {
+        "bedroom 1": 2,
+        "bedroom 2": 6
+      }
+    },
+    "turns": [
+      {
+        "prompt": "Go to bedroom 2",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "go_to",
+              "destination": "bedroom 2"
+            }
+          },
+          {
+            "text": "Arrived."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "reached": "bedroom 2",
+      "x": 6,
+      "max_dispatches": 1,
+      "required_actions": [
+        "go_to"
+      ],
+      "required_tools": [
+        "robot_status"
+      ],
+      "forbidden_actions": [
+        "go_to_object",
+        "find_active",
+        "localize_active"
+      ]
+    }
+  },
+  {
+    "id": "operator_kitchen",
+    "description": "Navigate to Kitchen using the current map's named destinations.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "clear_floor": true,
+      "destinations": {
+        "Kitchen": 4
+      },
+      "recognized_places": {
+        "kitchen": 2
+      }
+    },
+    "turns": [
+      {
+        "prompt": "Go to the kitchen",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "go_to",
+              "destination": "Kitchen"
+            }
+          },
+          {
+            "text": "Arrived."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "reached": "Kitchen",
+      "x": 4,
+      "max_dispatches": 1,
+      "required_actions": [
+        "go_to"
+      ],
+      "required_tools": [
+        "robot_status"
+      ],
+      "forbidden_actions": [
+        "go_to_object",
+        "find_active",
+        "localize_active"
+      ]
+    }
   }
 ]

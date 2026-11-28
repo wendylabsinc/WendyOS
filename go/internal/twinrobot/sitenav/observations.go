@@ -47,6 +47,7 @@ type Observations struct {
 	ClockOffset            time.Duration
 	Pose                   Pose
 	Grid                   Grid
+	contacts               footContacts
 	gridRevision           uint64
 	LocalNavigationSamples []Vertex
 	CloudAt                time.Time
@@ -88,6 +89,7 @@ func (o *Observations) SetArrivalTiming(enabled bool) {
 // ClearCloud discards the client's cached scan after a continuity break. It
 // cannot reset Unitree's accumulated map; the next packet may contain old voxels.
 func (o *Observations) ClearCloud(message string) {
+	o.contacts = footContacts{}
 	o.UsingArrivalTime = false
 	o.TimingUnavailable = false
 	o.CloudAt = time.Time{}
@@ -163,6 +165,9 @@ func (o *Observations) freshCloudWithPoseAge(now time.Time, poseMaxAge time.Dura
 
 func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received, now time.Time) (err error) {
 	defer func() {
+		if err != nil && topic == JointTopic {
+			o.contacts = footContacts{}
+		}
 		if topic == PoseTopic {
 			if err == nil {
 				o.PoseFault = ""
@@ -199,6 +204,8 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 			Motors []struct {
 				Q *float64 `json:"q"`
 			} `json:"motor_state"`
+			Force json.RawMessage `json:"foot_force"`
+			Tick  json.RawMessage `json:"tick"`
 		}
 		if json.Unmarshal(envelope.Data, &state) != nil || len(state.Motors) < 12 {
 			return errors.New("Joint positions unavailable.")
@@ -210,6 +217,14 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 				return errors.New("Invalid joint position.")
 			}
 			q[i] = *v
+		}
+		// Optional contact telemetry must not prevent displaying valid joints.
+		var force []int16
+		var tick *uint32
+		if json.Unmarshal(state.Force, &force) == nil && (len(state.Tick) == 0 || (json.Unmarshal(state.Tick, &tick) == nil && tick != nil)) {
+			o.contacts.update(q, force, tick, received, o.Pose)
+		} else {
+			o.contacts = footContacts{}
 		}
 		o.Joints = q
 		o.JointsAt = received
@@ -558,36 +573,48 @@ func observedFloorHeight(points []Vertex, origin Point) (float64, error) {
 		heights = append(heights, z)
 	}
 	sort.Float64s(heights)
-	height, support := heights[0], 0
+	const tolerance = .06 + 1e-6
+	band := func(z float64) []float64 {
+		lo := sort.SearchFloat64s(heights, z-tolerance)
+		hi := sort.Search(len(heights), func(i int) bool { return heights[i] > z+tolerance })
+		return heights[lo:hi]
+	}
 	// Select the strongest horizontal band, not the midpoint between competing
 	// surfaces. A second disjoint surface with comparable support is ambiguous.
+	var strongest []float64
+	var bandCenter float64
 	counts := map[float64]int{}
 	for i, z := range heights {
 		if i > 0 && math.Abs(z-heights[i-1]) < 1e-6 {
 			continue
 		}
-		n := 0
-		for _, h := range heights {
-			if math.Abs(h-z) <= .06+1e-6 {
-				n++
-			}
-		}
-		counts[z] = n
-		if n > support {
-			height, support = z, n
+		nearby := band(z)
+		counts[z] = len(nearby)
+		if len(nearby) > len(strongest) {
+			strongest = nearby
+			bandCenter = z
 		}
 	}
+	if len(strongest) < 100 {
+		return 0, fail
+	}
+	// A few raised returns can shift the winning window one voxel above a
+	// level floor. Use its median observed height, then check support and
+	// competing surfaces again at the height the motion planner will use.
+	height := strongest[len(strongest)/2]
+	support := len(band(height))
 	if support < 100 || float64(support)/float64(len(tops)) < .6 {
 		return 0, fail
 	}
 	for z, n := range counts {
-		if math.Abs(z-height) > .12 && float64(n)*1.5 >= float64(support) {
+		competesWithBand := math.Abs(z-bandCenter) > .12 && float64(n)*1.5 >= float64(len(strongest))
+		if competesWithBand || math.Abs(z-height) > .12 && float64(n)*1.5 >= float64(support) {
 			return 0, fail
 		}
 	}
 	var quadrants [4]int
 	for c, z := range tops {
-		if math.Abs(z-height) > .06+1e-6 {
+		if math.Abs(z-height) > tolerance || math.Abs(z-bandCenter) > tolerance {
 			continue
 		}
 		p := center(c)
@@ -613,7 +640,7 @@ func navigationGrid(points []Vertex, floor float64) Grid {
 }
 
 func navigationGridForBody(points []Vertex, floor, bodyTop, resolution float64) Grid {
-	g := Grid{Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}}
+	g := Grid{Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}, floorHeight: floor}
 	lower := map[Cell]float64{}
 	for _, v := range points {
 		c, h := cell(Point{v.X, v.Y}), v.Z-floor

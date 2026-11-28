@@ -164,8 +164,11 @@ local. GStreamer must be installed on the computer running the CLI.
 Ollama on the robot gateway's loopback port 11434. This tool returns text and
 bounding-box evidence to chat; it does not send the image to the chat provider.
 In `device-control` chat, “Find a blue chair in the room” checks the current
-view, then searches nearby viewpoints. If a turn is blocked, Go2 can back up once
-along its recent approach when LiDAR shows clearance behind it. Add “without
+view. On a miss, an unaligned Go2 localizes automatically if it has one eligible
+saved room, then checks the camera again. A localized Go2 remembers where its
+camera and LiDAR last placed the object. Later searches check nearby viewpoints
+toward that spot first, using measured floor. Go2 can shorten a turn or back up
+once along a clear, recent approach. Add “without
 moving” for a stationary check. An approach requires a request to go to the
 object and a navigable evidence ID. The controller checks current
 pose, LiDAR geometry, and measured floor before accepting the approach.
@@ -186,8 +189,10 @@ Stop.
 ```
 
 Forward distance is bounded to 0.1–2 meters and measured by odometry. Named
-navigation needs localization in the current map. Movement uses the digital
-twin's existing controller and obstacle checks. A rejected or superseded
+navigation needs localization in the current map. During snapshots and object
+searches, the gateway's local vision model can label Go2's current position as a
+place such as a kitchen, living room, bedroom, or garden. Ask “Go to the kitchen”
+to return. An explicitly saved kitchen takes priority. A rejected or superseded
 command is not completion. These commands require the updated digital-twin
 app; its container ID is not an AppStore installation identifier.
 

@@ -18,14 +18,21 @@ import (
 
 type objectEvidenceTestRobot struct {
 	commandRobot
-	geometryErr error
+	placePosition twinrobot.CameraPlacePosition
+	geometryErr   error
+	routeErr      error
+	target        twinrobot.ObjectTarget
 }
 
 func (r *objectEvidenceTestRobot) BeginObjectView(int64, int, int) (*twinrobot.ObjectView, error) {
 	return &twinrobot.ObjectView{}, r.geometryErr
 }
 func (r *objectEvidenceTestRobot) LocateObjectView(*twinrobot.ObjectView, [4]float64) (twinrobot.ObjectTarget, error) {
-	return twinrobot.ObjectTarget{Frame: "room/1", ApproachX: 1, Support: 3, Calibration: "community-estimated"}, r.geometryErr
+	return r.target, r.routeErr
+}
+
+func (r *objectEvidenceTestRobot) PlaceInObjectView(*twinrobot.ObjectView) (twinrobot.CameraPlacePosition, bool) {
+	return r.placePosition, r.placePosition.Frame != ""
 }
 
 type findRoundTrip func(*http.Request) (*http.Response, error)
@@ -35,7 +42,7 @@ func (f findRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 	var jpegBytes bytes.Buffer
 	jpeg.Encode(&jpegBytes, image.NewRGBA(image.Rect(0, 0, 1280, 720)), nil)
-	for _, mode := range []string{"grounded", "visible-only", "no-match", "unknown-mode", "model-error", "no-observer-seen", "no-observer-absent"} {
+	for _, mode := range []string{"grounded", "blocked-route", "visible-only", "no-match", "unknown-mode", "model-error", "no-observer-seen", "no-observer-absent", "aligned-miss", "ambiguous-room-miss", "roomless-miss"} {
 		t.Run(mode, func(t *testing.T) {
 			robot := &objectEvidenceTestRobot{}
 			if mode == "visible-only" {
@@ -43,11 +50,27 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 			}
 			session := &robotSession{robot: robot}
 			s := &Server{observers: map[string]*robotSession{"robot": session}}
+			store, err := NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Store = store
+			room := saveLocalizeTestRoom(t, store, "Office", mode != "roomless-miss")
+			frame := room.Site.ID + "/" + room.Site.ModelRevision
+			robot.placePosition = twinrobot.CameraPlacePosition{Frame: frame, X: -3, Z: 5, Captured: time.Now()}
+			robot.target = twinrobot.ObjectTarget{Frame: frame, X: 2, Z: -1, ApproachX: 1, Support: 3, CapturedAt: time.Now(), Calibration: "community-estimated"}
+			if mode == "blocked-route" {
+				robot.routeErr = errors.New("measured floor does not support an approach")
+			}
+			if mode == "ambiguous-room-miss" {
+				saveLocalizeTestRoom(t, store, "Kitchen", true)
+			}
+			robot.state.Aligned = mode == "aligned-miss"
 			noObserver := strings.HasPrefix(mode, "no-observer-")
 			if noObserver {
 				s.observers = nil
 			}
-			absent := mode == "no-match" || mode == "no-observer-absent"
+			absent := mode == "no-match" || mode == "no-observer-absent" || strings.HasSuffix(mode, "-miss")
 			calls := 0
 			client := &http.Client{Transport: findRoundTrip(func(r *http.Request) (*http.Response, error) {
 				calls++
@@ -70,7 +93,7 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 					}
 					content := `{"objects":[{"box":[100,100,500,800]}]}`
 					if absent {
-						content = `{"objects":[]}`
+						content = `{"objects":[],"place":{"label":"kitchen","cues":["hob","kitchen sink"]}}`
 					}
 					output := map[string]any{"done": true, "message": map[string]string{"content": content}}
 					if mode == "model-error" {
@@ -81,13 +104,22 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(text))}, nil
 			})}
-			q := robotFindRequest{Serial: "robot", Query: "blue chair", Image: jpegBytes.Bytes(), Received: time.Now().UnixNano(), CameraMode: "go2-front-native-1280x720"}
+			q := robotFindRequest{Serial: "robot", Query: "The  Blue Chair", Image: jpegBytes.Bytes(), Received: time.Now().UnixNano(), CameraMode: "go2-front-native-1280x720"}
 			if mode == "unknown-mode" {
 				q.CameraMode = ""
 			}
 			raw, _ := json.Marshal(q)
 			w := httptest.NewRecorder()
 			s.robotFindObjectUsing(w, httptest.NewRequest(http.MethodPost, "/v1/robot/find-object", bytes.NewReader(raw)), client)
+			remembered, err := store.Frame(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ranged := mode == "grounded" || mode == "blocked-route"
+			sighting, saved := remembered.Objects["blue chair"]
+			if saved != ranged || saved && (sighting.X != 2 || sighting.Z != -1 || sighting.SeenUnix != robot.target.CapturedAt.Unix()) {
+				t.Fatalf("incorrect saved sighting for %s: %+v", mode, remembered.Objects)
+			}
 			if len(robot.commands) != 0 {
 				t.Fatal("finding object moved robot")
 			}
@@ -104,8 +136,15 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
+			wantPlace := absent && !noObserver
+			if (result.RecognizedPlace == "kitchen") != wantPlace || (len(remembered.RecognizedPlaces["kitchen"]) != 0) != wantPlace {
+				t.Fatalf("unexpected place after %s: %+v", mode, remembered.RecognizedPlaces)
+			}
 			if result.Seen == absent || result.Navigable != (mode == "grounded") || calls != 3 {
 				t.Fatalf("%+v calls%d", result, calls)
+			}
+			if result.LocalizationAvailable != (mode == "no-match" || mode == "no-observer-absent") {
+				t.Fatalf("unexpected localization availability in %s: %+v", mode, result)
 			}
 			if mode == "grounded" {
 				cmd, err := objectEvidenceCommand(session, result.EvidenceID)

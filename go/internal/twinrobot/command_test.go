@@ -312,6 +312,16 @@ func TestObjectApproachPolicyCannotUseUnobservedFloor(t *testing.T) {
 	}
 }
 
+func TestRecognizedDestinationRequiresMeasuredFloor(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.allowUnobservedFloor, r.underBodyAllowance = true, true
+	delete(r.observed.Grid.Floor, sitenav.Cell{X: 10, Y: 0})
+	result := r.ExecuteCommand(context.Background(), Command{Action: "navigate", Frame: r.frame, X: 1, MeasuredFloor: true})
+	if result.State != "rejected" || len(commands.commands) != 0 || r.moving {
+		t.Fatalf("navigation to recognized place accepted unknown floor: %+v", result)
+	}
+}
+
 func awaitCommand(t *testing.T, r *SiteRobot) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)

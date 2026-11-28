@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func (r *SiteRobot) DiscoveryStep(sequence, root uint64) error {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.discoveryStepLocked(root, lookSpeed)
+	return r.discoveryStepLocked(root, lookSpeed, nil)
 }
 
 // A fresh scan with insufficient floor can still support stationary localization.
@@ -73,7 +74,7 @@ func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
 	return nil
 }
 
-func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64) error {
+func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point) error {
 	if r.moving || r.stopUnconfirmed {
 		return errors.New("Stop Go2 before gathering another viewpoint.")
 	}
@@ -95,11 +96,8 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64) error {
 	if history.starts >= 3 {
 		return fmt.Errorf("%w: the search has reached its three-viewpoint movement limit", ErrDiscoveryBlocked)
 	}
-	var departure *sitenav.Departure
-	if r.underBodyAllowance {
-		departure = &sitenav.Departure{Position: p.Position, Yaw: p.Yaw}
-	}
-	move, err := planDiscoveryView(r.observed.Grid.WithDeparture(departure), p, *history, turnSpeed)
+	departure := r.departureLocked(now)
+	move, err := planDiscoveryView(r.observed.Grid.WithDeparture(departure), p, *history, turnSpeed, sighting)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrDiscoveryBlocked, err)
 	}
@@ -121,15 +119,25 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64) error {
 // viewpoint needs separation from earlier samples, not an exact forward target.
 // Use the same swept-body geometry as waypoint navigation, without requiring a
 // site alignment or permitting the general unobserved-floor navigation policy.
-func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64) (*discoveryMove, error) {
+func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64, sighting *sitenav.Point) (*discoveryMove, error) {
 	var lastErr error
-	for _, angle := range []float64{0, math.Pi / 6, -math.Pi / 6, math.Pi / 3, -math.Pi / 3, math.Pi / 2, -math.Pi / 2} {
+	angles := []float64{0, math.Pi / 6, -math.Pi / 6, math.Pi / 3, -math.Pi / 3, math.Pi / 2, -math.Pi / 2}
+	if sighting != nil {
+		bearing := sitenav.Heading(pose.Position, *sighting) - pose.Yaw
+		sort.SliceStable(angles, func(i, j int) bool {
+			return math.Abs(math.Remainder(angles[i]-bearing, 2*math.Pi)) < math.Abs(math.Remainder(angles[j]-bearing, 2*math.Pi))
+		})
+	}
+	for _, angle := range angles {
 		yaw := pose.Yaw + angle
 		if angle != 0 && !grid.TurnWithMargin(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(turnSpeed), angle), discoveryMargin) {
 			continue
 		}
 		for _, distance := range []float64{discoveryDistance, .6, .3} {
 			target := sitenav.Point{X: pose.Position.X + math.Cos(yaw)*distance, Y: pose.Position.Y + math.Sin(yaw)*distance}
+			if sighting != nil && (target.Distance(*sighting) < .9 || target.Distance(*sighting) >= pose.Position.Distance(*sighting)) {
+				continue
+			}
 			if history.blockedApproach.enters(pose.Position, target) {
 				lastErr = errors.New("the next viewpoint returns to the blocked approach")
 				continue

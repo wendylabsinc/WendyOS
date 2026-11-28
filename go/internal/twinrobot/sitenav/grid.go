@@ -33,6 +33,7 @@ type Grid struct {
 	// A blocked cell without voxel detail is a drop or a full-cell obstacle.
 	voxels       map[Cell][]obstacleVoxel
 	stoppingRoom bool
+	floorHeight  float64
 }
 
 // ObservedClearFloor returns measured cells only. Call on the original scan,
@@ -48,13 +49,31 @@ func (g Grid) ObservedClearFloor() []Point {
 }
 
 type Departure struct {
-	Position Point
-	Yaw      float64
+	Position  Point
+	Yaw       float64
+	feet      [4]Vertex
+	footCount int
+}
+
+// Departure snapshots the stance once. A loaded foot may occupy a cell just
+// outside the nominal body rectangle. Never project support between the feet.
+func (o *Observations) Departure(now time.Time) *Departure {
+	p := o.Pose
+	d := &Departure{Position: p.Position, Yaw: p.Yaw}
+	s, c := math.Sincos(p.Yaw)
+	for _, foot := range o.contacts.soles(p, o.FloorHeight, now) {
+		dx, dy := foot.X-p.Position.X, foot.Y-p.Position.Y
+		if math.Abs(dx*c+dy*s) <= HalfLength+CellSize && math.Abs(-dx*s+dy*c) <= HalfWidth+CellSize {
+			d.feet[d.footCount] = foot
+			d.footCount++
+		}
+	}
+	return d
 }
 
 // A supervised, fixed departure footprint, never a moving bubble of free space.
 // Missing floor is allowed only in cells touched by the initial body envelope
-// and its clearance buffer. Observed obstacles and coherent drops stay blocked.
+// or an isolated loaded-foot cell at departure. Hazards stay blocked.
 func (g Grid) WithDeparture(d *Departure) Grid {
 	if d == nil || !d.Position.Valid() || !finite(d.Yaw) {
 		return g
@@ -64,6 +83,28 @@ func (g Grid) WithDeparture(d *Departure) Grid {
 		floor[c] = v
 	}
 	g.sweptCells(d.Position, d.Position, d.Yaw, 0, func(c Cell) bool { floor[c] = true; return true })
+	// Require a collar of measured floor outside the original body. A foot
+	// at a ledge must never fill the first cell of a larger unknown patch.
+	// Check every contact before inserting any, including on later scans.
+	var supported [4]bool
+	for i, foot := range d.feet[:d.footCount] {
+		contact := cell(Point{foot.X, foot.Y})
+		supported[i] = math.Abs(foot.Z-g.floorHeight) <= .06 && !g.Obstacles[contact]
+		for y := -1; y <= 1 && supported[i]; y++ {
+			for x := -1; x <= 1; x++ {
+				neighbor := Cell{contact.X + x, contact.Y + y}
+				if neighbor != contact && (!floor[neighbor] || g.Obstacles[neighbor]) {
+					supported[i] = false
+					break
+				}
+			}
+		}
+	}
+	for i, foot := range d.feet[:d.footCount] {
+		if supported[i] {
+			floor[cell(Point{foot.X, foot.Y})] = true
+		}
+	}
 	g.Floor = floor
 	return g
 }

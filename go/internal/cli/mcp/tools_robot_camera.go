@@ -1,11 +1,15 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net"
+	"net/http"
 	"os/exec"
 	"strings"
 	"time"
@@ -36,13 +40,41 @@ func (s *mcpServer) handleRobotCameraSnapshot(ctx context.Context, req mcpgo.Cal
 	if conn == nil {
 		return errNotConnected(), nil
 	}
-	return robotCameraSnapshotResult(ctx, req, s.captureGo2Snapshot)
+	return robotCameraSnapshotResult(ctx, req, func(captureCtx context.Context, requested string) (string, cameraSnapshot, int64, error) {
+		serial, shot, cutoff, err := captureGo2SnapshotOnConn(captureCtx, conn, requested, false)
+		if err == nil && s.robotDial != nil {
+			s.labelSnapshot(ctx, serial, shot, func(ctx context.Context) (net.Conn, error) { return s.robotDial(ctx, conn) })
+		}
+		return serial, shot, cutoff, err
+	})
 }
 
-// captureGo2Snapshot shares the onboard camera path with local perception.
-// Callers must supply a deadline that includes pairing lookup and decoding.
-func (s *mcpServer) captureGo2Snapshot(ctx context.Context, serial string) (string, cameraSnapshot, int64, error) {
-	return s.captureGo2SnapshotMode(ctx, serial, false)
+// Keep snapshot delivery independent of installed gateway models and twin version.
+// Bind the background request to the same authenticated gateway as the image.
+func (s *mcpServer) labelSnapshot(ctx context.Context, serial string, shot cameraSnapshot, dial func(context.Context) (net.Conn, error)) {
+	if ctx.Err() != nil || shot.timestampNS == 0 || shot.timestampNS > math.MaxInt64 || !s.snapshotLabelMu.TryLock() {
+		return
+	}
+	go func() {
+		defer s.snapshotLabelMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 95*time.Second)
+		defer cancel()
+		data, err := json.Marshal(map[string]any{"serial": serial, "image": shot.jpeg, "gateway_received_unix_nanos": int64(shot.timestampNS)})
+		if err != nil {
+			return
+		}
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://digital-twin/v1/robot/snapshot-place", bytes.NewReader(data))
+		if err != nil {
+			return
+		}
+		request.Header.Set("Content-Type", "application/json")
+		transport := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) { return dial(ctx) }}
+		defer transport.CloseIdleConnections()
+		response, err := transport.RoundTrip(request)
+		if err == nil {
+			response.Body.Close()
+		}
+	}()
 }
 
 // captureGo2CalibratedSnapshot requires the raw mode used by the community

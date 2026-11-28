@@ -103,6 +103,8 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		stepped = requestedSteppedTurn(prompt)
 	}
 	var objectSearch *robotFindWorkflow
+	place := requestedPlace(prompt)
+	var placeCommand *ToolCall
 	query, navigate := requestedObjectGoal(prompt)
 	if query != "" && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 		objectSearch = &robotFindWorkflow{query: query, navigate: navigate}
@@ -111,8 +113,8 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	// Give it the actual next tool and bound arguments after a verified miss.
 	var searchAdvice *robotFindWorkflow
 	searchReminderSent := false
-	if query != "" && !navigate && objectSearch == nil && e.allowAutomaticObjectSearch && automaticObjectSearchHistory(e.messages[:turnStart]) {
-		searchAdvice = &robotFindWorkflow{query: query}
+	if query != "" && objectSearch == nil && e.allowAutomaticObjectSearch && automaticObjectSearchHistory(e.messages[:turnStart]) {
+		searchAdvice = &robotFindWorkflow{query: query, navigate: navigate}
 	}
 	memoryWarned := false
 	lastFailedTool, consecutiveFailures := "", 0
@@ -139,7 +141,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		if e.memory != nil {
 			messages = e.refreshMemoryHistory(ctx, messages)
 		}
-		var searchHint string
+		var searchActionPending bool
 		if e.MemoryEnabled() {
 			notes, recallErr := e.memory.store.Search(ctx, prompt, "", 8)
 			if recallErr != nil && !memoryWarned {
@@ -148,7 +150,8 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			}
 			messages = withRecalledMemory(messages, notes)
 			if recallErr == nil {
-				searchHint = searchAdvice.searchHint(byName, notes)
+				var searchHint string
+				searchHint, searchActionPending = searchAdvice.searchHint(byName, notes)
 				if searchHint != "" {
 					messages = append(messages, Message{Role: "system", Content: searchHint})
 				}
@@ -161,6 +164,19 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		forced, workflowErr := objectSearch.nextCall(available, round)
 		if workflowErr != nil {
 			return workflowErr
+		}
+		if place != "" && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
+			if round == 0 {
+				if status, ok := byName["robot_status"]; ok && !status.RequiresApproval {
+					forced = &ToolCall{Name: "robot_status", Arguments: json.RawMessage(`{}`)}
+				}
+			} else if round == 1 && placeCommand != nil {
+				command, ok := byName["robot_command"]
+				if !ok || validateArguments(command, placeCommand.Arguments) != nil {
+					return errors.New("named navigation is unavailable under the current tool policy")
+				}
+				forced = placeCommand
+			}
 		}
 		if stepped != nil {
 			if round == 0 {
@@ -177,10 +193,15 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		if forced != nil {
 			message = Message{ToolCalls: []ToolCall{*forced}}
+			if forced == placeCommand {
+				message.Content = "I'll move to " + place + "."
+			}
 			if objectSearch != nil && forced.Name == "robot_command" {
 				var goal struct{ Action string }
 				_ = json.Unmarshal(forced.Arguments, &goal)
 				switch goal.Action {
+				case "localize_active":
+					message.Content = "I'll localize Go2 in the saved room, then check the camera again."
 				case "find_active":
 					message.Content = "The object is not in the current view. I'll search nearby viewpoints with bounded movement."
 				case "go_to_object":
@@ -250,7 +271,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		e.messages = append(e.messages, message)
 		if len(message.ToolCalls) == 0 {
-			if searchHint != "" && (activeSearchPromise.MatchString(message.Content) || deferredObjectSearch.MatchString(message.Content)) {
+			if searchActionPending && (activeSearchPromise.MatchString(message.Content) || deferredObjectSearch.MatchString(message.Content)) {
 				if searchReminderSent {
 					return errors.New("only the current camera view was checked; the model did not start the active search")
 				}
@@ -271,8 +292,15 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		var terminalAnswer string
 		for i, call := range message.ToolCalls {
 			objectSearch.observeCall(call)
-			if call.Name == "robot_command" || len(message.ToolCalls) != 1 {
-				searchAdvice = nil
+			var advised *robotFindWorkflow
+			if searchAdvice != nil {
+				if len(message.ToolCalls) == 1 && searchAdvice.followsAdvice(call) {
+					searchAdvice.queued = nil
+					searchAdvice.observeCall(call)
+					advised = searchAdvice
+				} else if len(message.ToolCalls) != 1 || call.Name == "robot_command" || call.Name == "robot_find_object" {
+					searchAdvice = nil
+				}
 			}
 			var result string
 			var images []Image
@@ -305,8 +333,14 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					turnErr = ctx.Err()
 					result = "Tool was not executed because the turn was canceled."
 				case !allowed:
+					if forced != nil && forced == placeCommand {
+						terminalAnswer = "Navigation stopped because approval was declined."
+					}
 					if stepped != nil {
 						terminalAnswer = "The stepped turn stopped because approval was declined."
+					}
+					if (objectSearch != nil && objectSearch.localizationRequested) || (advised != nil && advised.localizationRequested) {
+						terminalAnswer = "The object search stopped because approval was declined."
 					}
 					searchAdvice = nil
 					result = "User denied permission. Tool was not executed; do not retry this action without new user instructions."
@@ -323,6 +357,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					if toolErr == nil {
 						images, toolErr = validateImages(output.Images)
 					}
+					if place != "" && round == 0 && forced != nil && forced.Name == "robot_status" && toolErr == nil && ctx.Err() == nil {
+						placeCommand, terminalAnswer = namedPlaceNavigation(place, output)
+					}
 					if stepped != nil && ctx.Err() == nil {
 						if toolErr == nil {
 							terminalAnswer, turnErr = stepped.observe(call, output)
@@ -334,8 +371,13 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 						if workflowErr := objectSearch.observeResult(call, output, toolErr); workflowErr != nil {
 							turnErr = workflowErr
 						}
-						if searchAdvice != nil && call.Name == "robot_find_object" {
-							if err := searchAdvice.observeResult(call, output, toolErr); err != nil || searchAdvice.queued == nil {
+						if advised != nil {
+							if err := advised.observeResult(call, output, toolErr); err != nil {
+								if advised.localizationRequested {
+									turnErr = err
+								}
+								searchAdvice = nil
+							} else if advised.queued == nil {
 								searchAdvice = nil
 							}
 						}
@@ -385,6 +427,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					emit(Event{Type: "robot_outcome", Text: outcome, Call: &call})
 					if len(message.ToolCalls) == 1 && terminalAnswer == "" {
 						terminalAnswer = standaloneRobotAnswer(prompt, call, outcome, result)
+						if forced != nil && forced == placeCommand {
+							terminalAnswer = outcome
+						}
 					}
 				}
 			}

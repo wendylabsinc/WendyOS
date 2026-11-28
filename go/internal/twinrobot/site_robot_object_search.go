@@ -22,12 +22,13 @@ type ObjectSearchProgress struct {
 }
 
 // SearchCameraView is immutable evidence owned by this controller generation.
-// It contains no room alignment and cannot authorize object approach.
+// An aligned view also retains geometry for saving a measured object sighting.
 type SearchCameraView struct {
 	captured          time.Time
 	pose              sitenav.Pose
 	generation, epoch uint64
 	localizationOnly  bool
+	object            *ObjectView
 }
 
 func (o *LocalizationSearchOwner) SearchCameraView(received int64, after time.Time) (*SearchCameraView, error) {
@@ -65,6 +66,9 @@ func (o *LocalizationSearchOwner) searchCameraView(received int64, after time.Ti
 	if err := o.checkSearchCameraViewLocked(view); err != nil {
 		return nil, err
 	}
+	if !localizationOnly && r.frame != "" {
+		view.object = r.objectViewLocked(at, pose)
+	}
 	return view, nil
 }
 func (o *LocalizationSearchOwner) checkSearchCameraViewLocked(view *SearchCameraView) error {
@@ -94,52 +98,26 @@ func (o *LocalizationSearchOwner) CheckSearchCameraView(view *SearchCameraView) 
 	return o.checkSearchCameraViewLocked(view)
 }
 
-// Search requires measured floor beyond the enabled, fixed departure footprint.
-// It retains the shared bounded controllers and owner/Stop precedence.
-func (o *LocalizationSearchOwner) ObjectSearchLook(logical uint64, direction int) error {
-	r := o.robot
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := o.nextLocked(logical, true); err != nil {
-		return err
-	}
-	r.heartbeat = time.Now()
-	r.strictMeasuredFloor = true
-	if err := r.lookLocked(direction); err != nil {
-		r.strictMeasuredFloor = false
-		return err
-	}
-	return nil
-}
-func (o *LocalizationSearchOwner) ObjectSearchStep(logical uint64) error {
-	r := o.robot
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := o.nextLocked(logical, true); err != nil {
-		return err
-	}
-	r.heartbeat = time.Now()
-	return r.discoveryStepLocked(o.generation, lookSpeed)
-}
-
 // FinishSearchCameraView linearizes a sighting against Stop/newer operators.
 // Successful completion releases only this stationary owner's reservation.
-func (o *LocalizationSearchOwner) FinishSearchCameraView(view *SearchCameraView) error {
+func (o *LocalizationSearchOwner) FinishSearchCameraView(view *SearchCameraView, box [4]float64) (ObjectTarget, error) {
 	r := o.robot
 	r.mu.Lock()
 	if err := o.checkSearchCameraViewLocked(view); err != nil {
 		r.mu.Unlock()
-		return err
+		return ObjectTarget{}, err
 	}
 	if view.localizationOnly {
 		r.mu.Unlock()
-		return errors.New("localization camera evidence cannot complete an object sighting")
+		return ObjectTarget{}, errors.New("localization camera evidence cannot complete an object sighting")
 	}
+	// A visual match still completes a search when its range is unknown.
+	_, target, _ := r.measureObjectViewLocked(view.object, box, true)
 	r.intentActive = false
 	o.closed = true
 	r.mu.Unlock()
 	o.cancel()
-	return nil
+	return target, nil
 }
 
 // CapturedAt is the validated frame receipt time in the controller clock.

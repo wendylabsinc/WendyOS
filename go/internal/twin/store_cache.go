@@ -120,6 +120,10 @@ func cloneRoom(room Room) Room {
 	room.Sources = maps.Clone(room.Sources)
 	room.Objects = maps.Clone(room.Objects)
 	room.Waypoints = maps.Clone(room.Waypoints)
+	room.RecognizedPlaces = maps.Clone(room.RecognizedPlaces)
+	for label, places := range room.RecognizedPlaces {
+		room.RecognizedPlaces[label] = slices.Clone(places)
+	}
 	if geometry := room.LocalizationGeometry; geometry != nil {
 		copy := *geometry
 		copy.Architecture = slices.Clone(geometry.Architecture)
@@ -165,6 +169,9 @@ func roomRetainedBytes(room Room) int64 {
 	}
 	for key := range room.Waypoints {
 		n += int64(len(key) + 128)
+	}
+	for label, places := range room.RecognizedPlaces {
+		n += int64(len(label)+128) + int64(cap(places))*int64(unsafe.Sizeof(RoomObject{}))
 	}
 	if geometry := room.LocalizationGeometry; geometry != nil {
 		n += int64(unsafe.Sizeof(*geometry)) + int64(len(geometry.Frame)) + int64(cap(geometry.Architecture)+cap(geometry.Furniture))*8

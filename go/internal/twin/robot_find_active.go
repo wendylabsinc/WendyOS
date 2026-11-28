@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/jpeg"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -19,18 +20,16 @@ const activeObjectLimit = 5 * time.Minute
 const activeObjectViewWait = 25 * time.Second
 
 type activeObjectOwner interface {
-	Status() twinrobot.SiteRobotSnapshot
-	Check() error
-	Close()
-	ObjectSearchLook(uint64, int) error
-	ObjectSearchStep(uint64) error
+	PlaceInSearchView(*twinrobot.SearchCameraView) (twinrobot.CameraPlacePosition, bool)
+	searchMotionOwner
+	DiscoveryStepToward(logical uint64, frame string, x, z float64) error
 	ObjectSearchBacktrack(uint64) error
 	SearchCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error)
 	CheckSearchCameraView(*twinrobot.SearchCameraView) error
-	FinishSearchCameraView(*twinrobot.SearchCameraView) error
+	FinishSearchCameraView(*twinrobot.SearchCameraView, [4]float64) (twinrobot.ObjectTarget, error)
 }
 type activeObjectVision interface {
-	locate(context.Context, []byte, string) ([4]float64, bool, error)
+	observe(context.Context, []byte, string) (cameraObservation, error)
 }
 type activeObjectOwnerFactory func(context.Context, robotControl) (activeObjectOwner, error)
 type activeObjectFrame struct {
@@ -73,7 +72,7 @@ func beginActiveObjectOwner(ctx context.Context, robot robotControl) (activeObje
 	return owner, nil
 }
 func (s *Server) prepareActiveObjectSearch(ctx context.Context, session *robotSession, q robotCommandRequest) (twinrobot.CommandResult, func()) {
-	client := &http.Client{Timeout: 95 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("local model redirect refused") }}
+	client := localVisionClient()
 	setup, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	vision, err := selectVisionModel(setup, client, 11434, q.Model)
@@ -173,8 +172,51 @@ func activeObjectError(job *activeObjectJob, err error) (string, string) {
 	}
 	return "failed", err.Error()
 }
+
+// A hint only selects which measured viewpoint to inspect after a camera miss.
+type objectSearchHint struct {
+	frame string
+	place RoomObject
+}
+
+func (s *Server) objectSearchHint(state twinrobot.SiteRobotSnapshot, query string) *objectSearchHint {
+	name := normalizeObject(query, 160)
+	if !state.Aligned || state.Frame == "" || name == "" || s.Store == nil {
+		return nil
+	}
+	var hint *objectSearchHint
+	// Read just this label from the locked room, which may hold a large scan.
+	_ = s.Store.withRoomFrame(state.Frame, func(entry *cachedRoom) error {
+		if place, ok := entry.room.Objects[name]; ok {
+			hint = &objectSearchHint{frame: state.Frame, place: place}
+		}
+		return nil
+	})
+	return hint
+}
+
+// Site yaw increases toward negative Z. Within half a search turn the camera
+// already faces the sighting; select a closer viewpoint if one is needed.
+func (h *objectSearchHint) next(state twinrobot.SiteRobotSnapshot) (turn int, useful bool) {
+	if !state.Aligned || !state.Pose || state.Frame != h.frame {
+		return 0, false
+	}
+	dx, dz := h.place.X-state.X, h.place.Z-state.Z
+	distance := math.Hypot(dx, dz)
+	if distance < .2 {
+		return 0, false
+	}
+	angle := math.Remainder(math.Atan2(-dz, dx)-state.Yaw, 2*math.Pi)
+	if math.Abs(angle) > math.Pi/6+.03 {
+		return int(math.Copysign(1, angle)), true
+	}
+	return 0, distance >= 1.2
+}
+
 func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 	defer job.cancel()
+	endInference := s.visionPriority.startSearch()
+	defer endInference()
 	fail := func(err error) {
 		state, message := activeObjectError(job, err)
 		s.finishActiveObject(session, job, state, message)
@@ -183,6 +225,7 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 	moves, turns, direction := 0, 0, 0
 	preferTurn := false
 	retreated := false
+	hint := s.objectSearchHint(session.robot.Status(), job.progress.Query)
 	for {
 		if err := job.owner.Check(); err != nil {
 			fail(err)
@@ -234,7 +277,8 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 		job.mu.Unlock()
 		s.objectProgress(session, job, "Checking the Go2 camera with the local vision model.")
 		thinking, done := context.WithTimeout(job.ctx, 90*time.Second)
-		box, seen, err := job.vision.locate(thinking, frame.image, job.progress.Query)
+		observation, err := job.vision.observe(thinking, frame.image, job.progress.Query)
+		box, seen := observation.Box, observation.Seen
 		done()
 		if job.ctx.Err() != nil {
 			fail(job.ctx.Err())
@@ -252,29 +296,57 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 			fail(err)
 			return
 		}
+		if observation.Place != "" {
+			position, valid := job.owner.PlaceInSearchView(frame.view)
+			if valid {
+				s.saveCameraPlace(observation.Place, position)
+			}
+		}
 		if seen {
-			if err := job.owner.FinishSearchCameraView(frame.view); err != nil {
+			target, err := job.owner.FinishSearchCameraView(frame.view, box)
+			if err != nil {
 				fail(err)
 				return
 			}
+			s.rememberMeasuredObject(job.progress.Query, target)
 			job.mu.Lock()
 			job.progress.Seen = true
 			job.progress.Box = box
 			job.mu.Unlock()
-			s.finishActiveObject(session, job, "completed", "Found "+job.progress.Query+" in the Go2 camera. Search stopped. Its distance and a navigable approach have not been established; no approach was sent.")
+			s.finishActiveObject(session, job, "completed", "Found "+job.progress.Query+" in the Go2 camera. Search stopped. Use a fresh camera check to establish a navigable approach.")
 			return
 		}
-		if moves >= 3 && turns >= 6 {
+		if moves >= 3 && turns >= twinrobot.LocalizationTurnCount {
 			fail(errors.New("Object was not seen within the bounded search: three nearby viewpoint moves and six turns. Go2 stopped."))
 			return
+		}
+		if hint != nil {
+			turn, useful := hint.next(job.owner.Status())
+			if !useful || (turn != 0 && turns >= twinrobot.LocalizationTurnCount) || (turn == 0 && moves >= 3) {
+				hint = nil
+			} else {
+				direction, preferTurn = turn, turn != 0
+			}
 		}
 		var blocked error
 		if moves < 3 && !preferTurn {
 			sequence++
-			err = job.owner.ObjectSearchStep(sequence)
+			message := "Moving to a nearby viewpoint on observed clear floor."
+			if hint != nil {
+				err = job.owner.DiscoveryStepToward(sequence, hint.frame, hint.place.X, hint.place.Z)
+				if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+					hint = nil
+					sequence++
+					err = job.owner.DiscoveryStep(sequence)
+				} else {
+					message = "Checking a nearby viewpoint toward the object's last-seen location."
+				}
+			} else {
+				err = job.owner.DiscoveryStep(sequence)
+			}
 			if err == nil {
 				moves++
-				s.objectProgress(session, job, "Moving to a nearby viewpoint on observed clear floor.")
+				s.objectProgress(session, job, message)
 				state, err := waitObjectMotion(job, true)
 				if err != nil {
 					fail(err)
@@ -286,8 +358,9 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 					job.mu.Unlock()
 					continue
 				}
+				hint = nil
 				blocked = errors.New(searchMotionStopMessage(state))
-				if state.Moving || !state.MotionRecoveryAllowed || turns >= 6 {
+				if state.Moving || !state.MotionRecoveryAllowed || turns >= twinrobot.LocalizationTurnCount {
 					fail(blocked)
 					return
 				}
@@ -303,25 +376,35 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 				return
 			}
 		}
-		if turns >= 6 {
+		if turns >= twinrobot.LocalizationTurnCount {
 			fail(fmt.Errorf("Object was not seen; no further measured viewpoint is available: %v", blocked))
 			return
 		}
 
 		sequence++
-		err = job.owner.ObjectSearchLook(sequence, direction)
+		err = job.owner.Look(sequence, direction)
+		if hint != nil && errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+			// A blocked turn toward a remembered object says nothing about
+			// whether an ordinary forward search viewpoint is available.
+			hint, direction, preferTurn = nil, 0, false
+			continue
+		}
 		// A previous turn fixes the preferred direction. Give the other side
 		// a clearance check before concluding that rotation needs a retreat.
 		if direction != 0 && errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
 			sequence++
-			err = job.owner.ObjectSearchLook(sequence, -direction)
+			err = job.owner.Look(sequence, -direction)
 		}
 		if err == nil {
 			turns++
 			job.mu.Lock()
 			job.progress.Turns = turns
 			job.mu.Unlock()
-			s.objectProgress(session, job, "Turning to inspect another camera view.")
+			message := "Turning to inspect another camera view."
+			if hint != nil {
+				message = "Turning to check where the object was last seen."
+			}
+			s.objectProgress(session, job, message)
 			state, err := waitObjectMotion(job, false)
 			if err != nil {
 				fail(err)

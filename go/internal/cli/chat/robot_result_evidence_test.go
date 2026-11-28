@@ -233,6 +233,7 @@ func TestStandaloneRobotOutcomeFinishesTurnWithCompactHistory(t *testing.T) {
 	geometry := "[" + strings.Repeat(`{"X":0.125,"Z":1.234},`, 2048) + "{}]"
 	for _, tc := range []struct{ prompt, args, state, message string }{
 		{"Localize with motion", `{"action":"localize_active"}`, "completed", "Go2's position was confirmed."},
+		{"Search for a blue chair", `{"action":"find_active","query":"blue chair"}`, "failed", "No safe next heading is available."},
 		{"Find the pile of boxes", `{"action":"find_active","query":"pile of boxes"}`, "failed", "No safe next heading is available."},
 	} {
 		t.Run(tc.prompt, func(t *testing.T) {

@@ -46,8 +46,9 @@ type findSeer interface {
 }
 
 type findView struct {
-	number uint64
-	image  []byte
+	number   uint64
+	image    []byte
+	received time.Time
 }
 
 type findJob struct {
@@ -71,12 +72,12 @@ var findViewTimeout = 20 * time.Second
 var findSettle = 600 * time.Millisecond
 
 // normalizeObject makes "The  Toolbox" and "toolbox" the same remembered thing.
-func normalizeObject(query string) string {
+func normalizeObject(query string, maxBytes int) string {
 	name := strings.Join(strings.Fields(strings.ToLower(query)), " ")
 	for _, article := range []string{"the ", "a ", "an ", "my ", "our "} {
 		name = strings.TrimPrefix(name, article)
 	}
-	if len(name) > 80 || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+	if len(name) > maxBytes || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return ""
 	}
 	return name
@@ -97,7 +98,7 @@ func (s *Server) startFind(session *robotSession, q twinrobot.Request) error {
 	if !ok {
 		return errors.New("this robot connection cannot search")
 	}
-	query := normalizeObject(q.Query)
+	query := normalizeObject(q.Query, 80)
 	if query == "" {
 		return errors.New("Say what Go2 should look for, in a few words.")
 	}
@@ -150,7 +151,7 @@ func (session *robotSession) acceptFindView(number uint64, image []byte) error {
 		return errors.New("send one JPEG camera frame")
 	}
 	select {
-	case session.findViews <- findView{number, image}:
+	case session.findViews <- findView{number: number, image: image, received: time.Now()}:
 	default:
 	}
 	return nil
@@ -158,6 +159,8 @@ func (session *robotSession) acceptFindView(number uint64, image []byte) error {
 
 func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *robotSession, robot findRobot, vision findSeer, job findJob) {
 	defer cancel()
+	finishVision := s.visionPriority.startSearch()
+	defer finishVision()
 	sequence := job.root
 	update := func(change func(*twinrobot.FindStatus)) {
 		session.findMu.Lock()
@@ -244,6 +247,8 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 		return true, short < .3, fmt.Sprintf("it stopped %.1f m short", short), true
 	}
 	var views uint64
+	// Desktop frames have no capture timestamp. Record gateway receipt before inference.
+	var viewReceived time.Time
 	// look examines one stationary camera frame. box is nil when nothing matched.
 	look := func() (box *[4]float64, number uint64, alive bool) {
 		if !pause(findSettle) {
@@ -267,7 +272,7 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 				return nil, 0, false
 			case view := <-job.views:
 				if view.number == number {
-					image = view.image
+					image, viewReceived = view.image, view.received
 				}
 			}
 		}
@@ -306,7 +311,7 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 			update(func(f *twinrobot.FindStatus) {
 				f.Located, f.X, f.Z, f.Message = true, x, z, "Spotted the "+job.query+". Walking over."
 			})
-			if err := job.save(RoomObject{X: x, Z: z, SeenUnix: time.Now().Unix()}); err != nil {
+			if err := job.save(RoomObject{X: x, Z: z, SeenUnix: viewReceived.Unix(), SeenNanos: viewReceived.Nanosecond()}); err != nil {
 				log.Printf("find %q: location not saved: %v", job.query, err)
 			}
 			state := robot.Status()

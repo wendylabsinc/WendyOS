@@ -78,6 +78,66 @@ func TestObjectViewRejectsChangedEvidence(t *testing.T) {
 	}
 }
 
+func TestMeasuredObjectSurvivesUnavailableApproach(t *testing.T) {
+	for _, fault := range []string{"no route", "unusable floor"} {
+		t.Run(fault, func(t *testing.T) {
+			r, _, box := objectFixture(t)
+			r.observed.Grid.Floor = nil
+			if fault == "unusable floor" {
+				r.observed.FloorFault = "insufficient floor"
+			}
+			view, err := r.BeginObjectView(time.Now().UnixNano(), 1280, 720)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target, err := r.LocateObjectView(view, box)
+			if err == nil || target.X != 2 || target.Z != 0 || target.Frame != r.frame || !target.CapturedAt.Equal(view.at) {
+				t.Fatalf("range or route decision lost: %+v %v", target, err)
+			}
+		})
+	}
+}
+
+func TestSearchCompletionReturnsOnlyCorroboratedRoomSighting(t *testing.T) {
+	for _, mode := range []string{"aligned", "unmapped", "alignment changed", "object moved"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _, box := objectFixture(t)
+			if mode == "unmapped" {
+				r.frame = ""
+			}
+			owner, err := r.BeginLocalizationSearch(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.Close()
+			now := time.Now()
+			view, err := owner.SearchCameraView(now.UnixNano(), now.Add(-time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "alignment changed":
+				r.alignment.Rotation += .2
+			case "object moved":
+				for i := range r.observed.Surfaces.Rejected {
+					r.observed.Surfaces.Rejected[i].X += 1
+				}
+			}
+			target, err := owner.FinishSearchCameraView(view, box)
+			if err != nil || r.moving || r.intentActive {
+				t.Fatalf("stationary visual match failed: %v", err)
+			}
+			if mode == "aligned" {
+				if target.Frame != r.frame || target.X != 2 || target.Z != 0 || !target.CapturedAt.Equal(now) {
+					t.Fatalf("wrong room sighting: %+v", target)
+				}
+			} else if target.Frame != "" {
+				t.Fatalf("saved unsupported object: %+v", target)
+			}
+		})
+	}
+}
+
 func TestObjectViewClockModeAndPosePairing(t *testing.T) {
 	r, _, _ := objectFixture(t)
 	r.observed.ClockOffset = 3 * time.Second

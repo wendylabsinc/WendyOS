@@ -63,7 +63,7 @@ func TestObjectSearchCameraEvidenceNeedsNoRoomButBindsMotionAndTiming(t *testing
 			case "epoch":
 				r.poseEpoch++
 			}
-			err = owner.FinishSearchCameraView(view)
+			_, err = owner.FinishSearchCameraView(view, [4]float64{})
 			if fault == "none" {
 				if err != nil || r.intentActive || r.frame != "" {
 					t.Fatal("map-free evidence could not finish", err)
@@ -88,9 +88,9 @@ func TestObjectSearchRejectsUnknownFloorBeyondDeparture(t *testing.T) {
 			}
 			defer owner.Close()
 			if action == "turn" {
-				err = owner.ObjectSearchLook(1, 1)
+				err = owner.Look(1, 1)
 			} else {
-				err = owner.ObjectSearchStep(1)
+				err = owner.DiscoveryStep(1)
 			}
 			if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 || r.strictMeasuredFloor || !r.allowUnobservedFloor || !r.underBodyAllowance {
 				t.Fatal("automatic search leaked manual allowance", err)
@@ -131,9 +131,9 @@ func TestObjectSearchUsesFixedDepartureAllowance(t *testing.T) {
 				}
 				defer owner.Close()
 				if action == "turn" {
-					err = owner.ObjectSearchLook(1, 1)
+					err = owner.Look(1, 1)
 				} else {
-					err = owner.ObjectSearchStep(1)
+					err = owner.DiscoveryStep(1)
 				}
 				if fault != "none" {
 					if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
@@ -184,7 +184,7 @@ func TestObjectSearchTurnRetainsStrictFloorUntilStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	if err = owner.ObjectSearchLook(1, 1); err != nil {
+	if err = owner.Look(1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if !r.strictMeasuredFloor {
@@ -195,6 +195,37 @@ func TestObjectSearchTurnRetainsStrictFloorUntilStop(t *testing.T) {
 	r.stepLocked(time.Now())
 	if r.moving || r.lookState != 3 || r.strictMeasuredFloor || !strings.Contains(r.motionFailure, "unobserved floor") || len(commands.commands) != 1 {
 		t.Fatal("automatic turn crossed unknown floor", r.motionFailure)
+	}
+}
+
+func TestObjectSearchUsesPartialTurnOnMeasuredFloor(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.allowUnobservedFloor, r.underBodyAllowance = true, true
+	delete(r.observed.Grid.Floor, sitenav.Cell{X: 1, Y: 3})
+	p := r.observed.Pose
+	if !backtrackTurnRoom(r.observed.Grid, p.Position, p.Yaw) {
+		t.Fatal("retreat planner missed a pocket with room for a partial turn")
+	}
+	owner, err := r.BeginLocalizationSearch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := owner.Look(1, 0); err != nil {
+		t.Fatal(err)
+	}
+	turn := r.lookTurn
+	if math.Abs(turn.targetYaw+33*math.Pi/180) > 1e-9 || turn.speed != lookSpeed {
+		t.Fatalf("expected a 33° right turn with measured stopping room, got %+v", turn)
+	}
+	r.stepLocked(time.Now())
+	if len(commands.commands) != 1 || commands.commands[0].Yaw != -lookSpeed {
+		t.Fatal("expected a bounded right turn", commands.commands)
+	}
+	r.observed.Pose.Yaw = turn.targetYaw
+	r.stepLocked(time.Now())
+	if r.lookState != 2 || r.moving || commands.commands[len(commands.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		t.Fatal("search turn did not stop at its selected angle", r.message)
 	}
 }
 func TestObjectSearchCompletionCannotReleaseNewOperator(t *testing.T) {
@@ -219,7 +250,7 @@ func TestObjectSearchCompletionCannotReleaseNewOperator(t *testing.T) {
 	}
 	defer newer.Close()
 	before := len(commands.commands)
-	if err = owner.FinishSearchCameraView(view); err == nil {
+	if _, err = owner.FinishSearchCameraView(view, [4]float64{}); err == nil {
 		t.Fatal(err)
 	}
 	owner.Close()

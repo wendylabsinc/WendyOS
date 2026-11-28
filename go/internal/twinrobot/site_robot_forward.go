@@ -32,10 +32,7 @@ func (r *SiteRobot) forwardLocked(distance float64) error {
 	}
 	p := r.observed.Pose
 	target := sitenav.Point{X: p.Position.X + math.Cos(p.Yaw)*distance, Y: p.Position.Y + math.Sin(p.Yaw)*distance}
-	var departure *sitenav.Departure
-	if r.underBodyAllowance {
-		departure = &sitenav.Departure{Position: p.Position, Yaw: p.Yaw}
-	}
+	departure := r.departureLocked(now)
 	if err := discoveryClearanceErrorAtSpeed(r.observed.Grid.WithDeparture(departure), p.Position, target, p.Yaw, sitenav.WalkingSpeed, p.Yaw); err != nil {
 		return err
 	}

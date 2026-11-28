@@ -37,18 +37,20 @@ type go2EvalTurn struct {
 	Script []go2EvalStep `json:"script"`
 }
 type go2EvalState struct {
-	Connected   bool    `json:"connected"`
-	Aligned     bool    `json:"aligned"`
-	Visible     bool    `json:"visible"`
-	Navigable   bool    `json:"navigable"`
-	ClearFloor  bool    `json:"clear_floor"`
-	Moving      bool    `json:"moving"`
-	Found       bool    `json:"found"`
-	Reached     string  `json:"reached"`
-	X           float64 `json:"x"`
-	Yaw         float64 `json:"yaw"`
-	Stops       int     `json:"stops"`
-	MotionSteps int     `json:"motion_steps"`
+	Destinations     map[string]float64 `json:"destinations,omitempty"`
+	RecognizedPlaces map[string]float64 `json:"recognized_places,omitempty"`
+	Connected        bool               `json:"connected"`
+	Aligned          bool               `json:"aligned"`
+	Visible          bool               `json:"visible"`
+	Navigable        bool               `json:"navigable"`
+	ClearFloor       bool               `json:"clear_floor"`
+	Moving           bool               `json:"moving"`
+	Found            bool               `json:"found"`
+	Reached          string             `json:"reached"`
+	X                float64            `json:"x"`
+	Yaw              float64            `json:"yaw"`
+	Stops            int                `json:"stops"`
+	MotionSteps      int                `json:"motion_steps"`
 }
 type go2EvalExpect struct {
 	Found            *bool    `json:"found"`
@@ -107,7 +109,22 @@ func (s *go2EvalSimulator) Execute(ctx context.Context, c ToolCall) (string, err
 }
 func evalJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 func (s *go2EvalSimulator) snapshot() map[string]any {
-	return map[string]any{"Aligned": s.state.Aligned, "Ready": s.state.Connected, "MeasurementsReady": s.state.Connected, "IdleMeasurementsReady": s.state.Connected, "Moving": s.state.Moving, "Disconnected": !s.state.Connected, "ReadinessMessage": "simulated telemetry", "Destinations": []map[string]string{{"Name": "Desk"}}}
+	return map[string]any{"Aligned": s.state.Aligned, "Ready": s.state.Connected, "MeasurementsReady": s.state.Connected, "IdleMeasurementsReady": s.state.Connected, "Moving": s.state.Moving, "Disconnected": !s.state.Connected, "ReadinessMessage": "simulated telemetry"}
+}
+
+func (s *go2EvalSimulator) destinations() map[string]float64 {
+	if s.state.Destinations == nil {
+		return map[string]float64{"Desk": 0}
+	}
+	return s.state.Destinations
+}
+
+func evalPlaceCoordinates(xs map[string]float64) map[string]map[string]float64 {
+	places := make(map[string]map[string]float64, len(xs))
+	for name, x := range xs {
+		places[name] = map[string]float64{"x": x, "z": 0}
+	}
+	return places
 }
 func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out ToolResult, err error) {
 	tr := go2EvalTrace{Call: c, Kind: "observation"}
@@ -136,7 +153,19 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 	case "unitree_pairings":
 		out.Text = evalJSON(map[string]any{"pairings": []map[string]any{{"serial": "eval-go2", "paired": true, "connected": s.state.Connected}}})
 	case "robot_status":
-		out.Text = evalJSON(map[string]any{"snapshot": s.snapshot(), "destinations": []string{"Desk"}})
+		status := map[string]any{"snapshot": s.snapshot()}
+		if s.state.Aligned {
+			named := s.destinations()
+			status["destinations"] = evalPlaceCoordinates(named)
+			recognized := evalPlaceCoordinates(s.state.RecognizedPlaces)
+			for name := range named {
+				delete(recognized, strings.ToLower(name))
+			}
+			if len(recognized) > 0 {
+				status["recognized_places"] = recognized
+			}
+		}
+		out.Text = evalJSON(status)
 	case "robot_camera_snapshot":
 		out.Text = `{"available":false,"message":"Simulated camera: use robot_find_object for the scripted observation."}`
 	case "robot_find_object":
@@ -262,7 +291,20 @@ func (s *go2EvalSimulator) complete(action string, a map[string]any) string {
 		if !s.state.ClearFloor {
 			return "rejected"
 		}
-		if action == "go_to" && !s.state.Aligned {
+		if action == "go_to" {
+			if !s.state.Aligned {
+				return "rejected"
+			}
+			name, _ := a["destination"].(string)
+			for _, places := range []map[string]float64{s.destinations(), s.state.RecognizedPlaces} {
+				for label, x := range places {
+					if strings.EqualFold(name, label) {
+						s.state.Reached, s.state.X = label, x
+						s.state.MotionSteps++
+						return "completed"
+					}
+				}
+			}
 			return "rejected"
 		}
 		s.state.MotionSteps++
@@ -276,8 +318,6 @@ func (s *go2EvalSimulator) complete(action string, a map[string]any) string {
 			s.state.X += evalNumber(a["distance_meters"])
 		case "turn":
 			s.state.Yaw += evalNumber(a["degrees"])
-		case "go_to":
-			s.state.Reached, _ = a["destination"].(string)
 		}
 		return "completed"
 	case "go_to_object":

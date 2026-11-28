@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -36,7 +37,7 @@ func requestedObjectGoal(prompt string) (string, bool) {
 		}
 	}
 	prefix := ""
-	for _, candidate := range []string{"find ", "walk to ", "go to ", "navigate to ", "approach "} {
+	for _, candidate := range []string{"find ", "search for ", "walk to ", "go to ", "navigate to ", "approach "} {
 		if strings.HasPrefix(lower, candidate) {
 			prefix = candidate
 			break
@@ -47,13 +48,14 @@ func requestedObjectGoal(prompt string) (string, bool) {
 	}
 	query := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(text[len(prefix):]), ".!"))
 	const roomScope = " in the room"
-	if prefix == "find " && len(query) > len(roomScope) && strings.EqualFold(query[len(query)-len(roomScope):], roomScope) {
+	findOnly := prefix == "find " || prefix == "search for "
+	if findOnly && len(query) > len(roomScope) && strings.EqualFold(query[len(query)-len(roomScope):], roomScope) {
 		query = strings.TrimSpace(query[:len(query)-len(roomScope)])
 	}
 	if simplePhysicalObject(query) == "" {
 		return "", false
 	}
-	return query, prefix != "find "
+	return query, !findOnly
 }
 
 // A finite noun/adjective grammar avoids treating source-code lookup, quoted
@@ -93,12 +95,14 @@ func simplePhysicalObject(query string) string {
 // Ordinary chat history must not silently turn off movement prerequisites.
 var stationaryInstruction = regexp.MustCompile(`(?i)\b(?:(?:do not|don't|don’t|never|without|no)\s+(?:\w+\s+){0,3}(?:move|moving|motion|movement|walk|walking|turn|turning|rotate|rotation)|(?:stay|remain|remaining|keep|stand)\s+(?:\w+\s+){0,3}(?:still|stationary|here|there|place|where you are)|(?:feet|foot)\s+(?:\w+\s+){0,2}planted|(?:ask|confirm|approval|permission)\s+(?:\w+\s+){0,4}(?:mov\w*|walk\w*|turn\w*))\b`)
 
+var localizationRestriction = regexp.MustCompile(`(?i)\b(?:do not|don't|don’t|never|without|no|ask (?:me )?before|permission (?:to|before)|confirm before)\s+(?:automatically |actively )?(?:locali[sz]\w*|align\w*)\b`)
+
 // A model may announce its next search in prose even when no tool was
 // called. A reminder asks it to resolve that promise, without dispatching.
 var activeSearchPromise = regexp.MustCompile(`(?im)(?:^|[.!]\s+)(?:attempting to (?:find|search for) .{1,160} from a (?:fresh|new) viewpoint|(?:i will|i'll|i’ll|i am going to) (?:now )?(?:search nearby|look around|(?:start|perform) an active search|call [\x60']?find_active))\b`)
 
 // Some models hand the unfinished search back to the user after one frame.
-var deferredObjectSearch = regexp.MustCompile(`(?i)\b(?:(?:try|consider|recommend|suggest) (?:manually )?(?:repositioning|moving|turning)\b|(?:would you like(?: me)?|you(?:'d|’d| would) like(?: me)?) to (?:try again|search|look around)\b)`)
+var deferredObjectSearch = regexp.MustCompile(`(?i)\b(?:(?:try|consider|recommend|suggest) (?:manually )?(?:repositioning|moving|turning)\b|(?:would you like(?: me)?|you(?:'d|’d| would) like(?: me)?) to (?:try again|search|look around|locali[sz]e|align)\b)`)
 
 func automaticObjectSearchHistory(messages []Message) bool {
 	for _, message := range messages {
@@ -106,7 +110,7 @@ func automaticObjectSearchHistory(messages []Message) bool {
 			continue
 		}
 		text := strings.TrimSpace(strings.ToLower(message.Content))
-		if text == "stop" || text == "freeze" || stationaryInstruction.MatchString(text) {
+		if text == "stop" || text == "freeze" || stationaryInstruction.MatchString(text) || localizationRestriction.MatchString(text) {
 			return false
 		}
 	}
@@ -145,14 +149,15 @@ func (e *Engine) automaticObjectSearchAllowed(ctx context.Context, history []Mes
 }
 
 type robotFindWorkflow struct {
-	query             string
-	navigate          bool
-	serial, model     string
-	refreshed         bool
-	approachAttempted bool
-	queued            *ToolCall
-	activeAttempted   bool
-	stopped           bool
+	query                 string
+	navigate              bool
+	serial, model         string
+	refreshed             bool
+	approachAttempted     bool
+	queued                *ToolCall
+	activeAttempted       bool
+	localizationRequested bool
+	stopped               bool
 }
 
 // For a find-only request, a confirmed visual match completes the task.
@@ -186,20 +191,34 @@ func confirmedFindOnlyMatch(query string, call ToolCall, result ToolResult) bool
 
 // A camera miss is intermediate evidence. With saved context the model must
 // resolve movement restrictions before choosing whether to start the search.
-func (f *robotFindWorkflow) searchHint(tools map[string]Tool, notes []MemoryEntry) string {
+func (f *robotFindWorkflow) searchHint(tools map[string]Tool, notes []MemoryEntry) (string, bool) {
 	if f == nil || f.queued == nil {
-		return ""
+		return "", false
 	}
 	tool, offered := tools[f.queued.Name]
 	if !offered || validateArguments(tool, f.queued.Arguments) != nil {
-		return ""
+		return "", false
 	}
 	for _, note := range notes {
 		if note.Kind == "preference" && stationaryInstruction.MatchString(note.Content) {
-			return "A saved user preference restricts robot motion. Check its scope. If it applies here, finish with the current camera result and keep the robot stationary."
+			return "A saved user preference restricts robot motion. Check its scope. If it applies here, finish with the current camera result and keep the robot stationary.", false
+		}
+		if note.Kind == "preference" && localizationRestriction.MatchString(note.Content) {
+			return "Check the saved localization preference before continuing. The robot can search nearby viewpoints without room alignment if the preference permits search movement.", false
 		}
 	}
-	return "The camera checked one view. The user asked you to find the object. Unless a movement restriction applies, continue the search in this turn by calling robot_command with " + string(f.queued.Arguments) + "."
+	return "The user asked for an object search. Unless a saved restriction applies, continue in this turn by calling " + f.queued.Name + " with " + string(f.queued.Arguments) + ".", true
+}
+
+// Saved instructions leave each action to the model. Keep offering the next
+// step only while it follows this search on the same robot.
+func (f *robotFindWorkflow) followsAdvice(call ToolCall) bool {
+	if f.queued == nil {
+		return call.Name == "robot_find_object"
+	}
+	var want, got map[string]string
+	return call.Name == f.queued.Name && json.Unmarshal(f.queued.Arguments, &want) == nil &&
+		json.Unmarshal(call.Arguments, &got) == nil && maps.Equal(want, got)
 }
 
 func (f *robotFindWorkflow) nextCall(available []Tool, round int) (*ToolCall, error) {
@@ -254,11 +273,34 @@ func (f *robotFindWorkflow) queue(name string, args map[string]string) {
 }
 
 func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err error) error {
-	if f == nil || f.stopped || f.approachAttempted || err != nil {
+	if f == nil || f.stopped || f.approachAttempted {
 		return nil
 	}
 	var args struct{ Action, Query, Serial, Model string }
 	if json.Unmarshal(call.Arguments, &args) != nil {
+		return nil
+	}
+	if f.localizationRequested && call.Name == "robot_command" && args.Action == "localize_active" {
+		if err != nil {
+			return err
+		}
+		var receipt struct {
+			State, Message string
+			Snapshot       struct{ Aligned bool }
+		}
+		if f.serial == "" || args.Serial != f.serial || result.RobotSerial != f.serial {
+			return errors.New("object search stopped because the localization result belongs to a different or unknown robot")
+		}
+		if json.Unmarshal([]byte(result.Text), &receipt) != nil || receipt.State != "completed" || !receipt.Snapshot.Aligned {
+			if receipt.Message != "" {
+				return errors.New("object search stopped during localization: " + receipt.Message)
+			}
+			return errors.New("object search stopped because localization did not confirm the robot's position")
+		}
+		f.queue("robot_find_object", map[string]string{"query": f.query, "serial": f.serial, "model": f.model})
+		return nil
+	}
+	if err != nil {
 		return nil
 	}
 	if call.Name == "robot_command" && args.Action == "find_active" {
@@ -286,10 +328,11 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 		return nil
 	}
 	var observation struct {
-		Seen                 *bool
-		Navigable            bool
-		Query, Model, Source string
-		EvidenceID           string `json:"evidence_id"`
+		Seen                  *bool
+		Navigable             bool
+		Query, Model, Source  string
+		EvidenceID            string `json:"evidence_id"`
+		LocalizationAvailable bool   `json:"localization_available"`
 	}
 	if json.Unmarshal([]byte(result.Text), &observation) != nil || observation.Seen == nil || (!*observation.Seen && observation.Navigable) {
 		return nil
@@ -311,7 +354,13 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 		return nil
 	}
 	if !f.activeAttempted {
-		f.queue("robot_command", map[string]string{"action": "find_active", "query": args.Query, "serial": f.serial, "model": f.model})
+		if observation.LocalizationAvailable && !f.localizationRequested {
+			f.localizationRequested = true
+			f.query = args.Query
+			f.queue("robot_command", map[string]string{"action": "localize_active", "serial": f.serial})
+		} else {
+			f.queue("robot_command", map[string]string{"action": "find_active", "query": args.Query, "serial": f.serial, "model": f.model})
+		}
 	}
 	return nil
 }

@@ -13,15 +13,20 @@ import (
 
 const activeLocalizationLimit = 5 * time.Minute
 
-type activeSearchOwner interface {
+// Both chat searches use the same controller for bounded turns and viewpoints.
+type searchMotionOwner interface {
 	Status() twinrobot.SiteRobotSnapshot
-	FuseLocalization(uint64, twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error)
 	Look(uint64, int) error
-	DiscoveryStep(uint64, uint64) error
-	ConfirmLocalization(uint64, uint64, string, int) error
-	Stop(uint64)
+	DiscoveryStep(uint64) error
 	Check() error
 	Close()
+}
+
+type activeSearchOwner interface {
+	searchMotionOwner
+	FuseLocalization(uint64, twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error)
+	ConfirmLocalization(uint64, uint64, string, int) error
+	Stop(uint64)
 }
 type activeSearchOwnerFactory func(context.Context, robotControl) (activeSearchOwner, error)
 
@@ -69,8 +74,8 @@ func (r *ownedLocalizationRobot) FuseLocalization(seq uint64, input twinrobot.Si
 func (r *ownedLocalizationRobot) Look(seq uint64, direction int) error {
 	return r.activeSearchOwner.Look(seq, direction)
 }
-func (r *ownedLocalizationRobot) DiscoveryStep(seq, root uint64) error {
-	return r.activeSearchOwner.DiscoveryStep(seq, root)
+func (r *ownedLocalizationRobot) DiscoveryStep(seq, _ uint64) error {
+	return r.activeSearchOwner.DiscoveryStep(seq)
 }
 func (r *ownedLocalizationRobot) ConfirmLocalization(seq, match uint64, frame string, index int) error {
 	return r.activeSearchOwner.ConfirmLocalization(seq, match, frame, index)

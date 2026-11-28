@@ -26,7 +26,7 @@ func discoveryTurnFixture(direction float64, now time.Time) (*SiteRobot, *robotC
 }
 
 func TestDiscoveryTurnBrakesAndSettlesWithDelayedJitteredOdometry(t *testing.T) {
-	for name, speed := range map[string]float64{"default": lookSpeed, "localization": localizationTurnSpeed} {
+	for name, speed := range map[string]float64{"default": lookSpeed, "localization": searchTurnSpeed} {
 		t.Run(name, func(t *testing.T) { checkDelayedDiscoveryTurn(t, speed) })
 	}
 }
@@ -37,7 +37,7 @@ func TestLocalizationViewpointBrakesBeforeCoastAndAvoidsExtraPulse(t *testing.T)
 			now := time.Now()
 			r, commands := discoveryTurnFixture(direction, now)
 			move := r.discoveryMove
-			move.turnSpeed = localizationTurnSpeed
+			move.turnSpeed = searchTurnSpeed
 			target := move.yaw
 			// At 1 rad/s another tick adds 0.100 rad. With 0.157 rad
 			// of coast that would carry us 0.107 rad beyond the target.

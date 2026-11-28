@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"image/jpeg"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ type objectEvidence struct {
 }
 
 type objectObserver interface {
-	BeginObjectView(int64, int, int) (*twinrobot.ObjectView, error)
+	placeObserver
 	LocateObjectView(*twinrobot.ObjectView, [4]float64) (twinrobot.ObjectTarget, error)
 }
 
@@ -35,23 +36,24 @@ type robotFindRequest struct {
 }
 
 type robotFindResponse struct {
-	Seen       bool                    `json:"seen"`
-	Navigable  bool                    `json:"navigable"`
-	Query      string                  `json:"query"`
-	Model      string                  `json:"model"`
-	Source     string                  `json:"source"`
-	Box        [4]float64              `json:"box,omitempty"`
-	EvidenceID string                  `json:"evidence_id,omitempty"`
-	Target     *twinrobot.ObjectTarget `json:"target,omitempty"`
-	Message    string                  `json:"message"`
+	RecognizedPlace       string                  `json:"recognized_place,omitempty"`
+	Seen                  bool                    `json:"seen"`
+	Navigable             bool                    `json:"navigable"`
+	LocalizationAvailable bool                    `json:"localization_available,omitempty"`
+	Query                 string                  `json:"query"`
+	Model                 string                  `json:"model"`
+	Source                string                  `json:"source"`
+	Box                   [4]float64              `json:"box,omitempty"`
+	EvidenceID            string                  `json:"evidence_id,omitempty"`
+	Target                *twinrobot.ObjectTarget `json:"target,omitempty"`
+	Message               string                  `json:"message"`
 }
 
 // Only authenticated twin transport can reach this endpoint. Images go to the
 // gateway's loopback Ollama runtime; neither callers nor models select a host.
 func (s *Server) robotFindObject(w http.ResponseWriter, r *http.Request) {
-	transport := &http.Transport{DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("local model redirect refused") }}
+	client := localVisionClient()
+	defer client.CloseIdleConnections()
 	s.robotFindObjectUsing(w, r, client)
 }
 
@@ -100,18 +102,36 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	defer cancel()
 	// Explicit transport has no environment proxy or redirect path to a remote
 	// hosted provider. Model selection is confined to already installed models.
+	endInference := s.visionPriority.startSearch()
+	defer endInference()
 	model, err := selectVisionModel(ctx, client, 11434, q.Model)
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
-	box, seen, err := model.locate(ctx, q.Image, q.Query)
+	observation, err := model.observe(ctx, q.Image, q.Query)
+	box, seen := observation.Box, observation.Seen
 	if err != nil {
 		respond(w, nil, err)
 		return
 	}
 	out := robotFindResponse{Seen: seen, Query: q.Query, Model: model.model, Source: "go2_onboard_camera_local_ollama", Box: box, Message: "No clear match in the current Go2 camera image. No movement was sent."}
+	if observation.Place != "" && geometryErr == nil && ctx.Err() == nil {
+		position, valid := observer.PlaceInObjectView(view)
+		if valid && s.saveCameraPlace(observation.Place, position) {
+			out.RecognizedPlace = observation.Place
+		}
+	}
 	if !seen {
+		// Localization can open its own observer. Check the current session
+		// after inference because another operator may have aligned it meanwhile.
+		s.mu.Lock()
+		current := s.observers[q.Serial]
+		s.mu.Unlock()
+		if current == nil || !current.robot.Status().Aligned {
+			_, roomErr := s.localizationRoom("")
+			out.LocalizationAvailable = roomErr == nil
+		}
 		respond(w, out, nil)
 		return
 	}
@@ -122,6 +142,7 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 		return
 	}
 	target, err := observer.LocateObjectView(view, box)
+	s.rememberMeasuredObject(q.Query, target)
 	if err != nil {
 		out.Message += err.Error() + ". No navigable target was created."
 		respond(w, out, nil)
@@ -150,6 +171,17 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	out.Target = &target
 	out.Message = "Object found in the Go2 camera with a candidate association to matching measured 3D geometry using the community camera preset (estimated calibration). A stand-off route exists on observed clear floor. No movement was sent. Use go_to_object with this evidence_id to approach; geometry is rechecked at dispatch."
 	respond(w, out, nil)
+}
+
+// Both chat search paths share the room's last-seen index with the map client.
+func (s *Server) rememberMeasuredObject(query string, target twinrobot.ObjectTarget) {
+	name := normalizeObject(query, 160)
+	if s.Store == nil || name == "" || target.Frame == "" || target.CapturedAt.IsZero() {
+		return
+	}
+	if err := s.Store.SaveObject(target.Frame, name, RoomObject{X: target.X, Z: target.Z, SeenUnix: target.CapturedAt.Unix(), SeenNanos: target.CapturedAt.Nanosecond()}); err != nil {
+		log.Printf("find %q: location not saved: %v", name, err)
+	}
 }
 
 // objectEvidenceCommand never accepts model coordinates. ExecuteCommand

@@ -13,33 +13,18 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
-func TestLocalizationTurnRateIsScopedToLocalization(t *testing.T) {
-	for _, tc := range []struct {
-		name                    string
-		objectSearch, viewpoint bool
-		want                    float64
-	}{
-		{"localization scan", false, false, 1.0},
-		{"localization viewpoint", false, true, 1.0},
-		{"object search scan", true, false, .8},
-		{"object search viewpoint", true, true, .8},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestSearchTurnRateForScanAndViewpoint(t *testing.T) {
+	for _, movement := range []string{"scan", "viewpoint"} {
+		t.Run(movement, func(t *testing.T) {
 			r, commands := readySiteRobot()
 			owner, err := r.BeginLocalizationSearch(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer owner.Close()
-			if tc.viewpoint {
-				r.observed.Grid.Obstacles[sitenav.Cell{X: 6}] = true // requires turning before walking
-				if tc.objectSearch {
-					err = owner.ObjectSearchStep(1)
-				} else {
-					err = owner.DiscoveryStep(1, 1)
-				}
-			} else if tc.objectSearch {
-				err = owner.ObjectSearchLook(1, 1)
+			if movement == "viewpoint" {
+				r.observed.Grid.Obstacles[sitenav.Cell{X: 6}] = true
+				err = owner.DiscoveryStep(1)
 			} else {
 				err = owner.Look(1, 1)
 			}
@@ -51,7 +36,7 @@ func TestLocalizationTurnRateIsScopedToLocalization(t *testing.T) {
 				t.Fatal(commands.commands)
 			}
 			cmd := commands.commands[0]
-			if math.Abs(cmd.Yaw) != tc.want || cmd.Forward != 0 || cmd.Lateral != 0 || !unitree.ValidMotion(cmd.Forward, cmd.Lateral, cmd.Yaw) {
+			if math.Abs(cmd.Yaw) != searchTurnSpeed || cmd.Forward != 0 || cmd.Lateral != 0 || !unitree.ValidMotion(cmd.Forward, cmd.Lateral, cmd.Yaw) {
 				t.Fatalf("unexpected turn command: %v", cmd)
 			}
 		})
@@ -59,7 +44,7 @@ func TestLocalizationTurnRateIsScopedToLocalization(t *testing.T) {
 }
 
 func TestLocalizationTurnExpandsStoppingSweep(t *testing.T) {
-	if math.Abs(turnClearanceAngle(lookSpeed)-sitenav.TurnStoppingAngle) > 1e-12 || turnClearanceAngle(localizationTurnSpeed) != 1.05 {
+	if math.Abs(turnClearanceAngle(lookSpeed)-sitenav.TurnStoppingAngle) > 1e-12 || turnClearanceAngle(searchTurnSpeed) != 1.05 {
 		t.Fatal("turning clearance must cover the MOVE lease, braking and tolerance")
 	}
 	r, commands := readySiteRobot()
@@ -111,7 +96,7 @@ func TestLocalizationFitsLookToLiveClearance(t *testing.T) {
 		{"partial left", sitenav.Cell{X: -3, Y: 2}, 0, 0, 52, false},
 		{"partial right", sitenav.Cell{X: 1, Y: 3}, 0, 0, -33, false},
 		{"partial observed floor", sitenav.Cell{X: 1, Y: 3}, 0, 0, -33, true},
-		{"minimum turn", sitenav.Cell{X: 1, Y: 4}, .035, 0, -30, false},
+		{"30 degree turn", sitenav.Cell{X: 1, Y: 4}, .035, 0, -30, false},
 		{"requested side blocked", sitenav.Cell{X: 1, Y: 3}, 0, 1, 0, false},
 		{"both sides blocked", sitenav.Cell{}, 0, 0, 0, false},
 	} {
@@ -161,7 +146,7 @@ func TestLocalizationFitsLookToLiveClearance(t *testing.T) {
 			if err := owner.Look(2, 0); err != nil {
 				t.Fatal(err)
 			}
-			if math.Abs(r.lookTurn.targetYaw-want-lookAngle) > 1e-9 || r.lookTurn.speed != localizationTurnSpeed {
+			if math.Abs(r.lookTurn.targetYaw-want-lookAngle) > 1e-9 || r.lookTurn.speed != searchTurnSpeed {
 				t.Fatal("next turn did not use the newly clear sweep", r.lookTurn)
 			}
 		})
@@ -384,7 +369,7 @@ func TestLocalizationSearchOwnerDiscoveryRetainsBoundedHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	if err := owner.DiscoveryStep(1, math.MaxUint64); err != nil {
+	if err := owner.DiscoveryStep(1); err != nil {
 		t.Fatal(err)
 	}
 	if r.discoveryHistory.root != owner.generation || r.discoveryHistory.starts != 1 || r.commandSequence != 0 {
@@ -394,7 +379,7 @@ func TestLocalizationSearchOwnerDiscoveryRetainsBoundedHistory(t *testing.T) {
 	_ = r.stopLocked()
 	r.discoveryHistory.starts = 3
 	r.mu.Unlock()
-	if err := owner.DiscoveryStep(2, math.MaxUint64); !errors.Is(err, ErrDiscoveryBlocked) {
+	if err := owner.DiscoveryStep(2); !errors.Is(err, ErrDiscoveryBlocked) {
 		t.Fatal("search bypassed viewpoint movement cap", err)
 	}
 }
@@ -425,17 +410,17 @@ func FuzzLocalizationTurnClearance(f *testing.F) {
 			g.Obstacles[cell] = true
 		}
 		direction := int(preference % 2)
-		side, angle := fitLocalizationLook(g, p, direction)
+		side, angle := fitSearchLook(g, p, direction)
 		degreesSelected := angle * 180 / math.Pi
 		braking := turnClearanceAngle(lookSpeed)
-		if side != 0 && ((side != 1 && side != -1) || (direction != 0 && side != direction) || degreesSelected < 30-1e-9 || degreesSelected > 60+1e-9 ||
+		if side != 0 && ((side != 1 && side != -1) || (direction != 0 && side != direction) || degreesSelected < minSearchLookDegrees-1e-9 || degreesSelected > 60+1e-9 ||
 			!g.Turn(p.Position, p.Yaw, p.Yaw+float64(side)*(angle+braking))) {
 			t.Fatalf("invalid selected turn: direction %d, angle %.2f°", side, angle*180/math.Pi)
 		}
 		if side == 0 && angle != 0 {
 			t.Fatal("angle without direction", angle)
 		}
-		for degrees := 60; degrees >= 30 && float64(degrees) > degreesSelected+1e-9; degrees-- {
+		for degrees := 60; degrees >= minSearchLookDegrees && float64(degrees) > degreesSelected+1e-9; degrees-- {
 			sweep := float64(degrees)*(math.Pi/180) + braking
 			for _, sign := range []int{-1, 1} {
 				if (direction == 0 || sign == direction) && g.Turn(p.Position, p.Yaw, p.Yaw+float64(sign)*sweep) {

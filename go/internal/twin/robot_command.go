@@ -132,13 +132,16 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	}
 	state := session.robot.Status()
 	if q.Action == "status" {
+		out := robotSearchStatus(session)
 		places := map[string]RoomObject{}
 		if state.Frame != "" {
 			if room, err := s.Store.Frame(state.Frame); err == nil {
 				places = room.Waypoints
+				if recognized := room.recognizedDestinations(); len(recognized) > 0 {
+					out["recognized_places"] = recognized
+				}
 			}
 		}
-		out := robotSearchStatus(session)
 		out["snapshot"], out["destinations"] = state, places
 		respond(w, out, nil)
 		return
@@ -281,16 +284,13 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 			reject(err.Error())
 			return
 		}
-		found := false
-		var target RoomObject
-		for label, place := range room.Waypoints {
-			if strings.EqualFold(label, name) {
-				if found {
-					reject("That destination name is ambiguous.")
-					return
-				}
-				found, target, name = true, place, label
-			}
+		label, target, err := room.namedWaypoint(name)
+		if err != nil {
+			reject(err.Error())
+			return
+		}
+		if label != "" {
+			name = label
 		}
 		if q.Action == "remember" {
 			if controller.CommandActive() {
@@ -304,9 +304,13 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 			finish(twinrobot.CommandResult{State: "completed", Message: "Saved destination " + name + ".", Snapshot: state})
 			return
 		}
-		if !found {
-			reject("No saved destination named " + name + ". Use robot_status to list destinations, or remember a current position first.")
-			return
+		if label == "" {
+			target, err = room.recognizedDestination(name)
+			if err != nil {
+				reject(err.Error())
+				return
+			}
+			command.MeasuredFloor = true
 		}
 		command.Action, command.Frame, command.X, command.Z = "navigate", state.Frame, target.X, target.Z
 	}

@@ -17,8 +17,9 @@ type Command struct {
 	X              float64 `json:"x,omitempty"`
 	Z              float64 `json:"z,omitempty"`
 	// Object evidence is server-owned and cannot be injected through JSON.
-	ObjectView *ObjectView `json:"-"`
-	ObjectBox  [4]float64  `json:"-"`
+	ObjectView    *ObjectView `json:"-"`
+	ObjectBox     [4]float64  `json:"-"`
+	MeasuredFloor bool        `json:"-"` // Camera-recognized destination in the current map.
 }
 
 type LocalizationCameraProgress struct {
@@ -63,7 +64,7 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 	if q.Action == "navigate" && (q.Frame == "" || math.IsNaN(q.X) || math.IsInf(q.X, 0) || math.IsNaN(q.Z) || math.IsInf(q.Z, 0)) {
 		return result("rejected", "A saved destination in the current map is required.")
 	}
-	strictMeasuredFloor := q.Action == "approach_object"
+	strictMeasuredFloor := q.Action == "approach_object" || q.MeasuredFloor
 	r.mu.Lock()
 	if q.Action == "stop" {
 		r.intentGeneration++

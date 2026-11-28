@@ -46,7 +46,7 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := loc.DiscoveryStep(1, 1); err != nil {
+				if err := loc.DiscoveryStep(1); err != nil {
 					t.Fatal(err)
 				}
 				tick(0)
@@ -62,7 +62,7 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer search.Close()
-				if err := search.ObjectSearchStep(1); err != nil {
+				if err := search.DiscoveryStep(1); err != nil {
 					t.Fatal(err)
 				}
 				tick(0)
@@ -79,7 +79,7 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 					tick(0)
 					tick(0)
 				}
-				if err := search.ObjectSearchLook(2, 0); !errors.Is(err, ErrDiscoveryBlocked) {
+				if err := search.Look(2, 0); !errors.Is(err, ErrDiscoveryBlocked) {
 					t.Fatalf("expected tight aisle: %v", err)
 				}
 				rear := sitenav.Cell{X: -4, Y: 0} // beyond the reverse target, within braking clearance
@@ -140,15 +140,15 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 				// different heading for the remainder of this search.
 				openGrid := r.observed.Grid
 				openGrid.Obstacles = nil
-				next, err := planDiscoveryView(openGrid, r.observed.Pose, r.discoveryHistory, lookSpeed)
+				next, err := planDiscoveryView(openGrid, r.observed.Pose, r.discoveryHistory, lookSpeed, nil)
 				if err != nil || !next.turning || r.discoveryHistory.blockedApproach.enters(next.origin, next.target) {
 					t.Fatalf("next viewpoint returns to blocked approach: %+v %v", next, err)
 				}
-				if err := search.ObjectSearchLook(5, 0); err != nil {
+				if err := search.Look(5, 0); err != nil {
 					t.Fatalf("cannot turn at retreat endpoint: %v", err)
 				}
 				tick(0)
-				if last().Forward != 0 || math.Abs(last().Yaw) != lookSpeed {
+				if last().Forward != 0 || math.Abs(last().Yaw) != searchTurnSpeed {
 					t.Fatal(last())
 				}
 			})

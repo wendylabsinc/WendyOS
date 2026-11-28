@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 var ErrLocalizationSearchSuperseded = errors.New("Localization search was superseded by another robot command.")
@@ -123,10 +125,30 @@ func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
 		return err
 	}
 	r.heartbeat = time.Now()
-	return r.startLookLocked(direction, lookAngle, localizationTurnSpeed, true)
+	// Autonomous searches require measured floor beyond the fixed departure
+	// footprint, including during each subsequent turn command.
+	r.strictMeasuredFloor = true
+	if err := r.startLookLocked(direction, lookAngle, searchTurnSpeed, true); err != nil {
+		r.strictMeasuredFloor = false
+		return err
+	}
+	return nil
 }
 
-func (o *LocalizationSearchOwner) DiscoveryStep(logical, _ uint64) error {
+func (o *LocalizationSearchOwner) DiscoveryStep(logical uint64) error {
+	return o.discoveryStep(logical, "", sitenav.Point{})
+}
+
+// DiscoveryStepToward ranks the usual bounded viewpoints by their bearing to a
+// room sighting. The remembered object itself is never a motion destination.
+func (o *LocalizationSearchOwner) DiscoveryStepToward(logical uint64, frame string, x, z float64) error {
+	if frame == "" {
+		return ErrDiscoveryBlocked
+	}
+	return o.discoveryStep(logical, frame, sitenav.Point{X: x, Y: -z})
+}
+
+func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, sitePoint sitenav.Point) error {
 	r := o.robot
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -134,7 +156,15 @@ func (o *LocalizationSearchOwner) DiscoveryStep(logical, _ uint64) error {
 		return err
 	}
 	r.heartbeat = time.Now()
-	return r.discoveryStepLocked(o.generation, localizationTurnSpeed)
+	var sighting *sitenav.Point
+	if frame != "" {
+		if r.frame != frame || !sitePoint.Valid() {
+			return ErrDiscoveryBlocked
+		}
+		point := r.alignment.ToRobot(sitePoint)
+		sighting = &point
+	}
+	return r.discoveryStepLocked(o.generation, searchTurnSpeed, sighting)
 }
 
 func (o *LocalizationSearchOwner) ConfirmLocalization(logical, matchLogical uint64, frame string, index int) error {

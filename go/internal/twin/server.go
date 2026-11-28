@@ -58,7 +58,8 @@ func (session *robotSession) cancelFind() {
 }
 
 type Server struct {
-	commandSetups map[string]map[*commandSetup]struct{}
+	visionPriority visionPriority
+	commandSetups  map[string]map[*commandSetup]struct{}
 
 	Store        *Store
 	Conn         grpc.ClientConnInterface
@@ -137,6 +138,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/robot", s.robotRequest)
 	mux.HandleFunc("POST /v1/robot/command", s.robotCommand)
 	mux.HandleFunc("POST /v1/robot/find-object", s.robotFindObject)
+	mux.HandleFunc("POST /v1/robot/snapshot-place", s.robotSnapshotPlace)
 	mux.HandleFunc("POST /v1/robot/find-view", s.activeObjectView)
 	return mux
 }
