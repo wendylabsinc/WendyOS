@@ -1127,3 +1127,70 @@ func TestCreateCameraShares_ACreateOvertakenTwiceStillGetsItsNode(t *testing.T) 
 		t.Errorf("cv-a was refused a node; logs: %v", h.logs.All())
 	}
 }
+
+// A recording that names the camera's shared mode is admitted, and holds the
+// camera like any recording that names its parameters: an app deployed again
+// at another size waits for it, where its node's read used to restart the
+// recording at the new size.
+func TestSharedMode_ARecordingAdmittedAtTheSharedModeHoldsTheCamera(t *testing.T) {
+	const path = "/dev/video0"
+	h := newCSHarness(t, csBrio())
+	sfCanDeriveFrames(h.s)
+	fp := installFakeProducers(h.s)
+	ctx := context.Background()
+	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", []appconfig.Entitlement{szCameraEntitlement("", "1920x1080")})
+	hub, id, ch, w, hgt, fps, _, err := h.s.joinHubForCapture(ctx, path, &agentpb.StreamVideoRequest{Width: 1920, Height: 1080, Framerate: 30}, encodedFrames, noPreset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder, held := hub.heldExplicitly(); !held || holder != hubHolderEpisodeCapture || w != 1920 || hgt != 1080 || fps != 30 {
+		t.Fatalf("the recording joined at %dx%d@%d, held by %q (%v); want it to hold the camera at the mode it named", w, hgt, fps, holder, held)
+	}
+
+	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", []appconfig.Entitlement{szCameraEntitlement("", "640x480")})
+	r := h.records("cv-a")[0]
+	if r.mode.size() != szSmall || !r.sized {
+		t.Fatalf("cv-a deployed again holds %s, want 640x480", r.mode)
+	}
+	r.io.(*csNode).send(t, 1)
+	if !csWaitFor(2*time.Second, func() bool {
+		return strings.Contains(h.reportOf(path)["share_state"], "(waiting: ")
+	}) {
+		t.Fatalf("cv-a's node does not wait for the recording: %q", h.reportOf(path)["share_state"])
+	}
+	if fp.count() != 1 || hub.wasRestarted() || !channelStillOpen(ch) {
+		t.Fatalf("the recording was interrupted: %d captures, restarted %v", fp.count(), hub.wasRestarted())
+	}
+
+	hub.unsubscribe(id)
+	if !csWaitFor(3*time.Second, func() bool { return fp.count() == 2 }) {
+		t.Fatalf("the camera did not start for cv-a's node once the recording left; state %q", h.reportOf(path)["share_state"])
+	}
+	if req := fp.request(1); req.GetWidth() != 640 || req.GetHeight() != 480 {
+		t.Errorf("the camera was started with %dx%d, want 640x480", req.GetWidth(), req.GetHeight())
+	}
+}
+
+// The same from a camera shared at the size its capture chose: the app is
+// deployed again with a stated size while a recording at the shared mode runs.
+func TestSharedMode_ARecordingAtTheChosenSizeIsNotRestartedByAnAppDeployedAgainWithASize(t *testing.T) {
+	const path = "/dev/video0"
+	h := newCSHarness(t, csBrio())
+	sfCanDeriveFrames(h.s)
+	fp := installFakeProducers(h.s)
+	ctx := context.Background()
+	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", nil)
+	hub, id, ch, _, _, _, _, err := h.s.joinHubForCapture(ctx, path, &agentpb.StreamVideoRequest{Width: 1280, Height: 720, Framerate: 30}, encodedFrames, noPreset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.unsubscribe(id)
+	h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", []appconfig.Entitlement{szCameraEntitlement("", "1920x1080")})
+	h.records("cv-a")[0].io.(*csNode).send(t, 1)
+	if !csWaitFor(2*time.Second, func() bool { return strings.Contains(h.reportOf(path)["share_state"], "(waiting: ") }) {
+		t.Fatalf("cv-a's node does not wait for the recording: %q", h.reportOf(path)["share_state"])
+	}
+	if fp.count() != 1 || hub.wasRestarted() || !channelStillOpen(ch) {
+		t.Fatalf("the recording was interrupted: %d captures, restarted %v", fp.count(), hub.wasRestarted())
+	}
+}

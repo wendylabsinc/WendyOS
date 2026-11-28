@@ -288,8 +288,10 @@ func TestSharedMode_RecordingAskingTheSharedModeJoinsAsDefault(t *testing.T) {
 	if w != 1280 || h != 720 || fps != 30 {
 		t.Fatalf("reported %dx%d@%d, want the shared mode 1280x720@30", w, h, fps)
 	}
-	if _, held := hub.heldExplicitly(); held {
-		t.Fatal("the admitted recording holds the camera explicitly")
+	// It named its parameters, so it holds the camera at them: an app deployed
+	// again at a stated size waits for it.
+	if holder, held := hub.heldExplicitly(); !held || holder != hubHolderEpisodeCapture {
+		t.Fatalf("the admitted recording does not hold the camera at the mode it named: held by %q (%v)", holder, held)
 	}
 }
 

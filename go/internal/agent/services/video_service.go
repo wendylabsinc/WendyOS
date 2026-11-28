@@ -2105,6 +2105,13 @@ func (s *VideoService) getOrCreateHubKind(ctx context.Context, path string, req 
 	if streamRequestAssertsParams(req) {
 		explicitHolder = origin
 	}
+	return s.getOrCreateHubHeldBy(ctx, path, req, explicitHolder, kind, preset)
+}
+
+// getOrCreateHubHeldBy is getOrCreateHubKind for a subscription that holds the
+// hub's parameters as explicitHolder whatever req names, or holds nothing
+// for "".
+func (s *VideoService) getOrCreateHubHeldBy(ctx context.Context, path string, req *agentpb.StreamVideoRequest, explicitHolder string, kind frameKind, preset appconfig.EncodePreset) (h *deviceHub, id int, ch chan *videoFrame, err error) {
 	seqKey := s.sampleSeqKey(path)
 	start := s.atSharedSize(path, req)
 	for retries := 0; ; retries++ {
@@ -2206,8 +2213,18 @@ func (s *VideoService) joinHubKind(ctx context.Context, key string, req *agentpb
 // joinHubReportingParams is joinHub, additionally reporting the stream
 // parameters the subscription actually runs at.
 func (s *VideoService) joinHubReportingParams(ctx context.Context, key string, req *agentpb.StreamVideoRequest, kind frameKind, preset appconfig.EncodePreset) (*deviceHub, int, chan *videoFrame, uint32, uint32, uint32, error) {
+	holder := ""
+	if streamRequestAssertsParams(req) {
+		holder = hubHolderStreamClient
+	}
+	return s.joinHubHeldBy(ctx, key, req, holder, kind, preset)
+}
+
+// joinHubHeldBy is joinHubReportingParams for a subscription that holds the
+// hub's parameters as holder (getOrCreateHubHeldBy).
+func (s *VideoService) joinHubHeldBy(ctx context.Context, key string, req *agentpb.StreamVideoRequest, holder string, kind frameKind, preset appconfig.EncodePreset) (*deviceHub, int, chan *videoFrame, uint32, uint32, uint32, error) {
 	for attempt := 0; attempt < maxHubRetries; attempt++ {
-		hub, id, ch, err := s.getOrCreateHubKind(ctx, key, req, hubHolderStreamClient, kind, preset)
+		hub, id, ch, err := s.getOrCreateHubHeldBy(ctx, key, req, holder, kind, preset)
 		if err == nil {
 			// Report the hub's ACTUAL parameters, never the request's. A
 			// request that asserts none now joins whatever the camera is
@@ -2264,14 +2281,21 @@ func isCameraCaptureRefusal(err error) bool {
 //     errCameraHeldExplicitly, never silently downgraded.
 //   - On a camera apps share, explicit parameters other than the shared mode
 //     are refused with errCameraShared, and the shared mode itself joins as a
-//     parameter-less capture (applySharedModeToCapture).
+//     parameter-less capture (applySharedModeToCapture) that holds the camera.
 func (s *VideoService) joinHubForCapture(ctx context.Context, key string, req *agentpb.StreamVideoRequest, kind frameKind, preset appconfig.EncodePreset) (hub *deviceHub, id int, ch chan *videoFrame, width, height, framerate uint32, restarted bool, err error) {
 	req, admitted, err := s.applySharedModeToCapture(key, req)
 	if err != nil {
 		return nil, 0, nil, 0, 0, 0, false, err
 	}
 	if !streamRequestAssertsParams(req) {
-		hub, id, ch, width, height, framerate, err = s.joinHubReportingParams(ctx, key, req, kind, preset)
+		// A recording admitted at the shared mode named its parameters, and
+		// holds the camera at them like any recording that does: the node of an
+		// app deployed again at another size waits for it.
+		holder := ""
+		if admitted != nil {
+			holder = hubHolderEpisodeCapture
+		}
+		hub, id, ch, width, height, framerate, err = s.joinHubHeldBy(ctx, key, req, holder, kind, preset)
 		if err == nil && framerate == 0 {
 			// A shared camera's defaults are its shared mode. Its hub reports
 			// 0x0@0, or the stated size it was started at without a rate, and
