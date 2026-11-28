@@ -83,3 +83,80 @@ func TestGo2SettledDiscoveryFloorGap(t *testing.T) {
 		}
 	})
 }
+
+func TestGo2DiscoveryTurnDriftRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		angle, rotation, drift float64
+		fault                  string
+		recover                bool
+	}{
+		{"reported 90 degree turn", math.Pi / 2, 1.375, .061, "", true},
+		{"reported 30 degree turn", math.Pi / 6, .493, .061, "", true},
+		{"drift outside planned margin", math.Pi / 2, 1.375, .101, "", false},
+		{"continued drift after Stop", math.Pi / 2, 1.375, .061, "sliding", false},
+		{"unconfirmed Stop", math.Pi / 2, 1.375, .061, "unconfirmed", false},
+		{"lost measurements while settling", math.Pi / 2, 1.375, .061, "stale", false},
+		{"displacement without rotation", math.Pi / 6, 0, .07, "", false},
+		{"reverse rotation", math.Pi / 2, -.09, .061, "", false},
+		{"angular overshoot", math.Pi / 6, .70, .061, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				r, commands := discoveryTurnFixture(1, now)
+				m := r.discoveryMove
+				m.yaw = m.startYaw + tc.angle
+				p := &r.observed.Pose
+				p.Yaw = math.Remainder(m.startYaw+tc.rotation, 2*math.Pi)
+				p.Position.X = tc.drift
+				if tc.fault == "unconfirmed" {
+					commands.stopError = errors.New("STOP lost")
+				}
+				r.stepLocked(now)
+				if len(commands.commands) != 1 && tc.fault != "unconfirmed" {
+					t.Fatalf("expected immediate Stop, got %v", commands.commands)
+				}
+				if r.Status().MotionRecoveryAllowed {
+					t.Fatal("allowed recovery before stationary odometry")
+				}
+				for tick := 0; tick < 5 && r.moving; tick++ {
+					time.Sleep(100 * time.Millisecond)
+					now = time.Now()
+					r.heartbeat, r.observed.CloudAt = now, now
+					if tick > 0 {
+						p.Captured, p.Received = now, now
+					}
+					switch tc.fault {
+					case "sliding":
+						p.Position.X += .02
+					case "stale":
+						r.observed.CloudAt = time.Time{}
+					}
+					r.stepLocked(now)
+					if tick <= 1 && r.Status().MotionRecoveryAllowed {
+						t.Fatal("accepted stale or single stationary pose")
+					}
+				}
+				for _, cmd := range commands.commands {
+					if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+						t.Fatalf("continued the discarded turn: %+v", cmd)
+					}
+				}
+				status := r.Status()
+				if status.Moving || status.DiscoveryState != 3 || status.MotionRecoveryAllowed != tc.recover {
+					t.Fatalf("moving=%t state=%d recovery=%t: %s", status.Moving, status.DiscoveryState, status.MotionRecoveryAllowed, status.Message)
+				}
+				if tc.recover {
+					r.discoveryHistory.root, r.discoveryHistory.starts = 1, 1
+					if err := r.DiscoveryStep(1, 1); err != nil {
+						t.Fatal(err)
+					}
+					if r.discoveryMove.origin != p.Position || r.discoveryHistory.starts != 2 {
+						t.Fatal("did not replan from the measured position within the original budget")
+					}
+				}
+			})
+		})
+	}
+}

@@ -68,7 +68,7 @@ func (s *Server) cameraLocalizationProgress(session *robotSession, job *localiza
 }
 
 // The camera result supports the LiDAR matcher. A usable reference map and
-// a delivered frame make a second attempt at a different viewpoint worthwhile.
+// a fresh viewpoint make another bounded frame request worthwhile.
 func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSession, q robotCommandRequest, frame string, owner activeSearchOwner) (*sitenav.VisualHint, bool) {
 	cameraOwner, ok := owner.(localizationCameraOwner)
 	if !ok {
@@ -78,10 +78,10 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	session.searchMu.Lock()
 	session.localizationCamera = job
 	session.searchMu.Unlock()
-	receivedFrame := false
+	canRetry := false
 	unavailable := func(err error) (*sitenav.VisualHint, bool) {
 		s.cameraLocalizationProgress(session, job, "unavailable", "Camera support unavailable: "+err.Error()+" Continuing with LiDAR geometry.")
-		return nil, receivedFrame
+		return nil, canRetry && !errors.Is(ctx.Err(), context.Canceled)
 	}
 	room, err := s.Store.Frame(frame)
 	if err != nil {
@@ -99,11 +99,12 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	if err != nil {
 		return unavailable(err)
 	}
+	// A missing frame at this pose need not disable the camera at later poses.
+	canRetry = true
 	first, err := s.awaitLocalizationCamera(session, job, "Waiting for a fresh Go2 view to match the room.")
 	if err != nil {
 		return unavailable(err)
 	}
-	receivedFrame = true
 	// Same native Go2 community preset as the macOS UI, explicitly estimated.
 	lens := [9]float64{864.39938, 863.73849, 639.19798, 373.28118, -.354630, .102054, -.001614, -.001249, 0}
 	a, err := s.solveLocalizationCamera(session, job, landmarks, first, lens, 2, false)

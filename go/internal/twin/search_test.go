@@ -425,3 +425,52 @@ func TestDiscoveryRetriesLastBlockedHeadingWithFreshFloorWithoutAnotherTurn(t *t
 		t.Fatal("retried blocked movement without recovery delay")
 	}
 }
+
+func TestLocalizationKeepsGatheringAtFinalView(t *testing.T) {
+	for _, scenario := range []string{"second wall", "more surfaces", "independent view", "repeated wall"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &searchRobot{ready: true, matchAfter: -1}
+				session := &robotSession{robot: r, searchRoot: 1}
+				var finalStart time.Time
+				r.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+					report := twinrobot.SiteFusionReport{Accepted: 60, Message: "Only parallel surface directions match."}
+					fit := sitenav.RegistrationFit{Plausible: true, Directions: 1}
+					report.Tracking.IndependentViews = 1
+					if r.turns == 5 {
+						if finalStart.IsZero() {
+							finalStart = time.Now()
+						}
+						elapsed := time.Since(finalStart)
+						if elapsed >= 6*time.Second {
+							switch scenario {
+							case "second wall":
+								fit.Directions = 2
+							case "more surfaces":
+								report.Accepted = 80
+							case "independent view":
+								report.Tracking.IndependentViews = 2
+							case "repeated wall":
+								report.Accepted += len(r.visuals) % 5
+							}
+						}
+						if elapsed >= 12*time.Second && scenario != "repeated wall" {
+							report.Candidates = []twinrobot.SiteRobotCandidate{{X: 1}}
+						}
+					}
+					report.Tracking.Fits = []sitenav.RegistrationFit{fit}
+					return report, nil
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+				(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+				want := "complete"
+				if scenario == "repeated wall" {
+					want = "failed"
+				}
+				if session.searchState != want || r.moves != 3 || r.turns != 5 || time.Since(finalStart) > 20*time.Second {
+					t.Fatalf("state %s, moves %d, turns %d, final view %s", session.searchState, r.moves, r.turns, time.Since(finalStart))
+				}
+			})
+		})
+	}
+}

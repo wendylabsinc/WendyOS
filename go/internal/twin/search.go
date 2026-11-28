@@ -18,37 +18,46 @@ import (
 // search must not spend the rest of its five-minute budget standing still.
 const localizationFinalObservationWindow = 10 * time.Second
 const localizationBlockedObservationWindow = 30 * time.Second
-const localizationBlockedViewLimit = 90 * time.Second
 
 // Count new surfaces against the last meaningful gain. Small oscillations in
 // the size of an accumulated scan do not extend a stationary search.
-type blockedLocalizationView struct {
-	deadline, limit time.Time
-	surfaces, views int
-	reason          string
+type localizationObservationWindow struct {
+	deadline                    time.Time
+	window                      time.Duration
+	surfaces, views, directions int
+	reason                      string
 }
 
-func (v *blockedLocalizationView) start(now time.Time, reason string, report twinrobot.SiteFusionReport) {
+func supportedDirections(report twinrobot.SiteFusionReport) int {
+	directions := 0
+	for _, fit := range report.Tracking.Fits {
+		if fit.Plausible || fit.Valid {
+			directions = max(directions, fit.Directions)
+		}
+	}
+	return directions
+}
+
+func (v *localizationObservationWindow) start(now time.Time, window time.Duration, reason string, report twinrobot.SiteFusionReport) {
 	if !v.deadline.IsZero() {
 		return
 	}
-	*v = blockedLocalizationView{deadline: now.Add(localizationBlockedObservationWindow), limit: now.Add(localizationBlockedViewLimit),
-		surfaces: report.Accepted, views: report.Tracking.IndependentViews, reason: reason}
+	*v = localizationObservationWindow{deadline: now.Add(window), window: window, reason: reason,
+		surfaces: report.Accepted, views: report.Tracking.IndependentViews, directions: supportedDirections(report)}
 }
 
-func (v *blockedLocalizationView) observe(now time.Time, report twinrobot.SiteFusionReport) {
+func (v *localizationObservationWindow) observe(now time.Time, report twinrobot.SiteFusionReport) {
 	if v.deadline.IsZero() || !now.Before(v.deadline) || report.WaitingForObservations {
 		return
 	}
-	if report.Accepted < v.surfaces+max(8, v.surfaces/10) && report.Tracking.IndependentViews <= v.views {
+	directions := supportedDirections(report)
+	if report.Accepted < v.surfaces+max(8, v.surfaces/10) && report.Tracking.IndependentViews <= v.views && directions <= v.directions {
 		return
 	}
 	v.surfaces = max(v.surfaces, report.Accepted)
 	v.views = max(v.views, report.Tracking.IndependentViews)
-	v.deadline = now.Add(localizationBlockedObservationWindow)
-	if v.limit.Before(v.deadline) {
-		v.deadline = v.limit
-	}
+	v.directions = max(v.directions, directions)
+	v.deadline = now.Add(v.window)
 }
 
 func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
@@ -178,8 +187,7 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 		// adds no new viewpoint when all translations were blocked.
 		maxTurns--
 	}
-	var finalObservationDeadline time.Time
-	var blocked blockedLocalizationView
+	var finalView, blocked localizationObservationWindow
 	// Keep one camera check for a later translation or two completed scan turns.
 	// Early views can all face the same wall, even if the search later sees a doorway.
 	cameraRetries := 3
@@ -218,7 +226,7 @@ searchLoop:
 				fail(blockedFailure())
 				return
 			}
-			if !finalObservationDeadline.IsZero() && !time.Now().Before(finalObservationDeadline) {
+			if !finalView.deadline.IsZero() && !time.Now().Before(finalView.deadline) {
 				fail("Position search exhausted its available viewpoints without confirming alignment. " + details())
 				return
 			}
@@ -247,6 +255,7 @@ searchLoop:
 		}
 		if err == nil {
 			blocked.observe(time.Now(), report)
+			finalView.observe(time.Now(), report)
 		}
 		// Each verified camera pair belongs to one settled pose and fusion call.
 		cameraUsedHere = cameraUsedHere || report.VisualUsed
@@ -295,8 +304,8 @@ searchLoop:
 			finish("complete", report.Message, &report)
 			return
 		}
-		if turn == maxTurns && finalObservationDeadline.IsZero() {
-			finalObservationDeadline = time.Now().Add(localizationFinalObservationWindow)
+		if turn == maxTurns && finalView.deadline.IsZero() {
+			finalView.start(time.Now(), localizationFinalObservationWindow, "", report)
 		}
 		if report.WaitingForObservations {
 			awaitObservations(turn, report.Message, false)
@@ -309,7 +318,10 @@ searchLoop:
 		plausibleView := newView && slices.ContainsFunc(report.Tracking.Fits, func(fit sitenav.RegistrationFit) bool { return fit.Plausible || fit.Valid })
 		earlyRetry := cameraRetries > 1 && (plausibleView || blockedRetry)
 		reservedRetry := cameraRetries == 1 && plausibleView && (translatedSinceCamera || turnsSinceCamera >= 2)
-		if recheckCamera != nil && err == nil && (earlyRetry || reservedRetry) {
+		// An unused camera check at the last distinct viewpoint can resolve
+		// parallel walls even when LiDAR has no plausible fit of its own.
+		finalCameraCheck := turn == maxTurns && newView && cameraRetries > 0 && !cameraUsedHere
+		if recheckCamera != nil && err == nil && (earlyRetry || reservedRetry || finalCameraCheck) {
 			cameraRetries--
 			turnsSinceCamera = 0
 			translatedSinceCamera = false
@@ -317,14 +329,15 @@ searchLoop:
 				retriedBlockedView = true
 			}
 			deadline := time.Now().Add(25 * time.Second)
-			for _, limit := range []time.Time{blocked.deadline, finalObservationDeadline} {
-				if !limit.IsZero() && limit.Before(deadline) {
-					deadline = limit
-				}
+			if !blocked.deadline.IsZero() && blocked.deadline.Before(deadline) {
+				deadline = blocked.deadline
 			}
 			attempt, end := context.WithDeadline(ctx, deadline)
 			input.Visual = recheckCamera(attempt)
 			end()
+			if input.Visual != nil && !finalView.deadline.IsZero() {
+				finalView.deadline = time.Now().Add(finalView.window)
+			}
 			// Both the scan and any shorter observation deadline can change while
 			// waiting for camera frames. Recheck them even if verification failed.
 			continue
@@ -359,7 +372,7 @@ searchLoop:
 			}
 			if err == nil {
 				moves++
-				blocked = blockedLocalizationView{}
+				blocked = localizationObservationWindow{}
 				phase("advancing")
 				session.searchMu.Lock()
 				if session.searchRoot == root {
@@ -386,6 +399,7 @@ searchLoop:
 						return
 					}
 					if state.DiscoveryState == 2 && !state.Moving {
+						finalView = localizationObservationWindow{} // assess the newly reached viewpoint
 						translatedSinceCamera = true
 						cameraUsedHere = false
 						break
@@ -397,9 +411,9 @@ searchLoop:
 			}
 		}
 		if turn == maxTurns {
-			message := "Final observation check, at most 10 seconds. " + details()
+			message := "Checking the final viewpoint for new localization evidence. " + details()
 			if input.Explore && moves < 3 && blockedReason != "" {
-				message = "Final clear-floor check, at most 10 seconds. " + details()
+				message = "Checking for new localization evidence and a clear path. " + details()
 			}
 			awaitObservations(turn, message, input.Explore && moves < 3)
 			continue
@@ -412,7 +426,7 @@ searchLoop:
 		sequence++
 		if err = session.robot.Look(sequence, direction); err != nil {
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) || blockedHeadings[turn] && errors.Is(err, twinrobot.ErrObservationUnavailable) {
-				blocked.start(time.Now(), err.Error(), report)
+				blocked.start(time.Now(), localizationBlockedObservationWindow, err.Error(), report)
 			}
 			if errors.Is(err, twinrobot.ErrObservationUnavailable) || errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
 				awaitObservations(turn, err.Error(), input.Explore)
@@ -428,7 +442,7 @@ searchLoop:
 		}
 		session.searchMu.Unlock()
 		turn++
-		blocked = blockedLocalizationView{}
+		blocked = localizationObservationWindow{}
 		for {
 			if !wait() {
 				fail("Position search ended. " + details())

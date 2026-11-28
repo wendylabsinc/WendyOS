@@ -170,16 +170,16 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 
 func (s *Server) runActiveLocalization(ctx context.Context, cancel context.CancelFunc, session *robotSession, q robotCommandRequest, root uint64, input twinrobot.SiteFusionRequest, owner activeSearchOwner) {
 	defer cancel()
-	var received bool
-	input.Visual, received = s.matchLocalizationCamera(ctx, session, q, input.Frame, owner)
+	var canRetry bool
+	input.Visual, canRetry = s.matchLocalizationCamera(ctx, session, q, input.Frame, owner)
 	var camera func(context.Context) *sitenav.VisualHint
-	if received {
+	if canRetry {
 		camera = func(attempt context.Context) *sitenav.VisualHint {
-			if !received {
+			if !canRetry {
 				return nil
 			}
 			var hint *sitenav.VisualHint
-			hint, received = s.matchLocalizationCamera(attempt, session, q, input.Frame, owner)
+			hint, canRetry = s.matchLocalizationCamera(attempt, session, q, input.Frame, owner)
 			return hint
 		}
 	}

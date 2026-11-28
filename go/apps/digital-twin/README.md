@@ -108,7 +108,7 @@ Linux retains observations after a UI disconnect, but background mapping and
 search status reads cannot renew the operator's motion lease. The existing
 600 ms operator watchdog and agent movement expiry remain in force. Restarting
 the service restores room geometry, not live robot handles, alignment or motion.
-Reconnect contributors explicitly. Search jobs allow up to six turns in five minutes. When saved rooms share a name, use the room ID shown in the localization response.
+Reconnect contributors explicitly. Localization can replan after a small turn drift settles and keep matching while fresh observations add useful geometry, within the five-minute search limit of up to six turns. When saved rooms share a name, use the room ID shown in the localization response.
 Chat localization and object search turn 10 to 60 degrees. With both floor allowances enabled and four feet planted, Go2 can turn over its initial floor shadow or a small, enclosed gap beside a foot at a reached viewpoint.
 
 ## Find an object

@@ -260,7 +260,7 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 	if err == nil && topic == sitenav.CloudTopic && r.moving {
 		if navErr := r.observed.Ready(now); navErr != nil {
 			r.message = navErr.Error()
-			r.stopForObservationLossLocked()
+			r.stopForReplanLocked()
 		}
 	}
 	if err == nil && topic == sitenav.CloudTopic && !r.moving && len(r.preview) == 0 && !r.stopUnconfirmed && r.motionFailure == "" {
@@ -289,7 +289,7 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 		}
 		if r.moving {
 			if topic == sitenav.CloudTopic || topic == sitenav.PoseTopic && sitenav.TransientPoseError(err) {
-				r.stopForObservationLossLocked()
+				r.stopForReplanLocked()
 			} else {
 				r.stopLocked()
 			}
@@ -460,11 +460,13 @@ func (r *SiteRobot) clearMotionFailureLocked() {
 	r.message = "Checking robot observations."
 }
 
-// Only observation/clearance stops may be retried by an existing search. This
+// A search may discard a leg after observation loss or a settled drift stop. This
 // does not restart motion: each later command must pass all live safety checks.
-func (r *SiteRobot) stopForObservationLossLocked() {
-	active := r.lookTurn != nil || r.discoveryMove != nil
-	if err := r.stopLocked(); err == nil && active && !r.closed && r.ctx.Err() == nil && time.Since(r.heartbeat) <= 600*time.Millisecond {
+func (r *SiteRobot) stopForReplanLocked() {
+	// If measurements disappear during drift braking, settling was never
+	// confirmed. Keep that stop terminal even if later packets arrive.
+	retry := r.lookTurn != nil || (r.discoveryMove != nil && r.discoveryMove.turnDrift == 0)
+	if err := r.stopLocked(); err == nil && retry && !r.closed && r.ctx.Err() == nil && time.Since(r.heartbeat) <= 600*time.Millisecond {
 		r.motionRecoveryAllowed = true
 	}
 }
@@ -531,7 +533,7 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 	if fault != nil {
 		r.message = fault.Error()
 		if observationLoss {
-			r.stopForObservationLossLocked()
+			r.stopForReplanLocked()
 		} else {
 			r.stopLocked()
 		}

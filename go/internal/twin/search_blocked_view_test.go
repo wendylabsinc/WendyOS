@@ -67,7 +67,11 @@ func TestBlockedLocalizationRecovery(t *testing.T) {
 					}
 					return nil
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				budget := 5 * time.Minute
+				if scenario == "cap" {
+					budget = 120 * time.Second
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), budget)
 				defer cancel()
 				(&Server{}).searchWithCamera(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true}, camera)
 				switch scenario {
@@ -81,9 +85,9 @@ func TestBlockedLocalizationRecovery(t *testing.T) {
 				default:
 					limit := localizationBlockedObservationWindow
 					if scenario == "cap" {
-						limit = localizationBlockedViewLimit
+						limit = budget
 					}
-					if session.searchState != "failed" || r.stopped == 0 || age() < limit || age() > limit+time.Second || !strings.Contains(session.searchMessage, "Reposition Go2") {
+					if session.searchState != "failed" || r.stopped == 0 || age() < limit || age() > limit+time.Second || (scenario != "cap" && !strings.Contains(session.searchMessage, "Reposition Go2")) {
 						t.Fatalf("bad recovery outcome after %v: %s", age(), session.searchMessage)
 					}
 					if scenario == "unchanged" && (calls != 1 || len(r.visuals) != 1) {

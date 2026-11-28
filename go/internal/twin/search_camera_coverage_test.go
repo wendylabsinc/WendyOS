@@ -67,3 +67,31 @@ func TestLocalizationCameraCoversLaterViews(t *testing.T) {
 		})
 	}
 }
+
+func TestFinalViewAllowsTimeForFreshCameraEvidence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &searchRobot{ready: true, matchAfter: -1}
+		r.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+			if r.visuals[len(r.visuals)-1] != nil {
+				return twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: 1}}}, nil
+			}
+			return twinrobot.SiteFusionReport{Message: "Only parallel wall directions match."}, nil
+		}
+		calls := 0
+		camera := func(ctx context.Context) *sitenav.VisualHint {
+			calls++
+			select {
+			case <-time.After(12 * time.Second):
+				return &sitenav.VisualHint{Inliers: 30}
+			case <-ctx.Done():
+				return nil
+			}
+		}
+		session := &robotSession{robot: r, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		(&Server{}).searchWithCamera(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true}, camera)
+		if calls != 1 || session.searchState != "complete" || r.moves != 3 || r.turns != 5 {
+			t.Fatalf("camera calls %d, search %s, moves %d, turns %d", calls, session.searchState, r.moves, r.turns)
+		}
+	})
+}

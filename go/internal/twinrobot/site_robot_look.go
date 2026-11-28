@@ -197,7 +197,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		if !r.allowUnobservedFloor || r.strictMeasuredFloor {
 			r.message = "Look turn stopped: the scan marks blocked or unobserved floor in the turning footprint."
 		}
-		r.stopForObservationLossLocked()
+		r.stopForReplanLocked()
 		return
 	}
 	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, turn.direction*turn.speed); err != nil {

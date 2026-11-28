@@ -44,6 +44,7 @@ type discoveryMove struct {
 	turnStopAt, turnSampleAt time.Time
 	turnSampleYaw            float64
 	turnSamplePosition       sitenav.Point
+	turnDrift                float64 // peak displacement after aborting a viewpoint turn
 }
 
 type discoveryHistory struct {
@@ -297,7 +298,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
 		if err := discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg); err != nil {
 			r.message = operation + " stopped: " + err.Error()
-			r.stopForObservationLossLocked()
+			r.stopForReplanLocked()
 			return
 		}
 	}
@@ -366,10 +367,16 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 	progress := math.Remainder(pose.Yaw-move.startYaw, 2*math.Pi) * move.turnDirection
 	angle := math.Abs(math.Remainder(move.yaw-move.startYaw, 2*math.Pi))
 	drift := pose.Position.Distance(move.origin)
-	if drift > .06 || progress < -.08 || progress > angle+lookStopMargin {
+	// Abandon the leg at the original drift limit. Within the clearance
+	// reserved for the turn, a confirmed stationary pose can be matched again.
+	if drift > .06 {
+		move.turnDrift = math.Max(move.turnDrift, drift)
+		r.message = "Discovery turn drifted. Waiting for stationary odometry before replanning."
+	}
+	if drift > discoveryMargin || (move.turnDrift > 0 && progress < .025) || progress < -.08 || progress > angle+lookStopMargin {
 		var faults []string
-		if drift > .06 {
-			faults = append(faults, fmt.Sprintf("turn position drift %.3f m exceeds 0.060 m", drift))
+		if move.turnDrift > 0 {
+			faults = append(faults, fmt.Sprintf("turn position drift %.3f m exceeds 0.060 m", move.turnDrift))
 		}
 		if progress < -.08 {
 			faults = append(faults, fmt.Sprintf("reverse rotation %.3f rad exceeds 0.080 rad", -progress))
@@ -404,13 +411,19 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 		if pose.Captured.Sub(move.turnSampleAt) < 100*time.Millisecond {
 			return
 		}
+		if move.turnDrift > 0 {
+			r.message = fmt.Sprintf("Discovery turn stopped after %.3f m position drift. Rechecking the viewpoint from the settled pose.", move.turnDrift)
+			move.turnDrift = 0 // stationary evidence permits a new plan
+			r.stopForReplanLocked()
+			return
+		}
 		if math.Abs(remaining) <= discoveryHeadingTolerance {
 			if err := r.startSettledDiscoveryLegLocked(now); err == nil {
 				return
 			} else if remaining*move.turnDirection <= .04 {
 				r.message = err.Error()
 				if errors.Is(err, errSettledClearance) {
-					r.stopForObservationLossLocked()
+					r.stopForReplanLocked()
 				} else {
 					r.stopLocked()
 				}
@@ -428,7 +441,7 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 		// Aim to stop at the near edge of the usable heading window.
 		// Account for pose latency and travel until the next control tick.
 		brake := discoveryHeadingTolerance + move.turnSpeed*(math.Max(0, age)+.1)
-		if remaining*move.turnDirection <= brake || move.turnPulse {
+		if move.turnDrift > 0 || remaining*move.turnDirection <= brake || move.turnPulse {
 			if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
 				r.message = siteCommandFailure("Discovery turn stop", err)
 				r.stopLocked()
@@ -445,7 +458,7 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 	grid := r.observed.Grid.WithDeparture(r.departure)
 	if !grid.TurnWithMargin(pose.Position, pose.Yaw, move.yaw+move.turnDirection*turnClearanceAngle(move.turnSpeed), discoveryMargin) {
 		r.message = "Discovery stopped: blocked or unobserved floor in the viewpoint turn."
-		r.stopForObservationLossLocked()
+		r.stopForReplanLocked()
 		return
 	}
 	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, move.turnDirection*move.turnSpeed); err != nil {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
@@ -376,4 +377,15 @@ func TestLocalizationCameraHintRejectsInsufficientFusionEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGo2CameraMissingFirstFrameCanRetryAtNewView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, session, owner, q, frame := cameraLocalizationFixture(t)
+		hint, retry := s.matchLocalizationCamera(t.Context(), session, q, frame, owner)
+		progress := localizationCameraProgress(session, q.RequestID)
+		if hint != nil || !retry || !strings.Contains(progress.Message, "fresh camera frame did not arrive") {
+			t.Fatalf("hint=%v retry=%t progress=%+v", hint, retry, progress)
+		}
+	})
 }
