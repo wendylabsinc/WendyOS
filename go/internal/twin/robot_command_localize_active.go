@@ -23,6 +23,7 @@ type searchMotionOwner interface {
 }
 
 type activeSearchOwner interface {
+	DiscoveryStepWithDiagnostics(uint64, *twinrobot.ViewpointDecision) error
 	searchMotionOwner
 	FuseLocalization(uint64, twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error)
 	ConfirmLocalization(uint64, uint64, string, int) error
@@ -44,6 +45,7 @@ func beginLocalizationSearchOwner(ctx context.Context, robot robotControl) (acti
 // The owner performs all checks under the engine lock and makes an old search's
 // cleanup Stop harmless to a newer desktop/chat operator.
 type ownedLocalizationRobot struct {
+	diagnostics *localizationDiagnostics
 	robotControl
 	activeSearchOwner
 	checkMu  sync.Mutex
@@ -69,13 +71,44 @@ func (r *ownedLocalizationRobot) Check() error {
 	return r.checkErr
 }
 func (r *ownedLocalizationRobot) FuseLocalization(seq uint64, input twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error) {
-	return r.activeSearchOwner.FuseLocalization(seq, input)
+	report, err := r.activeSearchOwner.FuseLocalization(seq, input)
+	reg := registrationDiagnostics{ObservationRevision: report.ObservationRevision, Accepted: report.Accepted, Rejected: report.Rejected, Candidates: len(report.Candidates), Message: report.Message}
+	if err != nil {
+		reg.Message = err.Error()
+	}
+	for _, fit := range report.Tracking.Fits {
+		reg.Directions = append(reg.Directions, fit.Directions)
+	}
+	r.diagnostics.mu.Lock()
+	r.diagnostics.heading().Registration = &reg
+	r.diagnostics.mu.Unlock()
+	return report, err
 }
 func (r *ownedLocalizationRobot) Look(seq uint64, direction int) error {
-	return r.activeSearchOwner.Look(seq, direction)
+	err := r.activeSearchOwner.Look(seq, direction)
+	if err == nil {
+		r.diagnostics.mu.Lock()
+		r.diagnostics.Headings = append(r.diagnostics.Headings, headingDiagnostics{})
+		r.diagnostics.mu.Unlock()
+	}
+	return err
 }
 func (r *ownedLocalizationRobot) DiscoveryStep(seq, _ uint64) error {
-	return r.activeSearchOwner.DiscoveryStep(seq)
+	var decision twinrobot.ViewpointDecision
+	err := r.activeSearchOwner.DiscoveryStepWithDiagnostics(seq, &decision)
+	if err != nil {
+		decision.Error = err.Error()
+	}
+	r.diagnostics.mu.Lock()
+	h := r.diagnostics.heading()
+	h.Attempts++
+	if h.First == nil {
+		h.First = &decision
+	} else {
+		h.Latest = &decision
+	}
+	r.diagnostics.mu.Unlock()
+	return err
 }
 func (r *ownedLocalizationRobot) ConfirmLocalization(seq, match uint64, frame string, index int) error {
 	return r.activeSearchOwner.ConfirmLocalization(seq, match, frame, index)
@@ -147,6 +180,8 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 		owner.Close()
 		return reject("A position search is already active.")
 	}
+	record := &localizationDiagnostics{RequestID: q.RequestID, Frame: input.Frame, Started: time.Now().UTC(), State: "running", Headings: []headingDiagnostics{{}}}
+	session.diagnostics = record
 	session.searchRoot++
 	root := session.searchRoot
 	session.searchState, session.searchPhase, session.searchMessage = "searching", "matching", "Starting movement-assisted localization"
@@ -163,12 +198,12 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 			s.finishActiveLocalization(session, q, root, twinrobot.CommandResult{State: "canceled", Message: "Movement-assisted localization was canceled before startup.", Snapshot: session.robot.Status()})
 			return
 		}
-		go s.runActiveLocalization(ownerContext, cancelOwner, session, q, root, input, owner)
+		go s.runActiveLocalization(ownerContext, cancelOwner, session, q, root, input, owner, record)
 	}
 	return initial, launch
 }
 
-func (s *Server) runActiveLocalization(ctx context.Context, cancel context.CancelFunc, session *robotSession, q robotCommandRequest, root uint64, input twinrobot.SiteFusionRequest, owner activeSearchOwner) {
+func (s *Server) runActiveLocalization(ctx context.Context, cancel context.CancelFunc, session *robotSession, q robotCommandRequest, root uint64, input twinrobot.SiteFusionRequest, owner activeSearchOwner, record *localizationDiagnostics) {
 	defer cancel()
 	if source, ok := owner.(interface{ BufferLocalizationVideo() func() }); ok {
 		release := source.BufferLocalizationVideo()
@@ -184,7 +219,7 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 	// remains valid long enough to confirm the unique, corroborated candidate.
 	searchContext, cancelSearch := context.WithCancel(ctx)
 	defer cancelSearch()
-	job := &robotSession{robot: &ownedLocalizationRobot{robotControl: session.robot, activeSearchOwner: owner}, serial: session.serial, searchRoot: 1, searchState: "searching", searchPhase: "matching"}
+	job := &robotSession{robot: &ownedLocalizationRobot{robotControl: session.robot, activeSearchOwner: owner, diagnostics: record}, serial: session.serial, searchRoot: 1, searchState: "searching", searchPhase: "matching"}
 	done := make(chan struct{})
 	go func() { defer close(done); s.searchWithCamera(searchContext, cancelSearch, job, 1, input, camera) }()
 	progress := time.NewTicker(500 * time.Millisecond)
@@ -297,6 +332,11 @@ func updateActiveReceipt(session *robotSession, q robotCommandRequest, result tw
 func (s *Server) finishActiveLocalization(session *robotSession, q robotCommandRequest, root uint64, result twinrobot.CommandResult) {
 	session.searchMu.Lock()
 	if session.searchRoot == root {
+		if d := session.diagnostics; d != nil && d.RequestID == q.RequestID {
+			d.mu.Lock()
+			d.State, d.Message = result.State, result.Message
+			d.mu.Unlock()
+		}
 		session.searchState = "failed"
 		if result.State == "completed" {
 			session.searchState = "complete"

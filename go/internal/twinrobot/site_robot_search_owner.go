@@ -174,7 +174,7 @@ func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
 }
 
 func (o *LocalizationSearchOwner) DiscoveryStep(logical uint64) error {
-	return o.discoveryStep(logical, "", sitenav.Point{})
+	return o.discoveryStep(logical, "", sitenav.Point{}, nil)
 }
 
 // DiscoveryStepToward ranks the usual bounded viewpoints by their bearing to a
@@ -183,10 +183,14 @@ func (o *LocalizationSearchOwner) DiscoveryStepToward(logical uint64, frame stri
 	if frame == "" {
 		return ErrDiscoveryBlocked
 	}
-	return o.discoveryStep(logical, frame, sitenav.Point{X: x, Y: -z})
+	return o.discoveryStep(logical, frame, sitenav.Point{X: x, Y: -z}, nil)
 }
 
-func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, sitePoint sitenav.Point) error {
+func (o *LocalizationSearchOwner) DiscoveryStepWithDiagnostics(logical uint64, trace *ViewpointDecision) error {
+	return o.discoveryStep(logical, "", sitenav.Point{}, trace)
+}
+
+func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, sitePoint sitenav.Point, trace *ViewpointDecision) error {
 	r := o.robot
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -202,7 +206,7 @@ func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, si
 		point := r.alignment.ToRobot(sitePoint)
 		sighting = &point
 	}
-	if err := r.discoveryStepLocked(o.generation, searchTurnSpeed, sighting, o.startFloor); err != nil {
+	if err := r.discoveryStepLocked(o.generation, searchTurnSpeed, sighting, o.startFloor, trace); err != nil {
 		return err
 	}
 	// A discovery turn can stop before its first forward command. Keep the

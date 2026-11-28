@@ -38,7 +38,7 @@ func TestDiscoveryTakesShorterClearTurnBeforeDriftLimit(t *testing.T) {
 	for _, y := range []int{-1, 0} {
 		r.observed.Grid.Obstacles[sitenav.Cell{X: 6, Y: y}] = true
 	}
-	if err := r.discoveryStepLocked(1, searchTurnSpeed, nil, nil); err != nil {
+	if err := r.discoveryStepLocked(1, searchTurnSpeed, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	plannedAngle := math.Abs(r.discoveryMove.yaw - r.discoveryMove.startYaw)

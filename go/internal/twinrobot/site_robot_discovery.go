@@ -65,7 +65,7 @@ func (r *SiteRobot) DiscoveryStep(sequence, root uint64) error {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.discoveryStepLocked(root, lookSpeed, nil, nil)
+	return r.discoveryStepLocked(root, lookSpeed, nil, nil, nil)
 }
 
 // A fresh scan with insufficient floor can still support stationary localization.
@@ -79,7 +79,7 @@ func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
 	return nil
 }
 
-func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, startFloor *sitenav.StanceFloor) error {
+func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, startFloor *sitenav.StanceFloor, trace *ViewpointDecision) error {
 	if r.moving || r.stopUnconfirmed {
 		return errors.New("Stop Go2 before gathering another viewpoint.")
 	}
@@ -105,7 +105,17 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 	if departure != nil {
 		departure.SearchStart = startFloor
 	}
-	move, err := planDiscoveryView(r.observed.Grid.WithDeparture(departure), p, *history, turnSpeed, sighting)
+	grid := r.observed.Grid.WithDeparture(departure)
+	if trace != nil {
+		trace.ScanReceived = r.observed.CloudReceived
+		trace.ScanCaptured = r.observed.CloudCapture
+		trace.Pose = p
+		trace.FloorHeight = r.observed.FloorHeight
+		// 1.5 m includes the stopping horizon plus the padded body at every tested yaw.
+		snapshot := grid.ViewpointSnapshot(p.Position, 1.5, r.observed.Grid)
+		trace.Grid = &snapshot
+	}
+	move, err := planDiscoveryView(grid, p, *history, turnSpeed, sighting, trace)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrDiscoveryBlocked, err)
 	}
@@ -127,7 +137,7 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 // viewpoint needs separation from earlier samples, not an exact forward target.
 // Use the same swept-body geometry as waypoint navigation, without requiring a
 // site alignment or permitting the general unobserved-floor navigation policy.
-func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64, sighting *sitenav.Point) (*discoveryMove, error) {
+func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64, sighting *sitenav.Point, trace *ViewpointDecision) (*discoveryMove, error) {
 	var lastErr error
 	// Prefer the smallest clear turn. A viewpoint between the 30-degree
 	// headings can avoid accumulating drift during a longer rotation.
@@ -144,20 +154,29 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 	}
 	for _, angle := range angles {
 		yaw := pose.Yaw + angle
-		if angle != 0 && !grid.TurnWithMargin(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(turnSpeed), angle), discoveryMargin) {
+		var cells sitenav.ClearanceCells
+		var evidence *sitenav.ClearanceCells
+		if trace != nil {
+			evidence = &cells
+		}
+		if angle != 0 && !grid.CheckTurnCells(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(turnSpeed), angle), discoveryMargin, evidence) {
+			trace.candidate(angle, 0, "turn blocked", cells)
 			continue
 		}
 		for _, distance := range []float64{discoveryDistance, .6, .3} {
 			target := sitenav.Point{X: pose.Position.X + math.Cos(yaw)*distance, Y: pose.Position.Y + math.Sin(yaw)*distance}
 			if sighting != nil && (target.Distance(*sighting) < .9 || target.Distance(*sighting) >= pose.Position.Distance(*sighting)) {
+				trace.candidate(angle, distance, "outside sighting approach", cells)
 				continue
 			}
 			if history.blockedApproach.enters(pose.Position, target) {
 				lastErr = errors.New("the next viewpoint returns to the blocked approach")
+				trace.candidate(angle, distance, lastErr.Error(), cells)
 				continue
 			}
 			if target.Distance(history.visited[0]) > 1.3 {
 				lastErr = errors.New("the next viewpoint would exceed the 1.3 m discovery radius")
+				trace.candidate(angle, distance, lastErr.Error(), cells)
 				continue
 			}
 			visited := false
@@ -166,12 +185,16 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 			}
 			if visited {
 				lastErr = errors.New("the next viewpoint is too close to a previously visited position")
+				trace.candidate(angle, distance, lastErr.Error(), cells)
 				continue
 			}
-			if err := discoveryClearanceErrorAtSpeed(grid, pose.Position, target, yaw, discoverySpeed, pose.Yaw); err != nil {
+			cells = sitenav.ClearanceCells{}
+			if err := discoveryLegClearance(grid, pose, target, yaw, discoverySpeed, sitenav.Departure{Position: pose.Position, Yaw: yaw}, evidence); err != nil {
+				trace.candidate(angle, distance, err.Error(), cells)
 				lastErr = err
 				continue
 			}
+			trace.candidate(angle, distance, "selected", cells)
 			return &discoveryMove{origin: pose.Position, target: target, yaw: yaw, turning: angle != 0, turnSpeed: turnSpeed,
 				startYaw: pose.Yaw, turnDirection: math.Copysign(1, angle)}, nil
 		}
@@ -198,7 +221,7 @@ func discoveryMoveSpeed(move *discoveryMove) float64 {
 
 func discoveryClearanceErrorAtSpeed(grid sitenav.Grid, start, target sitenav.Point, yaw, speed, bodyYaw float64) error {
 	pose := sitenav.Pose{Position: start, Yaw: bodyYaw}
-	return discoveryLegClearance(grid, pose, target, yaw, speed, sitenav.Departure{Position: start, Yaw: yaw})
+	return discoveryLegClearance(grid, pose, target, yaw, speed, sitenav.Departure{Position: start, Yaw: yaw}, nil)
 }
 
 // A forward command can drift back and yaw within the watchdog tolerances.
@@ -215,7 +238,7 @@ func forwardFloorRequired(leg sitenav.Departure) func(sitenav.Point) bool {
 	}
 }
 
-func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.Point, yaw, speed float64, leg sitenav.Departure) error {
+func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.Point, yaw, speed float64, leg sitenav.Departure, evidence *sitenav.ClearanceCells) error {
 	start := pose.Position
 	// Check the target and the stopping horizon from the current pose. Repeat
 	// before every command, as waypoint navigation does; do not add another
@@ -230,7 +253,7 @@ func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.
 	if speed > 0 && leg.Position.Valid() && !math.IsNaN(leg.Yaw) && !math.IsInf(leg.Yaw, 0) {
 		requiresFloor = forwardFloorRequired(leg)
 	}
-	clear, gap := grid.CheckTranslation(start, end, yaw, discoveryMargin, requiresFloor)
+	clear, gap := grid.CheckTranslationCells(start, end, yaw, discoveryMargin, requiresFloor, evidence)
 	if clear {
 		return nil
 	}
@@ -305,7 +328,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	speed := discoveryMoveSpeed(move)
 	if !arrived || move.backtrack {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
-		if err := discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg); err != nil {
+		if err := discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg, nil); err != nil {
 			r.message = operation + " stopped: " + err.Error()
 			r.stopForReplanLocked()
 			return

@@ -113,6 +113,8 @@ the service restores room geometry, not live robot handles, alignment or motion.
 Reconnect contributors explicitly. Localization can replan after a small turn drift settles and keep matching while fresh observations add useful geometry, within the five-minute search limit of up to six turns. When saved rooms share a name, use the room ID shown in the localization response.
 Chat localization and object search turn 10 to 60 degrees. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
 
+Stationary chat localization uses LiDAR. For the latest movement-assisted chat search in the current observation session, read `GET /v1/robot/localization-diagnostics?serial=SERIAL` through the authenticated twin connection to inspect each heading’s LiDAR fit, camera matches and viewpoint decisions.
+
 ## Find an object
 
 With the under-body and unobserved-floor allowances enabled, active searches treat unconfirmed floor within one metre of Go2’s starting center as solid ground. Obstacles and drops still block movement. If neither walking nor turning is possible, its failure reports both reasons.
