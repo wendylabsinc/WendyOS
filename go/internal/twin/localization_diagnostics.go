@@ -2,6 +2,7 @@ package twin
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -15,12 +16,13 @@ import (
 // scans while waiting for clearance cannot grow the record without bound.
 type localizationDiagnostics struct {
 	mu        sync.Mutex
-	RequestID string               `json:"requestId"`
-	Frame     string               `json:"roomFrame"`
-	Started   time.Time            `json:"started"`
-	State     string               `json:"state"`
-	Message   string               `json:"message,omitempty"`
-	Headings  []headingDiagnostics `json:"headings"`
+	RequestID string                            `json:"requestId"`
+	Frame     string                            `json:"roomFrame"`
+	Started   time.Time                         `json:"started"`
+	State     string                            `json:"state"`
+	Message   string                            `json:"message,omitempty"`
+	Turns     []twinrobot.SearchTurnMeasurement `json:"turns,omitempty"`
+	Headings  []headingDiagnostics              `json:"headings"`
 }
 
 type headingDiagnostics struct {
@@ -84,4 +86,19 @@ func (s *Server) localizationDiagnostics(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	respond(w, json.RawMessage(data), err)
+}
+
+func (d *localizationDiagnostics) updateTurns(turns []twinrobot.SearchTurnMeasurement) string {
+	d.mu.Lock()
+	d.Turns = turns
+	d.mu.Unlock()
+	if len(turns) == 0 {
+		return ""
+	}
+	t := turns[len(turns)-1]
+	delta := "awaiting new odometry"
+	if t.MeasuredDegrees != nil {
+		delta = fmt.Sprintf("odometry %+.0f°", *t.MeasuredDegrees)
+	}
+	return fmt.Sprintf(" Last %s turn requested %+.0f° at %+.1f rad/s, %s.", t.Kind, t.RequestedDegrees, t.Rate, delta)
 }

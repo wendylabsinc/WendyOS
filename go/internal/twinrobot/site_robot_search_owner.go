@@ -24,6 +24,7 @@ type LocalizationSearchOwner struct {
 	startFloor                        *sitenav.StanceFloor
 	turnFloor                         *sitenav.StanceFloor
 	turnViewpoint                     int
+	turns                             []*SearchTurnMeasurement
 }
 
 func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
@@ -213,6 +214,8 @@ func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, si
 	// original stance fixed if the search needs to look again from here.
 	if r.discoveryMove.turning {
 		o.stationaryTurnFloor(r.departure)
+		move := r.discoveryMove
+		move.measurement = o.beginTurn("viewpoint", r.observed.Pose, move.yaw, move.turnDirection*move.turnSpeed)
 	}
 	return nil
 }

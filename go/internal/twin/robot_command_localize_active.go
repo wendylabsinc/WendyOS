@@ -23,6 +23,7 @@ type searchMotionOwner interface {
 }
 
 type activeSearchOwner interface {
+	TurnMeasurements() []twinrobot.SearchTurnMeasurement
 	DiscoveryStepWithDiagnostics(uint64, *twinrobot.ViewpointDecision) error
 	searchMotionOwner
 	FuseLocalization(uint64, twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error)
@@ -227,6 +228,7 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 	for {
 		select {
 		case <-progress.C:
+			turnSummary := record.updateTurns(owner.TurnMeasurements())
 			job.searchMu.Lock()
 			message, phase, turns, moves := job.searchMessage, job.searchPhase, job.searchTurns, job.searchMoves
 			job.searchMu.Unlock()
@@ -240,10 +242,11 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 				session.searchTurns, session.searchMoves = turns, moves
 			}
 			session.searchMu.Unlock()
-			updateActiveReceipt(session, q, twinrobot.CommandResult{LocalizationCamera: cameraProgress, State: "running", Message: activeLocalizationProgress(ctx, message, turns, moves), Snapshot: session.robot.Status()})
+			updateActiveReceipt(session, q, twinrobot.CommandResult{LocalizationCamera: cameraProgress, State: "running", Message: activeLocalizationProgress(ctx, message, turns, moves) + turnSummary, Snapshot: session.robot.Status()})
 		case <-done:
 			result := s.concludeActiveLocalization(ctx, job, input, owner)
 			owner.Close()
+			result.Message += record.updateTurns(owner.TurnMeasurements())
 			result.Snapshot = session.robot.Status()
 			result.LocalizationCamera = localizationCameraProgress(session, q.RequestID)
 			s.finishActiveLocalization(session, q, root, result)

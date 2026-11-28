@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -148,7 +149,7 @@ func voxelCloudPacket(t *testing.T, stamp time.Time, raw []byte, origin []float6
 	if err != nil || n == 0 {
 		t.Fatal("compressing floor fixture", err)
 	}
-	header, err := json.Marshal(map[string]any{"topic": sitenav.CloudTopic, "data": map[string]any{"src_size": len(raw), "origin": origin, "resolution": .05, "frame_id": "odom", "stamp": float64(stamp.UnixNano()) / 1e9}})
+	header, err := json.Marshal(map[string]any{"topic": sitenav.CloudTopic, "data": map[string]any{"src_size": len(raw), "origin": origin, "resolution": .05, "frame_id": "odom", "stamp": json.Number(strconv.FormatFloat(float64(stamp.UnixNano())/1e9, 'f', 9, 64))}})
 	if err != nil {
 		t.Fatal(err)
 	}

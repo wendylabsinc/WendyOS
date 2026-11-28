@@ -31,6 +31,7 @@ var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoin
 var errSettledClearance = errors.New("Discovery stopped after turning")
 
 type discoveryMove struct {
+	measurement              *SearchTurnMeasurement
 	origin, target           sitenav.Point
 	yaw, progress            float64
 	progressAt               time.Time
@@ -65,7 +66,7 @@ func (r *SiteRobot) DiscoveryStep(sequence, root uint64) error {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.discoveryStepLocked(root, lookSpeed, nil, nil, nil)
+	return r.discoveryStepLocked(root, searchTurnSpeed, nil, nil, nil)
 }
 
 // A fresh scan with insufficient floor can still support stationary localization.
@@ -488,7 +489,11 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 		}
 	}
 	grid := r.observed.Grid.WithDeparture(r.departure)
-	if !grid.TurnWithMargin(pose.Position, pose.Yaw, move.yaw+move.turnDirection*turnClearanceAngle(move.turnSpeed), discoveryMargin) {
+	cells := sitenav.ClearanceCells{}
+	if !grid.CheckTurnCells(pose.Position, pose.Yaw, move.yaw+move.turnDirection*turnClearanceAngle(move.turnSpeed), discoveryMargin, &cells) {
+		if move.measurement != nil {
+			move.measurement.Blocker = &cells
+		}
 		r.message = "Discovery stopped: blocked or unobserved floor in the viewpoint turn."
 		r.stopForReplanLocked()
 		return
@@ -521,6 +526,11 @@ func (r *SiteRobot) startSettledDiscoveryLegLocked(now time.Time) error {
 		return fmt.Errorf("%w: %w", errSettledClearance, err)
 	}
 	move.origin, move.target, move.yaw = pose.Position, target, pose.Yaw
+	if m := move.measurement; m != nil {
+		m.observe(r)
+		m.StopReason = "Settled at the viewpoint heading."
+		move.measurement = nil
+	}
 	move.turning, move.turnStopping = false, false
 	move.progress, move.progressAt = 0, now
 	return nil
