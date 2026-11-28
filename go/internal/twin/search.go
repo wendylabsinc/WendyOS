@@ -60,6 +60,20 @@ func (v *localizationObservationWindow) observe(now time.Time, report twinrobot.
 	v.deadline = now.Add(v.window)
 }
 
+// The first settled pose is the starting view. Partial turns can add up to
+// a new view, and turning back to an earlier one reuses its diagnostic record.
+type searchViewpoints []sitenav.Pose
+
+func (v *searchViewpoints) observe(pose sitenav.Pose) (index int, added bool) {
+	for i, previous := range *v {
+		if !sitenav.DistinctViewpoint(pose, previous) {
+			return i, false
+		}
+	}
+	*v = append(*v, pose)
+	return len(*v) - 1, true
+}
+
 func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
 	var input twinrobot.SiteFusionRequest
 	if err := json.Unmarshal(q.Fusion, &input); err != nil {
@@ -162,6 +176,13 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 		}
 	}
 	moves := 0
+	heading := 0
+	var viewpoints searchViewpoints
+	observedTurns, observedMoves := -1, -1
+	var epoch uint64
+	var beforeLook time.Time
+	var newLookHeadings int
+	var lastLookStop string
 	attempted := map[int]bool{}
 	waitingForScan := false
 	recoveringMotion := false
@@ -204,6 +225,7 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 searchLoop:
 	for turn := 0; turn <= maxTurns; {
 		var revision uint64
+		var settledPose sitenav.Pose
 		for {
 			if !wait() {
 				fail("Position search ended. " + details())
@@ -229,11 +251,41 @@ searchLoop:
 				return
 			}
 			if !finalView.deadline.IsZero() && !time.Now().Before(finalView.deadline) {
-				fail("Position search exhausted its available viewpoints without confirming alignment. " + details())
+				if newLookHeadings < turn {
+					message := fmt.Sprintf("Position search reached its limit of %d turn attempts. Odometry confirmed %d new headings.", turn, newLookHeadings)
+					if lastLookStop != "" {
+						message += " " + lastLookStop
+					}
+					fail(message + " " + details())
+				} else {
+					fail("Position search exhausted its available viewpoints without confirming alignment. " + details())
+				}
 				return
 			}
 			if state.MeasurementsReady && !state.Moving && !time.Now().Before(settledAfter) &&
 				(!waitingForScan || state.ScanReceivedUnixNanos > scanAfter) {
+				settledPose = state.Odometry
+				if len(viewpoints) > 0 && epoch != state.OdometryEpoch {
+					fail("Position search stopped because Go2 odometry reset.")
+					return
+				}
+				if !beforeLook.IsZero() && !settledPose.Captured.After(beforeLook) {
+					continue
+				}
+				if (turn != observedTurns || moves != observedMoves) && !settledPose.Captured.IsZero() {
+					observedTurns, observedMoves = turn, moves
+					epoch = state.OdometryEpoch
+					var added bool
+					heading, added = viewpoints.observe(settledPose)
+					if added && !beforeLook.IsZero() {
+						turnsSinceCamera++
+						newLookHeadings++
+					}
+					if owner, ok := session.robot.(*ownedLocalizationRobot); ok {
+						owner.diagnostics.selectHeading(heading)
+					}
+				}
+				beforeLook = time.Time{}
 				revision = state.ObservationRevision
 				waitingForScan = false
 				recoveringMotion = false
@@ -309,7 +361,13 @@ searchLoop:
 			return
 		}
 		if turn == maxTurns && finalView.deadline.IsZero() {
-			finalView.start(time.Now(), localizationFinalObservationWindow, "", report)
+			window := localizationFinalObservationWindow
+			if newLookHeadings < turn && input.Explore && moves < 3 {
+				// Turns are spent, but the robot can still reach a different view
+				// if a fresh scan clears a previously blocked translation.
+				window = localizationBlockedObservationWindow
+			}
+			finalView.start(time.Now(), window, "", report)
 		}
 		if report.WaitingForObservations {
 			awaitObservations(turn, report.Message, false)
@@ -371,7 +429,7 @@ searchLoop:
 				continue
 			}
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
-				blockedHeadings[turn] = true
+				blockedHeadings[heading] = true
 				blockedReason = err.Error()
 				log.Printf("discovery turn=%d move skipped: %v", turn, err)
 			}
@@ -398,7 +456,7 @@ searchLoop:
 					if state.Disconnected || state.DiscoveryState == 3 {
 						message := searchMotionStopMessage(state)
 						if !state.Disconnected && state.MotionRecoveryAllowed {
-							blockedHeadings[turn] = true
+							blockedHeadings[heading] = true
 							blockedReason = message
 							recoveringMotion = true
 							cameraCheckedHere = false
@@ -437,7 +495,10 @@ searchLoop:
 		phase("turning")
 		sequence++
 		if err = session.robot.Look(sequence, direction); err != nil {
-			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) || blockedHeadings[turn] && errors.Is(err, twinrobot.ErrObservationUnavailable) {
+			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+				direction = 0 // Re-evaluate both sides on the next fresh scan.
+			}
+			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) || blockedHeadings[heading] && errors.Is(err, twinrobot.ErrObservationUnavailable) {
 				blocked.start(time.Now(), localizationBlockedObservationWindow, err.Error(), report)
 			}
 			if errors.Is(err, twinrobot.ErrObservationUnavailable) || errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
@@ -454,6 +515,7 @@ searchLoop:
 		}
 		session.searchMu.Unlock()
 		turn++
+		beforeLook = settledPose.Captured
 		blocked = localizationObservationWindow{}
 		for {
 			if !wait() {
@@ -464,6 +526,14 @@ searchLoop:
 			if state.LookState == 3 || state.Disconnected {
 				message := searchMotionStopMessage(state)
 				if !state.Disconnected && state.MotionRecoveryAllowed {
+					if state.Odometry.Captured.After(beforeLook) {
+						beforeLook = state.Odometry.Captured
+					}
+					direction = 0
+					lastLookStop = message
+					if turn < maxTurns {
+						blocked.start(time.Now(), localizationBlockedObservationWindow, message, report)
+					}
 					recoveringMotion = true
 					cameraCheckedHere = false
 					viewStarted = time.Now()
@@ -474,7 +544,9 @@ searchLoop:
 				return
 			}
 			if state.LookState == 2 && !state.Moving {
-				turnsSinceCamera++
+				if state.Odometry.Captured.After(beforeLook) {
+					beforeLook = state.Odometry.Captured
+				}
 				cameraCheckedHere = false
 				if direction == 0 && (state.LookDirection == 1 || state.LookDirection == -1) {
 					direction = state.LookDirection

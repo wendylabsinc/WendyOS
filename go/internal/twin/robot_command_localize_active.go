@@ -86,14 +86,9 @@ func (r *ownedLocalizationRobot) FuseLocalization(seq uint64, input twinrobot.Si
 	return report, err
 }
 func (r *ownedLocalizationRobot) Look(seq uint64, direction int) error {
-	err := r.activeSearchOwner.Look(seq, direction)
-	if err == nil {
-		r.diagnostics.mu.Lock()
-		r.diagnostics.Headings = append(r.diagnostics.Headings, headingDiagnostics{})
-		r.diagnostics.mu.Unlock()
-	}
-	return err
+	return r.activeSearchOwner.Look(seq, direction)
 }
+
 func (r *ownedLocalizationRobot) DiscoveryStep(seq, _ uint64) error {
 	var decision twinrobot.ViewpointDecision
 	err := r.activeSearchOwner.DiscoveryStepWithDiagnostics(seq, &decision)
