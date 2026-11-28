@@ -1003,10 +1003,14 @@ func (c *cameraCapture) handleFrame(frame *videoFrame) error {
 // computeCanonicalTime stamps one frame on the canonical CLOCK_BOOTTIME episode
 // timeline, maintaining the native-clock mapping segments as a side effect.
 //
+// It is the one rule for a frame's canonical time, live or replayed from a
+// pre-roll ring (see writeBufferedFrame): the kernel's capture time where the
+// frame carries one, and the receipt bracket otherwise.
+//
 // The receipt bracket is the one the HUB took when it broadcast the frame
 // (frame.receiptBootNanos), not a fresh read taken here. The hub stamps it once
-// so that every consumer of a frame agrees on it, and the pre-roll replay path
-// already uses it; reading the clock again in the adapter made the capture index
+// so that every consumer of a frame agrees on it, and a replayed frame was
+// received seconds before this call; reading the clock again in the adapter made the capture index
 // and the model-input ledger publish two different receipts for the same
 // sample_id, which is exactly the join those two records exist to support. A
 // zero receipt means the hub's clock read failed (or a unit test drove the
@@ -1149,13 +1153,21 @@ func (c *cameraCapture) writeFrame(frame *videoFrame) error {
 }
 
 // writeBufferedFrame replays one frame from an armed campaign's standby ring.
-// Unlike a live frame it is stamped with the bracketed CLOCK_BOOTTIME receipt
-// the hub took when it broadcast the frame (frame.receiptBootNanos), not a
-// fresh receipt: the frame was captured seconds before this replay, so its real
-// capture time is the only honest canonical time, and it lands at a negative
-// episode offset. The native-monotonic refinement live capture applies is not
-// available retroactively, so the receipt bracket is the canonical mapping,
-// exactly as the sensor path reports the same frames to a model. The rate cap
+// It is given its canonical time by the rule a live frame is given its by
+// (canonicalTime): the time the kernel captured it where the frame carries
+// one, mapped onto CLOCK_BOOTTIME, and otherwise the bracketed receipt the hub
+// took when it broadcast the frame, never a fresh one. So it lands at a
+// negative episode offset, and the difference between a record's canonical and
+// native times is the same before the trigger and after it. A replayed frame
+// used to be given its receipt whatever it carried, which for a camera whose
+// frames reach the agent a frame interval after their capture put the pre-roll
+// that interval later than the live frames behind it, and the index stepped
+// backwards where the two met.
+//
+// The mapping is sampled at the replay, after the frames were captured. It is
+// the offset between CLOCK_MONOTONIC and CLOCK_BOOTTIME, which moves only when
+// the device suspends, and a mapped time more than a few seconds from the
+// frame's receipt is not promoted (see computeCanonicalTime). The rate cap
 // never applies to pre-roll: the ring's byte and window bounds already bound it.
 func (c *cameraCapture) writeBufferedFrame(bf bufferedCameraFrame) error {
 	frame := bf.frame
@@ -1163,18 +1175,11 @@ func (c *cameraCapture) writeBufferedFrame(bf bufferedCameraFrame) error {
 		c.refuseCodec(frame.codec)
 		return nil
 	}
-	if c.observedDomains == nil {
-		c.observedDomains = make(map[string]bool)
+	canonical, uncertainty, mappingID, receipt, err := c.canonicalTime(frame)
+	if err != nil {
+		return err
 	}
-	c.observedDomains[frame.nativeClock] = true
-	uncertainty := frame.receiptUncertaintyNanos
-	if uncertainty > c.maxCanonicalError {
-		c.maxCanonicalError = uncertainty
-	}
-	if c.indexesSamplesTwice() && frame.sampleID != 0 {
-		c.sampleTimes.keep(frame.sampleID, sampleTime{canonical: frame.receiptBootNanos, uncertainty: uncertainty, receipt: frame.receiptBootNanos, mappingID: "receipt-bracket-v1"})
-	}
-	return c.writeEncodedFrame(c.streamFor(frame), frame, frame.receiptBootNanos, uncertainty, "receipt-bracket-v1", frame.receiptBootNanos, bf.resetSegment)
+	return c.writeEncodedFrame(c.streamFor(frame), frame, canonical, uncertainty, mappingID, receipt, bf.resetSegment)
 }
 
 // writeEncodedFrame is the shared write core for both live capture and pre-roll

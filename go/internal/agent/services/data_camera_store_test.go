@@ -1150,12 +1150,17 @@ func stopRecording(t *testing.T, capture runningDataCapture, dir string, wantInd
 }
 
 // assertBeforeTheTrigger checks that every record of a codec sits before the
-// trigger at its frame's own receipt.
+// trigger, timed as a live frame is: at its frame's capture time where the
+// kernel stamped one, and at its receipt otherwise.
 func assertBeforeTheTrigger(t *testing.T, r storeRecording, codec string) {
 	t.Helper()
 	for i, record := range r.recordsOf(t, codec) {
-		if record.CanonicalEpisodeNanos >= 0 || record.MappingSegment != "receipt-bracket-v1" {
-			t.Errorf("%s record %d sits at %dns under %s, want a receipt before the trigger", codec, i, record.CanonicalEpisodeNanos, record.MappingSegment)
+		want := "receipt-bracket-v1"
+		if record.NativeClockDomain == "CLOCK_MONOTONIC_V4L2" {
+			want = "monotonic-boottime-1"
+		}
+		if record.CanonicalEpisodeNanos >= 0 || record.MappingSegment != want {
+			t.Errorf("%s record %d sits at %dns under %s, want before the trigger under %s", codec, i, record.CanonicalEpisodeNanos, record.MappingSegment, want)
 		}
 	}
 }
