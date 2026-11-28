@@ -46,7 +46,7 @@ func (s *mcpServer) registerRobotTools(srv *server.MCPServer) {
 		mcpgo.WithString("query", mcpgo.Description("For find_active: one printable object description, 1 to 160 characters.")),
 		mcpgo.WithString("model", mcpgo.Description("For find_active: optional installed local vision model; omit for automatic selection.")),
 		mcpgo.WithString("evidence_id", mcpgo.Description("For go_to_object: opaque evidence_id from a navigable robot_find_object result. Never invent it.")),
-		mcpgo.WithString("destination", mcpgo.Description("For go_to: a name from destinations or recognized_places. For remember: name for the current map position. For localize or localize_active: optional saved room name; omit only when the room can be selected unambiguously.")))
+		mcpgo.WithString("destination", mcpgo.Description("For go_to: a name from destinations or recognized_places. For remember: name for the current map position. For localize or localize_active: optional saved room name or ID; omit only when the room can be selected unambiguously.")))
 }
 
 func (s *mcpServer) handleRobotTool(ctx context.Context, req mcpgo.CallToolRequest) (result *mcpgo.CallToolResult, resultErr error) {

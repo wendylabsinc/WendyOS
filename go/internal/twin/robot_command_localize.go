@@ -28,6 +28,10 @@ func (s *Server) localizationRoom(name string) (Room, error) {
 			continue
 		}
 		if name != "" {
+			if strings.EqualFold(room.Site.ID, name) {
+				candidates = []Room{room}
+				break
+			}
 			if strings.EqualFold(strings.TrimSpace(room.Site.Name), name) {
 				candidates = append(candidates, room)
 			}
@@ -44,9 +48,9 @@ func (s *Server) localizationRoom(name string) (Room, error) {
 	if len(candidates) > 1 {
 		names := make([]string, 0, len(candidates))
 		for _, room := range candidates {
-			names = append(names, room.Site.Name)
+			names = append(names, fmt.Sprintf("%s (%s)", room.Site.Name, room.Site.ID))
 		}
-		return Room{}, fmt.Errorf("more than one saved room matches; specify one exact room name: %s", strings.Join(names, ", "))
+		return Room{}, fmt.Errorf("more than one saved room matches; specify one room name or ID: %s", strings.Join(names, ", "))
 	}
 	room, err := s.Store.Frame(candidates[0].Site.ID + "/" + candidates[0].Site.ModelRevision)
 	if err != nil {

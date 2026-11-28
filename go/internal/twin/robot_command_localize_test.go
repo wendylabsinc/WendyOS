@@ -127,3 +127,24 @@ func TestRobotCommandLocalizeSelectsExactNamedRoom(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 }
+
+func TestLocalizeSelectsExactIDWhenRoomNamesMatch(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := saveLocalizeTestRoom(t, store, "Room", true)
+	b := saveLocalizeTestRoom(t, store, "Room", true)
+	server := Server{Store: store}
+	for _, name := range []string{"", "Room"} {
+		if _, err := server.localizationRoom(name); err == nil || !strings.Contains(err.Error(), a.Site.ID) || !strings.Contains(err.Error(), b.Site.ID) {
+			t.Fatalf("ambiguous rooms: %v", err)
+		}
+	}
+	for _, room := range []Room{a, b} {
+		got, err := server.localizationRoom(room.Site.ID)
+		if err != nil || got.Site.ID != room.Site.ID {
+			t.Fatalf("room selection %q: %v", got.Site.ID, err)
+		}
+	}
+}
