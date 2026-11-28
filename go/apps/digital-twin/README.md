@@ -109,7 +109,7 @@ search status reads cannot renew the operator's motion lease. The existing
 600 ms operator watchdog and agent movement expiry remain in force. Restarting
 the service restores room geometry, not live robot handles, alignment or motion.
 Reconnect contributors explicitly. Search jobs allow up to six turns in five minutes.
-Chat localization and object search turn 10 to 60 degrees. With hidden-floor and unobserved-floor allowances enabled, Go2 can turn in place over floor hidden at its initial four-foot stance.
+Chat localization and object search turn 10 to 60 degrees. With both floor allowances enabled and four feet planted, Go2 can turn over its initial floor shadow or a small, enclosed gap beside a foot at a reached viewpoint.
 
 ## Find an object
 

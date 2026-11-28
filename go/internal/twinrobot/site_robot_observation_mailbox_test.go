@@ -138,12 +138,17 @@ func mailboxCloud(t *testing.T, stamp time.Time) *pb.UnitreeTopicMessage {
 	for i := range raw {
 		raw[i] = 255
 	}
+	return voxelCloudPacket(t, stamp, raw, []float64{-2, -2, 0})
+}
+
+func voxelCloudPacket(t *testing.T, stamp time.Time, raw []byte, origin []float64) *pb.UnitreeTopicMessage {
+	t.Helper()
 	compressed := make([]byte, lz4.CompressBlockBound(len(raw)))
 	n, err := lz4.CompressBlock(raw, compressed, nil)
 	if err != nil || n == 0 {
 		t.Fatal("compressing floor fixture", err)
 	}
-	header, err := json.Marshal(map[string]any{"topic": sitenav.CloudTopic, "data": map[string]any{"src_size": len(raw), "origin": []float64{-2, -2, 0}, "resolution": .05, "frame_id": "odom", "stamp": float64(stamp.UnixNano()) / 1e9}})
+	header, err := json.Marshal(map[string]any{"topic": sitenav.CloudTopic, "data": map[string]any{"src_size": len(raw), "origin": origin, "resolution": .05, "frame_id": "odom", "stamp": float64(stamp.UnixNano()) / 1e9}})
 	if err != nil {
 		t.Fatal(err)
 	}

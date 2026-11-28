@@ -129,16 +129,10 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *
 	var startFloor *sitenav.StartingTurnFloor
 	if owner != nil {
 		side, angle, speed = planSearchLook(grid, p, direction)
-		// Freeze the initial occlusion before the first turn. Translation ends
-		// this fallback, even if a later viewpoint has the same floor shadow.
-		if r.allowUnobservedFloor && r.underBodyAllowance && r.discoveryHistory.starts == 0 {
-			if owner.turnFloor == nil && p.Position.Distance(owner.startPosition) <= .01 {
-				owner.turnFloor = r.observed.Grid.StartingTurnFloor(departure)
-			}
-			if side == 0 && owner.turnFloor != nil && r.observed.Grid.PlantedStance(departure) {
-				startFloor = owner.turnFloor
-				side, angle, speed = planSearchLook(r.observed.Grid.WithStartingTurnFloor(startFloor), p, direction)
-			}
+		floor := owner.stationaryTurnFloor(departure)
+		if side == 0 && floor != nil {
+			startFloor = floor
+			side, angle, speed = planSearchLook(r.observed.Grid.WithStartingTurnFloor(floor), p, direction)
 		}
 	} else {
 		side = clearLookDirection(grid, p, direction, angle, speed)

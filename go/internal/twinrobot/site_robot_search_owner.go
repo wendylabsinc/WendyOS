@@ -23,6 +23,7 @@ type LocalizationSearchOwner struct {
 	closed                            bool
 	startPosition                     sitenav.Point
 	turnFloor                         *sitenav.StartingTurnFloor
+	turnViewpoint                     int
 }
 
 func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
@@ -117,6 +118,41 @@ func (o *LocalizationSearchOwner) Status() SiteRobotSnapshot {
 
 func (o *LocalizationSearchOwner) FuseLocalization(logical uint64, input SiteFusionRequest) (SiteFusionReport, error) {
 	return o.robot.fuseLocalizationOwned(logical, input, nil, o)
+}
+
+// Freeze one turn allowance per stationary viewpoint. Failed translations
+// and backtracks do not establish a new viewpoint.
+func (o *LocalizationSearchOwner) stationaryTurnFloor(d *sitenav.Departure) *sitenav.StartingTurnFloor {
+	r := o.robot
+	g, h := r.observed.Grid, r.discoveryHistory
+	if !r.allowUnobservedFloor || !g.PlantedStance(d) {
+		return nil
+	}
+	anchor := o.startPosition
+	viewpoint := 0
+	if h.starts > 0 {
+		viewpoint = len(h.visited) - 1
+		if viewpoint != h.starts || h.blockedApproach != nil {
+			return nil
+		}
+		anchor = h.visited[viewpoint]
+	}
+	if viewpoint != o.turnViewpoint {
+		o.turnFloor = nil
+		o.turnViewpoint = viewpoint
+	}
+	distance := r.observed.Pose.Position.Distance(anchor)
+	if o.turnFloor == nil && distance <= .01 {
+		if viewpoint == 0 {
+			o.turnFloor = g.StartingTurnFloor(d)
+		} else {
+			o.turnFloor = g.ViewpointTurnFloor(d)
+		}
+	}
+	if distance > .08 {
+		return nil
+	}
+	return o.turnFloor
 }
 
 func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
