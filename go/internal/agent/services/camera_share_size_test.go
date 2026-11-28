@@ -1194,3 +1194,83 @@ func TestSharedMode_ARecordingAtTheChosenSizeIsNotRestartedByAnAppDeployedAgainW
 		t.Fatalf("the recording was interrupted: %d captures, restarted %v", fp.count(), hub.wasRestarted())
 	}
 }
+
+// What the share manager knows of containers and cameras after a restart is
+// what the first sync tells it, and the containerd client syncs before the
+// first create (TestCreateCameraSharesSyncsFirstUntilTheShareManagerHasBeenSynced).
+// With that order a record from before the restart holds a camera to its size
+// only when its container still exists and its camera is the one deployed to.
+func TestCreateCameraShares_AfterARestartOnlyALiveRecordOfTheCameraHoldsItsSize(t *testing.T) {
+	stateWith := func(t *testing.T, format string) string {
+		h := newCSHarness(t, csBrio())
+		sfCanDeriveFrames(h.s)
+		h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", []appconfig.Entitlement{szCameraEntitlement(format, "1920x1080")})
+		state, err := os.ReadFile(cameraSharesPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.s.Shutdown()
+		return string(state)
+	}
+	restarted := func(t *testing.T, state string, present csCamera, existing ...string) *csHarness {
+		h := newCSHarness(t, present)
+		sfCanDeriveFrames(h.s)
+		h.loop.aux[255] = "Brio 101"
+		h.writeState(state)
+		h.s.loadCameraShares()
+		var containers []CameraShareContainer
+		for _, id := range existing {
+			containers = append(containers, CameraShareContainer{ID: id})
+		}
+		h.s.SyncCameraShares(context.Background(), containers)
+		h.drainRemovals()
+		return h
+	}
+
+	t.Run("its container was removed while the agent was down", func(t *testing.T) {
+		h := restarted(t, stateWith(t, ""), csBrio(), "cv-b")
+		h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", []appconfig.Entitlement{szCameraEntitlement("", "640x480")})
+		b := h.records("cv-b")
+		if len(b) != 1 || b[0].mode.size() != szSmall || !b[0].sized || b[0].sizeWhy != "" || len(h.records("cv-a")) != 0 {
+			t.Fatalf("cv-b's records = %+v beside %d of cv-a, want its stated 640x480 and nothing of cv-a", b, len(h.records("cv-a")))
+		}
+	})
+
+	t.Run("another camera answers at its path", func(t *testing.T) {
+		other := csCamera{"video0", "C920", []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG}, camera.Identity{Device: csPort("1-2.3"), Index: "0", Name: "C920"}}
+		h := restarted(t, stateWith(t, ""), other, "cv-a", "cv-b")
+		h.s.CreateCameraShares(context.Background(), "cv-b", "sh.wendy.cv-b", nil)
+		b := h.records("cv-b")
+		if len(b) != 1 || b[0].mode != sfPixelsMode || b[0].sized || b[0].sizeWhy != "" {
+			t.Fatalf("cv-b's records on the other camera = %+v, want the size its capture chooses and nothing said", b)
+		}
+	})
+
+	t.Run("its camera came back at another port and path", func(t *testing.T) {
+		moved := csBrio()
+		moved.base, moved.id.Device = "video2", csPort("1-2.4")
+		h := restarted(t, stateWith(t, "native"), moved, "cv-a", "cv-c")
+		fp := installFakeProducers(h.s)
+		h.s.CreateCameraShares(context.Background(), "cv-c", "sh.wendy.cv-c", []appconfig.Entitlement{szCameraEntitlement("native", "")})
+		c := h.records("cv-c")
+		if len(c) != 1 || c[0].mode != szFullModes[appconfig.CameraFormatNative] || !c[0].sized || c[0].sizeWhy != szSharedWith("1920x1080", "cv-a") {
+			t.Fatalf("cv-c's records = %+v, want the size cv-a shares the camera at, and why", c)
+		}
+		node := c[0].io.(*csNode)
+		node.send(t, 1)
+		if !csWaitFor(2*time.Second, func() bool { return fp.count() == 1 }) {
+			t.Fatal("the camera did not start")
+		}
+		if req := fp.request(0); req.GetWidth() != 1920 || req.GetHeight() != 1080 {
+			t.Errorf("the camera was started with %dx%d, want 1920x1080", req.GetWidth(), req.GetHeight())
+		}
+		fp.hub(0).broadcast(sfJPEGFrame(1, 1))
+		if e := node.next(t); e.kind != "frame" {
+			t.Errorf("cv-c's node was written %+v, want the camera's frame", e)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if fp.count() != 1 {
+			t.Errorf("the camera was started %d times, want once", fp.count())
+		}
+	})
+}

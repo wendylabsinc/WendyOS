@@ -2,7 +2,6 @@ package containerd
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -107,13 +106,11 @@ func (c *Client) SyncCameraLoopbacks(ctx context.Context) {
 	}
 	ctx = c.withNamespace(ctx)
 
-	ctrs, err := c.client.Containers(ctx, fmt.Sprintf("labels.%q", labelKeyAppID))
+	infos, complete, err := c.listCameraContainers(ctx)
 	if err != nil {
 		c.logger.Warn("camera loopback sync: listing containers failed", zap.Error(err))
 		return
 	}
-
-	infos, complete := c.cameraInfos(ctx, ctrs)
 
 	if c.cameraLoopbackProvider != nil {
 		if err := c.cameraLoopbackProvider.EnsureCameraNodes(ctx); err != nil {

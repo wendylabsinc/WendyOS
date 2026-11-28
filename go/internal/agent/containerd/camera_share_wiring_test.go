@@ -504,3 +504,84 @@ func TestCameraShareProviderNilVideoService(t *testing.T) {
 	}
 	c.removeCameraShares("app")
 }
+
+// orderedCameraShares records creates and syncs in the order they are made.
+type orderedCameraShares struct {
+	fakeCameraShares
+	mu  sync.Mutex
+	ops []string
+}
+
+func (o *orderedCameraShares) note(op string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ops = append(o.ops, op)
+}
+
+func (o *orderedCameraShares) CreateCameraShares(ctx context.Context, containerID, appID string, entitlements []appconfig.Entitlement) {
+	o.note("create " + containerID)
+	o.fakeCameraShares.CreateCameraShares(ctx, containerID, appID, entitlements)
+}
+
+func (o *orderedCameraShares) SyncCameraShares(ctx context.Context, containers []services.CameraShareContainer) {
+	ids := make([]string, len(containers))
+	for i, c := range containers {
+		ids[i] = c.ID
+	}
+	o.note("sync " + strings.Join(ids, ","))
+	o.fakeCameraShares.SyncCameraShares(ctx, containers)
+}
+
+// The share manager's records from before a restart name containers that may
+// be gone, and only a sync tells it which. A create is therefore never its
+// first word of the containers that exist: while no sync has reached it, as
+// after a startup sync that could not list the containers, the create syncs
+// first, so a container that is gone holds no camera to its size.
+func TestCreateCameraSharesSyncsFirstUntilTheShareManagerHasBeenSynced(t *testing.T) {
+	shared := map[string]string{labelKeyCameraShare: "shared"}
+	fake := &orderedCameraShares{}
+	c := &Client{logger: zap.NewNop()}
+	c.SetCameraShareProvider(fake)
+	listings := 0
+	var listErr error
+	complete := false
+	c.cameraContainers = func(context.Context) ([]containerCameraInfo, bool, error) {
+		listings++
+		return []containerCameraInfo{{name: "cv-b", labels: shared}}, complete, listErr
+	}
+
+	// The listing fails, then misses a container: neither is a sync, and the
+	// create goes ahead.
+	listErr = errors.New("containerd is not ready")
+	c.createCameraShares(context.Background(), "cv-b", "cv-b", shared)
+	listErr = nil
+	c.createCameraShares(context.Background(), "cv-b", "cv-b", shared)
+	if want := []string{"create cv-b", "create cv-b"}; !reflect.DeepEqual(fake.ops, want) || listings != 2 {
+		t.Fatalf("with no usable listing: %v after %d listings, want %v after 2", fake.ops, listings, want)
+	}
+
+	complete = true
+	c.createCameraShares(context.Background(), "cv-b", "cv-b", shared)
+	c.createCameraShares(context.Background(), "cv-b", "cv-b", shared)
+	want := []string{"create cv-b", "create cv-b", "sync cv-b", "create cv-b", "create cv-b"}
+	if !reflect.DeepEqual(fake.ops, want) || listings != 3 {
+		t.Fatalf("ops = %v after %d listings\nwant  %v after 3: one sync before the first create it can precede, and none once synced", fake.ops, listings, want)
+	}
+}
+
+// The startup sync counts: after it a create lists nothing.
+func TestCreateCameraSharesDoesNotSyncAfterAnEarlierSync(t *testing.T) {
+	shared := map[string]string{labelKeyCameraShare: "shared"}
+	fake := &orderedCameraShares{}
+	c := &Client{logger: zap.NewNop()}
+	c.SetCameraShareProvider(fake)
+	c.cameraContainers = func(context.Context) ([]containerCameraInfo, bool, error) {
+		t.Error("a create listed the containers after the share manager was synced")
+		return nil, false, nil
+	}
+	c.syncCameraShares(context.Background(), []containerCameraInfo{{name: "cv-a", labels: shared}}, true)
+	c.createCameraShares(context.Background(), "cv-b", "cv-b", shared)
+	if want := []string{"sync cv-a", "create cv-b"}; !reflect.DeepEqual(fake.ops, want) {
+		t.Fatalf("ops = %v, want %v", fake.ops, want)
+	}
+}

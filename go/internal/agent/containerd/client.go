@@ -145,6 +145,11 @@ type Client struct {
 	// SetCameraShareProvider (camera_share_wiring.go). Nil means no sharing:
 	// every share call is a no-op and camera apps get the real cameras.
 	cameraShareProvider CameraShareProvider
+	// cameraSharesSynced is set once a complete listing of the containers has
+	// reached the share manager (syncCameraShares). cameraContainers replaces
+	// the listing in tests.
+	cameraSharesSynced atomic.Bool
+	cameraContainers   func(context.Context) (infos []containerCameraInfo, complete bool, err error)
 
 	// appServices caches the services map for multi-service apps, keyed by appID.
 	// Populated on CreateContainerWithProgress; used by resolveStopOrder.

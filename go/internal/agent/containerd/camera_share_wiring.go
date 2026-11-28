@@ -2,6 +2,8 @@ package containerd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"go.uber.org/zap"
 
@@ -90,11 +92,43 @@ func cameraShareContainers(infos []containerCameraInfo) []services.CameraShareCo
 	return out
 }
 
+// createCameraShares gives a new container its shares. The share manager's
+// records from before an agent restart name containers that may be gone, and
+// only a sync tells it which: a create that came first would have a camera
+// held to the size of a container that no longer exists. The agent syncs when
+// it starts; while no complete listing has reached the share manager, as
+// after a startup sync that could not read the containers, the create syncs
+// first.
 func (c *Client) createCameraShares(ctx context.Context, containerID, appID string, labels map[string]string) {
 	if c.cameraShareProvider == nil {
 		return
 	}
+	if !c.cameraSharesSynced.Load() {
+		ctx := c.withNamespace(ctx)
+		if infos, complete, err := c.listCameraContainers(ctx); err != nil {
+			c.logger.Warn("camera share sync before a create: listing containers failed", zap.Error(err))
+		} else {
+			c.syncCameraShares(ctx, infos, complete)
+		}
+	}
 	c.cameraShareProvider.CreateCameraShares(ctx, containerID, appID, parseEntitlementsFromAnnotations(labels))
+}
+
+// listCameraContainers lists the Wendy-managed containers as the camera syncs
+// read them. complete is false when one that still exists could not be read.
+func (c *Client) listCameraContainers(ctx context.Context) (infos []containerCameraInfo, complete bool, err error) {
+	if c.cameraContainers != nil {
+		return c.cameraContainers(ctx)
+	}
+	if c.client == nil {
+		return nil, false, errors.New("no containerd client")
+	}
+	ctrs, err := c.client.Containers(ctx, fmt.Sprintf("labels.%q", labelKeyAppID))
+	if err != nil {
+		return nil, false, err
+	}
+	infos, complete = c.cameraInfos(ctx, ctrs)
+	return infos, complete, nil
 }
 
 // coverCameraShares covers a sharing container's cameras in its new task,
@@ -141,4 +175,5 @@ func (c *Client) syncCameraShares(ctx context.Context, infos []containerCameraIn
 		return
 	}
 	c.cameraShareProvider.SyncCameraShares(ctx, cameraShareContainers(infos))
+	c.cameraSharesSynced.Store(true)
 }
