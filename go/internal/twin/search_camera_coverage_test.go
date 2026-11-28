@@ -35,17 +35,17 @@ func TestLocalizationCameraCoversLaterViews(t *testing.T) {
 					return report, nil
 				}
 				var checks []view
-				camera := func(context.Context) *sitenav.VisualHint {
+				camera := func(context.Context, time.Time) (*sitenav.VisualHint, bool) {
 					v := view{robot.turns, robot.moves}
 					checks = append(checks, v)
 					if tc.recognizes != nil && tc.recognizes(v) {
-						return &sitenav.VisualHint{Inliers: 30}
+						return &sitenav.VisualHint{Inliers: 30}, true
 					}
-					return nil
+					return nil, true
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 				defer cancel()
-				input := twinrobot.SiteFusionRequest{Explore: true, Visual: camera(ctx)}
+				input := twinrobot.SiteFusionRequest{Explore: true}
 				(&Server{}).searchWithCamera(ctx, cancel, session, 1, input, camera)
 
 				if len(checks) > 4 {
@@ -78,19 +78,22 @@ func TestFinalViewAllowsTimeForFreshCameraEvidence(t *testing.T) {
 			return twinrobot.SiteFusionReport{Message: "Only parallel wall directions match."}, nil
 		}
 		calls := 0
-		camera := func(ctx context.Context) *sitenav.VisualHint {
+		camera := func(ctx context.Context, _ time.Time) (*sitenav.VisualHint, bool) {
 			calls++
+			if r.turns == 0 {
+				return nil, true
+			}
 			select {
 			case <-time.After(12 * time.Second):
-				return &sitenav.VisualHint{Inliers: 30}
+				return &sitenav.VisualHint{Inliers: 30}, true
 			case <-ctx.Done():
-				return nil
+				return nil, true
 			}
 		}
 		session := &robotSession{robot: r, searchRoot: 1}
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		(&Server{}).searchWithCamera(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true}, camera)
-		if calls != 1 || session.searchState != "complete" || r.moves != 3 || r.turns != 5 {
+		if calls != 2 || session.searchState != "complete" || r.moves != 3 || r.turns != 5 {
 			t.Fatalf("camera calls %d, search %s, moves %d, turns %d", calls, session.searchState, r.moves, r.turns)
 		}
 	})

@@ -98,7 +98,7 @@ func (s *Server) search(ctx context.Context, cancel context.CancelFunc, session 
 	s.searchWithCamera(ctx, cancel, session, root, input, nil)
 }
 
-func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest, recheckCamera func(context.Context) *sitenav.VisualHint) {
+func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest, camera func(context.Context, time.Time) (*sitenav.VisualHint, bool)) {
 	defer cancel()
 	sequence := root
 	direction := 0
@@ -190,11 +190,13 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 	var finalView, blocked localizationObservationWindow
 	// Keep one camera check for a later translation or two completed scan turns.
 	// Early views can all face the same wall, even if the search later sees a doorway.
-	cameraRetries := 3
+	const maxCameraChecks = 4
+	cameraChecksLeft := maxCameraChecks
+	viewStarted := time.Now()
 	turnsSinceCamera := 0
 	translatedSinceCamera := false
 	retriedBlockedView := false
-	cameraUsedHere := false
+	cameraCheckedHere := false
 	blockedFailure := func() string {
 		return fmt.Sprintf("No clear viewpoint became available. %s. Reposition Go2 on clear floor facing a mapped corner or doorway, then retry. %s", strings.TrimSuffix(blocked.reason, "."), details())
 	}
@@ -247,7 +249,9 @@ searchLoop:
 		var err error
 		// A new packet can clear a movement preflight without changing the wall
 		// evidence. Recheck clearance below even when registration can be skipped.
-		if !blocked.deadline.IsZero() && input.Visual == nil && lastReport != nil && !lastReport.WaitingForObservations && revision != 0 && revision == lastReport.ObservationRevision {
+		reuseGeometry := !blocked.deadline.IsZero() || cameraCheckedHere
+		if reuseGeometry && input.Visual == nil && lastReport != nil && !lastReport.VisualUsed &&
+			!lastReport.WaitingForObservations && revision != 0 && revision == lastReport.ObservationRevision {
 			report = *lastReport
 		} else {
 			sequence++
@@ -258,7 +262,7 @@ searchLoop:
 			finalView.observe(time.Now(), report)
 		}
 		// Each verified camera pair belongs to one settled pose and fusion call.
-		cameraUsedHere = cameraUsedHere || report.VisualUsed
+		cameraCheckedHere = cameraCheckedHere || report.VisualUsed
 		input.Visual = nil
 		if err != nil {
 			lastMatchIssue = err.Error()
@@ -313,16 +317,16 @@ searchLoop:
 		}
 		// Use LiDAR alone first at each new viewpoint. Only an unresolved match
 		// warrants another camera pair. Never carry an old hint across motion.
-		blockedRetry := !blocked.deadline.IsZero() && !retriedBlockedView && !cameraUsedHere
+		blockedRetry := !blocked.deadline.IsZero() && !retriedBlockedView
 		newView := translatedSinceCamera || turnsSinceCamera > 0
 		plausibleView := newView && slices.ContainsFunc(report.Tracking.Fits, func(fit sitenav.RegistrationFit) bool { return fit.Plausible || fit.Valid })
-		earlyRetry := cameraRetries > 1 && (plausibleView || blockedRetry)
-		reservedRetry := cameraRetries == 1 && plausibleView && (translatedSinceCamera || turnsSinceCamera >= 2)
+		earlyRetry := cameraChecksLeft > 1 && (plausibleView || blockedRetry)
+		reservedRetry := cameraChecksLeft == 1 && plausibleView && (translatedSinceCamera || turnsSinceCamera >= 2)
 		// An unused camera check at the last distinct viewpoint can resolve
 		// parallel walls even when LiDAR has no plausible fit of its own.
-		finalCameraCheck := turn == maxTurns && newView && cameraRetries > 0 && !cameraUsedHere
-		if recheckCamera != nil && err == nil && (earlyRetry || reservedRetry || finalCameraCheck) {
-			cameraRetries--
+		finalCameraCheck := turn == maxTurns && newView && cameraChecksLeft > 0
+		if camera != nil && err == nil && !cameraCheckedHere && (cameraChecksLeft == maxCameraChecks || earlyRetry || reservedRetry || finalCameraCheck) {
+			cameraChecksLeft--
 			turnsSinceCamera = 0
 			translatedSinceCamera = false
 			if blockedRetry {
@@ -333,7 +337,12 @@ searchLoop:
 				deadline = blocked.deadline
 			}
 			attempt, end := context.WithDeadline(ctx, deadline)
-			input.Visual = recheckCamera(attempt)
+			var canRetry bool
+			input.Visual, canRetry = camera(attempt, viewStarted)
+			cameraCheckedHere = true
+			if !canRetry {
+				camera = nil
+			}
 			end()
 			if input.Visual != nil && !finalView.deadline.IsZero() {
 				finalView.deadline = time.Now().Add(finalView.window)
@@ -392,6 +401,8 @@ searchLoop:
 							blockedHeadings[turn] = true
 							blockedReason = message
 							recoveringMotion = true
+							cameraCheckedHere = false
+							viewStarted = time.Now()
 							awaitObservations(turn, message, true)
 							continue searchLoop
 						}
@@ -401,11 +412,12 @@ searchLoop:
 					if state.DiscoveryState == 2 && !state.Moving {
 						finalView = localizationObservationWindow{} // assess the newly reached viewpoint
 						translatedSinceCamera = true
-						cameraUsedHere = false
+						cameraCheckedHere = false
 						break
 					}
 				}
-				settledAfter = time.Now().Add(time.Second)
+				viewStarted = time.Now()
+				settledAfter = viewStarted.Add(time.Second)
 				phase("settling")
 				continue // match the translated view before turning again
 			}
@@ -453,6 +465,8 @@ searchLoop:
 				message := searchMotionStopMessage(state)
 				if !state.Disconnected && state.MotionRecoveryAllowed {
 					recoveringMotion = true
+					cameraCheckedHere = false
+					viewStarted = time.Now()
 					awaitObservations(turn, message, true)
 					continue searchLoop
 				}
@@ -461,11 +475,12 @@ searchLoop:
 			}
 			if state.LookState == 2 && !state.Moving {
 				turnsSinceCamera++
-				cameraUsedHere = false
+				cameraCheckedHere = false
 				if direction == 0 && (state.LookDirection == 1 || state.LookDirection == -1) {
 					direction = state.LookDirection
 				}
-				settledAfter = time.Now().Add(time.Second)
+				viewStarted = time.Now()
+				settledAfter = viewStarted.Add(time.Second)
 				break
 			}
 		}

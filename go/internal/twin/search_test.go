@@ -474,3 +474,36 @@ func TestLocalizationKeepsGatheringAtFinalView(t *testing.T) {
 		})
 	}
 }
+
+func TestCameraFallbackFollowsCompletedLidarMatch(t *testing.T) {
+	for _, scenario := range []string{"unique", "ambiguous", "waiting"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				robot := &searchRobot{ready: true}
+				ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+				session := &robotSession{robot: robot, searchRoot: 1}
+				robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+					switch {
+					case scenario == "waiting":
+						return twinrobot.SiteFusionReport{WaitingForObservations: true}, nil
+					case scenario == "unique" || robot.visuals[len(robot.visuals)-1] != nil:
+						return twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: 1}}}, nil
+					}
+					return twinrobot.SiteFusionReport{Message: "Several room positions fit."}, nil
+				}
+				attempts := 0
+				camera := func(context.Context, time.Time) (*sitenav.VisualHint, bool) {
+					attempts++
+					if len(robot.visuals) != 1 || robot.visuals[0] != nil {
+						t.Fatal("camera preceded the LiDAR-only registration")
+					}
+					return &sitenav.VisualHint{Inliers: 20}, true
+				}
+				(&Server{}).searchWithCamera(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true}, camera)
+				if (attempts == 1) != (scenario == "ambiguous") || robot.moves != 0 || robot.turns != 0 || (session.searchState == "complete") != (scenario != "waiting") {
+					t.Fatalf("attempts %d, state %s, moves %d, turns %d", attempts, session.searchState, robot.moves, robot.turns)
+				}
+			})
+		})
+	}
+}

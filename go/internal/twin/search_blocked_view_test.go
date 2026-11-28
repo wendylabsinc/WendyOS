@@ -60,12 +60,12 @@ func TestBlockedLocalizationRecovery(t *testing.T) {
 					return report, nil
 				}
 				calls := 0
-				camera := func(ctx context.Context) *sitenav.VisualHint {
+				camera := func(ctx context.Context, _ time.Time) (*sitenav.VisualHint, bool) {
 					calls++
 					if scenario == "camera" {
-						return &sitenav.VisualHint{Inliers: 20}
+						return &sitenav.VisualHint{Inliers: 20}, true
 					}
-					return nil
+					return nil, true
 				}
 				budget := 5 * time.Minute
 				if scenario == "cap" {
@@ -104,7 +104,11 @@ func TestBlockedLocalizationCancelDuringCameraRetry(t *testing.T) {
 		r := blockedViewRobot{&searchRobot{ready: true, matchAfter: -1, discoveryBlocked: true}}
 		session := &robotSession{robot: r, searchRoot: 1}
 		ctx, cancel := context.WithCancel(context.Background())
-		camera := func(attempt context.Context) *sitenav.VisualHint { cancel(); <-attempt.Done(); return nil }
+		camera := func(attempt context.Context, _ time.Time) (*sitenav.VisualHint, bool) {
+			cancel()
+			<-attempt.Done()
+			return nil, false
+		}
 		(&Server{}).searchWithCamera(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true}, camera)
 		if !errors.Is(ctx.Err(), context.Canceled) || r.stopped == 0 || r.moves != 0 || session.searchState != "failed" {
 			t.Fatalf("camera retry outlived cancellation: %s", session.searchMessage)

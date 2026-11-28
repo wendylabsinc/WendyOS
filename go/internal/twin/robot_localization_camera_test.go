@@ -100,7 +100,7 @@ func TestLocalizationCameraNeedsTwoFreshVerifiedFrames(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		v, _ := s.matchLocalizationCamera(context.Background(), session, q, frame, owner)
+		v, _ := s.matchLocalizationCamera(context.Background(), session, q, frame, owner, time.Now())
 		r := result{hint: v != nil}
 		if v != nil {
 			r.at = v.At
@@ -168,7 +168,10 @@ func TestLocalizationCameraRejectsDisagreementBetweenGoodSolves(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			got := make(chan bool, 1)
-			go func() { hint, _ := s.matchLocalizationCamera(ctx, session, q, frame, owner); got <- hint != nil }()
+			go func() {
+				hint, _ := s.matchLocalizationCamera(ctx, session, q, frame, owner, time.Now())
+				got <- hint != nil
+			}()
 			job, first := waitCameraDemand(t, session, "")
 			submitCameraTestFrame(job, time.Now())
 			waitCameraDemand(t, session, first)
@@ -196,7 +199,7 @@ func TestLocalizationCameraFailsClosedAfterMovementDuringSolve(t *testing.T) {
 	}
 	done := make(chan bool, 1)
 	go func() {
-		hint, _ := s.matchLocalizationCamera(context.Background(), session, q, frame, owner)
+		hint, _ := s.matchLocalizationCamera(context.Background(), session, q, frame, owner, time.Now())
 		done <- hint != nil
 	}()
 	job, _ := waitCameraDemand(t, session, "")
@@ -234,7 +237,7 @@ func TestLocalizationCameraFailureKeepsExactReasonForLiDARFallback(t *testing.T)
 			defer cancel()
 			done := make(chan bool, 1)
 			go func() {
-				hint, received := s.matchLocalizationCamera(ctx, session, q, frame, owner)
+				hint, received := s.matchLocalizationCamera(ctx, session, q, frame, owner, time.Now())
 				if received != (mode == "worker-failure") {
 					t.Errorf("wrong camera retry eligibility for %s: %t", mode, received)
 				}
@@ -382,7 +385,7 @@ func TestLocalizationCameraHintRejectsInsufficientFusionEvidence(t *testing.T) {
 func TestGo2CameraMissingFirstFrameCanRetryAtNewView(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, session, owner, q, frame := cameraLocalizationFixture(t)
-		hint, retry := s.matchLocalizationCamera(t.Context(), session, q, frame, owner)
+		hint, retry := s.matchLocalizationCamera(t.Context(), session, q, frame, owner, time.Now())
 		progress := localizationCameraProgress(session, q.RequestID)
 		if hint != nil || !retry || !strings.Contains(progress.Message, "fresh camera frame did not arrive") {
 			t.Fatalf("hint=%v retry=%t progress=%+v", hint, retry, progress)

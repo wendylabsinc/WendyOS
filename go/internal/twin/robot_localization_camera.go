@@ -67,13 +67,8 @@ func (s *Server) cameraLocalizationProgress(session *robotSession, job *localiza
 	updateActiveReceipt(session, job.request, twinrobot.CommandResult{State: "running", Message: message, Snapshot: session.robot.Status(), LocalizationCamera: &copy})
 }
 
-// The camera result supports the LiDAR matcher. A usable reference map and
-// a fresh viewpoint make another bounded frame request worthwhile.
-func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSession, q robotCommandRequest, frame string, owner activeSearchOwner) (*sitenav.VisualHint, bool) {
-	cameraOwner, ok := owner.(localizationCameraOwner)
-	if !ok {
-		return nil, false
-	}
+// Match fresh camera frames only after registration leaves the position unresolved.
+func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSession, q robotCommandRequest, frame string, cameraOwner localizationCameraOwner, settledAt time.Time) (*sitenav.VisualHint, bool) {
 	job := &localizationCameraJob{ctx: ctx, request: q, owner: cameraOwner, accepted: map[string]bool{}, frames: make(chan localizationCameraFrame, 1)}
 	session.searchMu.Lock()
 	session.localizationCamera = job
@@ -101,7 +96,7 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	}
 	// A missing frame at this pose need not disable the camera at later poses.
 	canRetry = true
-	first, err := s.awaitLocalizationCamera(session, job, "Waiting for a fresh Go2 view to match the room.")
+	first, err := s.awaitLocalizationCamera(session, job, settledAt, "Waiting for a fresh Go2 view to match the room.")
 	if err != nil {
 		return unavailable(err)
 	}
@@ -125,7 +120,7 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 			return unavailable(err)
 		}
 	}
-	second, err := s.awaitLocalizationCamera(session, job, "Waiting for a second fresh Go2 view to verify the room match.")
+	second, err := s.awaitLocalizationCamera(session, job, verifyAfter, "Waiting for a second fresh Go2 view to verify the room match.")
 	if err != nil {
 		return unavailable(err)
 	}
@@ -205,7 +200,19 @@ func localizationCameraHint(result twinvision.Result, captured, now time.Time) (
 	return &sitenav.VisualHint{Position: sitenav.Point{X: body[0], Y: -body[2]}, Yaw: math.Atan2(-t[10], t[8]), At: float64(captured.UnixNano()) / 1e9, Inliers: int(result.Inliers), Residual: result.RMS}, nil
 }
 
-func (s *Server) awaitLocalizationCamera(session *robotSession, job *localizationCameraJob, message string) (localizationCameraFrame, error) {
+func (s *Server) awaitLocalizationCamera(session *robotSession, job *localizationCameraJob, after time.Time, message string) (localizationCameraFrame, error) {
+	if buffered, ok := job.owner.(interface {
+		BufferedLocalizationFrame(time.Time) ([]byte, *twinrobot.SearchCameraView)
+	}); ok {
+		data, view := buffered.BufferedLocalizationFrame(after)
+		if view != nil {
+			gray, err := twinvision.DecodeGo2Keyframe(job.ctx, data)
+			if err == nil && job.owner.CheckSearchCameraView(view) == nil {
+				at := view.CapturedAt()
+				return localizationCameraFrame{frame: twinvision.Frame{Width: 1280, Height: 720, Codec: "H.264", Sequence: uint64(at.UnixNano()), Gray: gray}, view: view, captured: at}, nil
+			}
+		}
+	}
 	job.mu.Lock()
 	job.progress.ViewID = uuid.NewString()
 	job.demandAt = time.Now()

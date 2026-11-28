@@ -1048,7 +1048,7 @@ alternative rejects the suggestion; the cost separation must exceed the larger
 of 0.003 and 18% of the best cost. These are conservative matching heuristics,
 not calibrated probabilities.
 
-Go2's front camera can match the site's visual reference map. Camera calibration
+Go2 matches LiDAR first. If the room position is ambiguous, it checks fresh front-camera frames against the site's visual references. Camera calibration
 and pose must pass the existing reprojection, spatial-spread and lens checks,
 then agree on two distinct fresh frames. The image arrival is paired with recent
 odometry within 150 ms and compensated for intervening motion. The camera is a

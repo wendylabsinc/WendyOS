@@ -170,17 +170,14 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 
 func (s *Server) runActiveLocalization(ctx context.Context, cancel context.CancelFunc, session *robotSession, q robotCommandRequest, root uint64, input twinrobot.SiteFusionRequest, owner activeSearchOwner) {
 	defer cancel()
-	var canRetry bool
-	input.Visual, canRetry = s.matchLocalizationCamera(ctx, session, q, input.Frame, owner)
-	var camera func(context.Context) *sitenav.VisualHint
-	if canRetry {
-		camera = func(attempt context.Context) *sitenav.VisualHint {
-			if !canRetry {
-				return nil
-			}
-			var hint *sitenav.VisualHint
-			hint, canRetry = s.matchLocalizationCamera(attempt, session, q, input.Frame, owner)
-			return hint
+	if source, ok := owner.(interface{ BufferLocalizationVideo() func() }); ok {
+		release := source.BufferLocalizationVideo()
+		defer release()
+	}
+	var camera func(context.Context, time.Time) (*sitenav.VisualHint, bool)
+	if cameraOwner, ok := owner.(localizationCameraOwner); ok {
+		camera = func(attempt context.Context, settledAt time.Time) (*sitenav.VisualHint, bool) {
+			return s.matchLocalizationCamera(attempt, session, q, input.Frame, cameraOwner, settledAt)
 		}
 	}
 	// Search's cancel-on-completion applies only to its loop. Its separate owner
