@@ -91,6 +91,8 @@ type SiteRobot struct {
 	discoveryMove                   *discoveryMove
 	discoveryState                  int
 	discoveryHistory                discoveryHistory
+	approachTrail                   approachTrail
+	lastStopAt                      time.Time
 	lookState                       int
 	lookDirection                   int
 	started, heartbeat              time.Time
@@ -239,8 +241,10 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 		r.lastPosePacket = now
 	}
 	received = received.Add(-r.observed.ClockOffset)
+	previousCapture := r.observed.Pose.Captured
 	err := r.observed.Receive(topic, raw, binary, received, now)
 	if err == nil && topic == sitenav.PoseTopic {
+		r.observeApproachLocked(previousCapture)
 		r.poseHistory = append(r.poseHistory, r.observed.Pose)
 		if len(r.poseHistory) > 128 {
 			r.poseHistory = r.poseHistory[len(r.poseHistory)-128:]
@@ -271,6 +275,7 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 		r.recordObservationFault(topic, err, received, now)
 		if topic == sitenav.PoseTopic && !sitenav.TransientPoseError(err) {
 			r.poseEpoch++
+			r.approachTrail = approachTrail{}
 			r.poseHistory = nil
 			r.fusionTracker = sitenav.PoseTracker{}
 			r.localizations = nil
@@ -500,6 +505,7 @@ func (r *SiteRobot) stopLocked() error {
 		return errors.New(r.message)
 	}
 	r.stopUnconfirmed = false
+	r.lastStopAt = time.Now()
 	return nil
 }
 func (r *SiteRobot) stepLocked(now time.Time) {

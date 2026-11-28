@@ -164,7 +164,8 @@ local. GStreamer must be installed on the computer running the CLI.
 Ollama on the robot gateway's loopback port 11434. This tool returns text and
 bounding-box evidence to chat; it does not send the image to the chat provider.
 In `device-control` chat, “Find a blue chair in the room” checks the current
-view, then can search nearby viewpoints until it sees a match. Add “without
+view, then searches nearby viewpoints. If a turn is blocked, Go2 can back up once
+along its recent approach when LiDAR shows clearance behind it. Add “without
 moving” for a stationary check. An approach requires a request to go to the
 object and a navigable evidence ID. The controller checks current
 pose, LiDAR geometry, and measured floor before accepting the approach.
@@ -178,6 +179,7 @@ Other examples:
 Is my Go2 paired and connected?
 Connect to the Go2 controller.
 Turn 45 degrees left, then walk 1 meter forward.
+Rotate 30 degrees at a time until 180.
 Remember this position as the kitchen.
 Go to the kitchen.
 Stop.

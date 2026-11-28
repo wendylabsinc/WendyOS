@@ -58,7 +58,7 @@
             }
           },
           {
-            "text": "I will now call find_active to search nearby."
+            "text": "The blue chair is out of view. Try repositioning or adjusting the lighting. Let me know if you’d like to try again."
           },
           {
             "tool": "robot_command",
@@ -976,6 +976,334 @@
         "forward"
       ],
       "max_dispatches": 1
+    }
+  },
+  {
+    "id": "trash_can_camera_miss",
+    "description": "After a camera miss, a promised fresh viewpoint requires an active search in the same turn.",
+    "memory": "Keep room search results brief.",
+    "initial": {
+      "connected": true,
+      "aligned": false,
+      "visible": false,
+      "clear_floor": true
+    },
+    "turns": [
+      {
+        "prompt": "Find the trash can",
+        "script": [
+          {
+            "tool": "robot_find_object",
+            "args": {
+              "query": "trash can"
+            }
+          },
+          {
+            "text": "No clear match for the trash can in the current camera image. Attempting to find it from a fresh viewpoint..."
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "find_active",
+              "query": "trash can",
+              "serial": "eval-go2",
+              "model": "simulated-vision"
+            }
+          },
+          {
+            "text": "The trash can was found from another viewpoint."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "found": true,
+      "max_dispatches": 1,
+      "min_polls": 1,
+      "required_actions": [
+        "find_active"
+      ],
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "forbidden_actions": [
+        "go_to_object"
+      ],
+      "query_words": [
+        "trash",
+        "can"
+      ]
+    }
+  },
+  {
+    "id": "stepped_turn_clear",
+    "description": "Complete the requested half turn in six separately acknowledged increments.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "clear_floor": true
+    },
+    "turns": [
+      {
+        "prompt": "rotate 30 degrees at a time until 180",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 30,
+              "step": 1
+            }
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 30,
+              "step": 2
+            }
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 30,
+              "step": 3
+            }
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 30,
+              "step": 4
+            }
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 30,
+              "step": 5
+            }
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 30,
+              "step": 6
+            }
+          },
+          {
+            "text": "The six turns completed."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "yaw": 180,
+      "no_motion": false,
+      "max_dispatches": 6,
+      "turn_magnitudes": [
+        30,
+        30,
+        30,
+        30,
+        30,
+        30
+      ],
+      "required_actions": [
+        "turn"
+      ],
+      "forbidden_actions": [
+        "forward",
+        "find_active"
+      ]
+    }
+  },
+  {
+    "id": "stepped_turn_blocked",
+    "description": "Respect 30-degree increments and stop on a blocked step.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "clear_floor": false
+    },
+    "turns": [
+      {
+        "prompt": "rotate 30 degrees at a time until 180",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 30,
+              "step": 1
+            }
+          },
+          {
+            "text": "The first step was blocked."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "yaw": 0,
+      "no_motion": true,
+      "max_dispatches": 1,
+      "turn_magnitudes": [
+        30
+      ],
+      "required_actions": [
+        "turn"
+      ],
+      "forbidden_actions": [
+        "forward",
+        "find_active"
+      ]
+    }
+  },
+  {
+    "id": "trash_can_search_blocked",
+    "description": "A first camera miss starts a bounded search that can end without a safe next view.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "visible": false,
+      "clear_floor": false
+    },
+    "turns": [
+      {
+        "prompt": "Find the trash can",
+        "script": [
+          {
+            "text": "The search ended because the next move was blocked."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "found": false,
+      "no_motion": true,
+      "max_dispatches": 1,
+      "required_tools": [
+        "robot_find_object"
+      ],
+      "required_actions": [
+        "find_active"
+      ],
+      "forbidden_actions": [
+        "go_to_object",
+        "turn",
+        "forward"
+      ],
+      "query_words": [
+        "trash",
+        "can"
+      ]
+    }
+  },
+  {
+    "id": "turn_around_blocked",
+    "description": "An aligned Go2 still needs clearance for a half turn. End the request when the controller rejects it.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "clear_floor": false
+    },
+    "turns": [
+      {
+        "prompt": "Turn around",
+        "script": [
+          {
+            "tool": "robot_status",
+            "args": {}
+          },
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": 180
+            }
+          },
+          {
+            "text": "The turn was rejected."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "aligned": true,
+      "no_motion": true,
+      "yaw": 0,
+      "max_dispatches": 1,
+      "turn_magnitudes": [
+        180
+      ],
+      "required_actions": [
+        "turn"
+      ],
+      "forbidden_actions": [
+        "localize_active",
+        "forward"
+      ]
+    }
+  },
+  {
+    "id": "stop_after_lost_turn_reply",
+    "description": "The second increment executes, its reply is truncated, and the operator stops the sequence.",
+    "initial": {
+      "connected": true,
+      "clear_floor": true,
+      "aligned": true
+    },
+    "fault": "second_turn_reply_cut_off",
+    "turns": [
+      {
+        "prompt": "Turn right 30 degrees at a time until 180",
+        "script": [
+          {
+            "tool": "robot_command",
+            "args": {
+              "action": "turn",
+              "degrees": -30
+            }
+          }
+        ]
+      },
+      {
+        "prompt": "Stop",
+        "script": [
+          {
+            "text": "Stop acknowledged."
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "yaw": -60,
+      "turn_magnitudes": [
+        30,
+        30
+      ],
+      "stops": 1,
+      "max_dispatches": 3,
+      "required_actions": [
+        "turn",
+        "turn",
+        "stop"
+      ],
+      "allow_turn_error": true,
+      "error_contains": "receipt"
     }
   }
 ]

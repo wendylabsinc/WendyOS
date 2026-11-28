@@ -176,26 +176,36 @@ func (g Grid) SweepWithMargin(a, b Point, yaw, margin float64) bool {
 	return g.sweptCells(a, b, yaw, margin, func(c Cell) bool { return g.Floor[c] && !g.obstacleOverlaps(c, a, b, yaw, margin) })
 }
 
-// NearestMissingFloorInSweep explains a rejected sweep using exactly the same
-// occupied cells as its clearance check. It does not fill cells or authorize
-// motion. Call only after SweepWithMargin has rejected the path.
-func (g Grid) NearestMissingFloorInSweep(a, b Point, yaw, margin float64) (Point, bool) {
+// CheckTranslation checks obstacles throughout the padded sweep. A straight
+// forward leg can restrict required floor observations to the area its body
+// can reach. The predicate receives the center of each missing floor cell.
+func (g Grid) CheckTranslation(a, b Point, yaw, margin float64, requiresFloor func(Point) bool) (clear bool, gap *Point) {
 	if !finite(margin) || margin < 0 || margin > 1 {
-		return Point{}, false
+		return false, nil
 	}
-	closest := Point{}
-	found := false
+	blocked := false
 	distance := math.Inf(1)
-	g.sweptCells(a, b, yaw, margin, func(c Cell) bool {
+	valid := g.sweptCells(a, b, yaw, margin, func(c Cell) bool {
+		blocked = blocked || g.obstacleOverlaps(c, a, b, yaw, margin)
 		if !g.Floor[c] {
 			p := center(c)
-			if d := a.Distance(p); d < distance {
-				closest, found, distance = p, true, d
+			if (requiresFloor == nil || requiresFloor(p)) && a.Distance(p) < distance {
+				distance = a.Distance(p)
+				gap = &p
 			}
 		}
 		return true
 	})
-	return closest, found
+	return valid && !blocked && gap == nil, gap
+}
+
+// NearestMissingFloorInSweep reports the closest missing floor cell in the full sweep.
+func (g Grid) NearestMissingFloorInSweep(a, b Point, yaw, margin float64) (Point, bool) {
+	_, gap := g.CheckTranslation(a, b, yaw, margin, nil)
+	if gap == nil {
+		return Point{}, false
+	}
+	return *gap, true
 }
 
 // Turn checks the shortest in-place turn used by the controller. Padding bounds

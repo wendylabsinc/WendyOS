@@ -98,6 +98,10 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	e.messages = append(e.messages, Message{Role: "user", Content: prompt})
 	turnStart := len(e.messages) - 1
 	localizationNudges := 0
+	var stepped *steppedRobotTurn
+	if e.robotControlMode {
+		stepped = requestedSteppedTurn(prompt)
+	}
 	var objectSearch *robotFindWorkflow
 	query, navigate := requestedObjectGoal(prompt)
 	if query != "" && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
@@ -106,12 +110,14 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	// With saved context the model decides whether movement is permitted.
 	// Give it the actual next tool and bound arguments after a verified miss.
 	var searchAdvice *robotFindWorkflow
+	searchReminderSent := false
 	if query != "" && !navigate && objectSearch == nil && e.allowAutomaticObjectSearch && automaticObjectSearchHistory(e.messages[:turnStart]) {
 		searchAdvice = &robotFindWorkflow{query: query}
 	}
 	memoryWarned := false
 	lastFailedTool, consecutiveFailures := "", 0
-	for round := 0; round < e.maxRounds; round++ {
+	roundLimit := e.maxRounds
+	for round := 0; round < roundLimit; round++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -133,12 +139,19 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		if e.memory != nil {
 			messages = e.refreshMemoryHistory(ctx, messages)
 		}
+		var searchHint string
 		if e.MemoryEnabled() {
-			var recallErr error
-			messages, recallErr = e.recallMemory(ctx, prompt, messages)
+			notes, recallErr := e.memory.store.Search(ctx, prompt, "", 8)
 			if recallErr != nil && !memoryWarned {
 				emit(Event{Type: "memory", Text: "Could not recall notes: " + recallErr.Error()})
 				memoryWarned = true
+			}
+			messages = withRecalledMemory(messages, notes)
+			if recallErr == nil {
+				searchHint = searchAdvice.searchHint(byName, notes)
+				if searchHint != "" {
+					messages = append(messages, Message{Role: "system", Content: searchHint})
+				}
 			}
 		}
 		var message Message
@@ -148,6 +161,16 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		forced, workflowErr := objectSearch.nextCall(available, round)
 		if workflowErr != nil {
 			return workflowErr
+		}
+		if stepped != nil {
+			if round == 0 {
+				if status, ok := byName["robot_status"]; ok && !status.RequiresApproval {
+					forced = &ToolCall{Name: "robot_status", Arguments: json.RawMessage("{}")}
+				}
+			} else if stepped.completed > 0 {
+				next := stepped.next()
+				forced = &next
+			}
 		}
 		if forced == nil {
 			forced = e.robotEvidenceCall(prompt, available, round)
@@ -188,6 +211,11 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		} else if streamed.Len() == 0 {
 			emit(Event{Type: "text", Text: message.Content})
 		}
+		if stepped != nil {
+			if err := stepped.bind(message.ToolCalls); err != nil {
+				return err
+			}
+		}
 		validation := make([]error, len(message.ToolCalls))
 		seenIDs := make(map[string]bool)
 		for _, previous := range e.messages {
@@ -222,12 +250,12 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		e.messages = append(e.messages, message)
 		if len(message.ToolCalls) == 0 {
-			if searchAdvice != nil && searchAdvice.queued != nil && activeSearchPromise.MatchString(message.Content) {
-				if _, offered := byName["robot_command"]; offered {
-					e.messages = append(e.messages, Message{Role: "system", Content: "The active object search you just announced has not started. If authorized under the current instructions, execute the tool call rather than describing it: robot_command " + string(searchAdvice.queued.Arguments) + ". If movement is restricted, say that only the current camera view was checked."})
-					searchAdvice = nil
-					continue
+			if searchHint != "" && (activeSearchPromise.MatchString(message.Content) || deferredObjectSearch.MatchString(message.Content)) {
+				if searchReminderSent {
+					return errors.New("only the current camera view was checked; the model did not start the active search")
 				}
+				searchReminderSent = true
+				continue
 			}
 			if e.robotControlMode && needsLocalizationContinuation(e.messages[turnStart:], message.Content) {
 				if localizationNudges >= 2 {
@@ -259,6 +287,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			case terminalAnswer != "":
 				result = "Tool was not executed because the requested search is complete."
 			case validation[i] != nil:
+				if stepped != nil {
+					turnErr = validation[i]
+				}
 				callFailure = validation[i]
 				result = "Tool error: " + validation[i].Error()
 			default:
@@ -274,6 +305,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					turnErr = ctx.Err()
 					result = "Tool was not executed because the turn was canceled."
 				case !allowed:
+					if stepped != nil {
+						terminalAnswer = "The stepped turn stopped because approval was declined."
+					}
 					searchAdvice = nil
 					result = "User denied permission. Tool was not executed; do not retry this action without new user instructions."
 				default:
@@ -288,6 +322,13 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					result = output.Text
 					if toolErr == nil {
 						images, toolErr = validateImages(output.Images)
+					}
+					if stepped != nil && ctx.Err() == nil {
+						if toolErr == nil {
+							terminalAnswer, turnErr = stepped.observe(call, output)
+						} else {
+							turnErr = toolErr
+						}
 					}
 					if ctx.Err() == nil {
 						if workflowErr := objectSearch.observeResult(call, output, toolErr); workflowErr != nil {
@@ -355,6 +396,10 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		// Every announced tool call now has a result, including on cancellation.
 		if turnErr != nil {
 			return turnErr
+		}
+		if stepped != nil && forced != nil && forced.Name == "robot_command" && terminalAnswer == "" {
+			// Verified repeats are bounded by the requested angle and use no model round.
+			roundLimit++
 		}
 		if terminalAnswer != "" {
 			e.messages = append(e.messages, Message{Role: "assistant", Content: terminalAnswer})

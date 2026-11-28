@@ -120,7 +120,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if session == nil {
-		message := "No robot observations are active. Use action connect to inspect the robot."
+		message := "No robot observations are active. To inspect this robot, call robot_command with action connect. For a localization request, call the localization action directly."
 		if q.Action == "go_to_object" {
 			message = "Object evidence is missing; find the object again before approaching."
 		}

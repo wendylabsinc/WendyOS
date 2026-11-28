@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -53,6 +55,56 @@ func TestCommandTurnCompletionAndCancellation(t *testing.T) {
 					r.mu.Unlock()
 				}
 			}
+		})
+	}
+}
+
+// The 180-degree command crosses the odometry wrap in its first segment.
+// A completed segment must not authorize the next one on old clearance.
+func TestHalfTurnRechecksClearanceBetweenSegments(t *testing.T) {
+	for _, fault := range []string{"obstacle", "stale scan", "unacknowledged stop"} {
+		t.Run(fault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, commands := readySiteRobot()
+				r.observed.Pose.Yaw = 170 * math.Pi / 180
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan CommandResult, 1)
+				go func() { done <- r.ExecuteCommand(ctx, Command{Action: "turn", Degrees: 180}) }()
+				synctest.Wait()
+				r.mu.Lock()
+				if r.lookTurn == nil {
+					r.mu.Unlock()
+					t.Fatal("first segment did not start")
+				}
+				r.stepLocked(time.Now())
+				r.observed.Pose.Yaw = -130 * math.Pi / 180
+				if fault == "unacknowledged stop" {
+					commands.stopError = errors.New("STOP acknowledgement lost")
+				}
+				r.stepLocked(time.Now())
+
+				wantState := "rejected"
+				var reason string
+				switch fault {
+				case "obstacle":
+					r.observed.Grid.Obstacles[sitenav.Cell{}] = true
+					reason = "obstacle"
+				case "stale scan":
+					r.observed.CloudAt = time.Now().Add(-time.Second)
+					reason = ErrObservationUnavailable.Error()
+				case "unacknowledged stop":
+					wantState, reason = "failed", stopUnconfirmedMessage
+				}
+				r.mu.Unlock()
+				result := <-done
+				if result.State != wantState || !strings.Contains(result.Message, reason) || result.Snapshot.Moving {
+					t.Fatalf("got %s (%s), moving=%t", result.State, result.Message, result.Snapshot.Moving)
+				}
+				if len(commands.commands) != 2 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || commands.commands[0].Yaw != lookSpeed || commands.commands[1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+					t.Fatalf("expected one left turn followed by Stop, got %v", commands.commands)
+				}
+			})
 		})
 	}
 }

@@ -75,9 +75,20 @@ func TestLocalizationTurnExpandsStoppingSweep(t *testing.T) {
 	if !grid.Turn(sitenav.Point{}, 0, lookAngle+lookStopMargin) {
 		t.Fatal("hazard fixture blocks the original stopping arc")
 	}
-	if err := owner.Look(1, 1); !errors.Is(err, ErrDiscoveryBlocked) || len(commands.commands) != 0 {
-		t.Fatal("unsafe preflight", err, commands.commands)
+	if err := owner.Look(1, 1); err != nil {
+		t.Fatal(err)
 	}
+	r.stepLocked(time.Now())
+	if len(commands.commands) != 1 || commands.commands[0].Yaw != lookSpeed || r.lookTurn.targetYaw != lookAngle {
+		t.Fatal("expected a full turn at the rate that fits", commands.commands)
+	}
+	r.observed.Pose.Yaw = lookAngle
+	r.stepLocked(time.Now())
+	if r.moving || r.lookState != 2 {
+		t.Fatal("slower turn did not stop at its target")
+	}
+	r.observed.Pose.Yaw = 0
+	commands.commands = nil
 	delete(grid.Obstacles, hazard)
 	if err := owner.Look(2, 1); err != nil {
 		t.Fatal(err)
@@ -86,6 +97,74 @@ func TestLocalizationTurnExpandsStoppingSweep(t *testing.T) {
 	r.stepLocked(time.Now())
 	if r.moving || len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
 		t.Fatal("turn ignored newly occupied stopping arc", commands.commands)
+	}
+}
+
+func TestLocalizationFitsLookToLiveClearance(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		hazard                 sitenav.Cell
+		offset                 float64
+		direction, wantDegrees int
+		missingFloor           bool
+	}{
+		{"partial left", sitenav.Cell{X: -3, Y: 2}, 0, 0, 52, false},
+		{"partial right", sitenav.Cell{X: 1, Y: 3}, 0, 0, -33, false},
+		{"partial observed floor", sitenav.Cell{X: 1, Y: 3}, 0, 0, -33, true},
+		{"minimum turn", sitenav.Cell{X: 1, Y: 4}, .035, 0, -30, false},
+		{"requested side blocked", sitenav.Cell{X: 1, Y: 3}, 0, 1, 0, false},
+		{"both sides blocked", sitenav.Cell{}, 0, 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, commands := readySiteRobot()
+			r.observed.Pose.Position = sitenav.Point{X: tc.offset, Y: tc.offset}
+			grid := r.observed.Grid
+			if tc.missingFloor {
+				delete(grid.Floor, tc.hazard)
+			} else {
+				grid.Obstacles[tc.hazard] = true
+			}
+			owner, err := r.BeginLocalizationSearch(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.Close()
+			err = owner.Look(1, tc.direction)
+			if tc.wantDegrees == 0 {
+				if !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
+					t.Fatal("blocked turn started", err, commands.commands)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := float64(tc.wantDegrees) * math.Pi / 180
+			if math.Abs(r.lookTurn.targetYaw-want) > 1e-9 {
+				t.Fatalf("selected %.1f°, want %d°", r.lookTurn.targetYaw*180/math.Pi, tc.wantDegrees)
+			}
+			for _, fraction := range []float64{0, .3, .6, .9} {
+				r.observed.Pose.Yaw = want * fraction
+				r.stepLocked(time.Now())
+				cmd := commands.commands[len(commands.commands)-1]
+				if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || cmd.Yaw != math.Copysign(lookSpeed, want) {
+					t.Fatal("partial turn interrupted", cmd, r.message)
+				}
+			}
+			r.observed.Pose.Yaw = want
+			r.stepLocked(time.Now())
+			if r.moving || r.lookState != 2 || commands.commands[len(commands.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+				t.Fatal("partial turn did not stop at its selected angle", r.message)
+			}
+			delete(grid.Obstacles, tc.hazard)
+			grid.Floor[tc.hazard] = true
+			if err := owner.Look(2, 0); err != nil {
+				t.Fatal(err)
+			}
+			if math.Abs(r.lookTurn.targetYaw-want-lookAngle) > 1e-9 || r.lookTurn.speed != localizationTurnSpeed {
+				t.Fatal("next turn did not use the newly clear sweep", r.lookTurn)
+			}
+		})
 	}
 }
 
@@ -318,4 +397,51 @@ func TestLocalizationSearchOwnerDiscoveryRetainsBoundedHistory(t *testing.T) {
 	if err := owner.DiscoveryStep(2, math.MaxUint64); !errors.Is(err, ErrDiscoveryBlocked) {
 		t.Fatal("search bypassed viewpoint movement cap", err)
 	}
+}
+
+// Compare adaptive selection with an exhaustive scan at one-degree resolution.
+// The grid uses a different set of angular samples for each candidate sweep.
+func FuzzLocalizationTurnClearance(f *testing.F) {
+	f.Add(int16(0), uint8(0), uint8(0), int8(-3), int8(2), int8(0), false)
+	f.Add(int16(179), uint8(35), uint8(35), int8(1), int8(4), int8(-1), true)
+	f.Add(int16(-179), uint8(99), uint8(1), int8(-2), int8(-3), int8(1), true)
+	// 30° and 60° are blocked on both sides, but the 59° right sweep clears.
+	f.Add(int16(-58), uint8(26), uint8(31), int8(-2), int8(4), int8(0), false)
+	f.Fuzz(func(t *testing.T, yaw int16, offX, offY uint8, hazardX, hazardY, preference int8, missingFloor bool) {
+		p := sitenav.Pose{
+			Position: sitenav.Point{X: float64(offX%100) / 1000, Y: float64(offY%100) / 1000},
+			Yaw:      float64(yaw%360) * math.Pi / 180,
+		}
+		g := sitenav.Grid{Floor: map[sitenav.Cell]bool{}, Obstacles: map[sitenav.Cell]bool{}}
+		for x := -6; x <= 6; x++ {
+			for y := -6; y <= 6; y++ {
+				g.Floor[sitenav.Cell{X: x, Y: y}] = true
+			}
+		}
+		cell := sitenav.Cell{X: int(hazardX % 6), Y: int(hazardY % 6)}
+		if missingFloor {
+			delete(g.Floor, cell)
+		} else {
+			g.Obstacles[cell] = true
+		}
+		direction := int(preference % 2)
+		side, angle := fitLocalizationLook(g, p, direction)
+		degreesSelected := angle * 180 / math.Pi
+		braking := turnClearanceAngle(lookSpeed)
+		if side != 0 && ((side != 1 && side != -1) || (direction != 0 && side != direction) || degreesSelected < 30-1e-9 || degreesSelected > 60+1e-9 ||
+			!g.Turn(p.Position, p.Yaw, p.Yaw+float64(side)*(angle+braking))) {
+			t.Fatalf("invalid selected turn: direction %d, angle %.2f°", side, angle*180/math.Pi)
+		}
+		if side == 0 && angle != 0 {
+			t.Fatal("angle without direction", angle)
+		}
+		for degrees := 60; degrees >= 30 && float64(degrees) > degreesSelected+1e-9; degrees-- {
+			sweep := float64(degrees)*(math.Pi/180) + braking
+			for _, sign := range []int{-1, 1} {
+				if (direction == 0 || sign == direction) && g.Turn(p.Position, p.Yaw, p.Yaw+float64(sign)*sweep) {
+					t.Fatalf("selected %.1f° in direction %d despite clear %d° in direction %d", angle*180/math.Pi, side, degrees, sign)
+				}
+			}
+		}
+	})
 }

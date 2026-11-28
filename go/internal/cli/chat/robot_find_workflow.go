@@ -74,7 +74,7 @@ func simplePhysicalObject(query string) string {
 		return ""
 	}
 	switch words[len(words)-1] {
-	case "chair", "door", "table", "sofa", "couch", "desk", "bin", "box", "bottle", "cup", "mug", "bag", "backpack", "cabinet", "shelf", "plant", "window", "stool", "bench", "book", "keyboard", "monitor", "laptop", "screwdriver", "person", "human":
+	case "chair", "door", "table", "sofa", "couch", "desk", "bin", "can", "box", "bottle", "cup", "mug", "bag", "backpack", "cabinet", "shelf", "plant", "window", "stool", "bench", "book", "keyboard", "monitor", "laptop", "screwdriver", "person", "human":
 	default:
 		return ""
 	}
@@ -95,7 +95,10 @@ var stationaryInstruction = regexp.MustCompile(`(?i)\b(?:(?:do not|don't|don’t
 
 // A model may announce its next search in prose even when no tool was
 // called. A reminder asks it to resolve that promise, without dispatching.
-var activeSearchPromise = regexp.MustCompile(`(?im)(?:^|[.!]\s+)(?:i will|i'll|i’ll|i am going to) (?:now )?(?:search nearby|look around|(?:start|perform) an active search|call [\x60']?find_active)\b`)
+var activeSearchPromise = regexp.MustCompile(`(?im)(?:^|[.!]\s+)(?:attempting to (?:find|search for) .{1,160} from a (?:fresh|new) viewpoint|(?:i will|i'll|i’ll|i am going to) (?:now )?(?:search nearby|look around|(?:start|perform) an active search|call [\x60']?find_active))\b`)
+
+// Some models hand the unfinished search back to the user after one frame.
+var deferredObjectSearch = regexp.MustCompile(`(?i)\b(?:(?:try|consider|recommend|suggest) (?:manually )?(?:repositioning|moving|turning)\b|(?:would you like(?: me)?|you(?:'d|’d| would) like(?: me)?) to (?:try again|search|look around)\b)`)
 
 func automaticObjectSearchHistory(messages []Message) bool {
 	for _, message := range messages {
@@ -179,6 +182,24 @@ func confirmedFindOnlyMatch(query string, call ToolCall, result ToolResult) bool
 			receipt.State == "completed" && receipt.Search.Seen && receipt.Search.Query == args.Query
 	}
 	return false
+}
+
+// A camera miss is intermediate evidence. With saved context the model must
+// resolve movement restrictions before choosing whether to start the search.
+func (f *robotFindWorkflow) searchHint(tools map[string]Tool, notes []MemoryEntry) string {
+	if f == nil || f.queued == nil {
+		return ""
+	}
+	tool, offered := tools[f.queued.Name]
+	if !offered || validateArguments(tool, f.queued.Arguments) != nil {
+		return ""
+	}
+	for _, note := range notes {
+		if note.Kind == "preference" && stationaryInstruction.MatchString(note.Content) {
+			return "A saved user preference restricts robot motion. Check its scope. If it applies here, finish with the current camera result and keep the robot stationary."
+		}
+	}
+	return "The camera checked one view. The user asked you to find the object. Unless a movement restriction applies, continue the search in this turn by calling robot_command with " + string(f.queued.Arguments) + "."
 }
 
 func (f *robotFindWorkflow) nextCall(available []Tool, round int) (*ToolCall, error) {

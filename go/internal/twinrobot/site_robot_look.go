@@ -20,8 +20,7 @@ type siteLookTurn struct {
 	progressAt                     time.Time
 }
 
-// LocalizationTurnCount bounds a full search rotation. Each look combines two
-// former 30-degree steps, with one stop and localization attempt after 60 degrees.
+// LocalizationTurnCount bounds the number of search turns. A full step is 60 degrees.
 const LocalizationTurnCount = 6
 
 const lookAngle = 2 * math.Pi / LocalizationTurnCount
@@ -51,7 +50,7 @@ func (r *SiteRobot) Look(sequence uint64, direction int) error {
 }
 
 func (r *SiteRobot) lookLocked(direction int) error {
-	return r.lookAngleLocked(direction, lookAngle, lookSpeed)
+	return r.startLookLocked(direction, lookAngle, lookSpeed, false)
 }
 
 func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure) sitenav.Grid {
@@ -64,7 +63,35 @@ func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure) sitenav.Grid {
 	return r.navigationGridLocked(departure)
 }
 
-func (r *SiteRobot) lookAngleLocked(direction int, angle, speed float64) error {
+// clearLookDirection returns the requested direction if the full sweep is clear.
+// An automatic look checks both directions before giving up that angle.
+func clearLookDirection(grid sitenav.Grid, pose sitenav.Pose, direction int, angle, speed float64) int {
+	sweep := angle + turnClearanceAngle(speed)
+	for _, side := range [...]int{1, -1} {
+		if (direction == 0 || side == direction) && grid.Turn(pose.Position, pose.Yaw, pose.Yaw+float64(side)*sweep) {
+			return side
+		}
+	}
+	return 0
+}
+
+// The grid samples each sweep at different headings. A shorter sweep can
+// touch a conservatively padded cell that a longer sweep clears.
+func fitLocalizationLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, float64) {
+	if side := clearLookDirection(grid, pose, direction, lookAngle, lookSpeed); side != 0 {
+		return side, lookAngle
+	}
+	const degree = math.Pi / 180
+	for degrees := int(math.Round(lookAngle/degree)) - 1; degrees >= 30; degrees-- {
+		angle := float64(degrees) * degree
+		if side := clearLookDirection(grid, pose, direction, angle, lookSpeed); side != 0 {
+			return side, angle
+		}
+	}
+	return 0, 0
+}
+
+func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, adaptive bool) error {
 	if r.moving || r.stopUnconfirmed {
 		if err := r.stopLocked(); err != nil {
 			return err
@@ -85,20 +112,20 @@ func (r *SiteRobot) lookAngleLocked(direction int, angle, speed float64) error {
 	if r.underBodyAllowance {
 		departure = &sitenav.Departure{Position: p.Position, Yaw: p.Yaw}
 	}
-	clearance := turnClearanceAngle(speed)
-	if direction == 0 {
-		direction = 1
-		if !r.lookGridLocked(departure).Turn(p.Position, p.Yaw, p.Yaw+angle+clearance) {
-			direction = -1
-		}
+	grid := r.lookGridLocked(departure)
+	side := clearLookDirection(grid, p, direction, angle, speed)
+	if side == 0 && adaptive {
+		speed = lookSpeed
+		side, angle = fitLocalizationLook(grid, p, direction)
 	}
-	target := p.Yaw + float64(direction)*angle
-	if !r.lookGridLocked(departure).Turn(p.Position, p.Yaw, target+float64(direction)*clearance) {
+	if side == 0 {
 		if r.allowUnobservedFloor && !r.strictMeasuredFloor {
 			return fmt.Errorf("%w: An obstacle or drop overlaps Go2's body during this turn.", ErrDiscoveryBlocked)
 		}
 		return fmt.Errorf("%w: Go2's body would cross an obstacle, drop or unobserved floor during this turn.", ErrDiscoveryBlocked)
 	}
+	direction = side
+	target := p.Yaw + float64(direction)*angle
 	r.clearMotionFailureLocked()
 	r.lookState = 1
 	r.lookDirection = direction

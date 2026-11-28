@@ -138,6 +138,52 @@ func TestLocalizationCameraNeedsTwoFreshVerifiedFrames(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 }
+
+// Each solve alone has good support. Pairs near the heading wrap still have
+// to agree in room coordinates before we pass them to LiDAR fusion.
+func TestLocalizationCameraRejectsDisagreementBetweenGoodSolves(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		secondYaw, displacement float64
+		verified                bool
+	}{
+		{"across heading wrap", -179, .02, true},
+		{"position disagreement", -179, .27, false},
+		{"heading disagreement", -172, .02, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, session, owner, q, frame := cameraLocalizationFixture(t)
+			s.cameraSolver = func(_ context.Context, _ []byte, _ twinvision.Frame, _ [9]float64, _ int32, verification bool) (twinvision.Result, error) {
+				r := cameraTestResult()
+				yaw := 179.0
+				if verification {
+					yaw = tc.secondYaw
+					r.Transform[12] += tc.displacement
+				}
+				sn, cs := math.Sincos(yaw * math.Pi / 180)
+				r.Transform[0], r.Transform[2], r.Transform[8], r.Transform[10] = cs, -sn, sn, cs
+				return r, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			got := make(chan bool, 1)
+			go func() { hint, _ := s.matchLocalizationCamera(ctx, session, q, frame, owner); got <- hint != nil }()
+			job, first := waitCameraDemand(t, session, "")
+			submitCameraTestFrame(job, time.Now())
+			waitCameraDemand(t, session, first)
+			submitCameraTestFrame(job, time.Now())
+			verified := <-got
+			progress := localizationCameraProgress(session, q.RequestID)
+			if verified != tc.verified || progress == nil {
+				t.Fatalf("hint=%t progress=%+v", verified, progress)
+			}
+			if verified && progress.State != "verified" || !verified && (progress.State != "unavailable" || !strings.Contains(progress.Message, "did not agree")) {
+				t.Fatalf("unexpected camera outcome %+v", progress)
+			}
+		})
+	}
+}
+
 func TestLocalizationCameraFailsClosedAfterMovementDuringSolve(t *testing.T) {
 	s, session, owner, q, frame := cameraLocalizationFixture(t)
 	started := make(chan struct{})

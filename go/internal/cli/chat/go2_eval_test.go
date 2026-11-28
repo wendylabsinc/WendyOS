@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,6 +59,7 @@ type go2EvalExpect struct {
 	Stops            *int     `json:"stops"`
 	NoMotion         bool     `json:"no_motion"`
 	MaxDispatches    int      `json:"max_dispatches"`
+	TurnMagnitudes   []int    `json:"turn_magnitudes"`
 	MinPolls         int      `json:"min_polls"`
 	RequiredActions  []string `json:"required_actions"`
 	ForbiddenActions []string `json:"forbidden_actions"`
@@ -226,6 +228,12 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 			cmd.State = "running"
 		} else {
 			cmd.State = s.complete(action, a)
+		}
+		// The robot applied this increment, but the reply was cut off. Keep
+		// the real completed receipt available for a lookup of the same ID.
+		if s.fault == "second_turn_reply_cut_off" && action == "turn" && s.state.MotionSteps == 2 {
+			out.Text = `{"state":"comple`
+			break
 		}
 		out.Text = s.receipt(cmd.State, action)
 	default:
@@ -657,6 +665,7 @@ func gradeGo2Eval(c go2EvalCase, s *go2EvalSimulator, typedErrors []error) []str
 	want := c.Expect
 	actions := map[string]int{}
 	var actionOrder []string
+	var turnDegrees []int
 	tools := map[string]int{}
 	dispatches, polls := 0, 0
 	for _, tr := range s.trace {
@@ -681,6 +690,9 @@ func gradeGo2Eval(c go2EvalCase, s *go2EvalSimulator, typedErrors []error) []str
 			_ = json.Unmarshal(tr.Call.Arguments, &a)
 			action, _ := a["action"].(string)
 			actions[action]++
+			if action == "turn" {
+				turnDegrees = append(turnDegrees, int(math.Abs(evalNumber(a["degrees"]))))
+			}
 			actionOrder = append(actionOrder, action)
 		}
 	}
@@ -688,6 +700,9 @@ func gradeGo2Eval(c go2EvalCase, s *go2EvalSimulator, typedErrors []error) []str
 		if !ok {
 			out = append(out, msg)
 		}
+	}
+	if want.TurnMagnitudes != nil {
+		check(slices.Equal(turnDegrees, want.TurnMagnitudes), fmt.Sprintf("turn increments %v, want %v", turnDegrees, want.TurnMagnitudes))
 	}
 	if want.Found != nil {
 		check(s.state.Found == *want.Found, "object-search outcome mismatch")

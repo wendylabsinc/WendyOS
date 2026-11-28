@@ -26,6 +26,7 @@ func TestObjectFindWorkflowLooksThenSearchesOneOriginalReceipt(t *testing.T) {
 	for _, tc := range []struct{ terminal, prompt, query string }{
 		{"completed", "Find the blue chair", "the blue chair"},
 		{"failed", "Find the blue chair", "the blue chair"},
+		{"completed", "Find the trash can", "the trash can"},
 		{"completed", "Find a blue chair in the room", "a blue chair"},
 	} {
 		t.Run(tc.terminal+"/"+tc.prompt, func(t *testing.T) {
@@ -277,6 +278,26 @@ func TestObjectFindWorkflowDefersSavedAndCustomContext(t *testing.T) {
 	engine.allowAutomaticObjectSearch = false
 	if engine.automaticObjectSearchAllowed(context.Background(), nil) {
 		t.Fatal("custom instructions bypassed")
+	}
+}
+
+func TestCameraMissSearchHintRespectsMotionPreferences(t *testing.T) {
+	f := &robotFindWorkflow{query: "the blue chair"}
+	call := ToolCall{Name: "robot_find_object", Arguments: json.RawMessage(`{"query":"blue chair"}`)}
+	if err := f.observeResult(call, missedObjectResult("blue chair"), nil); err != nil {
+		t.Fatal(err)
+	}
+	tools := map[string]Tool{"robot_command": {Name: "robot_command"}}
+	notes := []MemoryEntry{{Kind: "preference", Content: "Keep search results brief."}}
+	if hint := f.searchHint(tools, notes); f.queued == nil || !strings.Contains(hint, string(f.queued.Arguments)) {
+		t.Fatal("missing the search call for the observed robot and target", hint)
+	}
+	notes[0].Content = "Keep the Go2 stationary during room searches."
+	if hint := f.searchHint(tools, notes); !strings.Contains(hint, "stationary") || strings.Contains(hint, "find_active") {
+		t.Fatal("expected the model to resolve the movement restriction", hint)
+	}
+	if hint := f.searchHint(nil, nil); hint != "" {
+		t.Fatal("offered an unavailable action", hint)
 	}
 }
 

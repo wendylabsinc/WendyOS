@@ -32,6 +32,7 @@ func (r *SiteRobot) ResetLocalization(sequence uint64, frame string) error {
 	r.fusionFrame = ""
 	r.fusionEpoch = 0
 	r.discoveryHistory = discoveryHistory{}
+	r.approachTrail = approachTrail{}
 	r.discoveryState, r.lookState, r.lookDirection = 0, 0, 0
 	r.goal, r.routeOrigin = sitenav.Point{}, sitenav.Point{}
 	r.lastRouteRequest = nil

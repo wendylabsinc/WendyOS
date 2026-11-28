@@ -20,16 +20,17 @@ import (
 )
 
 type objectSearchTestOwner struct {
-	mu           sync.Mutex
-	state        twinrobot.SiteRobotSnapshot
-	moves, turns int
-	closed       bool
-	fault        error
-	stepFault    error
-	lookFault    error
-	rejectView   bool
-	abortStep    bool
-	staleScan    bool
+	mu                     sync.Mutex
+	state                  twinrobot.SiteRobotSnapshot
+	moves, turns, retreats int
+	allowBacktrack         bool
+	closed                 bool
+	fault                  error
+	stepFault              error
+	lookFault              error
+	rejectView             bool
+	abortStep              bool
+	staleScan              bool
 }
 
 func (o *objectSearchTestOwner) Status() twinrobot.SiteRobotSnapshot {
@@ -54,6 +55,17 @@ func (o *objectSearchTestOwner) ObjectSearchLook(_ uint64, direction int) error 
 	o.turns++
 	o.state.LookState = 2
 	o.state.LookDirection = 1
+	return nil
+}
+func (o *objectSearchTestOwner) ObjectSearchBacktrack(uint64) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.allowBacktrack {
+		return errors.New("rear path unavailable")
+	}
+	o.retreats++
+	o.lookFault = nil
+	o.state.DiscoveryState = 2
 	return nil
 }
 func (o *objectSearchTestOwner) ObjectSearchStep(uint64) error {
@@ -391,5 +403,30 @@ func TestActiveObjectSearchRejectsOldViewAfterNewJob(t *testing.T) {
 	result := awaitObjectResult(t, server, job, false)
 	if result.State != "canceled" {
 		t.Fatal(result)
+	}
+}
+
+func TestActiveObjectSearchBacktracksThenLooks(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprint("partial=", partial), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server, _, job, owner := activeObjectFixture(t, &objectSearchTestVision{seenAt: 3})
+				owner.mu.Lock()
+				owner.allowBacktrack = true
+				owner.lookFault = twinrobot.ErrDiscoveryBlocked
+				if partial {
+					owner.abortStep, owner.state.MotionRecoveryAllowed = true, true
+				} else {
+					owner.stepFault = twinrobot.ErrDiscoveryBlocked
+				}
+				owner.mu.Unlock()
+				result := awaitObjectResult(t, server, job, true)
+				owner.mu.Lock()
+				defer owner.mu.Unlock()
+				if result.State != "completed" || owner.retreats != 1 || owner.turns != 1 || result.ObjectSearch.Viewpoints != 1 || !owner.closed {
+					t.Fatalf("backtrack did not lead to a new view: %+v", result)
+				}
+			})
+		})
 	}
 }

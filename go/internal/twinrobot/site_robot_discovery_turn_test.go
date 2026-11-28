@@ -31,6 +31,34 @@ func TestDiscoveryTurnBrakesAndSettlesWithDelayedJitteredOdometry(t *testing.T) 
 	}
 }
 
+func TestLocalizationViewpointBrakesBeforeCoastAndAvoidsExtraPulse(t *testing.T) {
+	for _, direction := range []float64{-1, 1} {
+		for _, coast := range []float64{.10, .157} {
+			now := time.Now()
+			r, commands := discoveryTurnFixture(direction, now)
+			move := r.discoveryMove
+			move.turnSpeed = localizationTurnSpeed
+			target := move.yaw
+			// At 1 rad/s another tick adds 0.100 rad. With 0.157 rad
+			// of coast that would carry us 0.107 rad beyond the target.
+			for tick, remaining := range []float64{.150, .150 - coast/2, .150 - coast, .150 - coast, .150 - coast} {
+				at := now.Add(time.Duration(tick) * 100 * time.Millisecond)
+				r.heartbeat, r.observed.CloudAt = at, at
+				pose := &r.observed.Pose
+				pose.Captured, pose.Received = at, at
+				pose.Yaw = math.Remainder(target-direction*remaining, 2*math.Pi)
+				r.stepLocked(at)
+				if tick < 4 && (len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP) {
+					t.Fatalf("direction %v coast %v tick %d: expected only Stop, got %v", direction, coast, tick, commands.commands)
+				}
+			}
+			if !r.moving || move.turning || len(commands.commands) != 2 || commands.commands[1].Forward != discoverySpeed {
+				t.Fatalf("direction %v coast %v: expected forward on the settled path, got %v (%s)", direction, coast, commands.commands, r.message)
+			}
+		}
+	}
+}
+
 func checkDelayedDiscoveryTurn(t *testing.T, speed float64) {
 	t.Helper()
 	for _, direction := range []float64{-1, 1} {

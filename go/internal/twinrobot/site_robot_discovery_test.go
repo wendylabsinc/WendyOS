@@ -41,6 +41,70 @@ func TestDiscoveryMovesWithoutRoomAlignmentAndStopsAtNewView(t *testing.T) {
 	}
 }
 
+// A 10 cm grid cell centered 47 cm behind and 8 cm left of the body
+// intersects the padded sweep, even though Go2 moves away from it.
+func TestDiscoveryForwardRearBlindSpot(t *testing.T) {
+	for _, yaw := range []float64{0, math.Pi / 2, -math.Pi} {
+		t.Run(fmt.Sprint(yaw), func(t *testing.T) {
+			r, commands := readySiteRobot()
+			r.underBodyAllowance = true
+			blind := sitenav.Cell{}
+			s, c := math.Sincos(yaw)
+			r.observed.Pose.Yaw = yaw
+			r.observed.Pose.Position = sitenav.Point{X: .05 + .47*c + .08*s, Y: .05 + .47*s - .08*c}
+			delete(r.observed.Grid.Floor, blind)
+			if err := r.DiscoveryStep(1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if r.discoveryMove.turning {
+				t.Fatal("rear blind spot diverted a clear forward step")
+			}
+			r.stepLocked(time.Now())
+			if len(commands.commands) != 1 || commands.commands[0].Forward != discoverySpeed {
+				t.Fatalf("expected a forward command, got %+v", commands.commands)
+			}
+			if r.observed.Grid.Floor[blind] {
+				t.Fatal("missing rear floor was recorded as observed")
+			}
+			r.observed.Grid.Obstacles[blind] = true
+			r.stepLocked(time.Now())
+			if r.moving || commands.commands[len(commands.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP ||
+				!strings.Contains(r.message, "obstacle or drop") {
+				t.Fatalf("rear hazard did not stop the robot: %s", r.message)
+			}
+		})
+	}
+}
+
+func TestForwardFloorLimitUsesWholeCellsAndStaysAtLegStart(t *testing.T) {
+	r, _ := readySiteRobot()
+	blind := sitenav.Cell{}
+	delete(r.observed.Grid.Floor, blind)
+	center := sitenav.Point{X: .05, Y: .05}
+	for _, tt := range []struct {
+		name                string
+		yaw, advance, speed float64
+		wantClear           bool
+	}{
+		{"straight departure", 0, 0, discoverySpeed, true},
+		{"diagonal cell corner within reach", math.Pi / 4, 0, discoverySpeed, false},
+		{"watchdog past departure", 0, .05, discoverySpeed, false},
+		{"backing toward blind spot", 0, 0, -.6, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, c := math.Sincos(tt.yaw)
+			// The cell is 47 cm behind the current pose in every case.
+			pose := sitenav.Pose{Position: sitenav.Point{X: center.X + .47*c, Y: center.Y + .47*s}, Yaw: tt.yaw}
+			leg := sitenav.Departure{Position: sitenav.Point{X: pose.Position.X - tt.advance*c, Y: pose.Position.Y - tt.advance*s}, Yaw: tt.yaw}
+			target := sitenav.Point{X: pose.Position.X + .4*c, Y: pose.Position.Y + .4*s}
+			err := discoveryLegClearance(r.observed.Grid, pose, target, pose.Yaw, tt.speed, leg)
+			if (err == nil) != tt.wantClear {
+				t.Fatalf("clearance = %v, want clear %t", err, tt.wantClear)
+			}
+		})
+	}
+}
+
 func TestDiscoveryRequiresObservedFloorAndStoppingClearance(t *testing.T) {
 	for _, fault := range []string{"obstacle", "unknown-floor", "side-clearance", "drop"} {
 		t.Run(fault, func(t *testing.T) {
