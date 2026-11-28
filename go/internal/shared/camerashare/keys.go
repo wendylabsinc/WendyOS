@@ -91,23 +91,36 @@ func ParseSizes(value string) []SizeAtRate {
 	return sizes
 }
 
-// ModeAt is a KeyMode value, such as "1280x720 YUYV, 30 fps", as it reads for
-// a node of the same format made at another size and rate.
-func ModeAt(mode string, at SizeAtRate) string {
-	_, layout, ok := strings.Cut(mode, " ")
-	if !ok {
-		return mode
-	}
-	if rate := strings.LastIndex(layout, ", "); rate >= 0 {
-		layout = layout[:rate]
-	}
-	return fmt.Sprintf("%s %s, %d fps", at.Size(), layout, at.FPS)
+// Mode is a KeyMode value read back: "1280x720 YUYV, 30 fps" is 1280 by 720
+// in the layout YUYV at 30 frames a second.
+type Mode struct {
+	Width, Height uint32
+	Fourcc        string
+	FPS           uint32
 }
 
-// SizeOfMode takes the size out of a KeyMode value.
-func SizeOfMode(mode string) string {
-	size, _, _ := strings.Cut(mode, " ")
-	return size
+// String is the KeyMode value of the mode; the fourcc is trimmed.
+func (m Mode) String() string {
+	return fmt.Sprintf("%dx%d %s, %d fps", m.Width, m.Height, strings.TrimSpace(m.Fourcc), m.FPS)
+}
+
+// Size reads "1280x720".
+func (m Mode) Size() string { return fmt.Sprintf("%dx%d", m.Width, m.Height) }
+
+// ParseMode reads a KeyMode value, and reports false for one that is not
+// written as Mode.String writes it.
+func ParseMode(value string) (Mode, bool) {
+	size, rest, sized := strings.Cut(value, " ")
+	fourcc, rate, rated := strings.Cut(rest, ", ")
+	width, height, _ := strings.Cut(size, "x")
+	fps, counted := strings.CutSuffix(rate, " fps")
+	w, errW := strconv.ParseUint(width, 10, 32)
+	h, errH := strconv.ParseUint(height, 10, 32)
+	f, errFPS := strconv.ParseUint(fps, 10, 32)
+	if !sized || !rated || !counted || fourcc == "" || errW != nil || errH != nil || errFPS != nil {
+		return Mode{}, false
+	}
+	return Mode{Width: uint32(w), Height: uint32(h), Fourcc: fourcc, FPS: uint32(f)}, true
 }
 
 // DescribeSizeServed says that a node is made at a size that is neither the

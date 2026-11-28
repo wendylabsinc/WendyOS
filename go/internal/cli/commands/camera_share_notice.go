@@ -223,12 +223,17 @@ func cameraShareNotice(cfgs []*appconfig.AppConfig, cams []*cameraRow) string {
 				instead = fmt.Sprintf(" (asked for %s; serving %s because %s)", asked, served, why)
 			}
 			stated := appconfig.CameraNodeSize(cfg.Entitlements, cameraIdentityOf(c))
-			at, whyNotSize := nodeSizeOf(c, stated, cfg.ContainerName(), camerashare.SizeOfMode(mode))
-			if at != nil {
-				mode = camerashare.ModeAt(mode, *at)
-			}
-			if whyNotSize != "" {
-				instead += fmt.Sprintf(" (%s)", camerashare.DescribeSizeServed(stated.String(), camerashare.SizeOfMode(mode), whyNotSize))
+			// A mode this build cannot read is printed as the row has it, with
+			// nothing said of a size.
+			if node, read := camerashare.ParseMode(mode); read {
+				at, whyNotSize := nodeSizeOf(c, stated, cfg.ContainerName(), node.Size())
+				if at != nil {
+					node.Width, node.Height, node.FPS = at.Width, at.Height, at.FPS
+				}
+				if whyNotSize != "" {
+					instead += fmt.Sprintf(" (%s)", camerashare.DescribeSizeServed(stated.String(), node.Size(), whyNotSize))
+				}
+				mode = node.String()
 			}
 			entries = appendOnce(entries, fmt.Sprintf("%s at %s, format %s, stamp %s%s", c.GetDescription(), mode, served, stamp, instead))
 		}

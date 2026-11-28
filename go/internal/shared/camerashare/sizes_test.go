@@ -22,23 +22,31 @@ func TestSizes_AreReadBackAsWritten(t *testing.T) {
 	}
 }
 
-func TestModeAt_KeepsTheLayoutAndTakesTheSizeAndRate(t *testing.T) {
-	for mode, want := range map[string]string{
-		"1280x720 YUYV, 30 fps": "1920x1080 YUYV, 15 fps",
-		"1280x720 MJPG, 30 fps": "1920x1080 MJPG, 15 fps",
-		"640x480 H264, 60 fps":  "1920x1080 H264, 15 fps",
-		"unreadable":            "unreadable",
+func TestParseMode_ReadsAModeAsItIsWritten(t *testing.T) {
+	for value, want := range map[string]Mode{
+		"1280x720 YUYV, 30 fps":  {1280, 720, "YUYV", 30},
+		"1920x1080 MJPG, 15 fps": {1920, 1080, "MJPG", 15},
+		"640x480 Y16, 9 fps":     {640, 480, "Y16", 9},
 	} {
-		if got := ModeAt(mode, SizeAtRate{1920, 1080, 15}); got != want {
-			t.Errorf("ModeAt(%q) = %q, want %q", mode, got, want)
+		got, ok := ParseMode(value)
+		if !ok || got != want || got.String() != value {
+			t.Errorf("ParseMode(%q) = %+v, %v, written back as %q; want %+v", value, got, ok, got.String(), want)
+		}
+	}
+	if got := (Mode{640, 480, "Y16 ", 9}).String(); got != "640x480 Y16, 9 fps" {
+		t.Errorf("a padded fourcc is written %q", got)
+	}
+	if got := (Mode{1280, 720, "YUYV", 30}).Size(); got != "1280x720" {
+		t.Errorf("Size = %q", got)
+	}
+	for _, value := range []string{"", "unreadable", "1280x720", "1280x720 YUYV", "1280x720 YUYV, 30", "1280 YUYV, 30 fps", "1280x720 , 30 fps", "widexhigh YUYV, 30 fps", "1280x720 YUYV, fast fps"} {
+		if got, ok := ParseMode(value); ok {
+			t.Errorf("ParseMode(%q) = %+v, want it refused", value, got)
 		}
 	}
 }
 
 func TestSizeSentences(t *testing.T) {
-	if got := SizeOfMode("1280x720 YUYV, 30 fps"); got != "1280x720" {
-		t.Errorf("SizeOfMode = %q", got)
-	}
 	if got, want := DescribeSizeServed("640x480", "1920x1080", SizeSharedWith([]string{"cv-a", "cv-b"}, "1920x1080")),
 		"asked for size 640x480; serving 1920x1080 because the camera is shared with cv-a, cv-b at 1920x1080, and a camera is captured at one size; "+
 			"for another size, remove cv-a, cv-b, deploy this app, then deploy them again"; got != want {

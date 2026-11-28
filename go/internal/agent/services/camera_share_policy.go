@@ -40,7 +40,7 @@ func (m sharedMode) asksWhat(other sharedMode) bool {
 
 // String reads "1280x720 YUYV, 30 fps"; the fourcc is trimmed ("Y16 " -> "Y16").
 func (m sharedMode) String() string {
-	return fmt.Sprintf("%dx%d %s, %d fps", m.Width, m.Height, strings.TrimSpace(m.Fourcc), m.FPS)
+	return camerashare.Mode{Width: m.Width, Height: m.Height, Fourcc: m.Fourcc, FPS: m.FPS}.String()
 }
 
 func describeShareNode(mode sharedMode, stamp string) string {

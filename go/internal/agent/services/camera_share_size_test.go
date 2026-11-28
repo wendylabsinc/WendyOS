@@ -62,8 +62,10 @@ func TestShareDecision_AStatedSizeTheCameraListsIsTheNodesSizeInEveryFormat(t *t
 			t.Errorf("%s: decision = %+v\nwant       %+v", format, d, want)
 		}
 		chosen := s.shareDecisionFor(context.Background(), usbCam(), format)
-		if at := camerashare.ModeAt(chosen.Mode.String(), camerashare.SizeAtRate{Width: 1920, Height: 1080, FPS: 30}); at != d.Mode.String() {
-			t.Errorf("%s: the command line reads the node's mode as %q, and the node declares %q", format, at, d.Mode)
+		read, ok := camerashare.ParseMode(chosen.Mode.String())
+		read.Width, read.Height, read.FPS = 1920, 1080, 30
+		if !ok || read.String() != d.Mode.String() {
+			t.Errorf("%s: the command line reads the node's mode as %q (read %v), and the node declares %q", format, read, ok, d.Mode)
 		}
 		if chosen.Sized || chosen.Mode.size() == szFull {
 			t.Errorf("%s: without a stated size the decision is %+v", format, chosen)
