@@ -16,7 +16,7 @@ device and leaves no node to configure.
 | `format` | `"pixels"` (default): decoded pictures. `"native"`: the camera's own frames. `"h264"`: H.264, one whole frame per buffer. |
 | `stamp` | `"time"` (default): the capture time. `"frame"`: the agent's frame number. |
 | `preset` | Only with `"format": "h264"`: how fast the software H.264 encoder works. `"ultrafast"`, `"superfast"`, `"veryfast"`, `"faster"`, `"fast"` or `"medium"`, fastest first. Omit it to state none. |
-| `size` | The size the node is made at, as `"WxH"`, for example `"1920x1080"`: one the camera lists, up to 1920x1080 for a camera that produces JPEG. Without the key the node has the default size. |
+| `size` | The size the node is made at, as `"WxH"`, for example `"1920x1080"`: one the camera lists, up to 1920x1080. Without the key the node has the default size. |
 
 A camera that cannot provide the `format` asked for is served in another one,
 and `wendy run` says which and why. A `size` the camera is not captured at

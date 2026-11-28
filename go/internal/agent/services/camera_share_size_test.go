@@ -93,14 +93,14 @@ func TestShareDecision_AStatedSizeTheCameraIsNotCapturedAtLeavesTheChosenSizeAnd
 			appconfig.CameraSize{Width: 1600, Height: 900},
 			"the camera's own frames are not captured whole at 1600x900: " + sfNoOwnFrames + "the camera offers no JPEG at 1600x900",
 		},
-		"a size above what a JPEG capture hands on whole": {
+		"a size above 1920x1080": {
 			func(t *testing.T) *VideoService {
 				s := shareTestService(t, []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG}, larger, []uint32{30})
 				sfCanDeriveFrames(s)
 				return s
 			},
 			appconfig.CameraSize{Width: 2560, Height: 1440},
-			"the camera's own frames are not captured whole at 2560x1440: " + sfNoOwnFrames + "2560x1440 is above the 1920x1080 limit for capturing JPEG frames whole",
+			"2560x1440 is above 1920x1080, the largest size a node is made at for a stated size",
 		},
 		"a camera whose own frames are not captured whole": {
 			func(t *testing.T) *VideoService {
@@ -822,5 +822,80 @@ func TestCreateCameraShares_ACameraThatMovedWhileTheAgentWasDownIsStillSharedAtI
 	if len(b) != 1 || b[0].mode != szFullModes[appconfig.CameraFormatPixels] || !b[0].sized || b[0].askedSize != szSmall ||
 		b[0].askedSizeWhyNot != "the camera is shared with cv-a at 1920x1080, and a camera is captured at one size" {
 		t.Fatalf("cv-b's records = %+v, want one at the size cv-a shares the camera at; logs: %v", b, h.logs.All())
+	}
+}
+
+// szH264Camera is a camera that produces H.264 in sizes and YUYV at 640x480,
+// on a device that decodes H.264. A capture asked for a size runs at it.
+func szH264Camera(t *testing.T, sizes ...[2]uint32) *VideoService {
+	t.Helper()
+	s := shareTestService(t, []uint32{v4l2PixFmtYUYV, v4l2PixFmtH264},
+		map[uint32][][2]uint32{v4l2PixFmtYUYV: {{640, 480}}, v4l2PixFmtH264: sizes}, []uint32{30})
+	hcCanDecode(s, "avdec_h264")
+	chosenSize := captureSizeFor
+	captureSizeFor = func(path string, pixfmt, width, height uint32) (uint32, uint32) {
+		if width != 0 && height != 0 {
+			return width, height
+		}
+		return chosenSize(path, pixfmt, width, height)
+	}
+	return s
+}
+
+// The 1920x1080 a stated size is served up to holds for every camera, not
+// only for one whose JPEG capture stops there.
+func TestShareDecision_AStatedSizeAbove1920x1080IsNotServedForAnyCamera(t *testing.T) {
+	s := szH264Camera(t, [2]uint32{640, 480}, [2]uint32{1280, 720}, [2]uint32{1920, 1080}, [2]uint32{3840, 2160})
+	large := appconfig.CameraSize{Width: 3840, Height: 2160}
+	for _, format := range appconfig.CameraFormats {
+		want := s.shareDecisionFor(context.Background(), usbCam(), format)
+		if !want.Shared || want.Mode.size() != (appconfig.CameraSize{Width: 1280, Height: 720}) {
+			t.Fatalf("%s without a size: %+v", format, want)
+		}
+		want.AskedSize, want.AskedSizeWhyNot = large, "3840x2160 is above 1920x1080, the largest size a node is made at for a stated size"
+		if d := s.shareDecisionStating(usbCam(), format, large, nil); d != want {
+			t.Errorf("%s at 3840x2160: %+v\nwant %+v", format, d, want)
+		}
+	}
+	sizes, whyNone := s.statableSizes(usbCam())
+	if got := camerashare.FormatSizes(sizes); got != "640x480@30, 1280x720@30, 1920x1080@30" || whyNone != "" {
+		t.Errorf("sizes an entitlement can state = %q (%q), want none above 1920x1080", got, whyNone)
+	}
+}
+
+// The command line reads a node's format off the camera's row, which is
+// decided at the size a capture chooses: at every size an entitlement can
+// state the camera is declared in the same formats.
+func TestShareDecision_AStatedSizeIsServedInTheFormatsTheChosenSizeIs(t *testing.T) {
+	for name, service := range map[string]func(*testing.T) *VideoService{
+		"a camera that produces JPEG": szJPEGWebcam,
+		"a camera that produces H.264": func(t *testing.T) *VideoService {
+			return szH264Camera(t, [2]uint32{640, 480}, [2]uint32{1280, 720}, [2]uint32{1920, 1080})
+		},
+		"a device that cannot decode H.264": func(t *testing.T) *VideoService {
+			s := szH264Camera(t, [2]uint32{1280, 720}, [2]uint32{1920, 1080})
+			hcCanDecode(s)
+			return s
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := service(t)
+			sizes, whyNone := s.statableSizes(usbCam())
+			if len(sizes) < 2 {
+				t.Fatalf("sizes = %v (%q)", sizes, whyNone)
+			}
+			for _, format := range appconfig.CameraFormats {
+				chosen := s.shareDecisionFor(context.Background(), usbCam(), format)
+				for _, size := range sizes {
+					d := s.shareDecisionStating(usbCam(), format, appconfig.CameraSize{Width: size.Width, Height: size.Height}, nil)
+					if !d.Shared || d.AskedSize != noSize || d.Mode.Format != chosen.Mode.Format || d.AskedFormat != chosen.AskedFormat || d.Mode.Fourcc != chosen.Mode.Fourcc {
+						t.Errorf("%s at %s: %+v\nwithout a size: %+v", format, size.Size(), d, chosen)
+					}
+					if d.Mode.size().String() != size.Size() || d.Mode.FPS != size.FPS {
+						t.Errorf("%s at %s: the node declares %s, and the row says %s", format, size.Size(), d.Mode, size)
+					}
+				}
+			}
+		})
 	}
 }

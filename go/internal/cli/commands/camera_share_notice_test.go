@@ -699,3 +699,27 @@ func TestCameraShareNotice_ACameraOtherAppsShareIsServedAtTheirSize(t *testing.T
 		t.Errorf("a service that alone shares the camera, deployed again:\ngot  %q\nwant %q", got, want)
 	}
 }
+
+// A camera that produces H.264 on a device that cannot decode it: at a stated
+// size as at the default one, the node carries the camera's own frames, and
+// the notice names that format with the mode at the stated size.
+func TestCameraShareNotice_AStatedSizeNamesTheFormatThatIsServedAtIt(t *testing.T) {
+	const whyNot = "pictures cannot be decoded from its frames on this device: GStreamer lacks a decoder"
+	row := shareRowAt("Logi H264 (video2)", "/dev/video2", map[string]string{"native": "1280x720 H264, 30 fps", "h264": "1280x720 H264, 30 fps"})
+	row.Properties[camerashare.KeyStableID] = ""
+	row.Properties[camerashare.KeyUnavailableOfFormat("pixels")] = whyNot
+	row.Properties[camerashare.KeySizes] = "1280x720@30, 1920x1080@30"
+	got := cameraShareNotice([]*appconfig.AppConfig{sizedCfg("cv-a", "1920x1080")}, []*hwCap{row})
+	want := `Camera: this app shares Logi H264 (video2) at 1920x1080 H264, 30 fps, format native, stamp time (asked for pixels; serving native because ` + whyNot + `).` + directHint
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+
+	// The camera lists 3840x2160 too, which no entitlement can state.
+	got = cameraShareNotice([]*appconfig.AppConfig{sizedCfg("cv-a", "3840x2160")}, []*hwCap{row})
+	want = `Camera: this app shares Logi H264 (video2) at 1280x720 H264, 30 fps, format native, stamp time (asked for pixels; serving native because ` + whyNot +
+		`) (asked for size 3840x2160; serving 1280x720 because a node of this camera can be made at 1280x720 or 1920x1080).` + directHint
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}

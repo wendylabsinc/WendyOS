@@ -216,7 +216,7 @@ Omit to share the camera with other apps at its shared mode (one size up to 1280
 | `format` | `"pixels"` (default): decoded pictures. `"native"`: the camera's own frames, for example MJPEG or H.264. `"h264"`: H.264, one whole frame per buffer. |
 | `stamp` | `"time"` (default): each frame's timestamp is its capture time. `"frame"`: each frame's timestamp field holds the agent's frame number instead. |
 | `preset` | Only with `"format": "h264"`: how fast the software H.264 encoder works, one of `"ultrafast"`, `"superfast"`, `"veryfast"`, `"faster"`, `"fast"`, `"medium"`, fastest first. Without the key the entry states no preset. |
-| `size` | The size the node is made at, as `"WxH"`, for example `"1920x1080"`: one the camera lists, up to 1920x1080 for a camera that produces JPEG. Without the key the node has the default size. |
+| `size` | The size the node is made at, as `"WxH"`, for example `"1920x1080"`: one the camera lists, up to 1920x1080. Without the key the node has the default size. |
 
 ```json
 { "type": "camera", "format": "pixels", "stamp": "time" }

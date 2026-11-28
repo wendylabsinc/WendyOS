@@ -73,6 +73,14 @@ var noSize = appconfig.CameraSize{}
 
 const ownFramesNotWholeAt = "the camera's own frames are not captured whole at %s: %s"
 
+// A stated size is served up to the size of the largest picture a node
+// carries, for every camera and every format.
+const statedSizeAboveLimit = "%s is above %dx%d, the largest size a node is made at for a stated size"
+
+func aboveStatedSizeLimit(width, height uint32) bool {
+	return width > maxPictureWidth || height > maxPictureHeight
+}
+
 // ownFramesAt is what a capture asked for size hands on of the camera's own
 // frames, or why it hands on none whole. Only a capture that does serves a
 // size an entitlement states.
@@ -98,6 +106,9 @@ func (s *VideoService) statableSizes(dev *agentpb.VideoDevice) (sizes []camerash
 		return nil, fmt.Sprintf(ownFramesNotWhole, declined)
 	}
 	for _, listed := range ownFrameSizes(dev.GetPath(), chosen.codec) {
+		if aboveStatedSizeLimit(listed[0], listed[1]) {
+			continue
+		}
 		own, whyNot := s.ownFramesAt(dev.GetPath(), appconfig.CameraSize{Width: listed[0], Height: listed[1]})
 		if whyNot != "" {
 			continue
@@ -134,6 +145,9 @@ func (s *VideoService) framesForNodes(dev *agentpb.VideoDevice, size appconfig.C
 	if size == noSize {
 		frames.own, frames.ownDeclined, frames.native = s.ownFramesFor(dev.GetPath(), &agentpb.StreamVideoRequest{})
 	} else {
+		if aboveStatedSizeLimit(size.Width, size.Height) {
+			return nodeFrames{refused: fmt.Sprintf(statedSizeAboveLimit, size, maxPictureWidth, maxPictureHeight)}
+		}
 		own, whyNot := s.ownFramesAt(dev.GetPath(), size)
 		if whyNot == "" && !slices.Contains(ownFrameSizes(dev.GetPath(), own.codec), [2]uint32{size.Width, size.Height}) {
 			whyNot = fmt.Sprintf("the camera lists no %s at %s", compressedNodeFormats[own.codec].name, size)

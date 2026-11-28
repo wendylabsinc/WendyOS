@@ -306,7 +306,7 @@
             "size": {
               "type": "string",
               "pattern": "^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$",
-              "description": "The size the camera is captured at for the app's camera node, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size in the format the agent captures it in, up to 1920x1080 for a camera that produces JPEG; otherwise the node is made at the default size and the deploy says why. A camera is captured at one size: while another app shares it at another size, the node is made at that one. Omit for the default size."
+              "description": "The size the camera is captured at for the app's camera node, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size, up to 1920x1080, in the format the agent captures it in; otherwise the node is made at the default size and the deploy says why. A camera is captured at one size: while another app shares it at another size, the node is made at that one. Omit for the default size."
             }
           },
           "required": ["type"],
@@ -387,7 +387,7 @@
             "size": {
               "type": "string",
               "pattern": "^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$",
-              "description": "The size the camera is captured at for the app's camera node, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size in the format the agent captures it in, up to 1920x1080 for a camera that produces JPEG; otherwise the node is made at the default size and the deploy says why. A camera is captured at one size: while another app shares it at another size, the node is made at that one. Omit for the default size."
+              "description": "The size the camera is captured at for the app's camera node, as WxH in pixels, for example \"1920x1080\". Served when the camera lists that size, up to 1920x1080, in the format the agent captures it in; otherwise the node is made at the default size and the deploy says why. A camera is captured at one size: while another app shares it at another size, the node is made at that one. Omit for the default size."
             },
             "user": {
               "type": "string",
