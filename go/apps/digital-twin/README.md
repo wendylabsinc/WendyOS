@@ -111,7 +111,7 @@ search status reads cannot renew the operator's motion lease. The existing
 600 ms operator watchdog and agent movement expiry remain in force. Restarting
 the service restores room geometry, not live robot handles, alignment or motion.
 Reconnect contributors explicitly. Localization reports turn attempts separately from new viewpoints measured by odometry. After a blocked turn it can try the other direction, within the five-minute limit of up to six turn attempts. When saved rooms share a name, use the room ID shown in the localization response.
-Chat localization and object search request 10° to 60° turns at 1.0 rad/s. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
+Chat localization and object search request 10° to 60° turns at 1.0 rad/s. When a continuous turn lacks clearance, localization can request one 20° turn if a single movement command has room to brake. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
 
 Stationary chat localization uses LiDAR. For the latest movement-assisted chat search in the current observation session, read `GET /v1/robot/localization-diagnostics?serial=SERIAL` through the authenticated twin connection to inspect the requested and measured turns, LiDAR fits, camera matches and viewpoint decisions.
 

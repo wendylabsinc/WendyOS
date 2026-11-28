@@ -15,7 +15,6 @@ import (
 )
 
 const teleopRobotTimeout = 200 * time.Millisecond
-const teleopMoveLease = 500 * time.Millisecond
 
 type unitreeMotionLink interface {
 	unitreeLink
@@ -45,7 +44,7 @@ func NewUnitreeRobotService(pairing *UnitreeService, loggers ...*zap.Logger) *Un
 	if len(loggers) > 0 && loggers[0] != nil {
 		logger = loggers[0]
 	}
-	return &UnitreeRobotService{pairing: pairing, lease: teleopMoveLease,
+	return &UnitreeRobotService{pairing: pairing, lease: unitree.MoveLease,
 		gen: make(map[string]uint64), timers: make(map[string]*time.Timer), logger: logger}
 }
 

@@ -54,6 +54,10 @@ func (o *activeOwnerTest) FuseLocalization(_ uint64, _ twinrobot.SiteFusionReque
 	}
 	return o.report, nil
 }
+func (o *activeOwnerTest) LookForLocalization(seq uint64, direction int) error {
+	return o.Look(seq, direction)
+}
+
 func (o *activeOwnerTest) Look(uint64, int) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -321,5 +325,25 @@ func TestActiveLocalizationSupersededDuringViewpointDispatch(t *testing.T) {
 	defer owner.mu.Unlock()
 	if owner.moves != 1 || owner.confirms != 0 || owner.turns != 0 {
 		t.Fatalf("unexpected calls %+v", owner)
+	}
+}
+
+// The object search owner shares the ordinary Look method. The active
+// localization adapter must select the look that supports one leased MOVE.
+type localizationLookProbe struct {
+	activeSearchOwner
+	sequence  uint64
+	direction int
+}
+
+func (o *localizationLookProbe) LookForLocalization(sequence uint64, direction int) error {
+	o.sequence, o.direction = sequence, direction
+	return nil
+}
+func TestActiveLocalizationUsesLocalizationLook(t *testing.T) {
+	owner := &localizationLookProbe{}
+	r := ownedLocalizationRobot{activeSearchOwner: owner}
+	if err := r.Look(7, -1); err != nil || owner.sequence != 7 || owner.direction != -1 {
+		t.Fatalf("sequence %d, direction %d, error %v", owner.sequence, owner.direction, err)
 	}
 }

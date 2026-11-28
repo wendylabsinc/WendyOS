@@ -38,6 +38,9 @@ func replayStandingScan(t *testing.T, r *SiteRobot, now time.Time, stampNS int64
 		if err := o.Receive(sitenav.PoseTopic, []byte(pose), false, at, at); err != nil {
 			t.Fatal(err)
 		}
+		if jointFields == "" {
+			continue
+		}
 		at = at.Add(20 * time.Millisecond)
 		joints := `{"topic":"rt/lf/lowstate","data":{` + jointFields + `}}`
 		if err := o.Receive(sitenav.JointTopic, []byte(joints), false, at, at); err != nil {
