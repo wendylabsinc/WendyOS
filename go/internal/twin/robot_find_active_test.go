@@ -27,6 +27,8 @@ type objectSearchTestOwner struct {
 	mu                     sync.Mutex
 	state                  twinrobot.SiteRobotSnapshot
 	moves, turns, retreats int
+	backtrackChecks        int
+	backtrackFault         error
 	allowBacktrack         bool
 	closed                 bool
 	fault                  error
@@ -65,6 +67,10 @@ func (o *objectSearchTestOwner) Look(_ uint64, direction int) error {
 func (o *objectSearchTestOwner) ObjectSearchBacktrack(uint64) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.backtrackChecks++
+	if o.backtrackFault != nil {
+		return o.backtrackFault
+	}
 	if !o.allowBacktrack {
 		return errors.New("rear path unavailable")
 	}

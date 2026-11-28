@@ -11,6 +11,18 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
+// The same 17 unobserved cells persisted across the two stationary Go2 captures.
+func removeCapturedBlindPatch(r *SiteRobot) {
+	for _, c := range []sitenav.Cell{
+		{X: -3, Y: -1}, {X: -3}, {X: -3, Y: 1},
+		{X: -2, Y: -2}, {X: -2, Y: -1}, {X: -2}, {X: -2, Y: 1},
+		{X: -1, Y: -2}, {X: -1, Y: -1}, {X: -1}, {X: -1, Y: 1}, {X: -1, Y: 2},
+		{Y: -2}, {Y: -1}, {Y: 1}, {X: 1, Y: -1}, {X: 1, Y: 1},
+	} {
+		delete(r.observed.Grid.Floor, c)
+	}
+}
+
 func TestSearchFitsLookBesideCapturedBlindSpot(t *testing.T) {
 	for _, direction := range []int{0, -1} {
 		name := "automatic"
@@ -26,14 +38,7 @@ func TestSearchFitsLookBesideCapturedBlindSpot(t *testing.T) {
 			p := &r.observed.Pose
 			p.Position = sitenav.Point{X: -.027526, Y: .011203}
 			p.Yaw = 30.4 * math.Pi / 180
-			for _, c := range []sitenav.Cell{
-				{X: -3, Y: -1}, {X: -3}, {X: -3, Y: 1},
-				{X: -2, Y: -2}, {X: -2, Y: -1}, {X: -2}, {X: -2, Y: 1},
-				{X: -1, Y: -2}, {X: -1, Y: -1}, {X: -1}, {X: -1, Y: 1}, {X: -1, Y: 2},
-				{Y: -2}, {Y: -1}, {Y: 1}, {X: 1, Y: -1}, {X: 1, Y: 1},
-			} {
-				delete(r.observed.Grid.Floor, c)
-			}
+			removeCapturedBlindPatch(r)
 			owner, err := r.BeginLocalizationSearch(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -80,5 +85,38 @@ func TestSearchFitsLookBesideCapturedBlindSpot(t *testing.T) {
 				t.Fatalf("expected stop at measured heading, got %v", commands.commands)
 			}
 		})
+	}
+}
+
+func TestSearchStopsWhenCapturedBlindSpotEntersBrakingSweep(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.underBodyAllowance, r.allowUnobservedFloor = true, true
+	removeCapturedBlindPatch(r)
+	p := r.observed.Pose
+	p.Position = sitenav.Point{X: -.026227, Y: .01122}
+	p.Yaw = 21.1 * math.Pi / 180
+	r.observed.Pose = p
+	grid := r.observed.Grid.WithDeparture(r.departureLocked(time.Now()))
+	// A short right turn by itself fits. Even a single velocity command
+	// needs the additional lease and braking room beyond the starting yaw.
+	if !grid.Turn(p.Position, p.Yaw, p.Yaw-30*math.Pi/180) {
+		t.Fatal("capture lost its clear 30-degree right sweep")
+	}
+	for _, side := range []float64{-1, 1} {
+		if grid.Turn(p.Position, p.Yaw, p.Yaw+side*turnClearanceAngle(lookSpeed)) {
+			t.Fatalf("unexpected stopping room for direction %g", side)
+		}
+	}
+
+	owner, err := r.BeginLocalizationSearch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if err := owner.DiscoveryStep(1); !errors.Is(err, ErrDiscoveryBlocked) {
+		t.Fatalf("walk into the unobserved lateral drift margin: %v", err)
+	}
+	if err := owner.Look(2, 0); !errors.Is(err, ErrDiscoveryBlocked) || r.moving || len(commands.commands) != 0 {
+		t.Fatalf("turn beyond stopping clearance: err=%v, commands=%v", err, commands.commands)
 	}
 }

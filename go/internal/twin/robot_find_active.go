@@ -18,6 +18,7 @@ import (
 
 const activeObjectLimit = 5 * time.Minute
 const activeObjectViewWait = 25 * time.Second
+const objectSearchReplanWindow = 10 * time.Second
 
 type activeObjectOwner interface {
 	PlaceInSearchView(*twinrobot.SearchCameraView) (twinrobot.CameraPlacePosition, bool)
@@ -225,6 +226,7 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 	preferTurn := false
 	retreated := false
 	hint := s.objectSearchHint(session.robot.Status(), job.progress.Query)
+cameraViews:
 	for {
 		if err := job.owner.Check(); err != nil {
 			fail(err)
@@ -325,121 +327,164 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 				direction, preferTurn = turn, turn != 0
 			}
 		}
-		var blocked error
-		if moves < 3 && !preferTurn {
-			sequence++
-			message := "Moving to a nearby viewpoint on observed clear floor."
-			if hint != nil {
-				err = job.owner.DiscoveryStepToward(sequence, hint.frame, hint.place.X, hint.place.Z)
-				if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
-					hint = nil
-					sequence++
-					err = job.owner.DiscoveryStep(sequence)
-				} else {
-					message = "Checking a nearby viewpoint toward the object's last-seen location."
+		var blocked, waitReason error
+		var replanUntil time.Time
+		recovering := false
+		for {
+			if waitReason != nil {
+				if replanUntil.IsZero() {
+					replanUntil = time.Now().Add(objectSearchReplanWindow)
 				}
-			} else {
-				err = job.owner.DiscoveryStep(sequence)
+				state := job.owner.Status()
+				s.objectProgress(session, job, "Waiting for fresh stationary measurements to recheck the next view. "+waitReason.Error())
+				wait, cancel := context.WithDeadline(job.ctx, replanUntil)
+				waitErr := waitObjectSearchScan(wait, job.owner, state.ScanReceivedUnixNanos, time.Time{}, recovering)
+				cancel()
+				if waitErr != nil {
+					fail(fmt.Errorf("%v. %w", waitReason, waitErr))
+					return
+				}
+				waitReason = nil
+			}
+			if moves < 3 && !preferTurn {
+				sequence++
+				message := "Moving to a nearby viewpoint on observed clear floor."
+				if hint != nil {
+					err = job.owner.DiscoveryStepToward(sequence, hint.frame, hint.place.X, hint.place.Z)
+					if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+						hint = nil
+						sequence++
+						err = job.owner.DiscoveryStep(sequence)
+					} else {
+						message = "Checking a nearby viewpoint toward the object's last-seen location."
+					}
+				} else {
+					err = job.owner.DiscoveryStep(sequence)
+				}
+				if err == nil {
+					moves++
+					s.objectProgress(session, job, message)
+					state, err := waitObjectMotion(job, true)
+					if err != nil {
+						fail(err)
+						return
+					}
+					if state.DiscoveryState == 2 {
+						job.mu.Lock()
+						job.progress.Viewpoints++
+						job.mu.Unlock()
+						continue cameraViews
+					}
+					hint = nil
+					blocked = errors.New(searchMotionStopMessage(state))
+					if state.Moving || !state.MotionRecoveryAllowed || turns >= twinrobot.LocalizationTurnCount {
+						fail(blocked)
+						return
+					}
+					preferTurn, recovering = true, true
+					s.objectProgress(session, job, "Viewpoint move stopped. Waiting for fresh measurements before checking another safe heading. "+blocked.Error())
+					if err := waitObjectSearchRecovery(job.ctx, job.owner, state); err != nil {
+						fail(err)
+						return
+					}
+				} else if errors.Is(err, twinrobot.ErrObservationUnavailable) {
+					waitReason = err
+					continue
+				} else if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+					blocked = err
+				} else {
+					fail(err)
+					return
+				}
+			}
+			if turns >= twinrobot.LocalizationTurnCount {
+				fail(fmt.Errorf("Object was not seen; no further measured viewpoint is available: %v", blocked))
+				return
+			}
+
+			sequence++
+			err = job.owner.Look(sequence, direction)
+			if hint != nil && errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+				// A blocked turn toward a remembered object says nothing about
+				// whether an ordinary forward search viewpoint is available.
+				hint, direction, preferTurn = nil, 0, false
+				continue cameraViews
+			}
+			// A previous turn fixes the preferred direction. Give the other side
+			// a clearance check before concluding that rotation needs a retreat.
+			if direction != 0 && errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+				sequence++
+				err = job.owner.Look(sequence, -direction)
 			}
 			if err == nil {
-				moves++
+				turns++
+				job.mu.Lock()
+				job.progress.Turns = turns
+				job.mu.Unlock()
+				message := "Turning to inspect another camera view."
+				if hint != nil {
+					message = "Turning to check where the object was last seen."
+				}
 				s.objectProgress(session, job, message)
-				state, err := waitObjectMotion(job, true)
+				state, err := waitObjectMotion(job, false)
 				if err != nil {
 					fail(err)
 					return
 				}
-				if state.DiscoveryState == 2 {
-					job.mu.Lock()
-					job.progress.Viewpoints++
-					job.mu.Unlock()
-					continue
-				}
-				hint = nil
-				blocked = errors.New(searchMotionStopMessage(state))
-				if state.Moving || !state.MotionRecoveryAllowed || turns >= twinrobot.LocalizationTurnCount {
-					fail(blocked)
+				if state.LookState != 2 {
+					fail(errors.New(searchMotionStopMessage(state)))
 					return
 				}
-				s.objectProgress(session, job, "Viewpoint move stopped. Waiting for fresh measurements before checking another safe heading. "+blocked.Error())
-				if err := waitObjectSearchRecovery(job.ctx, job.owner, state); err != nil {
-					fail(err)
-					return
-				}
-			} else if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
-				blocked = err
-			} else {
+				direction = state.LookDirection
+				preferTurn = false
+				continue cameraViews
+			}
+			if errors.Is(err, twinrobot.ErrObservationUnavailable) {
+				waitReason = err
+				continue
+			}
+			if !errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
 				fail(err)
 				return
 			}
-		}
-		if turns >= twinrobot.LocalizationTurnCount {
-			fail(fmt.Errorf("Object was not seen; no further measured viewpoint is available: %v", blocked))
-			return
-		}
-
-		sequence++
-		err = job.owner.Look(sequence, direction)
-		if hint != nil && errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
-			// A blocked turn toward a remembered object says nothing about
-			// whether an ordinary forward search viewpoint is available.
-			hint, direction, preferTurn = nil, 0, false
-			continue
-		}
-		// A previous turn fixes the preferred direction. Give the other side
-		// a clearance check before concluding that rotation needs a retreat.
-		if direction != 0 && errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
-			sequence++
-			err = job.owner.Look(sequence, -direction)
-		}
-		if err == nil {
-			turns++
-			job.mu.Lock()
-			job.progress.Turns = turns
-			job.mu.Unlock()
-			message := "Turning to inspect another camera view."
-			if hint != nil {
-				message = "Turning to check where the object was last seen."
+			if blocked != nil {
+				err = fmt.Errorf("viewpoint: %v; turn: %w", blocked, err)
 			}
-			s.objectProgress(session, job, message)
-			state, err := waitObjectMotion(job, false)
+			// One new scan can clear a viewpoint or heading even if the robot
+			// has never walked and therefore has no trail to retrace.
+			if replanUntil.IsZero() {
+				waitReason = err
+				continue
+			}
+			if retreated {
+				fail(fmt.Errorf("Object was not seen and no safe next view is available: %w", err))
+				return
+			}
+			sequence++
+			if retreatErr := job.owner.ObjectSearchBacktrack(sequence); retreatErr != nil {
+				err = fmt.Errorf("No safe next view. %v; retreat: %w", err, retreatErr)
+				if errors.Is(retreatErr, twinrobot.ErrObservationUnavailable) {
+					waitReason = err
+					continue
+				}
+				fail(err)
+				return
+			}
+			retreated = true
+			s.objectProgress(session, job, "Backing along the last measured approach to find room to turn.")
+			state, err := waitObjectMotion(job, true)
 			if err != nil {
 				fail(err)
 				return
 			}
-			if state.LookState != 2 {
+			if state.DiscoveryState != 2 {
 				fail(errors.New(searchMotionStopMessage(state)))
 				return
 			}
-			direction = state.LookDirection
-			preferTurn = false
-			continue
+			// Inspect the stationary view before starting a turn in either direction.
+			direction, preferTurn = 0, true
+			break
 		}
-		if !errors.Is(err, twinrobot.ErrDiscoveryBlocked) || retreated {
-			fail(fmt.Errorf("Object was not seen and no safe next view is available: %w", err))
-			return
-		}
-		sequence++
-		if retreatErr := job.owner.ObjectSearchBacktrack(sequence); retreatErr != nil {
-			if blocked != nil {
-				err = fmt.Errorf("viewpoint: %v; turn: %w", blocked, err)
-			}
-			fail(fmt.Errorf("No safe next view. %v; retreat: %w", err, retreatErr))
-			return
-		}
-		retreated = true
-		s.objectProgress(session, job, "Backing along the last measured approach to find room to turn.")
-		state, err := waitObjectMotion(job, true)
-		if err != nil {
-			fail(err)
-			return
-		}
-		if state.DiscoveryState != 2 {
-			fail(errors.New(searchMotionStopMessage(state)))
-			return
-		}
-		// Inspect the stationary view before starting a turn in either direction.
-		direction, preferTurn = 0, true
 	}
 }
 
@@ -470,25 +515,30 @@ func waitObjectMotion(job *activeObjectJob, translation bool) (twinrobot.SiteRob
 }
 
 func waitObjectSearchRecovery(ctx context.Context, owner activeObjectOwner, stopped twinrobot.SiteRobotSnapshot) error {
-	deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
+	deadline, cancel := context.WithTimeout(ctx, objectSearchReplanWindow)
 	defer cancel()
-	settled := time.Now().Add(2 * time.Second)
+	return waitObjectSearchScan(deadline, owner, stopped.ScanReceivedUnixNanos, time.Now().Add(2*time.Second), true)
+}
+
+// Every fresh-scan replan goes through the controller's full preflight again.
+// Only an interrupted motion needs recovery permission from an acknowledged Stop.
+func waitObjectSearchScan(ctx context.Context, owner activeObjectOwner, after int64, notBefore time.Time, recovering bool) error {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
-		case <-deadline.Done():
-			return fmt.Errorf("Viewpoint recovery ended without fresh stationary measurements: %w", deadline.Err())
+		case <-ctx.Done():
+			return fmt.Errorf("Object search ended without fresh stationary measurements: %w", ctx.Err())
 		case <-tick.C:
 			if err := owner.Check(); err != nil {
 				return err
 			}
 			state := owner.Status()
-			if state.Disconnected || !state.MotionRecoveryAllowed || state.Moving {
+			if state.Disconnected || state.Moving || recovering && !state.MotionRecoveryAllowed {
 				return errors.New("Object search cannot resume after control or Stop confirmation was lost. " + searchMotionStopMessage(state))
 			}
-			if state.MeasurementsReady && state.ScanReceivedUnixNanos > stopped.ScanReceivedUnixNanos && !time.Now().Before(settled) {
-				return nil
+			if state.MeasurementsReady && state.ScanReceivedUnixNanos > after && !time.Now().Before(notBefore) {
+				return ctx.Err()
 			}
 		}
 	}

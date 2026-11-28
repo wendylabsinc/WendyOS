@@ -17,7 +17,7 @@ import (
 // Drive the actual search owner and command watchdog through an aisle. Feed
 // accepted odometry through the same packet handler as the gateway.
 func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
-	for _, fault := range []string{"clear", "rear obstacle", "floor disappears", "unconfirmed stop", "odometry reset", "operator stop", "stale scan", "still settling"} {
+	for _, fault := range []string{"clear", "rear obstacle", "floor disappears", "unconfirmed stop", "odometry reset", "operator stop", "stale scan", "still settling", "no stop", "no trail"} {
 		t.Run(fault, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r, recorder := readySiteRobot()
@@ -74,7 +74,7 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 					t.Fatalf("forward move did not stop: %s", r.message)
 				}
 				pocket := x
-				if fault != "still settling" {
+				if fault != "still settling" && fault != "no trail" {
 					tick(0)
 					tick(0)
 					tick(0)
@@ -94,6 +94,10 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 					r.Stop(100)
 				case "stale scan":
 					r.observed.CloudAt = time.Now().Add(-time.Second)
+				case "no stop":
+					r.lastStopAt = time.Time{}
+				case "no trail":
+					r.approachTrail = approachTrail{}
 				}
 				count := len(recorder.commands)
 				err = search.ObjectSearchBacktrack(3)
@@ -103,6 +107,17 @@ func TestObjectSearchBacktrackInNarrowAisle(t *testing.T) {
 					}
 					if fault == "rear obstacle" && !strings.Contains(err.Error(), "obstacle or drop") {
 						t.Fatal(err)
+					}
+					waitForScan := fault == "stale scan" || fault == "still settling"
+					if errors.Is(err, ErrObservationUnavailable) != waitForScan {
+						t.Fatalf("unexpected retry classification for %q: %v", fault, err)
+					}
+					if fault == "still settling" {
+						tick(0)
+						tick(0)
+						if err := search.ObjectSearchBacktrack(4); err != nil {
+							t.Fatalf("fresh stationary samples did not release the retreat: %v", err)
+						}
 					}
 					return
 				}
