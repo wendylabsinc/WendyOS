@@ -607,15 +607,18 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 				var outcome string
 				modelResult, outcome = robotResultEvidence(call, result)
 				if outcome != "" {
-					emit(Event{Type: "robot_outcome", Text: outcome, Call: &call})
+					var receiptAnswer string
 					if len(message.ToolCalls) == 1 && terminalAnswer == "" {
-						terminalAnswer = standaloneRobotAnswer(prompt, call, outcome, result)
-						if followUp != nil && followUp.approachAttempted {
-							terminalAnswer = outcome
+						if (followUp != nil && followUp.approachAttempted) || (forced != nil && forced == placeCommand) {
+							receiptAnswer = outcome
+						} else {
+							receiptAnswer = standaloneRobotAnswer(prompt, call, outcome, result)
 						}
-						if forced != nil && forced == placeCommand {
-							terminalAnswer = outcome
-						}
+					}
+					if receiptAnswer != "" {
+						terminalAnswer = receiptAnswer
+					} else {
+						emit(Event{Type: "robot_outcome", Text: outcome, Call: &call})
 					}
 				}
 			}

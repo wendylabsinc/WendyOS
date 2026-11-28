@@ -195,8 +195,8 @@ func TestStandaloneAlignmentEndsOnControllerFailure(t *testing.T) {
 			}, func(context.Context, ToolCall) (bool, error) { return true, nil }); err != nil {
 				t.Fatal(err)
 			}
-			if len(base.calls) != 1 || rawResult != string(raw) || outcome != "failed: "+tc.reason {
-				t.Fatalf("lost terminal receipt or issued another command: %v %q %q", base.calls, rawResult, outcome)
+			if len(base.calls) != 1 || rawResult != string(raw) || outcome != "" {
+				t.Fatalf("expected one command, its raw receipt and no duplicate outcome: %v %q %q", base.calls, rawResult, outcome)
 			}
 			if !strings.Contains(answer, tc.want) || strings.Contains(answer, earlierTiming) {
 				t.Fatalf("final answer was not grounded in the receipt: %q", answer)
@@ -249,7 +249,11 @@ func TestStandaloneRobotOutcomeFinishesTurnWithCompactHistory(t *testing.T) {
 				return Message{ToolCalls: []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(tc.args)}}}, nil
 			})
 			engine := NewEngine(provider, executor, "")
-			if err := engine.Turn(context.Background(), tc.prompt, nil, nil); err != nil {
+			if err := engine.Turn(context.Background(), tc.prompt, func(event Event) {
+				if event.Type == "robot_outcome" {
+					t.Errorf("receipt already supplies the final answer: %q", event.Text)
+				}
+			}, nil); err != nil {
 				t.Fatal(err)
 			}
 			history := engine.Messages()
