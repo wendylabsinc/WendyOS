@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 // Fresh observations may resolve an ambiguous final view, but an exhausted
@@ -51,6 +52,10 @@ func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
 	return nil
 }
 func (s *Server) search(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest) {
+	s.searchWithCamera(ctx, cancel, session, root, input, nil)
+}
+
+func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest, camera func(context.Context, time.Time) *sitenav.VisualHint) {
 	defer cancel()
 	sequence := root
 	direction := 0
@@ -140,6 +145,8 @@ func (s *Server) search(ctx context.Context, cancel context.CancelFunc, session 
 		maxTurns--
 	}
 	var finalObservationDeadline time.Time
+	cameraAttempts, lastCameraView := 0, -1
+	viewStarted := time.Now()
 searchLoop:
 	for turn := 0; turn <= maxTurns; {
 		for {
@@ -224,6 +231,19 @@ searchLoop:
 			awaitObservations(turn, report.Message, false)
 			continue
 		}
+		// A successful registration or missing observations must never start vision.
+		// Each attempt is tied to this settled viewpoint and the parent search.
+		if camera != nil && err == nil && cameraAttempts < 4 && lastCameraView != turn+moves {
+			lastCameraView = turn + moves
+			cameraAttempts++
+			attempt, end := context.WithTimeout(ctx, 25*time.Second)
+			input.Visual = camera(attempt, viewStarted)
+			end()
+			if input.Visual != nil && turn == maxTurns {
+				finalObservationDeadline = time.Now().Add(localizationFinalObservationWindow)
+			}
+			continue // recheck readiness and ownership before fusion or movement
+		}
 		// Translation and turn budgets are independent. Started translations
 		// count even when aborted, because they may already have moved the robot.
 		// Exhausting them must not discard the remaining permitted headings.
@@ -269,6 +289,7 @@ searchLoop:
 							blockedHeadings[turn] = true
 							blockedReason = message
 							recoveringMotion = true
+							viewStarted = time.Now()
 							awaitObservations(turn, message, true)
 							continue searchLoop
 						}
@@ -279,7 +300,8 @@ searchLoop:
 						break
 					}
 				}
-				settledAfter = time.Now().Add(time.Second)
+				viewStarted = time.Now()
+				settledAfter = viewStarted.Add(time.Second)
 				phase("settling")
 				continue // match the translated view before turning again
 			}
@@ -323,6 +345,7 @@ searchLoop:
 				message := searchMotionStopMessage(state)
 				if !state.Disconnected && state.MotionRecoveryAllowed {
 					recoveringMotion = true
+					viewStarted = time.Now()
 					awaitObservations(turn, message, true)
 					continue searchLoop
 				}
@@ -333,7 +356,8 @@ searchLoop:
 				if direction == 0 && (state.LookDirection == 1 || state.LookDirection == -1) {
 					direction = state.LookDirection
 				}
-				settledAfter = time.Now().Add(time.Second)
+				viewStarted = time.Now()
+				settledAfter = viewStarted.Add(time.Second)
 				break
 			}
 		}

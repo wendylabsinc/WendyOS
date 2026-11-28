@@ -676,9 +676,26 @@ private final class PresetTestMatcher: RobotVisualMatching {
                                received: .now, sequence: 1, codec: "H.264")
     }
 
+    @Test func uniqueLidarPoseSkipsCameraAndSearchMotion() async throws {
+        let visual = PresetTestMatcher()
+        try await withRotationModel(visualMatcher: visual) { model, robot in
+            model.acceptCameraFrame(frame())
+            model.startRotationSearch()
+            for _ in 0..<200 {
+                if await robot.aligned { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await robot.aligned)
+            #expect(await robot.fusions.count == 1)
+            #expect(await robot.searches.isEmpty)
+            #expect(visual.receivedLens == nil)
+        }
+    }
+
     @Test func activeLinuxSearchReceivesPresetCameraEvidence() async throws {
         let visual = PresetTestMatcher()
         try await withRotationModel(visualMatcher: visual) { model, robot in
+            await robot.configureFusion(candidate: false)
             model.acceptCameraFrame(frame())
             model.startRotationSearch()
             for _ in 0..<200 {
@@ -698,6 +715,7 @@ private final class PresetTestMatcher: RobotVisualMatching {
     @Test func failedCameraMatchStillStartsLidarSearchWithoutAHint() async throws {
         let visual = PresetTestMatcher(); visual.fail = true
         try await withRotationModel(visualMatcher: visual) { model, robot in
+            await robot.configureFusion(candidate: false)
             model.acceptCameraFrame(frame())
             model.startRotationSearch()
             for _ in 0..<200 {
@@ -714,6 +732,7 @@ private final class PresetTestMatcher: RobotVisualMatching {
         let visual = PresetTestMatcher()
         try await withRotationModel(visualMatcher: visual) { model, robot in
             visual.onLocate = { model.stop() }
+            await robot.configureFusion(candidate: false)
             model.acceptCameraFrame(frame())
             model.startRotationSearch()
             for _ in 0..<200 {

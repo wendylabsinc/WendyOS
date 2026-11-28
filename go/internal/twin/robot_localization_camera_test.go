@@ -26,7 +26,7 @@ type localizationCameraTestOwner struct {
 	viewErr error
 }
 
-func (o *localizationCameraTestOwner) SearchCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error) {
+func (o *localizationCameraTestOwner) LocalizationCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error) {
 	return &twinrobot.SearchCameraView{}, nil
 }
 func (o *localizationCameraTestOwner) CheckSearchCameraView(*twinrobot.SearchCameraView) error {
@@ -99,7 +99,7 @@ func TestLocalizationCameraNeedsTwoFreshVerifiedFrames(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		v := s.initialLocalizationCamera(context.Background(), session, q, frame, owner)
+		v := s.matchLocalizationCamera(context.Background(), session, q, frame, owner, time.Now())
 		r := result{hint: v != nil}
 		if v != nil {
 			r.at = v.At
@@ -144,7 +144,9 @@ func TestLocalizationCameraFailsClosedAfterMovementDuringSolve(t *testing.T) {
 		return cameraTestResult(), nil
 	}
 	done := make(chan bool, 1)
-	go func() { done <- s.initialLocalizationCamera(context.Background(), session, q, frame, owner) != nil }()
+	go func() {
+		done <- s.matchLocalizationCamera(context.Background(), session, q, frame, owner, time.Now()) != nil
+	}()
 	job, _ := waitCameraDemand(t, session, "")
 	submitCameraTestFrame(job, time.Now())
 	<-started
@@ -179,7 +181,7 @@ func TestLocalizationCameraFailureKeepsExactReasonForLiDARFallback(t *testing.T)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan bool, 1)
-			go func() { done <- s.initialLocalizationCamera(ctx, session, q, frame, owner) != nil }()
+			go func() { done <- s.matchLocalizationCamera(ctx, session, q, frame, owner, time.Now()) != nil }()
 			if mode != "missing-map" {
 				job, _ := waitCameraDemand(t, session, "")
 				if mode == "canceled" {

@@ -262,8 +262,8 @@ struct SiteRobotCameraView: View {
             decoder.reset(); lastFrame = nil; error = nil
             guard handle != 0 else { return }
             onDecoder(decoder)
-            decoder.calibrationFrames.setEnabled(true)
-            defer { decoder.calibrationFrames.setEnabled(false) }
+            decoder.calibrationFrames.setBuffering(true)
+            defer { decoder.calibrationFrames.setBuffering(false) }
             do {
                 while !Task.isCancelled {
                     let bytes = try await SiteRobotClient.shared.nextVideo(handle)

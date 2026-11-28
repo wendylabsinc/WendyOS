@@ -6,6 +6,7 @@ import (
 	"google.golang.org/grpc"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
@@ -75,6 +76,7 @@ type SiteRobot struct {
 	client                          pb.WendyUnitreeRobotServiceClient
 	serial                          string
 	videoFrames                     chan []byte
+	localizationVideo               atomic.Pointer[localizationVideoBuffer]
 	observed                        sitenav.Observations
 	alignment                       sitenav.Alignment
 	frame                           string
@@ -303,6 +305,9 @@ func (r *SiteRobot) receiveVideo() {
 		frame := message.GetVideo().GetAnnexb()
 		if len(frame) == 0 {
 			continue
+		}
+		if buffer := r.localizationVideo.Load(); buffer != nil {
+			buffer.capture(message.GetVideo())
 		}
 		queueSiteVideo(r.videoFrames, frame, &waitingForKeyframe)
 	}
