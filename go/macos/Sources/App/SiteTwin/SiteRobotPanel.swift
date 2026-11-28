@@ -600,18 +600,20 @@ final class SiteRobotMapModel: ObservableObject {
                 let mesh = try await SiteRobotGeometry.semantic(url, scale: scale)
                 guard epoch == self.generation, request == self.actionGeneration else { return }
                 var input = RobotFusionRequest(frame: f, architecture: mesh.architecture, furniture: mesh.furniture, reference: [], explore: explore)
-                if self.hasLocalizationVideo && self.reading?.measurementsReady == true {
-                    let lidar = try await self.searchClient.fuse(h, sequence: request - 1, request: input)
+                // The bounded search can acquire more structure when the first scan
+                // is too sparse for registration. Only a completed match can request vision.
+                if self.hasLocalizationVideo, self.reading?.measurementsReady == true,
+                   let lidar = try? await self.searchClient.fuse(h, sequence: request - 1, request: input),
+                   !lidar.waitingForObservations {
                     guard epoch == self.generation, request == self.actionGeneration else { return }
-                    if !lidar.waitingForObservations {
-                        if !(lidar.candidates ?? []).isEmpty {
-                            self.localizing = false
-                            self.applyLocalizationReport(lidar, sequence: request - 1)
-                            return
-                        }
-                        input.visual = try await self.cameraHint(model: url, frame: f, revision: revision, request: request, epoch: epoch)
+                    if !(lidar.candidates ?? []).isEmpty {
+                        self.localizing = false
+                        self.applyLocalizationReport(lidar, sequence: request - 1)
+                        return
                     }
+                    input.visual = try await self.cameraHint(model: url, frame: f, revision: revision, request: request, epoch: epoch)
                 }
+                try Task.checkCancellation()
                 guard epoch == self.generation, request == self.actionGeneration else { return }
                 try await self.searchClient.search(h, sequence: request, request: input)
                 if epoch == self.generation, request == self.actionGeneration { self.remoteSearching = true }
