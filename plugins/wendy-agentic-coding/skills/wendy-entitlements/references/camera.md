@@ -16,13 +16,10 @@ device and leaves no node to configure.
 | `format` | `"pixels"` (default): decoded pictures. `"native"`: the camera's own frames. `"h264"`: H.264, one whole frame per buffer. |
 | `stamp` | `"time"` (default): the capture time. `"frame"`: the agent's frame number. |
 | `preset` | Only with `"format": "h264"`: how fast the software H.264 encoder works. `"ultrafast"`, `"superfast"`, `"veryfast"`, `"faster"`, `"fast"` or `"medium"`, fastest first. Omit it to state none. |
-| `size` | The size the node is made at, as `"WxH"`, for example `"1920x1080"`: one the camera lists, up to 1920x1080 for a camera that produces JPEG. Without the key the node has the default size. |
+| `size` | The size the app asks of the camera, as `"WxH"`, for example `"1920x1080"`: one the camera lists, at most 1920x1080. Without the key the app has the default size. |
 
 A camera that cannot provide the `format` asked for is served in another one,
-and `wendy run` says which and why. A `size` the camera is not captured at
-leaves the node at the default size. A camera is captured at one size, so a
-node made while another app shares the camera has that app's size. `wendy run`
-says which size is served and why. Where the device encodes the `"h264"` of a
+and `wendy run` says which and why. A `size` the camera does not list, or one above 1920x1080, leaves the app at the default size, and the camera's status says why. Each app has its own size: the camera is captured at the largest among the apps on it, a `pixels` node is scaled down to its app's size, a `native` node has the capture's size, and an `h264` node the largest size among the apps that ask for H.264. `wendy run` names each node's size. Where the device encodes the `"h264"` of a
 camera that produces JPEG in software, the encoder runs for as long as the app
 reads its node, and `wendy run` says so; `"native"` and `"pixels"` run no
 encoder.

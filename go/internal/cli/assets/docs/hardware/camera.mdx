@@ -170,11 +170,11 @@ third sets how its H.264 is encoded, and a fourth the size it is made at:
   works: `"ultrafast"`, `"superfast"`, `"veryfast"`, `"faster"`, `"fast"` or
   `"medium"`, fastest first. A slower preset spends more CPU on each frame for
   fewer bits. An entry without the key states no preset.
-- `size`: the size the camera is captured at for the node, as `"WxH"`, for
-  example `"1920x1080"`. It is served when the camera lists that size in the
-  format the agent captures it in: JPEG for a webcam, up to 1920x1080, and
-  H.264 for a camera that produces it. An entry without the key gets the
-  default size.
+- `size`: the size the app asks of the camera, as `"WxH"`, for example
+  `"1920x1080"`. It is served when the camera lists that size in the format the
+  agent captures it in (JPEG for a webcam, H.264 for a camera that produces
+  it) and it is at most 1920x1080. An entry without the key gets the default
+  size.
 
 On a camera that produces H.264, `"native"` and `"h264"` are the same thing:
 the camera's own H.264, one whole frame per buffer. `"pixels"` on such a
@@ -211,12 +211,24 @@ H.264 decoder. The deploy notice and the camera's status say
 `asked for <format>; serving <format> because <reason>`. A compressed node's
 largest frame is the image size the node reports; a larger frame is dropped.
 
-A `size` the camera is not captured at leaves the node at the default size. A
-camera is captured at one size, so a node made while another app shares the
-camera has that app's size, and a node keeps the size it was made with. The
-deploy notice, the agent's log and the camera's status say
-`asked for size <size>; serving <size> because <reason>`. Viewers and
-recordings are held to that size as to any shared mode.
+Each app has its own size for a camera, and the camera is captured at the
+largest among the apps deployed on it. A `pixels` node is at its own app's
+size: when the capture is larger, the pictures are scaled down to it, and a
+scaled picture keeps the frame number and capture time of its frame. A
+`native` node carries the camera's own frames, so it is at the capture's size,
+which is larger than its app's when another app asked for more. A camera has
+one H.264 encoder, so an `h264` node of a webcam is at the largest size among
+the apps that ask for H.264. When a deploy or a removal changes the capture's
+size or the encoder's, the `native` and `h264` nodes at those sizes are made
+again, and an app reads the new node when it opens the camera again; `pixels`
+nodes keep their size. A recording that is running then continues in a new
+segment and notes the cause and the new size.
+
+A `size` the camera does not list, or one above 1920x1080, leaves the app at
+the default size; its node is made all the same. The agent's log and the
+camera's status say `asked for size <size>; serving <size> because <reason>`,
+and the deploy notice says so for a size above 1920x1080. Viewers and
+recordings are held to the capture's size as to any shared mode.
 
 A node keeps the format it was made with. When a camera stops providing it
 while the app runs, for example because pictures can no longer be decoded from
@@ -311,7 +323,7 @@ While a camera is shared:
 The Status column of `wendy device camera list` shows
 `shared: <app> [format <format>, stamp <stamp>] (<state>), ...` for each app
 sharing the camera, with `, preset <preset>` after the stamp for an h264 node
-whose app states one, and `, size <size>` for a node at a stated size. When the camera cannot fill a node in its format or with
+whose app states one, and `, size <size>` for an app at a size its entitlement states. When the camera cannot fill a node in its format or with
 its stamp, the state is `cannot serve` with the reason; the node gets no frames
 until the camera can, which the agent checks once a minute. The same detail is
 in the JSON from `wendy device hardware list --category camera --json` as the
@@ -324,10 +336,7 @@ The row of a camera with an h264 mode also says what becomes of a stated
 preset: `h264_default_preset` holds the preset the encoder runs at when no
 consumer states one, where the device applies presets, and
 `h264_preset_ignored` holds the reason where it does not.
-`share_sizes` lists the sizes a `size` can state, each with its frame rate, for
-example `640x480@30, 1280x720@30, 1920x1080@30`, or `share_sizes_unavailable`
-says why none can be stated, and `shared_size` holds the size the camera runs
-at for the apps that share it.
+
 A camera that is not shared carries `share_unavailable` with the reason. The
 row of each camera `wendy device camera list` lists also carries `stable_id`,
 the stable id that command's `--json` prints for it and the one an allowlist
