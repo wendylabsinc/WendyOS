@@ -399,7 +399,8 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
             tracking: .init(independentViews: 2, novelFraction: 0.5, selected: 0, message: ""), Accepted: 80, Rejected: 0,
             waitingForObservations: false, visualUsed: false, observationRevision: observationRevision)
     }
-    func publish(turns: Int, moves: Int? = nil, phase: String? = nil) {
+    func publish(turns: Int, moves: Int? = nil, phase: String? = nil, message: String = "") {
+        progress.SearchMessage = message
         progress.SearchTurns = turns; progress.SearchMoves = moves; progress.SearchPhase = phase
     }
 }
@@ -764,14 +765,15 @@ private final class PresetTestMatcher: RobotVisualMatching {
                 if await robot.searches.count == 1 { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            await robot.publish(turns: 3, moves: 1, phase: "waiting")
+            let reason = "LiDAR has not observed the floor in the stopping area."
+            await robot.publish(turns: 3, moves: 1, phase: "waiting", message: reason)
             for _ in 0..<100 {
-                if model.rotationState == .waitingForClearView { break }
+                if model.rotationState == .waitingForClearView(reason) { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect(model.rotationState == .waitingForClearView)
+            #expect(model.rotationState == .waitingForClearView(reason))
             #expect(model.rotationState.title == "Waiting for a clear view")
-            #expect(model.rotationState.detail == "Checking fresh LiDAR and floor coverage. Discovery resumes when safe.")
+            #expect(model.rotationState.detail == reason)
             #expect(!model.rotationState.canRetry)
             #expect(model.localizing)
             #expect(model.error == nil)
@@ -880,7 +882,30 @@ private final class PresetTestMatcher: RobotVisualMatching {
         #expect(await robot.confirmations.isEmpty)
         #expect(await robot.searches.count == 1)
         #expect(await robot.turns.isEmpty)
-        #expect(model.rotationState.canRetry)
+        #expect(model.rotationState == .stopped("Discovery stopped: LiDAR became stale."))
+        #expect(model.statusLabel == "Discovery stopped")
+    }
+}
+
+@MainActor @Test func retryDuringPassiveMatchKeepsStopReasonAndDiscardsLateCandidate() async throws {
+    try await withRotationModel { model, robot in
+        await robot.configureFusion(candidate: true, hold: true)
+        model.startRotationSearch()
+        let reason = "An obstacle or drop overlaps the stopping area."
+        await robot.failSearch(reason)
+        for _ in 0..<100 { if model.rotationState == .stopped(reason) { break }; try await Task.sleep(for: .milliseconds(10)) }
+        await robot.setObservationRevision(2)
+        for _ in 0..<200 { if await robot.fusions.count == 1 { break }; try await Task.sleep(for: .milliseconds(10)) }
+        let matching = await robot.fusions.count
+        #expect(matching == 1)
+        #expect(model.statusLabel == "Discovery stopped")
+        #expect(model.rotationState.detail == reason)
+        #expect(model.canStartRotationSearch)
+        model.offerRotationRetry()
+        await robot.releaseFusion()
+        for _ in 0..<100 { if await robot.searches.count == 2 { break }; try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await robot.searches.count == 2)
+        #expect(await robot.confirmations.isEmpty)
     }
 }
 
@@ -958,6 +983,12 @@ private final class PresetTestMatcher: RobotVisualMatching {
             model.startRotationSearch()
             for _ in 0..<100 { if await robot.statusPending { break }; try await Task.sleep(for: .milliseconds(10)) }
             try #require(await robot.statusPending)
+            await robot.setObservationRevision(5)
+            for _ in 0..<100 {
+                if model.telemetry.reading?.observationRevision == 5 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(model.telemetry.reading?.observationRevision == 5)
             model.stop()
             if retry {
                 model.startRotationSearch()

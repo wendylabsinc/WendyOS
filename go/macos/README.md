@@ -1467,7 +1467,7 @@ not increase confidence. Recovery also runs after telemetry reconnects or an
 established alignment is lost. It never restarts movement. A stale confirmation
 returns to passive matching rather than starting discovery again.
 Stop cancels pending matches and automatic position application. An explicit new
-search replaces passive recovery. The collapsed Go2 controls show position status.
+search replaces passive recovery. Open the Go2 controls to see why discovery stopped and choose **Try again**.
 
 **Restart discovery** is also available after choosing a position. It stops Go2,
 discards the current alignment and that robot's saved localization references

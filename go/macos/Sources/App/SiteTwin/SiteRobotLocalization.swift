@@ -275,7 +275,7 @@ struct RobotRotationOffer {
 }
 
 enum RobotRotationState: Equatable {
-    case idle, waitingForMeasurements, waitingForClearView
+    case idle, waitingForMeasurements, waitingForClearView(String)
     case checking(Int), turning(Int), matching(Int), advancing(Int), settling(Int)
     case stopped(String)
 
@@ -297,7 +297,7 @@ enum RobotRotationState: Equatable {
         switch self {
         case .idle: nil
         case .waitingForMeasurements: "Go2 will stay still until fresh LiDAR and odometry arrive, then continue automatically."
-        case .waitingForClearView: "Checking fresh LiDAR and floor coverage. Discovery resumes when safe."
+        case .waitingForClearView(let reason): reason.isEmpty ? "Checking fresh LiDAR and floor coverage." : reason
         case .checking(let turn): "Checking clearance for turn \(turn) of 6."
         case .turning(let turn): "Turn \(turn) of 6. Keep Go2 in sight and its turning area clear."
         case .matching(let turn): "Comparing the view after turn \(turn) of 6 with your room."
