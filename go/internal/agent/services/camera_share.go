@@ -320,18 +320,18 @@ func (s *VideoService) noteFreshStartSupport(err error) {
 func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID string, dev *agentpb.VideoDevice, entitlements []appconfig.Entitlement, creation *shareCreation) {
 	// A create of another container can take the camera at another size
 	// between this one's decision and its store. This one then decides again,
-	// with that container's size as the camera's.
-	if s.makeCameraShare(ctx, containerID, appID, dev, entitlements, creation, false) == shareSizeTaken {
-		s.makeCameraShare(ctx, containerID, appID, dev, entitlements, creation, true)
+	// with that container's size as the camera's, as often as that happens:
+	// a size never costs the app its node, and the create's budget ends the
+	// attempts.
+	for s.makeCameraShare(ctx, containerID, appID, dev, entitlements, creation) == shareSizeTaken {
 	}
 }
 
 const shareSizeTaken = "another app took the camera at another size while this share was being made"
 
 // makeCameraShare is one attempt at createCameraShare. It returns
-// shareSizeTaken for a share not stored for that reason, which it logs only
-// on the last attempt.
-func (s *VideoService) makeCameraShare(ctx context.Context, containerID, appID string, dev *agentpb.VideoDevice, entitlements []appconfig.Entitlement, creation *shareCreation, last bool) (refused string) {
+// shareSizeTaken for a share not stored for that reason, without logging it.
+func (s *VideoService) makeCameraShare(ctx context.Context, containerID, appID string, dev *agentpb.VideoDevice, entitlements []appconfig.Entitlement, creation *shareCreation) (refused string) {
 	named := appconfig.CameraIdentity{Path: dev.GetPath(), StableID: dev.GetStableId(), Name: dev.GetName()}
 	format, stamp, preset, conflicts := appconfig.CameraNodeSettings(entitlements, named)
 	stated := appconfig.CameraNodeSize(entitlements, named)
@@ -414,7 +414,7 @@ func (s *VideoService) makeCameraShare(ctx context.Context, containerID, appID s
 	if refused != "" {
 		s.closeShareWriter(path, node)
 		s.unmakeShareNode(nr, dev.GetName(), made)
-		if refused != shareSizeTaken || last {
+		if refused != shareSizeTaken {
 			s.logRealCamera(true, containerID, dev, refused)
 		}
 		return refused

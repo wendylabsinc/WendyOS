@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1079,5 +1080,50 @@ func TestCreateCameraShares_ACameraThatCannotHaveItsSharedSizeGivesANodeAtTheCho
 	}
 	if req := fp.request(0); req.GetWidth() != 0 || req.GetHeight() != 0 {
 		t.Errorf("the camera was started with %dx%d, want no size", req.GetWidth(), req.GetHeight())
+	}
+}
+
+// The camera changes size under a create twice: once while its first node is
+// opened and once more while its second is. It is not refused for that: it
+// decides again each time.
+func TestCreateCameraShares_ACreateOvertakenTwiceStillGetsItsNode(t *testing.T) {
+	h := newCSHarness(t, csBrio())
+	sfCanDeriveFrames(h.s)
+	type gate struct{ entered, release chan struct{} }
+	gates := map[int32]gate{1: {make(chan struct{}), make(chan struct{})}, 3: {make(chan struct{}), make(chan struct{})}}
+	var opens atomic.Int32
+	h.mu.Lock()
+	h.openHook = func(string) {
+		if g, held := gates[opens.Add(1)]; held {
+			close(g.entered)
+			<-g.release
+		}
+	}
+	h.mu.Unlock()
+
+	ctx := context.Background()
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		h.s.CreateCameraShares(ctx, "cv-a", "sh.wendy.cv-a", []appconfig.Entitlement{szCameraEntitlement("", "1920x1080")})
+	}()
+	<-gates[1].entered
+	h.s.CreateCameraShares(ctx, "cv-b", "sh.wendy.cv-b", []appconfig.Entitlement{szCameraEntitlement("", "640x480")})
+	close(gates[1].release)
+	<-gates[3].entered
+	h.s.RemoveCameraShares("cv-b")
+	h.s.CreateCameraShares(ctx, "cv-c", "sh.wendy.cv-c", nil)
+	close(gates[3].release)
+	<-first
+
+	a := h.records("cv-a")
+	if len(a) != 1 {
+		t.Fatalf("cv-a has %d nodes, want one; logs: %v", len(a), h.logs.All())
+	}
+	if a[0].mode != sfPixelsMode || a[0].sized || a[0].askedSize != szFull || a[0].sizeWhy != szSharedWith("1280x720", "cv-c") {
+		t.Errorf("cv-a holds %s (sized %v, asked %q because %q), want the size cv-c shares the camera at", a[0].mode, a[0].sized, a[0].askedSize, a[0].sizeWhy)
+	}
+	if n := h.logged("cv-a gets the real camera"); n != 0 {
+		t.Errorf("cv-a was refused a node; logs: %v", h.logs.All())
 	}
 }
