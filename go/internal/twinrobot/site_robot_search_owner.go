@@ -21,7 +21,7 @@ type LocalizationSearchOwner struct {
 	generation, sequence, epoch       uint64
 	logical, matchLogical, matchToken uint64
 	closed                            bool
-	startPosition                     sitenav.Point
+	startPosition                     *sitenav.Point
 	turnFloor                         *sitenav.StartingTurnFloor
 	turnViewpoint                     int
 }
@@ -39,10 +39,21 @@ func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationS
 	r.heartbeat = time.Now()
 	r.localizations, r.preview = nil, nil
 	r.discoveryHistory = discoveryHistory{}
-	owner := &LocalizationSearchOwner{robot: r, ctx: life, cancel: cancel, generation: r.intentGeneration, sequence: r.commandSequence, epoch: r.poseEpoch, startPosition: r.observed.Pose.Position}
+	owner := &LocalizationSearchOwner{robot: r, ctx: life, cancel: cancel, generation: r.intentGeneration, sequence: r.commandSequence, epoch: r.poseEpoch}
+	owner.observeStartLocked()
 	r.mu.Unlock()
 	context.AfterFunc(life, owner.Close)
 	return owner, nil
+}
+
+// Starting the observer can precede its first odometry packet. Anchor once,
+// before any owned motion, using a pose with fresh capture and receipt times.
+func (o *LocalizationSearchOwner) observeStartLocked() {
+	p := o.robot.observed.Pose
+	now := time.Now()
+	if o.startPosition == nil && sitenav.Fresh(p.Captured, now) && sitenav.Fresh(p.Received, now) {
+		o.startPosition = &p.Position
+	}
 }
 
 func (o *LocalizationSearchOwner) ownsLocked() bool {
@@ -77,6 +88,7 @@ func (o *LocalizationSearchOwner) nextLocked(logical uint64, stationary bool) er
 	if logical <= o.logical {
 		return ErrLocalizationSearchSuperseded
 	}
+	o.observeStartLocked()
 	o.logical = logical
 	return nil
 }
@@ -125,16 +137,12 @@ func (o *LocalizationSearchOwner) FuseLocalization(logical uint64, input SiteFus
 func (o *LocalizationSearchOwner) stationaryTurnFloor(d *sitenav.Departure) *sitenav.StartingTurnFloor {
 	r := o.robot
 	g, h := r.observed.Grid, r.discoveryHistory
-	if !r.allowUnobservedFloor || !g.PlantedStance(d) {
+	if o.startPosition == nil || !r.allowUnobservedFloor || !g.PlantedStance(d) || h.leftViewpoint || h.blockedApproach != nil {
 		return nil
 	}
-	anchor := o.startPosition
-	viewpoint := 0
-	if h.starts > 0 {
-		viewpoint = len(h.visited) - 1
-		if viewpoint != h.starts || h.blockedApproach != nil {
-			return nil
-		}
+	anchor := *o.startPosition
+	viewpoint := max(0, len(h.visited)-1)
+	if viewpoint > 0 {
 		anchor = h.visited[viewpoint]
 	}
 	if viewpoint != o.turnViewpoint {
@@ -202,7 +210,15 @@ func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, si
 		point := r.alignment.ToRobot(sitePoint)
 		sighting = &point
 	}
-	return r.discoveryStepLocked(o.generation, searchTurnSpeed, sighting)
+	if err := r.discoveryStepLocked(o.generation, searchTurnSpeed, sighting); err != nil {
+		return err
+	}
+	// A discovery turn can stop before its first forward command. Keep the
+	// original stance fixed if the search needs to look again from here.
+	if r.discoveryMove.turning {
+		o.stationaryTurnFloor(r.departure)
+	}
+	return nil
 }
 
 func (o *LocalizationSearchOwner) ConfirmLocalization(logical, matchLogical uint64, frame string, index int) error {

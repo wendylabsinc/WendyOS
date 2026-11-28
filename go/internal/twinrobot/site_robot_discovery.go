@@ -27,6 +27,9 @@ const discoveryMargin = .10           // 6 cm lateral drift plus the footprint s
 // look turn. A search can wait for new measurements and recheck the full path.
 var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoint")
 
+// The turn stopped at its target but the straight leg lost live clearance.
+var errSettledClearance = errors.New("Discovery stopped after turning")
+
 type discoveryMove struct {
 	origin, target           sitenav.Point
 	yaw, progress            float64
@@ -46,6 +49,7 @@ type discoveryMove struct {
 type discoveryHistory struct {
 	root, epoch     uint64
 	starts          int
+	leftViewpoint   bool // sent a forward command since the last reached viewpoint
 	visited         []sitenav.Point
 	blockedApproach *approachSegment
 }
@@ -305,6 +309,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 			r.message = "Forward distance reached."
 		} else {
 			r.discoveryHistory.visited = append(r.discoveryHistory.visited, p.Position)
+			r.discoveryHistory.leftViewpoint = false
 			r.message = "New viewpoint reached. Gathering fresh observations."
 		}
 		if r.stopLocked() != nil {
@@ -317,6 +322,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.stopLocked()
 	} else if !move.backtrack && !move.sentForward {
 		move.sentForward = true
+		if !move.relative {
+			r.discoveryHistory.leftViewpoint = true
+		}
 		r.approachTrail.record(p)
 	}
 }
@@ -401,7 +409,11 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 				return
 			} else if remaining*move.turnDirection <= .04 {
 				r.message = err.Error()
-				r.stopLocked()
+				if errors.Is(err, errSettledClearance) {
+					r.stopForObservationLossLocked()
+				} else {
+					r.stopLocked()
+				}
 				return
 			}
 			// The early stop left the original turn short and the path at
@@ -461,7 +473,7 @@ func (r *SiteRobot) startSettledDiscoveryLegLocked(now time.Time) error {
 		}
 	}
 	if err := discoveryClearanceError(r.observed.Grid.WithDeparture(r.departure), pose.Position, target, pose.Yaw); err != nil {
-		return fmt.Errorf("Discovery stopped after turning: %w", err)
+		return fmt.Errorf("%w: %w", errSettledClearance, err)
 	}
 	move.origin, move.target, move.yaw = pose.Position, target, pose.Yaw
 	move.turning, move.turnStopping = false, false
