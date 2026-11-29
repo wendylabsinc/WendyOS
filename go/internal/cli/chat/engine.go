@@ -133,11 +133,11 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 	}
 	localizationNudges := 0
 	alignmentRequest := e.robotControlMode && standaloneAlignment.MatchString(strings.ToLower(strings.TrimSpace(prompt)))
-	var reverse *reverseWalk
+	var walk *directWalk
 	var stepped *steppedRobotTurn
 	if e.robotControlMode {
 		var answer string
-		reverse, answer = requestedReverse(prompt, e.messages[:turnStart])
+		walk, answer = requestedWalk(prompt, e.messages[:turnStart])
 		if answer != "" {
 			e.lastObjectSearch = nil
 			return reply(answer)
@@ -254,7 +254,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		}
 		_, offersRobotCommand := byName["robot_command"]
 		holdAlignmentText := alignmentRequest && offersRobotCommand
-		holdText := searchActionPending || cameraMiss != "" || holdAlignmentText || reverse != nil
+		holdText := searchActionPending || cameraMiss != "" || holdAlignmentText || walk != nil
 		var message Message
 		if objectSearch != nil && !e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 			if followUp != nil {
@@ -286,10 +286,10 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 				forced = placeCommand
 			}
 		}
-		if reverse != nil {
-			next, err := reverse.next(byName)
-			if errors.Is(err, errReverseUnavailable) {
-				return reply(err.Error())
+		if walk != nil {
+			next, err := walk.next(byName)
+			if errors.Is(err, errWalkUnavailable) {
+				return reply("This session does not offer a " + walk.direction + " walk. Update the Wendy CLI and digital-twin app to use it.")
 			}
 			if err != nil {
 				return err
@@ -361,8 +361,8 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		}
 		if forced != nil {
 			message = Message{ToolCalls: []ToolCall{*forced}}
-			if reverse != nil && forced.Name == "robot_command" {
-				message.Content = fmt.Sprintf("Requesting a %g m backward walk.", reverse.distance)
+			if walk != nil && forced.Name == "robot_command" {
+				message.Content = fmt.Sprintf("Requesting a %g m walk %s.", walk.distance, walk.direction)
 			}
 			if recoverySerial != "" && round == 0 {
 				message.Content = "Reconnecting to Go2 " + recoverySerial + " to request Stop."
@@ -387,10 +387,10 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 			}
 		} else {
 			modelTools := available
-			if reverse != nil {
+			if walk != nil {
 				// With saved instructions, let the model decline or select the
 				// exact walk. Bind the distance and serial before approval.
-				modelTools = []Tool{reverse.modelTool(byName["robot_command"])}
+				modelTools = []Tool{walk.modelTool(byName["robot_command"])}
 			}
 			if followUp != nil && searchAdvice != nil && searchAdvice.queued != nil {
 				modelTools = searchAdvice.followUpMenu(byName)
@@ -419,12 +419,12 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		if message.Content == "" {
 			message.Content = streamed.String()
 		}
-		if reverse != nil && forced == nil && len(message.ToolCalls) > 0 {
-			if len(message.ToolCalls) != 1 || message.ToolCalls[0].Name != "robot_command" || validateArguments(reverse.modelTool(byName["robot_command"]), message.ToolCalls[0].Arguments) != nil {
-				return errors.New("the proposed command did not match the requested backward walk")
+		if walk != nil && forced == nil && len(message.ToolCalls) > 0 {
+			if len(message.ToolCalls) != 1 || message.ToolCalls[0].Name != "robot_command" || validateArguments(walk.modelTool(byName["robot_command"]), message.ToolCalls[0].Arguments) != nil {
+				return errors.New("the proposed command did not match the requested walk")
 			}
-			message.ToolCalls[0].Arguments = reverse.command().Arguments
-			message.Content = fmt.Sprintf("Requesting a %g m backward walk.", reverse.distance)
+			message.ToolCalls[0].Arguments = walk.command().Arguments
+			message.Content = fmt.Sprintf("Requesting a %g m walk %s.", walk.distance, walk.direction)
 		}
 		if followUp != nil && forced == nil && len(message.ToolCalls) > 0 {
 			// A model considering saved instructions can decline or Stop. It
@@ -570,8 +570,8 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 					if forced != nil && (forced == placeCommand || forced == placeLookup.next) {
 						terminalAnswer = "Navigation stopped because approval was declined."
 					}
-					if reverse != nil {
-						terminalAnswer = "The backward walk was declined."
+					if walk != nil {
+						terminalAnswer = "The requested walk was declined."
 					}
 					if stepped != nil {
 						terminalAnswer = "The stepped turn stopped because approval was declined."
@@ -677,8 +677,8 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 					if forced != nil && forced == placeLookup.next && ctx.Err() == nil {
 						placeCommand, terminalAnswer, turnErr = placeLookup.observe(place, output, toolErr)
 					}
-					if reverse != nil && ctx.Err() == nil {
-						terminalAnswer, turnErr = reverse.observe(call, output, toolErr)
+					if walk != nil && ctx.Err() == nil {
+						terminalAnswer, turnErr = walk.observe(call, output, toolErr)
 					}
 					if stepped != nil && ctx.Err() == nil {
 						if toolErr == nil {

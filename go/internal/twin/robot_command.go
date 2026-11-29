@@ -84,7 +84,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	if q.Action == "stop" {
 		s.cancelCommandSetups(q.Serial)
 	}
-	autoEligible := q.Action == "map_room" || q.Action == "turn" || q.Action == "forward" || q.Action == "backward" || q.Action == "go_to" || q.Action == "localize" || q.Action == "localize_active" || isObjectSearchAction(q.Action)
+	autoEligible := q.Action == "map_room" || q.Action == "turn" || twinrobot.IsWalkAction(q.Action) || q.Action == "go_to" || q.Action == "localize" || q.Action == "localize_active" || isObjectSearchAction(q.Action)
 	if autoEligible {
 		// Register before checking observations so Stop orders setup and dispatch
 		// cancellation consistently, even when requests arrive together.
@@ -365,9 +365,9 @@ func validateRobotCommand(q robotCommandRequest) error {
 		return nil
 	case "connect":
 		return nil
-	case "map_room", "stop", "turn", "forward", "backward", "go_to", "remember", "go_to_object", "receipt", "localize", "localize_active", "find_active", "count_active":
+	case "map_room", "stop", "turn", "forward", "backward", "left", "right", "go_to", "remember", "go_to_object", "receipt", "localize", "localize_active", "find_active", "count_active":
 	default:
-		return errors.New("choose map_room, connect, status, stop, turn, forward, backward, go_to, go_to_object, remember, localize, localize_active, find_active, or count_active")
+		return errors.New("choose map_room, connect, status, stop, turn, forward, backward, left, right, go_to, go_to_object, remember, localize, localize_active, find_active, or count_active")
 	}
 	if len(q.RequestID) < 8 || len(q.RequestID) > 80 {
 		return errors.New("request_id must contain 8 to 80 characters; reuse it for retries")
@@ -378,7 +378,7 @@ func validateRobotCommand(q robotCommandRequest) error {
 	if q.Action == "turn" && (q.Degrees == 0 || q.Degrees < -180 || q.Degrees > 180) {
 		return errors.New("turn by 1 to 180 degrees; positive is left, negative is right")
 	}
-	if (q.Action == "forward" || q.Action == "backward") && (math.IsNaN(q.DistanceMeters) || math.IsInf(q.DistanceMeters, 0) || q.DistanceMeters < .1 || q.DistanceMeters > 2) {
+	if twinrobot.IsWalkAction(q.Action) && (math.IsNaN(q.DistanceMeters) || math.IsInf(q.DistanceMeters, 0) || q.DistanceMeters < .1 || q.DistanceMeters > 2) {
 		return fmt.Errorf("%s distance must be 0.1 to 2 meters", q.Action)
 	}
 	if (q.Action == "localize" || q.Action == "localize_active") && (len(strings.TrimSpace(q.Destination)) > 80 || strings.ContainsFunc(q.Destination, unicode.IsControl)) {

@@ -67,7 +67,7 @@ func waitSetupCondition(t *testing.T, condition func() bool) {
 }
 
 func TestRobotCommandAutomaticallyStartsObservationsOnce(t *testing.T) {
-	for _, action := range []string{"turn", "forward", "backward", "go_to"} {
+	for _, action := range []string{"turn", "forward", "backward", "left", "right", "go_to"} {
 		t.Run(action, func(t *testing.T) {
 			store, _ := NewStore(t.TempDir())
 			room, err := store.Put(room())
@@ -99,8 +99,8 @@ func TestRobotCommandAutomaticallyStartsObservationsOnce(t *testing.T) {
 			if opened != 1 || len(commands) != 1 {
 				t.Fatalf("opened%d commands%+v", opened, commands)
 			}
-			if action == "backward" && (commands[0].Action != action || commands[0].DistanceMeters != q.DistanceMeters) {
-				t.Fatal("backward walk changed before reaching the controller", commands)
+			if twinrobot.IsWalkAction(action) && (commands[0].Action != action || commands[0].DistanceMeters != q.DistanceMeters) {
+				t.Fatal("walk changed before reaching the controller", commands)
 			}
 			s.mu.Lock()
 			session := s.observers["go2"]
@@ -305,7 +305,7 @@ func TestRobotCommandExplicitConnectStillOnlyObserves(t *testing.T) {
 }
 
 func TestRobotCommandExistingIdleObserverWaitsForStrictMeasurements(t *testing.T) {
-	for _, action := range []string{"turn", "forward", "backward", "go_to"} {
+	for _, action := range []string{"turn", "forward", "backward", "left", "right", "go_to"} {
 		t.Run(action, func(t *testing.T) {
 			store, _ := NewStore(t.TempDir())
 			saved, _ := store.Put(room())

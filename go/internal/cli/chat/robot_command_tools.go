@@ -375,7 +375,7 @@ func canonicalRobotGoal(input map[string]any) (map[string]any, string, string, e
 			return nil, "", "", errors.New("turn requires integer degrees from -180 to 180, excluding zero")
 		}
 		fields = append(fields, "degrees")
-	case "forward", "backward":
+	case "forward", "backward", "left", "right":
 		distance, _ := input["distance_meters"].(float64)
 		if distance < .1 || distance > 2 {
 			return nil, "", "", fmt.Errorf("%s requires distance_meters from 0.1 to 2", action)

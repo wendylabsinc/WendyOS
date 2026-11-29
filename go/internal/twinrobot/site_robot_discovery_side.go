@@ -93,8 +93,19 @@ func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distan
 	move, pose := r.discoveryMove, r.observed.Pose
 	cornerRadius := math.Hypot(sitenav.HalfLength+sitenav.Clearance, sitenav.HalfWidth+sitenav.Clearance)
 	cornerDrift := 2 * cornerRadius * math.Sin(yawError/2)
-	if move.progress < .025 || progress < .025 || progress > distance+.1 || yawError > discoveryHeadingTolerance || drift+cornerDrift > discoveryMargin {
+	if (move.relativeSpeed == 0 && move.progress < .025) || progress < .025 || progress > distance+.1 || yawError > discoveryHeadingTolerance || drift+cornerDrift > discoveryMargin {
 		return false
+	}
+	if move.relativeSpeed != 0 {
+		if move.firstLateralAt.IsZero() || !pose.Captured.After(move.firstLateralAt) {
+			return false
+		}
+		grid := r.observed.DepartureGrid(r.departure)
+		if err := grid.PoseClearanceError(pose.Position, pose.Yaw, "the sidestep"); err != nil {
+			r.message = "Sidestep stopped: " + err.Error()
+			r.stopLocked()
+			return true
+		}
 	}
 	if !move.settlingSidestep {
 		if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
@@ -108,7 +119,7 @@ func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distan
 			move.turnStopAt = ack
 		}
 		move.turnSampleAt = time.Time{}
-		r.message = "Sidestep stopped on drift. Checking the measured viewpoint."
+		r.message = "Sidestep stopped. Checking the measured position."
 		return true
 	}
 	if now.Sub(move.turnStopAt) > 2*time.Second {
@@ -116,7 +127,17 @@ func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distan
 		r.stopLocked()
 		return true
 	}
-	if !move.settledAfterStop(pose) || !r.observed.CloudAt.After(move.turnStopAt) {
+	if !move.settledAfterStop(pose) || !r.observed.CloudAt.After(move.turnStopAt) || (move.relativeSpeed != 0 && r.observed.CloudAt.Before(move.turnSampleAt)) {
+		return true
+	}
+	if move.relativeSpeed != 0 {
+		target := move.origin.Distance(move.target)
+		if math.Abs(progress-target) > .05 || drift > .06 {
+			r.message = fmt.Sprintf("Sidestep stopped outside the requested path (%.2f of %.2f m, %.2f m drift).", progress, target, drift)
+			r.stopLocked()
+		} else {
+			r.finishDiscoveryLocked()
+		}
 		return true
 	}
 	planner := discoveryPlanner{history: r.discoveryHistory}

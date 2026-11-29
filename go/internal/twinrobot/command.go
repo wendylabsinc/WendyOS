@@ -22,6 +22,15 @@ type Command struct {
 	MeasuredFloor bool        `json:"-"` // Camera-recognized destination in the current map.
 }
 
+// IsWalkAction identifies bounded translations in the robot's body frame.
+func IsWalkAction(action string) bool {
+	switch action {
+	case "forward", "backward", "left", "right":
+		return true
+	}
+	return false
+}
+
 type LocalizationCameraProgress struct {
 	ViewID  string `json:"view_id,omitempty"`
 	State   string `json:"state"`
@@ -52,7 +61,7 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 	result := func(state, message string) CommandResult {
 		return CommandResult{State: state, Message: message, Snapshot: r.Status()}
 	}
-	walking := q.Action == "forward" || q.Action == "backward"
+	walking := IsWalkAction(q.Action)
 	if q.Action != "stop" && q.Action != "turn" && q.Action != "navigate" && !walking && q.Action != "approach_object" {
 		return result("rejected", "Unknown robot command.")
 	}
@@ -63,7 +72,10 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 		if q.Action == "backward" {
 			return result("rejected", "Backward distance must be 0.1 to 2 meters.")
 		}
-		return result("rejected", "Forward distance must be 0.1 to 2 meters.")
+		if q.Action == "forward" {
+			return result("rejected", "Forward distance must be 0.1 to 2 meters.")
+		}
+		return result("rejected", "Sidestep distance must be 0.1 to 2 meters.")
 	}
 	if q.Action == "navigate" && (q.Frame == "" || math.IsNaN(q.X) || math.IsInf(q.X, 0) || math.IsNaN(q.Z) || math.IsInf(q.Z, 0)) {
 		return result("rejected", "A saved destination in the current map is required.")
@@ -135,11 +147,7 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 			err = r.startLookLocked(direction, float64(angle)*math.Pi/180, lookSpeed, nil, false)
 			remaining -= angle
 		} else if walking {
-			distance := q.DistanceMeters
-			if q.Action == "backward" {
-				distance = -distance
-			}
-			err = r.walkStraightLocked(distance)
+			err = r.walkStraightLocked(q.Action, q.DistanceMeters)
 		} else {
 			err = r.destinationWithPolicyLocked(q.Frame, q.X, q.Z, true, strictMeasuredFloor)
 		}

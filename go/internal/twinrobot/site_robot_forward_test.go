@@ -60,7 +60,7 @@ func TestCommandForwardMeasuredCompletionWithoutAlignment(t *testing.T) {
 }
 
 func TestCommandWalkRejectsInvalidDistance(t *testing.T) {
-	for _, action := range []string{"forward", "backward"} {
+	for _, action := range []string{"forward", "backward", "left", "right"} {
 		for _, distance := range []float64{0, -.1, .099, 2.001, math.NaN(), math.Inf(1)} {
 			r, commands := readySiteRobot()
 			got := r.ExecuteCommand(context.Background(), Command{Action: action, DistanceMeters: distance})
@@ -259,5 +259,74 @@ func TestCommandBackwardChecksRearSweepAndStoppingRoom(t *testing.T) {
 				t.Fatalf("unsafe reverse continued: %s %s %v", got.State, got.Message, commands.commands)
 			}
 		})
+	}
+}
+
+func TestCommandSidestep(t *testing.T) {
+	for _, tc := range []struct {
+		action            string
+		side              int
+		distance, settled float64
+		state             string
+	}{
+		{"right", -1, .5, .5, "completed"},
+		{"left", 1, .1, .1, "completed"},
+		{"right", -1, 2, 2, "completed"},
+		{"left", 1, .5, .58, "failed"},
+	} {
+		t.Run(fmt.Sprintf("%s-%g-%g", tc.action, tc.distance, tc.settled), func(t *testing.T) {
+			yaw := -float64(tc.side)*math.Pi/2 + .1
+			r, commands := readySiteRobot()
+			r.observed.Pose.Yaw = yaw
+			r.frame = ""
+			done, _ := startWalkCommand(t, r, tc.action, tc.distance)
+			r.mu.Lock()
+			now := time.Now()
+			for _, progress := range []float64{0, tc.distance / 2, tc.distance, tc.settled, tc.settled} {
+				p := &r.observed.Pose
+				p.Position = sitenav.Point{X: -math.Sin(yaw) * float64(tc.side) * progress, Y: math.Cos(yaw) * float64(tc.side) * progress}
+				p.Captured, p.Received, r.observed.CloudAt, r.heartbeat = now, now, now, now
+				r.stepLocked(now)
+				now = now.Add(120 * time.Millisecond)
+			}
+			r.mu.Unlock()
+			got := <-done
+			if got.State != tc.state || r.moving || len(commands.commands) < 4 || len(r.discoveryHistory.visited) != 0 || r.discoveryHistory.leftViewpoint {
+				t.Fatalf("unexpected result %s: %s, commands %v", got.State, got.Message, commands.commands)
+			}
+			for i, cmd := range commands.commands {
+				if i < 2 {
+					if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || cmd.Forward != 0 || cmd.Yaw != 0 || cmd.Lateral != float64(tc.side)*discoveryLateralSpeed {
+						t.Fatalf("unexpected sidestep command: %v", cmd)
+					}
+				} else if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+					t.Fatalf("moved after reaching target: %v", cmd)
+				}
+			}
+		})
+	}
+}
+
+func TestCommandSidestepBlockedSide(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		r, commands := readySiteRobot()
+		block := func() { delete(r.observed.Grid.Floor, sitenav.Cell{X: 2, Y: -8}) }
+		if !active {
+			block()
+			got := r.ExecuteCommand(context.Background(), Command{Action: "right", DistanceMeters: .5})
+			if got.State != "rejected" || len(commands.commands) != 0 {
+				t.Fatalf("accepted unobserved floor: %s %v", got.State, commands.commands)
+			}
+			continue
+		}
+		done, _ := startWalkCommand(t, r, "right", .5)
+		r.mu.Lock()
+		r.stepLocked(time.Now())
+		block()
+		r.stepLocked(time.Now())
+		r.mu.Unlock()
+		if got := <-done; got.State != "failed" || len(commands.commands) != 2 || commands.commands[1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+			t.Fatalf("continued after loss of floor: %s %v", got.State, commands.commands)
+		}
 	}
 }

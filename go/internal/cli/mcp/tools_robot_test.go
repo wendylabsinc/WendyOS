@@ -44,7 +44,7 @@ func TestRobotLocalizeSchemaPreservesApprovalAndOptionalSelection(t *testing.T) 
 	if !found["localize"] || !found["localize_active"] {
 		t.Fatal("robot command schema does not distinguish passive and active localization")
 	}
-	if !found["backward"] || !found["forward"] {
+	if !found["backward"] || !found["forward"] || !found["left"] || !found["right"] {
 		t.Fatal("robot command schema is missing a direct walking direction")
 	}
 	if !found["find_active"] {
@@ -128,6 +128,8 @@ func TestRobotToolsUseSelectedDeviceAndFixedEndpoint(t *testing.T) {
 	for _, args := range []map[string]any{
 		{"action": "forward", "request_id": "forward-once", "distance_meters": 1.25},
 		{"action": "backward", "request_id": "backward-once", "distance_meters": .5},
+		{"action": "right", "request_id": "right-once", "distance_meters": .5},
+		{"action": "left", "request_id": "left-once", "distance_meters": .5},
 		{"action": "go_to_object", "request_id": "object-once", "evidence_id": "opaque-evidence"},
 		{"action": "localize", "request_id": "localize-auto"},
 		{"action": "localize", "request_id": "localize-room", "destination": "Living Room"},
@@ -162,13 +164,14 @@ func TestRobotToolsRequireUnambiguousPairing(t *testing.T) {
 	}
 }
 
-func TestRobotBackwardReportsOlderGateway(t *testing.T) {
+func TestRobotWalkReportsOlderGateway(t *testing.T) {
 	for _, tc := range []struct {
-		message string
-		code    errorCode
+		action, message string
+		code            errorCode
 	}{
-		{"choose connect, status, stop, turn, forward, go_to, or remember", errCodeUnsupported},
-		{"backward distance must be 0.1 to 2 meters", errCodeInvalidArgument},
+		{"backward", "choose connect, status, stop, turn, forward, go_to, or remember", errCodeUnsupported},
+		{"right", "choose connect, status, stop, turn, forward, backward, go_to, or remember", errCodeUnsupported},
+		{"backward", "backward distance must be 0.1 to 2 meters", errCodeInvalidArgument},
 	} {
 		t.Run(string(tc.code), func(t *testing.T) {
 			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -180,7 +183,7 @@ func TestRobotBackwardReportsOlderGateway(t *testing.T) {
 			s.SetRobotDialer(func(ctx context.Context, _ *grpcclient.AgentConnection) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "tcp", endpoint.Listener.Addr().String())
 			})
-			args := map[string]any{"serial": "robot-a", "action": "backward", "request_id": "backward-once", "distance_meters": .5}
+			args := map[string]any{"serial": "robot-a", "action": tc.action, "request_id": "walk-once", "distance_meters": .5}
 			result, err := s.handleRobotTool(context.Background(), callToolReq("robot_command", args))
 			if err != nil || !result.IsError {
 				t.Fatal(result, err)

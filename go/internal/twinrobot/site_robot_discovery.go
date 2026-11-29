@@ -37,6 +37,7 @@ type discoveryMove struct {
 	canReplanTurn               bool                // one fresh plan before the first forward command
 	waitingAtBend               bool
 	settlingSidestep            bool
+	firstLateralAt              time.Time
 	checkArrival                bool
 	measurement                 *SearchTurnMeasurement
 	origin, target              sitenav.Point
@@ -407,12 +408,13 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	}
 	lateral := math.Abs(-dx*math.Sin(travelYaw) + dy*math.Cos(travelYaw))
 	headingError := math.Abs(math.Remainder(p.Yaw-move.yaw, 2*math.Pi))
-	if move.sidestep != 0 && (lateral > .06 || move.settlingSidestep) {
+	directBrake := move.sidestep != 0 && move.relativeSpeed != 0 && distance-progress <= math.Min(.04, distance/4)
+	if move.sidestep != 0 && (directBrake || lateral > .06 || move.settlingSidestep) {
 		if r.settleDriftingSidestepLocked(now, progress, distance, lateral, headingError) {
 			return
 		}
 	}
-	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+.1 || move.settlingSidestep {
+	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+.1 || directBrake || move.settlingSidestep {
 		// Retain the measured cause before stopLocked discards the move. A
 		// later fresh pose cannot reconstruct which guard ended this attempt.
 		var faults []string
@@ -486,7 +488,12 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.message = siteCommandFailure(operation, err)
 		r.stopLocked()
 	} else if move.sidestep != 0 {
-		r.discoveryHistory.leftViewpoint = true
+		if move.firstLateralAt.IsZero() {
+			move.firstLateralAt = now
+		}
+		if move.relativeSpeed == 0 {
+			r.discoveryHistory.leftViewpoint = true
+		}
 		r.approachTrail = approachTrail{}
 	} else if speed > 0 && !move.sentForward {
 		move.sentForward = true
@@ -506,6 +513,8 @@ func (r *SiteRobot) finishDiscoveryLocked() {
 	}
 	if move.backtrack {
 		r.message = "Backtrack finished. Checking for a clear turn."
+	} else if move.sidestep != 0 && move.relativeSpeed != 0 {
+		r.message = "Sidestep distance reached."
 	} else if move.relativeSpeed < 0 {
 		r.message = "Backward distance reached."
 	} else if move.relativeSpeed > 0 {

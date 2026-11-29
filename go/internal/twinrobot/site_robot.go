@@ -495,7 +495,7 @@ func (r *SiteRobot) clearMotionFailureLocked() {
 func (r *SiteRobot) stopForReplanLocked() {
 	// If measurements disappear during drift braking, settling was never
 	// confirmed. Keep that stop terminal even if later packets arrive.
-	if move := r.discoveryMove; move != nil && move.sidestep != 0 {
+	if move := r.discoveryMove; move != nil && move.sidestep != 0 && move.relativeSpeed == 0 {
 		r.discoveryHistory.abortedSide = move.sidestep
 		r.discoveryHistory.abortedSidePose = r.observed.Pose
 	}

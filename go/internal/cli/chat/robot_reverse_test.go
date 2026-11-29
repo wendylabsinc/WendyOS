@@ -14,24 +14,26 @@ func TestReverseWalkPhrases(t *testing.T) {
 		"walk back 0.5": .5, "walk forward -0.5m": .5, "walk forward −0.5m": .5,
 		"walk 0.5 meters backward": .5, "move backwards 50 cm": .5, "please back up half a meter": .5,
 	} {
-		walk, answer := requestedReverse(text, nil)
+		walk, answer := requestedWalk(text, nil)
 		if answer != "" || walk == nil || walk.distance != want {
 			t.Errorf("%q: %+v %q", text, walk, answer)
 		}
 	}
 	for _, text := range []string{"walk forward 0.5m", "we should walk back soon", "walk back to the kitchen", "do not walk back 1m", "walk back 1m then turn", "1m"} {
-		if walk, answer := requestedReverse(text, nil); walk != nil || answer != "" {
+		if walk, answer := requestedWalk(text, nil); walk != nil || answer != "" {
 			t.Errorf("unexpected reverse intent %q", text)
 		}
 	}
 }
 
-func TestGuardedReverseWalkChat(t *testing.T) {
+func TestGuardedDirectWalkChat(t *testing.T) {
 	for _, tc := range []struct {
 		name, prompt, outcome string
 		dispatches            int
 	}{
 		{"meter", "walk back 1 meter", "walked backward 1 m", 1},
+		{"step right", "step 50cm to the right", "walked right 0.5 m", 1},
+		{"step left", "sidestep left half a meter", "walked left 0.5 m", 1},
 		{"negative forward", "walk forward -0.5m", "walked backward 0.5 m", 1},
 		{"clarification", "walk back", "walked backward 0.5 m", 1},
 		{"older tool schema", "walk back 0.5", "does not offer a backward walk", 0},
@@ -42,9 +44,16 @@ func TestGuardedReverseWalkChat(t *testing.T) {
 		{"observations inactive", "walk back .5m", "walked backward 0.5 m", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			direction := "backward"
+			switch tc.name {
+			case "step right":
+				direction = "right"
+			case "step left":
+				direction = "left"
+			}
 			cmd := robotCommandTestTool()
 			if tc.name != "older tool schema" {
-				cmd.Parameters = json.RawMessage(strings.Replace(string(cmd.Parameters), `"forward"`, `"forward","backward"`, 1))
+				cmd.Parameters = json.RawMessage(strings.Replace(string(cmd.Parameters), `"forward"`, `"forward","backward","left","right"`, 1))
 			}
 			base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{cmd, {Name: "robot_status", Parameters: json.RawMessage(`{"type":"object"}`)}}}}
 			dispatched := 0
@@ -64,7 +73,7 @@ func TestGuardedReverseWalkChat(t *testing.T) {
 				if tc.name == "meter" {
 					distance = 1
 				}
-				if call.Name != "robot_command" || args.Action != "backward" || args.Serial != "go2" || args.Distance != distance {
+				if call.Name != "robot_command" || args.Action != direction || args.Serial != "go2" || args.Distance != distance {
 					t.Fatalf("wrong movement %s", call.Arguments)
 				}
 				dispatched++
@@ -92,7 +101,7 @@ func TestGuardedReverseWalkChat(t *testing.T) {
 				e.messages = append(e.messages, Message{Role: "user", Content: "Stay still."})
 			}
 			approve := func(_ context.Context, call ToolCall) (bool, error) {
-				if call.Name != "robot_command" || !strings.Contains(string(call.Arguments), `"backward"`) {
+				if call.Name != "robot_command" || !strings.Contains(string(call.Arguments), `"`+direction+`"`) {
 					t.Fatalf("incorrect approval %s", call.Arguments)
 				}
 				return tc.name != "denied", nil
