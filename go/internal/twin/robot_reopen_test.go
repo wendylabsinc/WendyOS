@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,9 +28,18 @@ func (r *reopenRobot) ResumeOperator(_ string, lastReserved uint64) (uint64, err
 }
 
 func TestMapReopensWithLiveRoomPoseAndNewHandle(t *testing.T) {
-	s := &Server{}
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked, err := store.Put(room())
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := tracked.Site.ID + "/" + tracked.Site.ModelRevision
+	s := &Server{Store: store}
 	h := s.Handler()
-	robot := &reopenRobot{state: twinrobot.SiteRobotSnapshot{Frame: "room/revision", Pose: true, Aligned: true, X: 2, Z: 3, Yaw: .4}}
+	robot := &reopenRobot{state: twinrobot.SiteRobotSnapshot{Frame: frame, Pose: true, Aligned: true, X: 2, Z: 3, Yaw: .4}}
 	s.observers["go2"] = &robotSession{robot: robot, serial: "go2"}
 	call := func(q twinrobot.Request, status int) twinrobot.Response {
 		t.Helper()
@@ -38,7 +48,9 @@ func TestMapReopensWithLiveRoomPoseAndNewHandle(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/robot", bytes.NewReader(b)))
+		req := httptest.NewRequest(http.MethodPost, "/v1/robot", bytes.NewReader(b))
+		req.Header.Set("Wendy-Preserve-Room-Alignment", "true")
+		h.ServeHTTP(w, req)
 		if w.Code != status {
 			t.Fatalf("%s: %d %s", q.Operation, w.Code, w.Body.String())
 		}
@@ -50,7 +62,8 @@ func TestMapReopensWithLiveRoomPoseAndNewHandle(t *testing.T) {
 		}
 		return result
 	}
-	open := twinrobot.Request{Operation: "open", Serial: "go2", Frame: "ROOM/REVISION"}
+	call(twinrobot.Request{Operation: "open", Serial: "go2", Frame: "other/revision"}, 400)
+	open := twinrobot.Request{Operation: "open", Serial: "go2", Frame: strings.ToUpper(frame)}
 	first := call(open, 200).Handle
 	call(open, 409)
 	call(twinrobot.Request{Operation: "stop", Handle: first, Sequence: 10}, 200)

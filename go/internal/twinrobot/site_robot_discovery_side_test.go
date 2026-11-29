@@ -53,6 +53,10 @@ func TestDiscoverySidestepsWithFixedHeading(t *testing.T) {
 					}
 					break
 				}
+				if cmd.Command == pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+					now = now.Add(100 * time.Millisecond)
+					continue
+				}
 				if cmd.Forward != 0 || cmd.Yaw != 0 || cmd.Lateral != float64(side)*discoveryLateralSpeed {
 					t.Fatalf("wrong lateral command: %+v", cmd)
 				}
@@ -60,10 +64,96 @@ func TestDiscoverySidestepsWithFixedHeading(t *testing.T) {
 				p.Position.Y += .1 * math.Cos(yaw) * cmd.Lateral
 				now = now.Add(100 * time.Millisecond)
 			}
-			if r.moving || r.observed.Pose.Position.Distance(m.target) > .025 || r.frame != "" {
+			if r.moving || r.observed.Pose.Position.Distance(m.target) > .09 || r.frame != "" {
 				t.Fatalf("wrong completion: %s", r.message)
 			}
 		}
+	}
+}
+
+func TestSidestepOvershootUsesOnlyTheSettledViewInTheCheckedCorridor(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		side           int
+		atStop, atRest float64
+		obstacle       bool
+		wantView       bool
+		yawDrift       float64
+		shortCorridor  bool
+	}{
+		{name: "left coasts past target", side: 1, atStop: .34, atRest: .55, wantView: true},
+		{name: "right already past target", side: -1, atStop: .53, atRest: .58, wantView: true},
+		{name: "beyond braking room at stop", side: 1, atStop: .71, atRest: .71},
+		{name: "leaves braking room after stop", side: -1, atStop: .53, atRest: .71},
+		{name: "obstacle at measured stance", side: 1, atStop: .53, atRest: .58, obstacle: true},
+		{name: "reported heading drift", side: 1, atStop: .259, atRest: .259, yawDrift: .108, shortCorridor: true, wantView: true},
+		{name: "heading drift before braking point", side: -1, atStop: .259, atRest: .33, yawDrift: -.108, wantView: true},
+		{name: "yaw leaves checked corridor", side: 1, atStop: .259, atRest: .259, yawDrift: .30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, commands := sideCorridor(0, tc.side)
+				if tc.shortCorridor {
+					r.observed.Grid.Obstacles[sitenav.Cell{X: 0, Y: 9}] = true
+				}
+				if err := r.DiscoveryStep(1, 1); err != nil {
+					t.Fatal(err)
+				}
+				if tc.shortCorridor && r.discoveryMove.target.Y != .30 {
+					t.Fatalf("expected a 30 cm sidestep, got %+v", r.discoveryMove)
+				}
+				tick := func(progress float64, scan bool) {
+					time.Sleep(100 * time.Millisecond)
+					now := time.Now()
+					r.observed.Pose.Position.Y = float64(tc.side) * progress
+					r.observed.Pose.Captured, r.observed.Pose.Received = now, now
+					r.heartbeat = now
+					if scan {
+						r.observed.CloudAt = now
+					}
+					r.stepLocked(now)
+				}
+				tick(0, true)
+				r.observed.Pose.Yaw = tc.yawDrift
+				tick(tc.atStop, true)
+				stopped := len(commands.commands) - 1
+				if commands.commands[stopped].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP || len(r.discoveryHistory.visited) != 1 {
+					t.Fatalf("expected STOP before viewpoint credit: %s", r.message)
+				}
+				if tc.obstacle {
+					r.observed.Grid.Obstacles[sitenav.Cell{X: 0, Y: 6}] = true
+				}
+				if r.moving && tc.atStop != tc.atRest {
+					tick((tc.atStop+tc.atRest)/2, true)
+				}
+				// Stable odometry can arrive while the last scan is still from mid-coast.
+				for i := 0; i < 2 && r.moving; i++ {
+					tick(tc.atRest, false)
+				}
+				if len(r.discoveryHistory.visited) != 1 {
+					t.Fatal("credited a viewpoint before a scan at rest")
+				}
+				if r.moving {
+					tick(tc.atRest, true)
+				}
+				for _, cmd := range commands.commands[stopped:] {
+					if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+						t.Fatalf("sent a movement while braking: %v", cmd)
+					}
+				}
+				if r.moving || r.motionRecoveryAllowed {
+					t.Fatal(r.message)
+				}
+				if tc.wantView {
+					want := sitenav.Point{Y: float64(tc.side) * tc.atRest}
+					if r.discoveryState != 2 || len(r.discoveryHistory.visited) != 2 || r.discoveryHistory.visited[1] != want {
+						t.Fatalf("expected measured viewpoint %v, got %v: %s", want, r.discoveryHistory.visited, r.message)
+					}
+				} else if r.discoveryState != 3 || len(r.discoveryHistory.visited) != 1 {
+					t.Fatalf("credited unsafe viewpoint: %s", r.message)
+				}
+			})
+		})
 	}
 }
 
@@ -187,7 +277,7 @@ func TestSidestepUsesSettledViewAfterCrossTrackDrift(t *testing.T) {
 				tick()
 				r.observed.Pose.Position.Y = .10
 				tick()
-				r.observed.Pose.Position = sitenav.Point{X: .067, Y: .368}
+				r.observed.Pose.Position = sitenav.Point{X: .070, Y: .321}
 				switch scenario {
 				case "short step":
 					r.observed.Pose.Position.Y = .17

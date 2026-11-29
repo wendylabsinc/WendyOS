@@ -9,6 +9,8 @@ import (
 // Production uses the same tested Go2 engine for every operation.
 type robotControl interface {
 	Snapshot() twinrobot.SiteRobotSnapshot
+	LocalMapSnapshot() twinrobot.SiteRobotSnapshot
+	LocalDestination(uint64, uint64, sitenav.Point, bool) error
 	Status() twinrobot.SiteRobotSnapshot
 	NextVideo() ([]byte, error)
 	Close()
@@ -29,5 +31,5 @@ type robotControl interface {
 	Localize(uint64, string, []sitenav.Triangle) ([]twinrobot.SiteRobotCandidate, error)
 	ConfirmLocalization(uint64, uint64, string, int) error
 	FuseLocalization(uint64, twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error)
-	MappingSample() (string, uint64, []sitenav.Vertex)
+	MappingSample() (twinrobot.MappingFrame, uint64, []sitenav.Vertex)
 }

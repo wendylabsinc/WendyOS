@@ -23,6 +23,7 @@ func (r *SiteRobot) ResetLocalization(sequence uint64, frame string) error {
 		return err
 	}
 	r.clearMotionFailureLocked()
+	r.observed.ResetRoomFloor()
 	r.alignment = sitenav.Alignment{}
 	r.frame = ""
 	r.floorY = 0

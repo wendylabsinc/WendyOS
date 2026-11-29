@@ -8,6 +8,30 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
+type LocalNavigationMap struct {
+	Navigable        bool
+	Epoch            uint64
+	Origin, Position sitenav.Point
+	Resolution, Yaw  float64
+	Width            int
+	Cells            []byte
+	Route            []sitenav.Point `json:",omitempty"`
+	ViewpointRoute   []sitenav.Point `json:",omitempty"`
+}
+
+func (r *SiteRobot) localNavigationMap() *LocalNavigationMap {
+	origin, width, cells := r.observed.RoomFloorRaster()
+	m := &LocalNavigationMap{Epoch: r.poseEpoch, Origin: origin, Width: width, Cells: cells,
+		Position: r.observed.Pose.Position, Yaw: r.observed.Pose.Yaw, Resolution: sitenav.CellSize}
+	if move := r.discoveryMove; move != nil && move.search != nil && move.search.positionSearch {
+		m.ViewpointRoute = []sitenav.Point{move.target}
+		if move.nextView != nil {
+			m.ViewpointRoute = append(m.ViewpointRoute, *move.nextView)
+		}
+	}
+	return m
+}
+
 // Keep the vertical transform fixed as Go2 walks between elevations.
 func (r *SiteRobot) captureAlignedFloor(now time.Time) {
 	r.alignedFloor = nil
@@ -24,18 +48,27 @@ func (r *SiteRobot) roomHeight(z float64) float64 {
 	return r.floorY + z - r.observed.FloorHeight
 }
 
+// MappingFrame identifies the coordinate system used to register one scan.
+type MappingFrame struct {
+	Name         string
+	Epoch        uint64
+	Alignment    sitenav.Alignment
+	HeightOffset float64
+}
+
 // MappingSample does not renew the operator's motion lease. Returns Y-up room
 // points only after alignment and fresh observations. Historical points never
 // feed the navigation collision grid.
-func (r *SiteRobot) MappingSample() (string, uint64, []sitenav.Vertex) {
+func (r *SiteRobot) MappingSample() (MappingFrame, uint64, []sitenav.Vertex) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
 	rampReady := r.observed.Grid.HasRamp() && r.observed.Ready(now) == nil
 	if r.closed || r.ctx.Err() != nil || r.frame == "" || (!rampReady && r.observed.SurfaceReady(now) != nil) {
-		return "", 0, nil
+		return MappingFrame{}, 0, nil
 	}
-	return r.frame, uint64(r.observed.CloudReceived.UnixNano()), r.mapPointsLocked(r.alignment, r.roomHeight(0))
+	frame := MappingFrame{r.frame, r.poseEpoch, r.alignment, r.roomHeight(0)}
+	return frame, uint64(r.observed.CloudReceived.UnixNano()), r.mapPointsLocked(frame.Alignment, frame.HeightOffset)
 }
 
 func (r *SiteRobot) mapPointsLocked(alignment sitenav.Alignment, heightOffset float64) []sitenav.Vertex {

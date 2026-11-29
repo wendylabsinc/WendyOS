@@ -28,6 +28,7 @@ func (r *SiteRobot) replanLocked(grid sitenav.Grid, position sitenav.Point) {
 		r.stopLocked()
 		return
 	}
+	r.routeGait = routeForward // PlanDetour checks body clearance facing each leg.
 	r.route = path[1:]
 	r.routeOrigin = position
 	r.forwardOrigin = nil

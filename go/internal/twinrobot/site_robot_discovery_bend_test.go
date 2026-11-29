@@ -11,6 +11,17 @@ import (
 
 func discoveryBendFixture(t *testing.T, wallX int) (*SiteRobot, *robotCommands) {
 	t.Helper()
+	r, commands := robotAtDiscoveryBend(wallX)
+	if err := r.DiscoveryStep(1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if r.discoveryMove.nextView == nil {
+		t.Fatalf("expected an intermediate waypoint, got %+v", r.discoveryMove)
+	}
+	return r, commands
+}
+
+func robotAtDiscoveryBend(wallX int) (*SiteRobot, *robotCommands) {
 	r, commands := readySiteRobot()
 	r.frame = ""
 	// The back of Go2 starts between two obstacles. A wall ahead leaves
@@ -20,12 +31,6 @@ func discoveryBendFixture(t *testing.T, wallX int) (*SiteRobot, *robotCommands) 
 	grid.Obstacles[sitenav.Cell{X: wallX - 19, Y: -4}] = true
 	for y := -20; y < 20; y++ {
 		grid.Obstacles[sitenav.Cell{X: wallX, Y: y}] = true
-	}
-	if err := r.DiscoveryStep(1, 1); err != nil {
-		t.Fatal(err)
-	}
-	if r.discoveryMove.nextView == nil {
-		t.Fatalf("expected an intermediate waypoint, got %+v", r.discoveryMove)
 	}
 	return r, commands
 }

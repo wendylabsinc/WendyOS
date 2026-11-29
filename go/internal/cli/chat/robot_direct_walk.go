@@ -129,7 +129,7 @@ func (w *directWalk) next(tools map[string]Tool) (ToolCall, error) {
 
 func (w *directWalk) modelTool(tool Tool) Tool {
 	tool.Parameters = json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"action":{"type":"string","enum":[%q]}},"required":["action"],"additionalProperties":false}`, w.direction))
-	tool.Description = fmt.Sprintf("Request the operator's %g m walk %s on Go2 %s if the current instructions permit it. Chat supplies the distance and robot identity.", w.distance, w.direction, w.serial)
+	tool.Description = fmt.Sprintf("robot_status identified Go2 %s for the requested %g m walk %s. Call this action if the operator's instructions and current status permit the walk. Chat supplies the distance and serial. The walk starts observations if needed, uses local odometry without map alignment, and checks fresh measurements, path clearance and stopping room before moving. This action checks the controller connection and stop state internally. It sends Stop at the target or on a motion fault. Report its receipt or the specific restriction that prevents the request.", w.serial, w.distance, w.direction)
 	return tool
 }
 

@@ -1,6 +1,28 @@
 import Foundation
 import SwiftUI
 
+struct Go2LocalMap: Sendable {
+    let epoch: UInt64
+    let navigable: Bool
+    let position, origin: CGPoint
+    let yaw, resolution: Double
+    let width: Int
+    let cells: [UInt8]
+    let route: [SitePoint]
+    var viewpointRoute: [SitePoint] = []
+    var height: Int { width > 0 ? cells.count / width : 0 }
+
+    enum Cell: UInt8 { case unknown, floor, obstacle, drop }
+
+    func cell(at point: CGPoint) -> Cell? {
+        guard resolution > 0, point.x.isFinite, point.y.isFinite else { return nil }
+        let x = floor((point.x - origin.x) / resolution)
+        let y = floor((point.y - origin.y) / resolution)
+        guard x >= 0, x < Double(width), y >= 0, y < Double(height) else { return .unknown }
+        return Cell(rawValue: cells[Int(y) * width + Int(x)])
+    }
+}
+
 struct SiteRobotReading: Sendable {
     var message: String
     var controlWarning: String = ""
@@ -17,6 +39,7 @@ struct SiteRobotReading: Sendable {
     var joints: [Double]
     var hazards: [SiteRobotHazard] = []
     var hazardsReady = false
+    var localMap: Go2LocalMap?
 
     // Joint and pose samples animate the scene without rebuilding its controls.
     func hasSameControls(as other: Self) -> Bool {
@@ -154,18 +177,30 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
             defer { WDSiteRobotStateFree(p) }
             try GoClient.check(p.pointee.status)
             let s = p.pointee
+            let route = UnsafeBufferPointer(start: s.route, count: s.route_count).map { SitePoint(x: $0.x, y: $0.y, z: $0.z) }
             return SiteRobotReading(message: GoClient.string(s.message), controlWarning: GoClient.string(s.control_warning), disconnected: s.disconnected != 0, pose: s.pose != 0, ready: s.ready != 0,
                 aligned: s.aligned != 0, moving: s.moving != 0,
                 arrivalTiming: s.arrival_timing != 0, usingArrivalTiming: s.using_arrival_timing != 0,
                 timingUnavailable: s.timing_unavailable != 0, scanReady: s.scan_ready != 0, measurementsReady: s.measurements_ready != 0,
                 underBodyAllowance: s.under_body_allowance != 0, allowUnobservedFloor: s.allow_unobserved_floor != 0, x: s.x, z: s.z, yaw: s.yaw, floorY: s.floor_y, observationRevision: s.observation_revision, lookState: Int(s.look_state), lookDirection: s.look_direction,
-                route: UnsafeBufferPointer(start: s.route, count: s.route_count).map { SitePoint(x: $0.x, y: $0.y, z: $0.z) },
+                route: s.local_map_supported == 0 ? route : [],
                 joints: Array(UnsafeBufferPointer(start: s.joints, count: s.joint_count)),
                 hazards: UnsafeBufferPointer(start: s.hazards, count: s.hazard_count).map {
                     SiteRobotHazard(position: SitePoint(x: $0.x, y: s.floor_y, z: $0.z), size: $0.size, yaw: $0.yaw, drop: $0.drop != 0)
-                }, hazardsReady: s.hazards_ready != 0)
+                }, hazardsReady: s.hazards_ready != 0,
+                localMap: s.local_map_supported == 0 ? nil : Go2LocalMap(epoch: s.local_epoch, navigable: s.local_navigable != 0,
+                    position: CGPoint(x: s.local_x, y: s.local_y), origin: CGPoint(x: s.local_origin_x, y: s.local_origin_y),
+                    yaw: s.local_yaw, resolution: s.local_resolution, width: s.local_width,
+                    cells: Array(UnsafeBufferPointer(start: s.local_cells, count: s.local_count)),
+                    route: s.local_viewpoint_route == 0 ? route : [], viewpointRoute: s.local_viewpoint_route == 0 ? [] : route))
         }
     }
+    func localDestination(_ handle: UInt64, sequence: UInt64, mapEpoch: UInt64, point: CGPoint, move: Bool) async throws {
+        struct Command: Encodable { var Operation = "local-destination"; var Sequence, MapEpoch: UInt64; var X, Z: Double; var Enabled: Bool }
+        let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(
+            Command(Sequence: sequence, MapEpoch: mapEpoch, X: point.x, Z: -point.y, Enabled: move)))
+    }
+
     func nextVideo(_ handle: UInt64) async throws -> Data {
         try await perform {
             guard let p = WDSiteRobotVideoNext(handle) else { throw WendyError(message: "Missing Go2 camera frame.") }

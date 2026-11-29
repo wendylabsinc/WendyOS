@@ -34,7 +34,7 @@ func (r *SiteRobot) advanceRouteLocked() bool {
 	return true
 }
 
-// A forward command must produce forward odometry. Do not compensate a frame
+// Translation must produce odometry along its commanded direction. Do not compensate a frame
 // or hardware direction disagreement by commanding a larger turn or more speed.
 func (r *SiteRobot) checkForwardProgressLocked() bool {
 	if r.forwardOrigin == nil {
@@ -46,7 +46,8 @@ func (r *SiteRobot) checkForwardProgressLocked() bool {
 	if distance < .08 {
 		return true
 	}
-	forward := dx*math.Cos(start.Yaw) + dy*math.Sin(start.Yaw)
+	travelYaw := start.Yaw + r.routeGait.offset()
+	forward := dx*math.Cos(travelYaw) + dy*math.Sin(travelYaw)
 	if forward < -.04 {
 		r.message = "Go2 moved opposite its commanded heading. Movement stopped; check navigation alignment."
 		r.stopLocked()

@@ -211,7 +211,7 @@ func navigationPrerequisiteEvidence(result ToolResult) ToolResult {
 	payload["saved_destination_prerequisite"] = map[string]any{
 		"action":          "localize_active",
 		"required_before": "go_to",
-		"condition":       "Only for a requested move when extra motion is allowed. Announce and execute robot_command action localize_active now, within this turn; an announcement alone does not run the prerequisite. Run one bounded attempt, follow its original receipt until completed with Aligned=true, then send the original go_to in this turn. Do not substitute a destination name for a room name; omit localization destination for automatic room selection. No motion for status-only, passive alignment or no-extra-motion requests. Resolve any pending movement receipt first. Failure, cancellation or unknown outcome blocks the move.",
+		"condition":       "Only for a requested go_to when extra motion is allowed. Direct walks use local odometry. For go_to, announce and execute robot_command action localize_active in this turn. Run one bounded attempt, follow its original receipt until completed with Aligned=true, then send the original go_to. Do not substitute a destination name for a room name; omit localization destination for automatic room selection. No motion for status-only, passive alignment or no-extra-motion requests. Resolve any pending movement receipt first. Failure, cancellation or unknown outcome blocks the go_to.",
 	}
 	data, err := json.Marshal(payload)
 	if err == nil {

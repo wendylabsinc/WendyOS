@@ -83,6 +83,10 @@ func (r *SiteRobot) Localize(sequence uint64, frame string, mesh []sitenav.Trian
 	return results, nil
 }
 
+func (c siteRobotLocalization) current(pose sitenav.Pose, now time.Time) bool {
+	return now.Sub(c.created) <= 30*time.Second && sameLocalizationPose(c.pose, pose)
+}
+
 func sameLocalizationPose(a, b sitenav.Pose) bool {
 	return a.Position.Distance(b.Position) < .05 && math.Abs(math.Remainder(a.Yaw-b.Yaw, 2*math.Pi)) < .05
 }
@@ -114,7 +118,7 @@ func (r *SiteRobot) confirmLocalizationCandidateLocked(matchSequence uint64, fra
 		}
 	}
 	c := r.localizations[index]
-	if frame != c.frame || time.Since(c.created) > 30*time.Second || !sameLocalizationPose(c.pose, r.observed.Pose) {
+	if frame != c.frame || !c.current(r.observed.Pose, time.Now()) {
 		return errors.New("Go2 or the site changed. Locate Go2 again.")
 	}
 	ready := r.observed.LocalizationReady(time.Now())

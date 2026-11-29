@@ -439,6 +439,7 @@ private actor CachedRoomServer {
     struct Room: Encodable {
         var hasModel = true
         var hasVisualMap = true
+        var sources: [String: UInt64]?
         var site: Site
         var revision: UInt64 = 1
         var model: Data?
@@ -448,9 +449,9 @@ private actor CachedRoomServer {
     }
     private var room: Room
     private var paths: [String] = []
-    init(site: Site) {
+    init(site: Site, sources: [String: UInt64]? = nil) {
         let bytes = Data([0x50, 0x4b, 0x03, 0x04, 1])
-        room = Room(site: site, model: bytes, visualMap: SiteVisualMap(
+        room = Room(sources: sources, site: site, model: bytes, visualMap: SiteVisualMap(
             modelRevision: site.modelRevision, modelSHA256: SiteVisualMap.digest(bytes), capturedAt: Date(),
             frameCount: 1, landmarks: Data(count: 120 * 131 * 4)))
     }
@@ -484,6 +485,42 @@ private actor CachedRoomServer {
         room.revision += 1
     }
 }
+
+#if os(macOS)
+@Test func robotRoomPrefersLiveFrameThenSuggestionThenLastMappedRoom() async throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let office = Site(name: "Office"), hall = Site(name: "Hall")
+    let officeServer = CachedRoomServer(site: office, sources: ["go2:dog": 90, "go2:other": 999])
+    let hallServer = CachedRoomServer(site: hall, sources: ["go2:dog": 100])
+    let endpoint = URL(string: "http://127.0.0.1/")!
+    let frame = "\(office.id)/\(office.modelRevision)".lowercased()
+    for (snapshot, expected, aligned) in [
+        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(frame)"}"#, office.id, true),
+        (#"{"Aligned":false,"Disconnected":false,"Frame":"","SuggestedFrame":"\#(frame)"}"#, office.id, false),
+        (#"{"Aligned":true,"Disconnected":true,"Frame":"\#(frame)"}"#, hall.id, false),
+        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(office.id)/\#(UUID())"}"#, hall.id, false),
+        ("", hall.id, false)
+    ] {
+        let store = SiteStore(directory: base, endpoint: endpoint) { request in
+            let url = try #require(request.url)
+            if url.path == "/v1/robot" {
+                let body = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
+                #expect(body == ["Operation": "observe", "Serial": "dog"])
+                let reply = snapshot.isEmpty ? "robot observation is not available\n" : "{\"Snapshot\":\(snapshot)}"
+                return (Data(reply.utf8), HTTPURLResponse(url: url, statusCode: snapshot.isEmpty ? 400 : 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let server = url.path.contains(office.id.uuidString.lowercased()) ? officeServer : hallServer
+            return try await server.fetch(request)
+        }
+        let rooms = try await [store.load(id: office.id), store.load(id: hall.id)]
+        let preference = try await store.robotRoom(serial: "dog", among: rooms)
+        #expect(preference?.site.id == expected)
+        #expect(preference?.aligned == aligned)
+    }
+}
+
+#endif
 
 @Test func remoteRoomAssetsSurviveReopenButNeverReplaceCurrentState() async throws {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

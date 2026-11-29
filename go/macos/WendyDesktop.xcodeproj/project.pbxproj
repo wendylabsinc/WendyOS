@@ -73,6 +73,7 @@
 		3329EDF5CE8BF76ABB9C58D0 /* CampaignEventTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83ADC08CA4A40489983BE485 /* CampaignEventTests.swift */; };
 		349726133520742C203814D7 /* InstallGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 671BA86D948522533FE7CC9D /* InstallGuide.swift */; };
 		3545F19729154214C27C954A /* WorldWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99EBA9D269600205C923DCFF /* WorldWorkspaceView.swift */; };
+		363601C538600C81C5FDB6B3 /* Go2NavigationMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEE0F85B6C0521B01C53A133 /* Go2NavigationMapView.swift */; };
 		36ABCD2BDD34D7B61468F7C2 /* CampaignRecordingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2CB41B67FAE017DE765E2F8 /* CampaignRecordingsView.swift */; };
 		37CD9AD08E158AFD5D0A1BF1 /* UnitreePairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE99209CE4290965133EBC3F /* UnitreePairingView.swift */; };
 		383ECC2E48DFADB704DB2FA9 /* ScreenLensCalibration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A0B565A410E3EAD5C517D6C /* ScreenLensCalibration.swift */; };
@@ -211,6 +212,7 @@
 		9A954B12571210EF2B8837E9 /* NearbySetupPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B07768E5B406DF7B749C81 /* NearbySetupPrompt.swift */; };
 		9AD7934EF2A0226FF211A2B3 /* SiteWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10A956DDF27C46E379646AA3 /* SiteWorkspace.swift */; };
 		9BD1857BEA9C23C5DD3B5D17 /* MobileDeviceApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 414F5BCA328D3D1A4C0A5537 /* MobileDeviceApps.swift */; };
+		9DF9B5AE0814E201D15C8D63 /* Go2NavigationMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEE0F85B6C0521B01C53A133 /* Go2NavigationMapView.swift */; };
 		9E25ADE27F9DB9D9D1185195 /* Go2VoxelMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3CD823A6389034877654656 /* Go2VoxelMapView.swift */; };
 		9F1B78165E6F7A5B6190BAF1 /* SimulatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA96AC91DE1B6D4C296226BF /* SimulatorTests.swift */; };
 		A0816368E809449ABE7348D1 /* VisualRecognition.cpp in Sources */ = {isa = PBXBuildFile; fileRef = D63AE3C5E01CE28F9A89C0EE /* VisualRecognition.cpp */; };
@@ -635,6 +637,7 @@
 		ECAA28D11C8E08FA5A802CB4 /* SiteArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteArchive.swift; sourceTree = "<group>"; };
 		EDB6ECAA67E9890B0CF2C13E /* MobileRecordingCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRecordingCards.swift; sourceTree = "<group>"; };
 		EE99209CE4290965133EBC3F /* UnitreePairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnitreePairingView.swift; sourceTree = "<group>"; };
+		EEE0F85B6C0521B01C53A133 /* Go2NavigationMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Go2NavigationMapView.swift; sourceTree = "<group>"; };
 		EF1766729028084A6D2883CA /* MobileSiteCalibration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSiteCalibration.swift; sourceTree = "<group>"; };
 		EF687F2BA972F1DE4FC0EF6D /* SiteCameraAlignmentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiteCameraAlignmentView.swift; sourceTree = "<group>"; };
 		F0DDA1A07827F3064598323B /* ActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityView.swift; sourceTree = "<group>"; };
@@ -937,6 +940,7 @@
 			isa = PBXGroup;
 			children = (
 				5053B8DBCF5201A242050865 /* Go2Model.swift */,
+				EEE0F85B6C0521B01C53A133 /* Go2NavigationMapView.swift */,
 				3EB49EDA136DF7F3DAC7E5C2 /* NativeSiteView.swift */,
 				0E245D3AB2FE090DD5A1D0D4 /* RobotLensCalibration.swift */,
 				88980115DE513BF1DED28B61 /* RobotLensCalibrationView.swift */,
@@ -1656,6 +1660,7 @@
 				AEC62CE279318FE73303E500 /* DeviceViewfinder.swift in Sources */,
 				67BB10C89FBFFB29C73A96A3 /* DeviceViewfinderController.swift in Sources */,
 				99918F76AF4F87C55CA2A39F /* Go2Model.swift in Sources */,
+				9DF9B5AE0814E201D15C8D63 /* Go2NavigationMapView.swift in Sources */,
 				9E25ADE27F9DB9D9D1185195 /* Go2VoxelMapView.swift in Sources */,
 				8B0F73E8DED98E64DF4540E6 /* GoClient.swift in Sources */,
 				E7C1680AEF29B7F9F799B74D /* H264VideoDecoder.swift in Sources */,
@@ -1850,6 +1855,7 @@
 				C30F5E187BE8FE155793277F /* DeviceSettingsRead.swift in Sources */,
 				CB95B7C465AB92F998A08000 /* DeviceSettingsView.swift in Sources */,
 				4A1345EEAED9C6E0EBB65FB1 /* Go2Model.swift in Sources */,
+				363601C538600C81C5FDB6B3 /* Go2NavigationMapView.swift in Sources */,
 				62E04F265D596CC7A0396EB6 /* Go2VoxelMapView.swift in Sources */,
 				454187A52A88D86692831D21 /* GoClient.swift in Sources */,
 				76E5D9279EC8FE76BB7AE4BC /* H264VideoDecoder.swift in Sources */,

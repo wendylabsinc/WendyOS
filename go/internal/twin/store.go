@@ -357,6 +357,10 @@ type Contribution struct {
 }
 
 func (s *Store) Contribute(id string, c Contribution) error {
+	return s.contribute(id, c, nil)
+}
+
+func (s *Store) contribute(id string, c Contribution, updateLayer func([]Point) []Point) error {
 	if len(c.Transform) != 0 && len(c.Transform) != 4 {
 		return errors.New("invalid scan registration")
 	}
@@ -396,7 +400,11 @@ func (s *Store) Contribute(id string, c Contribution) error {
 	r.initializePointLayers()
 	points := c.Points
 	if !c.Replace {
-		points = append(r.PointLayers[c.Source], points...)
+		layer := r.PointLayers[c.Source]
+		if updateLayer != nil {
+			layer = updateLayer(layer)
+		}
+		points = append(layer, points...)
 	}
 	r.PointLayers[c.Source] = voxelPoints(points)
 	count := len(r.LegacyPoints)
@@ -432,10 +440,14 @@ func (r *Room) initializePointLayers() {
 	}
 }
 
+func voxelKey(p Point) [3]int {
+	return [3]int{int(math.Floor(p.X * 10)), int(math.Floor(p.Y * 10)), int(math.Floor(p.Z * 10))}
+}
+
 func voxelPoints(points []Point) []Point {
 	voxels := map[[3]int]Point{}
 	for _, p := range points {
-		voxels[[3]int{int(math.Floor(p.X * 10)), int(math.Floor(p.Y * 10)), int(math.Floor(p.Z * 10))}] = p
+		voxels[voxelKey(p)] = p
 	}
 	out := make([]Point, 0, len(voxels))
 	for _, p := range voxels {
@@ -453,6 +465,8 @@ func (r *Room) rebuildPoints() {
 	r.FloorTiles = FloorTiles(r.Points)
 }
 
+var errRoomFrameChanged = errors.New("room frame changed")
+
 func (s *Store) Frame(frame string) (Room, error) {
 	parts := strings.Split(frame, "/")
 	if len(parts) != 2 {
@@ -465,7 +479,7 @@ func (s *Store) Frame(frame string) (Room, error) {
 		return r, e
 	}
 	if r.Removed || !strings.EqualFold(r.Site.ModelRevision, parts[1]) {
-		return r, errors.New("room frame changed")
+		return r, errRoomFrameChanged
 	}
 	return r, nil
 }

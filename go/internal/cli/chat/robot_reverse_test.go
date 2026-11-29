@@ -33,6 +33,7 @@ func TestGuardedDirectWalkChat(t *testing.T) {
 	}{
 		{"meter", "walk back 1 meter", "walked backward 1 m", 1},
 		{"step right", "step 50cm to the right", "walked right 0.5 m", 1},
+		{"review sidestep", "sidestep 50cm to the right", "Walk right rejected. Obstacle in the stopping area.", 1},
 		{"step left", "sidestep left half a meter", "walked left 0.5 m", 1},
 		{"negative forward", "walk forward -0.5m", "walked backward 0.5 m", 1},
 		{"clarification", "walk back", "walked backward 0.5 m", 1},
@@ -46,7 +47,7 @@ func TestGuardedDirectWalkChat(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			direction := "backward"
 			switch tc.name {
-			case "step right":
+			case "step right", "review sidestep":
 				direction = "right"
 			case "step left":
 				direction = "left"
@@ -82,21 +83,35 @@ func TestGuardedDirectWalkChat(t *testing.T) {
 					return ToolResult{Text: "[UNSUPPORTED] Update the digital-twin app on this gateway to use backward walking.", RobotSerial: "go2", CommandNotStarted: true}, errors.New("tool failed")
 				case "blocked floor":
 					return ToolResult{Text: `{"state":"rejected","message":"rear floor is unobserved"}`, RobotSerial: "go2"}, nil
+				case "review sidestep":
+					return ToolResult{Text: `{"state":"rejected","message":"Obstacle in the stopping area."}`, RobotSerial: "go2"}, nil
 				default:
 					return ToolResult{Text: `{"state":"completed"}`, RobotSerial: "go2"}, nil
 				}
 			}
 			provider := engineTestProvider(func(_ context.Context, _ []Message, tools []Tool, _ func(string)) (Message, error) {
-				if tc.name != "restricted" {
+				if tc.name != "restricted" && tc.name != "review sidestep" {
 					t.Fatal("unexpected model round")
 				}
-				if len(tools) != 1 || !strings.Contains(string(tools[0].Parameters), `"backward"`) {
-					t.Fatal("missing bound backward capability")
+				if len(tools) != 1 || tools[0].Name != "robot_command" || !strings.Contains(string(tools[0].Parameters), `"`+direction+`"`) {
+					t.Fatal("missing bound walk", tools)
+				}
+				if tc.name == "review sidestep" {
+					for _, fact := range []string{"robot_status identified Go2 go2", "0.5 m walk right", "without map alignment", "stopping room"} {
+						if !strings.Contains(tools[0].Description, fact) {
+							t.Fatalf("walk description omitted %q", fact)
+						}
+					}
+					return Message{ToolCalls: []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(`{"action":"right"}`)}}}, nil
 				}
 				return Message{Content: "Go2 will remain stationary."}, nil
 			})
 			e := NewEngine(provider, &robotCommandTools{base: base}, "")
 			e.robotControlMode, e.allowAutomaticObjectSearch = true, true
+			if tc.name == "review sidestep" {
+				// Custom instructions require a model decision after robot_status.
+				e.allowAutomaticObjectSearch = false
+			}
 			if tc.name == "restricted" {
 				e.messages = append(e.messages, Message{Role: "user", Content: "Stay still."})
 			}

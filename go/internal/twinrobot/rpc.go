@@ -18,6 +18,8 @@ type RoomCameraSample struct {
 }
 
 type Request struct {
+	MapEpoch                *uint64           `json:",omitempty"`
+	PreserveRoomAlignment   bool              `json:"-"`
 	CameraSample            *RoomCameraSample `json:",omitempty"`
 	ChairGeometryAvailable  bool              `json:",omitempty"`
 	CameraAvailable         bool              `json:",omitempty"`
@@ -101,6 +103,9 @@ func (r *Remote) Call(q Request) (Response, error) {
 		return result, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if q.PreserveRoomAlignment {
+		req.Header.Set("Wendy-Preserve-Room-Alignment", "true")
+	}
 	if chairGeometryAvailable {
 		req.Header.Set("Wendy-Room-Geometry", "chairs")
 	}
@@ -117,7 +122,7 @@ func (r *Remote) Call(q Request) (Response, error) {
 	return result, err
 }
 func (r *Remote) Snapshot() SiteRobotSnapshot {
-	v, e := r.Call(Request{Operation: "poll"})
+	v, e := r.Call(Request{Operation: "poll", Enabled: true})
 	if e != nil {
 		return SiteRobotSnapshot{Disconnected: true, Message: e.Error()}
 	}

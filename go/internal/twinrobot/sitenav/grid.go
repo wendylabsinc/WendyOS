@@ -53,6 +53,64 @@ func (g Grid) ObservedClearFloor() []Point {
 	return points
 }
 
+func (g Grid) CheckLocalDestination(p Point, allowUnobserved bool) error {
+	if !p.Valid() {
+		return errors.New("Invalid destination.")
+	}
+	c := cell(p)
+	if g.Obstacles[c] {
+		return errors.New("An obstacle or drop blocks that destination.")
+	}
+	if !g.Floor[c] && (!allowUnobserved || g.HasRamp()) {
+		return errors.New("Choose a destination on measured floor.")
+	}
+	return nil
+}
+
+// FloorRaster projects measured cells into a compact odometry-aligned image.
+// Rows increase along odometry Y. Unknown, floor, obstacle and drop are 0..3.
+func (g Grid) FloorRaster() (origin Point, width int, pixels []byte) {
+	if len(g.Floor) == 0 {
+		return
+	}
+	var lo, hi Cell
+	for c := range g.Floor {
+		lo, hi = c, c
+		break
+	}
+	extend := func(c Cell) {
+		lo.X, lo.Y = min(lo.X, c.X), min(lo.Y, c.Y)
+		hi.X, hi.Y = max(hi.X, c.X), max(hi.Y, c.Y)
+	}
+	for c := range g.Floor {
+		extend(c)
+	}
+	for c := range g.Obstacles {
+		extend(c)
+	}
+	width, height := hi.X-lo.X+1, hi.Y-lo.Y+1
+	// The navigation scan is clipped to a 10 m radius before classification.
+	if width > 256 || height > 256 {
+		return Point{}, 0, nil
+	}
+	pixels = make([]byte, width*height)
+	index := func(c Cell) int { return (c.Y-lo.Y)*width + c.X - lo.X }
+	for c, floor := range g.Floor {
+		if floor {
+			pixels[index(c)] = 1
+		}
+	}
+	for c, blocked := range g.Obstacles {
+		if blocked {
+			pixels[index(c)] = 2
+			if len(g.voxels[c]) == 0 {
+				pixels[index(c)] = 3
+			}
+		}
+	}
+	return Point{float64(lo.X) * CellSize, float64(lo.Y) * CellSize}, width, pixels
+}
+
 type Departure struct {
 	Position  Point
 	Yaw       float64

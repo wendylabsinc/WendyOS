@@ -413,13 +413,23 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	}
 	lateral := math.Abs(-dx*math.Sin(travelYaw) + dy*math.Cos(travelYaw))
 	headingError := math.Abs(math.Remainder(p.Yaw-move.yaw, 2*math.Pi))
-	directBrake := move.sidestep != 0 && move.relativeSpeed != 0 && distance-progress <= math.Min(.04, distance/4)
-	if move.sidestep != 0 && (directBrake || lateral > .06 || move.settlingSidestep) {
-		if r.settleDriftingSidestepLocked(now, progress, distance, lateral, headingError) {
+	arrived := progress >= distance-.025
+	overshootLimit := .1
+	settleSide := false
+	if move.sidestep != 0 {
+		overshootLimit = discoveryStoppingDistance(discoveryLateralSpeed)
+		// At 0.5 m/s² deceleration the body travels v² metres after braking.
+		brake := distance-progress <= math.Min(.04, distance/4)
+		if move.relativeSpeed == 0 {
+			planner := discoveryPlanner{history: r.discoveryHistory}
+			brake = distance-progress <= speed*speed && planner.viewpointRejection(move.origin, p.Position) == ""
+		}
+		settleSide = brake || arrived || lateral > .06 || headingError > discoveryHeadingTolerance || move.settlingSidestep
+		if settleSide && progress <= distance+overshootLimit && r.settleSidestepLocked(now, progress, lateral, headingError) {
 			return
 		}
 	}
-	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+.1 || directBrake || move.settlingSidestep {
+	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+overshootLimit || settleSide {
 		// Retain the measured cause before stopLocked discards the move. A
 		// later fresh pose cannot reconstruct which guard ended this attempt.
 		var faults []string
@@ -432,17 +442,16 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		if progress < -discoveryReverseTolerance {
 			faults = append(faults, fmt.Sprintf("reverse progress %.3f m exceeds 0.050 m", -progress))
 		}
-		if progress > distance+.1 {
-			faults = append(faults, fmt.Sprintf("overshoot %.3f m exceeds 0.100 m", progress-distance))
+		if progress > distance+overshootLimit {
+			faults = append(faults, fmt.Sprintf("overshoot %.3f m exceeds %.3f m", progress-distance, overshootLimit))
 		}
 		if len(faults) == 0 {
-			faults = append(faults, "odometry left the checked sidestep corridor during braking")
+			faults = append(faults, "odometry did not confirm a sidestep within the checked corridor")
 		}
 		r.message = fmt.Sprintf("%s stopped: %s (progress %.3f/%.3f m; odometry epoch %d).", operation, strings.Join(faults, "; "), progress, distance, r.poseEpoch)
 		r.stopLocked()
 		return
 	}
-	arrived := progress >= distance-.025
 	if move.waitingAtBend {
 		r.stepDiscoveryBendLocked(now, arrived)
 		return

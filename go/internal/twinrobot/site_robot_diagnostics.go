@@ -114,6 +114,7 @@ type siteNavigationCommand struct {
 	At           time.Time
 	Pose         sitenav.Pose
 	Forward, Yaw float64
+	Lateral      float64 `json:",omitempty"`
 }
 
 // Keep one bounded local scan around the body to explain false turn blockers.

@@ -58,6 +58,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     @State private var fogSummary = SiteFogSummary()
     @State private var cameraColorEnabled = false
     #if os(macOS)
+    @State private var browsingRoom = false
     @State private var showingCameraDetails = false
     #endif
     @State private var peopleEnabled = false
@@ -610,14 +611,39 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                     fog: fogConfiguration(current, robot: robotRender),
                     fogSummary: { fogSummary = $0 }
                 )
-                #if os(iOS)
+                #if os(macOS)
+                .overlay {
+                    if robots.canUseLocalMap, placingCamera == nil, !selectingPeopleFloor, selectedCamera == nil {
+                        if browsingRoom {
+                            VStack {
+                                HStack {
+                                    Spacer()
+                                    Button("Go2 local map", systemImage: "map") { browsingRoom = false }
+                                }
+                                Spacer()
+                            }.padding(16)
+                        } else if let reading = robots.telemetry.reading {
+                            Go2NavigationMapView(model: robots, reading: reading, showRoom: { browsingRoom = true })
+                                .id(robots.handle)
+                        }
+                    }
+                }
+                .onChange(of: robots.handle) { browsingRoom = false }
+                .onChange(of: robots.reading?.aligned) { browsingRoom = false }
+                #else
                 .ignoresSafeArea(.container, edges: .bottom)
                 #endif
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(macOS)
             .overlay(alignment: .bottomLeading) {
-                SiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL, availableHeight: geometry.size.height - 32)
+                SiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL,
+                    availableHeight: geometry.size.height - 32, robotRoom: { serial in
+                        try await store?.robotRoom(serial: serial, among: sites)
+                    }, selectRoom: { id in
+                        selectedSite = id
+                        selectedCamera = nil; placingCamera = nil; pendingCamera = nil
+                    })
                     .padding(16)
             }
             .overlay(alignment: .bottomTrailing) {

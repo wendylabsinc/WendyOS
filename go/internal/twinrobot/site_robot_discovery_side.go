@@ -87,16 +87,14 @@ func sidestepClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.Poin
 	return errors.New("Invalid sidestep pose.")
 }
 
-// Stop on cross-track drift. A sidestep can still yield a measured viewpoint
-// if the stopped chassis stays within the originally checked clearance.
-func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distance, drift, yawError float64) bool {
+// Credit the measured stance after braking within the checked side corridor.
+func (r *SiteRobot) settleSidestepLocked(now time.Time, progress, drift, yawError float64) bool {
 	move, pose := r.discoveryMove, r.observed.Pose
 	cornerRadius := math.Hypot(sitenav.HalfLength+sitenav.Clearance, sitenav.HalfWidth+sitenav.Clearance)
 	cornerDrift := 2 * cornerRadius * math.Sin(yawError/2)
-	if (move.relativeSpeed == 0 && move.progress < .025) || progress < .025 || progress > distance+.1 || yawError > discoveryHeadingTolerance || drift+cornerDrift > discoveryMargin {
-		return false
-	}
-	if move.relativeSpeed != 0 && (move.firstLateralAt.IsZero() || !pose.Captured.After(move.firstLateralAt)) {
+	// The heading limit triggers braking. While settling, the rotated body
+	// and cross-track drift must still fit in the checked corridor.
+	if move.firstLateralAt.IsZero() || !pose.Captured.After(move.firstLateralAt) || progress < .025 || drift+cornerDrift > discoveryMargin {
 		return false
 	}
 	grid := r.searchGridLocked(r.departure, move.search)
@@ -117,7 +115,7 @@ func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distan
 			move.turnStopAt = ack
 		}
 		move.turnSampleAt = time.Time{}
-		r.message = "Sidestep stopped. Checking the measured position."
+		r.message = "Sidestep stopped. Checking the measured viewpoint."
 		return true
 	}
 	if now.Sub(move.turnStopAt) > 2*time.Second {
@@ -125,12 +123,13 @@ func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distan
 		r.stopLocked()
 		return true
 	}
-	if !move.settledAfterStop(pose) || !r.observed.CloudAt.After(move.turnStopAt) || (move.relativeSpeed != 0 && r.observed.CloudAt.Before(move.turnSampleAt)) {
+	if !move.settledAfterStop(pose) || r.observed.CloudAt.Before(move.turnSampleAt) {
 		return true
 	}
 	if move.relativeSpeed != 0 {
 		target := move.origin.Distance(move.target)
-		if math.Abs(progress-target) > .05 || drift > .06 {
+		// Allow the expected coast at the commanded speed (v² at 0.5 m/s²).
+		if progress < target-.05 || progress > target+move.relativeSpeed*move.relativeSpeed || drift > .06 {
 			r.message = fmt.Sprintf("Sidestep stopped outside the requested path (%.2f of %.2f m, %.2f m drift).", progress, target, drift)
 			r.stopLocked()
 		} else {

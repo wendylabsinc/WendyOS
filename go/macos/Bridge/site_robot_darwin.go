@@ -143,6 +143,24 @@ func WDSiteRobotPoll(handle C.uint64_t) *C.WDSiteRobotState {
 			out.drop = 1
 		}
 	}
+	if m := s.LocalMap; m != nil {
+		p.local_map_supported = 1
+		if m.Navigable {
+			p.local_navigable = 1
+		}
+		p.local_epoch = C.uint64_t(m.Epoch)
+		p.local_x, p.local_y, p.local_yaw = C.double(m.Position.X), C.double(m.Position.Y), C.double(m.Yaw)
+		p.local_origin_x, p.local_origin_y, p.local_resolution = C.double(m.Origin.X), C.double(m.Origin.Y), C.double(m.Resolution)
+		p.local_count, p.local_width = C.size_t(len(m.Cells)), C.size_t(m.Width)
+		if len(m.Cells) > 0 {
+			p.local_cells = (*C.uint8_t)(C.CBytes(m.Cells))
+		}
+		s.Route = m.Route
+		if len(m.ViewpointRoute) > 0 {
+			s.Route = m.ViewpointRoute
+			p.local_viewpoint_route = 1
+		}
+	}
 	p.route_count = C.size_t(len(s.Route))
 	p.route = alloc[C.WDSiteRoutePoint](len(s.Route))
 	for i, v := range s.Route {
@@ -173,6 +191,7 @@ func WDSiteRobotStateFree(p *C.WDSiteRobotState) {
 	free(p.route)
 	free(p.joints)
 	free(p.hazards)
+	free(p.local_cells)
 	free(p)
 }
 

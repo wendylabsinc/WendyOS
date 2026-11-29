@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 	"google.golang.org/grpc"
 )
@@ -37,6 +39,8 @@ type robotSession struct {
 	serial                     string
 	lastActivity               time.Time
 	pendingMu                  sync.Mutex
+	mappingFrame               twinrobot.MappingFrame // protected by pendingMu
+	mappingPoints              map[[3]int]Point
 	pending                    twinrobot.SiteFusionReport
 	pendingFrame               string
 	pendingSequence            uint64
@@ -238,7 +242,24 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		if previous != nil && q.Frame != "" {
 			state := previous.robot.Status()
-			if state.Aligned && !state.Disconnected && strings.EqualFold(state.Frame, q.Frame) {
+			sameFrame := strings.EqualFold(state.Frame, q.Frame)
+			if state.Aligned && !state.Disconnected && !sameFrame && r.Header.Get("Wendy-Preserve-Room-Alignment") == "true" {
+				// Localization can finish between observe and open. Keep the live
+				// observer unless its room revision is obsolete. The open and
+				// operator locks protect this handoff during the catalog read.
+				s.mu.Unlock()
+				_, err := s.Store.Frame(state.Frame)
+				if err == nil {
+					respond(w, nil, errors.New("Go2's tracked room changed. Reconnect to open its current room."))
+					return
+				}
+				if !errors.Is(err, errRoomFrameChanged) && !errors.Is(err, fs.ErrNotExist) {
+					respond(w, nil, err)
+					return
+				}
+				s.mu.Lock()
+			}
+			if state.Aligned && !state.Disconnected && sameFrame {
 				// The gateway still tracks this exact room revision. Keep its live
 				// odometry transform and give the new handle its own order numbers.
 				previous.searchMu.Lock()
@@ -406,7 +427,11 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		session.searchMu.Unlock()
 	case "poll":
-		out.Snapshot = robot.Snapshot()
+		if q.Enabled {
+			out.Snapshot = robot.LocalMapSnapshot()
+		} else {
+			out.Snapshot = robot.Snapshot()
+		}
 	case "video":
 		out.Video, err = robot.NextVideo()
 	case "close":
@@ -442,6 +467,12 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+		}
+	case "local-destination":
+		if q.MapEpoch == nil {
+			err = errors.New("Missing Go2 map epoch.")
+		} else {
+			err = robot.LocalDestination(q.Sequence, *q.MapEpoch, sitenav.Point{X: q.X, Y: -q.Z}, q.Enabled)
 		}
 	case "surface-destination":
 		err = robot.SurfaceDestination(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Enabled)
@@ -543,13 +574,47 @@ func (s *Server) contributeMapping(session *robotSession, rooms []Room) {
 		return
 	}
 	for _, room := range rooms {
-		if !strings.EqualFold(frame, room.Site.ID+"/"+room.Site.ModelRevision) {
+		if !strings.EqualFold(frame.Name, room.Site.ID+"/"+room.Site.ModelRevision) {
 			continue
 		}
 		points := make([]Point, len(vertices))
 		for i, p := range vertices {
 			points[i] = Point{p.X, p.Y, p.Z}
 		}
-		_ = s.Store.Contribute(room.Site.ID, Contribution{Replace: room.HasModel, Source: "go2:" + session.serial, Sequence: seq, ModelRevision: room.Site.ModelRevision, Points: points})
+		c := Contribution{Source: "go2:" + session.serial, Sequence: seq, ModelRevision: room.Site.ModelRevision, Points: points}
+		if !room.HasModel {
+			_ = s.Store.Contribute(room.Site.ID, c)
+			return
+		}
+		tracked := session.mappingPoints
+		previous := session.mappingFrame
+		var correct func([]Point) []Point
+		if tracked == nil || previous.Name != frame.Name || previous.Epoch != frame.Epoch {
+			tracked = make(map[[3]int]Point)
+		} else if previous != frame {
+			// Only re-register voxels contributed in this odometry frame.
+			// A saved survey or an earlier session has a different origin.
+			tracked = make(map[[3]int]Point, len(session.mappingPoints))
+			correct = func(layer []Point) []Point {
+				for i, p := range layer {
+					if old, ok := session.mappingPoints[voxelKey(p)]; !ok || old != p {
+						continue
+					}
+					local := previous.Alignment.ToRobot(sitenav.Point{X: p.X, Y: -p.Z})
+					at := frame.Alignment.ToSite(local)
+					p = Point{at.X, p.Y + frame.HeightOffset - previous.HeightOffset, -at.Y}
+					layer[i] = p
+					tracked[voxelKey(p)] = p
+				}
+				return layer
+			}
+		}
+		if err := s.Store.contribute(room.Site.ID, c, correct); err == nil {
+			for _, p := range points {
+				tracked[voxelKey(p)] = p
+			}
+			session.mappingFrame, session.mappingPoints = frame, tracked
+		}
+		return
 	}
 }

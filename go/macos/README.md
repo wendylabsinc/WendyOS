@@ -125,7 +125,7 @@ Long lists and robot details scroll inside the popover. Go2's Stop button remain
 available on the bottom bar when a robot is paired; closing its controls retains
 the existing stop behavior.
 
-On macOS, **Go2 → View raw voxel map** shows a height-colored snapshot even before Go2 finds its position. Choose **Top** for an overhead view or **Height slice** to isolate a horizontal layer. **Export PLY** saves every occupied voxel in Go2’s odometry coordinates, in metres with Z up.
+Before room alignment, the macOS twin maps the floor and obstacles Go2 measures with LiDAR. During localization, a dashed purple line leads to Go2's next viewpoint. Previously measured floor stays available until an obstacle or drop blocks it. Click to preview a route, then choose **Move here**, or right-click to move directly. Supervised navigation also accepts destinations on unobserved floor. Go2 pairing offers the raw voxel snapshot and **Export PLY**.
 
 ### Automatic camera alignment
 
@@ -1001,8 +1001,9 @@ still requires hardware verification.
 
 On macOS or iOS, connect to the Go2's gateway, open **Site Model**, and use the **Go2
 Command** panel. The gateway must have a connected Go2 pairing owned by the
-current account. The panel includes the original Unitree Go2 meshes, also used
-by the warehouse demo, with the license and upstream revision in `Resources/Go2`.
+current account. On Mac, Site Model opens Go2’s confirmed or estimated room, falling
+back to the last room it mapped. It asks to start discovery when its position is unknown.
+The panel includes the original Unitree Go2 meshes, also used by the warehouse demo, with the license and upstream revision in `Resources/Go2`.
 
 Once a fresh scan arrives, the app searches the room mesh for matching position
 and heading candidates. It previews a suggestion only when the best fit is
@@ -1507,8 +1508,5 @@ navigation evidence. Refitting never renews the operator lease, extends travel o
 time limits, clears a motion fault, or starts movement. A reset, newer command,
 changed model, pose epoch or alignment invalidates an in-flight fit.
 
-For imported rooms, each Go2 accumulated scan replaces that robot's previous
-rendering contribution so old alignments do not leave ghost walls. Source layers
-preserve other contributors. Old single-source rooms migrate automatically;
-legacy mixed-source points remain because their original ownership is unknown.
-Robot-created rooms without imported geometry retain their accumulated history.
+Go2 adds each scan to the room map. In imported rooms, alignment corrections also
+reposition points measured during the same odometry session.

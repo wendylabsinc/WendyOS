@@ -45,6 +45,8 @@ type Observations struct {
 	ClockOffset            time.Duration
 	Pose                   Pose
 	Grid                   Grid
+	roomFloor              roomFloor
+	roomGrid               Grid
 	contacts               footContacts
 	gridRevision           uint64
 	LocalNavigationSamples []Vertex
@@ -74,6 +76,8 @@ func (o *Observations) setGrid(g Grid) {
 		o.gridRevision++
 	}
 	o.Grid = g
+	o.roomFloor.observe(g)
+	o.roomGrid = o.roomFloor.planningGrid(g, o.Pose.Position)
 }
 
 // Timing changes invalidate the old map; a new packet must pass all checks.
@@ -424,6 +428,8 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 		}
 	}
 	if len(g.Floor) < 100 {
+		// A sparse scan can revise the room even when it cannot support motion.
+		o.roomFloor.observe(g)
 		o.setGrid(Grid{})
 		o.FloorFault = "The current scan does not show enough level floor."
 		return nil

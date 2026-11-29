@@ -21,10 +21,12 @@ var ErrObservationUnavailable = errors.New("robot observations are temporarily u
 const stopUnconfirmedMessage = "Stop was not acknowledged. Use the Go2 controller to verify it has stopped."
 
 type SiteRobotSnapshot struct {
+	LocalMap *LocalNavigationMap `json:",omitempty"`
 	// Search compares settled observations in odometry space before it has a room alignment.
 	Odometry       sitenav.Pose `json:"-"`
 	OdometryEpoch  uint64       `json:"-"`
 	Frame          string
+	SuggestedFrame string `json:",omitempty"`
 	Disconnected   bool
 	LookDirection  int
 	LookState      int // 0 idle, 1 turning, 2 completed, 3 aborted
@@ -90,7 +92,9 @@ type SiteRobot struct {
 	alignedFloor                    *float64 // odometry height at the room alignment
 	goalHeight                      *float64 // room height selected in the 3D view
 	route                           []sitenav.Point
+	localRouteOrigin                *sitenav.Point
 	routeOrigin                     sitenav.Point
+	routeGait                       routeGait
 	forwardOrigin                   *sitenav.Pose
 	lastRouteRequest                *siteRouteRequest
 	navigationCommands              []siteNavigationCommand
@@ -297,6 +301,8 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 		r.recordObservationFault(topic, err, received, now)
 		if topic == sitenav.PoseTopic && !sitenav.TransientPoseError(err) {
 			r.poseEpoch++
+			r.preview = nil
+			r.localRouteOrigin = nil
 			r.approachTrail = approachTrail{}
 			r.poseHistory = nil
 			r.fusionTracker = sitenav.PoseTracker{}
@@ -304,6 +310,7 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 			r.frame = ""
 			r.observed.Pose = sitenav.Pose{}
 			r.observed.ClearCloud("Waiting for a new LiDAR packet after Go2's pose changed.")
+			r.observed.ResetRoomFloor()
 		}
 		if r.moving {
 			if topic == sitenav.CloudTopic || topic == sitenav.PoseTopic && sitenav.TransientPoseError(err) {
@@ -524,6 +531,8 @@ func (r *SiteRobot) stopLocked() error {
 	}()
 	r.moving = false
 	r.goalHeight = nil
+	r.routeGait = routeForward
+	r.localRouteOrigin = nil
 	r.strictMeasuredFloor = false
 	r.forwardOrigin = nil
 	if r.lookTurn != nil && r.lookState != 2 {
@@ -563,7 +572,7 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 		fault = errors.New(MovementLeaseLostMessage)
 	case now.Sub(r.started) > 30*time.Second:
 		fault = errors.New("The 30-second movement limit was reached.")
-	case r.frame == "" && r.lookTurn == nil && r.discoveryMove == nil:
+	case r.frame == "" && r.localRouteOrigin == nil && r.lookTurn == nil && r.discoveryMove == nil:
 		fault = errors.New("Align Go2 with this site again.")
 	default:
 		fault = r.observed.Ready(now)
@@ -590,7 +599,11 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 	if !r.checkForwardProgressLocked() {
 		return
 	}
-	if p.Distance(r.alignment.Origin) > sitenav.MaxDistance {
+	origin := r.alignment.Origin
+	if r.localRouteOrigin != nil {
+		origin = *r.localRouteOrigin
+	}
+	if p.Distance(origin) > sitenav.MaxDistance {
 		r.message = "Align Go2 again before moving farther."
 		r.stopLocked()
 		return
@@ -616,11 +629,14 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 		return
 	}
 	grid := r.navigationGridLocked(r.departure)
-	if !grid.Transition(p, r.observed.Pose.Yaw, r.route[0]) {
+	if !r.routeGait.transition(grid, p, r.observed.Pose.Yaw, r.route[0]) {
 		r.replanLocked(grid, p)
 		return
 	}
-	forward, turn := sitenav.Velocity(p, r.observed.Pose.Yaw, r.route[0])
+	travelYaw := r.observed.Pose.Yaw + r.routeGait.offset()
+	speed, turn := sitenav.Velocity(p, travelYaw, r.route[0])
+	forward, lateral := r.routeGait.axes(speed)
+	speed = math.Hypot(forward, lateral)
 	// Check the stopping horizon as well as the full planned segment.
 	if turn != 0 {
 		stopYaw := r.observed.Pose.Yaw + math.Copysign(sitenav.TurnStoppingAngle, turn)
@@ -629,27 +645,27 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 			return
 		}
 	}
-	if forward > 0 {
+	if speed > 0 {
 		// Cover the 500 ms command lease plus braking at 0.5 m/s² and
 		// 5 cm tracking tolerance. Slow approaches need less forward space.
-		horizon := forward*.5 + forward*forward + .05
-		look := sitenav.Point{X: p.X + math.Cos(r.observed.Pose.Yaw)*horizon, Y: p.Y + math.Sin(r.observed.Pose.Yaw)*horizon}
+		horizon := discoveryStoppingDistance(speed)
+		look := sitenav.Point{X: p.X + math.Cos(travelYaw)*horizon, Y: p.Y + math.Sin(travelYaw)*horizon}
 		if !grid.Sweep(p, look, r.observed.Pose.Yaw) {
 			r.replanLocked(grid, p)
 			return
 		}
 	}
-	if forward > 0 && r.forwardOrigin == nil {
+	if speed > 0 && r.forwardOrigin == nil {
 		pose := r.observed.Pose
 		r.forwardOrigin = &pose
 	} else if turn != 0 {
 		r.forwardOrigin = nil
 	}
-	r.navigationCommands = append(r.navigationCommands, siteNavigationCommand{At: now, Pose: r.observed.Pose, Forward: forward, Yaw: turn})
+	r.navigationCommands = append(r.navigationCommands, siteNavigationCommand{At: now, Pose: r.observed.Pose, Forward: forward, Lateral: lateral, Yaw: turn})
 	if len(r.navigationCommands) > 100 {
 		r.navigationCommands = r.navigationCommands[len(r.navigationCommands)-100:]
 	}
-	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, forward, turn); err != nil {
+	if err := r.commandAxes(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, forward, lateral, turn); err != nil {
 		r.message = siteCommandFailure("Movement command", err)
 		r.stopLocked()
 	}
@@ -732,17 +748,51 @@ func (r *SiteRobot) planDestinationLocked(frame string, x, z float64, move, stri
 	if r.closed || r.ctx.Err() != nil || frame == "" || !strings.EqualFold(r.frame, frame) {
 		return errors.New("Align Go2 with this site first.")
 	}
+	p := sitenav.Point{X: x, Y: -z}
+	return r.planRouteLocked(r.alignment, p, move, strict, height)
+}
+
+// LocalDestination accepts a point on the live odometry grid. An order from an
+// earlier map cannot become a room goal after a match or an odometry reset.
+func (r *SiteRobot) LocalDestination(sequence, epoch uint64, goal sitenav.Point, move bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if sequence <= r.commandSequence || r.closed || r.ctx.Err() != nil || r.frame != "" || epoch != r.poseEpoch {
+		return errors.New("Go2's map changed. Choose a destination again.")
+	}
+	r.commandSequence = sequence
+	if r.moving || r.stopUnconfirmed {
+		if err := r.stopLocked(); err != nil {
+			return err
+		}
+	}
+	r.preview = nil
+	r.localRouteOrigin = nil
+	if err := r.observed.ManualNavigationGrid().CheckLocalDestination(goal, r.allowUnobservedFloor); err != nil {
+		return err
+	}
+	if err := r.planRouteLocked(sitenav.Alignment{}, goal, move, false, nil); err != nil {
+		return err
+	}
+	if move {
+		origin := r.observed.Pose.Position
+		r.localRouteOrigin = &origin
+	}
+	return nil
+}
+
+func (r *SiteRobot) planRouteLocked(alignment sitenav.Alignment, p sitenav.Point, move, strict bool, height *float64) error {
 	if time.Since(r.heartbeat) > 600*time.Millisecond {
 		return ErrOperatorLease
 	}
 	if err := r.observed.Ready(time.Now()); err != nil {
 		return err
 	}
-	p := sitenav.Point{X: x, Y: -z}
 	if !p.Valid() {
 		return errors.New("Invalid destination.")
 	}
-	goal := r.alignment.ToRobot(p)
+	r.localRouteOrigin = nil
+	goal := alignment.ToRobot(p)
 	if height != nil {
 		if err := r.checkGoalHeight(goal, *height); err != nil {
 			return err
@@ -756,21 +806,33 @@ func (r *SiteRobot) planDestinationLocked(frame string, x, z float64, move, stri
 	}()
 	r.preview = nil
 	r.departure = r.departureLocked(time.Now())
-	path, err := r.navigationGridLocked(r.departure).PlanPose(r.observed.Pose.Position, r.observed.Pose.Yaw, goal)
+	grid := r.navigationGridLocked(r.departure)
+	pose := r.observed.Pose
+	gait := routeForward
+	if (r.frame == "" || height != nil) && !grid.HasRamp() {
+		gait = directMapGait(grid, pose, goal)
+	}
+	var path []sitenav.Point
+	var err error
+	if gait == routeForward {
+		path, err = grid.PlanPose(pose.Position, pose.Yaw, goal)
+	} else {
+		path = []sitenav.Point{pose.Position, goal}
+	}
 	if err != nil {
 		r.departure = nil
 		return err
 	}
 	arrivalYaw := r.observed.Pose.Yaw
 	if len(path) > 1 && path[len(path)-2].Distance(goal) > 1e-9 {
-		arrivalYaw = sitenav.Heading(path[len(path)-2], goal)
+		arrivalYaw = sitenav.Heading(path[len(path)-2], goal) - gait.offset()
 	}
 	// The fixed departure allowance must never authorize hidden floor at a goal.
 	if err := r.navigationGridLocked(nil).PoseClearanceError(goal, arrivalYaw, "the destination"); err != nil {
 		r.departure = nil
 		return err
 	}
-	r.lastRouteRequest = &siteRouteRequest{At: time.Now(), Pose: r.observed.Pose, Alignment: r.alignment, SiteTarget: p, OdometryTarget: goal, Route: append([]sitenav.Point(nil), path...), Move: move}
+	r.lastRouteRequest = &siteRouteRequest{At: time.Now(), Pose: r.observed.Pose, Alignment: alignment, SiteTarget: p, OdometryTarget: goal, Route: append([]sitenav.Point(nil), path...), Move: move}
 	r.navigationCommands = nil
 	r.preview = path
 	r.routeOrigin = r.observed.Pose.Position
@@ -779,6 +841,7 @@ func (r *SiteRobot) planDestinationLocked(frame string, x, z float64, move, stri
 	r.clearMotionFailureLocked()
 	r.message = "Route ready"
 	if move {
+		r.routeGait = gait
 		r.goalHeight = height
 		r.route = append([]sitenav.Point(nil), path[1:]...)
 		r.moving = true
@@ -881,10 +944,11 @@ func (r *SiteRobot) navigationGridLocked(departure *sitenav.Departure) sitenav.G
 	if r.strictMeasuredFloor {
 		return r.observed.Grid
 	}
+	grid := r.observed.ManualNavigationGrid()
 	if r.allowUnobservedFloor {
-		return r.observed.Grid.WithUnobservedFloor(r.observed.Pose.Position)
+		return grid.WithUnobservedFloor(r.observed.Pose.Position)
 	}
-	return r.observed.Grid.WithDeparture(departure)
+	return grid.WithDeparture(departure)
 }
 
 func (r *SiteRobot) SetArrivalTiming(sequence uint64, enabled bool) error {
@@ -916,11 +980,12 @@ func (r *SiteRobot) SetArrivalTiming(sequence uint64, enabled bool) error {
 	return nil
 }
 
-func (r *SiteRobot) Snapshot() SiteRobotSnapshot { return r.snapshot(true) }
+func (r *SiteRobot) Snapshot() SiteRobotSnapshot { return r.snapshot(true, false) }
 
 // Status is for Linux jobs and never renews the operator lease.
-func (r *SiteRobot) Status() SiteRobotSnapshot { return r.snapshot(false) }
-func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
+func (r *SiteRobot) Status() SiteRobotSnapshot           { return r.snapshot(false, false) }
+func (r *SiteRobot) LocalMapSnapshot() SiteRobotSnapshot { return r.snapshot(true, true) }
+func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
@@ -963,6 +1028,12 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 		s.IdleReadinessMessage = s.ReadinessMessage
 		return s
 	}
+	if !s.Aligned && s.Pose && !s.Moving && r.commandSequence == r.localizationSequence && len(r.localizations) == 1 {
+		candidate := r.localizations[0]
+		if candidate.current(r.observed.Pose, now) {
+			s.SuggestedFrame = candidate.frame
+		}
+	}
 	s.LookState = r.lookState
 	s.DiscoveryState = r.discoveryState
 	s.LookDirection = r.lookDirection
@@ -1003,6 +1074,12 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 		}
 	}
 	s.ScanReady = (r.observed.SurfaceReady(now) == nil || r.observed.LocalizationReady(now) == nil) && !r.closed && !r.stopUnconfirmed
+	if includeMap && !s.Aligned {
+		// Keep the last measured grid legible during telemetry delays. A pose
+		// discontinuity clears the grid; only fresh observations accept orders.
+		s.LocalMap = r.localNavigationMap()
+		s.LocalMap.Navigable = r.observed.Ready(now) == nil && !r.stopUnconfirmed && len(s.LocalMap.Cells) != 0
+	}
 	if err := r.observed.Ready(now); err == nil {
 		s.HazardsReady = s.Aligned
 		if s.HazardsReady {
@@ -1044,6 +1121,12 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 	path := r.preview
 	if r.moving {
 		path = append([]sitenav.Point{r.observed.Pose.Position}, r.route...)
+	}
+	if !s.Aligned && (!r.moving || r.localRouteOrigin != nil) {
+		if s.LocalMap != nil {
+			s.LocalMap.Route = append([]sitenav.Point(nil), path...)
+		}
+		return s
 	}
 	for _, p := range path {
 		s.Route = append(s.Route, r.alignment.ToSite(p))

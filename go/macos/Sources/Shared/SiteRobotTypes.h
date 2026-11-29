@@ -21,6 +21,12 @@ typedef struct {
     WDSiteRobotHazard *hazards;
     size_t hazard_count;
     int32_t hazards_ready;
+    int32_t local_map_supported, local_navigable;
+    uint64_t local_epoch;
+    double local_x, local_y, local_yaw, local_origin_x, local_origin_y, local_resolution;
+    uint8_t *local_cells;
+    size_t local_count, local_width;
+    int32_t local_viewpoint_route;
 } WDSiteRobotState;
 WDUnitreeConnection *WDSiteRobotOpen(uint64_t session, char *serial, char *frame);
 WDSiteRobotState *WDSiteRobotPoll(uint64_t handle);

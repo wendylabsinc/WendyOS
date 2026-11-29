@@ -18,16 +18,16 @@ type recoveryMappingRobot struct {
 	retired           bool
 }
 
-func (r *recoveryMappingRobot) MappingSample() (string, uint64, []sitenav.Vertex) {
+func (r *recoveryMappingRobot) MappingSample() (twinrobot.MappingFrame, uint64, []sitenav.Vertex) {
 	r.mappingMu.Lock()
 	retired := r.retired
 	r.mappingMu.Unlock()
 	if retired {
-		return "", 0, nil
+		return twinrobot.MappingFrame{}, 0, nil
 	}
 	close(r.captured)
 	<-r.release
-	return r.frame, 2, []sitenav.Vertex{{X: 10, Y: 1, Z: 20}}
+	return twinrobot.MappingFrame{Name: r.frame}, 2, []sitenav.Vertex{{X: 10, Y: 1, Z: 20}}
 }
 func (r *recoveryMappingRobot) Retire() {
 	r.mappingMu.Lock()

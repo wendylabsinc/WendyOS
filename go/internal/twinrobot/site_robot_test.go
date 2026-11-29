@@ -215,6 +215,11 @@ func TestSiteRobotLocalizationConfirmationIsBoundToPoseAndRequest(t *testing.T) 
 			case "stale-scan":
 				r.observed.CloudAt = time.Now().Add(-time.Second)
 			}
+			snapshot := r.Status()
+			wantHint := fault != "expired" && fault != "moved" && fault != "superseded"
+			if snapshot.Aligned || (snapshot.SuggestedFrame == "site/revision") != wantHint {
+				t.Fatalf("unexpected room hint %q for %s", snapshot.SuggestedFrame, fault)
+			}
 			err := r.ConfirmLocalization(7, 5, frame, 0)
 			if fault == "valid" {
 				if err != nil || r.frame != "site/revision" {

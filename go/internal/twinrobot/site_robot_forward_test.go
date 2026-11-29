@@ -272,7 +272,8 @@ func TestCommandSidestep(t *testing.T) {
 		{"right", -1, .5, .5, "completed"},
 		{"left", 1, .1, .1, "completed"},
 		{"right", -1, 2, 2, "completed"},
-		{"left", 1, .5, .58, "failed"},
+		{"left", 1, .5, .58, "completed"},
+		{"left", 1, .5, .61, "failed"},
 	} {
 		t.Run(fmt.Sprintf("%s-%g-%g", tc.action, tc.distance, tc.settled), func(t *testing.T) {
 			yaw := -float64(tc.side)*math.Pi/2 + .1

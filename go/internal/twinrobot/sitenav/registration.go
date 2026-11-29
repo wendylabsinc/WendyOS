@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 )
 
 type VisualHint struct {
@@ -42,6 +43,7 @@ type RegistrationFit struct {
 type LayeredRoom struct {
 	Base           RoomMap
 	Walls, Objects []RoomMap
+	furnitureMesh  []Triangle
 	chairs         []ChairVolume
 	tops           furnitureTops
 }
@@ -58,7 +60,7 @@ func NewLayeredRoom(architecture, furniture []Triangle) (LayeredRoom, error) {
 			}
 		}
 	}
-	model := LayeredRoom{Base: base}
+	model := LayeredRoom{Base: base, furnitureMesh: slices.Clone(furniture)}
 	var floors []Triangle
 	for _, t := range architecture {
 		_, up := triangleArea(t)
@@ -186,6 +188,7 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 	horizontalWeight := math.Min(.2, .1*float64(max(1, len(scan)-horizontalCount))/float64(max(1, horizontalCount)))
 	patches := furniturePatches(scan, input.Pose, model.Base.FloorY-input.Cloud.Floor)
 	bodyHeight := model.Base.FloorY + input.Pose.Height - input.Cloud.Floor
+	furniture := furnitureSection(model.furnitureMesh, bodyHeight)
 	evaluate := func(c PoseCandidate, stride int, details bool) RegistrationFit {
 		out := RegistrationFit{Pose: c}
 		if !model.Base.onFloor(c.Position) || model.overlapsChair(c.Position, input.Pose.Yaw+c.Rotation, bodyHeight) {
@@ -444,8 +447,15 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 		return nil, err
 	}
 	var results []RegistrationFit
+	conflictingCost := math.Inf(1)
 	for _, c := range raw {
-		results = append(results, evaluate(c, 1, true))
+		fit := evaluate(c, 1, true)
+		if (fit.Valid || fit.Plausible) && insideFurniture(furniture, c.Position) {
+			conflictingCost = math.Min(conflictingCost, fit.Cost)
+			fit.Valid, fit.Plausible = false, false
+			fit.Rejection = "This position would place Go2 inside mapped furniture."
+		}
+		results = append(results, fit)
 	}
 	// Furniture receives a weaker search score than architecture. That preference
 	// cannot resolve two geometrically indistinguishable explanations: a desk
@@ -454,6 +464,13 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 	for i := range results {
 		fit := &results[i]
 		if !fit.Valid {
+			continue
+		}
+		// Removing the best wall match because it intersects furniture must
+		// not turn a weaker, unrelated room position into a confident match.
+		if CompetingFit(fit.Cost, conflictingCost) {
+			fit.Valid = false
+			fit.Rejection = "The observed geometry also fits a position inside mapped furniture. Another view is needed."
 			continue
 		}
 		if v := input.Visual; v != nil && fit.Pose.Position.Distance(v.Position) < .6 && math.Abs(math.Remainder(input.Pose.Yaw+fit.Pose.Rotation-v.Yaw, 2*math.Pi)) < .3 {

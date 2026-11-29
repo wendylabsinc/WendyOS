@@ -206,7 +206,8 @@ final class SiteRobotMapModel: ObservableObject {
             if !robots.contains(where: { $0.serial == serial }) { serial = robots.first?.serial ?? "" }
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
-    func observe(session: UInt64, site: Site, modelURL: URL, active: Bool) async {
+    func observe(session: UInt64, site: Site, modelURL: URL, active: Bool,
+                 prepareRoom: (() async throws -> Bool)? = nil) async {
         // Replace the whole handle so camera, alignment and pending actions all
         // belong to the new subscription. Recovery never repeats a motion order.
         for attempt in 0...3 {
@@ -216,12 +217,13 @@ final class SiteRobotMapModel: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             let retry = await observeConnection(session: session, site: site, modelURL: modelURL,
-                active: active, recovering: attempt > 0)
+                active: active, recovering: attempt > 0, prepareRoom: prepareRoom)
             guard retry, !Task.isCancelled else { return }
         }
     }
 
-    private func observeConnection(session: UInt64, site: Site, modelURL: URL, active: Bool, recovering: Bool) async -> Bool {
+    private func observeConnection(session: UInt64, site: Site, modelURL: URL, active: Bool, recovering: Bool,
+                                   prepareRoom: (() async throws -> Bool)?) async -> Bool {
         generation += 1
         explorationEpoch = UUID()
         let epoch = generation
@@ -250,6 +252,9 @@ final class SiteRobotMapModel: ObservableObject {
         var owned: UInt64 = 0
         var retry = false
         do {
+            let prepared = try await prepareRoom?()
+            guard epoch == generation, !Task.isCancelled else { return false }
+            guard prepared != false else { connecting = false; return false }
             owned = try await observationClient.open(session: session, serial: serial, frame: frame)
             guard !Task.isCancelled, epoch == generation else {
                 await observationClient.close(owned); return false
@@ -374,15 +379,20 @@ final class SiteRobotMapModel: ObservableObject {
         }
         telemetry.reading = result
         if reading?.hasSameControls(as: result) != true { reading = result }
-        if showRotationPrompt && (!result.pose || result.aligned || result.moving) { showRotationPrompt = false }
+        if showRotationPrompt && !canStartRotationSearch { showRotationPrompt = false }
         let cameraSequence = cameraDecoder?.calibrationFrames.bufferedSequence ?? cameraFrame.flatMap { $0.isFresh(at: .now) ? $0.sequence : nil }
         if result.pose, result.measurementsReady, !result.disconnected, !result.moving, !result.aligned,
-           !localizing, canStartRotationSearch,
+           result.localMap?.route.isEmpty != false, !localizing, canStartRotationSearch,
            passiveLocalization.takeAttempt(revision: result.observationRevision, cameraSequence: cameraSequence) {
             requestLocalization(stationary: true)
         }
         if !automaticPaused, Date.now >= nextAutomaticAttempt, canStartRotationSearch {
+            #if os(macOS)
+            automaticPaused = true
+            showRotationPrompt = true
+            #else
             startRotationSearch()
+            #endif
         }
     }
 
@@ -505,6 +515,51 @@ final class SiteRobotMapModel: ObservableObject {
         destination = point
         command(move: immediate)
     }
+    var canUseLocalMap: Bool {
+        handle != 0 && reading?.aligned == false && reading?.disconnected == false &&
+            !placing && !lensCalibrating && !showLensCalibration
+    }
+
+    func localPoint(_ point: CGPoint, mapEpoch: UInt64, sourceHandle: UInt64, move: Bool) {
+        guard sourceHandle == handle, canUseLocalMap, let map = telemetry.reading?.localMap,
+              map.epoch == mapEpoch, map.navigable, !localizing || isMatchingPassively else { return }
+        switch map.cell(at: point) {
+        case .floor: break
+        case .unknown:
+            guard telemetry.reading?.allowUnobservedFloor == true else {
+                error = "Choose measured floor or enable supervised navigation through unobserved floor."
+                return
+            }
+        case .obstacle, .drop:
+            error = "An obstacle or drop blocks that destination."
+            return
+        case nil: return
+        }
+        automaticPaused = true
+        dismissRotationPrompt()
+        passiveLocalization.cancel()
+        candidates = []
+        remoteSearching = false
+        localizing = false
+        rotationState = .idle
+        error = nil
+        actionGeneration += 1
+        let request = actionGeneration
+        actions.submit {
+            guard request == self.actionGeneration, sourceHandle == self.handle,
+                  self.canUseLocalMap, self.telemetry.reading?.localMap?.epoch == mapEpoch else { return }
+            do {
+                try await SiteRobotClient.shared.localDestination(sourceHandle, sequence: request,
+                    mapEpoch: mapEpoch, point: point, move: move)
+                if request == self.actionGeneration, sourceHandle == self.handle, self.positioningEnabled {
+                    self.passiveLocalization.start(after: self.telemetry.reading?.observationRevision)
+                }
+            } catch {
+                if request == self.actionGeneration, sourceHandle == self.handle { self.error = error.localizedDescription }
+            }
+        }
+    }
+
     func command(move: Bool) {
         guard let destination, handle != 0, !lensCalibrating else { return }
         actionGeneration += 1
@@ -743,18 +798,41 @@ struct SiteRobotPanel: View {
     let site: Site
     let modelURL: URL
     let availableHeight: CGFloat
+    let robotRoom: (String) async throws -> (site: Site, aligned: Bool)?
+    let selectRoom: (UUID) -> Void
+    @State private var preparedRobot: String?
+    @State private var otherRoomName: String?
     @Environment(\.scenePhase) private var scenePhase
     @State private var pairing = false
     @State private var expanded = false
     @State private var settingsExpanded = false
     @State private var contentHeight: CGFloat = 160
 
+    private func prepareRoom() async throws -> Bool {
+        let robot = "\(session)/\(model.serial)/\(model.reconnectGeneration)"
+        let preferred = try await robotRoom(model.serial)
+        try Task.checkCancellation()
+        let shouldPreselect = preparedRobot != robot
+        preparedRobot = robot
+        guard let preferred, preferred.site.id != site.id else { return true }
+        if shouldPreselect {
+            selectRoom(preferred.site.id)
+            return false
+        }
+        // Browsing another room must not replace Go2's live alignment.
+        if preferred.aligned {
+            otherRoomName = preferred.site.name
+            return false
+        }
+        return true
+    }
+
     private var panelContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("Go2", systemImage: "pawprint").font(.headline)
                 Spacer()
-                if !model.robots.isEmpty {
+                if !model.robots.isEmpty && otherRoomName == nil {
                     Button("Stop", systemImage: "stop.fill") { model.stop() }
                         .buttonStyle(.borderedProminent).tint(.red)
                         .keyboardShortcut(.escape, modifiers: [])
@@ -776,8 +854,11 @@ struct SiteRobotPanel: View {
                             ForEach(model.robots) { Text($0.name.isEmpty ? $0.serial : $0.name).tag($0.serial) }
                         }.labelsHidden()
                     }
-                    SiteRobotStatus(model: model, showsDetails: false)
-                    Go2VoxelMapButton(session: session, serial: model.serial)
+                    if let otherRoomName {
+                        Text("Go2 is in " + otherRoomName).font(.callout)
+                    } else {
+                        SiteRobotStatus(model: model, showsDetails: false)
+                    }
                     if model.handle != 0 && model.reading?.disconnected != true {
                     if model.placing {
                         Text(model.anchor == nil ? "Click the floor beneath Go2." : "Click directly ahead of Go2 to set its heading.")
@@ -788,6 +869,9 @@ struct SiteRobotPanel: View {
                             Spacer()
                             OverflowMenu {
                                 Button("Select Go2") { model.selected = true }
+                                if model.canStartRotationSearch {
+                                    Button("Start discovery") { model.startRotationSearch() }
+                                }
                                 Button("Place Manually") { model.beginAlignment() }.disabled(model.reading?.pose != true)
                             }
                                 .accessibilityLabel("Position options")
@@ -829,7 +913,7 @@ struct SiteRobotPanel: View {
             Button { expanded.toggle() } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Label("Go2", systemImage: "pawprint").font(.headline)
-                    Text(model.statusLabel).font(.caption).foregroundStyle(.secondary)
+                    Text(otherRoomName.map { "Go2 is in " + $0 } ?? model.statusLabel).font(.caption).foregroundStyle(.secondary)
                         .lineLimit(2).multilineTextAlignment(.leading)
                 }
                 Image(systemName: "chevron.up.chevron.down").font(.caption)
@@ -843,7 +927,7 @@ struct SiteRobotPanel: View {
                     .frame(width: 286, height: min(contentHeight, min(480, max(160, availableHeight))))
             }
             Spacer()
-            if !model.robots.isEmpty {
+            if !model.robots.isEmpty && otherRoomName == nil {
                 Button("Stop", systemImage: "stop.fill") { model.stop() }
                     .buttonStyle(.borderedProminent).tint(.red)
                     .keyboardShortcut(.escape, modifiers: [])
@@ -862,7 +946,10 @@ struct SiteRobotPanel: View {
         .task { await model.actions.run() }
         .task(id: session) { await model.load(session: session) }
         .task(id: "\(session)/\(model.serial)/\(site.id)/\(site.modelRevision)/\(scenePhase)/\(model.reconnectGeneration)") {
-            await model.observe(session: session, site: site, modelURL: modelURL, active: scenePhase == .active)
+            otherRoomName = nil
+            if scenePhase != .active { preparedRobot = nil }
+            await model.observe(session: session, site: site, modelURL: modelURL, active: scenePhase == .active,
+                                prepareRoom: prepareRoom)
         }
         .sheet(isPresented: $pairing, onDismiss: { model.actions.submit { await model.load(session: session) } }) {
             VStack {
@@ -921,7 +1008,7 @@ struct SiteRobotStatus: View {
                     .buttonStyle(.bordered)
                     .help("Restore live robot data. Discovery and movement stay stopped until you start them.")
             }
-            if model.handle != 0 { SiteRobotObstacleStatus(model: model) }
+            if model.handle != 0 && !model.canUseLocalMap { SiteRobotObstacleStatus(model: model) }
         }.sheet(isPresented: $model.showLensCalibration) { RobotLensCalibrationView(model: model) }
     }
 }
@@ -1025,7 +1112,7 @@ struct SiteRobotTimingControls: View {
             get: { model.reading?.allowUnobservedFloor ?? true },
             set: { model.setAllowUnobservedFloor($0) }
         )).font(.caption).disabled(model.reading == nil)
-        Text("Allows unobserved floor along the route. Go2 stops and tries another route around detected obstacles or drops. Lost telemetry stops movement. Stay with Go2 and keep Stop within reach.")
+        Text("Allows unobserved floor along the route and at the destination. Go2 stops and tries another route around detected obstacles or drops. Lost telemetry stops movement. Stay with Go2 and keep Stop within reach.")
             .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Group {
             Toggle("Allow hidden floor beneath Go2", isOn: Binding(

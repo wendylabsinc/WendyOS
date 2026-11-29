@@ -552,28 +552,45 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
     }
 }
 
+@MainActor @Test func preselectingAnotherRoomSkipsOpeningTheDisplayedRoom() async {
+    let robot = RotationTestRobot(measurements: true, rejectTurns: false)
+    let model = SiteRobotMapModel(observationClient: robot, turningClient: robot, searchClient: robot)
+    model.serial = "dog"
+    await model.observe(session: 7, site: Site(name: "First room"), modelURL: URL(fileURLWithPath: "/unused"), active: true) {
+        false
+    }
+    #expect(await robot.openedFrames.isEmpty)
+    #expect(!model.connecting)
+    #expect(!model.showRotationPrompt)
+}
+
 @MainActor @Test func openingAlignedRoomUsesLivePoseWithoutStartingDiscovery() async throws {
     try await withRotationModel(aligned: true) { model, robot in
         try await Task.sleep(for: .milliseconds(1200))
         #expect(model.render.fresh)
+        #expect(!model.showRotationPrompt)
         #expect(await robot.fusions.isEmpty)
         #expect(await robot.searches.isEmpty)
         #expect(await robot.resets.isEmpty)
     }
 }
 
-@MainActor @Test func liveRobotAutomaticallyStartsOneLinuxSearchWithoutPrompt() async throws {
+@MainActor @Test func unknownPositionPromptsBeforeDiscoveryAndDismissesWhenAligned() async throws {
     try await withRotationModel { model, robot in
         for _ in 0..<200 {
-            if await robot.searches.count == 1 { break }
+            if model.showRotationPrompt { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(await robot.searches.count == 1)
+        #expect(model.showRotationPrompt)
+        #expect(await robot.searches.isEmpty)
+        await robot.setAligned(true)
+        for _ in 0..<100 {
+            if model.reading?.aligned == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(!model.showRotationPrompt)
-        #expect(await robot.turns.isEmpty)
-        model.stop()
-        try await Task.sleep(for: .milliseconds(1200))
-        #expect(await robot.searches.count == 1)
+        model.startRotationSearch()
+        #expect(await robot.searches.isEmpty)
     }
 }
 
