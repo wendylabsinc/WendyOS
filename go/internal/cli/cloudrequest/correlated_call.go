@@ -83,9 +83,18 @@ func CorrelationIDTransport(base http.RoundTripper) http.RoundTripper {
 type correlationIDTransport struct{ base http.RoundTripper }
 
 func (t correlationIDTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	// A redirect to another host may leave our services, so it gets no id.
-	crossHost := req.Response != nil && req.Response.Request != nil && req.Response.Request.URL.Host != req.URL.Host
-	if !crossHost && req.Header.Get("x-correlation-id") == "" {
+	// Only the host the call was made to gets an id: a redirect elsewhere may
+	// leave our services, and so may every hop after it, even back to one host.
+	first := req
+	for first.Response != nil && first.Response.Request != nil {
+		first = first.Response.Request
+	}
+	if first.URL.Host != req.URL.Host {
+		if req.Header.Get("x-correlation-id") != "" { // copied by the client from the first request
+			req = req.Clone(req.Context())
+			req.Header.Del("x-correlation-id")
+		}
+	} else if req.Header.Get("x-correlation-id") == "" {
 		id, err := CorrelationID(req.Context())
 		if err != nil {
 			if req.Body != nil {

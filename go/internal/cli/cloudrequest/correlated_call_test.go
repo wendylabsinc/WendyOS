@@ -161,7 +161,8 @@ func TestCorrelationIDTransportMarksEachCallsOwnError(t *testing.T) {
 }
 
 // A redirect within the host keeps sending an id; a redirect to another host,
-// which may be a third party, gets none.
+// which may be a third party, gets none, nor does any hop after it, even one
+// that stays on that other host, and even when the caller supplied the id.
 func TestCorrelationIDTransportStaysOnTheRedirectingHost(t *testing.T) {
 	var mu sync.Mutex
 	got := map[string]string{}
@@ -172,24 +173,39 @@ func TestCorrelationIDTransportStaysOnTheRedirectingHost(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	other := httptest.NewServer(record("other host"))
+	third := http.NewServeMux()
+	third.HandleFunc("/a", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/b", http.StatusFound) })
+	third.HandleFunc("/b", record("other host, second hop"))
+	third.HandleFunc("/", record("other host"))
+	other := httptest.NewServer(third)
 	defer other.Close()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/same", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/landed", http.StatusFound) })
 	mux.HandleFunc("/landed", record("same host"))
 	mux.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) })
+	mux.HandleFunc("/chain", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL+"/a", http.StatusFound) })
 	origin := httptest.NewServer(mux)
 	defer origin.Close()
 
-	for _, path := range []string{"/same", "/away"} {
+	for _, path := range []string{"/same", "/away", "/chain"} {
 		resp, err := HTTPClient.Get(origin.URL + path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 	}
-	if got["same host"] == "" || got["other host"] != "" {
+	if got["same host"] == "" || got["other host"] != "" || got["other host, second hop"] != "" {
 		t.Fatalf("received ids %q, want one on the same host and none on the other", got)
+	}
+	req, _ := http.NewRequest(http.MethodGet, origin.URL+"/away", nil)
+	req.Header.Set("x-correlation-id", "supplied-id")
+	resp, err := HTTPClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got["other host"] != "" {
+		t.Fatalf("other host received the supplied id %q", got["other host"])
 	}
 }
 

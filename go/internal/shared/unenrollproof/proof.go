@@ -191,10 +191,15 @@ func rejectOCSPRedirect(*http.Request, []*http.Request) error { return http.ErrU
 func FetchRevocation(ctx context.Context, leaf, issuer *x509.Certificate) ([]byte, error) {
 	transport := &http.Transport{DialContext: dialOCSP, TLSHandshakeTimeout: 10 * time.Second}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Timeout: 15 * time.Second, Transport: cloudrequest.CorrelationIDTransport(transport),
+	return fetchRevocation(ctx, leaf, issuer, revocationClient(transport))
+}
+
+// revocationClient sends OCSP requests through transport with a correlation id
+// and follows no redirect.
+func revocationClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Timeout: 15 * time.Second, Transport: cloudrequest.CorrelationIDTransport(transport),
 		CheckRedirect: rejectOCSPRedirect,
 	}
-	return fetchRevocation(ctx, leaf, issuer, client)
 }
 
 func fetchRevocation(ctx context.Context, leaf, issuer *x509.Certificate, client *http.Client) ([]byte, error) {
