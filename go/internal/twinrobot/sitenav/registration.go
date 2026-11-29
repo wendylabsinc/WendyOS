@@ -40,6 +40,7 @@ type RegistrationFit struct {
 type LayeredRoom struct {
 	Base           RoomMap
 	Walls, Objects []RoomMap
+	chairs         []ChairVolume
 	tops           furnitureTops
 }
 
@@ -182,9 +183,10 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 	// Bound their share of the point residual independently of the trial pose.
 	horizontalWeight := math.Min(.2, .1*float64(max(1, len(scan)-horizontalCount))/float64(max(1, horizontalCount)))
 	patches := furniturePatches(scan, input.Pose, model.Base.FloorY-input.Cloud.Floor)
+	bodyHeight := model.Base.FloorY + input.Pose.Height - input.Cloud.Floor
 	evaluate := func(c PoseCandidate, stride int, details bool) RegistrationFit {
 		out := RegistrationFit{Pose: c}
-		if !model.Base.onFloor(c.Position) {
+		if !model.Base.onFloor(c.Position) || model.overlapsChair(c.Position, input.Pose.Yaw+c.Rotation, bodyHeight) {
 			out.Pose.RMS = 1
 			out.Pose.cost = 1
 			out.Cost = 1

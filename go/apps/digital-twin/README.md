@@ -152,8 +152,7 @@ there. Camera intrinsics are the built-in Go2 720p preset without distortion, an
 the camera height is a constant, so floor-based distances are approximate.
 
 Historical points and supported horizontal tiles let you select a destination.
-Go2 checks the route against current floor and obstacle measurements. Even in
-supervised mode, a ramp route needs measured ground across Go2's footprint.
+Go2 can cross measured changes in floor height up to 5 cm, including at ramp landings. Ramp routes require measured ground across its footprint. When a hazard blocks movement, Go2 reports its measured height above or depth below the floor when available.
 USDZ export remains available for captured rooms; point-only robot rooms do not
 masquerade as USDZ archives.
 

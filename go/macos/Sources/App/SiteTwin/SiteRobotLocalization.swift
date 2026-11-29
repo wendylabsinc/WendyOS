@@ -3,7 +3,13 @@ import SwiftUI
 import CryptoKit
 import simd
 
-struct SiteRobotGeometryPacket: Sendable { var architecture, furniture: [Double] }
+struct RobotChairVolume: Encodable, Sendable {
+    var x, z, yaw, halfLength, halfWidth, bottom, top: Double
+}
+struct SiteRobotGeometryPacket: Sendable {
+    var architecture, furniture: [Double]
+    var chairs: [RobotChairVolume]
+}
 struct RobotMapPoint: Codable, Sendable { var X, Y: Double }
 struct RobotMapVertex: Codable, Sendable { var X, Y, Z: Double }
 struct RobotObservedSurface: Codable, Sendable {
@@ -15,6 +21,7 @@ struct RobotObservedSurface: Codable, Sendable {
 struct RobotFusionRequest: Encodable, Sendable {
     var frame: String
     var architecture, furniture: [Double]
+    var chairs: [RobotChairVolume]
 }
 
 struct RobotRoomLocalization: Encodable, Sendable {
@@ -22,6 +29,7 @@ struct RobotRoomLocalization: Encodable, Sendable {
     var Sequence: UInt64
     var Frame: String
     var Explore: Bool
+    var ChairGeometryAvailable = true
     var CameraAvailable: Bool
     var Fusion: RobotFusionRequest?
     var ExcludedLandmarks: [Int]?

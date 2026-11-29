@@ -19,6 +19,7 @@ type RoomCameraSample struct {
 
 type Request struct {
 	CameraSample            *RoomCameraSample `json:",omitempty"`
+	ChairGeometryAvailable  bool              `json:",omitempty"`
 	CameraAvailable         bool              `json:",omitempty"`
 	Explore                 bool              `json:",omitempty"`
 	ExcludedLandmarks       *[]int            `json:",omitempty"`

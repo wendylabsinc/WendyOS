@@ -94,29 +94,38 @@ func (f *footContacts) soles(pose Pose, floor float64, now time.Time) []Vertex {
 	return soles
 }
 
+func go2HipMount(leg int) Point {
+	mount := Point{.1934, -.0465}
+	if leg >= 2 {
+		mount.X = -mount.X
+	}
+	if leg%2 == 1 {
+		mount.Y = -mount.Y
+	}
+	return mount
+}
+
 // go2Sole applies the hip (X), thigh (Y), and calf (Y) joint transforms
 // from Unitree's go2_description. Its foot collision sphere has a -2 mm X
 // offset in the calf frame and a 22 mm radius.
 // https://github.com/unitreerobotics/unitree_ros/blob/master/robots/go2_description/urdf/go2_description.urdf
 func go2Sole(pose Pose, leg int, q []float64) (Vertex, bool) {
 	hip, thigh, calf := q[0], q[1], q[2]
-	hipX, thighMin, thighMax := .1934, -1.5708, 3.4907
+	mount := go2HipMount(leg)
+	thighMin, thighMax := -1.5708, 3.4907
 	if leg >= 2 {
-		hipX, thighMin, thighMax = -.1934, -.5236, 4.5379
+		thighMin, thighMax = -.5236, 4.5379
 	}
 	if !finite(hip) || !finite(thigh) || !finite(calf) || math.Abs(hip) > 1.0472 || thigh < thighMin || thigh > thighMax || calf < -2.7227 || calf > -.83776 {
 		return Vertex{}, false
 	}
-	side := -1.0
-	if leg%2 == 1 {
-		side = 1
-	}
+	side := math.Copysign(1, mount.Y)
 	sh, ch := math.Sincos(hip)
 	st, ct := math.Sincos(thigh)
 	sk, ck := math.Sincos(thigh + calf)
-	x := hipX - .213*(st+sk) - .002*ck
+	x := mount.X - .213*(st+sk) - .002*ck
 	z := -.213*(ct+ck) + .002*sk
-	y := side*.0465 + ch*side*.0955 - sh*z
+	y := mount.Y + ch*side*.0955 - sh*z
 	z = sh*side*.0955 + ch*z
 
 	sr, cr := math.Sincos(pose.Roll)

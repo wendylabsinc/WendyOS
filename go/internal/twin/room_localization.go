@@ -89,10 +89,10 @@ func (s *Server) startRoomLocalization(session *robotSession, q twinrobot.Reques
 		}
 	}
 	g := room.LocalizationGeometry
-	if g == nil || !strings.EqualFold(g.Frame, q.Frame) || !hasUpload && q.CameraAvailable && room.HasVisualMap && g.ExcludedLandmarks == nil {
+	if g == nil || !strings.EqualFold(g.Frame, q.Frame) || !hasUpload && (q.ChairGeometryAvailable && g.Chairs == nil || q.CameraAvailable && room.HasVisualMap && g.ExcludedLandmarks == nil) {
 		return true, nil
 	}
-	input := twinrobot.SiteFusionRequest{Frame: q.Frame, Architecture: g.Architecture, Furniture: g.Furniture, Reference: room.References[session.serial], Explore: q.Explore}
+	input := twinrobot.SiteFusionRequest{Frame: q.Frame, Architecture: g.Architecture, Furniture: g.Furniture, Chairs: g.Chairs, Reference: room.References[session.serial], Explore: q.Explore}
 	// Geometry extraction/upload can overlap Stop, reconnect, or another order.
 	s.mu.Lock()
 	defer s.mu.Unlock()

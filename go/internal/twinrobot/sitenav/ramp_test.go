@@ -29,7 +29,7 @@ func rampCloud(t *testing.T, pose Point, grade float64, fault string) Observatio
 					z += .15
 				}
 			}
-			if fault == "low threshold" && px < -1 {
+			if fault == "low threshold" && px < -1 || fault == "low bump" && -.35 < px && px < -.25 && math.Abs(py) < .15 {
 				z += .05
 			}
 			if fault == "step" && px >= 1 {
@@ -65,12 +65,17 @@ func TestMeasuredRampAcrossLandings(t *testing.T) {
 }
 
 func TestCrossMeasuredFiveCentimetreThreshold(t *testing.T) {
-	for _, grade := range []float64{0, .05} {
-		o := rampCloud(t, Point{-.5, .05}, grade, "low threshold")
-		a, b := Point{-1.45, .05}, Point{2.5, .05}
-		for _, span := range [][2]Point{{a, b}, {b, a}} {
-			if !o.Grid.Transition(span[0], Heading(span[0], span[1]), span[1]) {
-				t.Fatalf("blocked measured 5 cm threshold on grade %.2f: %v", grade, span)
+	for _, fault := range []string{"low threshold", "low bump"} {
+		for _, grade := range []float64{0, .05} {
+			o := rampCloud(t, Point{-.5, .05}, grade, fault)
+			if err := o.Ready(o.CloudReceived); err != nil {
+				t.Fatal(err)
+			}
+			a, b := Point{-1.45, .05}, Point{2.5, .05}
+			for _, span := range [][2]Point{{a, b}, {b, a}} {
+				if !o.Grid.Transition(span[0], Heading(span[0], span[1]), span[1]) {
+					t.Fatalf("blocked measured 5 cm %s on grade %.2f: %v", fault, grade, span)
+				}
 			}
 		}
 	}

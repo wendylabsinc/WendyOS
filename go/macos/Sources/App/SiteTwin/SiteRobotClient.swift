@@ -185,7 +185,7 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
                 var Fusion: RobotFusionRequest
             }
             let command = Command(Sequence: sequence, Frame: frame, X: position.x, Z: position.z, Floor: position.y, Yaw: yaw,
-                Fusion: RobotFusionRequest(frame: frame, architecture: geometry.architecture, furniture: geometry.furniture))
+                Fusion: RobotFusionRequest(frame: frame, architecture: geometry.architecture, furniture: geometry.furniture, chairs: geometry.chairs))
             let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(command))
             return
         }

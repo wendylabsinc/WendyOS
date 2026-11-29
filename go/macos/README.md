@@ -1104,8 +1104,8 @@ robot map is bound to the robot, model revision and exact model digest, capped a
 3,000 cells and expires after seven days. Only observations matched to
 architecture become stable anchors. Furniture references remain weaker evidence.
 Saved maps are localization targets and never navigation free space.
-RoomPlan chair boxes are excluded from localization geometry because they can
-represent only the seat and omit the backrest. Visual and saved robot references
+Localization rejects poses where the Go2 torso overlaps a mapped RoomPlan chair box.
+Chair shapes are excluded from scan matching because they can omit the backrest. Visual and saved robot references
 within each chair's horizontal footprint, expanded by 15 cm, are excluded at all
 heights when loading localization evidence. This leaves the displayed model and
 live LiDAR obstacle grid unchanged. A furniture-only explanation that fits as

@@ -44,15 +44,7 @@ func (r *SiteRobot) registerRoomSet(ctx context.Context, q SiteFusionRequest, ob
 		}
 		model := candidate.preparedModel
 		if model == nil {
-			a, err := fusionTriangles(candidate.Architecture)
-			if err != nil {
-				return registeredRoom{}, 0, err
-			}
-			f, err := fusionTriangles(candidate.Furniture)
-			if err != nil {
-				return registeredRoom{}, 0, err
-			}
-			loaded, err := r.geometryCache.load(a, f)
+			loaded, err := candidate.layeredRoom(&r.geometryCache)
 			if err != nil {
 				return registeredRoom{}, 0, err
 			}
@@ -107,15 +99,7 @@ func bestRoomFit(rooms []registeredRoom) (int, float64) {
 // Prepare the gateway-selected models once per search. Each settled view can
 // then reuse the geometry for every room within its own registration budget.
 func (q *SiteFusionRequest) PrepareGeometry() error {
-	a, err := fusionTriangles(q.Architecture)
-	if err != nil {
-		return err
-	}
-	f, err := fusionTriangles(q.Furniture)
-	if err != nil {
-		return err
-	}
-	model, err := sitenav.NewLayeredRoom(a, f)
+	model, err := q.layeredRoom(nil)
 	if err != nil {
 		return err
 	}
@@ -126,4 +110,25 @@ func (q *SiteFusionRequest) PrepareGeometry() error {
 		}
 	}
 	return nil
+}
+
+func (q SiteFusionRequest) layeredRoom(cache *layeredGeometryCache) (sitenav.LayeredRoom, error) {
+	var model sitenav.LayeredRoom
+	a, err := fusionTriangles(q.Architecture)
+	if err != nil {
+		return model, err
+	}
+	f, err := fusionTriangles(q.Furniture)
+	if err != nil {
+		return model, err
+	}
+	if cache == nil {
+		model, err = sitenav.NewLayeredRoom(a, f)
+	} else {
+		model, err = cache.load(a, f)
+	}
+	if err != nil {
+		return model, err
+	}
+	return model.WithChairs(q.Chairs)
 }

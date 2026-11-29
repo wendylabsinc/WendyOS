@@ -639,7 +639,7 @@ final class SiteRobotMapModel: ObservableObject {
                 if reply.NeedsGeometry == true {
                     let mesh = try await SiteRobotGeometry.semantic(url, scale: scale)
                     var upload = intent
-                    upload.Fusion = RobotFusionRequest(frame: intent.Frame, architecture: mesh.architecture, furniture: mesh.furniture)
+                    upload.Fusion = RobotFusionRequest(frame: intent.Frame, architecture: mesh.architecture, furniture: mesh.furniture, chairs: mesh.chairs)
                     do {
                         upload.ExcludedLandmarks = try await SiteRobotGeometry.excludedLandmarks(model: url, revision: revision)
                     } catch {

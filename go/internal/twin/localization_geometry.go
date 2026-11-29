@@ -7,16 +7,18 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 // RoomLocalizationGeometry is the metric, Y-up semantic mesh exported by the
 // existing room renderer. Captured robot hints, search policy and observations
 // are never cached as architectural geometry.
 type RoomLocalizationGeometry struct {
-	ExcludedLandmarks *[]int    `json:"excludedLandmarks,omitempty"`
-	Frame             string    `json:"frame"`
-	Architecture      []float64 `json:"architecture"`
-	Furniture         []float64 `json:"furniture,omitempty"`
+	ExcludedLandmarks *[]int                `json:"excludedLandmarks,omitempty"`
+	Chairs            []sitenav.ChairVolume `json:"chairs"` // nil for rooms exported before chair volumes were available.
+	Frame             string                `json:"frame"`
+	Architecture      []float64             `json:"architecture"`
+	Furniture         []float64             `json:"furniture,omitempty"`
 }
 
 func (s *Store) SaveLocalizationGeometry(input twinrobot.SiteFusionRequest) error {
@@ -38,10 +40,14 @@ func (s *Store) saveRoomGeometry(input twinrobot.SiteFusionRequest, excluded *[]
 		}
 		input.Frame = r.Site.ID + "/" + r.Site.ModelRevision
 		if old := r.LocalizationGeometry; old != nil && old.Frame == input.Frame {
+			if input.Chairs == nil {
+				input.Chairs = old.Chairs
+			}
 			if excluded == nil {
 				excluded = old.ExcludedLandmarks
 			}
-			if slices.Equal(old.Architecture, input.Architecture) && slices.Equal(old.Furniture, input.Furniture) &&
+			if (old.Chairs == nil) == (input.Chairs == nil) && slices.Equal(old.Chairs, input.Chairs) &&
+				slices.Equal(old.Architecture, input.Architecture) && slices.Equal(old.Furniture, input.Furniture) &&
 				(excluded == nil || old.ExcludedLandmarks != nil && slices.Equal(*excluded, *old.ExcludedLandmarks)) {
 				return nil
 			}
@@ -49,7 +55,7 @@ func (s *Store) saveRoomGeometry(input twinrobot.SiteFusionRequest, excluded *[]
 		if err := twinrobot.ValidateSearchGeometry(input); err != nil {
 			return err
 		}
-		r.LocalizationGeometry = &RoomLocalizationGeometry{ExcludedLandmarks: excluded, Frame: input.Frame, Architecture: append([]float64(nil), input.Architecture...), Furniture: append([]float64(nil), input.Furniture...)}
+		r.LocalizationGeometry = &RoomLocalizationGeometry{Chairs: slices.Clone(input.Chairs), ExcludedLandmarks: excluded, Frame: input.Frame, Architecture: append([]float64(nil), input.Architecture...), Furniture: append([]float64(nil), input.Furniture...)}
 		r.HasLocalizationGeometry = true
 		r.Revision++
 		return s.write(r)

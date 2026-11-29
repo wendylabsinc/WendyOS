@@ -22,15 +22,7 @@ func (r *SiteRobot) trackingGeometry(request SiteFusionRequest) (*roomTracking, 
 	if request.Frame == "" || len(request.Frame) > 200 {
 		return nil, errors.New("Invalid room frame.")
 	}
-	a, err := fusionTriangles(request.Architecture)
-	if err != nil {
-		return nil, err
-	}
-	f, err := fusionTriangles(request.Furniture)
-	if err != nil {
-		return nil, err
-	}
-	m, err := r.geometryCache.load(a, f)
+	m, err := request.layeredRoom(&r.geometryCache)
 	if err != nil {
 		return nil, err
 	}

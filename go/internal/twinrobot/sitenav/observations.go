@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,6 +88,8 @@ func (o *Observations) SetArrivalTiming(enabled bool) {
 // cannot reset Unitree's accumulated map; the next packet may contain old voxels.
 func (o *Observations) ClearCloud(message string) {
 	o.contacts = footContacts{}
+	o.Joints = nil
+	o.JointsAt = time.Time{}
 	o.UsingArrivalTime = false
 	o.TimingUnavailable = false
 	o.CloudAt = time.Time{}
@@ -163,6 +166,7 @@ func (o *Observations) freshCloudWithPoseAge(now time.Time, poseMaxAge time.Dura
 func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received, now time.Time) (err error) {
 	defer func() {
 		if err != nil && topic == JointTopic {
+			o.Joints = nil
 			o.contacts = footContacts{}
 		}
 		if topic == PoseTopic {
@@ -197,6 +201,9 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 		return errors.New("Invalid robot state envelope.")
 	}
 	if topic == JointTopic {
+		if !received.After(o.JointsAt) {
+			return errors.New("Repeated Go2 joint packet.")
+		}
 		var state struct {
 			Motors []struct {
 				Q *float64 `json:"q"`
@@ -353,6 +360,11 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 		if len(points) > 500000 {
 			return fail("LiDAR contains too many points for local navigation.")
 		}
+	}
+	// Every derived consumer sees the same scan, including mapping, room
+	// matching and live hazards. Keep the original sensor packet intact.
+	if legs := o.scanLegs(captured, received, m.Resolution); legs != nil {
+		points = slices.DeleteFunc(points, legs.contains)
 	}
 	// Decode structure before floor validation. A blocked navigation floor must
 	// not disable a visual position suggestion from the same valid packet.
@@ -624,7 +636,11 @@ func terrainGrid(points []Vertex, floor, bodyTop, resolution float64, terrain ra
 			g.belowFloor[c] = true
 		}
 		if h > .08 && h-resolution/2 <= bodyTop {
-			g.addObstacleVoxel(Point{v.X, v.Y}, resolution, h)
+			height := h
+			if !supported {
+				height = 0 // Collision still blocks where local ground height is unknown.
+			}
+			g.addObstacleVoxel(Point{v.X, v.Y}, resolution, height)
 		}
 		if h < -.08 {
 			if old, ok := lower[c]; !ok || v.Z > old {
@@ -679,11 +695,11 @@ func terrainGrid(points []Vertex, floor, bodyTop, resolution float64, terrain ra
 		if !continuesBeneathFloor && observedLowerSurface(samples) {
 			for _, c := range component {
 				g.Obstacles[c] = true
-				localFloor := floor
-				if z, ok := terrain.height(center(c)); ok {
-					localFloor = z
+				if terrain == nil {
+					g.dropHeights[c] = lower[c] - floor
+				} else if localFloor, ok := terrain.height(center(c)); ok {
+					g.dropHeights[c] = lower[c] - localFloor
 				}
-				g.dropHeights[c] = lower[c] - localFloor
 				delete(g.voxels, c) // A drop occupies the entire floor cell.
 			}
 		}

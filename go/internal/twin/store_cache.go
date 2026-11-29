@@ -131,6 +131,7 @@ func cloneRoom(room Room) Room {
 			copy.ExcludedLandmarks = &excluded
 		}
 		copy.Architecture = slices.Clone(geometry.Architecture)
+		copy.Chairs = slices.Clone(geometry.Chairs)
 		copy.Furniture = slices.Clone(geometry.Furniture)
 		room.LocalizationGeometry = &copy
 	}

@@ -324,7 +324,7 @@ func (g Grid) PoseClearanceError(p Point, yaw float64, subject string) error {
 		return true
 	})
 	if blocked {
-		return errors.New("An obstacle or drop overlaps Go2's footprint at " + subject + ".")
+		return errors.New("An obstacle or drop overlaps Go2's footprint at " + subject + "." + evidence.HeightMessage())
 	}
 	if missing {
 		return errors.New("LiDAR has not observed all the floor beneath Go2's footprint at " + subject + ".")
@@ -455,10 +455,8 @@ func (g Grid) CheckTurnCells(p Point, from, to, margin float64, evidence *Cleara
 	return g.turnCellsAtMargin(p, from, to, margin, func(c Cell, yaw, padding float64) bool {
 		floor := g.Floor[c]
 		occupied := g.obstacleOverlaps(c, p, p, yaw, padding, evidence)
-		if evidence != nil {
-			if !floor {
-				evidence.MissingFloor = &c
-			}
+		if evidence != nil && !floor {
+			evidence.MissingFloor = &c
 		}
 		return floor && !occupied
 	})

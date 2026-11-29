@@ -14,13 +14,14 @@ import (
 
 type SiteFusionRequest struct {
 	preparedModel *sitenav.LayeredRoom
-	Alternatives  []SiteFusionRequest `json:"-"`
-	Explore       bool                `json:"explore,omitempty"`
-	Frame         string              `json:"frame"`
-	Architecture  []float64           `json:"architecture"`
-	Furniture     []float64           `json:"furniture"`
-	Visual        *sitenav.VisualHint `json:"visual"`
-	Reference     []sitenav.Surface   `json:"reference"`
+	Alternatives  []SiteFusionRequest   `json:"-"`
+	Explore       bool                  `json:"explore,omitempty"`
+	Frame         string                `json:"frame"`
+	Architecture  []float64             `json:"architecture"`
+	Chairs        []sitenav.ChairVolume `json:"chairs"`
+	Furniture     []float64             `json:"furniture"`
+	Visual        *sitenav.VisualHint   `json:"visual"`
+	Reference     []sitenav.Surface     `json:"reference"`
 }
 type SiteScanPoint struct {
 	X, Y, Z float64
@@ -388,14 +389,6 @@ func (r *SiteRobot) FuseLocalizationJSON(sequence uint64, data []byte) ([]byte, 
 
 // ValidateSearchGeometry rejects unusable maps before any autonomous turn.
 func ValidateSearchGeometry(request SiteFusionRequest) error {
-	architecture, err := fusionTriangles(request.Architecture)
-	if err != nil {
-		return err
-	}
-	furniture, err := fusionTriangles(request.Furniture)
-	if err != nil {
-		return err
-	}
-	_, err = sitenav.NewLayeredRoom(architecture, furniture)
+	_, err := request.layeredRoom(nil)
 	return err
 }
