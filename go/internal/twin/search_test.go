@@ -166,6 +166,10 @@ func TestLinuxSearchUsesCameraHintOnlyBeforeTheFirstTurn(t *testing.T) {
 	}
 }
 
+func (r *searchRobot) RecoverySidestep(sequence, root uint64) error {
+	return twinrobot.ErrDiscoveryBlocked
+}
+
 func (r *searchRobot) DiscoveryStep(sequence, root uint64) error {
 	r.discoveryAttempts++
 	r.discoveryTimes = append(r.discoveryTimes, time.Now())
@@ -795,6 +799,63 @@ func TestExploringSearchSeeksSecondWall(t *testing.T) {
 				}
 				if scenario == "targeted look" && !slices.Equal(r.directions, []int{1}) {
 					t.Fatal("did not turn toward the mapped cross wall")
+				}
+			})
+		})
+	}
+}
+
+type searchRobotWithClearSide struct {
+	*searchRobot
+	sidesteppedAt time.Time
+}
+
+func (r *searchRobotWithClearSide) RecoverySidestep(_, _ uint64) error {
+	r.sidesteppedAt = time.Now()
+	r.moves++
+	return nil
+}
+
+func TestSearchTriesSidestepAfterRecoverableStop(t *testing.T) {
+	for _, stopped := range []string{"discovery", "look"} {
+		t.Run(stopped, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &searchRobotWithClearSide{searchRobot: &searchRobot{ready: true, matchAfter: -1, discoveryBlocked: stopped == "look"}}
+				var stoppedAt time.Time
+				r.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+					if !r.sidesteppedAt.IsZero() || r.turns+r.moves == 0 {
+						return state
+					}
+					if stoppedAt.IsZero() {
+						stoppedAt = time.Now()
+					}
+					if stopped == "look" {
+						state.LookState = 3
+					} else {
+						state.DiscoveryState = 3
+					}
+					state.MotionRecoveryAllowed = true
+					// Hold back the fresh scan beyond the minimum settling time.
+					if time.Since(stoppedAt) < 3*time.Second {
+						state.ScanReceivedUnixNanos = stoppedAt.UnixNano()
+					}
+					return state
+				}
+				r.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+					if !r.sidesteppedAt.IsZero() {
+						return twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: 1}}}, nil
+					}
+					return twinrobot.SiteFusionReport{}, nil
+				}
+				session := &robotSession{robot: r, searchRoot: 1}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+				wantTurns := 0
+				if stopped == "look" {
+					wantTurns = 1
+				}
+				if session.searchState != "complete" || r.sidesteppedAt.Sub(stoppedAt) < 3*time.Second || r.turns != wantTurns || r.discoveryAttempts != 1 || session.searchMoves != r.moves {
+					t.Fatalf("state %s, sidestep delay %v, turns %d, moves %d, ordinary attempts %d", session.searchState, r.sidesteppedAt.Sub(stoppedAt), r.turns, r.moves, r.discoveryAttempts)
 				}
 			})
 		})

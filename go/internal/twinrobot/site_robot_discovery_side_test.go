@@ -3,6 +3,7 @@ package twinrobot
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,5 +116,54 @@ func TestDiscoverySidestepsAwayFromClutterBeforeTurning(t *testing.T) {
 	}
 	if r.discoveryMove.sidestep != -1 || r.discoveryMove.turning || len(commands.commands) != 0 {
 		t.Fatalf("wrong viewpoint: %+v", r.discoveryMove)
+	}
+}
+
+func TestSearchSidestepRecoveryUsesFreshClearanceAndAvoidsFailedSide(t *testing.T) {
+	r, commands := readySiteRobot()
+	search := r.NewDesktopSearchMotion(100)
+	if err := search.DiscoveryStep(101, 100); err != nil || r.discoveryMove.sidestep != 0 {
+		t.Fatalf("expected the ordinary straight walk on open floor: %v", err)
+	}
+	r.stopForReplanLocked()
+	if err := search.RecoverySidestep(102, 100); err != nil || r.discoveryMove.sidestep != 1 {
+		t.Fatalf("expected a lateral recovery on open floor: %v", err)
+	}
+	r.stopForReplanLocked()
+	// Both sides would pass clearance. A stopped lateral leg can only
+	// recover in the opposite direction from this stance.
+	if err := search.RecoverySidestep(103, 100); err != nil || r.discoveryMove.sidestep != -1 {
+		t.Fatalf("retried the stopped side: %v", err)
+	}
+	r.stepLocked(time.Now())
+	cmd := commands.commands[len(commands.commands)-1]
+	if cmd.Lateral != -discoveryLateralSpeed || cmd.Yaw != 0 || cmd.Forward != 0 {
+		t.Fatalf("unexpected recovery command: %v", cmd)
+	}
+}
+
+func TestSearchSidestepRecoveryRejectsBothSidesWithClearForwardPath(t *testing.T) {
+	r, commands := readySiteRobot()
+	search := r.NewDesktopSearchMotion(100)
+	r.observed.Grid.Obstacles[sitenav.Cell{X: 0, Y: 6}] = true
+	delete(r.observed.Grid.Floor, sitenav.Cell{X: 0, Y: -6})
+	err := search.RecoverySidestep(101, 100)
+	if !errors.Is(err, ErrDiscoveryBlocked) || !strings.Contains(err.Error(), "left") || !strings.Contains(err.Error(), "right") || r.moving || len(commands.commands) != 0 || r.discoveryHistory.starts != 0 {
+		t.Fatalf("blocked side check: %v, starts: %d, commands: %v", err, r.discoveryHistory.starts, commands.commands)
+	}
+	if err := search.DiscoveryStep(102, 100); err != nil || r.discoveryMove.sidestep != 0 || r.discoveryMove.turning {
+		t.Fatalf("expected a clear straight route: %v", err)
+	}
+}
+
+func TestDiscoverySidestepsTowardMeasuredFloorWhenOtherSideIsUnknown(t *testing.T) {
+	r, _ := readySiteRobot()
+	r.observed.Grid.Obstacles[sitenav.Cell{X: 7, Y: 1}] = true
+	delete(r.observed.Grid.Floor, sitenav.Cell{X: 0, Y: 5})
+	if err := r.DiscoveryStep(1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if r.discoveryMove.sidestep != -1 || r.discoveryMove.turning {
+		t.Fatalf("expected a right sidestep: %+v", r.discoveryMove)
 	}
 }

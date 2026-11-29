@@ -249,6 +249,7 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 	attempted := map[int]bool{}
 	waitingForScan := false
 	recoveringMotion := false
+	var trySidestep bool
 	var abortedMoveAt *sitenav.Pose
 	var scanAfter int64
 	awaitObservations := func(turn int, message string, retryMove bool) {
@@ -527,20 +528,28 @@ searchLoop:
 		// Translation and turn budgets are independent. Started translations
 		// count even when aborted, because they may already have moved the robot.
 		// Exhausting them must not discard the remaining permitted headings.
-		// After a dispatched move loses clearance, save the other starts for
-		// different measured views. A blocked or finished sweep can still
-		// recheck translation on a fresh scan when there is nowhere to turn.
+		// After a recoverable stop, check a fixed-heading sidestep on the
+		// next settled scan. Ordinary moves wait for a distinct measured view
+		// or a blocked sweep so they do not repeat the failed approach.
 		if abortedMoveAt != nil && (finalHeading || sitenav.DistinctViewpoint(settledPose, *abortedMoveAt)) {
 			abortedMoveAt = nil
 		}
-		if input.Explore && lookPreference == 0 && moves < 3 && !attempted[turn] && abortedMoveAt == nil {
+		var moveRejection error
+		ordinaryStep := lookPreference == 0 && !attempted[turn] && abortedMoveAt == nil
+		if input.Explore && moves < 3 && (trySidestep || ordinaryStep) {
 			attempted[turn] = true
 			if ctx.Err() != nil {
 				fail("Position search ended. " + details())
 				return
 			}
 			sequence++
-			err := motion.DiscoveryStep(sequence, root)
+			step := motion.DiscoveryStep
+			sideOnly := trySidestep
+			if sideOnly {
+				step = motion.RecoverySidestep
+			}
+			err := step(sequence, root)
+			trySidestep = sideOnly && errors.Is(err, twinrobot.ErrObservationUnavailable)
 			if seekWall && (errors.Is(err, twinrobot.ErrObservationUnavailable) || errors.Is(err, twinrobot.ErrDiscoveryBlocked)) {
 				// The rejected preflight consumed its order sequence. Match again
 				// before offering the settled pose for confirmation.
@@ -557,6 +566,7 @@ searchLoop:
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
 				blockedHeadings[heading] = true
 				blockedReason = err.Error()
+				moveRejection = err
 				log.Printf("discovery turn=%d move skipped: %v", turn, err)
 			}
 			if err != nil && !errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
@@ -565,6 +575,7 @@ searchLoop:
 			}
 			if err == nil {
 				moves++
+				abortedMoveAt = nil
 				landmarkTarget = nil
 				blocked = localizationObservationWindow{}
 				phase("advancing")
@@ -572,7 +583,9 @@ searchLoop:
 				if session.searchRoot == root {
 					session.searchMoves = moves
 					session.searchMessage = "Moving to a nearby viewpoint on observed floor"
-					if seekWall {
+					if sideOnly {
+						session.searchMessage = "Sidestepping to a nearby viewpoint"
+					} else if seekWall {
 						session.searchMessage = "Moving across observed floor for a view of another wall"
 					}
 				}
@@ -589,6 +602,7 @@ searchLoop:
 							blockedHeadings[heading] = true
 							blockedReason = message
 							abortedMoveAt = &state.Odometry
+							trySidestep = !sideOnly
 							recoveringMotion = true
 							cameraCheckedHere = false
 							viewStarted = time.Now()
@@ -650,6 +664,9 @@ searchLoop:
 				continue
 			}
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+				if moveRejection != nil {
+					err = fmt.Errorf("%w. %s", moveRejection, strings.TrimPrefix(err.Error(), twinrobot.ErrDiscoveryBlocked.Error()+": "))
+				}
 				if side == 0 { // Neither side has room for a look.
 					abortedMoveAt = nil
 				}
@@ -697,6 +714,7 @@ searchLoop:
 					}
 					direction = 0
 					lastLookStop = message
+					trySidestep = true
 					blocked.start(time.Now(), localizationBlockedObservationWindow, message, report)
 					recoveringMotion = true
 					cameraCheckedHere = false

@@ -66,7 +66,7 @@ func (o *activeOwnerTest) Look(uint64, int) error {
 }
 func (o *activeOwnerTest) TurnMeasurements() []twinrobot.SearchTurnMeasurement { return nil }
 
-func (o *activeOwnerTest) DiscoveryStepWithDiagnostics(seq uint64, _ *twinrobot.ViewpointDecision) error {
+func (o *activeOwnerTest) DiscoveryStepWithDiagnostics(seq uint64, _ *twinrobot.ViewpointDecision, _ bool) error {
 	return o.DiscoveryStep(seq)
 }
 func (o *activeOwnerTest) DiscoveryStep(uint64) error {

@@ -26,7 +26,7 @@ type searchMotionOwner interface {
 type activeSearchOwner interface {
 	LookForLocalization(uint64, int) error
 	TurnMeasurements() []twinrobot.SearchTurnMeasurement
-	DiscoveryStepWithDiagnostics(uint64, *twinrobot.ViewpointDecision) error
+	DiscoveryStepWithDiagnostics(uint64, *twinrobot.ViewpointDecision, bool) error
 	searchMotionOwner
 	FuseLocalization(uint64, twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error)
 	ConfirmLocalization(uint64, uint64, string, int) error
@@ -92,8 +92,16 @@ func (r *ownedLocalizationRobot) Look(seq uint64, direction int) error {
 }
 
 func (r *ownedLocalizationRobot) DiscoveryStep(seq, _ uint64) error {
+	return r.discoveryStep(seq, false)
+}
+
+func (r *ownedLocalizationRobot) RecoverySidestep(seq, _ uint64) error {
+	return r.discoveryStep(seq, true)
+}
+
+func (r *ownedLocalizationRobot) discoveryStep(seq uint64, sideOnly bool) error {
 	var decision twinrobot.ViewpointDecision
-	err := r.activeSearchOwner.DiscoveryStepWithDiagnostics(seq, &decision)
+	err := r.activeSearchOwner.DiscoveryStepWithDiagnostics(seq, &decision, sideOnly)
 	if err != nil {
 		decision.Error = err.Error()
 	}

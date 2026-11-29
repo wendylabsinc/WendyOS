@@ -144,7 +144,7 @@ func (o *LocalizationSearchOwner) look(logical uint64, direction int, allowSingl
 }
 
 func (o *LocalizationSearchOwner) DiscoveryStep(logical uint64) error {
-	return o.discoveryStep(logical, "", sitenav.Point{}, nil)
+	return o.discoveryStep(logical, "", sitenav.Point{}, nil, false)
 }
 
 // DiscoveryStepToward ranks the usual bounded viewpoints by their bearing to a
@@ -153,14 +153,14 @@ func (o *LocalizationSearchOwner) DiscoveryStepToward(logical uint64, frame stri
 	if frame == "" {
 		return ErrDiscoveryBlocked
 	}
-	return o.discoveryStep(logical, frame, sitenav.Point{X: x, Y: -z}, nil)
+	return o.discoveryStep(logical, frame, sitenav.Point{X: x, Y: -z}, nil, false)
 }
 
-func (o *LocalizationSearchOwner) DiscoveryStepWithDiagnostics(logical uint64, trace *ViewpointDecision) error {
-	return o.discoveryStep(logical, "", sitenav.Point{}, trace)
+func (o *LocalizationSearchOwner) DiscoveryStepWithDiagnostics(logical uint64, trace *ViewpointDecision, sideOnly bool) error {
+	return o.discoveryStep(logical, "", sitenav.Point{}, trace, sideOnly)
 }
 
-func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, sitePoint sitenav.Point, trace *ViewpointDecision) error {
+func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, sitePoint sitenav.Point, trace *ViewpointDecision, sideOnly bool) error {
 	r := o.robot
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -176,7 +176,7 @@ func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, si
 		point := r.alignment.ToRobot(sitePoint)
 		sighting = &point
 	}
-	return o.stepLocked(o.generation, sighting, trace)
+	return o.stepLocked(o.generation, sighting, trace, sideOnly)
 }
 
 func (o *LocalizationSearchOwner) ConfirmLocalization(logical, matchLogical uint64, frame string, index int) error {

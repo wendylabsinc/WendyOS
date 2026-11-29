@@ -63,9 +63,9 @@ func (o *localizationMotion) lookLocked(direction int, allowSingleLease bool) er
 	return nil
 }
 
-func (o *localizationMotion) stepLocked(root uint64, sighting *sitenav.Point, trace *ViewpointDecision) error {
+func (o *localizationMotion) stepLocked(root uint64, sighting *sitenav.Point, trace *ViewpointDecision, sideOnly bool) error {
 	r := o.robot
-	if err := r.discoveryStepLocked(root, searchTurnSpeed, sighting, o.startFloor, trace); err != nil {
+	if err := r.discoveryStepLocked(root, searchTurnSpeed, sighting, o.startFloor, trace, sideOnly); err != nil {
 		return err
 	}
 	// A discovery turn can stop before its first forward command. Keep the
@@ -85,6 +85,7 @@ func (o *localizationMotion) stepLocked(root uint64, sighting *sitenav.Point, tr
 type SearchMotion interface {
 	Look(sequence uint64, direction int) error
 	DiscoveryStep(sequence, root uint64) error
+	RecoverySidestep(sequence, root uint64) error
 }
 
 type desktopSearchMotion struct {
@@ -134,6 +135,14 @@ func (s *desktopSearchMotion) Look(sequence uint64, direction int) error {
 }
 
 func (s *desktopSearchMotion) DiscoveryStep(sequence, root uint64) error {
+	return s.discoveryStep(sequence, root, false)
+}
+
+func (s *desktopSearchMotion) RecoverySidestep(sequence, root uint64) error {
+	return s.discoveryStep(sequence, root, true)
+}
+
+func (s *desktopSearchMotion) discoveryStep(sequence, root uint64, sideOnly bool) error {
 	s.robot.mu.Lock()
 	defer s.robot.mu.Unlock()
 	if root != s.root {
@@ -142,5 +151,5 @@ func (s *desktopSearchMotion) DiscoveryStep(sequence, root uint64) error {
 	if err := s.nextLocked(sequence); err != nil {
 		return err
 	}
-	return s.stepLocked(root, nil, nil)
+	return s.stepLocked(root, nil, nil, sideOnly)
 }

@@ -2,6 +2,7 @@ package twinrobot
 
 import (
 	"errors"
+	"fmt"
 	"math"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -10,13 +11,27 @@ import (
 // Use the body-lateral rate from the Go2 manual controls.
 const discoveryLateralSpeed = .3
 
-func (p discoveryPlanner) sideView(pose sitenav.Pose, trace *ViewpointDecision, awayFromObstacle bool) *discoveryMove {
+type sidestepMode int
+
+const (
+	anySidestep sidestepMode = iota
+	awayFromBlockedSide
+	recoverySidestep
+)
+
+func (p discoveryPlanner) sideView(pose sitenav.Pose, trace *ViewpointDecision, mode sidestepMode) (*discoveryMove, error) {
+	var reasons [2]string
 	s, c := math.Sincos(pose.Yaw)
 	for _, distance := range []float64{discoveryDistance, .3} {
-		for _, side := range []int{1, -1} {
+		for index, side := range []int{1, -1} {
+			if mode == recoverySidestep && p.history.abortedSide == side && !sitenav.DistinctViewpoint(pose, p.history.abortedSidePose) {
+				reasons[index] = "the previous sidestep stopped on this side"
+				continue
+			}
 			offset := float64(side) * distance
 			target := sitenav.Point{X: pose.Position.X - s*offset, Y: pose.Position.Y + c*offset}
-			if p.viewpointRejection(pose.Position, target) != "" {
+			if reason := p.viewpointRejection(pose.Position, target); reason != "" {
+				reasons[index] = reason
 				continue
 			}
 			var cells sitenav.ClearanceCells
@@ -26,23 +41,26 @@ func (p discoveryPlanner) sideView(pose sitenav.Pose, trace *ViewpointDecision, 
 				direction = "right"
 			}
 			if err != nil {
+				reasons[index] = err.Error()
 				trace.candidate(0, distance, "sidestep "+direction+": "+err.Error(), cells)
 				continue
 			}
-			if awayFromObstacle {
+			if mode == awayFromBlockedSide {
 				opposite := sitenav.Point{X: pose.Position.X + s*offset, Y: pose.Position.Y - c*offset}
-				var other sitenav.ClearanceCells
-				if err := sidestepClearance(p.grid, pose, opposite, -side, &other); err == nil || other.Occupied == nil {
+				if err := sidestepClearance(p.grid, pose, opposite, -side, nil); err == nil {
 					continue
 				}
 			}
 			trace.candidate(0, distance, "selected sidestep "+direction, cells)
 			move := newDiscoveryLeg(pose, target, 0, p.turnSpeed)
 			move.sidestep = side
-			return move
+			return move, nil
 		}
 	}
-	return nil
+	if mode == awayFromBlockedSide {
+		return nil, nil // No preference between the two sides.
+	}
+	return nil, fmt.Errorf("Cannot sidestep left (%s) or right (%s)", reasons[0], reasons[1])
 }
 
 // Sweep the chassis at its measured heading through the target and braking

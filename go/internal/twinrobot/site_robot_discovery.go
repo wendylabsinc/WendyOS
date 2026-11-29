@@ -60,19 +60,29 @@ type discoveryHistory struct {
 	leftViewpoint   bool // sent a forward command since the last reached viewpoint
 	visited         []sitenav.Point
 	blockedApproach *approachSegment
+	abortedSide     int
+	abortedSidePose sitenav.Pose
 }
 
 // DiscoveryStep gathers a translated view before room alignment is known. It
 // only uses live odometry and measured floor, never a candidate room transform
 // or the supervised policy that permits walking on unobserved floor.
 func (r *SiteRobot) DiscoveryStep(sequence, root uint64) error {
+	return r.discoveryStep(sequence, root, false)
+}
+
+func (r *SiteRobot) RecoverySidestep(sequence, root uint64) error {
+	return r.discoveryStep(sequence, root, true)
+}
+
+func (r *SiteRobot) discoveryStep(sequence, root uint64, sideOnly bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if sequence <= r.commandSequence {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.discoveryStepLocked(root, searchTurnSpeed, nil, nil, nil)
+	return r.discoveryStepLocked(root, searchTurnSpeed, nil, nil, nil, sideOnly)
 }
 
 // A fresh scan with insufficient floor can still support stationary localization.
@@ -86,7 +96,7 @@ func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
 	return nil
 }
 
-func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, startFloor *sitenav.StanceFloor, trace *ViewpointDecision) error {
+func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, startFloor *sitenav.StanceFloor, trace *ViewpointDecision, sideOnly bool) error {
 	if r.moving || r.stopUnconfirmed {
 		return errors.New("Stop Go2 before gathering another viewpoint.")
 	}
@@ -122,7 +132,14 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 		snapshot := grid.ViewpointSnapshot(p.Position, 2, r.observed.Grid)
 		trace.Grid = &snapshot
 	}
-	move, err := planDiscoveryView(grid, p, *history, turnSpeed, sighting, trace)
+	var move *discoveryMove
+	var err error
+	if sideOnly {
+		planner := discoveryPlanner{grid: grid, history: *history, turnSpeed: turnSpeed}
+		move, err = planner.sideView(p, trace, recoverySidestep)
+	} else {
+		move, err = planDiscoveryView(grid, p, *history, turnSpeed, sighting, trace)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrDiscoveryBlocked, err)
 	}
@@ -169,8 +186,11 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 	// or avoiding a large turn.
 	if direct != nil && direct.checkArrival {
 		if direct.turning {
-			largeTurn := math.Abs(math.Remainder(direct.yaw-pose.Yaw, 2*math.Pi)) >= math.Pi/3
-			if side := planner.sideView(pose, trace, !largeTurn); side != nil {
+			mode := awayFromBlockedSide
+			if math.Abs(math.Remainder(direct.yaw-pose.Yaw, 2*math.Pi)) >= math.Pi/3 {
+				mode = anySidestep
+			}
+			if side, _ := planner.sideView(pose, trace, mode); side != nil {
 				return side, nil
 			}
 			direct = planner.centerClearHeading(pose, direct)
@@ -185,11 +205,15 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 	}
 	// A side corridor with braking room through arrival is preferable to a
 	// forward attempt whose stopping clearance already runs out ahead.
-	if side := planner.sideView(pose, trace, false); side != nil {
+	side, sideErr := planner.sideView(pose, trace, anySidestep)
+	if side != nil {
 		return side, nil
 	}
 	if direct != nil {
 		trace.candidate(direct.yaw-pose.Yaw, direct.origin.Distance(direct.target), "selected", sitenav.ClearanceCells{})
+	}
+	if direct == nil && err != nil {
+		return nil, fmt.Errorf("%w. %v", err, sideErr)
 	}
 	return direct, err
 }
