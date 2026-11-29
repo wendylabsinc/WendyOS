@@ -41,6 +41,7 @@ type go2EvalTurn struct {
 	Script         []go2EvalStep `json:"script"`
 }
 type go2EvalState struct {
+	SurveyPositions  [][2]float64       `json:"survey_positions,omitempty"`
 	SurveyCounts     []int              `json:"survey_counts,omitempty"`
 	ObjectBoxes      [][4]float64       `json:"object_boxes,omitempty"`
 	LastSeen         map[string]any     `json:"last_seen,omitempty"`
@@ -174,6 +175,13 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 			}
 			if len(recognized) > 0 {
 				status["recognized_places"] = recognized
+			}
+		}
+		if query, ok := a["query"].(string); ok {
+			status["survey_query"] = query
+			if s.state.Aligned && query == s.searchQuery && s.state.SurveyPositions != nil {
+				status["last_survey"] = s.surveyResult()
+				status["snapshot"] = map[string]any{"Frame": "sim/1", "Aligned": true, "Pose": true, "MeasurementsReady": true}
 			}
 		}
 		out.Text = evalJSON(status)
@@ -387,8 +395,19 @@ func (s *go2EvalSimulator) receipt(state, action string) string {
 	if state == "completed" && action == "count_active" {
 		search["counts"] = s.state.SurveyCounts
 		search["turns"] = 5
+		if s.state.SurveyPositions != nil {
+			search["survey"] = s.surveyResult()
+		}
 	}
 	return evalJSON(map[string]any{"state": state, "message": message, "snapshot": s.snapshot(), "object_search": search})
+}
+
+func (s *go2EvalSimulator) surveyResult() map[string]any {
+	var positions []map[string]float64
+	for _, p := range s.state.SurveyPositions {
+		positions = append(positions, map[string]float64{"x": p[0], "z": p[1]})
+	}
+	return map[string]any{"query": s.searchQuery, "seen_at": "2026-11-28T09:10:00Z", "frame": "sim/1", "resolved": true, "visible": len(positions), "positions": positions}
 }
 
 type go2EvalScript struct {

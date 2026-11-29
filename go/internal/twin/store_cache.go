@@ -119,6 +119,11 @@ func cloneRoom(room Room) Room {
 	}
 	room.Sources = maps.Clone(room.Sources)
 	room.Objects = maps.Clone(room.Objects)
+	room.Surveys = maps.Clone(room.Surveys)
+	for key, survey := range room.Surveys {
+		survey.Positions = slices.Clone(survey.Positions)
+		room.Surveys[key] = survey
+	}
 	room.Waypoints = maps.Clone(room.Waypoints)
 	room.RecognizedPlaces = maps.Clone(room.RecognizedPlaces)
 	for label, places := range room.RecognizedPlaces {
@@ -168,6 +173,9 @@ func roomRetainedBytes(room Room) int64 {
 	}
 	for key := range room.Sources {
 		n += int64(len(key) + 128)
+	}
+	for key, survey := range room.Surveys {
+		n += int64(len(key)+128+len(survey.Query)+len(survey.Frame)) + int64(cap(survey.Positions))*int64(unsafe.Sizeof(survey.Positions[0]))
 	}
 	for key := range room.Objects {
 		n += int64(len(key) + 128)

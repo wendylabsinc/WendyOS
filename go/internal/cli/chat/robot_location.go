@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
 )
 
 // Keep conversational identity and operator constraints, never a previous
@@ -16,6 +18,7 @@ import (
 type robotSessionMemory struct {
 	target, serial  string
 	localizedSerial string
+	surveyRoom      string
 	restrictions    []string
 }
 
@@ -25,25 +28,33 @@ func (m *robotSessionMemory) observe(call ToolCall, output ToolResult) {
 		m.localizedSerial = ""
 	}
 	if gatewayChanged || (output.RobotSerial != "" && m.serial != "" && m.serial != output.RobotSerial) {
-		m.target, m.serial = "", ""
+		m.target, m.serial, m.surveyRoom = "", "", ""
 	}
 	if call.Name == "robot_find_object" && output.RobotSerial != "" {
 		var binding struct{ Query, Serial string }
 		if json.Unmarshal(call.Arguments, &binding) == nil && (binding.Serial == "" || binding.Serial == output.RobotSerial) {
-			m.target, m.serial = simplePhysicalObject(binding.Query), output.RobotSerial
+			subject := simplePhysicalObject(binding.Query)
+			if subject == "" && chairsurvey.Supports(binding.Query) {
+				subject = simplePhysicalObject(surveyNoun(binding.Query))
+			}
+			m.target, m.serial = subject, output.RobotSerial
 		}
 	}
 	if call.Name == "robot_command" {
 		var args struct{ Action string }
 		_ = json.Unmarshal(call.Arguments, &args)
-		if args.Action != "localize" && args.Action != "localize_active" {
+		var receipt struct {
+			State        string
+			Snapshot     struct{ Aligned bool }
+			ObjectSearch *struct{ Query string } `json:"object_search"`
+		}
+		if json.Unmarshal([]byte(output.Text), &receipt) != nil {
 			return
 		}
-		var receipt struct {
-			State    string
-			Snapshot struct{ Aligned bool }
+		if output.RobotSerial != "" && receipt.ObjectSearch != nil && chairsurvey.Supports(receipt.ObjectSearch.Query) {
+			m.target, m.serial = surveyNoun(receipt.ObjectSearch.Query), output.RobotSerial
 		}
-		if json.Unmarshal([]byte(output.Text), &receipt) == nil && receipt.State == "completed" && receipt.Snapshot.Aligned {
+		if (args.Action == "localize" || args.Action == "localize_active") && receipt.State == "completed" && receipt.Snapshot.Aligned {
 			m.localizedSerial = output.RobotSerial
 		}
 	}
@@ -234,6 +245,7 @@ func roomSurveyAnswer(query, serial string, initialCount int, output ToolResult)
 		Search *struct {
 			Query  string
 			Counts []int
+			Survey *chairsurvey.Result `json:"survey"`
 			Turns  int
 		} `json:"object_search"`
 	}
@@ -260,6 +272,18 @@ func roomSurveyAnswer(query, serial string, initialCount int, output ToolResult)
 	answer := fmt.Sprintf("I checked %d survey headings. The highest count in a single view was %d for %q. The total for the room is still unknown.", views, peak, query)
 	switch r.State {
 	case "completed":
+		if survey := r.Search.Survey; survey != nil && survey.Resolved {
+			total := 0
+			for _, n := range r.Search.Counts {
+				total += n
+			}
+			if survey.Query != query || survey.SeenAt.IsZero() || survey.Visible < slices.Max(r.Search.Counts) || survey.Visible > total || !chairsurvey.Supports(query) {
+				return "", errors.New("distinct count conflicts with the survey evidence")
+			}
+			if survey.Visible >= initialCount {
+				return fmt.Sprintf("I saw %s across %d survey headings. Other chairs may be hidden from this position.", surveyCountPhrase(query, survey.Visible, true), views), nil
+			}
+		}
 		return answer, nil
 	case "failed", "rejected", "canceled", "superseded":
 		return "Room survey " + r.State + ". " + r.Message + " " + answer, nil

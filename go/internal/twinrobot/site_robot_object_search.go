@@ -5,12 +5,14 @@ import (
 	"math"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 // ObjectSearchProgress describes observation and bounded exploration, never a
 // model-generated destination. Visual detection alone cannot authorize approach.
 type ObjectSearchProgress struct {
+	Survey *chairsurvey.Result `json:"survey,omitempty"`
 	// Verified simultaneous matches per stationary view during a count survey.
 	Counts     []int      `json:"counts,omitempty"`
 	Query      string     `json:"query"`
@@ -68,7 +70,7 @@ func (o *LocalizationSearchOwner) searchCameraView(received int64, after time.Ti
 	if err := o.checkSearchCameraViewLocked(view); err != nil {
 		return nil, err
 	}
-	if !localizationOnly && r.frame != "" {
+	if !localizationOnly {
 		view.object = r.objectViewLocked(at, pose)
 	}
 	return view, nil
@@ -98,6 +100,45 @@ func (o *LocalizationSearchOwner) CheckSearchCameraView(view *SearchCameraView) 
 	o.robot.mu.Lock()
 	defer o.robot.mu.Unlock()
 	return o.checkSearchCameraViewLocked(view)
+}
+
+// MeasureSurveyView retains the search reservation across the entire scan.
+// A room alignment is only needed for persistent positions. Within a survey
+// the owner's pose epoch binds the observations to the same odometry frame.
+func (o *LocalizationSearchOwner) MeasureSurveyView(view *SearchCameraView, boxes [][4]float64) (chairsurvey.View, error) {
+	r := o.robot
+	r.mu.Lock()
+	if err := o.checkSearchCameraViewLocked(view); err != nil {
+		r.mu.Unlock()
+		return chairsurvey.View{}, err
+	}
+	v := view.object
+	if v == nil || v.frame != r.frame || v.alignment != r.alignment {
+		r.mu.Unlock()
+		return chairsurvey.View{}, errors.New("survey coordinate frame changed")
+	}
+	pose := r.observed.Pose
+	current := objectSamples(r.observed)
+	r.mu.Unlock()
+	// Projection can visit the full cloud per chair. Stop can take the lock
+	// throughout inference and projection; recheck ownership before publish.
+	out := chairsurvey.View{SeenAt: view.captured.UTC(), Frame: v.frame, Positions: make([]*chairsurvey.Point, len(boxes))}
+	for i, box := range boxes {
+		point, _, err := corroboratedObject(v, current, pose, box, chairSurveySurface)
+		if err != nil {
+			continue
+		}
+		if v.frame != "" {
+			point = v.alignment.ToSite(point)
+		}
+		out.Positions[i] = &chairsurvey.Point{X: point.X, Z: -point.Y}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if v.frame != r.frame || v.alignment != r.alignment {
+		return chairsurvey.View{}, errors.New("survey coordinate frame changed")
+	}
+	return out, o.checkSearchCameraViewLocked(view)
 }
 
 // FinishSearchCameraView linearizes a sighting against Stop/newer operators.

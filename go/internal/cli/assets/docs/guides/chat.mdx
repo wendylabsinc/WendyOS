@@ -164,13 +164,11 @@ local. GStreamer must be installed on the computer running the CLI.
 bounding-box evidence to chat; it does not send the image to the chat provider.
 In `device-control` chat, “Find a blue chair” checks the camera, then searches
 nearby viewpoints on a miss. Add “in the room” to localize against an eligible
-saved room before searching. A localized Go2 remembers where its
-camera and LiDAR last placed the object. Later searches check nearby viewpoints
-toward that spot first, using measured floor. Go2 can shorten a turn or back up
+saved room before searching. Ask “Where did you last see the blue chair?” for the time and last measured room position. Add “in the office” to check one room. Camera-only sightings have a time but no map position. Later searches check viewpoints near the remembered spot first. Go2 can shorten a turn or back up
 once along a clear, recent approach. Ask “Where is the blue chair relative to you?” for a stationary camera check and its last measured position if it is out of view. After a match, say “approach” to check the same
 object again and move if LiDAR confirms a route. After a failed search, “try
 again” checks the same Go2 and object with a fresh camera view.
-For a room count, Go2 checks other headings by turning in place. It reports the highest count seen in one view. Ask how many are visible for a stationary count.
+For a room count, Go2 checks other headings by turning in place. It counts distinct visible chairs when their measured positions resolve repeated sightings. Otherwise it reports the highest count in one view. Ask “How many chairs did you see in the kitchen?” to recall its saved survey even when the Go2 is offline. Ask how many are visible for a stationary count.
 Objects can be visible without a usable distance or route. Camera calibration
 and receipt-time alignment are estimates; object association is a candidate,
 not proof of semantic identity. Ambiguous evidence is reported without a goal.

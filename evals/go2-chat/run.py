@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.parse
 import urllib.request
@@ -88,7 +89,8 @@ def main():
     env["WENDY_GO2_EVAL_CATALOG"] = str(out / "catalog.json")
     subprocess.run(["go", "test", "./go/internal/cli/mcp", "-run", "^TestExportGo2EvalCatalog$",
                     "-count=1", "-timeout=2m"], cwd=ROOT, env=env, check=True)
-    build_env = dict(env, CGO_ENABLED="0")
+    # The Linux container needs a static binary. macOS uses CoreBluetooth.
+    build_env = dict(env, CGO_ENABLED="0") if sys.platform == "linux" else env
     subprocess.run(["go", "test", "-c", "-o", str(out / "chat.test"),
                     "./go/internal/cli/chat"], cwd=ROOT, env=build_env, check=True)
     shutil.copytree(ROOT / "go/internal/cli/chat/testdata/go2-eval", out / "testdata/go2-eval")

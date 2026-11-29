@@ -107,6 +107,12 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 			geometryErr = errors.New("controller or camera mode does not support this object localization preset")
 		}
 	}
+	// Validate the camera receipt before inference, which may itself take seconds.
+	visualAt := time.Unix(0, q.Received)
+	age := time.Since(visualAt)
+	if age < -50*time.Millisecond || age > 3*time.Second {
+		visualAt = time.Time{}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
 	defer cancel()
 	// Explicit transport has no environment proxy or redirect path to a remote
@@ -154,12 +160,19 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 	}
 	out.Message = "Object is visible. "
 	if geometryErr != nil {
+		s.rememberVisualSighting(q.Serial, q.Query, visualAt)
 		out.Message += geometryErr.Error() + ". No navigable target was created."
 		respond(w, out, nil)
 		return
 	}
 	target, err := observer.LocateObjectView(view, box)
-	s.rememberMeasuredObject(q.Query, target)
+	recorded := target
+	if recorded.CapturedAt.IsZero() {
+		recorded = view.RecordedTarget(box)
+	}
+	if !s.rememberMeasuredObject(q.Query, recorded) {
+		s.rememberVisualSighting(q.Serial, q.Query, visualAt)
+	}
 	if !target.CapturedAt.IsZero() {
 		out.RangeMeters = target.RangeMeters
 	}
@@ -206,14 +219,16 @@ func (s *Server) relativeSighting(state twinrobot.SiteRobotSnapshot, query strin
 }
 
 // Both chat search paths share the room's last-seen index with the map client.
-func (s *Server) rememberMeasuredObject(query string, target twinrobot.ObjectTarget) {
+func (s *Server) rememberMeasuredObject(query string, target twinrobot.ObjectTarget) bool {
 	name := normalizeObject(query, 160)
 	if s.Store == nil || name == "" || target.Frame == "" || target.CapturedAt.IsZero() {
-		return
+		return false
 	}
 	if err := s.Store.SaveObject(target.Frame, name, RoomObject{X: target.X, Z: target.Z, SeenUnix: target.CapturedAt.Unix(), SeenNanos: target.CapturedAt.Nanosecond()}); err != nil {
 		log.Printf("find %q: location not saved: %v", name, err)
+		return false
 	}
+	return true
 }
 
 // objectEvidenceCommand never accepts model coordinates. ExecuteCommand

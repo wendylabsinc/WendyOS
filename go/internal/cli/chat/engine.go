@@ -36,6 +36,7 @@ type Engine struct {
 	skipAutomaticLearning      bool
 	robotControlMode           bool
 	allowAutomaticObjectSearch bool
+	allowSurveyRecall          bool
 	lastObjectSearch           *objectSearchReference
 	robotSession               robotSessionMemory
 	preferredDevice            string
@@ -150,7 +151,13 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 	query, navigate := requestedObjectGoal(prompt)
 	roomScoped := strings.HasSuffix(strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!")), objectRoomScope)
 	location, locationSerial, locationQuestion, countScope := stationaryObject(prompt, e.robotSession)
+	survey := surveyQuestion(prompt, e.robotSession)
+	e.robotSession.surveyRoom = ""
 	locationQuestion = locationQuestion && e.allowAutomaticObjectSearch
+	recalling := e.allowSurveyRecall && survey != nil
+	if recalling {
+		location, locationSerial, locationQuestion = survey.Query, survey.Serial, survey.Room == ""
+	}
 	if e.robotControlMode {
 		defer e.robotSession.rememberRestriction(prompt)
 		subject := simplePhysicalObject(query)
@@ -162,6 +169,15 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		}
 	}
 	locationTool := "robot_find_object"
+	if recalling {
+		locationTool = "robot_status"
+	}
+	var recall *objectRecallQuestion
+	if recalling && survey.Room != "" {
+		recall = survey
+	} else if !recalling && e.robotControlMode && e.allowAutomaticObjectSearch {
+		recall = parseObjectRecall(prompt, e.robotSession)
+	}
 	var roomSurvey *robotFindWorkflow
 	var firstViewCount int
 	reconnected := false
@@ -309,6 +325,17 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 				return fmt.Errorf("stationary Go2 lookup requires %s under the current tool policy", locationTool)
 			}
 			forced = &ToolCall{Name: tool.Name, Arguments: encoded}
+		}
+		if recall != nil {
+			if recall.Query == "" {
+				return errors.New("which object should I look up in the saved sightings?")
+			}
+			args, _ := json.Marshal(recall)
+			tool, ok := byName["robot_recall_object"]
+			if !ok || validateArguments(tool, args) != nil {
+				return errors.New("saved Go2 sightings require the robot_recall_object tool on the connected gateway")
+			}
+			forced = &ToolCall{Name: tool.Name, Arguments: args}
 		}
 		if roomSurvey != nil && roomSurvey.queued != nil && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 			tool, ok := byName["robot_command"]
@@ -532,7 +559,9 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 					if roomSurvey != nil {
 						terminalAnswer = countScope.answer(location, firstViewCount) + " The look-around was declined."
 					}
-					if locationQuestion {
+					if recalling {
+						terminalAnswer = "Survey lookup was declined."
+					} else if locationQuestion {
 						terminalAnswer = "I could not check the current view because camera access was declined."
 					}
 					if followUp != nil && roomSurvey == nil {
@@ -576,8 +605,21 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 							terminalAnswer = "Go2 acknowledged Stop. The earlier command's outcome is unknown. You can request a new move."
 						}
 					}
-					if e.robotControlMode && toolErr == nil {
+					if (e.robotControlMode || e.allowSurveyRecall) && toolErr == nil {
 						e.robotSession.observe(call, output)
+					}
+					if recall != nil && call.Name == "robot_recall_object" && ctx.Err() == nil {
+						if toolErr != nil {
+							turnErr = toolErr
+						} else {
+							terminalAnswer, turnErr = recall.answer(output)
+							if turnErr == nil {
+								e.robotSession.target, e.robotSession.serial = recall.Query, output.RobotSerial
+								if recall.Survey {
+									e.robotSession.surveyRoom = recall.Room
+								}
+							}
+						}
 					}
 					if roomSurvey != nil && call.Name == "robot_command" && ctx.Err() == nil {
 						var args struct{ Action string }
@@ -594,13 +636,21 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 					}
 					if locationQuestion && ctx.Err() == nil {
 						switch {
-						case toolErr != nil && call.Name == "robot_find_object" && !reconnected && e.preferredDevice != "" && strings.HasPrefix(strings.TrimSpace(output.Text), "[NOT_CONNECTED]"):
+						case toolErr != nil && call.Name == locationTool && !reconnected && e.preferredDevice != "" && strings.HasPrefix(strings.TrimSpace(output.Text), "[NOT_CONNECTED]"):
 							locationTool = "device_connect"
 							reconnected = true
 						case toolErr != nil:
 							turnErr = toolErr
 						case call.Name == "device_connect":
 							locationTool = "robot_find_object"
+							if recalling {
+								locationTool = "robot_status"
+							}
+						case recalling:
+							terminalAnswer, turnErr = recalledSurveyAnswer(location, locationSerial, survey.positions, output)
+							if turnErr == nil {
+								e.robotSession.target, e.robotSession.serial = location, output.RobotSerial
+							}
 						default:
 							terminalAnswer, turnErr = stationaryLocationAnswer(location, locationSerial, output, countScope)
 							if turnErr == nil && countScope == roomCount && !stationaryInstruction.MatchString(prompt) && len(e.robotSession.restrictions) == 0 && recallErr == nil {

@@ -2199,5 +2199,92 @@
         "localize_active"
       ]
     }
+  },
+  {
+    "id": "distinct_chairs_and_recall",
+    "description": "Three visible chairs across six headings, then two stationary historical questions after the scan.",
+    "initial": {
+      "connected": true,
+      "aligned": true,
+      "clear_floor": true,
+      "survey_counts": [
+        2,
+        1,
+        0,
+        1,
+        0,
+        0
+      ],
+      "survey_positions": [
+        [
+          2,
+          0
+        ],
+        [
+          0,
+          -2
+        ],
+        [
+          -2,
+          0
+        ]
+      ]
+    },
+    "turns": [
+      {
+        "prompt": "How many chairs in this room?",
+        "script": [
+          {
+            "text": "The whole room has four chairs."
+          }
+        ],
+        "camera_checks": 1,
+        "answer_contains": [
+          "3 distinct chairs",
+          "6 survey headings",
+          "may be hidden"
+        ]
+      },
+      {
+        "prompt": "How many did you see last time?",
+        "script": [
+          {
+            "text": "I should go look again."
+          }
+        ],
+        "camera_checks": 0,
+        "answer_contains": [
+          "2026-11-28T09:10:00Z",
+          "3 distinct chairs"
+        ]
+      },
+      {
+        "prompt": "Where did you last see them?",
+        "script": [
+          {
+            "text": "They are here now."
+          }
+        ],
+        "camera_checks": 0,
+        "answer_contains": [
+          "Chair 2",
+          "90\u00b0 left",
+          "2026-11-28T09:10:00Z"
+        ]
+      }
+    ],
+    "expect": {
+      "max_dispatches": 1,
+      "required_tools": [
+        "robot_find_object",
+        "robot_status"
+      ],
+      "required_actions": [
+        "count_active"
+      ],
+      "query_words": [
+        "chair"
+      ]
+    }
   }
 ]

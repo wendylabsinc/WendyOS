@@ -52,6 +52,20 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		respond(w, nil, err)
 		return
 	}
+	if q.Action == "recall_survey" {
+		if s.Store == nil {
+			respond(w, nil, errors.New("saved room store unavailable"))
+			return
+		}
+		result, err := s.Store.recallSurvey(q.Query, q.Destination)
+		respond(w, result, err)
+		return
+	}
+	if q.Action == "recall_object" {
+		result, err := s.Store.recallObject(q.Serial, q.Query, q.Destination)
+		respond(w, result, err)
+		return
+	}
 	if q.Action == "connect" {
 		setupContext, done := s.beginCommandSetup(r.Context(), q.Serial)
 		defer done()
@@ -120,6 +134,11 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	}
 	state := session.robot.Status()
 	if q.Action == "status" {
+		if q.Query != "" {
+			out, err := s.surveyStatus(session, state, q.Query)
+			respond(w, out, err)
+			return
+		}
 		out := robotSearchStatus(session)
 		places := map[string]RoomObject{}
 		if state.Frame != "" {
@@ -334,7 +353,17 @@ func validateRobotCommand(q robotCommandRequest) error {
 		return errors.New("invalid robot serial")
 	}
 	switch q.Action {
-	case "connect", "status":
+	case "recall_object", "recall_survey":
+		if normalizeObject(q.Query, 160) == "" || len(q.Query) > 160 || strings.ContainsFunc(q.Query, unicode.IsControl) || len(q.Destination) > 80 || strings.ContainsFunc(q.Destination, unicode.IsControl) {
+			return errors.New("provide an object description and an optional saved room name")
+		}
+		return nil
+	case "status":
+		if len(q.Query) > 160 || strings.ContainsFunc(q.Query, unicode.IsControl) {
+			return errors.New("invalid survey query")
+		}
+		return nil
+	case "connect":
 		return nil
 	case "map_room", "stop", "turn", "forward", "backward", "go_to", "remember", "go_to_object", "receipt", "localize", "localize_active", "find_active", "count_active":
 	default:
