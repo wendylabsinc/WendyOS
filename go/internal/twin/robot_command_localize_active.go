@@ -185,7 +185,7 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 	session.searchTurns, session.searchMoves = 0, 0
 	session.searchCancel = cancelOwner
 	session.searchMu.Unlock()
-	initial := twinrobot.CommandResult{State: "running", Message: "Movement-assisted localization started: matching current observations, then bounded turns and nearby viewpoints as needed. Limit five minutes, at most six turns and three viewpoint moves. Stop cancels it; a running receipt is not confirmed alignment.", Snapshot: session.robot.Status()}
+	initial := twinrobot.CommandResult{State: "running", Message: "Movement-assisted localization started: matching current observations, then bounded turns and nearby viewpoints as needed. Go2 checks new headings for up to five minutes and may start up to three viewpoint moves. Stop cancels it; a running receipt is not confirmed alignment.", Snapshot: session.robot.Status()}
 	launch := func() {
 		// Disarm synchronously before the HTTP handler returns and its context is
 		// normally canceled. A canceled unacknowledged start never launches motion.

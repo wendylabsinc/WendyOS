@@ -174,11 +174,15 @@ func (v visionModel) inspect(ctx context.Context, jpeg []byte, prompt, field str
 			Content string `json:"content"`
 		} `json:"message"`
 	}
+	message := map[string]any{"role": "user", "content": prompt}
+	if len(jpeg) > 0 {
+		message["images"] = [][]byte{jpeg}
+	}
 	// Match local chat's runner shape: changing num_ctx reloads the single
 	// resident model between tool selection, object detection, and the reply.
 	err := v.call(ctx, "POST", "/api/chat", map[string]any{"model": v.model, "stream": false, "format": schema, "think": false, "keep_alive": "1h",
 		"options":  map[string]any{"temperature": 0, "num_predict": 300, "num_ctx": 32768},
-		"messages": []map[string]any{{"role": "user", "content": prompt, "images": [][]byte{jpeg}}}}, &reply)
+		"messages": []map[string]any{message}}, &reply)
 	if err != nil {
 		return "", err
 	}

@@ -83,16 +83,33 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 				case "/api/chat":
 					var body struct {
 						Messages []struct {
-							Images [][]byte `json:"images"`
+							Content string
+							Images  [][]byte `json:"images"`
 						} `json:"messages"`
 					}
 					json.NewDecoder(r.Body).Decode(&body)
-					if len(body.Messages) != 1 || len(body.Messages[0].Images) != 1 || !bytes.Equal(body.Messages[0].Images[0], jpegBytes.Bytes()) {
-						t.Fatal("wrong camera image")
+					if len(body.Messages) != 1 {
+						t.Fatal("wrong number of messages")
 					}
+					msg := body.Messages[0]
 					content := `{"objects":[{"box":[100,100,500,800]}]}`
-					if absent {
-						content = `{"objects":[]}`
+					if strings.Contains(msg.Content, "Compare each observed description") {
+						if len(msg.Images) != 0 {
+							t.Fatal("comparison received image")
+						}
+						content = `{"matches":[true]}`
+					} else {
+						if len(msg.Images) != 1 || !bytes.Equal(msg.Images[0], jpegBytes.Bytes()) {
+							t.Fatal("wrong camera image")
+						}
+						if strings.Contains(msg.Content, "Identify the physical object") {
+							if strings.Contains(strings.ToLower(msg.Content), "chair") {
+								t.Fatal("verification leaked the requested label")
+							}
+							content = `{"descriptions":["blue chair with a back and legs"]}`
+						} else if absent {
+							content = `{"objects":[]}`
+						}
 					}
 					output := map[string]any{"done": true, "message": map[string]string{"content": content}}
 					if mode == "model-error" {
@@ -135,7 +152,7 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
-			if result.Seen == absent || result.Navigable != (mode == "grounded") || calls != 3 {
+			if result.Seen == absent || result.Navigable != (mode == "grounded") || (absent && calls != 3) || (!absent && calls != 5) {
 				t.Fatalf("%+v calls%d", result, calls)
 			}
 			if result.LocalizationAvailable != (mode == "no-match" || mode == "no-observer-absent") {

@@ -47,6 +47,9 @@ func (f *findFixture) Status() twinrobot.SiteRobotSnapshot {
 	return state
 }
 func (f *findFixture) Stop(sequence uint64) { f.mu.Lock(); f.stopped = sequence; f.mu.Unlock() }
+func (f *findFixture) SurfaceDestination(sequence uint64, frame string, x, z, height float64, move bool) error {
+	return f.Destination(sequence, frame, x, z, move)
+}
 func (f *findFixture) Destination(_ uint64, _ string, x, z float64, move bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

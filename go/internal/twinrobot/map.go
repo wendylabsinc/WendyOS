@@ -1,9 +1,26 @@
 package twinrobot
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
+
+// Keep the vertical transform fixed as Go2 walks between elevations.
+func (r *SiteRobot) captureAlignedFloor(now time.Time) {
+	r.alignedFloor = nil
+	if len(r.observed.Grid.Floor) > 0 && r.observed.Ready(now) == nil {
+		z := r.observed.FloorHeight
+		r.alignedFloor = &z
+	}
+}
+
+func (r *SiteRobot) roomHeight(z float64) float64 {
+	if r.alignedFloor != nil {
+		return r.floorY + z - *r.alignedFloor
+	}
+	return r.floorY + z - r.observed.FloorHeight
+}
 
 // MappingSample does not renew the operator's motion lease. Returns Y-up room
 // points only after alignment and fresh observations. Historical points never
@@ -11,17 +28,19 @@ import (
 func (r *SiteRobot) MappingSample() (string, uint64, []sitenav.Vertex) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.ctx.Err() != nil || r.frame == "" || r.observed.SurfaceReady(time.Now()) != nil {
+	now := time.Now()
+	rampReady := r.observed.Grid.HasRamp() && r.observed.Ready(now) == nil
+	if r.closed || r.ctx.Err() != nil || r.frame == "" || (!rampReady && r.observed.SurfaceReady(now) != nil) {
 		return "", 0, nil
 	}
 	points := make([]sitenav.Vertex, 0, len(r.observed.Surfaces.Surfaces))
 	for _, s := range r.observed.Surfaces.Surfaces {
 		p := r.alignment.ToSite(sitenav.Point{X: s.Position.X, Y: s.Position.Y})
-		points = append(points, sitenav.Vertex{X: p.X, Y: s.Position.Z - r.observed.FloorHeight + r.floorY, Z: -p.Y})
+		points = append(points, sitenav.Vertex{X: p.X, Y: r.roomHeight(s.Position.Z), Z: -p.Y})
 	}
 	for _, v := range r.observed.LocalNavigationSamples {
 		p := r.alignment.ToSite(sitenav.Point{X: v.X, Y: v.Y})
-		points = append(points, sitenav.Vertex{X: p.X, Y: v.Z - r.observed.FloorHeight + r.floorY, Z: -p.Y})
+		points = append(points, sitenav.Vertex{X: p.X, Y: r.roomHeight(v.Z), Z: -p.Y})
 	}
 	return r.frame, uint64(r.observed.CloudReceived.UnixNano()), points
 }

@@ -29,6 +29,10 @@ func requestedObjectGoal(prompt string) (string, bool) {
 		text = strings.TrimSpace(text[len("do it,"):])
 		lower = strings.ToLower(text)
 	}
+	if strings.HasPrefix(lower, "yeah search for ") {
+		text = strings.TrimSpace(text[len("yeah "):])
+		lower = strings.ToLower(text)
+	}
 	if strings.HasPrefix(lower, "please ") {
 		text = strings.TrimSpace(text[7:])
 		lower = strings.ToLower(text)
@@ -82,7 +86,7 @@ func simplePhysicalObject(query string) string {
 		return ""
 	}
 	switch words[len(words)-1] {
-	case "chair", "door", "table", "sofa", "couch", "desk", "bin", "can", "box", "bottle", "cup", "mug", "bag", "backpack", "cabinet", "shelf", "plant", "window", "stool", "bench", "book", "keyboard", "monitor", "laptop", "screwdriver", "person", "human", "case":
+	case "chair", "door", "table", "sofa", "couch", "desk", "bike", "bicycle", "bin", "bins", "can", "cans", "box", "bottle", "cup", "mug", "bag", "backpack", "cabinet", "shelf", "plant", "window", "stool", "bench", "book", "keyboard", "monitor", "laptop", "screwdriver", "person", "human", "case":
 	default:
 		return ""
 	}

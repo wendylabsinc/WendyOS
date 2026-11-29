@@ -25,6 +25,7 @@ func (r *SiteRobot) ResetLocalization(sequence uint64, frame string) error {
 	r.alignment = sitenav.Alignment{}
 	r.frame = ""
 	r.floorY = 0
+	r.alignedFloor = nil
 	r.localizations = nil
 	r.localizationSequence = 0
 	r.roomTracking = nil

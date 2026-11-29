@@ -18,21 +18,22 @@ const groundingModel = "grounding-dino-tiny+sam3"
 
 type go2ObjectVision struct {
 	activeObjectVision
-	source, model string
+	source, model  string
+	verifierClient *http.Client
 }
 
 func selectGo2ObjectVision(ctx context.Context, client *http.Client, preferred, socket string) (go2ObjectVision, error) {
 	if preferred == "" || preferred == groundingModel {
 		_, err := os.Stat(socket)
 		if err == nil {
-			return go2ObjectVision{gatewayGrounding{socket, client}, "go2_onboard_camera_dino_sam3", groundingModel}, nil
+			return go2ObjectVision{gatewayGrounding{socket, client}, "go2_onboard_camera_dino_sam3", groundingModel, client}, nil
 		}
 		if preferred == groundingModel || !errors.Is(err, os.ErrNotExist) {
 			return go2ObjectVision{}, fmt.Errorf("Go2 object detector unavailable: %w", err)
 		}
 	}
 	model, err := selectVisionModel(ctx, client, 11434, preferred)
-	return go2ObjectVision{model, "go2_onboard_camera_local_ollama", model.model}, err
+	return go2ObjectVision{model, "go2_onboard_camera_local_ollama", model.model, client}, err
 }
 
 type gatewayGrounding struct {

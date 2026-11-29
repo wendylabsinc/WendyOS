@@ -31,21 +31,24 @@ var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoin
 var errSettledClearance = errors.New("Discovery stopped after turning")
 
 type discoveryMove struct {
-	measurement              *SearchTurnMeasurement
-	origin, target           sitenav.Point
-	yaw, progress            float64
-	progressAt               time.Time
-	epoch                    uint64
-	relative                 bool
-	backtrack, sentForward   bool
-	turning                  bool
-	turnSpeed                float64
-	startYaw, turnDirection  float64
-	turnStopping, turnPulse  bool
-	turnStopAt, turnSampleAt time.Time
-	turnSampleYaw            float64
-	turnSamplePosition       sitenav.Point
-	turnDrift                float64 // peak displacement after aborting a viewpoint turn
+	nextView                    *sitenav.Point // final viewpoint after an intermediate stop
+	waitingAtBend               bool
+	checkArrival                bool
+	measurement                 *SearchTurnMeasurement
+	origin, target              sitenav.Point
+	yaw, progress               float64
+	progressAt, progressCapture time.Time
+	epoch                       uint64
+	relative                    bool
+	backtrack, sentForward      bool
+	turning                     bool
+	turnSpeed                   float64
+	startYaw, turnDirection     float64
+	turnStopping, turnPulse     bool
+	turnStopAt, turnSampleAt    time.Time
+	turnSampleYaw               float64
+	turnSamplePosition          sitenav.Point
+	turnDrift                   float64 // peak displacement after aborting a viewpoint turn
 }
 
 type discoveryHistory struct {
@@ -139,7 +142,6 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 // Use the same swept-body geometry as waypoint navigation, without requiring a
 // site alignment or permitting the general unobserved-floor navigation policy.
 func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64, sighting *sitenav.Point, trace *ViewpointDecision) (*discoveryMove, error) {
-	var lastErr error
 	// Prefer the smallest clear turn. A viewpoint between the 30-degree
 	// headings can avoid accumulating drift during a longer rotation.
 	angles := []float64{0}
@@ -153,6 +155,40 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 			return math.Abs(math.Remainder(angles[i]-bearing, 2*math.Pi)) < math.Abs(math.Remainder(angles[j]-bearing, 2*math.Pi))
 		})
 	}
+	// Keep the original single-leg choice when a live scan covers only the
+	// departure. Prefer a route with measured braking room through arrival.
+	planner := discoveryPlanner{grid: grid, history: history, turnSpeed: turnSpeed, sighting: sighting}
+	direct, err := planner.straightView(pose, angles, []float64{discoveryDistance, .6, .3}, trace)
+	if direct != nil && direct.checkArrival {
+		return direct, nil
+	}
+	if sighting == nil {
+		if move := planner.viaBend(pose, angles); move != nil {
+			trace.candidate(move.yaw-pose.Yaw, move.origin.Distance(move.target), "selected bend", sitenav.ClearanceCells{})
+			return move, nil
+		}
+	}
+	if direct != nil {
+		trace.candidate(direct.yaw-pose.Yaw, direct.origin.Distance(direct.target), "selected", sitenav.ClearanceCells{})
+	}
+	return direct, err
+}
+
+type discoveryPlanner struct {
+	grid      sitenav.Grid
+	history   discoveryHistory
+	turnSpeed float64
+	sighting  *sitenav.Point
+}
+
+func (p discoveryPlanner) leg(pose sitenav.Pose, target sitenav.Point, angle float64) *discoveryMove {
+	return &discoveryMove{origin: pose.Position, target: target, startYaw: pose.Yaw, yaw: pose.Yaw + angle,
+		turning: angle != 0, turnSpeed: p.turnSpeed, turnDirection: math.Copysign(1, angle)}
+}
+
+func (p discoveryPlanner) straightView(pose sitenav.Pose, angles, distances []float64, trace *ViewpointDecision) (*discoveryMove, error) {
+	var lastErr error
+	var partial *discoveryMove
 	for _, angle := range angles {
 		yaw := pose.Yaw + angle
 		var cells sitenav.ClearanceCells
@@ -160,28 +196,28 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 		if trace != nil {
 			evidence = &cells
 		}
-		if angle != 0 && !grid.CheckTurnCells(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(turnSpeed), angle), discoveryMargin, evidence) {
+		if angle != 0 && !p.grid.CheckTurnCells(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(p.turnSpeed), angle), discoveryMargin, evidence) {
 			trace.candidate(angle, 0, "turn blocked", cells)
 			continue
 		}
-		for _, distance := range []float64{discoveryDistance, .6, .3} {
+		for _, distance := range distances {
 			target := sitenav.Point{X: pose.Position.X + math.Cos(yaw)*distance, Y: pose.Position.Y + math.Sin(yaw)*distance}
-			if sighting != nil && (target.Distance(*sighting) < .9 || target.Distance(*sighting) >= pose.Position.Distance(*sighting)) {
+			if p.sighting != nil && (target.Distance(*p.sighting) < .9 || target.Distance(*p.sighting) >= pose.Position.Distance(*p.sighting)) {
 				trace.candidate(angle, distance, "outside sighting approach", cells)
 				continue
 			}
-			if history.blockedApproach.enters(pose.Position, target) {
+			if p.history.blockedApproach.enters(pose.Position, target) {
 				lastErr = errors.New("the next viewpoint returns to the blocked approach")
 				trace.candidate(angle, distance, lastErr.Error(), cells)
 				continue
 			}
-			if target.Distance(history.visited[0]) > 1.3 {
+			if target.Distance(p.history.visited[0]) > 1.3 {
 				lastErr = errors.New("the next viewpoint would exceed the 1.3 m discovery radius")
 				trace.candidate(angle, distance, lastErr.Error(), cells)
 				continue
 			}
 			visited := false
-			for _, previous := range history.visited {
+			for _, previous := range p.history.visited {
 				visited = visited || target.Distance(previous) < .25
 			}
 			if visited {
@@ -190,15 +226,27 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 				continue
 			}
 			cells = sitenav.ClearanceCells{}
-			if err := discoveryLegClearance(grid, pose, target, yaw, discoverySpeed, sitenav.Departure{Position: pose.Position, Yaw: yaw}, evidence); err != nil {
+			if err := discoveryLegClearance(p.grid, pose, target, yaw, discoverySpeed, sitenav.Departure{Position: pose.Position, Yaw: yaw}, evidence); err != nil {
 				trace.candidate(angle, distance, err.Error(), cells)
 				lastErr = err
 				continue
 			}
+			move := p.leg(pose, target, angle)
+			if !discoveryArrivalClear(p.grid, pose.Position, target, yaw, &cells) {
+				trace.candidate(angle, distance, "limited stopping room near arrival", cells)
+				lastErr = errors.New("insufficient stopping room near the viewpoint")
+				if cells.Occupied == nil && partial == nil {
+					partial = move
+				}
+				continue
+			}
+			move.checkArrival = true
 			trace.candidate(angle, distance, "selected", cells)
-			return &discoveryMove{origin: pose.Position, target: target, yaw: yaw, turning: angle != 0, turnSpeed: turnSpeed,
-				startYaw: pose.Yaw, turnDirection: math.Copysign(1, angle)}, nil
+			return move, nil
 		}
+	}
+	if partial != nil {
+		return partial, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no nearby viewpoint has room for Go2's footprint and turn")
@@ -244,7 +292,7 @@ func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.
 	// Check the target and the stopping horizon from the current pose. Repeat
 	// before every command, as waypoint navigation does; do not add another
 	// full stopping distance beyond a viewpoint we may never need to reach.
-	horizon := math.Abs(speed)*.5 + speed*speed + .05
+	horizon := discoveryStoppingDistance(speed)
 	distance := math.Copysign(math.Max(start.Distance(target), horizon), speed)
 	end := sitenav.Point{X: start.X + math.Cos(yaw)*distance, Y: start.Y + math.Sin(yaw)*distance}
 	if !start.Valid() || !end.Valid() || math.IsNaN(yaw) || math.IsInf(yaw, 0) {
@@ -289,6 +337,10 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
+	if move.waitingAtBend {
+		r.stepDiscoveryBendLocked(now)
+		return
+	}
 	if move.turning {
 		r.stepDiscoveryTurnLocked(now)
 		return
@@ -321,7 +373,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
-	if r.stopForDiscoveryStallLocked(now, progress, distance) {
+	if r.stopForDiscoveryStallLocked(now, progress, distance, false) {
 		return
 	}
 	grid := r.observed.Grid.WithDeparture(r.departure)
@@ -334,6 +386,20 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 			r.stopForReplanLocked()
 			return
 		}
+	}
+	if arrived && move.nextView != nil {
+		if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
+			r.message = siteCommandFailure("Discovery waypoint stop", err)
+			r.stopLocked()
+			return
+		}
+		move.waitingAtBend = true
+		move.turnStopAt = time.Now()
+		if now.After(move.turnStopAt) {
+			move.turnStopAt = now
+		}
+		move.turnSampleAt = time.Time{}
+		return
 	}
 	if arrived || move.backtrack && progress >= .05 && backtrackTurnRoom(grid, p.Position, p.Yaw) {
 		r.discoveryState = 2
@@ -366,16 +432,34 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 // Credit measured progress toward the goal before checking the stall deadline.
 // Braking and settling can produce the latest useful yaw measurement. Resending
 // a command, replaying a pose or rocking across the same angle cannot buy time.
-func (r *SiteRobot) stopForDiscoveryStallLocked(now time.Time, progress, target float64) bool {
+func (r *SiteRobot) stopForDiscoveryStallLocked(now time.Time, progress, target float64, settled bool) bool {
 	move, pose := r.discoveryMove, r.observed.Pose
 	measured := math.Min(progress, target)
 	afterStop := !move.turnStopping || (pose.Captured.After(move.turnStopAt) && pose.Received.After(move.turnStopAt))
-	if afterStop && pose.Captured.After(move.progressAt) && !pose.Captured.After(now) && measured-move.progress >= .025 {
-		move.progress, move.progressAt = measured, pose.Captured
+	// Ready accepts small clock skew. Use capture time for sample ordering
+	// and never let a future stamp extend the local watchdog.
+	if afterStop && pose.Captured.After(move.progressAt) && pose.Captured.After(move.progressCapture) && sitenav.Fresh(pose.Captured, now) && measured-move.progress >= .025 {
+		move.progress, move.progressCapture, move.progressAt = measured, pose.Captured, pose.Captured
+		if move.progressAt.After(now) {
+			move.progressAt = now
+		}
 	}
 	stalled := now.Sub(move.progressAt)
 	if stalled <= 2*time.Second {
 		return false
+	}
+	if move.turnStopping && move.progress >= .025 {
+		if settled {
+			r.message = "Viewpoint turn stopped short. Replanning from the measured stationary pose."
+			move.turnDrift = 0
+			r.stopForReplanLocked()
+			return true
+		}
+		// The turn already received STOP. Wait only for stationary evidence,
+		// bounded from that acknowledgment, without sending another MOVE.
+		if now.Sub(move.turnStopAt) <= 2*time.Second {
+			return true
+		}
 	}
 	operation := move.operation()
 	phase := fmt.Sprintf("advancing, forward progress %.3f/%.3f m", progress, target)
@@ -428,20 +512,12 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
-	if r.stopForDiscoveryStallLocked(now, progress, angle) {
+	settled := move.turnStopping && move.settledAfterStop(pose)
+	if r.stopForDiscoveryStallLocked(now, progress, angle, settled) {
 		return
 	}
 	if move.turnStopping {
-		// An acknowledged STOP is not proof of settled pose. Require distinct
-		// post-STOP captures with little movement before selecting a forward path.
-		if !pose.Captured.After(move.turnStopAt) || !pose.Received.After(move.turnStopAt) || !pose.Captured.After(move.turnSampleAt) {
-			return
-		}
-		if move.turnSampleAt.IsZero() || math.Abs(math.Remainder(pose.Yaw-move.turnSampleYaw, 2*math.Pi)) > .015 || pose.Position.Distance(move.turnSamplePosition) > .01 {
-			move.turnSampleAt, move.turnSampleYaw, move.turnSamplePosition = pose.Captured, pose.Yaw, pose.Position
-			return
-		}
-		if pose.Captured.Sub(move.turnSampleAt) < 100*time.Millisecond {
+		if !settled {
 			return
 		}
 		if move.turnDrift > 0 {
@@ -504,6 +580,19 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 	}
 }
 
+// Require two distinct captures after the acknowledged STOP with a stable
+// position and yaw before replanning or starting the forward leg.
+func (move *discoveryMove) settledAfterStop(pose sitenav.Pose) bool {
+	if !pose.Captured.After(move.turnStopAt) || !pose.Received.After(move.turnStopAt) || !pose.Captured.After(move.turnSampleAt) {
+		return false
+	}
+	if move.turnSampleAt.IsZero() || math.Abs(math.Remainder(pose.Yaw-move.turnSampleYaw, 2*math.Pi)) > .015 || pose.Position.Distance(move.turnSamplePosition) > .01 {
+		move.turnSampleAt, move.turnSampleYaw, move.turnSamplePosition = pose.Captured, pose.Yaw, pose.Position
+		return false
+	}
+	return pose.Captured.Sub(move.turnSampleAt) >= 100*time.Millisecond
+}
+
 // Revalidate the straight leg from the measured stationary pose. Only commit
 // the new heading and endpoints once every constraint on the viewpoint holds.
 func (r *SiteRobot) startSettledDiscoveryLegLocked(now time.Time) error {
@@ -518,12 +607,16 @@ func (r *SiteRobot) startSettledDiscoveryLegLocked(now time.Time) error {
 		return errors.New("Discovery stopped: the settled heading returns to the blocked approach.")
 	}
 	for _, previous := range visited {
-		if target.Distance(previous) < .25 {
+		if move.nextView == nil && target.Distance(previous) < .25 {
 			return errors.New("Discovery stopped: the settled turn does not reach a separated viewpoint.")
 		}
 	}
-	if err := discoveryClearanceError(r.observed.Grid.WithDeparture(r.departure), pose.Position, target, pose.Yaw); err != nil {
+	grid := r.observed.Grid.WithDeparture(r.departure)
+	if err := discoveryClearanceError(grid, pose.Position, target, pose.Yaw); err != nil {
 		return fmt.Errorf("%w: %w", errSettledClearance, err)
+	}
+	if move.checkArrival && !discoveryArrivalClear(grid, pose.Position, target, pose.Yaw, nil) {
+		return fmt.Errorf("%w: insufficient stopping room near the waypoint", errSettledClearance)
 	}
 	move.origin, move.target, move.yaw = pose.Position, target, pose.Yaw
 	if m := move.measurement; m != nil {

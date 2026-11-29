@@ -2,6 +2,7 @@ package twin
 
 import (
 	"context"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,17 +14,23 @@ import (
 func TestLocalizationCameraCoversLaterViews(t *testing.T) {
 	type view struct{ turns, moves int }
 	for _, tc := range []struct {
-		name       string
-		mayMove    bool
-		recognizes func(view) bool
+		name        string
+		mayMove     bool
+		lookDegrees int
+		recognizes  func(view) bool
 	}{
-		{"second translated view", true, func(v view) bool { return v.moves == 2 && v.turns == 2 }},
-		{"distinct later heading", false, func(v view) bool { return v.turns >= 4 }},
-		{"ambiguous at every heading", false, nil},
+		{"second translated view", true, 60, func(v view) bool { return v.moves == 2 && v.turns == 2 }},
+		{"distinct later heading", false, 60, func(v view) bool { return v.turns >= 4 }},
+		{"shortened looks", false, 15, func(v view) bool { return v.turns >= 10 }},
+		{"ambiguous at every heading", false, 60, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				robot := &searchRobot{ready: true, discoveryBlocked: !tc.mayMove, discoveryAllowedTurns: map[int]bool{0: true, 2: true}}
+				robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+					state.Odometry.Yaw = float64(-robot.turns*tc.lookDegrees) * math.Pi / 180
+					return state
+				}
 				session := &robotSession{robot: robot, searchRoot: 1}
 				robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
 					report := twinrobot.SiteFusionReport{Message: "Several room positions still fit.", Tracking: sitenav.TrackingResult{

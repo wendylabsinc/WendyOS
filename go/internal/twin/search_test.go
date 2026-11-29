@@ -321,37 +321,75 @@ func TestDiscoveryCannotRecoverAfterControlLostDuringWait(t *testing.T) {
 	}
 }
 
-func TestDiscoveryRecoversAcknowledgedTransientMotionAbort(t *testing.T) {
-	t.Parallel()
-	robot := &searchRobot{ready: true, matchAfter: -1}
-	var abortedAt time.Time
-	robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
-		if robot.moves == 1 {
-			if abortedAt.IsZero() {
-				abortedAt = time.Now()
+func TestDiscoveryRetriesAbortedMovesFromDifferentViews(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, matchAfter: -1}
+		var moveTurns []int
+		robot.discoveryHook = func(int) error {
+			moveTurns = append(moveTurns, robot.turns)
+			return nil
+		}
+		var abortedAt time.Time
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			// Small look turns must add up to a distinct view before retrying.
+			state.Odometry.Yaw = float64(robot.turns) * 5 * math.Pi / 180
+			if robot.moves > 0 && robot.moves < 3 {
+				if abortedAt.IsZero() {
+					abortedAt = time.Now()
+				}
+				state.DiscoveryState = 3
+				state.MotionRecoveryAllowed = true
+				state.Message = "Discovery stopped: floor observations changed."
 			}
-			state.DiscoveryState = 3
-			state.MotionRecoveryAllowed = true
-			state.Message = "Discovery stopped: floor observations changed."
+			return state
 		}
-		return state
-	}
-	robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
-		if robot.moves == 2 {
-			return twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: 1}}}, nil
+		robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+			if robot.moves == 3 {
+				return twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: 1}}}, nil
+			}
+			return twinrobot.SiteFusionReport{Message: "Need a new viewpoint"}, nil
 		}
-		return twinrobot.SiteFusionReport{Message: "Need a new viewpoint"}, nil
-	}
-	session := &robotSession{robot: robot, searchRoot: 1000000}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	(&Server{}).search(ctx, cancel, session, 1000000, twinrobot.SiteFusionRequest{Explore: true})
-	if session.searchState != "complete" || robot.turns != 0 || robot.moves != 2 || len(robot.visuals) != 3 || robot.stopped != 0 {
-		t.Fatalf("transient abort did not recover: state=%s turns=%d moves=%d matches=%d", session.searchState, robot.turns, robot.moves, len(robot.visuals))
-	}
-	if robot.matchTimes[1].Sub(abortedAt) < 2*time.Second {
-		t.Fatal("motion recovery skipped the settle delay")
-	}
+		session := &robotSession{robot: robot, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+		if session.searchState != "complete" || !slices.Equal(moveTurns, []int{0, 3, 6}) || robot.stopped != 0 {
+			t.Fatalf("state=%s move starts after look turns %v stop=%d", session.searchState, moveTurns, robot.stopped)
+		}
+		if robot.matchTimes[1].Sub(abortedAt) < 2*time.Second {
+			t.Fatal("motion recovery skipped the settle delay")
+		}
+	})
+}
+
+type searchRobotWithoutTurnClearance struct{ *searchRobot }
+
+func (r *searchRobotWithoutTurnClearance) Look(_ uint64, direction int) error {
+	r.directions = append(r.directions, direction)
+	return twinrobot.ErrDiscoveryBlocked
+}
+
+func TestDiscoveryRetriesOnFreshFloorWhenBothLookDirectionsBlocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, matchAfter: -1}
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			if robot.moves == 1 {
+				state.DiscoveryState, state.MotionRecoveryAllowed = 3, true
+			}
+			return state
+		}
+		robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+			if robot.moves == 2 {
+				return twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: 1}}}, nil
+			}
+			return twinrobot.SiteFusionReport{}, nil
+		}
+		session := &robotSession{robot: &searchRobotWithoutTurnClearance{robot}, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+		if session.searchState != "complete" || !slices.Equal(robot.directions, []int{0}) || robot.moves != 2 {
+			t.Fatalf("state=%s looks=%v move starts=%d", session.searchState, robot.directions, robot.moves)
+		}
+	})
 }
 
 func TestDiscoveryUsesRemainingTurnsAfterTranslationLimit(t *testing.T) {
@@ -622,4 +660,43 @@ func TestLocalizationUsesNewlyClearPathAfterInterruptedTurnBudget(t *testing.T) 
 			t.Fatalf("state %s, %d turns, %d moves", session.searchState, robot.turns, robot.moves)
 		}
 	})
+}
+
+// After four short looks, the Go2 on hardware started a fifth turn but
+// measured only one degree before its clearance check stopped the turn.
+func TestLocalizationContinuesAfterFiveShortLooks(t *testing.T) {
+	for _, match := range []bool{true, false} {
+		t.Run(fmt.Sprint(match), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				robot := &searchRobot{ready: true, matchAfter: -1, discoveryBlocked: true}
+				robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+					degrees := 150 + robot.turns*15
+					if robot.turns >= 5 {
+						degrees -= 16 // The fifth turn moved -1 degree.
+					}
+					state.Odometry.Yaw = math.Remainder(float64(degrees)*math.Pi/180, 2*math.Pi)
+					if robot.turns == 5 {
+						state.LookState, state.MotionRecoveryAllowed = 3, true
+					}
+					return state
+				}
+				session := &robotSession{robot: robot, searchRoot: 1}
+				if match {
+					robot.matchAfter = 9
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+				(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+				if match {
+					if session.searchState != "complete" || robot.turns != 9 {
+						t.Fatalf("missed the later match: state=%s turns=%d", session.searchState, robot.turns)
+					}
+				} else if session.searchState != "failed" || robot.turns != 21 || robot.stopped == 0 {
+					t.Fatalf("did not stop after the measured sweep: state=%s turns=%d", session.searchState, robot.turns)
+				}
+				if robot.moves != 0 {
+					t.Fatalf("started %d moves despite blocked floor", robot.moves)
+				}
+			})
+		})
+	}
 }

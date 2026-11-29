@@ -33,7 +33,7 @@ func TestGo2GroundingSelectionAndMaskBoxes(t *testing.T) {
 	if err != nil || model.model != groundingModel || model.source != "go2_onboard_camera_dino_sam3" {
 		t.Fatalf("default detector: %+v, %v", model, err)
 	}
-	_, seen, err := model.locate(context.Background(), []byte("current frame"), "The Blue Chair")
+	_, seen, err := model.activeObjectVision.locate(context.Background(), []byte("current frame"), "The Blue Chair")
 	var multi multipleObjectMatches
 	if seen || !errors.As(err, &multi) || len(multi) != 2 || multi[1][0] != .7 {
 		t.Fatalf("ambiguous detection: %v %v %v", seen, multi, err)

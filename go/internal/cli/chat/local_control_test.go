@@ -309,7 +309,7 @@ func TestMovementLocalizationPromptPolicy(t *testing.T) {
 					t.Fatalf("movement prerequisite policy lost %q", required)
 				}
 			}
-			for _, guard := range []string{"five minutes", "six turns", "three nearby moves", "unknown outcome", "visual", "replay rejected movement"} {
+			for _, guard := range []string{"five minutes", "guarded turns", "three nearby moves", "unknown outcome", "visual", "replay rejected movement"} {
 				if !strings.Contains(prompt, guard) {
 					t.Fatalf("movement prerequisite policy lost guard %q", guard)
 				}

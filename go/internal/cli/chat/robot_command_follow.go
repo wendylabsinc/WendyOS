@@ -65,13 +65,17 @@ func (t *robotCommandTools) ExecuteResult(ctx context.Context, call ToolCall) (r
 	if interval <= 0 {
 		interval = time.Second
 	}
+	motionNote := ""
+	if args.Action == "find_active" {
+		motionNote = " Go2 may turn and walk to check other views."
+	}
 	lastMessage, failures := "", 0
 	reportProgress := func(message string) {
 		if message == "" {
 			message = "Waiting for " + activity + " progress."
 		}
 		if message != lastMessage {
-			emitRobotProgress(ctx, call, message+" Esc cancels monitoring. Use Stop to end the robot search.")
+			emitRobotProgress(ctx, call, message+motionNote+" Esc cancels monitoring. Use Stop to end the robot search.")
 			lastMessage = message
 		}
 	}

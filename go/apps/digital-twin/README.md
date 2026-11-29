@@ -42,7 +42,7 @@ Linux has no references for that robot. Already present captures are not overwri
 captures stay removed. The client keeps only disposable render assets and node
 calibration locally. A service outage is shown as an error, not a new empty room.
 
-For Grounding DINO and SAM 3 object checks, sign in with `hf auth login` using an account approved for [Meta's SAM 3 checkpoint](https://huggingface.co/facebook/sam3). Run `go/apps/go2-perception/prepare.sh /tmp/go2-perception`, then `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. The twin uses the companion once ready and uses local Ollama on gateways without it.
+For Grounding DINO and SAM 3 object checks, sign in with `hf auth login` using an account approved for [Meta's SAM 3 checkpoint](https://huggingface.co/facebook/sam3). Run `go/apps/go2-perception/prepare.sh /tmp/go2-perception`, then `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. Go2 uses the companion or local Ollama to propose objects. Install a local Ollama vision model to verify sightings.
 
 ## Start with a robot
 
@@ -110,7 +110,7 @@ Linux retains observations after a UI disconnect, but background mapping and
 search status reads cannot renew the operator's motion lease. The existing
 600 ms operator watchdog and agent movement expiry remain in force. Restarting
 the service restores room geometry, not live robot handles, alignment or motion.
-Reconnect contributors explicitly. Localization reports turn attempts separately from new viewpoints measured by odometry. After a blocked turn it can try the other direction, within the five-minute limit of up to six turn attempts. When saved rooms share a name, use the room ID shown in the localization response.
+Reconnect contributors explicitly. Localization reports turn attempts separately from new viewpoints measured by odometry. With viewpoint moves enabled, Go2 keeps turning to cover new headings for up to five minutes. Five consecutive turns without a new viewpoint end the sweep. When saved rooms share a name, use the room ID shown in the localization response.
 Chat localization and object search request 10° to 60° turns at 1.0 rad/s. When a continuous turn lacks clearance, localization can request one 20° turn if a single movement command has room to brake. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
 
 Stationary chat localization uses LiDAR. For the latest movement-assisted chat search in the current observation session, read `GET /v1/robot/localization-diagnostics?serial=SERIAL` through the authenticated twin connection to inspect the requested and measured turns, LiDAR fits, camera matches and viewpoint decisions.
@@ -151,10 +151,11 @@ remembered location is a hint for the next search, never proof the object is sti
 there. Camera intrinsics are the built-in Go2 720p preset without distortion, and
 the camera height is a constant, so floor-based distances are approximate.
 
-Historical points and supported horizontal tiles are for rendering and selecting
-a destination. They never become navigation free space. Route clearance uses the
-robot's current floor and obstacle measurements. USDZ export remains available
-for captured rooms; point-only robot rooms do not masquerade as USDZ archives.
+Historical points and supported horizontal tiles let you select a destination.
+Go2 checks the route against current floor and obstacle measurements. Even in
+supervised mode, a ramp route needs measured ground across Go2's footprint.
+USDZ export remains available for captured rooms; point-only robot rooms do not
+masquerade as USDZ archives.
 
 ## Verification
 

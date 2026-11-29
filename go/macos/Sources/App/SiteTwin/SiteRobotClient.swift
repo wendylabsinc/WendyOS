@@ -144,7 +144,7 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
                 arrivalTiming: s.arrival_timing != 0, usingArrivalTiming: s.using_arrival_timing != 0,
                 timingUnavailable: s.timing_unavailable != 0, scanReady: s.scan_ready != 0, measurementsReady: s.measurements_ready != 0,
                 underBodyAllowance: s.under_body_allowance != 0, allowUnobservedFloor: s.allow_unobserved_floor != 0, x: s.x, z: s.z, yaw: s.yaw, floorY: s.floor_y, observationRevision: s.observation_revision, lookState: Int(s.look_state), lookDirection: s.look_direction,
-                route: UnsafeBufferPointer(start: s.route, count: s.route_count).map { SitePoint(x: $0.x, y: s.floor_y, z: $0.z) },
+                route: UnsafeBufferPointer(start: s.route, count: s.route_count).map { SitePoint(x: $0.x, y: $0.y, z: $0.z) },
                 joints: Array(UnsafeBufferPointer(start: s.joints, count: s.joint_count)),
                 hazards: UnsafeBufferPointer(start: s.hazards, count: s.hazard_count).map {
                     SiteRobotHazard(position: SitePoint(x: $0.x, y: s.floor_y, z: $0.z), size: $0.size, yaw: $0.yaw, drop: $0.drop != 0)
@@ -177,7 +177,15 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
         try await perform { try GoClient.withCString(frame) { try GoClient.finish(WDSiteRobotAlign(handle, sequence, $0, position.x, position.z, position.y, yaw)) } }
     }
     func destination(_ handle: UInt64, sequence: UInt64, frame: String, point: SitePoint, move: Bool) async throws {
-        try await perform { try GoClient.withCString(frame) { try GoClient.finish(WDSiteRobotDestination(handle, sequence, $0, point.x, point.z, move ? 1 : 0)) } }
+        struct Command: Encodable {
+            var Operation = "surface-destination"
+            var Sequence: UInt64
+            var Frame: String
+            var X, Z, Floor: Double
+            var Enabled: Bool
+        }
+        let command = Command(Sequence: sequence, Frame: frame, X: point.x, Z: point.z, Floor: point.y, Enabled: move)
+        let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(command))
     }
     func look(_ handle: UInt64, sequence: UInt64, direction: Int32) async throws {
         try await perform { try GoClient.finish(WDSiteRobotLook(handle, sequence, direction)) }

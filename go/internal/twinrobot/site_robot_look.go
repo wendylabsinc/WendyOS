@@ -25,7 +25,7 @@ type siteLookTurn struct {
 	acknowledgedAt                 time.Time
 }
 
-// LocalizationTurnCount bounds the number of search turns. A full step is 60 degrees.
+// LocalizationTurnCount is the number of nominal 60-degree steps in a full rotation.
 const LocalizationTurnCount = 6
 
 const lookAngle = 2 * math.Pi / LocalizationTurnCount

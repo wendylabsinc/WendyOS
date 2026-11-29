@@ -417,9 +417,6 @@ func TestDiscoveryChoosesShorterViewWithinRadius(t *testing.T) {
 
 func TestDiscoveryChecksCurrentStoppingHorizonBeforeEveryCommand(t *testing.T) {
 	r, commands := readySiteRobot()
-	// This obstacle is beyond the initial body sweep, but enters the live
-	// stopping sweep near arrival. Gathering part of a view is OK.
-	r.observed.Grid.Obstacles[sitenav.Cell{X: 14, Y: 0}] = true
 	if err := r.DiscoveryStep(1, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +427,8 @@ func TestDiscoveryChecksCurrentStoppingHorizonBeforeEveryCommand(t *testing.T) {
 	if commands.commands[len(commands.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE {
 		t.Fatal("did not gather data within clear stopping room")
 	}
-	// Before reaching the desired view, the live horizon reaches the obstacle.
+	// A new observation puts an obstacle in the live braking area.
+	r.observed.Grid.Obstacles[sitenav.Cell{X: 14, Y: 0}] = true
 	r.observed.Pose.Position.X = .2
 	r.stepLocked(time.Now())
 	if r.moving || commands.commands[len(commands.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP || !strings.Contains(r.message, "obstacle or drop") {

@@ -125,7 +125,7 @@ func (s *Server) prepareActiveObjectSearchUsing(requestContext context.Context, 
 		return reject(err)
 	}
 	job := &activeObjectJob{ctx: life, cancel: cancel, owner: owner, vision: vision, request: q, progress: twinrobot.ObjectSearchProgress{Query: strings.TrimSpace(q.Query), Viewpoints: 1}, accepted: map[string]bool{}, frames: make(chan activeObjectFrame, 1)}
-	job.result = twinrobot.CommandResult{State: "running", Message: "Starting bounded camera search using measured local floor. No saved room or alignment is required; finding an object will not approach it.", Snapshot: session.robot.Status()}
+	job.result = twinrobot.CommandResult{State: "running", Message: "Starting camera search. Go2 may turn and walk on measured clear floor. No saved room or alignment is required; finding an object will not approach it.", Snapshot: session.robot.Status()}
 	if q.Action == "count_active" {
 		job.result.Message = "Starting a room count from the Go2 camera. Checking up to six headings with turns in place."
 	}

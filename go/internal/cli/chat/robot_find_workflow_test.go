@@ -187,12 +187,12 @@ func TestObjectFindWorkflowRejectsAmbiguousScopeAndPriorRestrictions(t *testing.
 			t.Fatalf("unexpected automatic search for %q: %q", prompt, query)
 		}
 	}
-	for _, prompt := range []string{"Find README", "Find the bug", "Find my position", "Find the blue chair without moving", "Find the blue chair, remain where you are", "Find the blue chair, freeze", "Find the blue chair if the floor is clear", "Find the blue chair in this image", "What does the Go2 see?", "Say 'Find the blue chair'", "\"Find the blue chair\"", "If asked, find the blue chair", "Walk to the nearest human without moving", "Make the go2 find a chair in this image", "Navigate to the door if I approve"} {
+	for _, prompt := range []string{"Find README", "Find the bug", "Find my position", "Find the blue chair without moving", "Yeah search for the pink bike without moving", "Find the blue chair, remain where you are", "Find the blue chair, freeze", "Find the blue chair if the floor is clear", "Find the blue chair in this image", "What does the Go2 see?", "Say 'Find the blue chair'", "\"Find the blue chair\"", "If asked, find the blue chair", "Walk to the nearest human without moving", "Make the go2 find a chair in this image", "Navigate to the door if I approve"} {
 		if got := requestedObjectSearch(prompt); got != "" {
 			t.Fatalf("ambiguous request authorized movement: %q -> %q", prompt, got)
 		}
 	}
-	for _, prompt := range []string{"Find the blue chair", "please Find a door!", "Find the small black trash bin.", "Make the go2 find a blue chair", "Walk to the nearest human", "Navigate to the door", "Go to the blue chair"} {
+	for _, prompt := range []string{"Find the blue chair", "please Find a door!", "Find the small black trash bin.", "Yeah search for the pink bike", "Search for the trash bins", "Make the go2 find a blue chair", "Walk to the nearest human", "Navigate to the door", "Go to the blue chair"} {
 		if requestedObjectSearch(prompt) == "" {
 			t.Fatal("lost simple physical object request", prompt)
 		}

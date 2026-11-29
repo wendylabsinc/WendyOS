@@ -1,6 +1,7 @@
 package twinrobot
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -118,6 +119,54 @@ func TestDiscoveryStaleOrPreStopPoseCannotCreditRotation(t *testing.T) {
 			r.stepLocked(next)
 			if !move.progressAt.Equal(at) {
 				t.Fatalf("%s credited an invalid rotation", mode)
+			}
+		})
+	}
+}
+
+func TestDiscoveryCreditsFreshClockSkewWithoutExtendingDeadline(t *testing.T) {
+	start := time.Now()
+	r, _ := discoveryTurnFixture(1, start)
+	now := start.Add(2050 * time.Millisecond)
+	p, move := &r.observed.Pose, r.discoveryMove
+	r.heartbeat, r.observed.CloudAt = now, now
+	p.Yaw = move.startYaw + .2
+	p.Received, p.Captured = now, now.Add(30*time.Millisecond)
+	r.stepLocked(now)
+	if !r.moving || !move.progressAt.Equal(now) || !move.progressCapture.Equal(p.Captured) {
+		t.Fatalf("fresh rotation ignored or deadline extended: %v, %v", r.message, move.progressAt)
+	}
+	p.Yaw += .1
+	r.stepLocked(now.Add(20 * time.Millisecond))
+	if !move.progressAt.Equal(now) {
+		t.Fatal("replayed capture extended the watchdog")
+	}
+}
+
+func TestStalledDiscoveryTurnWaitsStoppedForSettledEvidence(t *testing.T) {
+	for _, settles := range []bool{true, false} {
+		t.Run(fmt.Sprint(settles), func(t *testing.T) {
+			start := time.Now()
+			r, commands := discoveryTurnFixture(-1, start)
+			p, move := &r.observed.Pose, r.discoveryMove
+			move.progress = .30
+			move.turnStopping, move.turnStopAt = true, start.Add(1850*time.Millisecond)
+			p.Yaw = move.startYaw - .30
+			at := start.Add(2060 * time.Millisecond)
+			r.heartbeat, r.observed.CloudAt, p.Captured, p.Received = at, at, at, at
+			r.stepLocked(at)
+			if len(commands.commands) != 0 || !r.moving {
+				t.Fatal("did not wait stopped for a second settled measurement")
+			}
+			at = at.Add(120 * time.Millisecond)
+			if !settles {
+				at = move.turnStopAt.Add(2100 * time.Millisecond)
+				p.Yaw += .02
+			}
+			r.heartbeat, r.observed.CloudAt, p.Captured, p.Received = at, at, at, at
+			r.stepLocked(at)
+			if r.moving || r.motionRecoveryAllowed != settles || len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+				t.Fatalf("recovery %v, commands %v, message %q", r.motionRecoveryAllowed, commands.commands, r.message)
 			}
 		})
 	}

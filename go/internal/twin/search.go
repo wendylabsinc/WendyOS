@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -72,6 +73,28 @@ func (v *searchViewpoints) observe(pose sitenav.Pose) (index int, added bool) {
 	}
 	*v = append(*v, pose)
 	return len(*v) - 1, true
+}
+
+// A sweep covers the room once the settled bearings leave no gap larger
+// than one nominal look, allowing for odometry and stopping tolerance.
+func (v searchViewpoints) coversRotation() bool {
+	if len(v) < twinrobot.LocalizationTurnCount {
+		return false
+	}
+	const maxGap = 2*math.Pi/twinrobot.LocalizationTurnCount + 5*math.Pi/180
+	bearings := make([]float64, len(v))
+	for i, pose := range v {
+		bearings[i] = math.Remainder(pose.Yaw, 2*math.Pi)
+	}
+	slices.Sort(bearings)
+	previous := bearings[len(bearings)-1] - 2*math.Pi
+	for _, yaw := range bearings {
+		if yaw-previous > maxGap {
+			return false
+		}
+		previous = yaw
+	}
+	return true
 }
 
 func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
@@ -186,6 +209,7 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 	attempted := map[int]bool{}
 	waitingForScan := false
 	recoveringMotion := false
+	var abortedMoveAt *sitenav.Pose
 	var scanAfter int64
 	awaitObservations := func(turn int, message string, retryMove bool) {
 		waitingForScan = true
@@ -202,19 +226,18 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 			session.searchMessage = message
 		}
 	}
-	maxTurns := twinrobot.LocalizationTurnCount
-	if input.Explore {
-		// Inspect each heading at most once; returning to the initial heading
-		// adds no new viewpoint when all translations were blocked.
-		maxTurns--
-	}
+	// Give partial turns time to accumulate, but stop trying once several
+	// consecutive attempts have only revisited the same measured viewpoints.
+	const stalledLookLimit = 5
+	lastNewViewTurn := 0
 	var finalView, blocked localizationObservationWindow
-	// Keep one camera check for a later translation or two completed scan turns.
+	// Keep one camera check for a later translation or a substantially different bearing.
 	// Early views can all face the same wall, even if the search later sees a doorway.
 	const maxCameraChecks = 4
 	cameraChecksLeft := maxCameraChecks
 	viewStarted := time.Now()
-	turnsSinceCamera := 0
+	newHeadingSinceCamera := false
+	var lastCameraYaw float64
 	translatedSinceCamera := false
 	retriedBlockedView := false
 	cameraCheckedHere := false
@@ -223,7 +246,7 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 	}
 	var lastSensorLog time.Time
 searchLoop:
-	for turn := 0; turn <= maxTurns; {
+	for turn := 0; ; {
 		var revision uint64
 		var settledPose sitenav.Pose
 		for {
@@ -251,15 +274,7 @@ searchLoop:
 				return
 			}
 			if !finalView.deadline.IsZero() && !time.Now().Before(finalView.deadline) {
-				if newLookHeadings < turn {
-					message := fmt.Sprintf("Position search reached its limit of %d turn attempts. Odometry confirmed %d new headings.", turn, newLookHeadings)
-					if lastLookStop != "" {
-						message += " " + lastLookStop
-					}
-					fail(message + " " + details())
-				} else {
-					fail("Position search exhausted its available viewpoints without confirming alignment. " + details())
-				}
+				fail(finalView.reason + " " + details())
 				return
 			}
 			if state.MeasurementsReady && !state.Moving && !time.Now().Before(settledAfter) &&
@@ -277,9 +292,12 @@ searchLoop:
 					epoch = state.OdometryEpoch
 					var added bool
 					heading, added = viewpoints.observe(settledPose)
-					if added && !beforeLook.IsZero() {
-						turnsSinceCamera++
-						newLookHeadings++
+					if added {
+						lastNewViewTurn = turn
+						if !beforeLook.IsZero() {
+							newHeadingSinceCamera = true
+							newLookHeadings++
+						}
 					}
 					if owner, ok := session.robot.(*ownedLocalizationRobot); ok {
 						owner.diagnostics.selectHeading(heading)
@@ -360,14 +378,30 @@ searchLoop:
 			finish("complete", report.Message, &report)
 			return
 		}
-		if turn == maxTurns && finalView.deadline.IsZero() {
+		finalHeading := turn >= twinrobot.LocalizationTurnCount
+		stalled := turn-lastNewViewTurn >= stalledLookLimit
+		if input.Explore {
+			finalHeading = stalled || viewpoints.coversRotation()
+		}
+		if finalHeading && finalView.deadline.IsZero() {
+			reason := "Position search exhausted its available viewpoints without confirming alignment."
+			if !input.Explore && newLookHeadings < turn {
+				reason = fmt.Sprintf("Position search reached its limit of %d turn attempts. Odometry confirmed %d new headings.", turn, newLookHeadings)
+			}
+			if input.Explore && stalled {
+				reason = fmt.Sprintf("No new viewpoint in the last %d turn attempts. Odometry confirmed %d new headings during the search.", stalledLookLimit, newLookHeadings)
+			}
+			if newLookHeadings < turn && lastLookStop != "" {
+				reason += " " + lastLookStop
+			}
 			window := localizationFinalObservationWindow
 			if newLookHeadings < turn && input.Explore && moves < 3 {
-				// Turns are spent, but the robot can still reach a different view
+				// The sweep has ended, but the robot can still reach a different view
 				// if a fresh scan clears a previously blocked translation.
 				window = localizationBlockedObservationWindow
 			}
-			finalView.start(time.Now(), window, "", report)
+			blocked = localizationObservationWindow{}
+			finalView.start(time.Now(), window, reason, report)
 		}
 		if report.WaitingForObservations {
 			awaitObservations(turn, report.Message, false)
@@ -376,16 +410,19 @@ searchLoop:
 		// Use LiDAR alone first at each new viewpoint. Only an unresolved match
 		// warrants another camera pair. Never carry an old hint across motion.
 		blockedRetry := !blocked.deadline.IsZero() && !retriedBlockedView
-		newView := translatedSinceCamera || turnsSinceCamera > 0
+		newView := translatedSinceCamera || newHeadingSinceCamera
 		plausibleView := newView && slices.ContainsFunc(report.Tracking.Fits, func(fit sitenav.RegistrationFit) bool { return fit.Plausible || fit.Valid })
 		earlyRetry := cameraChecksLeft > 1 && (plausibleView || blockedRetry)
-		reservedRetry := cameraChecksLeft == 1 && plausibleView && (translatedSinceCamera || turnsSinceCamera >= 2)
+		const laterCameraBearing = 115 * math.Pi / 180 // two nominal looks, with stopping tolerance
+		yawSinceCamera := math.Abs(math.Remainder(settledPose.Yaw-lastCameraYaw, 2*math.Pi))
+		reservedRetry := cameraChecksLeft == 1 && plausibleView && (translatedSinceCamera || yawSinceCamera >= laterCameraBearing)
 		// An unused camera check at the last distinct viewpoint can resolve
 		// parallel walls even when LiDAR has no plausible fit of its own.
-		finalCameraCheck := turn == maxTurns && newView && cameraChecksLeft > 0
+		finalCameraCheck := finalHeading && newView && cameraChecksLeft > 0
 		if camera != nil && err == nil && !cameraCheckedHere && (cameraChecksLeft == maxCameraChecks || earlyRetry || reservedRetry || finalCameraCheck) {
 			cameraChecksLeft--
-			turnsSinceCamera = 0
+			newHeadingSinceCamera = false
+			lastCameraYaw = settledPose.Yaw
 			translatedSinceCamera = false
 			if blockedRetry {
 				retriedBlockedView = true
@@ -416,7 +453,13 @@ searchLoop:
 		// Translation and turn budgets are independent. Started translations
 		// count even when aborted, because they may already have moved the robot.
 		// Exhausting them must not discard the remaining permitted headings.
-		if input.Explore && moves < 3 && !attempted[turn] {
+		// After a dispatched move loses clearance, save the other starts for
+		// different measured views. A blocked or finished sweep can still
+		// recheck translation on a fresh scan when there is nowhere to turn.
+		if abortedMoveAt != nil && (finalHeading || sitenav.DistinctViewpoint(settledPose, *abortedMoveAt)) {
+			abortedMoveAt = nil
+		}
+		if input.Explore && moves < 3 && !attempted[turn] && abortedMoveAt == nil {
 			attempted[turn] = true
 			if ctx.Err() != nil {
 				fail("Position search ended. " + details())
@@ -458,10 +501,11 @@ searchLoop:
 						if !state.Disconnected && state.MotionRecoveryAllowed {
 							blockedHeadings[heading] = true
 							blockedReason = message
+							abortedMoveAt = &state.Odometry
 							recoveringMotion = true
 							cameraCheckedHere = false
 							viewStarted = time.Now()
-							awaitObservations(turn, message, true)
+							awaitObservations(turn, message, false)
 							continue searchLoop
 						}
 						fail(message)
@@ -480,7 +524,7 @@ searchLoop:
 				continue // match the translated view before turning again
 			}
 		}
-		if turn == maxTurns {
+		if finalHeading {
 			message := "Checking the final viewpoint for new localization evidence. " + details()
 			if input.Explore && moves < 3 && blockedReason != "" {
 				message = "Checking for new localization evidence and a clear path. " + details()
@@ -496,6 +540,9 @@ searchLoop:
 		sequence++
 		if err = session.robot.Look(sequence, direction); err != nil {
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
+				if direction == 0 { // Neither side has room for a look.
+					abortedMoveAt = nil
+				}
 				direction = 0 // Re-evaluate both sides on the next fresh scan.
 			}
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) || blockedHeadings[heading] && errors.Is(err, twinrobot.ErrObservationUnavailable) {
@@ -531,9 +578,7 @@ searchLoop:
 					}
 					direction = 0
 					lastLookStop = message
-					if turn < maxTurns {
-						blocked.start(time.Now(), localizationBlockedObservationWindow, message, report)
-					}
+					blocked.start(time.Now(), localizationBlockedObservationWindow, message, report)
 					recoveringMotion = true
 					cameraCheckedHere = false
 					viewStarted = time.Now()

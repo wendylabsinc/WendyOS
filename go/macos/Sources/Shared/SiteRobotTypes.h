@@ -1,7 +1,7 @@
 #ifndef WENDY_SITE_ROBOT_TYPES_H
 #define WENDY_SITE_ROBOT_TYPES_H
 #include "UnitreeTypes.h"
-typedef struct { double x, z; } WDSiteRoutePoint;
+typedef struct { double x, z, y; } WDSiteRoutePoint;
 typedef struct { double x, z, size, yaw; int32_t drop; } WDSiteRobotHazard;
 typedef struct { double x, z, yaw, floor_y, rms, coverage; } WDSiteRobotCandidate;
 typedef struct { WDStatus status; WDSiteRobotCandidate *items; size_t count; } WDSiteRobotCandidates;

@@ -256,7 +256,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 	robot := session.robot
 
 	switch q.Operation {
-	case "align", "destination", "localize", "confirm", "reset-localization":
+	case "align", "destination", "surface-destination", "localize", "confirm", "reset-localization":
 		if _, e := s.Store.Frame(q.Frame); e != nil {
 			respond(w, nil, e)
 			return
@@ -343,6 +343,8 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	case "surface-destination":
+		err = robot.SurfaceDestination(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Enabled)
 	case "destination":
 		err = robot.Destination(q.Sequence, q.Frame, q.X, q.Z, q.Enabled)
 	case "look":
