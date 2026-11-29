@@ -512,6 +512,11 @@ searchLoop:
 						return
 					}
 					if state.DiscoveryState == 2 && !state.Moving {
+						// A translated position has different routes even at the same
+						// heading. Match there, then consider walking again.
+						if state.Odometry.Position.Distance(settledPose.Position) >= .20 && state.Odometry.Captured.After(settledPose.Captured) && state.OdometryEpoch == epoch {
+							delete(attempted, turn)
+						}
 						finalView = localizationObservationWindow{} // assess the newly reached viewpoint
 						translatedSinceCamera = true
 						cameraCheckedHere = false

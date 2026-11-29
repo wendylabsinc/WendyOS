@@ -158,6 +158,29 @@ func TestDiscoverySearchMatchesTranslatedViewBeforeAnotherTurn(t *testing.T) {
 	}
 }
 
+func TestDiscoverySearchWalksAgainFromMeasuredNewPosition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, matchAfter: -1}
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			state.Odometry.Position.X = .4 * float64(robot.moves)
+			return state
+		}
+		robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+			if robot.moves == 2 {
+				return twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: 1}}}, nil
+			}
+			return twinrobot.SiteFusionReport{Message: "Two room positions still fit."}, nil
+		}
+		session := &robotSession{robot: robot, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+		if session.searchState != "complete" || robot.moves != 2 || robot.turns != 0 || len(robot.matchTimes) != 3 {
+			t.Fatalf("state=%s moves=%d looks=%d matches=%d", session.searchState, robot.moves, robot.turns, len(robot.matchTimes))
+		}
+	})
+}
+
 func TestDiscoverySearchIsBoundedAndBlockedViewpointsAreSkipped(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		t.Run(fmt.Sprint(blocked), func(t *testing.T) {

@@ -31,7 +31,9 @@ var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoin
 var errSettledClearance = errors.New("Discovery stopped after turning")
 
 type discoveryMove struct {
-	nextView                    *sitenav.Point // final viewpoint after an intermediate stop
+	nextView                    *sitenav.Point           // final viewpoint after an intermediate stop
+	owner                       *LocalizationSearchOwner // records a turn at the bend
+	canReplanTurn               bool                     // one fresh plan before the first forward command
 	waitingAtBend               bool
 	checkArrival                bool
 	measurement                 *SearchTurnMeasurement
@@ -115,8 +117,8 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 		trace.ScanCaptured = r.observed.CloudCapture
 		trace.Pose = p
 		trace.FloorHeight = r.observed.FloorHeight
-		// 1.5 m includes the stopping horizon plus the padded body at every tested yaw.
-		snapshot := grid.ViewpointSnapshot(p.Position, 1.5, r.observed.Grid)
+		// Include the viewpoint distance, braking room and padded body.
+		snapshot := grid.ViewpointSnapshot(p.Position, 2, r.observed.Grid)
 		trace.Grid = &snapshot
 	}
 	move, err := planDiscoveryView(grid, p, *history, turnSpeed, sighting, trace)
@@ -159,14 +161,20 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 	// departure. Prefer a route with measured braking room through arrival.
 	planner := discoveryPlanner{grid: grid, history: history, turnSpeed: turnSpeed, sighting: sighting}
 	direct, err := planner.straightView(pose, angles, []float64{discoveryDistance, .6, .3}, trace)
+	if sighting != nil {
+		return direct, err
+	}
 	if direct != nil && direct.checkArrival {
+		if direct.turning {
+			direct = planner.centerClearHeading(pose, direct)
+			direct.canReplanTurn = true
+		}
+		trace.candidate(direct.yaw-pose.Yaw, direct.origin.Distance(direct.target), "selected", sitenav.ClearanceCells{})
 		return direct, nil
 	}
-	if sighting == nil {
-		if move := planner.viaBend(pose, angles); move != nil {
-			trace.candidate(move.yaw-pose.Yaw, move.origin.Distance(move.target), "selected bend", sitenav.ClearanceCells{})
-			return move, nil
-		}
+	if move := planner.viaBend(pose, angles); move != nil {
+		trace.candidate(move.yaw-pose.Yaw, move.origin.Distance(move.target), "selected bend", sitenav.ClearanceCells{})
+		return move, nil
 	}
 	if direct != nil {
 		trace.candidate(direct.yaw-pose.Yaw, direct.origin.Distance(direct.target), "selected", sitenav.ClearanceCells{})
@@ -181,9 +189,9 @@ type discoveryPlanner struct {
 	sighting  *sitenav.Point
 }
 
-func (p discoveryPlanner) leg(pose sitenav.Pose, target sitenav.Point, angle float64) *discoveryMove {
+func newDiscoveryLeg(pose sitenav.Pose, target sitenav.Point, angle, turnSpeed float64) *discoveryMove {
 	return &discoveryMove{origin: pose.Position, target: target, startYaw: pose.Yaw, yaw: pose.Yaw + angle,
-		turning: angle != 0, turnSpeed: p.turnSpeed, turnDirection: math.Copysign(1, angle)}
+		turning: angle != 0, turnSpeed: turnSpeed, turnDirection: math.Copysign(1, angle)}
 }
 
 func (p discoveryPlanner) straightView(pose sitenav.Pose, angles, distances []float64, trace *ViewpointDecision) (*discoveryMove, error) {
@@ -231,7 +239,11 @@ func (p discoveryPlanner) straightView(pose sitenav.Pose, angles, distances []fl
 				lastErr = err
 				continue
 			}
-			move := p.leg(pose, target, angle)
+			move := newDiscoveryLeg(pose, target, angle, p.turnSpeed)
+			if p.sighting != nil {
+				trace.candidate(angle, distance, "selected", cells)
+				return move, nil
+			}
 			if !discoveryArrivalClear(p.grid, pose.Position, target, yaw, &cells) {
 				trace.candidate(angle, distance, "limited stopping room near arrival", cells)
 				lastErr = errors.New("insufficient stopping room near the viewpoint")
@@ -241,7 +253,7 @@ func (p discoveryPlanner) straightView(pose sitenav.Pose, angles, distances []fl
 				continue
 			}
 			move.checkArrival = true
-			trace.candidate(angle, distance, "selected", cells)
+			trace.candidate(angle, distance, "clear", cells)
 			return move, nil
 		}
 	}
@@ -337,10 +349,6 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
-	if move.waitingAtBend {
-		r.stepDiscoveryBendLocked(now)
-		return
-	}
 	if move.turning {
 		r.stepDiscoveryTurnLocked(now)
 		return
@@ -373,11 +381,15 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
+	arrived := progress >= distance-.025
+	if move.waitingAtBend {
+		r.stepDiscoveryBendLocked(now, arrived)
+		return
+	}
 	if r.stopForDiscoveryStallLocked(now, progress, distance, false) {
 		return
 	}
 	grid := r.observed.Grid.WithDeparture(r.departure)
-	arrived := progress >= distance-.025
 	speed := discoveryMoveSpeed(move)
 	if !arrived || move.backtrack {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
@@ -387,7 +399,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 			return
 		}
 	}
-	if arrived && move.nextView != nil {
+	// A bend is only 10 or 20 cm away. At walking speed even one more
+	// 100 ms command adds 6.5 cm before braking and odometry delay.
+	if move.nextView != nil && (arrived || move.sentForward) {
 		if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
 			r.message = siteCommandFailure("Discovery waypoint stop", err)
 			r.stopLocked()
@@ -521,6 +535,16 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 			return
 		}
 		if move.turnDrift > 0 {
+			if move.canReplanTurn {
+				// Wait for the scan taken after the acknowledged Stop. The stall
+				// and overall movement deadlines still apply during this wait.
+				if !r.observed.CloudAt.After(move.turnStopAt) {
+					return
+				}
+				if r.replanSettledTurnLocked(now, remaining) {
+					return
+				}
+			}
 			r.message = fmt.Sprintf("Discovery turn stopped after %.3f m position drift. Rechecking the viewpoint from the settled pose.", move.turnDrift)
 			move.turnDrift = 0 // stationary evidence permits a new plan
 			r.stopForReplanLocked()

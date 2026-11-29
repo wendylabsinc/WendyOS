@@ -220,6 +220,9 @@ func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, si
 	}
 	// A discovery turn can stop before its first forward command. Keep the
 	// original stance fixed if the search needs to look again from here.
+	if r.discoveryMove.nextView != nil {
+		r.discoveryMove.owner = o
+	}
 	if r.discoveryMove.turning {
 		o.stationaryTurnFloor(r.departure)
 		move := r.discoveryMove

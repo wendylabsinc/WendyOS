@@ -381,22 +381,14 @@ func TestDiscoveryChoosesAnotherHeadingWhenForwardIsBlocked(t *testing.T) {
 				if !stoppedTurn {
 					t.Fatal("translated before acknowledging turn stop")
 				}
+				p := r.observed.Pose
+				if err := discoveryClearanceError(r.observed.Grid, p.Position, r.discoveryMove.target, p.Yaw); err != nil {
+					t.Fatalf("walked without clearance at the measured heading: %v", err)
+				}
 				advanced = true
 				r.observed.Pose.Position.X += math.Cos(r.observed.Pose.Yaw) * cmd.Forward * .1
 				r.observed.Pose.Position.Y += math.Sin(r.observed.Pose.Yaw) * cmd.Forward * .1
 			}
-		}
-		// At these headings a 100 ms pulse at 1 rad/s settles 0.024 rad
-		// short of the planned leg, which clips the obstacle. Verify the
-		// stop against the actual pose before accepting this outcome.
-		if yaw != 0 {
-			actual := r.observed.Pose
-			distance := move.origin.Distance(move.target)
-			end := sitenav.Point{X: actual.Position.X + distance*math.Cos(actual.Yaw), Y: actual.Position.Y + distance*math.Sin(actual.Yaw)}
-			if advanced || !stoppedTurn || r.moving || r.discoveryState != 3 || discoveryClearanceError(r.observed.Grid, actual.Position, end, actual.Yaw) == nil {
-				t.Fatal("unsafe settled leg", r.message)
-			}
-			continue
 		}
 		if !advanced || r.moving || r.discoveryState != 2 || r.frame != "" {
 			t.Errorf("yaw=%.2f target=%.3f achieved=%.3f alternative viewpoint advanced=%v state=%d message=%s", yaw, move.yaw, r.observed.Pose.Yaw, advanced, r.discoveryState, r.message)

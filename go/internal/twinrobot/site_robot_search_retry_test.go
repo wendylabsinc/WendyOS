@@ -157,3 +157,60 @@ func TestGo2DiscoveryTurnDriftRecovery(t *testing.T) {
 		})
 	}
 }
+
+// The Orin stopped 64.5 degrees into a 75-degree viewpoint turn after 7 cm
+// of drift. All three starts had been used, including this unfinished walk.
+func TestDiscoveryCompletesLastWalkAfterTurnDrift(t *testing.T) {
+	for _, fault := range []string{"clear", "obstacle", "pre-stop scan", "outside margin"} {
+		t.Run(fault, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				r, commands := discoveryTurnFixture(-1, now)
+				m := r.discoveryMove
+				m.yaw = m.startYaw - 75*math.Pi/180
+				m.target = sitenav.Point{X: discoveryDistance * math.Cos(m.yaw), Y: discoveryDistance * math.Sin(m.yaw)}
+				m.canReplanTurn = true
+				r.discoveryHistory.starts = 3
+				p := &r.observed.Pose
+				p.Yaw, p.Position.X = m.startYaw-64.5*math.Pi/180, .07
+				if fault == "outside margin" {
+					p.Position.X = .101
+				}
+				r.stepLocked(now)
+				if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+					t.Fatal("turn drift did not stop the robot")
+				}
+				if fault == "obstacle" {
+					r.observed.Grid.Obstacles[sitenav.Cell{}] = true
+				}
+				walked := false
+				for tick := 0; tick < 35 && r.moving; tick++ {
+					time.Sleep(100 * time.Millisecond)
+					now = time.Now()
+					p.Captured, p.Received, r.heartbeat = now, now, now
+					if fault != "pre-stop scan" {
+						r.observed.CloudAt = now
+					}
+					before := len(commands.commands)
+					r.stepLocked(now)
+					if len(commands.commands) == before {
+						continue
+					}
+					cmd := commands.commands[before]
+					if cmd.Command == pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+						continue
+					}
+					if fault != "clear" || tick < 2 || cmd.Forward <= 0 || cmd.Yaw != 0 {
+						t.Fatal("unexpected movement after Stop", tick, cmd)
+					}
+					walked = true
+					p.Position.X += .1 * cmd.Forward * math.Cos(p.Yaw)
+					p.Position.Y += .1 * cmd.Forward * math.Sin(p.Yaw)
+				}
+				if r.moving || walked != (fault == "clear") || (r.discoveryState == 2) != walked || r.discoveryHistory.starts != 3 {
+					t.Fatalf("walked=%t state=%d moving=%t starts=%d: %s", walked, r.discoveryState, r.moving, r.discoveryHistory.starts, r.message)
+				}
+			})
+		})
+	}
+}
