@@ -38,7 +38,7 @@ func loadOIDCTokenVerifier(ctx context.Context, meta *oidcProviderMetadata) (*oi
 	if err != nil {
 		return nil, fmt.Errorf("building JWKS request: %w", err)
 	}
-	resp, err := cloudrequest.HTTPClient.Do(req)
+	resp, err := oidcHTTPClient(meta.Issuer, meta.JWKSURI).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching issuer signing keys: %w", err)
 	}

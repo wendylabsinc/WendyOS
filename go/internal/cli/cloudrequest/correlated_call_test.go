@@ -21,7 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-// requestIDServer answers every method with fail (nil = success) and records
+// correlationServer answers every method with fail (nil = success) and records
 // the x-correlation-id each call arrived with.
 func correlationServer(t *testing.T, fail error) (*grpc.ClientConn, *[]string) {
 	t.Helper()
@@ -157,5 +157,58 @@ func TestCorrelationIDTransportMarksEachCallsOwnError(t *testing.T) {
 	}
 	if ErrorCorrelationID(errors.New("unrelated")) != "" || Correlate(nil, errors.New("x")).Error() != "x" {
 		t.Fatal("an error from no call has a correlation id")
+	}
+}
+
+// A redirect within the host keeps sending an id; a redirect to another host,
+// which may be a third party, gets none.
+func TestCorrelationIDTransportStaysOnTheRedirectingHost(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]string{}
+	record := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			got[name] = r.Header.Get("x-correlation-id")
+			mu.Unlock()
+		}
+	}
+	other := httptest.NewServer(record("other host"))
+	defer other.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/same", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/landed", http.StatusFound) })
+	mux.HandleFunc("/landed", record("same host"))
+	mux.HandleFunc("/away", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL, http.StatusFound) })
+	origin := httptest.NewServer(mux)
+	defer origin.Close()
+
+	for _, path := range []string{"/same", "/away"} {
+		resp, err := HTTPClient.Get(origin.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	if got["same host"] == "" || got["other host"] != "" {
+		t.Fatalf("received ids %q, want one on the same host and none on the other", got)
+	}
+}
+
+type closeRecorder struct {
+	strings.Reader
+	closed bool
+}
+
+func (c *closeRecorder) Close() error { c.closed = true; return nil }
+
+// The transport's own error closes the request body, as RoundTripper requires.
+func TestCorrelationIDTransportClosesTheBodyOnError(t *testing.T) {
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-correlation-id", "not valid!"))
+	body := &closeRecorder{}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:1/", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CorrelationIDTransport(nil).RoundTrip(req); err == nil || !body.closed {
+		t.Fatalf("RoundTrip error = %v, body closed = %v; want an error and a closed body", err, body.closed)
 	}
 }

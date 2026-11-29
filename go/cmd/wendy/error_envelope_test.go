@@ -298,3 +298,17 @@ func TestReportFailure_NoBorrowedCorrelationID(t *testing.T) {
 		t.Errorf("an unrelated failure shows a correlation id: %q", text.String())
 	}
 }
+
+// In a joined HTTP + gRPC failure (auth refresh --all), an HTTP call's
+// correlation id must not make the HTTP error pass for the gRPC one: the gRPC
+// rewrite and the error class both belong to the gRPC error.
+func TestJoinedHTTPAndGRPCFailure_GRPCErrorKeepsItsRole(t *testing.T) {
+	httpErr := &cloudrequest.CorrelatedError{Err: errors.New("token endpoint returned 500"), ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"}
+	err := errors.Join(httpErr, status.Error(codes.Unavailable, "transport closing"))
+	if got := formatErrorParts(err).text; !strings.HasPrefix(got, "token endpoint returned 500\n") {
+		t.Fatalf("formatted = %q, want the HTTP text kept and only the gRPC text rewritten", got)
+	}
+	if got := errorClass(err); got != "grpc_unavailable" {
+		t.Fatalf("errorClass = %q, want grpc_unavailable", got)
+	}
+}

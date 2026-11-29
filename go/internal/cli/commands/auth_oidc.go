@@ -188,6 +188,15 @@ func validateRealmIssuer(authority, issuer string) (string, error) {
 	return issuer, nil
 }
 
+// oidcHTTPClient sends the correlation id only to the issuer's own host: its
+// discovery document may name a token or JWKS endpoint anywhere.
+func oidcHTTPClient(issuer, endpoint string) *http.Client {
+	if sameIssuerOrigin(endpoint, issuer) {
+		return cloudrequest.HTTPClient
+	}
+	return http.DefaultClient
+}
+
 // sameIssuerOrigin reports whether two issuer URLs share scheme and host, i.e.
 // name realms on the same wendy-auth deployment. The RFC 9207 issuer on an
 // authorization response may switch realms (path) but must never move the code
@@ -395,7 +404,7 @@ func exchangeCodeForToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return exchangeDPoPToken(ctx, key, meta.TokenEndpoint, form)
+	return exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
 }
 
 func refreshOIDCToken(
@@ -411,13 +420,13 @@ func refreshOIDCToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return exchangeDPoPToken(ctx, key, meta.TokenEndpoint, form)
+	return exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
 }
 
 func exchangeDPoPToken(
 	ctx context.Context,
 	key crypto.Signer,
-	tokenEndpoint string,
+	issuer, tokenEndpoint string,
 	form url.Values,
 ) (*oidcTokenResponse, error) {
 	htu, err := canonicalHTU(tokenEndpoint)
@@ -436,7 +445,7 @@ func exchangeDPoPToken(
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("DPoP", proof)
-		return cloudrequest.HTTPClient.Do(req)
+		return oidcHTTPClient(issuer, tokenEndpoint).Do(req)
 	}
 
 	resp, err := doRequest("")

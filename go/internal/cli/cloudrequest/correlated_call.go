@@ -28,14 +28,22 @@ type CorrelatedError struct {
 func (e *CorrelatedError) Error() string { return e.Err.Error() }
 func (e *CorrelatedError) Unwrap() error { return e.Err }
 
-// GRPCStatus keeps status.FromError returning a gRPC call's own status (the
-// wrapped path would replace its message with the full error text), and
-// returns nil for an HTTP call's error, which status reads as a non-gRPC error.
-func (e *CorrelatedError) GRPCStatus() *status.Status {
-	if s, ok := status.FromError(e.Err); ok {
-		return s
-	}
-	return nil
+// correlatedStatusError is a failed gRPC call's CorrelatedError. Its
+// GRPCStatus keeps status.FromError returning the call's own status (the
+// wrapped path would replace its message with the full error text). An HTTP
+// call's CorrelatedError has no GRPCStatus, so in an errors.Join it cannot
+// hide a gRPC error that follows it.
+type correlatedStatusError struct{ *CorrelatedError }
+
+func (e correlatedStatusError) Unwrap() error { return e.CorrelatedError }
+
+func (e correlatedStatusError) GRPCStatus() *status.Status {
+	s, _ := status.FromError(e.Err)
+	return s
+}
+
+func correlatedRPCError(err error, id string) error {
+	return correlatedStatusError{&CorrelatedError{Err: err, ID: id}}
 }
 
 // ErrorCorrelationID returns the correlation id of the failed call in err's
@@ -75,9 +83,14 @@ func CorrelationIDTransport(base http.RoundTripper) http.RoundTripper {
 type correlationIDTransport struct{ base http.RoundTripper }
 
 func (t correlationIDTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Header.Get("x-correlation-id") == "" {
+	// A redirect to another host may leave our services, so it gets no id.
+	crossHost := req.Response != nil && req.Response.Request != nil && req.Response.Request.URL.Host != req.URL.Host
+	if !crossHost && req.Header.Get("x-correlation-id") == "" {
 		id, err := CorrelationID(req.Context())
 		if err != nil {
+			if req.Body != nil {
+				req.Body.Close() // RoundTripper contract, even on error
+			}
 			return nil, err
 		}
 		req = req.Clone(req.Context())
@@ -106,7 +119,7 @@ func CorrelationIDDialOptions() []grpc.DialOption {
 				return err
 			}
 			if err := invoker(ctx, method, req, reply, cc, opts...); err != nil {
-				return &CorrelatedError{Err: err, ID: id}
+				return correlatedRPCError(err, id)
 			}
 			return nil
 		}),
@@ -117,7 +130,7 @@ func CorrelationIDDialOptions() []grpc.DialOption {
 			}
 			stream, err := streamer(ctx, desc, cc, method, opts...)
 			if err != nil {
-				return nil, &CorrelatedError{Err: err, ID: id}
+				return nil, correlatedRPCError(err, id)
 			}
 			return &correlatedStream{ClientStream: stream, id: id}, nil
 		}),
@@ -133,7 +146,7 @@ type correlatedStream struct {
 func (s *correlatedStream) RecvMsg(m any) error {
 	err := s.ClientStream.RecvMsg(m)
 	if err != nil && err != io.EOF {
-		return &CorrelatedError{Err: err, ID: s.id}
+		return correlatedRPCError(err, s.id)
 	}
 	return err
 }

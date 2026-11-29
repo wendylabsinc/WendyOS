@@ -9,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest/cloudrequesttest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -738,5 +740,40 @@ func TestCloudErrResult_NamesCorrelationID(t *testing.T) {
 	}
 	if msg := structuredMap(t, cloudErrResult(cause))["message"].(string); strings.Contains(msg, "correlation id") {
 		t.Fatalf("message without a correlation id names one: %q", msg)
+	}
+}
+
+// The MCP Cloud connection marks a failed call with the id Cloud received, and
+// a DPoP failure, which sends nothing, with none.
+func TestMCPDialCloudGRPC_CorrelatesCallsAfterDPoP(t *testing.T) {
+	srv := cloudrequesttest.GRPC(t)
+	conn, err := mcpDialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	srv.Check(t, cloudrequesttest.Call(conn))
+
+	conn, err = mcpDialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}},
+		OAuthIssuer: "https://auth.example/realms/acme", DPoPPrivateKey: "not a key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	srv.CheckNoCall(t, cloudrequesttest.Call(conn))
+}
+
+// Datagram and tunnel open failures reach the tool result as text only, so
+// that text names the correlation id the broker received.
+func TestMCPDatagramOpenError_NamesCorrelationID(t *testing.T) {
+	srv := cloudrequesttest.GRPC(t)
+	conn, err := grpc.NewClient(srv.Addr, append(cloudrequest.CorrelationIDDialOptions(), grpc.WithTransportCredentials(insecure.NewCredentials()))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	msg := mcpDatagramOpenError(cloudrequesttest.Call(conn), "dev").Error()
+	if ids := srv.Received(); len(ids) != 1 || !strings.HasSuffix(msg, " (correlation id: "+ids[0]+")") {
+		t.Fatalf("message %q, server received %q; want the message to name that id", msg, ids)
 	}
 }
