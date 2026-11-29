@@ -1601,13 +1601,14 @@ func (s *VideoService) checkAdoptedModeLater(containerID string, r *shareRecord)
 }
 
 // checkAdoptedMode compares an adopted record's stored mode with the mode a
-// share of its camera made now would get. The node keeps the stored mode for
-// its life (the earlier writer's keep_format locked it), so when the two
-// differ (the camera, its driver or the agent's policy changed while the
-// agent was down) the hub's frames may never fit the node: that is logged,
-// and the camera listing tells the user to redeploy the app, which makes the
-// node again at today's mode. A camera that is not present, or a decision
-// that is not ready within ctx, is not judged.
+// share of its camera made now would get. A node keeps its mode for its life
+// (the earlier writer's keep_format locked it), so when the two differ (the
+// camera, its driver, the agent's policy or the sizes of the camera's apps
+// changed while the agent was down) the hub's frames may never fit the node:
+// it is made again at today's mode (squareAdoptedShare), and only a node that
+// cannot be made again has the camera listing tell the user to redeploy the
+// app. A camera that is not present, or a decision that is not ready within
+// ctx, is not judged.
 func (s *VideoService) checkAdoptedMode(ctx context.Context, containerID string, r *shareRecord) {
 	path, ok := s.currentSharePath(r)
 	if !ok {
@@ -1634,29 +1635,22 @@ func (s *VideoService) checkAdoptedMode(ctx context.Context, containerID string,
 		return
 	}
 	decision, ok := withinBudget(ctx, func() shareDecision {
-		stated := noSize
+		// What the app states is asked for again: the size that is served,
+		// or the one that was not. The size its node has is no part of it.
+		s.shares.mu.Lock()
+		stated := r.askedSize
 		if r.sized {
 			stated = r.size
 		}
+		s.shares.mu.Unlock()
 		// The format the node serves is asked for, so no other is served
 		// instead of it here.
 		return s.shareDecisionSized(dev, r.mode.Format, stated, s.sizesInUse(path, containerID))
 	})
-	if !ok || !decision.Shared || decision.Mode.Format != r.mode.Format || decision.Mode.asksWhat(r.mode) {
+	if !ok || !decision.Shared || decision.Mode.Format != r.mode.Format {
 		return
 	}
-	note := fmt.Sprintf("redeploy the app: its node keeps %s, and the camera's shared mode is now %s", r.mode, decision.Mode)
-	s.shares.mu.Lock()
-	retired := r.retired
-	if !retired {
-		r.modeNote = note
-	}
-	s.shares.mu.Unlock()
-	if !retired {
-		s.shareLogger().Warn(fmt.Sprintf("camera share: %s: adopted %s's node at the mode an earlier agent stored, %s, but a share made now would get %s; "+
-			"the node cannot change while it exists, so redeploy the app to share the camera at %s",
-			containerID, r.cameraName, r.mode, decision.Mode, decision.Mode))
-	}
+	s.squareAdoptedShare(ctx, containerID, path, r, decision)
 }
 
 // noteAdoptFailure logs why a record could not be adopted, once per reason.
@@ -2175,8 +2169,18 @@ func (s *VideoService) loadCameraShares() {
 				sized:        sh.Sized,
 				encoded:      sh.Encoded,
 			}
-			r.size, _ = appconfig.ParseCameraSize(sh.Size)
-			r.needs, _ = appconfig.ParseCameraSize(sh.CaptureSize)
+			// A share whose file writes no size has the size of its node:
+			// the file leaves it out only while the two are the same. The
+			// record holds it from here on, so a node made again at another
+			// size for the camera's other apps does not change it.
+			if r.size, _ = appconfig.ParseCameraSize(sh.Size); r.size == noSize {
+				r.size = r.mode.size()
+			}
+			// Only a size an app states is served by scaling down from a
+			// listed one.
+			if r.sized {
+				r.needs, _ = appconfig.ParseCameraSize(sh.CaptureSize)
+			}
 			r.askedSize, _ = appconfig.ParseCameraSize(sh.AskedSize)
 			r.askedSizeWhyNot = sh.AskedSizeWhyNot
 			_, formatKnown := shareFrameKinds[format]
@@ -3636,7 +3640,9 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		if sn.asked != "" {
 			text += "; " + describeServedInstead(sn.asked, sn.format, sn.askedWhyNot)
 		}
-		if note := describeNodeSize(sn.mode, sn.size, sn.needs, capture); note != "" {
+		// A node that could not be made again at its app's size says so
+		// above; how its size would come of the app's does not hold for it.
+		if note := describeNodeSize(sn.mode, sn.size, sn.needs, capture); note != "" && sn.modeNote == "" {
 			text += "; " + note
 		}
 		if sn.askedSize != noSize {

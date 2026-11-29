@@ -7,6 +7,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -157,6 +158,215 @@ func TestCameraSize_RemovingTheLargerAppReturnsTheCaptureToTheDefault(t *testing
 	if v := h.stateFile()["version"]; v == float64(3) {
 		t.Errorf("state file is still version 3 with no app stating a size")
 	}
+}
+
+// An app that states no size is deployed first on a camera that lists 1280x720
+// and 1920x1080; then one that states 1920x1080 for the camera's own frames,
+// one that reads pictures and one that states 1920x1080 for H.264. Its node
+// of the camera's own frames follows the capture to 1920x1080, and comes back
+// to 1280x720 once the three are removed, in any order: the size an app
+// states is the only thing the capture's size is computed from, never the
+// size its node has. An app deployed afterwards is at 1280x720 too. The same
+// holds when the agent restarted after the first deploy, whose record then
+// came from a state file that writes no size for it.
+func TestCameraSize_ANodeMadeLargerForOtherAppsDoesNotKeepTheCaptureLargeOnceTheyAreGone(t *testing.T) {
+	others := map[string][]appconfig.Entitlement{"cv-n": szEntitlement("native", "1920x1080"), "cv-x": nil, "cv-h": szEntitlement("h264", "1920x1080")}
+	for _, restarted := range []bool{false, true} {
+		for _, order := range [][]string{{"cv-n", "cv-x", "cv-h"}, {"cv-h", "cv-n", "cv-x"}, {"cv-x", "cv-h", "cv-n"}} {
+			t.Run(fmt.Sprintf("restarted %v, removed %v", restarted, order), func(t *testing.T) {
+				h, _ := szHarness(t)
+				szCameraLists(t, [2]uint32{1280, 720}, [2]uint32{1920, 1080})
+				h.create("cv-p", szEntitlement("native", ""))
+				if first := h.onlyRecord(t, "cv-p"); first.mode != szNative {
+					t.Fatalf("cv-p alone holds %s, want %s", first.mode, szNative)
+				} else if restarted {
+					state, err := os.ReadFile(cameraSharesPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.s.Shutdown()
+					h, _ = szHarness(t)
+					szCameraLists(t, [2]uint32{1280, 720}, [2]uint32{1920, 1080})
+					h.loop.aux[first.node] = "Brio 101"
+					h.writeState(string(state))
+					h.s.loadCameraShares()
+					h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-p"}})
+					h.create("cv-p", szEntitlement("native", ""))
+				}
+				for _, id := range []string{"cv-n", "cv-x", "cv-h"} {
+					h.create(id, others[id])
+				}
+				if p, x := h.onlyRecord(t, "cv-p"), h.onlyRecord(t, "cv-x"); p.mode != szFullNative || x.mode != sfPixelsMode || p.appSize() != szNative.size() {
+					t.Fatalf("with the three apps cv-p holds %s (size %s) and cv-x %s; logs: %v", p.mode, p.appSize(), x.mode, h.logs.All())
+				}
+				for _, id := range order {
+					h.s.RemoveCameraShares(id)
+				}
+				if p := h.onlyRecord(t, "cv-p"); p.mode != szNative {
+					t.Fatalf("cv-p holds %s once the others are gone, want %s; logs: %v", p.mode, szNative, h.logs.All())
+				}
+				if capture, shared := h.s.sharedCaptureOf("/dev/video0"); !shared || capture.sized || capture.mode.size() != szNative.size() {
+					t.Errorf("capture = %+v, want the default size with no size asked of the camera", capture)
+				}
+				h.create("cv-q", szEntitlement("native", ""))
+				if q := h.onlyRecord(t, "cv-q"); q.mode != szNative {
+					t.Errorf("cv-q, deployed afterwards, holds %s, want %s", q.mode, szNative)
+				}
+				if got, want := h.reportOf("/dev/video0")["share_state"], "cv-p [format native, stamp time] (idle), cv-q [format native, stamp time] (idle)"; got != want {
+					t.Errorf("share_state = %q\nwant          %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// szEditedState is the state file with its containers edited, as another
+// agent could have written it.
+func szEditedState(t *testing.T, edit func(shares map[string]map[string]any)) string {
+	t.Helper()
+	raw, err := os.ReadFile(cameraSharesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	containers := state["containers"].(map[string]any)
+	shares := map[string]map[string]any{}
+	for id, c := range containers {
+		shares[id] = c.(map[string]any)["shares"].([]any)[0].(map[string]any)
+	}
+	edit(shares)
+	for id := range containers {
+		if shares[id] == nil {
+			delete(containers, id)
+		}
+	}
+	out, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// szRestarted is a new agent that loads state and hears of containers, on a
+// camera that lists modes. Every node the state names exists.
+func szRestarted(t *testing.T, state string, modes [][2]uint32, containers ...string) *csHarness {
+	t.Helper()
+	h, _ := szHarness(t)
+	szCameraLists(t, modes...)
+	for nr := 240; nr <= 255; nr++ {
+		if strings.Contains(state, fmt.Sprintf(`"node":%d`, nr)) {
+			h.loop.aux[nr] = "Brio 101"
+		}
+	}
+	h.writeState(state)
+	h.s.loadCameraShares()
+	var listed []CameraShareContainer
+	for _, id := range containers {
+		listed = append(listed, CameraShareContainer{ID: id})
+	}
+	h.s.SyncCameraShares(context.Background(), listed)
+	return h
+}
+
+// An adopted node whose size is not the one the rules give its app today is
+// made again, as a deploy or a removal makes one again, and nobody is told to
+// redeploy. Here the state file is the one an agent wrote that took the size
+// of a node made larger for another app for its app's own: the app states no
+// size, its node is at 1920x1080, and no other app is left.
+func TestCameraSize_AnAdoptedNodeAtAnotherSizeThanItsAppHasIsMadeAgain(t *testing.T) {
+	modes := [][2]uint32{{1280, 720}, {1920, 1080}}
+	h, _ := szHarness(t)
+	szCameraLists(t, modes...)
+	h.create("cv-p", szEntitlement("native", ""))
+	h.create("cv-n", szEntitlement("native", "1920x1080"))
+	stored := h.onlyRecord(t, "cv-p")
+	if stored.mode != szFullNative {
+		t.Fatalf("cv-p holds %s beside cv-n, want %s", stored.mode, szFullNative)
+	}
+	state := szEditedState(t, func(shares map[string]map[string]any) {
+		delete(shares, "cv-n")
+		delete(shares["cv-p"], "size")
+		// A listed size to capture at belongs to a size an app states: on a
+		// share that states none it is not read.
+		shares["cv-p"]["captureSize"] = "1920x1080"
+	})
+	h.s.Shutdown()
+
+	h = szRestarted(t, state, modes, "cv-p")
+	if !csWaitFor(2*time.Second, func() bool { return h.onlyRecord(t, "cv-p").mode == szNative }) {
+		t.Fatalf("cv-p holds %s after the restart, want its node made again at %s; logs: %v", h.onlyRecord(t, "cv-p").mode, szNative, h.logs.All())
+	}
+	h.s.Shutdown() // the check has finished
+	p := h.onlyRecord(t, "cv-p")
+	if p.node == stored.node || p.sized || p.appSize() != szNative.size() || p.captureSize() != szNative.size() {
+		t.Errorf("cv-p's record: node %d (was %d), sized %v, size %s, captured at %s", p.node, stored.node, p.sized, p.appSize(), p.captureSize())
+	}
+	if n := h.logged("is made again as 1280x720 MJPG, 30 fps, format native, stamp time through " + shareNodePath(p.node) +
+		": an earlier agent stored it at another mode than a share made now gets"); n != 1 {
+		t.Errorf("the node made again was logged %d times; logs: %v", n, h.logs.All())
+	}
+	if got, want := h.reportOf("/dev/video0")["share_state"], "cv-p [format native, stamp time] (idle)"; got != want || h.logged("redeploy the app") != 0 {
+		t.Errorf("share_state = %q\nwant          %q, and no word of a redeploy; logs: %v", got, want, h.logs.All())
+	}
+	if capture, _ := h.s.sharedCaptureOf("/dev/video0"); capture.sized || capture.mode.size() != szNative.size() {
+		t.Errorf("capture = %+v, want the default size with no size asked of the camera", capture)
+	}
+}
+
+// The listed size a scaled share is captured at is no size its app states.
+// It goes with the share when that is removed, and after a restart it is what
+// the camera's listing gives then: a camera that now lists the stated size is
+// captured at it, the share keeps its stated size and its node, and the node
+// of the camera's own frames beside it is made again at the new capture size.
+func TestCameraSize_TheSizeAScaledShareIsCapturedAtIsNotASizeItsAppStates(t *testing.T) {
+	modes := [][2]uint32{{1280, 720}, {1920, 1080}}
+	deploy := func(t *testing.T) (h *csHarness, scaled *shareRecord) {
+		h, _ = szHarness(t)
+		szCameraLists(t, modes...)
+		h.create("cv-p", szEntitlement("native", ""))
+		h.create("cv-x", szEntitlement("", "1600x900"))
+		scaled = h.onlyRecord(t, "cv-x")
+		if p := h.onlyRecord(t, "cv-p"); p.mode != szFullNative || scaled.captureSize() != szFull || scaled.appSize().String() != "1600x900" {
+			t.Fatalf("cv-p holds %s and cv-x %s captured at %s; logs: %v", p.mode, scaled.mode, scaled.captureSize(), h.logs.All())
+		}
+		return h, scaled
+	}
+	t.Run("removed", func(t *testing.T) {
+		h, _ := deploy(t)
+		h.s.RemoveCameraShares("cv-x")
+		if p := h.onlyRecord(t, "cv-p"); p.mode != szNative {
+			t.Fatalf("cv-p holds %s once cv-x is gone, want %s; logs: %v", p.mode, szNative, h.logs.All())
+		}
+	})
+	t.Run("restarted on a camera that lists the stated size", func(t *testing.T) {
+		h, scaled := deploy(t)
+		if got := h.stateShares("cv-x")[0]; got["size"] != "1600x900" || got["captureSize"] != "1920x1080" || got["sized"] != true {
+			t.Fatalf("cv-x's share in the state file = %v", got)
+		}
+		state := szEditedState(t, func(map[string]map[string]any) {})
+		h.s.Shutdown()
+
+		h = szRestarted(t, state, append(modes, [2]uint32{1600, 900}), "cv-p", "cv-x")
+		const want = "cv-p [format native, stamp time] (idle; larger than this app's 1280x720 because another app on the camera asked for 1600x900), " +
+			"cv-x [format pixels, stamp time, size 1600x900] (idle)"
+		if !csWaitFor(2*time.Second, func() bool { return h.reportOf("/dev/video0")["share_state"] == want }) {
+			t.Fatalf("share_state = %q\nwant          %q; logs: %v", h.reportOf("/dev/video0")["share_state"], want, h.logs.All())
+		}
+		h.s.Shutdown()
+		x := h.onlyRecord(t, "cv-x")
+		if x.node != scaled.node || x.mode != scaled.mode || !x.sized || x.appSize() != scaled.appSize() || x.captureSize() != x.appSize() {
+			t.Errorf("cv-x's record: node %d (was %d), %s, sized %v, size %s, captured at %s", x.node, scaled.node, x.mode, x.sized, x.appSize(), x.captureSize())
+		}
+		if got := h.stateShares("cv-x")[0]; got["size"] != "1600x900" || got["captureSize"] != nil {
+			t.Errorf("cv-x's share in the state file = %v, want its stated size and no size to capture at", got)
+		}
+		if h.logged("redeploy the app") != 0 {
+			t.Errorf("an adopted node was told to redeploy; logs: %v", h.logs.All())
+		}
+	})
 }
 
 // szCameraLists makes the harness's camera list modes alone, in every format.

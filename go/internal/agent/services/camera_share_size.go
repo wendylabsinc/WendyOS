@@ -234,8 +234,11 @@ func (u sizesInUse) with(captured, size appconfig.CameraSize, encoded bool) size
 	return u
 }
 
-// appSize is the size the record's app has for the camera. A record from a
-// state file written before sizes has none, and its node's size is it.
+// appSize is the size the record's app has for the camera: the one its
+// entitlement states, or the default one. It is never read off the node,
+// whose size follows the camera's other apps: a record whose state file wrote
+// no size is given its node's when it is loaded (loadCameraShares), where the
+// two are the same, and the fallback here is for a record made without one.
 func (r *shareRecord) appSize() appconfig.CameraSize {
 	if r.size == noSize {
 		return r.mode.size()
@@ -562,12 +565,19 @@ func (s *VideoService) squareSizesOfLocked(recs []*shareRecord) {
 	}
 }
 
-// staleSizedNode is a node whose size is no longer its camera's.
+// staleSizedNode is a node that is no longer at the mode its app has: mode is
+// the one it is made again at, and why says what changed.
 type staleSizedNode struct {
 	containerID, appID string
 	r                  *shareRecord
-	size               appconfig.CameraSize
+	mode               sharedMode
+	why                string
 }
+
+const (
+	remadeForOtherApps = "the sizes of the camera's other apps changed"
+	remadeAtAdoption   = "an earlier agent stored it at another mode than a share made now gets"
+)
 
 // squareSizesLocked is squareSizes for callers that hold s.shares.ops.
 func (s *VideoService) squareSizesLocked(path string) {
@@ -591,7 +601,9 @@ func (s *VideoService) squareSizesLocked(path string) {
 				size = inUse.encoded
 			}
 			if size != r.mode.size() {
-				stale = append(stale, staleSizedNode{id, c.app, r, size})
+				mode := r.mode.at(size)
+				mode.MaxFrameBytes = maxFrameBytes
+				stale = append(stale, staleSizedNode{id, c.app, r, mode, remadeForOtherApps})
 			}
 		}
 	}
@@ -607,20 +619,22 @@ func (s *VideoService) squareSizesLocked(path string) {
 	}
 }
 
-// remakeShareAt retires a record whose node's size changed with the sizes of
-// the camera's other apps and makes its node again at the new size, as a
+// remakeShareAt retires a record whose node is no longer at the mode its app
+// has (the sizes of the camera's other apps changed, or an adopted node was
+// stored at another mode) and makes its node again at that mode, as a
 // container created again with other settings has its node made again. The
 // new record is stored before the old one is retired, so a running container
 // keeps its mount namespace, and the camera is covered with the new node in
-// it. The app reads the new node when it opens the camera again.
-func (s *VideoService) remakeShareAt(ctx context.Context, stale staleSizedNode) {
-	old, containerID := stale.r, stale.containerID
-	mode := old.mode.at(stale.size)
-	mode.MaxFrameBytes = maxFrameBytes
+// it. The app reads the new node when it opens the camera again. whyNot is
+// why the node could not be made again, and keeps its mode. Callers hold
+// s.shares.ops.
+func (s *VideoService) remakeShareAt(ctx context.Context, stale staleSizedNode) (whyNot string) {
+	old, containerID, mode := stale.r, stale.containerID, stale.mode
 	log := s.shareLogger()
 	keeps := func(why string) {
-		log.Warn(fmt.Sprintf("camera share: %s: %s: its node keeps %s though the camera's other apps now call for %s: %s",
-			containerID, old.cameraName, old.mode, mode, why))
+		whyNot = why
+		log.Warn(fmt.Sprintf("camera share: %s: %s: its node keeps %s and is not made again as %s (%s): %s",
+			containerID, old.cameraName, old.mode, mode, stale.why, why))
 	}
 	nr, made, reason := s.makeShareNode(ctx, old.cameraName)
 	if reason != "" {
@@ -654,8 +668,8 @@ func (s *VideoService) remakeShareAt(ctx context.Context, stale staleSizedNode) 
 	}
 	s.retireShares(containerID, []*shareRecord{old})
 	start()
-	log.Info(fmt.Sprintf("camera share: %s: its share of %s was %s and is made again as %s through %s: the sizes of the camera's other apps changed",
-		containerID, old.cameraName, describeShareNode(old.mode, old.stamp), describeShareNode(r.mode, r.stamp), nodePath))
+	log.Info(fmt.Sprintf("camera share: %s: its share of %s was %s and is made again as %s through %s: %s",
+		containerID, old.cameraName, describeShareNode(old.mode, old.stamp), describeShareNode(r.mode, r.stamp), nodePath, stale.why))
 	s.shares.mu.Lock()
 	var ns *devcover.Namespace
 	if c := s.shares.containers[containerID]; c != nil {
@@ -665,4 +679,47 @@ func (s *VideoService) remakeShareAt(ctx context.Context, stale staleSizedNode) 
 	if ns != nil && s.coverWhereUncovered(containerID, []*shareRecord{r}, ns, "its node was made again at another size") {
 		s.persistCameraShares()
 	}
+	return ""
+}
+
+// squareAdoptedShare gives an adopted record what the rules give its app
+// today (decision): the size its app has, never the one its node was stored
+// at, and the listed size the camera is captured at for it. A node that is at
+// another mode than the decision's is made again through remakeShareAt, as a
+// deploy or a removal makes one again; only a node that cannot be made again
+// (no free node number, or the new node cannot be opened or stored) keeps
+// its mode, and the camera's listing then tells the user to redeploy the app
+// with that reason. The camera's other nodes and its capture follow.
+func (s *VideoService) squareAdoptedShare(ctx context.Context, containerID, path string, r *shareRecord, decision shareDecision) {
+	s.shares.ops.Lock()
+	defer s.shares.ops.Unlock()
+	s.shares.mu.Lock()
+	c := s.shares.containers[containerID]
+	if r.retired || c == nil || !slices.Contains(c.shares, r) {
+		s.shares.mu.Unlock()
+		return
+	}
+	appID, stored := c.app, r.mode
+	sized := decision.Size != decision.Default
+	changed := r.size != decision.Size || r.sized != sized || r.needs != decision.Needs || r.encoded != decision.Encoded ||
+		r.askedSize != decision.AskedSize || r.askedSizeWhyNot != decision.AskedSizeWhyNot
+	r.size, r.sized, r.needs, r.encoded = decision.Size, sized, decision.Needs, decision.Encoded
+	r.askedSize, r.askedSizeWhyNot = decision.AskedSize, decision.AskedSizeWhyNot
+	stale := !decision.Mode.asksWhat(stored)
+	s.shares.mu.Unlock()
+	if !changed && !stale {
+		return
+	}
+	if stale {
+		if whyNot := s.remakeShareAt(ctx, staleSizedNode{containerID, appID, r, decision.Mode, remadeAtAdoption}); whyNot != "" {
+			s.shares.mu.Lock()
+			r.modeNote = fmt.Sprintf("redeploy the app: its node keeps %s, and the camera's shared mode is now %s; the node could not be made again: %s", stored, decision.Mode, whyNot)
+			s.shares.mu.Unlock()
+			s.shareLogger().Warn(fmt.Sprintf("camera share: %s: adopted %s's node at the mode an earlier agent stored, %s, but a share made now would get %s; "+
+				"the node could not be made again (%s), so redeploy the app to share the camera at %s",
+				containerID, r.cameraName, stored, decision.Mode, whyNot, decision.Mode))
+		}
+	}
+	s.persistCameraShares()
+	s.squareSizesLocked(path)
 }

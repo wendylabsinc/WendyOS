@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,37 +112,61 @@ func TestSharedMode_ACameraSwappedAtThePathDoesNotInheritTheRules(t *testing.T) 
 	})
 }
 
-// I1: an adopted node keeps the mode an earlier agent stored. When a share made
-// now would get another, the agent says so and the listing tells the user to
-// redeploy; when the modes agree it says nothing.
-func TestSyncCameraShares_AnAdoptedNodeAtAnOldModeAsksForARedeploy(t *testing.T) {
+// I1: a node keeps the mode it was made with. When an adopted node's stored
+// mode is not the one a share made now would get, the node is made again at
+// today's mode, as a deploy makes one again; only when that fails does the
+// listing tell the user to redeploy, with the reason. When the modes agree
+// nothing is said.
+func TestSyncCameraShares_AnAdoptedNodeAtAnOldModeIsMadeAgain(t *testing.T) {
 	dev := &agentpb.VideoDevice{Path: "/dev/video0", Transport: agentpb.VideoTransport_VIDEO_TRANSPORT_USB}
+	old := sharedMode{Width: 640, Height: 480, Fourcc: "YUYV", BytesPerLine: 1280, FPS: 15, Format: appconfig.CameraFormatPixels}
 	// today is the decision a share made now gets, taken before the sync starts
 	// the check (the test's decision fakes write package state).
-	adopt := func(t *testing.T, stored func(today sharedMode) sharedMode) (h *csHarness, today sharedMode) {
+	adopt := func(t *testing.T, stored func(today sharedMode) sharedMode, prepare func(h *csHarness)) (h *csHarness, today sharedMode) {
 		h = newCSHarness(t, csBrio())
 		today = h.s.shareDecisionFor(context.Background(), dev, appconfig.CameraFormatPixels).Mode
 		h.writeState(`{"version":1,"containers":{"cv-a":{"app":"sh.wendy.cv-a","shares":[` +
 			csStateRecord(csBrio(), "/dev/video0", stored(today), 254) + `]}}}`)
 		h.loop.addLiveAux(254, "Brio 101")
+		if prepare != nil {
+			prepare(h)
+		}
 		h.s.loadCameraShares()
 		h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
 		return h, today
 	}
 
 	t.Run("another mode today", func(t *testing.T) {
-		old := sharedMode{Width: 640, Height: 480, Fourcc: "YUYV", BytesPerLine: 1280, FPS: 15, Format: appconfig.CameraFormatPixels}
-		h, today := adopt(t, func(sharedMode) sharedMode { return old })
-		h.waitLogged("but a share made now would get "+today.String(), 1)
+		h, today := adopt(t, func(sharedMode) sharedMode { return old }, nil)
+		h.waitLogged("its share of Brio 101 was 640x480 YUYV, 15 fps, format pixels, stamp time and is made again as "+describeShareNode(today, "time")+
+			" through /dev/video255: an earlier agent stored it at another mode than a share made now gets", 1)
 		h.s.Shutdown() // the check has finished; the listing below decides again
-		want := "cv-a [format pixels, stamp time] (idle; redeploy the app: its node keeps 640x480 YUYV, 15 fps, and the camera's shared mode is now " + today.String() + ")"
-		if got := h.reportOf("/dev/video0")["share_state"]; got != want {
-			t.Fatalf("share_state = %q\nwant          %q", got, want)
+		if records := h.records("cv-a"); len(records) != 1 || records[0].node != 255 || !records[0].mode.asksWhat(today) {
+			t.Fatalf("records = %+v, want one at %s through node 255", records, today)
+		}
+		if got, want := h.reportOf("/dev/video0")["share_state"], "cv-a [format pixels, stamp time] (idle)"; got != want || h.logged("redeploy the app") != 0 {
+			t.Fatalf("share_state = %q\nwant          %q, and no word of a redeploy; logs: %v", got, want, h.logs.All())
+		}
+	})
+
+	t.Run("another mode today, and the node cannot be made again", func(t *testing.T) {
+		h, today := adopt(t, func(sharedMode) sharedMode { return old }, func(h *csHarness) {
+			h.openErr["/dev/video255"] = errors.New("VIDIOC_S_FMT on /dev/video255: device or resource busy")
+		})
+		h.waitLogged("but a share made now would get "+today.String()+"; the node could not be made again (", 1)
+		h.s.Shutdown()
+		want := "cv-a [format pixels, stamp time] (idle; redeploy the app: its node keeps 640x480 YUYV, 15 fps, and the camera's shared mode is now " + today.String() +
+			"; the node could not be made again: "
+		if got := h.reportOf("/dev/video0")["share_state"]; !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "device or resource busy)") {
+			t.Fatalf("share_state = %q\nwant          %q and the reason", got, want)
+		}
+		if records := h.records("cv-a"); len(records) != 1 || records[0].node != 254 || records[0].mode != old {
+			t.Fatalf("records = %+v, want the adopted one kept", records)
 		}
 	})
 
 	t.Run("the same mode", func(t *testing.T) {
-		h, _ := adopt(t, func(today sharedMode) sharedMode { return today })
+		h, _ := adopt(t, func(today sharedMode) sharedMode { return today }, nil)
 		h.s.Shutdown() // waits for the check
 		if n := h.logged("a share made now would get"); n != 0 {
 			t.Fatalf("a mode-change line for a node at today's mode: %v", h.logs.All())
