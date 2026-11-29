@@ -39,8 +39,8 @@ func TestGo2SearchBeforeFirstOdometry(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.stepLocked(now)
-		if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || commands.commands[0].Forward <= 0 {
-			t.Fatalf("expected a forward step from the captured starting shadow: %v", commands.commands)
+		if len(commands.commands) != 1 || commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || commands.commands[0].Forward != 0 || commands.commands[0].Lateral != discoveryLateralSpeed || commands.commands[0].Yaw != 0 {
+			t.Fatalf("expected a left sidestep with braking room from the captured starting shadow: %v", commands.commands)
 		}
 	})
 }

@@ -34,8 +34,8 @@ func TestDesktopSearchWalkFromStartingScan(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.stepLocked(now)
-				if len(commands.commands) != 1 || commands.commands[0].Forward <= 0 {
-					t.Fatalf("expected a forward step on the captured scan: %v", commands.commands)
+				if len(commands.commands) != 1 || commands.commands[0].Forward != 0 || commands.commands[0].Lateral != discoveryLateralSpeed || commands.commands[0].Yaw != 0 {
+					t.Fatalf("expected a left sidestep with braking room on the captured scan: %v", commands.commands)
 				}
 			})
 		})

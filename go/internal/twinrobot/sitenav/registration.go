@@ -24,6 +24,8 @@ type RegistrationInput struct {
 }
 
 type RegistrationFit struct {
+	WallDirections     int `json:"wallDirections,omitempty"` // Independent directions supported by architectural planes alone.
+	wallDirection      Point
 	NeedsCorroboration bool          `json:"needsCorroboration"`
 	Pose               PoseCandidate `json:"pose"`
 	Architecture       int           `json:"architecture"`
@@ -330,14 +332,21 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 		out.Cost = cost
 		if details {
 			var supported []*group
-			architecture := false
+			wallSupport := 0
 			for _, g := range groups {
 				direction, planar := planarWallDirection(g.points)
 				if len(g.points) < 6 || !planar || math.Abs(direction.X*g.direction.X+direction.Y*g.direction.Y) < .966 {
 					continue
 				}
 				supported = append(supported, g)
-				architecture = architecture || g.architecture
+				if g.architecture {
+					out.WallDirections = 1
+					// Use the broadest measured plane for the next look. Break
+					// equal-support ties deterministically across map iteration.
+					if n := len(g.points); n > wallSupport || n == wallSupport && (g.direction.X < out.wallDirection.X || g.direction.X == out.wallDirection.X && g.direction.Y < out.wallDirection.Y) {
+						wallSupport, out.wallDirection = n, g.direction
+					}
+				}
 			}
 			if len(supported) > 0 {
 				out.Directions = 1
@@ -346,11 +355,14 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 				for _, b := range supported[i+1:] {
 					if math.Abs(a.direction.X*b.direction.Y-a.direction.Y*b.direction.X) > .342 {
 						out.Directions = 2
+						if a.architecture && b.architecture {
+							out.WallDirections = 2
+						}
 					}
 				}
 			}
 			// Independently observed architecture anchors furniture and saved scans.
-			anchored := architecture && out.Architecture >= 12
+			anchored := out.WallDirections > 0 && out.Architecture >= 12
 			// A well-fitting parallel-wall explanation remains a competing pose,
 			// even though it cannot establish position by itself. Discarding it
 			// would let a worse corner match appear uniquely determined.

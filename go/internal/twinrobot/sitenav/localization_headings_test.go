@@ -140,3 +140,20 @@ func TestLocalizationLookAtMissingIslandLeavesRoomAmbiguous(t *testing.T) {
 		}
 	}
 }
+
+func TestWallLookPrefersAnotherVisibleWall(t *testing.T) {
+	m, _ := headingFixture(t, Point{}, Point{}, false)
+	// Looking east sees the same north-south wall. The south wall is closer
+	// than the north wall and offers an independent architectural direction.
+	fit := RegistrationFit{Pose: PoseCandidate{Position: Point{3, 2}}, WallDirections: 1, wallDirection: Point{0, 1}}
+	scores := m.WallLookScores(fit, 0, []float64{0, math.Pi / 2, -math.Pi / 2})
+	if len(scores) != 3 || scores[2] <= scores[0] || scores[2] <= scores[1] {
+		t.Fatalf("wall scores %v", scores)
+	}
+	m, _ = headingFixture(t, Point{.5, .6}, Point{5.5, 1.1}, false)
+	scores = m.WallLookScores(fit, 0, []float64{0, math.Pi / 2, -math.Pi / 2})
+	// The furniture blocks the lower height band toward the near wall.
+	if scores[2] >= .5 {
+		t.Fatalf("scored obstructed furniture as another wall: %v", scores)
+	}
+}

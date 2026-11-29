@@ -760,3 +760,43 @@ func TestLocalizationContinuesAfterFiveShortLooks(t *testing.T) {
 		})
 	}
 }
+
+func TestExploringSearchSeeksSecondWall(t *testing.T) {
+	for _, scenario := range []string{"second wall", "blocked", "stationary", "budget", "targeted look"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &searchRobot{ready: true, discoveryBlocked: scenario == "blocked"}
+				r.statusHook = func(s twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+					s.Odometry.Position.X = .35 * float64(r.moves)
+					return s
+				}
+				r.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+					fit := sitenav.RegistrationFit{Valid: true, WallDirections: 1, Directions: 2}
+					if scenario == "second wall" && r.moves >= 2 || scenario == "targeted look" && r.turns == 1 {
+						fit.WallDirections = 2
+					}
+					report := twinrobot.SiteFusionReport{Candidates: []twinrobot.SiteRobotCandidate{{X: float64(len(r.matchTimes))}}, Tracking: sitenav.TrackingResult{Selected: 0, Fits: []sitenav.RegistrationFit{fit}}}
+					if scenario == "targeted look" {
+						report.LookScores = []float64{0, 1, 0}
+					}
+					return report, nil
+				}
+				const root = 1000000
+				session := &robotSession{robot: r, searchRoot: root}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				(&Server{}).runRoomSearch(ctx, cancel, session, root, twinrobot.SiteFusionRequest{Explore: true}, nil, scenario == "stationary")
+				want := map[string]int{"second wall": 2, "budget": 3}[scenario]
+				if session.searchState != "complete" || r.moves != want || !session.pending.HasUniqueFit() ||
+					session.pending.Candidates[0].X != float64(len(r.matchTimes)) {
+					t.Fatalf("wrong end state: moves=%d, matches=%d, state=%s", r.moves, len(r.matchTimes), session.searchState)
+				}
+				if scenario == "blocked" && (r.discoveryAttempts != 1 || len(r.matchTimes) != 2 || session.pendingSequence != root+3) {
+					t.Fatal("blocked step did not refresh candidate")
+				}
+				if scenario == "targeted look" && !slices.Equal(r.directions, []int{1}) {
+					t.Fatal("did not turn toward the mapped cross wall")
+				}
+			})
+		})
+	}
+}

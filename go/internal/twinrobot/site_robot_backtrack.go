@@ -96,6 +96,9 @@ func backtrackTurnRoom(grid sitenav.Grid, pos sitenav.Point, yaw float64) bool {
 }
 
 func (m *discoveryMove) operation() string {
+	if m.sidestep != 0 {
+		return "Discovery sidestep"
+	}
 	if m.backtrack {
 		return "Backtrack"
 	}

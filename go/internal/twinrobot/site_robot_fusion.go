@@ -205,7 +205,8 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	matched, rivalCost, err := r.registerRoomSet(ctx, request, input)
 	// Only compare predictions in one coordinate frame. A rival room with a
 	// plausible fit needs more evidence before either map can guide a look.
-	if err == nil && request.Explore && math.IsInf(rivalCost, 1) {
+	guidedLook := err == nil && request.Explore && math.IsInf(rivalCost, 1)
+	if guidedLook {
 		report.LookScores = sitenav.ScoreLocalizationHeadings(&matched.model, matched.fits, pose.Yaw, []float64{0, lookAngle, -lookAngle})
 	}
 	request, model, fits := matched.request, matched.model, matched.fits
@@ -276,7 +277,11 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	report.Rejected = len(cloud.Rejected)
 	selected := report.Tracking.Selected
 	if selected >= 0 {
-		c := report.Tracking.Fits[selected].Pose
+		fit := report.Tracking.Fits[selected]
+		if guidedLook && fit.WallDirections == 1 {
+			report.LookScores = model.WallLookScores(fit, pose.Yaw, []float64{0, lookAngle, -lookAngle})
+		}
+		c := fit.Pose
 		alignment := sitenav.Alignment{Origin: pose.Position, Site: c.Position, Rotation: c.Rotation}
 		r.localizations = []siteRobotLocalization{{alignment: alignment, pose: pose, frame: request.Frame, floorY: model.Base.FloorY, rms: c.RMS, coverage: c.Coverage, created: time.Now(), surfaceBased: true}}
 		r.localizationSequence = sequence

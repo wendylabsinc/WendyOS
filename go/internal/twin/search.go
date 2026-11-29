@@ -285,6 +285,7 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 		return fmt.Sprintf("No clear viewpoint became available. %s. Reposition Go2 on clear floor facing a mapped corner or doorway, then retry. %s", strings.TrimSuffix(blocked.reason, "."), details())
 	}
 	var lastSensorLog time.Time
+	wallViewBlocked := false
 searchLoop:
 	for turn := 0; ; {
 		var revision uint64
@@ -376,6 +377,7 @@ searchLoop:
 			finalView.observe(time.Now(), report)
 		}
 		// Each verified camera pair belongs to one settled pose and fusion call.
+		visual := input.Visual
 		cameraCheckedHere = cameraCheckedHere || report.VisualUsed
 		input.Visual = nil
 		if err != nil {
@@ -403,7 +405,14 @@ searchLoop:
 			}
 		}
 		session.searchMu.Unlock()
-		if err == nil && len(report.Candidates) > 0 {
+		// A single visible wall can yield a unique match with a table edge or
+		// camera. In an exploring search, use the remaining measured-floor
+		// viewpoints to seek a second wall. Only publish a fresh, settled fit.
+		seekWall := err == nil && !stationary && input.Explore && report.HasUniqueFit() &&
+			report.Tracking.Fits[report.Tracking.Selected].WallDirections == 1 && moves < 3 &&
+			!wallViewBlocked && !attempted[turn] && abortedMoveAt == nil &&
+			blocked.deadline.IsZero() && finalView.deadline.IsZero()
+		if err == nil && len(report.Candidates) > 0 && !seekWall {
 			report.RequestConfirmation = report.HasUniqueFit()
 			session.pendingMu.Lock()
 			// A reset or newer request can finish while matching is in flight.
@@ -476,7 +485,7 @@ searchLoop:
 		// An unused camera check at the last distinct viewpoint can resolve
 		// parallel walls even when LiDAR has no plausible fit of its own.
 		finalCameraCheck := finalHeading && newView && cameraChecksLeft > 0
-		if camera != nil && err == nil && !cameraCheckedHere && (cameraChecksLeft == maxCameraChecks || earlyRetry || reservedRetry || landmarkRetry || finalCameraCheck) {
+		if !seekWall && camera != nil && err == nil && !cameraCheckedHere && (cameraChecksLeft == maxCameraChecks || earlyRetry || reservedRetry || landmarkRetry || finalCameraCheck) {
 			cameraChecksLeft--
 			newHeadingSinceCamera = false
 			lastCameraYaw = settledPose.Yaw
@@ -532,6 +541,15 @@ searchLoop:
 			}
 			sequence++
 			err := motion.DiscoveryStep(sequence, root)
+			if seekWall && (errors.Is(err, twinrobot.ErrObservationUnavailable) || errors.Is(err, twinrobot.ErrDiscoveryBlocked)) {
+				// The rejected preflight consumed its order sequence. Match again
+				// before offering the settled pose for confirmation.
+				wallViewBlocked = true
+				lastReport = nil
+				input.Visual = visual
+				cameraCheckedHere = false
+				continue
+			}
 			if errors.Is(err, twinrobot.ErrObservationUnavailable) {
 				awaitObservations(turn, err.Error(), true)
 				continue
@@ -554,6 +572,9 @@ searchLoop:
 				if session.searchRoot == root {
 					session.searchMoves = moves
 					session.searchMessage = "Moving to a nearby viewpoint on observed floor"
+					if seekWall {
+						session.searchMessage = "Moving across observed floor for a view of another wall"
+					}
 				}
 				session.searchMu.Unlock()
 				for {
@@ -616,10 +637,18 @@ searchLoop:
 		}
 		sequence++
 		err = motion.Look(sequence, side)
-		if owner, ok := session.robot.(*ownedLocalizationRobot); ok && lookPreference != 0 {
+		if owner, ok := session.robot.(*ownedLocalizationRobot); ok && lookPreference != 0 && !seekWall {
 			owner.diagnostics.recordLandmarkLook(report, side, err)
 		}
 		if err != nil {
+			if seekWall && (errors.Is(err, twinrobot.ErrObservationUnavailable) || errors.Is(err, twinrobot.ErrDiscoveryBlocked)) {
+				// Try the ordinary translation from this stance if the preferred
+				// look could not start. A fresh match owns the next sequence.
+				lastReport = nil
+				input.Visual = visual
+				cameraCheckedHere = false
+				continue
+			}
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
 				if side == 0 { // Neither side has room for a look.
 					abortedMoveAt = nil
@@ -640,7 +669,9 @@ searchLoop:
 		if session.searchRoot == root {
 			session.searchTurns = turn + 1
 			session.searchMessage = "Turning and matching on Linux"
-			if lookPreference != 0 {
+			if seekWall {
+				session.searchMessage = "Turning for a view of another mapped wall"
+			} else if lookPreference != 0 {
 				session.searchMessage = "Turning to compare mapped surfaces that distinguish the possible positions"
 			}
 		}

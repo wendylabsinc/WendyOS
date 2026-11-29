@@ -31,6 +31,7 @@ var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoin
 var errSettledClearance = errors.New("Discovery stopped after turning")
 
 type discoveryMove struct {
+	sidestep                    int                 // +1 body left, -1 body right; yaw remains fixed.
 	nextView                    *sitenav.Point      // final viewpoint after an intermediate stop
 	search                      *localizationMotion // records a turn at the bend
 	canReplanTurn               bool                // one fresh plan before the first forward command
@@ -164,8 +165,14 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 	if sighting != nil {
 		return direct, err
 	}
+	// A sidestep can preserve the view while moving away from nearby clutter
+	// or avoiding a large turn.
 	if direct != nil && direct.checkArrival {
 		if direct.turning {
+			largeTurn := math.Abs(math.Remainder(direct.yaw-pose.Yaw, 2*math.Pi)) >= math.Pi/3
+			if side := planner.sideView(pose, trace, !largeTurn); side != nil {
+				return side, nil
+			}
 			direct = planner.centerClearHeading(pose, direct)
 			direct.canReplanTurn = true
 		}
@@ -175,6 +182,11 @@ func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHi
 	if move := planner.viaBend(pose, angles); move != nil {
 		trace.candidate(move.yaw-pose.Yaw, move.origin.Distance(move.target), "selected bend", sitenav.ClearanceCells{})
 		return move, nil
+	}
+	// A side corridor with braking room through arrival is preferable to a
+	// forward attempt whose stopping clearance already runs out ahead.
+	if side := planner.sideView(pose, trace, false); side != nil {
+		return side, nil
 	}
 	if direct != nil {
 		trace.candidate(direct.yaw-pose.Yaw, direct.origin.Distance(direct.target), "selected", sitenav.ClearanceCells{})
@@ -187,6 +199,21 @@ type discoveryPlanner struct {
 	history   discoveryHistory
 	turnSpeed float64
 	sighting  *sitenav.Point
+}
+
+func (p discoveryPlanner) viewpointRejection(start, target sitenav.Point) string {
+	if p.history.blockedApproach.enters(start, target) {
+		return "the next viewpoint returns to the blocked approach"
+	}
+	if target.Distance(p.history.visited[0]) > 1.3 {
+		return "the next viewpoint would exceed the 1.3 m discovery radius"
+	}
+	for _, previous := range p.history.visited {
+		if target.Distance(previous) < .25 {
+			return "the next viewpoint is too close to a previously visited position"
+		}
+	}
+	return ""
 }
 
 func newDiscoveryLeg(pose sitenav.Pose, target sitenav.Point, angle, turnSpeed float64) *discoveryMove {
@@ -214,23 +241,9 @@ func (p discoveryPlanner) straightView(pose sitenav.Pose, angles, distances []fl
 				trace.candidate(angle, distance, "outside sighting approach", cells)
 				continue
 			}
-			if p.history.blockedApproach.enters(pose.Position, target) {
-				lastErr = errors.New("the next viewpoint returns to the blocked approach")
-				trace.candidate(angle, distance, lastErr.Error(), cells)
-				continue
-			}
-			if target.Distance(p.history.visited[0]) > 1.3 {
-				lastErr = errors.New("the next viewpoint would exceed the 1.3 m discovery radius")
-				trace.candidate(angle, distance, lastErr.Error(), cells)
-				continue
-			}
-			visited := false
-			for _, previous := range p.history.visited {
-				visited = visited || target.Distance(previous) < .25
-			}
-			if visited {
-				lastErr = errors.New("the next viewpoint is too close to a previously visited position")
-				trace.candidate(angle, distance, lastErr.Error(), cells)
+			if reason := p.viewpointRejection(pose.Position, target); reason != "" {
+				lastErr = errors.New(reason)
+				trace.candidate(angle, distance, reason, cells)
 				continue
 			}
 			cells = sitenav.ClearanceCells{}
@@ -271,6 +284,9 @@ func discoveryClearanceError(grid sitenav.Grid, start, target sitenav.Point, yaw
 }
 
 func discoveryMoveSpeed(move *discoveryMove) float64 {
+	if move.sidestep != 0 {
+		return discoveryLateralSpeed
+	}
 	if move.backtrack {
 		return backtrackSpeed
 	}
@@ -358,12 +374,13 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	}
 	distance := move.origin.Distance(move.target)
 	dx, dy := p.Position.X-move.origin.X, p.Position.Y-move.origin.Y
-	progress := dx*math.Cos(move.yaw) + dy*math.Sin(move.yaw)
+	travelYaw := move.yaw + float64(move.sidestep)*math.Pi/2
+	progress := dx*math.Cos(travelYaw) + dy*math.Sin(travelYaw)
 	speed := discoveryMoveSpeed(move)
 	if speed < 0 {
 		progress = -progress
 	}
-	lateral := math.Abs(-dx*math.Sin(move.yaw) + dy*math.Cos(move.yaw))
+	lateral := math.Abs(-dx*math.Sin(travelYaw) + dy*math.Cos(travelYaw))
 	headingError := math.Abs(math.Remainder(p.Yaw-move.yaw, 2*math.Pi))
 	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+.1 {
 		// Retain the measured cause before stopLocked discards the move. A
@@ -396,7 +413,13 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	grid := r.observed.DepartureGrid(r.departure)
 	if !arrived || speed < 0 {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
-		if err := discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg, nil); err != nil {
+		var err error
+		if move.sidestep != 0 {
+			err = sidestepClearance(grid, p, move.target, move.sidestep, nil)
+		} else {
+			err = discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg, nil)
+		}
+		if err != nil {
 			r.message = operation + " stopped: " + err.Error()
 			r.stopForReplanLocked()
 			return
@@ -436,9 +459,16 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		}
 		return
 	}
-	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, speed, 0); err != nil {
+	forward, lateralSpeed := speed, 0.
+	if move.sidestep != 0 {
+		forward, lateralSpeed = 0, float64(move.sidestep)*speed
+	}
+	if err := r.commandAxes(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, forward, lateralSpeed, 0); err != nil {
 		r.message = siteCommandFailure(operation, err)
 		r.stopLocked()
+	} else if move.sidestep != 0 {
+		r.discoveryHistory.leftViewpoint = true
+		r.approachTrail = approachTrail{}
 	} else if speed > 0 && !move.sentForward {
 		move.sentForward = true
 		if move.relativeSpeed == 0 {
@@ -482,7 +512,9 @@ func (r *SiteRobot) stopForDiscoveryStallLocked(now time.Time, progress, target 
 	}
 	operation := move.operation()
 	phase := fmt.Sprintf("advancing, forward progress %.3f/%.3f m", progress, target)
-	if discoveryMoveSpeed(move) < 0 {
+	if move.sidestep != 0 {
+		phase = fmt.Sprintf("sidestepping, progress %.3f/%.3f m", progress, target)
+	} else if discoveryMoveSpeed(move) < 0 {
 		phase = fmt.Sprintf("backing up, reverse progress %.3f/%.3f m", progress, target)
 	}
 	if move.turning {

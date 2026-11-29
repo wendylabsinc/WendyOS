@@ -192,6 +192,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &q, 16<<20) {
 		return
 	}
+	q.ChairGeometryAvailable = q.ChairGeometryAvailable || r.Header.Get("Wendy-Room-Geometry") == "chairs"
 	var out twinrobot.Response
 	var err error
 	// Observers read the existing stream without acquiring or replacing control.

@@ -44,11 +44,21 @@ func TestViewerRoomLocalization(t *testing.T) {
 			command := twinrobot.Request{Operation: "match-room", Sequence: 1, Frame: strings.ToUpper(frame), CameraAvailable: true}
 			if scenario == "lidar" {
 				command.Operation = "search-room"
+				command.ChairGeometryAvailable = true
+				// The desktop can refresh a legacy room without a new room scan.
+				emptyMask := []int{}
+				if err := s.Store.saveRoomGeometry(localizationGeometryFixture(frame), &emptyMask); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if !call(command).NeedsGeometry {
 				t.Fatal("missing mesh was not requested")
 			}
-			command.Fusion, _ = json.Marshal(localizationGeometryFixture(command.Frame))
+			mesh := localizationGeometryFixture(command.Frame)
+			if command.ChairGeometryAvailable {
+				mesh.Chairs = []sitenav.ChairVolume{}
+			}
+			command.Fusion, _ = json.Marshal(mesh)
 			mask := []int{}
 			if scenario == "excluded references" {
 				mask = []int{0}

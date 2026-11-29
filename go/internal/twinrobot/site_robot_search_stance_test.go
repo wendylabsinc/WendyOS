@@ -174,6 +174,14 @@ func TestSearchTurnsWithinCapturedStartingShadow(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer owner.Close()
+				// With both lateral exits occupied the captured front shadow
+				// still blocks translation. These returns lie beyond the turn.
+				p := r.observed.Pose
+				for _, side := range []float64{-1, 1} {
+					x := p.Position.X - side*.65*math.Sin(p.Yaw)
+					y := p.Position.Y + side*.65*math.Cos(p.Yaw)
+					r.observed.Grid.Obstacles[sitenav.Cell{X: int(math.Floor(x / sitenav.CellSize)), Y: int(math.Floor(y / sitenav.CellSize))}] = true
+				}
 				if err := owner.DiscoveryStep(1); !errors.Is(err, ErrDiscoveryBlocked) {
 					t.Fatalf("unexpected walk into the captured blind area: %v", err)
 				}

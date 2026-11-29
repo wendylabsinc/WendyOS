@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 func localizationGeometryFixture(frame string) twinrobot.SiteFusionRequest {
@@ -109,5 +110,43 @@ func TestLocalizationGeometryUploadAndPublicRoomResponses(t *testing.T) {
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/rooms/"+uuid.NewString()+"/localization-geometry", bytes.NewReader(raw)))
 	if w.Code != 400 {
 		t.Fatal("accepted geometry for another room")
+	}
+}
+
+func TestChairGeometryUpgradesLegacyRoom(t *testing.T) {
+	store, _ := NewStore(t.TempDir())
+	r, err := store.Put(room())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh := localizationGeometryFixture(r.Site.ID + "/" + r.Site.ModelRevision)
+	save := func() Room {
+		t.Helper()
+		if err := store.SaveLocalizationGeometry(mesh); err != nil {
+			t.Fatal(err)
+		}
+		r, err := store.Frame(mesh.Frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	legacy := save()
+	mesh.Chairs = []sitenav.ChairVolume{}
+	empty := save()
+	if empty.Revision == legacy.Revision || empty.LocalizationGeometry.Chairs == nil {
+		t.Fatal("room with no chairs remained marked as a legacy export")
+	}
+	chair := sitenav.ChairVolume{X: 1, Z: -2, HalfLength: .25, HalfWidth: .2, Top: .67}
+	mesh.Chairs = []sitenav.ChairVolume{chair}
+	upgraded := save()
+	mesh.Chairs = nil
+	preserved := save()
+	if preserved.Revision != upgraded.Revision || len(preserved.LocalizationGeometry.Chairs) != 1 || preserved.LocalizationGeometry.Chairs[0] != chair {
+		t.Fatal("legacy upload lost existing chair volumes")
+	}
+	mesh.Chairs = []sitenav.ChairVolume{{HalfLength: -1}}
+	if err := store.SaveLocalizationGeometry(mesh); err == nil {
+		t.Fatal("invalid chair accepted")
 	}
 }

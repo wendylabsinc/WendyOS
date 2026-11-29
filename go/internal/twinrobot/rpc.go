@@ -87,6 +87,10 @@ type Remote struct {
 
 func (r *Remote) Call(q Request) (Response, error) {
 	q.Handle = r.Handle
+	// Older controllers reject unknown JSON fields. Advertise the desktop
+	// export capability on HTTP while retaining the typed local bridge field.
+	chairGeometryAvailable := q.ChairGeometryAvailable
+	q.ChairGeometryAvailable = false
 	var result Response
 	body, err := json.Marshal(q)
 	if err != nil {
@@ -97,6 +101,9 @@ func (r *Remote) Call(q Request) (Response, error) {
 		return result, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if chairGeometryAvailable {
+		req.Header.Set("Wendy-Room-Geometry", "chairs")
+	}
 	response, err := r.Client.Do(req)
 	if err != nil {
 		return result, err

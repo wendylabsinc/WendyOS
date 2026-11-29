@@ -5,8 +5,9 @@ import "math"
 const localizationLookRays = 13 // Five-degree spacing across a sixty-degree view.
 
 type predictedSurface struct {
-	distance float64 // Zero when the map has no return within range.
-	tangent  float64 // Relative to the ray, modulo pi.
+	architecture bool
+	distance     float64 // Zero when the map has no return within range.
+	tangent      float64 // Relative to the ray, modulo pi.
 }
 
 // ScoreLocalizationHeadings predicts which looks can distinguish competing
@@ -95,7 +96,7 @@ func firstVisibleSurface(walls, objects *RoomMap, origin Point, heading float64)
 		const tolerance = .07
 		if id >= 0 && d <= tolerance*tolerance {
 			dir := target.surfaces[id].direction
-			return predictedSurface{distance: depth, tangent: math.Atan2(dir.Y, dir.X) - heading}
+			return predictedSurface{architecture: target == walls, distance: depth, tangent: math.Atan2(dir.Y, dir.X) - heading}
 		}
 		depth += math.Max(.04, math.Sqrt(d)-tolerance)
 	}
@@ -121,4 +122,32 @@ func viewDisagreement(a, b [localizationLookRays]predictedSurface) float64 {
 		previous = difference
 	}
 	return total / float64(len(a)-1)
+}
+
+// WallLookScores ranks bearings for an additional viewpoint when furniture or
+// camera evidence helped resolve a single architectural wall direction.
+func (m *LayeredRoom) WallLookScores(fit RegistrationFit, yaw float64, offsets []float64) []float64 {
+	if fit.WallDirections != 1 {
+		return nil
+	}
+	scores := make([]float64, len(offsets))
+	for i, offset := range offsets {
+		for _, band := range []int{heightBand(.5), heightBand(1)} {
+			previous := 0.
+			for r := range localizationLookRays {
+				heading := yaw + fit.Pose.Rotation + offset + float64(r-localizationLookRays/2)*math.Pi/36
+				hit := firstVisibleSurface(&m.Walls[band], &m.Objects[band], fit.Pose.Position, heading)
+				value := 0.
+				if hit.architecture {
+					s, c := math.Sincos(heading + hit.tangent)
+					if math.Abs(s*fit.wallDirection.X-c*fit.wallDirection.Y) > .342 {
+						value = 1 - hit.distance/7
+					}
+				}
+				scores[i] += math.Min(value, previous) / (2 * (localizationLookRays - 1))
+				previous = value
+			}
+		}
+	}
+	return scores
 }

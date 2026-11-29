@@ -450,13 +450,17 @@ func (r *SiteRobot) disconnectStreamLocked(message string) {
 	r.cancel()
 }
 func (r *SiteRobot) command(command pb.UnitreeCommand, forward, turn float64) error {
+	return r.commandAxes(command, forward, 0, turn)
+}
+
+func (r *SiteRobot) commandAxes(command pb.UnitreeCommand, forward, lateral, turn float64) error {
 	if r.retired {
 		return errors.New("robot controller has been replaced")
 	}
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	_, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: command, Forward: forward, Yaw: turn})
+	_, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: command, Forward: forward, Lateral: lateral, Yaw: turn})
 	if err == nil && command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && turn != 0 {
 		if m := r.turnMeasurement(); m != nil {
 			m.MoveCommands++
