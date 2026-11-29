@@ -63,3 +63,18 @@ func TestSurveyReceiptsPreserveSingleFrameMinimum(t *testing.T) {
 		t.Fatal(answer, err)
 	}
 }
+
+func TestChairQuestionsSelectIndividualOrSurveyMemory(t *testing.T) {
+	memory := robotSessionMemory{target: "chair", serial: "go2"}
+	for _, q := range []string{"Where did you last see them?", "Where did you last see the chairs?"} {
+		query, serial, positions, ok := surveyQuestion(q, memory)
+		if !ok || !positions || query != "chair" || serial != "go2" {
+			t.Errorf("%q: %q %q %v %v", q, query, serial, positions, ok)
+		}
+	}
+	for _, q := range []string{"Where did you last see the chair?", "Where did you last see it?"} {
+		if _, _, _, ok := surveyQuestion(q, memory); ok || parseObjectRecall(q, memory) == nil {
+			t.Errorf("expected individual sighting for %q", q)
+		}
+	}
+}
