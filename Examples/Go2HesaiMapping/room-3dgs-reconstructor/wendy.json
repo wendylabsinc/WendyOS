@@ -1,0 +1,19 @@
+{
+  "appId": "sh.wendy.room.reconstructor",
+  "platform": "linux",
+  "version": "0.1.0",
+  "entitlements": [
+    { "type": "network", "mode": "host" },
+    { "type": "gpu" },
+    { "type": "persist", "name": "sh.wendy.room.reconstructor", "path": "/data" },
+    { "type": "http", "port": 8895 }
+  ],
+  "env": {
+    "HTTP_PORT": "8895",
+    "DATA_DIR": "/data"
+  },
+  "readiness": {
+    "tcpSocket": { "port": 8895 },
+    "timeoutSeconds": 60
+  }
+}

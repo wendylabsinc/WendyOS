@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WendyOS Go2 · Hesai XT-16 Live 3D SLAM</title>
+<style>
+  :root { --bg:#0b0f14; --panel:#121923; --border:#1f2c3d; --text:#e6edf3; --muted:#8b9bb0; --accent:#3fb950; --blue:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif; display:grid; grid-template-columns:1fr 320px; height:100vh; overflow:hidden; }
+  #view { position:relative; width:100%; height:100%; cursor:grab; }
+  #view:active { cursor:grabbing; }
+  canvas { width:100%; height:100%; display:block; }
+  #hud { position:absolute; top:12px; left:12px; background:rgba(11,15,20,.8); border:1px solid var(--border); border-radius:8px; padding:8px 12px; backdrop-filter:blur(6px); }
+  #hud b { color:var(--accent); }
+  aside { background:var(--panel); border-left:1px solid var(--border); padding:14px; display:flex; flex-direction:column; gap:12px; overflow:auto; }
+  h1 { margin:0; font-size:15px; display:flex; justify-content:space-between; align-items:center; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:999px; background:#1b3826; color:var(--accent); }
+  .card { background:#0e141c; border:1px solid var(--border); border-radius:8px; padding:10px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .k { font-size:11px; color:var(--muted); }
+  .v { font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; }
+  button, a.btn { background:#1c2635; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 10px; font-size:12px; cursor:pointer; text-decoration:none; }
+  button:hover, a.btn:hover { background:#273549; }
+  button.primary { background:#1f6feb; border-color:#388bfd; }
+  img#cam { width:100%; aspect-ratio:16/9; object-fit:cover; border-radius:6px; background:#05070a; border:1px solid var(--border); }
+  .hint { font-size:11px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div id="view">
+  <canvas id="c"></canvas>
+  <div id="hud">Drag to orbit · Scroll to zoom · <b>Green</b> = Go2 trajectory · <b>Color</b> = Height / RGB</div>
+</div>
+<aside>
+  <h1><span>Go2 Hesai XT-16 SLAM</span><span class="badge" id="slamMode">starting</span></h1>
+  <div class="card grid">
+    <div><div class="k">Map Voxels (5 cm)</div><div class="v" id="mapPts">0</div></div>
+    <div><div class="k">Scans (10 Hz)</div><div class="v" id="scans">0</div></div>
+    <div><div class="k">Distance Traveled</div><div class="v" id="dist">0.00 m</div></div>
+    <div><div class="k">RGB Keyframes</div><div class="v" id="kfs">0</div></div>
+    <div><div class="k">LiDAR RPM</div><div class="v" id="rpm">0</div></div>
+    <div><div class="k">Pose (X, Y, Yaw)</div><div class="v" id="pose" style="font-size:12px">0, 0, 0°</div></div>
+  </div>
+  <div class="card">
+    <div class="k" style="margin-bottom:6px">Go2 Front Camera (<span id="camStatus">checking</span>)</div>
+    <img id="cam" alt="Go2 camera" />
+  </div>
+  <div class="card">
+    <div class="k" style="margin-bottom:6px">Autonomous Hesai Exploration (<span id="expState">idle</span>)</div>
+    <div class="hint" id="expReason" style="margin-bottom:8px">Disarmed</div>
+    <div class="btns">
+      <button onclick="previewFrontiers()">Preview Frontiers</button>
+      <button class="primary" onclick="startExplore()">Start Auto Explore</button>
+      <button style="background:#8b1e24;border-color:#f85149" onclick="stopExplore()">STOP</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="k" style="margin-bottom:6px">Controls & Export</div>
+    <div class="btns">
+      <button onclick="setView('iso')">3D Orbit</button>
+      <button onclick="setView('top')">Top Down</button>
+      <button onclick="snapKeyframe()">Snap Keyframe</button>
+      <a class="btn" href="/map.ply" download="go2_room_map.ply">Download PLY</a>
+      <a class="btn" href="/capture.tar.gz" download="go2_3dgs_capture.tar.gz">Download 3DGS Bundle</a>
+      <button onclick="resetMap()">Reset Map</button>
+    </div>
+    <p class="hint" style="margin:8px 0 0">ROS 2 Domain 0: <code>/hesai/points</code>, <code>/hesai/map</code>, <code>/hesai/odom</code>, <code>/tf (map→hesai_lidar)</code></p>
+  </div>
+</aside>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let yaw = -0.7, pitch = 0.65, zoom = 65, panX = 0, panY = 0;
+let dragging = false, lastX = 0, lastY = 0;
+let mapData = { points: [], traj: [], pose: [0,0,0,0] };
+
+function setView(mode) {
+  if (mode === 'top') { yaw = 0; pitch = 1.55; }
+  else { yaw = -0.7; pitch = 0.65; }
+}
+canvas.addEventListener('mousedown', e => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener('mouseup', () => dragging = false);
+window.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  yaw += (e.clientX - lastX) * 0.008;
+  pitch = Math.max(0.05, Math.min(1.56, pitch + (e.clientY - lastY) * 0.008));
+  lastX = e.clientX; lastY = e.clientY;
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); zoom = Math.max(10, Math.min(350, zoom * (e.deltaY > 0 ? 0.9 : 1.1))); }, { passive: false });
+
+function project(x, y, z, w, h) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const rx = x * cy - y * sy;
+  const ry = x * sy + y * cy;
+  const pz = ry * sp + z * cp;
+  const py = ry * cp - z * sp;
+  const d = 18 / Math.max(2, 18 - py * 0.15);
+  return [w / 2 + rx * zoom * d + panX, h / 2 - pz * zoom * d + panY, py];
+}
+
+function heightColor(z) {
+  const t = Math.max(0, Math.min(1, (z + 0.5) / 2.5));
+  const r = Math.round(40 + 215 * t);
+  const g = Math.round(120 + 110 * (1 - Math.abs(t - 0.5) * 2));
+  const b = Math.round(255 - 190 * t);
+  return `rgb(${r},${g},${b})`;
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0b0f14'; ctx.fillRect(0, 0, w, h);
+
+  // 1m grid on z=0
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 1;
+  for (let i = -10; i <= 10; i++) {
+    const a = project(i, -10, 0, w, h), b = project(i, 10, 0, w, h);
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    const c = project(-10, i, 0, w, h), d = project(10, i, 0, w, h);
+    ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
+  }
+
+  // Points
+  const pts = mapData.points || [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const [sx, sy] = project(p[0], p[1], p[2], w, h);
+    if (sx < 0 || sx > w || sy < 0 || sy > h) continue;
+    ctx.fillStyle = p.length >= 6 && p[3] >= 0 ? `rgb(${p[3]},${p[4]},${p[5]})` : heightColor(p[2]);
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+
+  // Planned A* frontier path + frontier candidates
+  const fpath = mapData.path || [];
+  if (fpath.length > 1) {
+    ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    fpath.forEach((p, idx) => {
+      const [sx, sy] = project(p[0], p[1], 0, w, h);
+      if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    });
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  (mapData.frontiers || []).forEach(f => {
+    const [fx, fy] = project(f[0], f[1], 0, w, h);
+    ctx.fillStyle = '#d29922';
+    ctx.beginPath(); ctx.arc(fx, fy, 4, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // Trajectory
+  const traj = mapData.traj || [];
+  if (traj.length > 1) {
+    ctx.strokeStyle = '#3fb950'; ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    traj.forEach((p, idx) => {
+      const [sx, sy] = project(p[0], p[1], p[2], w, h);
+      if (idx === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+    });
+    ctx.stroke();
+  }
+  const cur = mapData.pose || [0,0,0,0];
+  const [rx, ry] = project(cur[0], cur[1], cur[2], w, h);
+  ctx.fillStyle = '#ff7b72';
+  ctx.beginPath(); ctx.arc(rx, ry, 5, 0, Math.PI * 2); ctx.fill();
+  requestAnimationFrame(draw);
+}
+draw();
+
+async function poll() {
+  try {
+    const [st, mp] = await Promise.all([fetch('/status').then(r => r.json()), fetch('/map.json').then(r => r.json())]);
+    document.getElementById('slamMode').textContent = st.slam_engine || 'ready';
+    document.getElementById('mapPts').textContent = (st.map_voxels || 0).toLocaleString();
+    document.getElementById('scans').textContent = (st.scans_published || 0).toLocaleString();
+    document.getElementById('dist').textContent = (st.distance_traveled_m || 0).toFixed(2) + ' m';
+    document.getElementById('kfs').textContent = st.keyframes_captured || 0;
+    document.getElementById('rpm').textContent = st.rpm || 0;
+    const p = st.slam_pose || { x:0, y:0, yaw_deg:0 };
+    document.getElementById('pose').textContent = `${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.yaw_deg.toFixed(0)}°`;
+    document.getElementById('camStatus').textContent = st.camera_online ? (st.camera_device || 'online') : 'offline';
+    if (st.camera_online) document.getElementById('cam').src = '/camera.jpg?t=' + Date.now();
+    if (st.explorer) {
+      document.getElementById('expState').textContent = `${st.explorer.state} (${st.explorer.explored_floor_m2 || 0} m²)`;
+      document.getElementById('expReason').textContent = st.explorer.reason || '';
+    }
+    mapData = mp;
+  } catch (e) {}
+  setTimeout(poll, 700);
+}
+poll();
+
+async function previewFrontiers() { await fetch('/explore/preview', { method: 'POST' }); }
+async function startExplore() {
+  if (!confirm('Arm Go2 for autonomous Hesai exploration? Keep the Unitree remote ready as an emergency stop.')) return;
+  await fetch('/explore/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry_run: false, max_waypoints: 12, max_duration_s: 180, pan_360: true }) });
+}
+async function stopExplore() { await fetch('/explore/stop', { method: 'POST' }); }
+async function snapKeyframe() { await fetch('/capture/keyframe', { method: 'POST' }); }
+async function resetMap() { if (confirm('Reset stitched SLAM map and keyframes?')) await fetch('/reset', { method: 'POST' }); }
+</script>
+</body>
+</html>
