@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var pastObjectQuestion = regexp.MustCompile(`^(?:where (?:did you (?:last )?see|have you seen|was)|when did you (?:last )?see|do you remember (?:seeing|where you (?:last )?saw)) (.+?)(?: in (?:the )?(.+?))?[?.!]*$`)
+var pastObjectQuestion = regexp.MustCompile(`^(?:where (?:did you (?:last )?see|have you seen|was)|when did you (?:last )?see|did you see|have you (?:ever )?seen|do you remember (?:seeing|where you (?:last )?saw)) (.+?)(?: in (?:the )?(.+?))?[?.!]*$`)
 
 type objectRecallQuestion struct {
 	Query  string `json:"query"`
@@ -24,6 +24,9 @@ func parseObjectRecall(prompt string, session robotSessionMemory) *objectRecallQ
 		return nil
 	}
 	query := searchTarget(strings.TrimSuffix(m[1], " last seen"))
+	if query == "i" || query == "you" || query == "we" {
+		return nil
+	}
 	if query == "it" || query == "them" {
 		query = session.target
 	}

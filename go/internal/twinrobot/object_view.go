@@ -276,15 +276,15 @@ func (view *ObjectView) RecordedTarget(box [4]float64) ObjectTarget {
 	return view.measuredTarget(point, count)
 }
 
-func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, ownerActive bool) (sitenav.Point, ObjectTarget, error) {
-	if err := r.validateObjectViewLocked(view, ownerActive); err != nil {
+func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, forSearchMemory bool) (sitenav.Point, ObjectTarget, error) {
+	if err := r.validateObjectViewLocked(view, forSearchMemory); err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
 	}
-	point, count, err := projectedObject(view.samples, view.pose, box)
+	point, count, err := projectObjectSurface(view.samples, view.pose, box, forSearchMemory)
 	if err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
 	}
-	current, _, err := projectedObject(objectSamples(r.observed), r.observed.Pose, box)
+	current, _, err := projectObjectSurface(objectSamples(r.observed), r.observed.Pose, box, forSearchMemory)
 	if err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
 	}

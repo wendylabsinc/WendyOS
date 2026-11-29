@@ -81,7 +81,7 @@ jobs:
       - name: Prepare the MuJoCo room
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libosmesa6 libegl1 libgl1
+          sudo apt-get install -y libosmesa6 libegl1 libgl1 libusb-1.0-0-dev
           python -m pip install -r go/world/simlab/go2_scene/requirements.txt
           python go/world/simlab/go2_scene/prepare.py --out "$RUNNER_TEMP/room"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
