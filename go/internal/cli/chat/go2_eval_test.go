@@ -279,7 +279,7 @@ func (s *go2EvalSimulator) ExecuteResult(ctx context.Context, c ToolCall) (out T
 			out.Text = "invalid receipt"
 			break
 		}
-		if s.fault == "unknown_receipt" && action != "stop" {
+		if s.fault == "unknown_receipt" && action == "forward" {
 			cmd.State = "running"
 			out.Text = s.receipt("running", action)
 			break
@@ -326,7 +326,7 @@ func (s *go2EvalSimulator) complete(action string, a map[string]any) string {
 		return "completed"
 	case "localize":
 		return "failed" // This fixture has insufficient stationary geometry.
-	case "localize_active", "find_active", "forward", "turn", "go_to":
+	case "localize_active", "find_active", "forward", "backward", "turn", "go_to":
 		s.evidenceIssued = false
 		if !s.state.ClearFloor {
 			return "rejected"
@@ -354,6 +354,8 @@ func (s *go2EvalSimulator) complete(action string, a map[string]any) string {
 		case "find_active":
 			s.state.Found = true
 			s.state.Visible = true
+		case "backward":
+			s.state.X -= evalNumber(a["distance_meters"])
 		case "forward":
 			s.state.X += evalNumber(a["distance_meters"])
 		case "turn":

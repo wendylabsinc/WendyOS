@@ -124,7 +124,8 @@ func sessionEngine(provider Provider, executor Executor, opts SessionOptions) (*
 	if opts.ApprovedTools != nil {
 		executor = &serviceTools{base: executor, allowed: opts.ApprovedTools}
 	}
-	executor = &robotCommandTools{base: executor}
+	robotCommands := &robotCommandTools{base: executor}
+	executor = robotCommands
 	prompt := opts.Profile.Prompt(opts.Workspace, opts.Device)
 	if compactLocalControl(opts) {
 		// Discover only tools already permitted by the profile, parent and
@@ -145,6 +146,7 @@ func sessionEngine(provider Provider, executor Executor, opts SessionOptions) (*
 		prompt += "\nThis is an unattended service task. Only the configured mutation tools are authorized; unavailable tools are blocked. There is no terminal user to answer approval prompts. Report missing capabilities explicitly."
 	}
 	engine := NewEngine(provider, memory, prompt)
+	engine.robotCommands = robotCommands
 	engine.preferredDevice = opts.Device
 	engine.robotControlMode = opts.Profile.Name == "device-control"
 	engine.allowAutomaticObjectSearch = engine.robotControlMode && opts.SystemInstructions == "" && opts.ApprovedTools == nil

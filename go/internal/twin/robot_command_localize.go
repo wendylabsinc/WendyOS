@@ -2,6 +2,7 @@ package twin
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,53 +14,76 @@ type passiveRobotLocalizer interface {
 	LocalizeCommand(context.Context, twinrobot.SiteFusionRequest) twinrobot.CommandResult
 }
 
-func (s *Server) localizationRoom(name string) (Room, error) {
+func (s *Server) localizationRooms(name string) ([]Room, error) {
 	if s.Store == nil {
-		return Room{}, errors.New("the digital twin has no room store")
+		return nil, errors.New("the digital twin has no room store")
 	}
 	rooms, err := s.Store.List()
 	if err != nil {
-		return Room{}, err
+		return nil, err
 	}
 	name = strings.TrimSpace(name)
-	var candidates []Room
+	prefix := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(name, "..."), "…"))
+	_, hexErr := hex.DecodeString(prefix)
+	shortID := len(prefix) == 8 && hexErr == nil
+	var matches, prefixes []Room
 	for _, room := range rooms {
 		if room.Removed {
 			continue
 		}
-		if name != "" {
-			if strings.EqualFold(room.Site.ID, name) {
-				candidates = []Room{room}
-				break
-			}
-			if strings.EqualFold(strings.TrimSpace(room.Site.Name), name) {
-				candidates = append(candidates, room)
-			}
-		} else if room.HasLocalizationGeometry {
-			candidates = append(candidates, room)
+		if strings.EqualFold(room.Site.ID, name) {
+			return []Room{room}, nil
 		}
+		if name == "" && room.HasLocalizationGeometry || strings.EqualFold(strings.TrimSpace(room.Site.Name), name) {
+			matches = append(matches, room)
+		}
+		if shortID && strings.HasPrefix(strings.ToLower(room.Site.ID), prefix) {
+			prefixes = append(prefixes, room)
+		}
+	}
+	if len(matches) == 0 && len(prefixes) > 1 {
+		return nil, fmt.Errorf("room ID prefix %q matches more than one capture; use a full room ID", prefix)
+	}
+	if len(matches) == 0 {
+		matches = prefixes
+	}
+	if len(matches) > 0 {
+		return matches, nil
+	}
+	if name != "" {
+		return nil, fmt.Errorf("no saved room named %q; choose an existing digital-twin room", name)
+	}
+	return nil, errors.New("no saved room has localization geometry; open a saved room's localization view once to upload its architectural geometry")
+}
+
+func (s *Server) localizationInput(name, serial string) (twinrobot.SiteFusionRequest, error) {
+	var input twinrobot.SiteFusionRequest
+	rooms, err := s.localizationRooms(name)
+	if err != nil {
+		return input, err
+	}
+	var candidates []twinrobot.SiteFusionRequest
+	for _, summary := range rooms {
+		if !summary.HasLocalizationGeometry && len(rooms) > 1 {
+			continue
+		}
+		frame := summary.Site.ID + "/" + summary.Site.ModelRevision
+		room, err := s.Store.Frame(frame)
+		if err != nil {
+			return input, err
+		}
+		g := room.LocalizationGeometry
+		if g == nil || !room.HasLocalizationGeometry || g.Frame != frame {
+			return input, fmt.Errorf("room %q has no localization geometry for its current revision; open its localization view to upload the saved architectural geometry", room.Site.Name)
+		}
+		candidates = append(candidates, twinrobot.SiteFusionRequest{Frame: frame, Architecture: g.Architecture, Furniture: g.Furniture, Reference: room.References[serial]})
 	}
 	if len(candidates) == 0 {
-		if name != "" {
-			return Room{}, fmt.Errorf("no saved room named %q; choose an existing digital-twin room", name)
-		}
-		return Room{}, errors.New("no saved room has localization geometry; open a saved room's localization view once to upload its architectural geometry")
+		return input, errors.New("the matching rooms have no localization geometry")
 	}
-	if len(candidates) > 1 {
-		names := make([]string, 0, len(candidates))
-		for _, room := range candidates {
-			names = append(names, fmt.Sprintf("%s (%s)", room.Site.Name, room.Site.ID))
-		}
-		return Room{}, fmt.Errorf("more than one saved room matches; specify one room name or ID: %s", strings.Join(names, ", "))
-	}
-	room, err := s.Store.Frame(candidates[0].Site.ID + "/" + candidates[0].Site.ModelRevision)
-	if err != nil {
-		return Room{}, err
-	}
-	if room.LocalizationGeometry == nil || !room.HasLocalizationGeometry || room.LocalizationGeometry.Frame != room.Site.ID+"/"+room.Site.ModelRevision {
-		return Room{}, fmt.Errorf("room %q has no localization geometry for its current revision; open its localization view to upload the saved architectural geometry", room.Site.Name)
-	}
-	return room, nil
+	input = candidates[0]
+	input.Alternatives = candidates[1:]
+	return input, nil
 }
 
 func (s *Server) localizeCommand(ctx context.Context, session *robotSession, q robotCommandRequest, controller robotCommander) twinrobot.CommandResult {
@@ -94,16 +118,24 @@ func (s *Server) localizeCommand(ctx context.Context, session *robotSession, q r
 	if !ok {
 		return reject("This digital-twin controller needs the passive localization update.")
 	}
-	room, err := s.localizationRoom(q.Destination)
+	input, err := s.localizationInput(q.Destination, session.serial)
 	if err != nil {
 		return reject(err.Error())
 	}
-	geometry := room.LocalizationGeometry
-	input := twinrobot.SiteFusionRequest{Frame: geometry.Frame, Architecture: geometry.Architecture, Furniture: geometry.Furniture, Reference: room.References[session.serial]}
 	var result twinrobot.CommandResult
 	// Bind matching and confirmation to this persisted geometry revision. A
 	// concurrent room removal cannot make a confirmed result use a stale frame.
 	err = s.Store.withFrame(input.Frame, func() error {
+		for _, candidate := range input.Alternatives {
+			parts := strings.SplitN(candidate.Frame, "/", 2)
+			entry, err := s.Store.roomSnapshot(parts[0])
+			if err != nil {
+				return err
+			}
+			if entry.room.Removed || entry.room.Site.ModelRevision != parts[1] {
+				return errors.New("room frame changed")
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -116,7 +148,7 @@ func (s *Server) localizeCommand(ctx context.Context, session *robotSession, q r
 		}
 		return reject(err.Error())
 	}
-	if result.State == "completed" && (!result.Snapshot.Aligned || result.Snapshot.Frame != input.Frame) {
+	if result.State == "completed" && (!result.Snapshot.Aligned || !input.ContainsFrame(result.Snapshot.Frame)) {
 		return reject("The controller did not confirm a position in the selected room.")
 	}
 	return result

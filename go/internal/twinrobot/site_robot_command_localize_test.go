@@ -232,3 +232,57 @@ func TestPassiveConfirmationAllowsBoundedIdlePoseWithoutRelaxingMotion(t *testin
 		})
 	}
 }
+
+func TestStationaryLocalizationComparesSameScanAgainstBothMaps(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		right, cloud := passiveLocalizationFixture(false)
+		right.Frame = "second/map"
+		wrong := right
+		wrong.Frame = "first/map"
+		wrong.Architecture = append([]float64(nil), right.Architecture...)
+		if !same {
+			for i := range wrong.Architecture {
+				if i%3 != 1 {
+					wrong.Architecture[i] *= .35
+				}
+			}
+		}
+		wrong.Alternatives = []SiteFusionRequest{right}
+		r, motion := readySiteRobot()
+		r.frame = ""
+		r.observed.Surfaces = cloud
+		r.observed.Grid = sitenav.Grid{}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-tick.C:
+					r.mu.Lock()
+					r.observed.Pose.Received = now
+					r.observed.Pose.Captured = now
+					r.observed.CloudAt = now
+					r.mu.Unlock()
+				}
+			}
+		}()
+		result := r.LocalizeCommand(ctx, wrong)
+		cancel()
+		<-done
+		if len(motion.commands) > 0 {
+			t.Fatal("passive comparison moved")
+		}
+		if same {
+			if result.State != "rejected" || result.Snapshot.Aligned || !strings.Contains(result.Message, "More than one saved room") {
+				t.Fatal(result.State, result.Message)
+			}
+		} else if result.State != "completed" || result.Snapshot.Frame != right.Frame {
+			t.Fatal(result.State, result.Message, result.Snapshot.Frame)
+		}
+	}
+}

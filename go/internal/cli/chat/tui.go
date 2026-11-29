@@ -286,7 +286,11 @@ func (m *chatModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cancelTurn = nil
 			m.status = "Ready"
 			if canceled {
-				m.appendEntry("notice", "Canceled", "You can send another message.")
+				if m.opts.Engine != nil && m.opts.Engine.robotCommands != nil && m.opts.Engine.robotCommands.pendingRobotSerial() != "" {
+					m.appendEntry("notice", "Chat canceled", "Go2 may still be moving. Stop is unconfirmed.")
+				} else {
+					m.appendEntry("notice", "Canceled", "You can send another message.")
+				}
 			} else if msg.err != nil {
 				m.appendEntry("error", "Agent error", msg.err.Error())
 			}
@@ -531,7 +535,7 @@ func (m *chatModel) submit(prompt string) tea.Cmd {
 		return nil
 	}
 	if m.active {
-		if isRobotStopPrompt(prompt) {
+		if isRobotStopPrompt(prompt) || isRobotRecoveryPrompt(prompt) {
 			m.discardQueuedPrompts()
 			m.queuedPrompts = []string{prompt}
 			m.cancelActiveTurn()

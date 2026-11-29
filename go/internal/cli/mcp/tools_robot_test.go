@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/server"
@@ -42,6 +43,9 @@ func TestRobotLocalizeSchemaPreservesApprovalAndOptionalSelection(t *testing.T) 
 	}
 	if !found["localize"] || !found["localize_active"] {
 		t.Fatal("robot command schema does not distinguish passive and active localization")
+	}
+	if !found["backward"] || !found["forward"] {
+		t.Fatal("robot command schema is missing a direct walking direction")
 	}
 	if !found["find_active"] {
 		t.Fatal("bounded object search action is missing")
@@ -114,6 +118,7 @@ func TestRobotToolsUseSelectedDeviceAndFixedEndpoint(t *testing.T) {
 	}
 	for _, args := range []map[string]any{
 		{"action": "forward", "request_id": "forward-once", "distance_meters": 1.25},
+		{"action": "backward", "request_id": "backward-once", "distance_meters": .5},
 		{"action": "go_to_object", "request_id": "object-once", "evidence_id": "opaque-evidence"},
 		{"action": "localize", "request_id": "localize-auto"},
 		{"action": "localize", "request_id": "localize-room", "destination": "Living Room"},
@@ -145,5 +150,39 @@ func TestRobotToolsRequireUnambiguousPairing(t *testing.T) {
 	}
 	if result.Meta != nil && result.Meta.AdditionalFields["robot_serial"] != nil {
 		t.Fatal("ambiguous pairing acquired a resolved identity")
+	}
+}
+
+func TestRobotBackwardReportsOlderGateway(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		code    errorCode
+	}{
+		{"choose connect, status, stop, turn, forward, go_to, or remember", errCodeUnsupported},
+		{"backward distance must be 0.1 to 2 meters", errCodeInvalidArgument},
+	} {
+		t.Run(string(tc.code), func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, tc.message, http.StatusBadRequest)
+			}))
+			defer endpoint.Close()
+			s := New(&config.Config{}, nil)
+			s.SetConn(&grpcclient.AgentConnection{})
+			s.SetRobotDialer(func(ctx context.Context, _ *grpcclient.AgentConnection) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp", endpoint.Listener.Addr().String())
+			})
+			args := map[string]any{"serial": "robot-a", "action": "backward", "request_id": "backward-once", "distance_meters": .5}
+			result, err := s.handleRobotTool(context.Background(), callToolReq("robot_command", args))
+			if err != nil || !result.IsError {
+				t.Fatal(result, err)
+			}
+			fields := structuredMap(t, result)
+			if fields["error_code"] != string(tc.code) || fields["command_not_started"] != true {
+				t.Fatal(fields)
+			}
+			if tc.code == errCodeUnsupported && !strings.Contains(fields["message"].(string), "Update the digital-twin app") {
+				t.Fatal(fields)
+			}
+		})
 	}
 }

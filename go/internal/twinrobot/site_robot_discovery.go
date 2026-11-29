@@ -41,7 +41,7 @@ type discoveryMove struct {
 	yaw, progress               float64
 	progressAt, progressCapture time.Time
 	epoch                       uint64
-	relative                    bool
+	relativeSpeed               float64 // signed speed for a direct, odometry-measured walk
 	backtrack, sentForward      bool
 	turning                     bool
 	turnSpeed                   float64
@@ -274,8 +274,8 @@ func discoveryMoveSpeed(move *discoveryMove) float64 {
 	if move.backtrack {
 		return backtrackSpeed
 	}
-	if move.relative {
-		return sitenav.WalkingSpeed
+	if move.relativeSpeed != 0 {
+		return move.relativeSpeed
 	}
 	return discoverySpeed
 }
@@ -356,7 +356,8 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	distance := move.origin.Distance(move.target)
 	dx, dy := p.Position.X-move.origin.X, p.Position.Y-move.origin.Y
 	progress := dx*math.Cos(move.yaw) + dy*math.Sin(move.yaw)
-	if move.backtrack {
+	speed := discoveryMoveSpeed(move)
+	if speed < 0 {
 		progress = -progress
 	}
 	lateral := math.Abs(-dx*math.Sin(move.yaw) + dy*math.Cos(move.yaw))
@@ -390,8 +391,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		return
 	}
 	grid := r.observed.Grid.WithDeparture(r.departure)
-	speed := discoveryMoveSpeed(move)
-	if !arrived || move.backtrack {
+	if !arrived || speed < 0 {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
 		if err := discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg, nil); err != nil {
 			r.message = operation + " stopped: " + err.Error()
@@ -419,7 +419,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.discoveryState = 2
 		if move.backtrack {
 			r.message = "Backtrack finished. Checking for a clear turn."
-		} else if move.relative {
+		} else if move.relativeSpeed < 0 {
+			r.message = "Backward distance reached."
+		} else if move.relativeSpeed > 0 {
 			r.message = "Forward distance reached."
 		} else {
 			r.discoveryHistory.visited = append(r.discoveryHistory.visited, p.Position)
@@ -434,9 +436,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, speed, 0); err != nil {
 		r.message = siteCommandFailure(operation, err)
 		r.stopLocked()
-	} else if !move.backtrack && !move.sentForward {
+	} else if speed > 0 && !move.sentForward {
 		move.sentForward = true
-		if !move.relative {
+		if move.relativeSpeed == 0 {
 			r.discoveryHistory.leftViewpoint = true
 		}
 		r.approachTrail.record(p)
@@ -477,7 +479,7 @@ func (r *SiteRobot) stopForDiscoveryStallLocked(now time.Time, progress, target 
 	}
 	operation := move.operation()
 	phase := fmt.Sprintf("advancing, forward progress %.3f/%.3f m", progress, target)
-	if move.backtrack {
+	if discoveryMoveSpeed(move) < 0 {
 		phase = fmt.Sprintf("backing up, reverse progress %.3f/%.3f m", progress, target)
 	}
 	if move.turning {

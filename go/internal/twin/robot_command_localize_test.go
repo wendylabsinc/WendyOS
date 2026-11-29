@@ -70,7 +70,7 @@ func TestRobotCommandLocalizeUsesSavedGeometryAndReceipt(t *testing.T) {
 	}
 }
 func TestRobotCommandLocalizeRejectsMissingAmbiguousBusyOrUnconfirmed(t *testing.T) {
-	for _, mode := range []string{"no-geometry", "multiple-rooms", "duplicate-name", "missing-name", "moving", "active", "pending", "ambiguous-fit", "canceled"} {
+	for _, mode := range []string{"no-geometry", "missing-name", "moving", "active", "pending", "ambiguous-fit", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			store, _ := NewStore(t.TempDir())
 			saveLocalizeTestRoom(t, store, "Office", mode != "no-geometry")
@@ -81,11 +81,6 @@ func TestRobotCommandLocalizeRejectsMissingAmbiguousBusyOrUnconfirmed(t *testing
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			switch mode {
-			case "multiple-rooms":
-				saveLocalizeTestRoom(t, store, "Kitchen", true)
-			case "duplicate-name":
-				saveLocalizeTestRoom(t, store, "Office", true)
-				q.Destination = "Office"
 			case "missing-name":
 				q.Destination = "Garage"
 			case "moving":
@@ -137,14 +132,17 @@ func TestLocalizeSelectsExactIDWhenRoomNamesMatch(t *testing.T) {
 	b := saveLocalizeTestRoom(t, store, "Room", true)
 	server := Server{Store: store}
 	for _, name := range []string{"", "Room"} {
-		if _, err := server.localizationRoom(name); err == nil || !strings.Contains(err.Error(), a.Site.ID) || !strings.Contains(err.Error(), b.Site.ID) {
-			t.Fatalf("ambiguous rooms: %v", err)
+		input, err := server.localizationInput(name, "go2")
+		if err != nil || len(input.Frames()) != 2 || !input.ContainsFrame(a.Site.ID+"/"+a.Site.ModelRevision) || !input.ContainsFrame(b.Site.ID+"/"+b.Site.ModelRevision) {
+			t.Fatal(name, input.Frames(), err)
 		}
 	}
 	for _, room := range []Room{a, b} {
-		got, err := server.localizationRoom(room.Site.ID)
-		if err != nil || got.Site.ID != room.Site.ID {
-			t.Fatalf("room selection %q: %v", got.Site.ID, err)
+		for _, name := range []string{room.Site.ID, room.Site.ID[:8], strings.ToUpper(room.Site.ID[:8]) + "..."} {
+			input, err := server.localizationInput(name, "go2")
+			if err != nil || len(input.Alternatives) != 0 || input.Frame != room.Site.ID+"/"+room.Site.ModelRevision {
+				t.Fatal(name, input.Frames(), err)
+			}
 		}
 	}
 }

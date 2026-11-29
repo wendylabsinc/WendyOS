@@ -52,13 +52,17 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 	result := func(state, message string) CommandResult {
 		return CommandResult{State: state, Message: message, Snapshot: r.Status()}
 	}
-	if q.Action != "stop" && q.Action != "turn" && q.Action != "navigate" && q.Action != "forward" && q.Action != "approach_object" {
+	walking := q.Action == "forward" || q.Action == "backward"
+	if q.Action != "stop" && q.Action != "turn" && q.Action != "navigate" && !walking && q.Action != "approach_object" {
 		return result("rejected", "Unknown robot command.")
 	}
 	if q.Action == "turn" && (q.Degrees == 0 || q.Degrees < -180 || q.Degrees > 180) {
 		return result("rejected", "Turn by 1 to 180 degrees; positive is left, negative is right.")
 	}
-	if q.Action == "forward" && !validForwardDistance(q.DistanceMeters) {
+	if walking && !validWalkDistance(q.DistanceMeters) {
+		if q.Action == "backward" {
+			return result("rejected", "Backward distance must be 0.1 to 2 meters.")
+		}
 		return result("rejected", "Forward distance must be 0.1 to 2 meters.")
 	}
 	if q.Action == "navigate" && (q.Frame == "" || math.IsNaN(q.X) || math.IsInf(q.X, 0) || math.IsNaN(q.Z) || math.IsInf(q.Z, 0)) {
@@ -130,8 +134,12 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 			angle := min(remaining, 60)
 			err = r.startLookLocked(direction, float64(angle)*math.Pi/180, lookSpeed, nil, false)
 			remaining -= angle
-		} else if q.Action == "forward" {
-			err = r.forwardLocked(q.DistanceMeters)
+		} else if walking {
+			distance := q.DistanceMeters
+			if q.Action == "backward" {
+				distance = -distance
+			}
+			err = r.walkStraightLocked(distance)
 		} else {
 			err = r.destinationWithPolicyLocked(q.Frame, q.X, q.Z, true, strictMeasuredFloor)
 		}
@@ -157,7 +165,7 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 			r.heartbeat = time.Now()
 			moving, message := r.moving, r.message
 			success := !r.stopUnconfirmed && !r.closed && r.ctx.Err() == nil &&
-				((q.Action == "turn" && r.lookState == 2) || (q.Action == "navigate" && message == "Arrived") || (q.Action == "forward" && r.discoveryState == 2))
+				((q.Action == "turn" && r.lookState == 2) || (q.Action == "navigate" && message == "Arrived") || (walking && r.discoveryState == 2))
 			r.mu.Unlock()
 			if !moving {
 				if !success {

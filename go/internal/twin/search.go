@@ -372,6 +372,9 @@ searchLoop:
 			}
 			session.pending = report
 			session.pendingFrame = input.Frame
+			if report.Frame != "" {
+				session.pendingFrame = report.Frame
+			}
 			session.pendingSequence = sequence
 			session.pendingRoot = root
 			session.pendingMu.Unlock()

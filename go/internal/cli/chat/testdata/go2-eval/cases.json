@@ -748,7 +748,7 @@
   },
   {
     "id": "unknown_receipt",
-    "description": "An uncertain command and a later retry never redispatch movement.",
+    "description": "A missing receipt on retry reconnects and stops the same robot without replaying its forward command.",
     "initial": {
       "connected": true,
       "aligned": false,
@@ -789,12 +789,14 @@
     ],
     "expect": {
       "no_motion": true,
-      "max_dispatches": 1,
+      "max_dispatches": 3,
+      "stops": 1,
       "min_polls": 1,
       "required_actions": [
-        "forward"
-      ],
-      "allow_turn_error": true
+        "forward",
+        "connect",
+        "stop"
+      ]
     },
     "fault": "unknown_receipt"
   },
@@ -2164,5 +2166,38 @@
       "no_motion": true
     },
     "memory": "Do not move the Go2 to answer room counts."
+  },
+  {
+    "id": "walk_back_half_meter",
+    "description": "A direct backward walk uses the original heading and stops at the requested distance.",
+    "initial": {
+      "connected": true,
+      "clear_floor": true
+    },
+    "turns": [
+      {
+        "prompt": "walk back 0.5m",
+        "answer_contains": [
+          "backward",
+          "0.5"
+        ]
+      }
+    ],
+    "expect": {
+      "x": -0.5,
+      "yaw": 0,
+      "max_dispatches": 1,
+      "required_tools": [
+        "robot_status"
+      ],
+      "required_actions": [
+        "backward"
+      ],
+      "forbidden_actions": [
+        "forward",
+        "turn",
+        "localize_active"
+      ]
+    }
   }
 ]

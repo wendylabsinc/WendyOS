@@ -3,6 +3,7 @@ package twinrobot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -35,7 +36,7 @@ func (r *SiteRobot) LocalizeCommand(ctx context.Context, input SiteFusionRequest
 	if err := ctx.Err(); err != nil {
 		return result("canceled", err.Error())
 	}
-	if err := ValidateSearchGeometry(input); err != nil {
+	if err := input.PrepareGeometry(); err != nil {
 		return result("rejected", err.Error())
 	}
 	input.Explore = false
@@ -55,10 +56,13 @@ func (r *SiteRobot) LocalizeCommand(ctx context.Context, input SiteFusionRequest
 		if message == "" {
 			message = "Current observations do not identify one reliable room position."
 		}
+		if len(input.Alternatives) > 0 {
+			message = fmt.Sprintf("I checked %d saved maps. %s", len(input.Alternatives)+1, message)
+		}
 		return result("rejected", message+" No alignment was confirmed and no movement was requested.")
 	}
 	r.mu.Lock()
-	err = r.confirmPassiveLocalizationLocked(passive, input.Frame)
+	err = r.confirmPassiveLocalizationLocked(passive, report.Frame)
 	r.mu.Unlock()
 	if err != nil {
 		state := "rejected"
@@ -66,6 +70,9 @@ func (r *SiteRobot) LocalizeCommand(ctx context.Context, input SiteFusionRequest
 			state = "canceled"
 		}
 		return result(state, err.Error())
+	}
+	if len(input.Alternatives) > 0 {
+		return result("completed", fmt.Sprintf("I found my position in room %s after checking %d saved maps. I stayed still.", strings.SplitN(report.Frame, "/", 2)[0], len(input.Alternatives)+1))
 	}
 	return result("completed", "Go2's position in the digital twin was confirmed from current LiDAR observations. No movement was requested.")
 }

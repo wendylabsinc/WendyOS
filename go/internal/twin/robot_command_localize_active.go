@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -144,13 +145,12 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 	if pendingSetup || pendingCommand {
 		return reject("Another robot command is pending. Resolve or stop it before starting movement-assisted localization.")
 	}
-	room, err := s.localizationRoom(q.Destination)
+	input, err := s.localizationInput(q.Destination, session.serial)
 	if err != nil {
 		return reject(err.Error())
 	}
-	geometry := room.LocalizationGeometry
-	input := twinrobot.SiteFusionRequest{Frame: geometry.Frame, Architecture: geometry.Architecture, Furniture: geometry.Furniture, Reference: room.References[session.serial], Explore: true}
-	if err := twinrobot.ValidateSearchGeometry(input); err != nil {
+	input.Explore = true
+	if err := input.PrepareGeometry(); err != nil {
 		return reject(err.Error())
 	}
 	// A successful initial response acknowledges a bounded background search.
@@ -178,6 +178,10 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 		return reject("A position search is already active.")
 	}
 	record := &localizationDiagnostics{RequestID: q.RequestID, Frame: input.Frame, Started: time.Now().UTC(), State: "running", Headings: []headingDiagnostics{{}}}
+	if len(input.Alternatives) > 0 {
+		record.Frame = ""
+		record.RoomFrames = input.Frames()
+	}
 	session.diagnostics = record
 	session.searchRoot++
 	root := session.searchRoot
@@ -186,6 +190,9 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 	session.searchCancel = cancelOwner
 	session.searchMu.Unlock()
 	initial := twinrobot.CommandResult{State: "running", Message: "Movement-assisted localization started: matching current observations, then bounded turns and nearby viewpoints as needed. Go2 checks new headings for up to five minutes and may start up to three viewpoint moves. Stop cancels it; a running receipt is not confirmed alignment.", Snapshot: session.robot.Status()}
+	if len(input.Alternatives) > 0 {
+		initial.Message = fmt.Sprintf("Checking %d saved maps during this localization search. ", len(input.Alternatives)+1) + initial.Message
+	}
 	launch := func() {
 		// Disarm synchronously before the HTTP handler returns and its context is
 		// normally canceled. A canceled unacknowledged start never launches motion.
@@ -208,8 +215,26 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 	}
 	var camera func(context.Context, time.Time) (*sitenav.VisualHint, bool)
 	if cameraOwner, ok := owner.(localizationCameraOwner); ok {
+		frames := input.Frames()
+		nextFrame := 0
 		camera = func(attempt context.Context, settledAt time.Time) (*sitenav.VisualHint, bool) {
-			return s.matchLocalizationCamera(attempt, session, q, input.Frame, cameraOwner, settledAt)
+			retry := false
+			// One camera check can consume the viewpoint's entire deadline.
+			// Start the next check with the next map in that case.
+			for range frames {
+				frame := frames[nextFrame]
+				nextFrame = (nextFrame + 1) % len(frames)
+				hint, again := s.matchLocalizationCamera(attempt, session, q, frame, cameraOwner, settledAt)
+				retry = retry || again
+				if hint != nil {
+					hint.Frame = frame
+					return hint, true
+				}
+				if attempt.Err() != nil {
+					break
+				}
+			}
+			return nil, retry
 		}
 	}
 	// Search's cancel-on-completion applies only to its loop. Its separate owner
@@ -288,7 +313,7 @@ func (s *Server) concludeActiveLocalization(ctx context.Context, job *robotSessi
 	report, frame, match := job.pending, job.pendingFrame, job.pendingSequence
 	job.pendingMu.Unlock()
 	selected := report.Tracking.Selected
-	if report.WaitingForObservations || len(report.Candidates) != 1 || selected < 0 || selected >= len(report.Tracking.Fits) || !report.Tracking.Fits[selected].Valid || frame != input.Frame {
+	if report.WaitingForObservations || len(report.Candidates) != 1 || selected < 0 || selected >= len(report.Tracking.Fits) || !report.Tracking.Fits[selected].Valid || !input.ContainsFrame(frame) {
 		return result("rejected", "The search did not produce one reliable position. No alignment was confirmed.")
 	}
 	err := s.Store.withFrame(frame, func() error {
@@ -314,6 +339,9 @@ func (s *Server) concludeActiveLocalization(ctx context.Context, job *robotSessi
 		return result("failed", "The controller did not confirm the selected room alignment.")
 	}
 	message = "Go2's position was confirmed after movement-assisted localization."
+	if len(input.Alternatives) > 0 {
+		message = fmt.Sprintf("I found my position in room %s after checking %d saved maps.", strings.SplitN(frame, "/", 2)[0], len(input.Alternatives)+1)
+	}
 	if err := s.Store.SaveReferences(frame, job.serial, report.Reference); err != nil {
 		message += " The alignment is active, but its reference observations could not be saved: " + err.Error()
 	}

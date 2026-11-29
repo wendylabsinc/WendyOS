@@ -175,6 +175,10 @@ Objects can be visible without a usable distance or route. Camera calibration
 and receipt-time alignment are estimates; object association is a candidate,
 not proof of semantic identity. Ambiguous evidence is reported without a goal.
 
+Ask “Walk and map this room” to save a new LiDAR point map on the gateway. Go2 checks up to three nearby viewpoints on measured floor and keeps the observations it collected if it has to stop.
+
+If the controller loses a movement receipt, chat reconnects to the same Go2 and requests Stop automatically. Once Go2 acknowledges Stop, you can request a new move.
+
 Other examples:
 
 ```text
@@ -187,7 +191,7 @@ Go to the kitchen.
 Stop.
 ```
 
-Forward distance is bounded to 0.1–2 meters and measured by odometry. Named
+Ask “walk back 0.5 m” for a straight reverse walk. Forward and backward walks cover 0.1–2 meters by odometry and require measured clear floor in the direction of travel. Named
 navigation needs localization in the current map. After a snapshot or object search,
 the gateway's local vision model can label the camera position as a kitchen, living
 room, bedroom, or garden. Ask “Which places do you remember?” to see the saved names

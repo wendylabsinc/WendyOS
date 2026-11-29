@@ -367,15 +367,8 @@ func (s *Store) Contribute(id string, c Contribution) error {
 			c.Points[i] = Point{cs*p.X + sn*p.Z + t[0], p.Y + t[1], -sn*p.X + cs*p.Z + t[2]}
 		}
 	}
-	if len(c.Source) == 0 || len(c.Source) > 200 || c.Sequence == 0 || len(c.Points) == 0 || len(c.Points) > 50000 {
-		return errors.New("invalid contribution")
-	}
-	for _, p := range c.Points {
-		for _, v := range []float64{p.X, p.Y, p.Z} {
-			if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 10000 {
-				return errors.New("invalid point")
-			}
-		}
+	if err := validateScanPoints(c); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -562,4 +555,18 @@ func (s *Store) SaveWaypoint(frame, name string, waypoint RoomObject) error {
 		r.Revision++
 		return s.write(r)
 	})
+}
+
+func validateScanPoints(c Contribution) error {
+	if len(c.Source) == 0 || len(c.Source) > 200 || c.Sequence == 0 || len(c.Points) == 0 || len(c.Points) > 50000 {
+		return errors.New("invalid contribution")
+	}
+	for _, p := range c.Points {
+		for _, v := range []float64{p.X, p.Y, p.Z} {
+			if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 10000 {
+				return errors.New("invalid point")
+			}
+		}
+	}
+	return nil
 }

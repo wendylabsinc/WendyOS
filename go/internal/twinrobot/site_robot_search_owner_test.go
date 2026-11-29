@@ -465,3 +465,32 @@ func TestInterruptedAutomaticLookRetriesOtherClearSide(t *testing.T) {
 		t.Fatalf("retry %+v", retry)
 	}
 }
+
+func TestSurveyScanUsesOneOdometryOriginAndStopsOnReset(t *testing.T) {
+	r, _ := readySiteRobot()
+	r.observed.CloudReceived = time.Now()
+	r.observed.Pose.Position = sitenav.Point{X: 7, Y: 3}
+	r.observed.FloorHeight = 1
+	r.observed.LocalNavigationSamples = []sitenav.Vertex{{X: 8, Y: 3, Z: 1.25}}
+	owner, err := r.BeginLocalizationSearch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	_, v, err := owner.SurveyScan(time.Time{})
+	if err != nil || len(v) != 1 || v[0] != (sitenav.Vertex{X: 1, Y: .25}) {
+		t.Fatal(v, err)
+	}
+	if _, _, err := owner.SurveyScan(r.observed.CloudReceived); !errors.Is(err, ErrObservationUnavailable) {
+		t.Fatal(err)
+	}
+	r.observed.Pose.Position.X++
+	_, v, err = owner.SurveyScan(time.Time{})
+	if err != nil || len(v) != 1 || v[0].X != 1 {
+		t.Fatal(v, err)
+	}
+	r.poseEpoch++
+	if _, _, err := owner.SurveyScan(time.Time{}); !errors.Is(err, ErrLocalizationSearchSuperseded) {
+		t.Fatal(err)
+	}
+}

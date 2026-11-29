@@ -10,6 +10,10 @@ func isRobotStopPrompt(prompt string) bool {
 	return strings.EqualFold(strings.TrimSpace(prompt), "stop")
 }
 
+func isRobotRecoveryPrompt(prompt string) bool {
+	return strings.EqualFold(strings.TrimRight(strings.TrimSpace(prompt), ".!"), "reconnect and stop")
+}
+
 // State questions need a new observation, even when a small local model would
 // otherwise answer from an earlier running receipt. Only offered read tools
 // are eligible; the injected Stop follows the ordinary approval path.

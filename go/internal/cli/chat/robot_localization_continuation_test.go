@@ -111,3 +111,16 @@ func TestLocalizationContinuationNeverRetriesAnAttempt(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneLocalizationStartsAfterMissingObservations(t *testing.T) {
+	for _, prompt := range []string{"localize with motion", "localize with motion in room 75F6FE5B-BCEC-4348-970B-6983905B1677"} {
+		messages := []Message{{Role: "user", Content: prompt}, {Role: "assistant", ToolCalls: []ToolCall{{ID: "status", Name: "robot_status"}}}, {Role: "tool", ToolCallID: "status", Content: "Tool error: No robot observations are active."}}
+		if !needsLocalizationContinuation(messages, "I'll initiate the localization process. Please wait for the result.") {
+			t.Fatal(prompt)
+		}
+		messages = append(messages, Message{Role: "assistant", ToolCalls: []ToolCall{{ID: "attempt", Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active"}`)}}})
+		if needsLocalizationContinuation(messages, "I'll start localization again.") {
+			t.Fatal("retried an attempted command")
+		}
+	}
+}

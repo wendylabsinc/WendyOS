@@ -260,7 +260,7 @@ func TestCommandChangedSafetySettingsStillStopAndSupersede(t *testing.T) {
 	for _, setting := range []string{"departure", "floor", "timing"} {
 		t.Run(setting, func(t *testing.T) {
 			r, commands := readySiteRobot()
-			done, _ := startForwardCommand(t, r, 1)
+			done, _ := startWalkCommand(t, r, "forward", 1)
 			var err error
 			switch setting {
 			case "departure":

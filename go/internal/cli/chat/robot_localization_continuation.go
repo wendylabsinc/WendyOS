@@ -20,7 +20,7 @@ func needsLocalizationContinuation(messages []Message, final string) bool {
 		}
 	}
 	promise := false
-	for _, marker := range []string{"i will", "i'll", "i’m going to", "i am going to", "executing", "starting", "aligning the robot", "localizing the robot", "localising the robot"} {
+	for _, marker := range []string{"i will", "i'll", "i’ll", "i’m going to", "i am going to", "executing", "starting", "aligning the robot", "localizing the robot", "localising the robot"} {
 		if strings.Contains(text, marker) {
 			promise = true
 			break
@@ -30,6 +30,9 @@ func needsLocalizationContinuation(messages []Message, final string) bool {
 		return false
 	}
 	calls := map[string]ToolCall{}
+	// A standalone localization command starts its own observations. A failed
+	// status check is not a prerequisite for executing the requested command.
+	standalone := len(messages) > 0 && messages[0].Role == "user" && standaloneAlignment.MatchString(strings.ToLower(strings.TrimSpace(messages[0].Content)))
 	unaligned := false
 	for _, message := range messages {
 		for _, call := range message.ToolCalls {
@@ -42,6 +45,9 @@ func needsLocalizationContinuation(messages []Message, final string) bool {
 					return false
 				}
 			}
+		}
+		if message.Role == "tool" && strings.HasPrefix(message.Content, "User denied permission.") {
+			return false
 		}
 		if message.Role != "tool" || calls[message.ToolCallID].Name != "robot_status" {
 			continue
@@ -60,5 +66,5 @@ func needsLocalizationContinuation(messages []Message, final string) bool {
 		}
 		unaligned = aligned != nil && !*aligned
 	}
-	return unaligned
+	return standalone || unaligned
 }

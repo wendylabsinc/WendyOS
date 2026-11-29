@@ -19,6 +19,7 @@ type localizationDiagnostics struct {
 	mu             sync.Mutex
 	RequestID      string                            `json:"requestId"`
 	Frame          string                            `json:"roomFrame"`
+	RoomFrames     []string                          `json:"roomFrames,omitempty"`
 	Started        time.Time                         `json:"started"`
 	State          string                            `json:"state"`
 	Message        string                            `json:"message,omitempty"`

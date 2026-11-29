@@ -324,7 +324,7 @@ func (t *robotCommandTools) executeCommandOnce(ctx context.Context, call ToolCal
 		stoppedAttempt = t.pending.attempt
 	}
 	attempt.sent = true
-	if (args["action"] == "localize_active" || args["action"] == "find_active" || args["action"] == "count_active") && attempt.followUntil.IsZero() {
+	if (args["action"] == "map_room" || args["action"] == "localize_active" || args["action"] == "find_active" || args["action"] == "count_active") && attempt.followUntil.IsZero() {
 		limit := t.followLimit
 		if limit <= 0 {
 			// Include setup and final receipt delivery after the controller's
@@ -375,10 +375,10 @@ func canonicalRobotGoal(input map[string]any) (map[string]any, string, string, e
 			return nil, "", "", errors.New("turn requires integer degrees from -180 to 180, excluding zero")
 		}
 		fields = append(fields, "degrees")
-	case "forward":
+	case "forward", "backward":
 		distance, _ := input["distance_meters"].(float64)
 		if distance < .1 || distance > 2 {
-			return nil, "", "", errors.New("forward requires distance_meters from 0.1 to 2")
+			return nil, "", "", fmt.Errorf("%s requires distance_meters from 0.1 to 2", action)
 		}
 		fields = append(fields, "distance_meters")
 	case "go_to", "remember":
@@ -416,7 +416,7 @@ func canonicalRobotGoal(input map[string]any) (map[string]any, string, string, e
 			}
 			fields = append(fields, "model")
 		}
-	case "stop", "connect", "status":
+	case "map_room", "stop", "connect", "status":
 	default:
 		return nil, "", "", fmt.Errorf("unsupported robot command action %q", action)
 	}

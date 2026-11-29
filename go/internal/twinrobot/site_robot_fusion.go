@@ -13,12 +13,14 @@ import (
 )
 
 type SiteFusionRequest struct {
-	Explore      bool                `json:"explore,omitempty"`
-	Frame        string              `json:"frame"`
-	Architecture []float64           `json:"architecture"`
-	Furniture    []float64           `json:"furniture"`
-	Visual       *sitenav.VisualHint `json:"visual"`
-	Reference    []sitenav.Surface   `json:"reference"`
+	preparedModel *sitenav.LayeredRoom
+	Alternatives  []SiteFusionRequest `json:"-"`
+	Explore       bool                `json:"explore,omitempty"`
+	Frame         string              `json:"frame"`
+	Architecture  []float64           `json:"architecture"`
+	Furniture     []float64           `json:"furniture"`
+	Visual        *sitenav.VisualHint `json:"visual"`
+	Reference     []sitenav.Surface   `json:"reference"`
 }
 type SiteScanPoint struct {
 	X, Y, Z float64
@@ -60,6 +62,7 @@ type LocalizationMatchTiming struct {
 }
 
 type SiteFusionReport struct {
+	Frame                  string                   `json:"frame,omitempty"`
 	Timing                 *LocalizationMatchTiming `json:"timing,omitempty"`
 	Message                string                   `json:"message"`
 	Candidates             []SiteRobotCandidate     `json:"candidates"`
@@ -100,13 +103,8 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	if len(request.Frame) == 0 || len(request.Frame) > 200 || len(request.Reference) > 3000 {
 		return report, errors.New("Invalid localization request.")
 	}
-	architecture, err := fusionTriangles(request.Architecture)
-	if err != nil {
-		return report, err
-	}
-	furniture, err := fusionTriangles(request.Furniture)
-	if err != nil {
-		return report, err
+	if len(request.Architecture)%9 != 0 || len(request.Furniture)%9 != 0 || len(request.Architecture) > 90000 || len(request.Furniture) > 90000 {
+		return report, errors.New("Unsupported localization geometry.")
 	}
 	r.mu.Lock()
 	if owner != nil {
@@ -180,10 +178,6 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	report.VisualUsed = input.Visual != nil
 
 	r.mu.Unlock()
-	model, err := r.geometryCache.load(architecture, furniture)
-	if err != nil {
-		return report, err
-	}
 	parent := r.ctx
 	if passive != nil {
 		parent = passive.ctx
@@ -191,13 +185,19 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	if owner != nil {
 		parent = owner.ctx
 	}
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stopRuntimeCancel := context.AfterFunc(r.ctx, cancel)
 	defer stopRuntimeCancel()
 	started := time.Now()
 	timing.Before = localizationSampleTiming(inputPose, inputScan, arrival, started)
-	fits, err := sitenav.RegisterSurfaces(ctx, model, input)
+	matched, rivalCost, err := r.registerRoomSet(ctx, request, input)
+	request, model, fits := matched.request, matched.model, matched.fits
+	input.Reference = request.Reference
+	if input.Visual != nil && input.Visual.Frame != "" && input.Visual.Frame != request.Frame {
+		input.Visual = nil
+	}
+	report.VisualUsed = input.Visual != nil
 	elapsedMS := time.Since(started).Seconds() * 1000
 	timing.RegistrationMS = &elapsedMS
 	r.mu.Lock()
@@ -248,6 +248,13 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	}
 	r.roomTracking = &roomTracking{model: model, frame: request.Frame, epoch: epoch}
 	report.Tracking = r.fusionTracker.Update(pose, cloud, fits, time.Now())
+	// Use the cost of the pose the tracker would actually confirm, including
+	// its history, rather than the cheapest hypothesis in this room.
+	if i := report.Tracking.Selected; i >= 0 && sitenav.CompetingFit(report.Tracking.Fits[i].Cost, rivalCost) {
+		report.Tracking.Selected = -1
+		report.Tracking.Message = "More than one saved room fits this view. I don't know where I am."
+	}
+	report.Frame = request.Frame
 	report.Message = report.Tracking.Message
 	report.Accepted = len(cloud.Surfaces)
 	report.Rejected = len(cloud.Rejected)

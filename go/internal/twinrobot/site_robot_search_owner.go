@@ -21,6 +21,8 @@ type LocalizationSearchOwner struct {
 	generation, sequence, epoch       uint64
 	logical, matchLogical, matchToken uint64
 	closed                            bool
+	surveyOrigin                      *sitenav.Alignment
+	surveyFloor                       float64
 	startFloor                        *sitenav.StanceFloor
 	turnFloor                         *sitenav.StanceFloor
 	turnViewpoint                     int

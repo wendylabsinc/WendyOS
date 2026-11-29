@@ -12,12 +12,12 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
-func startForwardCommand(t *testing.T, r *SiteRobot, distance float64) (<-chan CommandResult, context.CancelFunc) {
+func startWalkCommand(t *testing.T, r *SiteRobot, action string, distance float64) (<-chan CommandResult, context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	t.Cleanup(cancel)
 	done := make(chan CommandResult, 1)
-	go func() { done <- r.ExecuteCommand(ctx, Command{Action: "forward", DistanceMeters: distance}) }()
+	go func() { done <- r.ExecuteCommand(ctx, Command{Action: action, DistanceMeters: distance}) }()
 	awaitCommand(t, r)
 	return done, cancel
 }
@@ -29,7 +29,7 @@ func TestCommandForwardMeasuredCompletionWithoutAlignment(t *testing.T) {
 			r.frame, r.poseEpoch = "", 7
 			r.observed.Pose.Yaw = .15
 			r.discoveryHistory = discoveryHistory{root: 10, epoch: 4, starts: 2, visited: []sitenav.Point{{X: -1}}}
-			done, _ := startForwardCommand(t, r, distance)
+			done, _ := startWalkCommand(t, r, "forward", distance)
 			r.mu.Lock()
 			for i := 0; i <= 10 && r.moving; i++ {
 				now := time.Now()
@@ -59,14 +59,19 @@ func TestCommandForwardMeasuredCompletionWithoutAlignment(t *testing.T) {
 	}
 }
 
-func TestCommandForwardRejectsInvalidDistanceOrUnsafeStart(t *testing.T) {
-	for _, distance := range []float64{0, -.1, .099, 2.001, math.NaN(), math.Inf(1)} {
-		r, commands := readySiteRobot()
-		got := r.ExecuteCommand(context.Background(), Command{Action: "forward", DistanceMeters: distance})
-		if got.State != "rejected" || len(commands.commands) != 0 {
-			t.Fatalf("accepted distance %v: %+v", distance, got)
+func TestCommandWalkRejectsInvalidDistance(t *testing.T) {
+	for _, action := range []string{"forward", "backward"} {
+		for _, distance := range []float64{0, -.1, .099, 2.001, math.NaN(), math.Inf(1)} {
+			r, commands := readySiteRobot()
+			got := r.ExecuteCommand(context.Background(), Command{Action: action, DistanceMeters: distance})
+			if got.State != "rejected" || len(commands.commands) != 0 {
+				t.Fatalf("%s accepted distance %v: %+v", action, distance, got)
+			}
 		}
 	}
+}
+
+func TestCommandForwardRejectsUnsafeStart(t *testing.T) {
 	for _, fault := range []string{"pose", "scan", "obstacle", "floor", "stopping-horizon"} {
 		t.Run(fault, func(t *testing.T) {
 			r, commands := readySiteRobot()
@@ -97,7 +102,7 @@ func TestCommandForwardFaultsStopWithoutAnotherMove(t *testing.T) {
 	for _, fault := range []string{"pose", "scan", "drift", "yaw", "wrong-way", "overshoot", "obstacle", "floor", "epoch", "no-progress", "timeout", "stop-failed"} {
 		t.Run(fault, func(t *testing.T) {
 			r, commands := readySiteRobot()
-			done, _ := startForwardCommand(t, r, 1)
+			done, _ := startWalkCommand(t, r, "forward", 1)
 			r.mu.Lock()
 			now := time.Now()
 			switch fault {
@@ -144,7 +149,7 @@ func TestCommandForwardCancelAndManualStop(t *testing.T) {
 	for _, manual := range []bool{false, true} {
 		t.Run(fmt.Sprint(manual), func(t *testing.T) {
 			r, commands := readySiteRobot()
-			done, cancel := startForwardCommand(t, r, 1)
+			done, cancel := startWalkCommand(t, r, "forward", 1)
 			want := "canceled"
 			if manual {
 				r.Stop(5)
@@ -162,7 +167,7 @@ func TestCommandForwardCancelAndManualStop(t *testing.T) {
 
 func TestCommandForwardMovementAcknowledgementFailureStops(t *testing.T) {
 	r, commands := readySiteRobot()
-	done, _ := startForwardCommand(t, r, 1)
+	done, _ := startWalkCommand(t, r, "forward", 1)
 	r.mu.Lock()
 	commands.moveError = errors.New("movement acknowledgement lost")
 	r.stepLocked(time.Now())
@@ -172,5 +177,87 @@ func TestCommandForwardMovementAcknowledgementFailureStops(t *testing.T) {
 		commands.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE ||
 		commands.commands[1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
 		t.Fatalf("movement failure did not stop: %+v; commands: %+v", got, commands.commands)
+	}
+}
+
+func TestCommandBackwardCompletesOnlyAtMeasuredDistance(t *testing.T) {
+	for _, distance := range []float64{.1, .5, 1, 2} {
+		t.Run(fmt.Sprint(distance), func(t *testing.T) {
+			r, commands := readySiteRobot()
+			r.frame = ""
+			// Face away from the long measured corridor in the test grid.
+			yaw := math.Pi - .15
+			r.observed.Pose.Yaw = yaw
+			done, _ := startWalkCommand(t, r, "backward", distance)
+			r.mu.Lock()
+			for _, fraction := range []float64{0, .5, 1} {
+				now := time.Now()
+				p := &r.observed.Pose
+				p.Position = sitenav.Point{X: -math.Cos(yaw) * distance * fraction, Y: -math.Sin(yaw) * distance * fraction}
+				p.Captured, p.Received, r.observed.CloudAt = now, now, now
+				r.stepLocked(now)
+			}
+			r.mu.Unlock()
+			got := <-done
+			if got.State != "completed" || got.Snapshot.Moving || r.message != "Backward distance reached." {
+				t.Fatalf("reverse goal: %s %s", got.State, got.Message)
+			}
+			if len(commands.commands) != 3 || commands.commands[2].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+				t.Fatalf("expected two MOVE commands then STOP, got %v", commands.commands)
+			}
+			for _, cmd := range commands.commands[:2] {
+				if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || cmd.Forward != backtrackSpeed || cmd.Yaw != 0 || cmd.Lateral != 0 {
+					t.Fatalf("wrong reverse command: %+v", cmd)
+				}
+			}
+			if len(r.discoveryHistory.visited) != 0 || len(r.approachTrail.points) != 0 {
+				t.Fatal("direct reverse walk changed the forward approach history")
+			}
+		})
+	}
+}
+
+func TestCommandBackwardChecksRearSweepAndStoppingRoom(t *testing.T) {
+	for _, fault := range []string{"missing floor", "occupied", "new rear obstacle", "new floor gap", "wrong direction", "stop unacknowledged"} {
+		t.Run(fault, func(t *testing.T) {
+			r, commands := readySiteRobot()
+			r.allowUnobservedFloor = true
+			r.underBodyAllowance = true
+			// Beyond the requested 10 cm, under a rear corner of the braking envelope.
+			rear := sitenav.Cell{X: -10, Y: 2}
+			switch fault {
+			case "missing floor":
+				delete(r.observed.Grid.Floor, rear)
+			case "occupied":
+				r.observed.Grid.Obstacles[rear] = true
+			}
+			if fault == "missing floor" || fault == "occupied" {
+				got := r.ExecuteCommand(context.Background(), Command{Action: "backward", DistanceMeters: .1})
+				if got.State != "rejected" || len(commands.commands) != 0 {
+					t.Fatalf("accepted unsafe reverse start: %s, %v", got.State, commands.commands)
+				}
+				return
+			}
+			done, _ := startWalkCommand(t, r, "backward", .5)
+			r.mu.Lock()
+			r.stepLocked(time.Now())
+			switch fault {
+			case "new rear obstacle":
+				r.observed.Grid.Obstacles[rear] = true
+			case "new floor gap":
+				delete(r.observed.Grid.Floor, rear)
+			case "wrong direction":
+				r.observed.Pose.Position.X = .06
+			case "stop unacknowledged":
+				commands.stopError = errors.New("lost Stop acknowledgement")
+				r.observed.Pose.Position.X = -.5
+			}
+			r.stepLocked(time.Now())
+			r.mu.Unlock()
+			got := <-done
+			if got.State != "failed" || len(commands.commands) != 2 || commands.commands[1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+				t.Fatalf("unsafe reverse continued: %s %s %v", got.State, got.Message, commands.commands)
+			}
+		})
 	}
 }

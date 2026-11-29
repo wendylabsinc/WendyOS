@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -37,16 +38,16 @@ func (s *mcpServer) registerRobotTools(srv *server.MCPServer) {
 	register("unitree_pairings", "Read saved Unitree Go2 pairings and their current connection status directly from the selected Wendy device. Does not scan, pair, or move a robot. Use this for 'is my Go2 paired?' instead of interactive wendy device pair commands.", true)
 	serial := mcpgo.WithString("serial", mcpgo.Description("Serial returned by unitree_pairings. Omit when exactly one robot is paired; never invent one. Include a known serial for Stop to avoid a pairing lookup."))
 	register("robot_status", "Read Go2 state, named destinations and camera-recognized places (recognized_places). Before go_to, Aligned=false requires localize_active, then confirmed alignment. ReadinessMessage and readiness fields describe current state; LastMotionFailure is historical and legacy Message may preserve it. IdleMeasurementsReady and IdleReadinessMessage permit bounded passive matching while stationary, not movement; MeasurementsReady remains strict. This only reads state. Align/localize defaults to bounded localize_active; use passive localize only for explicit no-motion requests. For inspection without observations, use robot_command action connect. For localization, call the localization action directly.", true, serial)
-	register("robot_command", "Control Go2. Before go_to, call robot_status; if unaligned, localize_active and await confirmed alignment, then go_to. Localization starts observations as needed. connect starts them for inspection. localize matches a saved room without motion; localize_active aligns with bounded motion when requested or needed before an authorized move; obey no-extra-motion restrictions. Confirm alignment before moving. find_active searches query with fresh onboard views: five minutes, six turns, three nearby viewpoints and one backtrack of up to 0.6 m on measured clear floor; no prior object location or map required. It stops on a visual match, which does not authorize approach. count_active checks up to six headings with guarded turns in place, including after a match, and reports simultaneous counts per view. These active actions use original receipt polling; never restart them. stop cancels. turn uses signed degrees; forward measures distance with odometry. go_to uses a name from destinations or recognized_places; go_to_object needs navigable evidence_id from robot_find_object. remember saves current map position. Plain align means localize_active unless motion is explicitly forbidden; never arbitrary turns. Motion goals last at most 30 seconds. Controller obstacle/freshness checks remain authoritative. Reuse request_id for retries. Report state/message; running is not completed. Recover prerequisites in this turn; never repeat failed movement. Both active actions include camera capture and motion under the current approval policy.", false, serial,
-		mcpgo.WithString("action", mcpgo.Required(), mcpgo.Enum("connect", "localize", "localize_active", "find_active", "count_active", "turn", "forward", "go_to", "go_to_object", "remember", "stop")),
+	register("robot_command", "Control Go2. map_room creates a new LiDAR map by walking to measured nearby viewpoints. Use only for an explicit mapping request that permits walking, never as a fallback for failed localization. Before go_to, call robot_status; if unaligned, localize_active and await confirmed alignment, then go_to. Localization starts observations as needed. connect starts them for inspection. localize matches a saved room without motion; localize_active aligns with bounded motion when requested or needed before an authorized move; obey no-extra-motion restrictions. Confirm alignment before moving. find_active searches query with fresh onboard views: five minutes, six turns, three nearby viewpoints and one backtrack of up to 0.6 m on measured clear floor; no prior object location or map required. It stops on a visual match, which does not authorize approach. count_active checks up to six headings with guarded turns in place, including after a match, and reports simultaneous counts per view. These active actions use original receipt polling; never restart them. stop cancels. turn uses signed degrees. For a direct walk, select forward or backward and supply a positive distance measured by odometry. go_to uses a name from destinations or recognized_places; go_to_object needs navigable evidence_id from robot_find_object. remember saves current map position. Plain align means localize_active unless motion is explicitly forbidden; never arbitrary turns. Motion goals last at most 30 seconds. Controller obstacle/freshness checks remain authoritative. Reuse request_id for retries. Report state/message; running is not completed. Recover prerequisites in this turn; never repeat failed movement. Both active actions include camera capture and motion under the current approval policy.", false, serial,
+		mcpgo.WithString("action", mcpgo.Required(), mcpgo.Enum("connect", "map_room", "localize", "localize_active", "find_active", "count_active", "turn", "forward", "backward", "go_to", "go_to_object", "remember", "stop")),
 		mcpgo.WithString("request_id", mcpgo.Required(), mcpgo.Description("Unique ID of 8 to 80 characters for this user command. Reuse for retries; never reuse for a different command.")),
 		mcpgo.WithBoolean("receipt_only", mcpgo.Description("Runtime retry lookup: return the existing receipt for request_id without executing or starting observations. Missing receipts have unknown outcome.")),
 		mcpgo.WithNumber("degrees", mcpgo.Description("For turn: integer degrees from -180 to 180, excluding zero. Positive turns left; negative turns right.")),
-		mcpgo.WithNumber("distance_meters", mcpgo.Min(0.1), mcpgo.Max(2), mcpgo.Description("For forward: distance in meters, 0.1 to 2.")),
+		mcpgo.WithNumber("distance_meters", mcpgo.Min(0.1), mcpgo.Max(2), mcpgo.Description("For forward or backward: distance in meters, 0.1 to 2.")),
 		mcpgo.WithString("query", mcpgo.Description("For find_active or count_active: one printable object description, 1 to 160 characters.")),
 		mcpgo.WithString("model", mcpgo.Description("For find_active or count_active: optional installed local vision model; omit for automatic selection.")),
 		mcpgo.WithString("evidence_id", mcpgo.Description("For go_to_object: opaque evidence_id from a navigable robot_find_object result. Never invent it.")),
-		mcpgo.WithString("destination", mcpgo.Description("For go_to: a name from destinations or recognized_places. For remember: name for the current map position. For localize or localize_active: optional saved room name or ID; omit only when the room can be selected unambiguously.")))
+		mcpgo.WithString("destination", mcpgo.Description("For go_to: a name from destinations or recognized_places. For remember: name for the current map position. For localize or localize_active: optional room name, full ID or unique eight-character ID prefix; omit to compare all saved maps with localization geometry.")))
 }
 
 func (s *mcpServer) handleRobotTool(ctx context.Context, req mcpgo.CallToolRequest) (result *mcpgo.CallToolResult, resultErr error) {
@@ -147,6 +148,12 @@ func (s *mcpServer) handleRobotTool(ctx context.Context, req mcpgo.CallToolReque
 		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		if resp.StatusCode == http.StatusNotFound {
 			return errResult(errCodeUnsupported, "The digital-twin app needs the chat-control update."), nil
+		}
+		// Older gateways reject new actions before dispatch and return their
+		// supported-action list. Preserve ordinary readiness and distance errors.
+		detail := strings.TrimSpace(string(message))
+		if resp.StatusCode == http.StatusBadRequest && args["action"] == "backward" && strings.HasPrefix(detail, "choose ") && strings.Contains(detail, "stop, turn,") && !strings.Contains(detail, "backward") {
+			return errResult(errCodeUnsupported, "Update the digital-twin app on this gateway to use backward walking."), nil
 		}
 		return errResult(errCodeInvalidArgument, string(message)), nil
 	}

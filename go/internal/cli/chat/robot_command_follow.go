@@ -37,12 +37,14 @@ func (t *robotCommandTools) ExecuteResult(ctx context.Context, call ToolCall) (r
 	result, err = t.executeCommandOnce(ctx, call, true, &attempt)
 	var args struct{ Action string }
 	_ = json.Unmarshal(call.Arguments, &args)
-	if err != nil || call.Name != "robot_command" || (args.Action != "localize_active" && args.Action != "find_active" && args.Action != "count_active") {
+	if err != nil || call.Name != "robot_command" || (args.Action != "map_room" && args.Action != "localize_active" && args.Action != "find_active" && args.Action != "count_active") {
 		return result, err
 	}
 	activity := "alignment"
 	lookupLimit := 25 * time.Second // One requested camera frame and its submission.
-	if args.Action == "find_active" {
+	if args.Action == "map_room" {
+		activity = "room mapping"
+	} else if args.Action == "find_active" {
 		activity = "object search"
 	} else if args.Action == "count_active" {
 		activity = "room count"
@@ -96,7 +98,10 @@ func (t *robotCommandTools) ExecuteResult(ctx context.Context, call ToolCall) (r
 				return result, fmt.Errorf("%s monitoring canceled; robot stop is not confirmed: %w", activity, watch.Err())
 			}
 			failures++
-			if failures >= 3 || errors.Is(lookupErr, errRobotReceiptUnknown) {
+			if errors.Is(lookupErr, errRobotReceiptUnknown) {
+				return result, lookupErr
+			}
+			if failures >= 3 {
 				return result, fmt.Errorf("could not confirm the %s outcome; no movement was restarted: %w", activity, lookupErr)
 			}
 			reportProgress("Robot receipt temporarily unavailable. Retrying the same receipt.")
@@ -123,7 +128,14 @@ func emitRobotProgress(ctx context.Context, call ToolCall, message string) {
 
 var errRobotReceiptInvalid = errors.New("invalid robot receipt; the command outcome remains unresolved")
 
-var errRobotReceiptUnknown = errors.New("the controller no longer has this command receipt. The earlier movement outcome remains unknown. Connect observations on the same Go2, then send Stop. Wait for its acknowledgement before requesting a new search or move")
+var errRobotReceiptUnknown = errors.New("the controller has no receipt for this command and its outcome is unknown")
+
+// Carry the identity of the lost receipt through wrapped tool errors. A lost
+// reply to Stop or a stale lookup must never recover a different pending goal.
+type missingRobotReceipt struct{ attempt *robotCommandAttempt }
+
+func (*missingRobotReceipt) Error() string { return errRobotReceiptUnknown.Error() }
+func (*missingRobotReceipt) Unwrap() error { return errRobotReceiptUnknown }
 
 // lookupRobotAttempt can only read the original receipt. It never enters the
 // dispatch path, even after a missing receipt, reconnect, timeout or retry.
@@ -253,7 +265,7 @@ func (t *robotCommandTools) recordRobotReceipt(attempt *robotCommandAttempt, res
 			t.pending = nil
 		}
 	case "unknown":
-		return errRobotReceiptUnknown
+		return &missingRobotReceipt{attempt: attempt}
 	case "running":
 	default:
 		return errors.New("unrecognized robot receipt state; the command outcome remains unresolved")
@@ -316,15 +328,24 @@ func (t *robotCommandTools) pinPendingRobot(call ToolCall) ToolCall {
 	if serial, _ := args["serial"].(string); serial != "" {
 		return call
 	}
-	t.mu.Lock()
-	if t.pending != nil {
-		var original struct{ Serial string }
-		_ = json.Unmarshal(t.pending.attempt.arguments, &original)
-		if original.Serial != "" {
-			args["serial"] = original.Serial
-		}
+	if serial := t.pendingRobotSerial(); serial != "" {
+		args["serial"] = serial
 	}
-	t.mu.Unlock()
 	call.Arguments, _ = json.Marshal(args)
 	return call
+}
+
+func (t *robotCommandTools) pendingRobotSerial() string {
+	return t.pendingSerialFor(nil)
+}
+
+func (t *robotCommandTools) pendingSerialFor(attempt *robotCommandAttempt) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.pending == nil || (attempt != nil && attempt != t.pending.attempt) {
+		return ""
+	}
+	var original struct{ Serial string }
+	_ = json.Unmarshal(t.pending.attempt.arguments, &original)
+	return original.Serial
 }

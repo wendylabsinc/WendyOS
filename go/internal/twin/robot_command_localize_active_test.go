@@ -347,3 +347,23 @@ func TestActiveLocalizationUsesLocalizationLook(t *testing.T) {
 		t.Fatalf("sequence %d, direction %d, error %v", owner.sequence, owner.direction, err)
 	}
 }
+
+func TestActiveLocalizationConfirmsSecondOfTwoEligibleMaps(t *testing.T) {
+	s, session, owner, q, factory := activeFixture(t)
+	saveLocalizeTestRoom(t, s.Store, "Office", true)
+	input, err := s.localizationInput("", q.Serial)
+	if err != nil || len(input.Alternatives) != 1 {
+		t.Fatal(err)
+	}
+	chosen := input.Alternatives[0].Frame
+	owner.report.Frame = chosen
+	w := activeCommandCall(s, context.Background(), factory, q)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Checking 2 saved maps") {
+		t.Fatal(w.Body.String())
+	}
+	waitSetupCondition(t, func() bool { return activeReceipt(session, q.RequestID).State != "running" })
+	got := activeReceipt(session, q.RequestID)
+	if got.State != "completed" || got.Snapshot.Frame != chosen || owner.confirms != 1 {
+		t.Fatal(got.State, got.Message, got.Snapshot.Frame)
+	}
+}

@@ -340,7 +340,7 @@ cameraViews:
 			job.progress.Turns = turns
 			job.mu.Unlock()
 			s.objectProgress(session, job, "Turning in place to count from another heading.")
-			state, err := waitObjectMotion(job, false)
+			state, err := waitSearchMotion(job.ctx, job.owner, false)
 			if err != nil {
 				fail(err)
 				return
@@ -419,7 +419,7 @@ cameraViews:
 				if err == nil {
 					moves++
 					s.objectProgress(session, job, message)
-					state, err := waitObjectMotion(job, true)
+					state, err := waitSearchMotion(job.ctx, job.owner, true)
 					if err != nil {
 						fail(err)
 						return
@@ -481,7 +481,7 @@ cameraViews:
 					message = "Turning to check where the object was last seen."
 				}
 				s.objectProgress(session, job, message)
-				state, err := waitObjectMotion(job, false)
+				state, err := waitSearchMotion(job.ctx, job.owner, false)
 				if err != nil {
 					fail(err)
 					return
@@ -527,7 +527,7 @@ cameraViews:
 			}
 			retreated = true
 			s.objectProgress(session, job, "Backing along the last measured approach to find room to turn.")
-			state, err := waitObjectMotion(job, true)
+			state, err := waitSearchMotion(job.ctx, job.owner, true)
 			if err != nil {
 				fail(err)
 				return
@@ -543,18 +543,18 @@ cameraViews:
 	}
 }
 
-func waitObjectMotion(job *activeObjectJob, translation bool) (twinrobot.SiteRobotSnapshot, error) {
+func waitSearchMotion(ctx context.Context, owner searchMotionOwner, translation bool) (twinrobot.SiteRobotSnapshot, error) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
-		case <-job.ctx.Done():
-			return twinrobot.SiteRobotSnapshot{}, job.ctx.Err()
+		case <-ctx.Done():
+			return twinrobot.SiteRobotSnapshot{}, ctx.Err()
 		case <-tick.C:
-			if err := job.owner.Check(); err != nil {
+			if err := owner.Check(); err != nil {
 				return twinrobot.SiteRobotSnapshot{}, err
 			}
-			state := job.owner.Status()
+			state := owner.Status()
 			if state.Disconnected {
 				return state, errors.New(state.Message)
 			}

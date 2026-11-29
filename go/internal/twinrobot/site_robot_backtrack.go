@@ -99,7 +99,10 @@ func (m *discoveryMove) operation() string {
 	if m.backtrack {
 		return "Backtrack"
 	}
-	if m.relative {
+	if m.relativeSpeed < 0 {
+		return "Backward movement"
+	}
+	if m.relativeSpeed > 0 {
 		return "Forward movement"
 	}
 	return "Discovery"

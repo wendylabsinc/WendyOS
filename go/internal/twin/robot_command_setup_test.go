@@ -67,7 +67,7 @@ func waitSetupCondition(t *testing.T, condition func() bool) {
 }
 
 func TestRobotCommandAutomaticallyStartsObservationsOnce(t *testing.T) {
-	for _, action := range []string{"turn", "forward", "go_to"} {
+	for _, action := range []string{"turn", "forward", "backward", "go_to"} {
 		t.Run(action, func(t *testing.T) {
 			store, _ := NewStore(t.TempDir())
 			room, err := store.Put(room())
@@ -95,8 +95,12 @@ func TestRobotCommandAutomaticallyStartsObservationsOnce(t *testing.T) {
 					t.Fatal(w.Body.String())
 				}
 			}
-			if opened != 1 || len(robot.recorded()) != 1 {
-				t.Fatalf("opened%d commands%+v", opened, robot.recorded())
+			commands := robot.recorded()
+			if opened != 1 || len(commands) != 1 {
+				t.Fatalf("opened%d commands%+v", opened, commands)
+			}
+			if action == "backward" && (commands[0].Action != action || commands[0].DistanceMeters != q.DistanceMeters) {
+				t.Fatal("backward walk changed before reaching the controller", commands)
 			}
 			s.mu.Lock()
 			session := s.observers["go2"]
@@ -130,6 +134,9 @@ func TestRobotCommandValidatesBeforeObservationSideEffects(t *testing.T) {
 		{Serial: "go2", Action: "turn", RequestID: "invalid-3", Degrees: 181},
 		{Serial: "go2", Action: "forward", RequestID: "invalid-4", DistanceMeters: 0},
 		{Serial: "go2", Action: "forward", RequestID: "invalid-5", DistanceMeters: 2.01},
+		{Serial: "go2", Action: "backward", RequestID: "invalid-backward-short", DistanceMeters: .09},
+		{Serial: "go2", Action: "backward", RequestID: "invalid-backward-long", DistanceMeters: 2.01},
+		{Serial: "go2", Action: "backward", RequestID: "invalid-backward-sign", DistanceMeters: -.5},
 		{Serial: "go2", Action: "go_to", RequestID: "invalid-6", Destination: " "},
 		{Serial: "go2", Action: "go_to", RequestID: "invalid-7", Destination: "bad\nname"},
 		{Serial: "bad serial", Action: "turn", RequestID: "invalid-8", Degrees: 45},
@@ -298,7 +305,7 @@ func TestRobotCommandExplicitConnectStillOnlyObserves(t *testing.T) {
 }
 
 func TestRobotCommandExistingIdleObserverWaitsForStrictMeasurements(t *testing.T) {
-	for _, action := range []string{"turn", "forward", "go_to"} {
+	for _, action := range []string{"turn", "forward", "backward", "go_to"} {
 		t.Run(action, func(t *testing.T) {
 			store, _ := NewStore(t.TempDir())
 			saved, _ := store.Put(room())

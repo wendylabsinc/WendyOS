@@ -22,14 +22,15 @@ const (
 // Reset and Messages are safe to call between turns; a turn holds the engine
 // lock until the model and its tools have finished or acknowledged cancellation.
 type Engine struct {
-	mu        sync.Mutex
-	provider  Provider
-	executor  Executor
-	system    string
-	messages  []Message
-	maxRounds int
-	nextID    uint64
-	memory    *MemoryTools
+	mu            sync.Mutex
+	provider      Provider
+	executor      Executor
+	system        string
+	messages      []Message
+	maxRounds     int
+	nextID        uint64
+	memory        *MemoryTools
+	robotCommands *robotCommandTools
 	// Local robot control skips the extra post-turn model request. Recall and
 	// explicit memory tools remain available under the normal memory setting.
 	skipAutomaticLearning      bool
@@ -102,10 +103,44 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	}
 	e.messages = append(e.messages, Message{Role: "user", Content: prompt})
 	turnStart := len(e.messages) - 1
+	if isRobotRecoveryPrompt(prompt) && e.robotCommands != nil {
+		recoverySerial := e.robotCommands.pendingRobotSerial()
+		if recoverySerial == "" {
+			return errors.New("no robot serial is available for a pending command. Specify which Go2 to reconnect and stop")
+		}
+		return e.runTurn(ctx, prompt, emit, approve, turnStart, recoverySerial)
+	}
+	err := e.runTurn(ctx, prompt, emit, approve, turnStart, "")
+	var missing *missingRobotReceipt
+	if ctx.Err() != nil || !errors.As(err, &missing) || e.robotCommands == nil {
+		return err
+	}
+	serial := e.robotCommands.pendingSerialFor(missing.attempt)
+	if serial == "" {
+		return fmt.Errorf("%w. Automatic Stop requires the original Go2 serial", err)
+	}
+	// Use the normal tool and approval path, with fresh workflow state so a
+	// queued navigation step cannot run after recovery.
+	return e.runTurn(ctx, "", emit, approve, turnStart, serial)
+}
+
+func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), approve ApproveFunc, turnStart int, recoverySerial string) error {
+	reply := func(text string) error {
+		e.messages = append(e.messages, Message{Role: "assistant", Content: text})
+		emit(Event{Type: "text", Text: text})
+		return ctx.Err()
+	}
 	localizationNudges := 0
 	alignmentRequest := e.robotControlMode && standaloneAlignment.MatchString(strings.ToLower(strings.TrimSpace(prompt)))
+	var reverse *reverseWalk
 	var stepped *steppedRobotTurn
 	if e.robotControlMode {
+		var answer string
+		reverse, answer = requestedReverse(prompt, e.messages[:turnStart])
+		if answer != "" {
+			e.lastObjectSearch = nil
+			return reply(answer)
+		}
 		stepped = requestedSteppedTurn(prompt)
 	}
 	var objectSearch *robotFindWorkflow
@@ -195,7 +230,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		_, offersRobotCommand := byName["robot_command"]
 		holdAlignmentText := alignmentRequest && offersRobotCommand
-		holdText := searchActionPending || cameraMiss != "" || holdAlignmentText
+		holdText := searchActionPending || cameraMiss != "" || holdAlignmentText || reverse != nil
 		var message Message
 		if objectSearch != nil && !e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 			if followUp != nil {
@@ -218,6 +253,18 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					return errors.New("named navigation is unavailable under the current tool policy")
 				}
 				forced = placeCommand
+			}
+		}
+		if reverse != nil {
+			next, err := reverse.next(byName)
+			if errors.Is(err, errReverseUnavailable) {
+				return reply(err.Error())
+			}
+			if err != nil {
+				return err
+			}
+			if next.Name == "robot_status" || e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
+				forced = &next
 			}
 		}
 		if stepped != nil {
@@ -258,8 +305,26 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		if forced == nil {
 			forced = e.robotEvidenceCall(prompt, available, round)
 		}
+		if recoverySerial != "" {
+			action := "connect"
+			if round > 0 {
+				action = "stop"
+			}
+			args, _ := json.Marshal(map[string]string{"action": action, "serial": recoverySerial})
+			tool, ok := byName["robot_command"]
+			if !ok || validateArguments(tool, args) != nil {
+				return fmt.Errorf("cannot %s Go2 %s under the current tool policy. Stop is unconfirmed", action, recoverySerial)
+			}
+			forced = &ToolCall{Name: tool.Name, Arguments: args}
+		}
 		if forced != nil {
 			message = Message{ToolCalls: []ToolCall{*forced}}
+			if reverse != nil && forced.Name == "robot_command" {
+				message.Content = fmt.Sprintf("Requesting a %g m backward walk.", reverse.distance)
+			}
+			if recoverySerial != "" && round == 0 {
+				message.Content = "Reconnecting to Go2 " + recoverySerial + " to request Stop."
+			}
 			if roomSurvey != nil && forced == roomSurvey.queued {
 				message.Content = "The current view cannot establish a room total. I'll turn in place to check other headings."
 			}
@@ -280,6 +345,11 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			}
 		} else {
 			modelTools := available
+			if reverse != nil {
+				// With saved instructions, let the model decline or select the
+				// exact walk. Bind the distance and serial before approval.
+				modelTools = []Tool{reverse.modelTool(byName["robot_command"])}
+			}
 			if followUp != nil && searchAdvice != nil && searchAdvice.queued != nil {
 				modelTools = searchAdvice.followUpMenu(byName)
 				messages = append(messages, Message{Role: "system", Content: "For this follow-up the tool is already bound to the previous robot and target. Use the offered tool for the next permitted step. Chat supplies the serial, query, model and any fresh evidence ID. If a restriction prevents the action, explain it."})
@@ -306,6 +376,13 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		message.ToolCallID = ""
 		if message.Content == "" {
 			message.Content = streamed.String()
+		}
+		if reverse != nil && forced == nil && len(message.ToolCalls) > 0 {
+			if len(message.ToolCalls) != 1 || message.ToolCalls[0].Name != "robot_command" || validateArguments(reverse.modelTool(byName["robot_command"]), message.ToolCalls[0].Arguments) != nil {
+				return errors.New("the proposed command did not match the requested backward walk")
+			}
+			message.ToolCalls[0].Arguments = reverse.command().Arguments
+			message.Content = fmt.Sprintf("Requesting a %g m backward walk.", reverse.distance)
 		}
 		if followUp != nil && forced == nil && len(message.ToolCalls) > 0 {
 			// A model considering saved instructions can decline or Stop. It
@@ -335,7 +412,8 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 				message.Content = announcement
 			}
 		}
-		if message.Content != "" && (streamed.Len() == 0 || holdText) {
+		pendingLocalization := e.robotControlMode && len(message.ToolCalls) == 0 && needsLocalizationContinuation(e.messages[turnStart:], message.Content)
+		if message.Content != "" && (streamed.Len() == 0 || holdText) && !(pendingLocalization && holdAlignmentText) {
 			emit(Event{Type: "text", Text: message.Content})
 		}
 		if stepped != nil {
@@ -377,9 +455,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		}
 		e.messages = append(e.messages, message)
 		if len(message.ToolCalls) == 0 {
-			if e.robotControlMode && needsLocalizationContinuation(e.messages[turnStart:], message.Content) {
+			if pendingLocalization {
 				if localizationNudges >= 2 {
-					return errors.New("the model did not issue the promised localization command; the requested navigation has not completed")
+					return errors.New("the model did not issue the promised localization command; localization did not start and the requested navigation has not completed")
 				}
 				localizationNudges++
 				e.messages = append(e.messages, Message{Role: "system", Content: localizationContinuationReminder})
@@ -433,6 +511,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					turnErr = ctx.Err()
 					result = "Tool was not executed because the turn was canceled."
 				case !allowed:
+					if recoverySerial != "" {
+						terminalAnswer = "Recovery was declined. Stop is unconfirmed."
+					}
 					if roomSurvey != nil {
 						terminalAnswer = countScope.answer(location, firstViewCount) + " The look-around was declined."
 					}
@@ -444,6 +525,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					}
 					if forced != nil && forced == placeCommand {
 						terminalAnswer = "Navigation stopped because approval was declined."
+					}
+					if reverse != nil {
+						terminalAnswer = "The backward walk was declined."
 					}
 					if stepped != nil {
 						terminalAnswer = "The stepped turn stopped because approval was declined."
@@ -465,6 +549,17 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					result = output.Text
 					if toolErr == nil {
 						images, toolErr = validateImages(output.Images)
+					}
+					if recoverySerial != "" {
+						var receipt robotReceipt
+						switch {
+						case toolErr != nil:
+							turnErr = fmt.Errorf("Stop is unconfirmed: %w", toolErr)
+						case json.Unmarshal([]byte(output.Text), &receipt) != nil || receipt.State != "completed":
+							turnErr = fmt.Errorf("Stop is unconfirmed. Controller response: %s %s", receipt.State, receipt.Message)
+						case round > 0:
+							terminalAnswer = "Go2 acknowledged Stop. The earlier command's outcome is unknown. You can request a new move."
+						}
 					}
 					if e.robotControlMode && toolErr == nil {
 						if call.Name == "device_connect" || call.Name == "device_disconnect" || call.Name == "cloud_connect" || (output.RobotSerial != "" && e.robotSession.serial != "" && e.robotSession.serial != output.RobotSerial) {
@@ -525,6 +620,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 					if place != "" && round == 0 && forced != nil && forced.Name == "robot_status" && toolErr == nil && ctx.Err() == nil {
 						placeCommand, terminalAnswer = namedPlaceNavigation(place, output)
 					}
+					if reverse != nil && ctx.Err() == nil {
+						terminalAnswer, turnErr = reverse.observe(call, output, toolErr)
+					}
 					if stepped != nil && ctx.Err() == nil {
 						if toolErr == nil {
 							terminalAnswer, turnErr = stepped.observe(call, output)
@@ -581,7 +679,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 							}
 						}
 						var monitoringErr *robotMonitoringError
-						if errors.As(toolErr, &monitoringErr) || errors.Is(toolErr, errRobotReceiptUnknown) {
+						if turnErr == nil && (errors.As(toolErr, &monitoringErr) || errors.Is(toolErr, errRobotReceiptUnknown)) {
 							turnErr = toolErr
 						}
 						callFailure = toolErr
@@ -644,9 +742,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 			roundLimit++
 		}
 		if terminalAnswer != "" {
-			e.messages = append(e.messages, Message{Role: "assistant", Content: terminalAnswer})
-			emit(Event{Type: "text", Text: terminalAnswer})
-			return ctx.Err()
+			return reply(terminalAnswer)
 		}
 	}
 	return fmt.Errorf("stopped after %d model rounds; send another message to continue", e.maxRounds)

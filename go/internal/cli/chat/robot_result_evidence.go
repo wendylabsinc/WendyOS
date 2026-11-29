@@ -10,7 +10,7 @@ import (
 
 // Only complete a standalone alignment request. Diagnosis, conditional
 // requests and compound goals still need a model turn with the full evidence.
-var standaloneAlignment = regexp.MustCompile(`^(?:(?:can|could) you )?(?:please )?(?:align|locali[sz]e)(?: (?:the go2|my go2|go2|the robot|my robot|yourself|it))?(?: (?:with motion|without moving))?[.!?]?$`)
+var standaloneAlignment = regexp.MustCompile(`^(?:(?:can|could) you )?(?:please )?(?:align|locali[sz]e)(?: (?:the go2|my go2|go2|the robot|my robot|yourself|it))?(?: (?:with motion|with movement|without moving))?(?: in room [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?[.!?]?$`)
 
 var turnDriftFailure = regexp.MustCompile(`^Discovery stopped: turn position drift ([0-9]+\.[0-9]{3}) m exceeds ([0-9]+\.[0-9]{3}) m \(rotation -?[0-9]+\.[0-9]{3}/[0-9]+\.[0-9]{3} rad; odometry epoch [0-9]+\)\.$`)
 
@@ -67,6 +67,27 @@ func standaloneRobotAnswer(prompt string, call ToolCall, outcome, raw string) st
 	case "localize", "localize_active":
 		if !standaloneAlignment.MatchString(text) {
 			return ""
+		}
+		var receipt struct{ Snapshot struct{ Aligned *bool } }
+		if (state == "rejected" || state == "failed") && json.Unmarshal([]byte(raw), &receipt) == nil && receipt.Snapshot.Aligned != nil && !*receipt.Snapshot.Aligned {
+			passiveMiss := args.Action == "localize" && strings.HasSuffix(message, "No alignment was confirmed and no movement was requested.")
+			exhausted := args.Action == "localize_active" && (strings.HasPrefix(message, "Position search exhausted its available viewpoints without confirming alignment.") || strings.HasPrefix(message, "No new viewpoint in the last "))
+			if passiveMiss || exhausted {
+				reason := "I couldn't match this view to one place on the saved map."
+				if strings.Contains(message, "More than one saved room fits this view.") {
+					reason = "More than one saved room fits what I can see."
+				} else if strings.Contains(message, "Only parallel surface directions match.") {
+					reason = "Several places along the same wall fit what I can see."
+				}
+				if passiveMiss {
+					prefix := ""
+					if comparison, _, ok := strings.Cut(message, " saved maps. "); ok && strings.HasPrefix(comparison, "I checked ") {
+						prefix = comparison + " saved maps. "
+					}
+					return "I don't know where I am. " + prefix + reason + " I stayed still."
+				}
+				return "I don't know where I am. " + reason + " I ran out of nearby viewpoints to check."
+			}
 		}
 		if state == "failed" {
 			return alignmentFailureAnswer(message)

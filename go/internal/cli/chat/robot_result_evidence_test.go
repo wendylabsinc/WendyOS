@@ -333,3 +333,19 @@ func TestFailedSearchOnlyFinishesMatchingRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalizationMissSpeaksPlainly(t *testing.T) {
+	for _, tc := range []struct{ prompt, action, outcome string }{
+		{"localize", "localize", "rejected: Only parallel surface directions match. This stationary LiDAR check needs a second mapped wall direction. No alignment was confirmed and no movement was requested."},
+		{"localize with movement", "localize_active", "failed: Position search exhausted its available viewpoints without confirming alignment. Only parallel surface directions match."},
+	} {
+		call := ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"` + tc.action + `"}`)}
+		got := standaloneRobotAnswer(tc.prompt, call, tc.outcome, `{"snapshot":{"Aligned":false}}`)
+		if !strings.HasPrefix(got, "I don't know where I am.") || !strings.Contains(got, "same wall") {
+			t.Fatal(got)
+		}
+		if got := standaloneRobotAnswer(tc.prompt, call, tc.outcome, `{"snapshot":{"Aligned":true}}`); strings.Contains(got, "I don't know where I am") {
+			t.Fatal(got)
+		}
+	}
+}

@@ -146,7 +146,7 @@ func (s *Server) robotFindObjectUsing(w http.ResponseWriter, r *http.Request, cl
 			out.LastSeen = s.relativeSighting(state, q.Query)
 		}
 		if !state.Aligned {
-			_, roomErr := s.localizationRoom("")
+			_, roomErr := s.localizationRooms("")
 			out.LocalizationAvailable = roomErr == nil
 		}
 		respond(w, out, nil)

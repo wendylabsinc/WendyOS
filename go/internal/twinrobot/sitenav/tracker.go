@@ -118,7 +118,7 @@ func (t *PoseTracker) Update(pose Pose, cloud SurfaceCloud, fits []RegistrationF
 		if i == result.Selected || (!other.Valid && !other.Plausible) || compatiblePose(best.Pose, other.Pose) {
 			continue
 		}
-		if other.Cost-best.Cost <= math.Max(.003, best.Cost*.18) {
+		if CompetingFit(best.Cost, other.Cost) {
 			result.Selected = -1
 			result.Message = "Several room positions still fit. Waiting for distinct geometry or a verified camera match."
 			return result
@@ -206,4 +206,10 @@ func SiteReference(cloud SurfaceCloud, pose Pose, candidate PoseCandidate, floor
 		}
 	}
 	return out
+}
+
+// CompetingFit is the ambiguity margin for plausible alternatives, including
+// poses expressed in different room frames.
+func CompetingFit(selected, other float64) bool {
+	return other-selected <= math.Max(.003, selected*.18)
 }

@@ -7,6 +7,7 @@ import (
 )
 
 type VisualHint struct {
+	Frame    string  `json:"-"` // Internal coordinate frame for multi-room searches.
 	Position Point   `json:"position"`
 	Yaw      float64 `json:"yaw"`
 	At       float64 `json:"at"`

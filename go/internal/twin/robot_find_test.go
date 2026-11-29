@@ -155,7 +155,7 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 			if result.Seen == absent || result.Navigable != (mode == "grounded") || (absent && calls != 3) || (!absent && calls != 5) {
 				t.Fatalf("%+v calls%d", result, calls)
 			}
-			if result.LocalizationAvailable != (mode == "no-match" || mode == "no-observer-absent") {
+			if result.LocalizationAvailable != (mode == "no-match" || mode == "no-observer-absent" || mode == "ambiguous-room-miss") {
 				t.Fatalf("unexpected localization availability in %s: %+v", mode, result)
 			}
 			if mode == "grounded" {

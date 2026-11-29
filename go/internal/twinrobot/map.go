@@ -33,16 +33,20 @@ func (r *SiteRobot) MappingSample() (string, uint64, []sitenav.Vertex) {
 	if r.closed || r.ctx.Err() != nil || r.frame == "" || (!rampReady && r.observed.SurfaceReady(now) != nil) {
 		return "", 0, nil
 	}
-	points := make([]sitenav.Vertex, 0, len(r.observed.Surfaces.Surfaces))
+	return r.frame, uint64(r.observed.CloudReceived.UnixNano()), r.mapPointsLocked(r.alignment, r.roomHeight(0))
+}
+
+func (r *SiteRobot) mapPointsLocked(alignment sitenav.Alignment, heightOffset float64) []sitenav.Vertex {
+	points := make([]sitenav.Vertex, 0, len(r.observed.Surfaces.Surfaces)+len(r.observed.LocalNavigationSamples))
 	for _, s := range r.observed.Surfaces.Surfaces {
-		p := r.alignment.ToSite(sitenav.Point{X: s.Position.X, Y: s.Position.Y})
-		points = append(points, sitenav.Vertex{X: p.X, Y: r.roomHeight(s.Position.Z), Z: -p.Y})
+		p := alignment.ToSite(sitenav.Point{X: s.Position.X, Y: s.Position.Y})
+		points = append(points, sitenav.Vertex{X: p.X, Y: s.Position.Z + heightOffset, Z: -p.Y})
 	}
 	for _, v := range r.observed.LocalNavigationSamples {
-		p := r.alignment.ToSite(sitenav.Point{X: v.X, Y: v.Y})
-		points = append(points, sitenav.Vertex{X: p.X, Y: r.roomHeight(v.Z), Z: -p.Y})
+		p := alignment.ToSite(sitenav.Point{X: v.X, Y: v.Y})
+		points = append(points, sitenav.Vertex{X: p.X, Y: v.Z + heightOffset, Z: -p.Y})
 	}
-	return r.frame, uint64(r.observed.CloudReceived.UnixNano()), points
+	return points
 }
 
 // ReleaseOperator ends control without ending the observation subscription.
@@ -59,4 +63,26 @@ func (r *SiteRobot) ReleaseOperator() {
 // an origin from the current pose without issuing a movement command.
 func (r *SiteRobot) StartRoomFromOdometry(sequence uint64, frame string) error {
 	return r.Align(sequence, frame, 0, 0, 0, 0)
+}
+
+// SurveyScan expresses every view in the odometry frame fixed at the first
+// scan. A superseded owner or odometry reset cannot append to the map.
+func (o *LocalizationSearchOwner) SurveyScan(after time.Time) (uint64, []sitenav.Vertex, error) {
+	r := o.robot
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := o.checkLocked(true); err != nil {
+		return 0, nil, err
+	}
+	if !r.observed.CloudReceived.After(after) || r.observed.Ready(time.Now()) != nil {
+		return 0, nil, ErrObservationUnavailable
+	}
+	if len(r.observed.LocalNavigationSamples)+len(r.observed.Surfaces.Surfaces) == 0 {
+		return 0, nil, ErrObservationUnavailable
+	}
+	if o.surveyOrigin == nil {
+		o.surveyOrigin = &sitenav.Alignment{Origin: r.observed.Pose.Position, Rotation: -r.observed.Pose.Yaw}
+		o.surveyFloor = r.observed.FloorHeight
+	}
+	return uint64(r.observed.CloudReceived.UnixNano()), r.mapPointsLocked(*o.surveyOrigin, -o.surveyFloor), nil
 }

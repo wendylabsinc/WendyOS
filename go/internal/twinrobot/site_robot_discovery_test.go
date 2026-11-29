@@ -598,7 +598,7 @@ func TestDiscoveryRejectsFloorHazards(t *testing.T) {
 
 func TestExplicitForwardKeepsWalkingSpeedAndStoppingHorizon(t *testing.T) {
 	r, commands := readySiteRobot()
-	if err := r.forwardLocked(.4); err != nil {
+	if err := r.walkStraightLocked(.4); err != nil {
 		t.Fatal(err)
 	}
 	r.stepLocked(time.Now())
@@ -607,7 +607,7 @@ func TestExplicitForwardKeepsWalkingSpeedAndStoppingHorizon(t *testing.T) {
 	}
 	r, commands = readySiteRobot()
 	r.observed.Grid = measuredHalfMeterBeyondNose()
-	if err := r.forwardLocked(.4); err == nil || r.moving || len(commands.commands) != 0 {
+	if err := r.walkStraightLocked(.4); err == nil || r.moving || len(commands.commands) != 0 {
 		t.Fatal("explicit forward accepted insufficient stopping distance")
 	}
 }
