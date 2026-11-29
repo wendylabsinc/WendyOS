@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 )
 
@@ -22,6 +23,7 @@ const activeObjectViewWait = 25 * time.Second
 const objectSearchReplanWindow = 10 * time.Second
 
 type activeObjectOwner interface {
+	MeasureSurveyView(*twinrobot.SearchCameraView, [][4]float64) (chairsurvey.View, error)
 	PlaceInSearchView(*twinrobot.SearchCameraView) (twinrobot.CameraPlacePosition, bool)
 	searchMotionOwner
 	DiscoveryStepToward(logical uint64, frame string, x, z float64) error
@@ -231,6 +233,7 @@ func (s *Server) runActiveObject(session *robotSession, job *activeObjectJob) {
 		state, message := activeObjectError(job, err)
 		s.finishActiveObject(session, job, state, message)
 	}
+	var survey chairsurvey.Survey
 	var sequence uint64
 	moves, turns, direction := 0, 0, 0
 	preferTurn := false
@@ -300,13 +303,13 @@ cameraViews:
 			fail(ownerErr)
 			return
 		}
-		matches := 0
+		var boxes [][4]float64
 		if seen {
-			matches = 1
+			boxes = append(boxes, box)
 		}
 		var multiple multipleObjectMatches
 		if job.request.Action == "count_active" && errors.As(err, &multiple) {
-			matches = len(multiple)
+			boxes = multiple
 			err = nil
 		}
 		if err != nil {
@@ -321,12 +324,28 @@ cameraViews:
 			s.labelSearchView(job.vision, frame.image, p)
 		}
 		if job.request.Action == "count_active" {
+			trackChairs := chairsurvey.Supports(job.progress.Query)
+			if trackChairs {
+				view, err := job.owner.MeasureSurveyView(frame.view, boxes)
+				if err != nil {
+					fail(err)
+					return
+				}
+				survey.Observe(view)
+			}
 			job.mu.Lock()
 			// Receipts share snapshots of progress. Never mutate a published slice.
-			job.progress.Counts = slices.Concat(job.progress.Counts, []int{matches})
-			job.progress.Seen = job.progress.Seen || matches > 0
+			job.progress.Counts = slices.Concat(job.progress.Counts, []int{len(boxes)})
+			job.progress.Seen = job.progress.Seen || len(boxes) > 0
 			job.mu.Unlock()
 			if turns >= twinrobot.LocalizationTurnCount-1 {
+				if trackChairs {
+					summary := survey.Result(job.progress.Query)
+					job.mu.Lock()
+					job.progress.Survey = &summary
+					job.mu.Unlock()
+					s.rememberSurvey(summary)
+				}
 				s.finishActiveObject(session, job, "completed", "Finished checking six camera headings from this position.")
 				return
 			}

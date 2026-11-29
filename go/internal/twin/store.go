@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	"math"
 	"os"
 	"path/filepath"
@@ -16,6 +15,8 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 type Point struct {
@@ -51,6 +52,8 @@ type Room struct {
 	// Where a robot last saw a named object. A hint for the next search, never
 	// proof that the object is still there.
 	Objects map[string]RoomObject `json:"objects,omitempty"`
+	// Latest completed chair survey per query in this room revision.
+	Surveys map[string]chairsurvey.Result `json:"surveys,omitempty"`
 	// Operator-named destinations are separate from transient object sightings.
 	Waypoints map[string]RoomObject `json:"waypoints,omitempty"`
 	// Each recognized place is anchored to a localized camera viewpoint.
@@ -303,6 +306,7 @@ func (s *Store) Put(r Room) (Room, error) {
 		r.HasVisualMap = old.HasVisualMap
 		r.References = old.References
 		r.Objects = old.Objects
+		r.Surveys = old.Surveys
 		r.Waypoints = old.Waypoints
 		r.RecognizedPlaces = old.RecognizedPlaces
 		r.Points = old.Points
@@ -332,6 +336,7 @@ func (s *Store) Put(r Room) (Room, error) {
 		r.LegacyPoints = nil
 		r.References = nil
 		r.Objects = nil
+		r.Surveys = nil
 		r.Waypoints = nil
 		r.RecognizedPlaces = nil
 		r.Sources = nil

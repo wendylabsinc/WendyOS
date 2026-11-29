@@ -122,6 +122,12 @@ func validObjectBox(b [4]float64) bool {
 // position. A foreground/background disagreement produces no navigable target.
 // No ground-plane intersection or model-estimated distance is used.
 func projectedObject(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64) (sitenav.Point, int, error) {
+	return projectBox(points, pose, b, false)
+}
+
+// Chair surveys can use an isolated foreground surface with a clearly
+// separated background behind the open legs. It is never a motion target.
+func projectBox(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64, survey bool) (sitenav.Point, int, error) {
 	if !validObjectBox(b) {
 		return sitenav.Point{}, 0, errors.New("invalid object bounding box")
 	}
@@ -131,6 +137,10 @@ func projectedObject(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64) (
 	type hit struct {
 		point sitenav.Point
 		depth float64
+	}
+	edge := .1
+	if survey {
+		edge = .01
 	}
 	var hits []hit
 	var background []float64
@@ -168,7 +178,7 @@ func projectedObject(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64) (
 			background = append(background, forward)
 		}
 		// Central region reduces foreground edges and lens-distortion sensitivity.
-		if u < b[0]+.15*b[2] || u > b[0]+.85*b[2] || v < b[1]+.1*b[3] || v > b[1]+.9*b[3] || u < .1 || u > .9 {
+		if u < b[0]+.15*b[2] || u > b[0]+.85*b[2] || v < b[1]+.1*b[3] || v > b[1]+.9*b[3] || u < edge || u > 1-edge {
 			continue
 		}
 		key := [3]int{int(math.Floor(p.X / .1)), int(math.Floor(p.Y / .1)), int(math.Floor(p.Z / .1))}
@@ -182,7 +192,22 @@ func projectedObject(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64) (
 		return sitenav.Point{}, 0, errors.New("object is visible but has insufficient matching 3D LiDAR returns")
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].depth < hits[j].depth })
-	if hits[len(hits)-1].depth-hits[0].depth > .45 {
+	if survey {
+		for i := 1; i < len(hits); i++ {
+			if hits[i].depth-hits[i-1].depth > .65 {
+				hits = hits[:i]
+				break
+			}
+		}
+		if len(hits) < 3 {
+			return sitenav.Point{}, len(hits), errors.New("chair foreground has too few LiDAR returns")
+		}
+	}
+	maxSpan := .45
+	if survey {
+		maxSpan = .7
+	}
+	if hits[len(hits)-1].depth-hits[0].depth > maxSpan {
 		return sitenav.Point{}, len(hits), errors.New("object depth is ambiguous between foreground and background returns")
 	}
 	for _, depth := range background {
@@ -230,20 +255,28 @@ func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, ow
 	if err := r.validateObjectViewLocked(view, ownerActive); err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
 	}
-	point, count, err := projectedObject(view.samples, view.pose, box)
+	point, count, err := corroboratedObject(view, objectSamples(r.observed), r.observed.Pose, box, false)
 	if err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
-	}
-	current, _, err := projectedObject(objectSamples(r.observed), r.observed.Pose, box)
-	if err != nil {
-		return sitenav.Point{}, ObjectTarget{}, err
-	}
-	if point.Distance(current) > .2 {
-		return sitenav.Point{}, ObjectTarget{}, errors.New("the object's measured geometry changed; find it again")
 	}
 	target := view.alignment.ToSite(point)
 	return point, ObjectTarget{Frame: view.frame, X: target.X, Z: -target.Y, CapturedAt: view.at,
 		RangeMeters: point.Distance(r.observed.Pose.Position), Support: count, Calibration: "go2-front-720p-community-estimated"}, nil
+}
+
+func corroboratedObject(view *ObjectView, samples []sitenav.Vertex, pose sitenav.Pose, box [4]float64, survey bool) (sitenav.Point, int, error) {
+	point, count, err := projectBox(view.samples, view.pose, box, survey)
+	if err != nil {
+		return sitenav.Point{}, 0, err
+	}
+	current, _, err := projectBox(samples, pose, box, survey)
+	if err != nil {
+		return sitenav.Point{}, 0, err
+	}
+	if point.Distance(current) > .2 {
+		return sitenav.Point{}, 0, errors.New("the object's measured geometry changed; find it again")
+	}
+	return point, count, nil
 }
 
 // A measured object can be remembered even if no route to it exists. Only a

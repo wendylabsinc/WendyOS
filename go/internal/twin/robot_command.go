@@ -132,6 +132,11 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	}
 	state := session.robot.Status()
 	if q.Action == "status" {
+		if q.Query != "" {
+			out, err := s.surveyStatus(session, state, q.Query)
+			respond(w, out, err)
+			return
+		}
 		out := robotSearchStatus(session)
 		places := map[string]RoomObject{}
 		if state.Frame != "" {
@@ -329,7 +334,12 @@ func validateRobotCommand(q robotCommandRequest) error {
 		return errors.New("invalid robot serial")
 	}
 	switch q.Action {
-	case "connect", "status":
+	case "status":
+		if len(q.Query) > 160 || strings.ContainsFunc(q.Query, unicode.IsControl) {
+			return errors.New("invalid survey query")
+		}
+		return nil
+	case "connect":
 		return nil
 	case "stop", "turn", "forward", "go_to", "remember", "go_to_object", "receipt", "localize", "localize_active", "find_active", "count_active":
 	default:

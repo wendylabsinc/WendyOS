@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -120,6 +121,10 @@ func (o *objectSearchTestOwner) SearchCameraView(received int64, after time.Time
 }
 func (o *objectSearchTestOwner) CheckSearchCameraView(*twinrobot.SearchCameraView) error {
 	return o.Check()
+}
+
+func (o *objectSearchTestOwner) MeasureSurveyView(view *twinrobot.SearchCameraView, boxes [][4]float64) (chairsurvey.View, error) {
+	return chairsurvey.View{SeenAt: time.Now(), Positions: make([]*chairsurvey.Point, len(boxes))}, o.CheckSearchCameraView(view)
 }
 
 func (o *objectSearchTestOwner) FinishSearchCameraView(view *twinrobot.SearchCameraView, _ [4]float64) (twinrobot.ObjectTarget, error) {
