@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import uuid
 
-from wendy_site import decode_archive, export_archive, import_archive, read_site
+from wendy_site import decode_archive, export_archive, import_archive, read_site, unpack_visual_map
 
 
 class SiteArchiveTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class SiteArchiveTests(unittest.TestCase):
                           'frameCount': 1, 'landmarks': base64.b64encode(struct.pack('<f', 1) * 131 * 120).decode()}
         (self.site / 'visual-map.json').write_text(json.dumps(self.reference))
 
-    def test_roundtrip_both_native_formats_preserves_bytes(self):
+    def test_roundtrip_both_native_formats_preserves_model_and_landmarks(self):
         for version in (1, 2):
             if version == 2:
                 self.add_map()
@@ -37,7 +37,31 @@ class SiteArchiveTests(unittest.TestCase):
             export_archive(self.site, archive)
             self.assertEqual(archive.read_bytes()[:8], ('WENDYST%d' % version).encode())
             target = import_archive(archive, self.root / ('import%d' % version))
-            self.assertEqual(read_site(self.site), read_site(target))
+            original = read_site(self.site)
+            stored = read_site(target)
+            self.assertEqual(original[:3], stored[:3])
+            if version == 2:
+                binary = (target / 'visual-map.bin').read_bytes()
+                self.assertEqual(binary, stored[3])
+                header, landmarks = unpack_visual_map(binary)
+                self.assertEqual((header, landmarks), unpack_visual_map(original[3]))
+                self.assertLess(len(binary), len(landmarks) + 512)
+                copy = self.root / 'shared.wendysite'
+                export_archive(target, copy)
+                self.assertEqual(json.loads(decode_archive(copy)[2]), self.reference)
+            else:
+                self.assertIsNone(stored[3])
+
+    def test_corrupt_binary_does_not_fall_back_to_legacy_map(self):
+        self.add_map()
+        archive = self.root / 'test.wendysite'
+        export_archive(self.site, archive)
+        target = import_archive(archive, self.root / 'binary')
+        binary = (target / 'visual-map.bin').read_bytes()
+        for invalid in (binary[:8], binary[:12], binary[:-524], binary + bytes(524)):
+            (self.site / 'visual-map.bin').write_bytes(invalid)
+            with self.assertRaises(ValueError):
+                read_site(self.site)
 
     def test_model_or_revision_change_rejected(self):
         self.add_map()

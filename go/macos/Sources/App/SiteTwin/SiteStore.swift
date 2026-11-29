@@ -182,9 +182,9 @@ public actor SiteStore {
         }
         var map: SiteVisualMap?
         if hasMap {
-            let data = try readCacheFile(folder.appendingPathComponent("visual-map.json"), maximumBytes: SiteVisualMap.maximumBytes)
+            let data = try readCacheFile(SiteVisualMap.storedURL(in: folder), maximumBytes: SiteVisualMap.maximumBytes)
             guard SiteVisualMap.digest(data) == manifest.visualMapDigest, let model else { throw SiteError.invalidSite }
-            let value = try JSONDecoder().decode(SiteVisualMap.self, from: data)
+            let value = try SiteVisualMap.decodeFile(data)
             try value.validate(modelRevision: room.site.modelRevision, model: model)
             map = value
         }
@@ -220,15 +220,16 @@ public actor SiteStore {
         if let visualMap = room.visualMap {
             guard let bytes = room.model else { throw SiteError.invalidSite }
             try visualMap.validate(modelRevision: room.site.modelRevision, model: bytes)
-            let mapURL = folder.appendingPathComponent("visual-map.json")
+            let mapURL = folder.appendingPathComponent(SiteVisualMap.filename)
             map = mapURL
-            let data = try JSONEncoder().encode(visualMap)
+            let data = try visualMap.fileData()
             mapDigest = SiteVisualMap.digest(data)
             if (try? Data(contentsOf: mapURL)) != data { try data.write(to: mapURL, options: .atomic) }
         }
         let manifest = CachedAssets(modelRevision: room.site.modelRevision,
                                     modelDigest: room.model.map(SiteVisualMap.digest), visualMapDigest: mapDigest)
         try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent("assets.json"), options: .atomic)
+        if map != nil { try? FileManager.default.removeItem(at: folder.appendingPathComponent(SiteVisualMap.legacyFilename)) }
         remoteRooms[room.site.id] = room
         let stored = StoredSite(site: room.site, modelURL: model, visualMapURL: map, points: room.points ?? [], floorTiles: room.floorTiles ?? [], revision: room.revision)
         rendered[room.site.id] = stored
@@ -362,7 +363,7 @@ public actor SiteStore {
         guard site.id == id else { throw SiteError.invalidSite }
         let model = folder.appendingPathComponent("model.usdz")
         try Self.validateModel(model)
-        let map = folder.appendingPathComponent("visual-map.json")
+        let map = SiteVisualMap.storedURL(in: folder)
         return StoredSite(site: site, modelURL: model, visualMapURL: FileManager.default.fileExists(atPath: map.path) ? map : nil)
     }
 
@@ -524,7 +525,7 @@ public actor SiteStore {
                 options: .atomic
             )
             if let map = archive.visualMap {
-                try JSONEncoder().encode(map).write(to: destination.appendingPathComponent("visual-map.json"), options: .atomic)
+                try map.fileData().write(to: destination.appendingPathComponent(SiteVisualMap.filename), options: .atomic)
             }
             try await save(site)
             return try await load(id: site.id)

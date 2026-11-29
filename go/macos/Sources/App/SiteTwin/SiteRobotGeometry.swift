@@ -121,7 +121,7 @@ enum SiteRobotGeometry {
 
     static func excludedLandmarks(model: URL, revision: UUID) async throws -> [Int]? {
         try await BlockingWork.run(on: .global(qos: .userInitiated)) {
-            let url = model.deletingLastPathComponent().appendingPathComponent("visual-map.json")
+            let url = SiteVisualMap.storedURL(in: model.deletingLastPathComponent())
             guard FileManager.default.fileExists(atPath: url.path) else { return nil }
             let map = try SiteVisualMap.read(url, revision: revision, model: Data(contentsOf: model))
             return excludedLandmarks(in: map, exclusions: try referenceExclusions(model, scale: 1))

@@ -264,11 +264,22 @@ private func visualMapFixture(site: Site, model: Data) -> SiteVisualMap {
     let map = visualMapFixture(site: site, model: model)
     let store = SiteStore(directory: directory)
     let saved = try await store.importArchive(SiteArchive(site: site, model: model, visualMap: map))
+    let url = try #require(saved.visualMapURL)
+    let binary = try Data(contentsOf: url)
+    #expect(url.lastPathComponent == "visual-map.bin")
+    #expect(binary.starts(with: Data("WENDYVM1".utf8)))
+    #expect(binary.count < map.landmarks.count + 512)
+    #expect(binary.suffix(map.landmarks.count) == map.landmarks)
+    #expect(throws: (any Error).self) { try SiteVisualMap.decodeFile(Data(binary.dropLast(524))) }
     let first = try await store.shareArchive(id: saved.id)
     defer { try? FileManager.default.removeItem(at: first.deletingLastPathComponent()) }
+    // Reopen a pre-binary site and export the same references.
+    try JSONEncoder().encode(map).write(to: url.deletingLastPathComponent().appendingPathComponent("visual-map.json"))
+    try FileManager.default.removeItem(at: url)
     let second = try await store.shareArchive(id: saved.id)
     defer { try? FileManager.default.removeItem(at: second.deletingLastPathComponent()) }
     #expect(first != second)
+    #expect(try SiteArchive(data: Data(contentsOf: second)).visualMap?.landmarks == map.landmarks)
     #expect(first.lastPathComponent == "Office - upstairs.wendysite")
     let shared = try SiteArchive(data: Data(contentsOf: first))
     #expect(shared.site == saved.site)
@@ -549,7 +560,7 @@ private actor CachedRoomServer {
     // A corrupt model or map, missing file, or an incomplete manifest must
     // download the immutable assets again; the repaired cache must work later.
     let folder = first.modelURL.deletingLastPathComponent()
-    for (name, remove) in [("model.usdz", false), ("visual-map.json", false), ("visual-map.json", true), ("assets.json", true)] {
+    for (name, remove) in [("model.usdz", false), (SiteVisualMap.filename, false), (SiteVisualMap.filename, true), ("assets.json", true)] {
         let file = folder.appendingPathComponent(name)
         if remove { try FileManager.default.removeItem(at: file) }
         else { try Data("corrupt".utf8).write(to: file, options: .atomic) }
