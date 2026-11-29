@@ -16,6 +16,111 @@ VM=importlib.util.module_from_spec(spec);spec.loader.exec_module(VM)
 
 
 class WindowsVMBootTests(unittest.TestCase):
+    @staticmethod
+    def collision(port):
+        # Native error from main run46058410770, artifact15227494085.
+        return json.dumps({'error':{'code':'error','exit':1,'retryable':False,
+            'message':f'host port already in use: {port} is taken (listen tcp 127.0.0.1:{port}: bind: An attempt was made to access a socket in a way forbidden by its access permissions.); pass --port to pick another'}})
+
+    @staticmethod
+    def missing_qemu():
+        return json.dumps({'error':{'code':'tool_not_found','exit':6,'retryable':False,
+            'message':'starting qemu-system-aarch64: exec: "qemu-system-aarch64": executable file not found in %PATH%'}})
+
+    def control_owner(self,root,results):
+        class Job:
+            def assign(self,child):pass
+            def drain(self):pass
+            def close(self):pass
+        owner=VM.Owned(root,Job(),lambda:None);start=owner.start
+        owner.requests=[];pending=iter(results)
+        def launch(label,command,env):
+            owner.requests.append((label,command,env))
+            code,stderr=next(pending)
+            # Exercise real admitted children, exit statuses and stderr files.
+            return start(label,[sys.executable,'-c','import sys; sys.stderr.write(sys.argv[1]); sys.exit(int(sys.argv[2]))',stderr,str(code)])
+        owner.start=launch
+        self.addCleanup(owner.close)
+        return owner
+
+    def test_control_recovers_from_either_selected_port_collision(self):
+        for collision_port in (58985,58986):
+            with self.subTest(port=collision_port),tempfile.TemporaryDirectory() as tmp:
+                owner=self.control_owner(Path(tmp),[(1,self.collision(collision_port)),(6,self.missing_qemu())])
+                attempts=[];env={'private':'environment'}
+                with patch.object(VM,'free_port_span',side_effect=[58985,59001]) as allocator:
+                    port,error=VM.run_path_only_control(owner,'control.exe','owned-vm',env,attempts)
+                self.assertEqual(port,59001);self.assertEqual(error['code'],'tool_not_found')
+                self.assertEqual(allocator.call_count,2)
+                self.assertEqual([a['exit'] for a in attempts],[1,6])
+                for index,selected in enumerate((58985,59001)):
+                    label,command,actual_env=owner.requests[index]
+                    self.assertEqual(command,['control.exe','vm','start','owned-vm','--port',str(selected),'--memory','2048','--cpus','2'])
+                    self.assertIs(actual_env,env)
+                    self.assertEqual((owner.root/(label+'.stderr.log')).read_text(),[self.collision(collision_port),self.missing_qemu()][index])
+                owner.close()
+
+    def test_control_accepts_missing_qemu_without_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner=self.control_owner(Path(tmp),[(6,self.missing_qemu())]);attempts=[]
+            with patch.object(VM,'free_port_span',return_value=58985) as allocator:
+                port,error=VM.run_path_only_control(owner,'control.exe','owned-vm',{},attempts)
+            self.assertEqual(port,58985);self.assertEqual(error['exit'],6)
+            self.assertEqual(allocator.call_count,1);self.assertEqual(len(attempts),1)
+            owner.close()
+
+    def test_control_never_retries_unrelated_or_malformed_errors(self):
+        collision=json.loads(self.collision(58986))['error']
+        cases=[(1,self.collision(58987)),(6,self.collision(58986)),(124,self.collision(58986)),
+               (0,''),(1,'not JSON'),(1,'{}'),(1,'{"error":null}'),(1,'{"error":[]}'),
+               (1,'host port already in use: 58986'),(6,self.missing_qemu().replace('qemu-system-aarch64','other-tool'))]
+        for key,value in (('exit',6),('exit',True),('code','config_invalid'),('retryable',True),
+                          ('message',None),('message','firmware missing'),
+                          ('message',collision['message'].replace('127.0.0.1:58986','127.0.0.1:58985'))):
+            cases.append((1,json.dumps({'error':dict(collision,**{key:value})})))
+        for code,stderr in cases:
+            with self.subTest(code=code,stderr=stderr),tempfile.TemporaryDirectory() as tmp:
+                owner=self.control_owner(Path(tmp),[(code,stderr)]);attempts=[]
+                with patch.object(VM,'free_port_span',return_value=58985) as allocator:
+                    with self.assertRaises((RuntimeError,ValueError)):
+                        VM.run_path_only_control(owner,'control.exe','owned-vm',{},attempts)
+                self.assertEqual(allocator.call_count,1);self.assertEqual(len(owner.requests),1)
+                self.assertEqual((owner.root/'path-only-control.stderr.log').read_text(),stderr)
+                owner.close()
+
+    def test_control_collision_retry_exhaustion_fails_with_final_log(self):
+        ports=[58985,59001,59003,59005,59007]
+        with tempfile.TemporaryDirectory() as tmp:
+            owner=self.control_owner(Path(tmp),[(1,self.collision(p+1)) for p in ports]);attempts=[]
+            with patch.object(VM,'free_port_span',side_effect=ports) as allocator:
+                with self.assertRaisesRegex(RuntimeError,'path-only-control-5: exit1, expected6; see path-only-control-5.stderr.log'):
+                    VM.run_path_only_control(owner,'control.exe','owned-vm',{},attempts)
+            self.assertEqual(allocator.call_count,5);self.assertEqual(len(owner.requests),5)
+            self.assertEqual([a['port'] for a in attempts],ports)
+            for attempt in attempts:self.assertTrue((owner.root/attempt['stderr']).is_file())
+            owner.close()
+
+    def test_control_unrelated_error_after_collision_still_fails_immediately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner=self.control_owner(Path(tmp),[(1,self.collision(58986)),(1,'unexpected launch failure')]);attempts=[]
+            with patch.object(VM,'free_port_span',side_effect=[58985,59001]) as allocator:
+                with self.assertRaisesRegex(RuntimeError,'path-only-control-2: exit1, expected6'):
+                    VM.run_path_only_control(owner,'control.exe','owned-vm',{},attempts)
+            self.assertEqual(allocator.call_count,2);self.assertEqual(len(attempts),2)
+            self.assertEqual((owner.root/'path-only-control-2.stderr.log').read_text(),'unexpected launch failure')
+            owner.close()
+
+    def test_control_timeout_and_cancellation_propagate_without_retry(self):
+        for error in (subprocess.TimeoutExpired('control',30),KeyboardInterrupt(),RuntimeError('Job assignment failed')):
+            for site in ('start','wait'):
+                with self.subTest(error=error,site=site),tempfile.TemporaryDirectory() as tmp:
+                    owner=self.control_owner(Path(tmp),[])
+                    with patch.object(VM,'free_port_span',return_value=58985) as allocator,patch.object(owner,'start',return_value=object()),patch.object(owner,site,side_effect=error):
+                        with self.assertRaises(type(error)) as caught:
+                            VM.run_path_only_control(owner,'control.exe','owned-vm',{},[])
+                    self.assertIs(caught.exception,error);self.assertEqual(allocator.call_count,1)
+                    owner.close()
+
     def test_missing_tool_control_requires_exact_structured_launch_error(self):
         import json
         error={'code':'tool_not_found','exit':6,'retryable':False,'message':'starting qemu-system-aarch64: exec: "qemu-system-aarch64": executable file not found in %PATH%','next_steps':[]}
