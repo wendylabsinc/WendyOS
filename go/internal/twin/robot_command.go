@@ -52,6 +52,11 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		respond(w, nil, err)
 		return
 	}
+	if q.Action == "recall_object" {
+		result, err := s.Store.recallObject(q.Serial, q.Query, q.Destination)
+		respond(w, result, err)
+		return
+	}
 	if q.Action == "connect" {
 		setupContext, done := s.beginCommandSetup(r.Context(), q.Serial)
 		defer done()
@@ -329,6 +334,11 @@ func validateRobotCommand(q robotCommandRequest) error {
 		return errors.New("invalid robot serial")
 	}
 	switch q.Action {
+	case "recall_object":
+		if normalizeObject(q.Query, 160) == "" || len(q.Query) > 160 || strings.ContainsFunc(q.Query, unicode.IsControl) || len(q.Destination) > 80 || strings.ContainsFunc(q.Destination, unicode.IsControl) {
+			return errors.New("provide an object description and an optional saved room name")
+		}
+		return nil
 	case "connect", "status":
 		return nil
 	case "stop", "turn", "forward", "go_to", "remember", "go_to_object", "receipt", "localize", "localize_active", "find_active", "count_active":

@@ -119,6 +119,14 @@ func TestFindEndpointLocalCameraToEvidenceWithoutMotion(t *testing.T) {
 			if saved != ranged || saved && (sighting.X != 2 || sighting.Z != -1 || sighting.SeenUnix != robot.target.CapturedAt.Unix()) {
 				t.Fatalf("incorrect saved sighting for %s: %+v", mode, remembered.Objects)
 			}
+			recall, err := store.recallObject("robot", "blue chair", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			visualOnly := !absent && mode != "model-error" && !ranged
+			if (recall.CameraSeen != nil) != visualOnly || visualOnly && recall.CameraSeen.UnixNano() != q.Received {
+				t.Fatalf("lost or invented visual sighting for %s: %+v", mode, recall)
+			}
 			if len(robot.commands) != 0 {
 				t.Fatal("finding object moved robot")
 			}

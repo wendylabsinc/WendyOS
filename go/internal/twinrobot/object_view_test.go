@@ -280,3 +280,19 @@ func TestObjectProjectionRejectsInvalidGeometry(t *testing.T) {
 		t.Fatal("accepted pose outside odometry upright envelope")
 	}
 }
+
+func TestHistoricalMeasurementAfterRobotMoves(t *testing.T) {
+	r, view, box := objectFixture(t)
+	r.observed.Pose.Position.X += 1
+	if _, err := r.LocateObjectView(view, box); err == nil {
+		t.Fatal("old exposure authorized motion")
+	}
+	recorded := view.RecordedTarget(box)
+	if recorded.CapturedAt != view.at || recorded.X != 2 || recorded.Z != 0 {
+		t.Fatal("lost capture-time measurement", recorded)
+	}
+	view.samples = append(view.samples, sitenav.Vertex{X: 4, Y: 0, Z: .55})
+	if target := view.RecordedTarget(box); !target.CapturedAt.IsZero() {
+		t.Fatal("guessed through ambiguous central returns", target)
+	}
+}

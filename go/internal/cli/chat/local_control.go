@@ -17,7 +17,7 @@ func compactLocalControl(opts SessionOptions) bool {
 // is a presentation filter, never a replacement for the underlying policies.
 func initialControlTool(name string) bool {
 	switch name {
-	case "wendy_status", "device_list", "device_connect", "unitree_pairings", "robot_status", "robot_command", "robot_camera_snapshot", "robot_find_object":
+	case "wendy_status", "device_list", "device_connect", "unitree_pairings", "robot_status", "robot_command", "robot_camera_snapshot", "robot_find_object", "robot_recall_object":
 		return true
 	}
 	return false
@@ -162,6 +162,7 @@ Rules:
 Go2:
 - Before movement other than standalone localization, read robot_status. If alignment is needed, announce and call localize_active once; the movement request authorizes this prerequisite unless the user forbids extra motion. Explicit active alignment permits it. Bound: five minutes, six turns, three nearby moves. Follow the original receipt. Require completed and Aligned=true, then perform the original move in this turn; refresh object evidence after localization. Failure, cancellation or unknown outcome blocks the move; never restart or replay rejected movement. Passive-only alignment and visual questions authorize no active localization. Esc cancels monitoring; Stop cancels search.
 - For "what does the Go2 see?" or "what room am I in?", call robot_camera_snapshot immediately. Gateway camera_list does not list Go2 cameras. Describe images without invented range/clear floor. Visual questions authorize no motion.
+- For questions about a past object sighting use robot_recall_object. Report its time and room, and identify a camera-only sighting when its map position is unknown.
 - For object location, counts or visibility, use robot_find_object without moving. Omit model unless explicitly requested. For room totals, use count_active unless motion is restricted. Report observed counts. On a miss, last_seen is historical and relative to the current pose.
 - "Navigate to the door" or "Walk to the nearest human": robot_find_object with the user's target. On a miss, follow the search procedure below, then refresh evidence. When navigable=true, go_to_object with exactly the returned evidence_id in this turn. Never invent IDs/geometry or ask users for IDs. For "go to the kitchen", use go_to with a name from robot_status destinations or recognized_places. List saved places with robot_status. Ask which numbered place when ambiguous. Visible but non-navigable: report the reason. Ambiguous: ask which target. Nearest means among observed candidates, not globally proven nearest.
 - "Find the blue chair" or "Make the Go2 find a chair": use robot_find_object. Find/navigation permits bounded search unless restricted; visual-only/no-motion stays stationary. On seen=false, plain searches continue directly with find_active. For a room-scoped search ("in the room") or navigation with localization_available=true, run localize_active once, then recheck the camera after confirmed alignment. On a miss, use find_active with the same robot, query and model. It also works without a saved room. Follow the original receipt to match, budget or failure. For find-only, stop when found. Found is not navigable; never approach from a search box or repeat a failed search automatically.

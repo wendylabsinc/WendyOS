@@ -122,6 +122,12 @@ func validObjectBox(b [4]float64) bool {
 // position. A foreground/background disagreement produces no navigable target.
 // No ground-plane intersection or model-estimated distance is used.
 func projectedObject(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64) (sitenav.Point, int, error) {
+	return projectObjectSurface(points, pose, b, false)
+}
+
+// Historical recall may accept a well-supported foreground when only the
+// outer edge of a detector rectangle includes distant background.
+func projectObjectSurface(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64, historical bool) (sitenav.Point, int, error) {
 	if !validObjectBox(b) {
 		return sitenav.Point{}, 0, errors.New("invalid object bounding box")
 	}
@@ -129,8 +135,9 @@ func projectedObject(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64) (
 		return sitenav.Point{}, 0, errors.New("invalid measured camera pose")
 	}
 	type hit struct {
-		point sitenav.Point
-		depth float64
+		point   sitenav.Point
+		depth   float64
+		central bool
 	}
 	var hits []hit
 	var background []float64
@@ -176,12 +183,33 @@ func projectedObject(points []sitenav.Vertex, pose sitenav.Pose, b [4]float64) (
 			continue
 		}
 		seen[key] = true
-		hits = append(hits, hit{sitenav.Point{X: p.X, Y: p.Y}, forward})
+		central := u >= b[0]+.25*b[2] && u <= b[0]+.75*b[2] && v >= b[1]+.25*b[3] && v <= b[1]+.75*b[3]
+		hits = append(hits, hit{sitenav.Point{X: p.X, Y: p.Y}, forward, central})
 	}
 	if len(hits) < 3 {
 		return sitenav.Point{}, 0, errors.New("object is visible but has insufficient matching 3D LiDAR returns")
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].depth < hits[j].depth })
+	if historical && hits[len(hits)-1].depth-hits[0].depth > .45 {
+		// Require one coherent near surface and a clear depth gap. A nearer
+		// occluder or a second surface through the center stays ambiguous.
+		split := sort.Search(len(hits), func(i int) bool { return hits[i].depth-hits[0].depth > .45 })
+		if split >= 8 && 4*split >= 3*len(hits) && hits[split].depth-hits[split-1].depth >= .6 {
+			centerNear, centerFar := 0, 0
+			for i, h := range hits {
+				if h.central {
+					if i < split {
+						centerNear++
+					} else {
+						centerFar++
+					}
+				}
+			}
+			if centerNear >= 3 && centerFar == 0 {
+				hits = hits[:split]
+			}
+		}
+	}
 	if hits[len(hits)-1].depth-hits[0].depth > .45 {
 		return sitenav.Point{}, len(hits), errors.New("object depth is ambiguous between foreground and background returns")
 	}
@@ -226,6 +254,28 @@ func (r *SiteRobot) validateObjectViewLocked(view *ObjectView, ownerActive bool)
 	return nil
 }
 
+func (view *ObjectView) measuredTarget(point sitenav.Point, count int) ObjectTarget {
+	site := view.alignment.ToSite(point)
+	return ObjectTarget{Frame: view.frame, X: site.X, Z: -site.Y, CapturedAt: view.at, RangeMeters: point.Distance(view.pose.Position), Support: count, Calibration: "go2-front-720p-community-estimated"}
+}
+
+// RecordedObjectSurface locates a historical camera detection in the odometry
+// frame using its capture-time scan. It does not establish a current route.
+func RecordedObjectSurface(points []sitenav.Vertex, pose sitenav.Pose, box [4]float64) (sitenav.Point, int, error) {
+	return projectObjectSurface(points, pose, box, true)
+}
+
+func (view *ObjectView) RecordedTarget(box [4]float64) ObjectTarget {
+	if view == nil || view.frame == "" || view.at.IsZero() {
+		return ObjectTarget{}
+	}
+	point, count, err := RecordedObjectSurface(view.samples, view.pose, box)
+	if err != nil {
+		return ObjectTarget{}
+	}
+	return view.measuredTarget(point, count)
+}
+
 func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, ownerActive bool) (sitenav.Point, ObjectTarget, error) {
 	if err := r.validateObjectViewLocked(view, ownerActive); err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
@@ -241,9 +291,7 @@ func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, ow
 	if point.Distance(current) > .2 {
 		return sitenav.Point{}, ObjectTarget{}, errors.New("the object's measured geometry changed; find it again")
 	}
-	target := view.alignment.ToSite(point)
-	return point, ObjectTarget{Frame: view.frame, X: target.X, Z: -target.Y, CapturedAt: view.at,
-		RangeMeters: point.Distance(r.observed.Pose.Position), Support: count, Calibration: "go2-front-720p-community-estimated"}, nil
+	return point, view.measuredTarget(point, count), nil
 }
 
 // A measured object can be remembered even if no route to it exists. Only a

@@ -114,7 +114,7 @@ func (o *LocalizationSearchOwner) FinishSearchCameraView(view *SearchCameraView,
 		return ObjectTarget{}, errors.New("localization camera evidence cannot complete an object sighting")
 	}
 	// A visual match still completes a search when its range is unknown.
-	_, target, _ := r.measureObjectViewLocked(view.object, box, true)
+	target := view.object.RecordedTarget(box)
 	r.intentActive = false
 	o.closed = true
 	r.mu.Unlock()

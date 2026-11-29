@@ -116,7 +116,7 @@ func (o *objectSearchTestOwner) SearchCameraView(received int64, after time.Time
 	if o.rejectView || !time.Unix(0, received).After(after) {
 		return nil, errors.New("stale or unmatched view")
 	}
-	return nil, nil
+	return &twinrobot.SearchCameraView{}, nil
 }
 func (o *objectSearchTestOwner) CheckSearchCameraView(*twinrobot.SearchCameraView) error {
 	return o.Check()

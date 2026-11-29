@@ -77,6 +77,7 @@ var toolTitles = map[string]string{
 	"world_task_history":    "Read World Mission History",
 	"world_task_result":     "Read World Mission Result",
 	"robot_camera_snapshot": "View Go2 Camera",
+	"robot_recall_object":   "Recall Go2 Object Sighting",
 	"robot_find_object":     "Find Object with Go2",
 
 	"world_query":           "Read World Observations",
