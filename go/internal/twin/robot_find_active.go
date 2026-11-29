@@ -377,7 +377,9 @@ cameraViews:
 				fail(err)
 				return
 			}
-			s.rememberMeasuredObject(job.progress.Query, target)
+			if !s.rememberMeasuredObject(job.progress.Query, target) {
+				s.rememberVisualSighting(session.serial, job.progress.Query, frame.view.CapturedAt())
+			}
 			job.mu.Lock()
 			job.progress.Seen = true
 			job.progress.Box = box

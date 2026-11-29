@@ -124,7 +124,7 @@ func (o *LocalizationSearchOwner) MeasureSurveyView(view *SearchCameraView, boxe
 	// throughout inference and projection; recheck ownership before publish.
 	out := chairsurvey.View{SeenAt: view.captured.UTC(), Frame: v.frame, Positions: make([]*chairsurvey.Point, len(boxes))}
 	for i, box := range boxes {
-		point, _, err := corroboratedObject(v, current, pose, box, true)
+		point, _, err := corroboratedObject(v, current, pose, box, chairSurveySurface)
 		if err != nil {
 			continue
 		}
@@ -133,7 +133,12 @@ func (o *LocalizationSearchOwner) MeasureSurveyView(view *SearchCameraView, boxe
 		}
 		out.Positions[i] = &chairsurvey.Point{X: point.X, Z: -point.Y}
 	}
-	return out, o.CheckSearchCameraView(view)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if v.frame != r.frame || v.alignment != r.alignment {
+		return chairsurvey.View{}, errors.New("survey coordinate frame changed")
+	}
+	return out, o.checkSearchCameraViewLocked(view)
 }
 
 // FinishSearchCameraView linearizes a sighting against Stop/newer operators.
@@ -150,7 +155,12 @@ func (o *LocalizationSearchOwner) FinishSearchCameraView(view *SearchCameraView,
 		return ObjectTarget{}, errors.New("localization camera evidence cannot complete an object sighting")
 	}
 	// A visual match still completes a search when its range is unknown.
-	_, target, _ := r.measureObjectViewLocked(view.object, box, true)
+	var target ObjectTarget
+	if v := view.object; v != nil && r.validateObjectViewLocked(v, true) == nil {
+		if point, support, err := corroboratedObject(v, objectSamples(r.observed), r.observed.Pose, box, historicalSurface); err == nil {
+			target = v.measuredTarget(point, support)
+		}
+	}
 	r.intentActive = false
 	o.closed = true
 	r.mu.Unlock()

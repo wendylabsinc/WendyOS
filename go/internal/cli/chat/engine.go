@@ -136,6 +136,10 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	if recalling {
 		locationTool = "robot_status"
 	}
+	var recall *objectRecallQuestion
+	if !recalling && e.robotControlMode && e.allowAutomaticObjectSearch {
+		recall = parseObjectRecall(prompt, e.robotSession)
+	}
 	var roomSurvey *robotFindWorkflow
 	var firstViewCount int
 	reconnected := false
@@ -257,6 +261,17 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 				return fmt.Errorf("stationary Go2 lookup requires %s under the current tool policy", locationTool)
 			}
 			forced = &ToolCall{Name: tool.Name, Arguments: encoded}
+		}
+		if recall != nil {
+			if recall.Query == "" {
+				return errors.New("which object should I look up in the saved sightings?")
+			}
+			args, _ := json.Marshal(recall)
+			tool, ok := byName["robot_recall_object"]
+			if !ok || validateArguments(tool, args) != nil {
+				return errors.New("saved Go2 sightings require the robot_recall_object tool on the connected gateway")
+			}
+			forced = &ToolCall{Name: tool.Name, Arguments: args}
 		}
 		if roomSurvey != nil && roomSurvey.queued != nil && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 			tool, ok := byName["robot_command"]
@@ -498,6 +513,16 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 									subject = simplePhysicalObject(surveyNoun(binding.Query))
 								}
 								e.robotSession.target, e.robotSession.serial = subject, output.RobotSerial
+							}
+						}
+					}
+					if recall != nil && call.Name == "robot_recall_object" && ctx.Err() == nil {
+						if toolErr != nil {
+							turnErr = toolErr
+						} else {
+							terminalAnswer, turnErr = recall.answer(output)
+							if turnErr == nil {
+								e.robotSession.target, e.robotSession.serial = recall.Query, output.RobotSerial
 							}
 						}
 					}

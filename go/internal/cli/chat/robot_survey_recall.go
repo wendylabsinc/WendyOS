@@ -28,6 +28,9 @@ func surveyQuestion(prompt string, memory robotSessionMemory) (query, serial str
 		return
 	}
 	noun := match[1]
+	if positions && noun != "them" && noun != "they" && !strings.HasSuffix(noun, "chairs") {
+		return "", "", false, false
+	}
 	if noun == "" || noun == "they" || noun == "them" || noun == "it" {
 		query, serial = memory.target, memory.serial
 	} else {

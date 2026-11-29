@@ -104,11 +104,11 @@ func TestChairSurveyForegroundCannotBecomeAnApproach(t *testing.T) {
 	if _, err := r.LocateObjectView(view, box); err == nil {
 		t.Fatal("survey background exception leaked into navigation")
 	}
-	p, _, err := projectBox(view.samples, view.pose, box, true)
+	p, _, err := projectBox(view.samples, view.pose, box, chairSurveySurface)
 	if err != nil || math.Abs(p.X-2) > .01 {
 		t.Fatal(p, err)
 	}
-	if _, _, err = projectBox([]sitenav.Vertex{{X: 2, Z: .4}, {X: 4, Z: .6}, {X: 4, Y: .1, Z: .7}}, view.pose, box, true); err == nil {
+	if _, _, err = projectBox([]sitenav.Vertex{{X: 2, Z: .4}, {X: 4, Z: .6}, {X: 4, Y: .1, Z: .7}}, view.pose, box, chairSurveySurface); err == nil {
 		t.Fatal("accepted an unsupported foreground")
 	}
 }
