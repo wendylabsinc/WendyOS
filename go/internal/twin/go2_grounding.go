@@ -10,11 +10,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 const groundingSocket = "/perception/grounding-sam3.sock"
 const groundingModel = "grounding-dino-tiny+sam3"
+const sam2GroundingModel = "grounding-dino-tiny+sam2.1-hiera-tiny"
 
 type go2ObjectVision struct {
 	activeObjectVision
@@ -23,13 +26,21 @@ type go2ObjectVision struct {
 }
 
 func selectGo2ObjectVision(ctx context.Context, client *http.Client, preferred, socket string) (go2ObjectVision, error) {
-	if preferred == "" || preferred == groundingModel {
-		_, err := os.Stat(socket)
-		if err == nil {
-			return go2ObjectVision{gatewayGrounding{socket, client}, "go2_onboard_camera_dino_sam3", groundingModel, client}, nil
+	for _, detector := range []struct{ path, model, source string }{
+		{socket, groundingModel, "go2_onboard_camera_dino_sam3"},
+		{filepath.Join(filepath.Dir(socket), "grounding.sock"), sam2GroundingModel, "go2_onboard_camera_dino_sam2"},
+	} {
+		if preferred != "" && preferred != detector.model {
+			continue
 		}
-		if preferred == groundingModel || !errors.Is(err, os.ErrNotExist) {
-			return go2ObjectVision{}, fmt.Errorf("Go2 object detector unavailable: %w", err)
+		// A stopped perception container can leave a socket on the shared volume.
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", detector.path)
+		if err == nil {
+			conn.Close()
+			return go2ObjectVision{gatewayGrounding{detector.path, client}, detector.source, detector.model, client}, nil
+		}
+		if preferred != "" || !(errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)) {
+			return go2ObjectVision{}, fmt.Errorf("Go2 object detector %s unavailable: %w", detector.model, err)
 		}
 	}
 	model, err := selectVisionModel(ctx, client, 11434, preferred)

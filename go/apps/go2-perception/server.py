@@ -11,7 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 from PIL import Image
 
-from perception_models import load_models
+from perception_models import (DETECTOR_MODEL, SAM2_MODEL, SEGMENTER_MODEL, GroundingDinoDetector,
+                               PerceptionModels, Sam2Segmenter, Sam3Segmenter)
 
 
 # Saturated hues in Pillow's 0..255 HSV coordinates. Use the segmented
@@ -82,11 +83,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def service_models():
+    try:
+        segmenter = Sam3Segmenter(SEGMENTER_MODEL, "cpu")
+        socket_name = "grounding-sam3.sock"
+    except (OSError, RuntimeError) as err:
+        print(f"SAM 3 unavailable ({err}). Loading {SAM2_MODEL}.", file=sys.stderr, flush=True)
+        segmenter = Sam2Segmenter(SAM2_MODEL, "cpu")
+        socket_name = "grounding.sock"
+    return PerceptionModels(GroundingDinoDetector(DETECTOR_MODEL, "cpu"), segmenter), socket_name
+
+
 if __name__ == "__main__":
-    socket = Path(sys.argv[1] if len(sys.argv) > 1 else "/perception/grounding-sam3.sock")
-    models = load_models(device="cpu")
+    models, socket_name = service_models()
+    socket = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/perception") / socket_name
     socket.unlink(missing_ok=True)
     with UnixStreamServer(str(socket), Handler) as server:
         socket.chmod(0o660)
         server.models = models
+        print(f"Serving {models.segmenter.provenance} on {socket}", flush=True)
         server.serve_forever()

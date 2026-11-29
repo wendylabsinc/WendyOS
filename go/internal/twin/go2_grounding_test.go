@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -43,6 +44,41 @@ func TestGo2GroundingSelectionAndMaskBoxes(t *testing.T) {
 	}
 	if _, _, err := parseGroundingForLabel(`{"objects":[{"label":"cabinet","box":[100,200,400,800]}]}`, "blue chair"); err == nil {
 		t.Fatal("accepted mismatched semantic label")
+	}
+}
+
+func TestGo2SelectsLiveSegmenter(t *testing.T) {
+	// Darwin limits the entire socket pathname to 104 bytes.
+	dir, err := os.MkdirTemp("", "go2-sam-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "grounding-sam3.sock")
+	listen := func(path string) *net.UnixListener {
+		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	listen(filepath.Join(dir, "grounding.sock"))
+	sam3 := listen(path)
+	sam3.SetUnlinkOnClose(false)
+	check := func(preferred, want string) {
+		t.Helper()
+		m, err := selectGo2ObjectVision(t.Context(), nil, preferred, path)
+		if err != nil || m.model != want {
+			t.Fatalf("requested %q, selected %q: %v", preferred, m.model, err)
+		}
+	}
+	check("", groundingModel)
+	check(sam2GroundingModel, sam2GroundingModel)
+	sam3.Close() // Simulate a stale socket in the persistent volume.
+	check("", sam2GroundingModel)
+	if _, err := selectGo2ObjectVision(t.Context(), nil, groundingModel, path); err == nil {
+		t.Fatal("silently replaced an explicitly requested SAM 3 detector")
 	}
 }
 

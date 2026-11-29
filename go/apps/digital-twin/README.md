@@ -42,7 +42,7 @@ Linux has no references for that robot. Already present captures are not overwri
 captures stay removed. The client keeps only disposable render assets and node
 calibration locally. A service outage is shown as an error, not a new empty room.
 
-For Grounding DINO and SAM 3 object checks, sign in with `hf auth login` using an account approved for [Meta's SAM 3 checkpoint](https://huggingface.co/facebook/sam3). Run `go/apps/go2-perception/prepare.sh /tmp/go2-perception`, then `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. Go2 uses the companion or local Ollama to propose objects. Install a local Ollama vision model to verify sightings.
+For Grounding DINO object checks, run `go/apps/go2-perception/prepare.sh /tmp/go2-perception`, then `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. The service uses SAM 3 when available and falls back to SAM 2.1 Hiera Tiny. To include SAM 3, sign in with `hf auth login` using an account approved for [Meta's checkpoint](https://huggingface.co/facebook/sam3). Install a local Ollama vision model to verify sightings.
 
 ## Start with a robot
 

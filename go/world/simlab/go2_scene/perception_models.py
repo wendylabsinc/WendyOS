@@ -11,8 +11,10 @@ import numpy as np
 
 DETECTOR_MODEL = "IDEA-Research/grounding-dino-tiny"
 SEGMENTER_MODEL = "facebook/sam3"
+SAM2_MODEL = "facebook/sam2.1-hiera-tiny"
 _REVISIONS = {
     DETECTOR_MODEL: "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+    SAM2_MODEL: Path(__file__).with_name("sam2-revision.txt").read_text().strip(),
     SEGMENTER_MODEL: Path(__file__).with_name("sam3-revision.txt").read_text().strip(),
 }
 Box = tuple[float, float, float, float]
@@ -161,23 +163,8 @@ class GroundingDinoDetector:
         return [BoxDetection(labels[classes[i]], float(scores[i]), tuple(boxes[i].tolist())) for i in keep]
 
 
-class Sam3Segmenter:
+class BoxPromptSegmenter:
     """Encode the RGB image once and decode one mask per detector box."""
-
-    def __init__(self, model, device):
-        from transformers import Sam3TrackerConfig, Sam3TrackerModel, Sam3TrackerProcessor
-
-        self.device = device
-        name, revision = _source(model)
-        # The Hub checkpoint nests the tracker config inside a video config.
-        # Resolve the revision before Transformers extracts that subconfig.
-        config, _ = Sam3TrackerConfig.get_config_dict(name, revision=revision)
-        revision = config.get("_commit_hash")
-        self.model = Sam3TrackerModel.from_pretrained(
-            name, revision=revision, use_safetensors=True
-        ).to(device).eval()
-        self.processor = Sam3TrackerProcessor.from_pretrained(name, revision=revision)
-        self.provenance = {**_provenance(name, revision), "device": str(device)}
 
     def segment(self, rgb, boxes_xyxy):
         import torch
@@ -197,6 +184,36 @@ class Sam3Segmenter:
                 masks = self.processor.post_process_masks(output.pred_masks.cpu(), original_sizes)[0]
                 results.extend(mask[0].numpy() for mask in masks)
         return results
+
+
+class Sam3Segmenter(BoxPromptSegmenter):
+
+    def __init__(self, model, device):
+        from transformers import Sam3TrackerConfig, Sam3TrackerModel, Sam3TrackerProcessor
+
+        self.device = device
+        name, revision = _source(model)
+        # The Hub checkpoint nests the tracker config inside a video config.
+        # Resolve the revision before Transformers extracts that subconfig.
+        config, _ = Sam3TrackerConfig.get_config_dict(name, revision=revision)
+        revision = config.get("_commit_hash")
+        self.model = Sam3TrackerModel.from_pretrained(
+            name, revision=revision, use_safetensors=True
+        ).to(device).eval()
+        self.processor = Sam3TrackerProcessor.from_pretrained(name, revision=revision)
+        self.provenance = {**_provenance(name, revision), "device": str(device)}
+
+
+class Sam2Segmenter(BoxPromptSegmenter):
+    def __init__(self, model, device):
+        from transformers import Sam2Model, Sam2Processor
+
+        self.device = device
+        name, revision = _source(model)
+        self.model = Sam2Model.from_pretrained(name, revision=revision, use_safetensors=True).to(device).eval()
+        revision = self.model.config._commit_hash
+        self.processor = Sam2Processor.from_pretrained(name, revision=revision)
+        self.provenance = {**_provenance(name, revision), "device": device}
 
 
 def load_models(detector_model=DETECTOR_MODEL, segmenter_model=SEGMENTER_MODEL, device="auto", *,

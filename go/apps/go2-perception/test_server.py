@@ -3,12 +3,30 @@
 import io
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image
 
-from server import locate
+from server import SAM2_MODEL, SEGMENTER_MODEL, locate, service_models
+
+
+class SegmenterSelectionTest(unittest.TestCase):
+    @patch("server.GroundingDinoDetector")
+    @patch("server.Sam2Segmenter")
+    @patch("server.Sam3Segmenter")
+    def test_prefers_sam3_and_falls_back_to_sam2(self, sam3, sam2, detector):
+        models, socket = service_models()
+        self.assertEqual(socket, "grounding-sam3.sock")
+        self.assertIs(models.segmenter, sam3.return_value)
+        sam3.assert_called_once_with(SEGMENTER_MODEL, "cpu")
+        sam2.assert_not_called()
+        sam3.side_effect = OSError("uncached checkpoint")
+        models, socket = service_models()
+        self.assertEqual(socket, "grounding.sock")
+        self.assertIs(models.segmenter, sam2.return_value)
+        sam2.assert_called_once_with(SAM2_MODEL, "cpu")
+        self.assertIs(models.detector, detector.return_value)
 
 
 class GroundedColorTest(unittest.TestCase):
