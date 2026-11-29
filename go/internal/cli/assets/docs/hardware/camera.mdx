@@ -171,10 +171,16 @@ third sets how its H.264 is encoded, and a fourth the size it is made at:
   `"medium"`, fastest first. A slower preset spends more CPU on each frame for
   fewer bits. An entry without the key states no preset.
 - `size`: the size the app asks of the camera, as `"WxH"`, for example
-  `"1920x1080"`. It is served when the camera lists that size in the format the
-  agent captures it in (JPEG for a webcam, H.264 for a camera that produces
-  it) and it is at most 1920x1080. An entry without the key gets the default
-  size.
+  `"1920x1080"`. Width and height must be even and at least 16, and the size
+  at most 1920x1080. A stated size is scaled to exactly; keeping the aspect
+  ratio is the app's business. The camera is asked for the size first, in the
+  format the agent captures it in (JPEG for a webcam, H.264 for a camera that
+  produces it). For `pixels`, and for `h264` the device encodes, a size the
+  camera does not list is made by capturing at the smallest size it lists
+  that covers the stated one, one of the same aspect ratio when there is one,
+  and scaling down. `native`, and `h264` on a camera that produces it, are
+  the camera's own frames and have only a size the camera lists. An entry
+  without the key gets the default size.
 
 On a camera that produces H.264, `"native"` and `"h264"` are the same thing:
 the camera's own H.264, one whole frame per buffer. `"pixels"` on such a
@@ -212,7 +218,8 @@ H.264 decoder. The deploy notice and the camera's status say
 largest frame is the image size the node reports; a larger frame is dropped.
 
 Each app has its own size for a camera, and the camera is captured at the
-largest among the apps deployed on it. A `pixels` node is at its own app's
+largest size the apps deployed on it need captured: an app's own size, or the
+listed size its own is scaled down from. A `pixels` node is at its own app's
 size: when the capture is larger, the pictures are scaled down to it, and a
 scaled picture keeps the frame number and capture time of its frame. A
 `native` node carries the camera's own frames, so it is at the capture's size,
@@ -224,11 +231,14 @@ again, and an app reads the new node when it opens the camera again; `pixels`
 nodes keep their size. A recording that is running then continues in a new
 segment and notes the cause and the new size.
 
-A `size` the camera does not list, or one above 1920x1080, leaves the app at
-the default size; its node is made all the same. The agent's log and the
-camera's status say `asked for size <size>; serving <size> because <reason>`,
-and the deploy notice says so for a size above 1920x1080. Viewers and
-recordings are held to the capture's size as to any shared mode.
+A `size` above 1920x1080, one no size the camera lists covers, and for the
+camera's own frames one the camera does not list, leaves the app at the
+default size; its node is made all the same. The agent's log, the camera's
+status and the deploy notice say `asked for size <size>; serving <size>
+because <reason>`. A `pixels` node made by scaling says `pictures scaled down
+from <size>, the size the camera is captured at because it does not list
+<size>` in the same three places. Viewers and recordings are held to the
+capture's size as to any shared mode.
 
 A node keeps the format it was made with. When a camera stops providing it
 while the app runs, for example because pictures can no longer be decoded from
