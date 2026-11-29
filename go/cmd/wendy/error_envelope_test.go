@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"google.golang.org/grpc/codes"
@@ -234,5 +235,39 @@ func TestReportFailure_AdviceInTheMessageBecomesNextSteps(t *testing.T) {
 	if got.Message != "connecting: Unauthorized.\nLast mTLS error: tls: expired certificate" ||
 		!reflect.DeepEqual(got.NextSteps, []string{login, refresh}) {
 		t.Errorf("unauthorized envelope = %+v", got)
+	}
+}
+
+// A failed Cloud call ends with its request id, after the message and its
+// steps; JSON mode carries it as request_id. Without one nothing changes.
+func TestReportFailure_CloudRequestID(t *testing.T) {
+	prevProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.Ascii)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
+
+	cause := status.Error(codes.PermissionDenied, "not a member of this organization")
+	failed := fmt.Errorf("listing devices: %w", &cloudrequest.RequestIDError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})
+
+	var text strings.Builder
+	reportFailure(&text, failed, nil, []string{"--json=false"})
+	if !strings.HasSuffix(text.String(), "\n  (request id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n") {
+		t.Errorf("text output does not end with the request id: %q", text.String())
+	}
+
+	var plain strings.Builder
+	reportFailure(&plain, fmt.Errorf("listing devices: %w", cause), nil, []string{"--json=false"})
+	if want := strings.TrimSuffix(text.String(), "  (request id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n"); plain.String() != want {
+		t.Errorf("without a request id: %q, want %q", plain.String(), want)
+	}
+
+	var js strings.Builder
+	reportFailure(&js, failed, nil, []string{"--json"})
+	if got := decodeEnvelope(t, js.String()); got.RequestID != "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71" || strings.Contains(got.Message, "request id") {
+		t.Errorf("envelope = %+v, want request_id set and the message unchanged", got)
+	}
+	js.Reset()
+	reportFailure(&js, fmt.Errorf("listing devices: %w", cause), nil, []string{"--json"})
+	if strings.Contains(js.String(), "request_id") {
+		t.Errorf("envelope without a request id names one: %s", js.String())
 	}
 }

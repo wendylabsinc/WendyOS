@@ -11,6 +11,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 )
 
@@ -28,6 +29,8 @@ type errorBody struct {
 	Message   string   `json:"message"`
 	Retryable bool     `json:"retryable"`
 	NextSteps []string `json:"next_steps"`
+	// RequestID is the id of the failed Wendy Cloud call, for support.
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // reportFailure reports err the way the invocation asked for (a JSON envelope
@@ -64,7 +67,11 @@ func reportFailure(stderr io.Writer, err error, executed *cobra.Command, args []
 		// Encoding strings cannot realistically fail; if it does, fall
 		// through so the failure is still reported, as text.
 	}
-	fmt.Fprintln(stderr, renderError(err))
+	text := renderError(err)
+	if id := cloudrequest.RequestID(err); id != "" {
+		text += "\n  (request id: " + id + ")"
+	}
+	fmt.Fprintln(stderr, text)
 	if isInternal {
 		fmt.Fprintf(stderr, "\n%s", internal.stack)
 	}
@@ -86,6 +93,7 @@ func newErrorEnvelope(err error, class string, outcome errorOutcome, executed *c
 		Message:   message,
 		Retryable: outcome.retryable,
 		NextSteps: steps,
+		RequestID: cloudrequest.RequestID(err),
 	}}
 }
 

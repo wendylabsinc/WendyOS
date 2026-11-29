@@ -46,6 +46,7 @@ When a command fails in JSON mode, it writes nothing more to stdout, and the las
 | `message` | The error as plain text, without colour or the `✗` marker. It can span several lines. |
 | `retryable` | `true` when running the same command again, unchanged, can succeed, for example once the device is back online. |
 | `next_steps` | Recovery steps, in order. Always an array, often empty. |
+| `request_id` | Present only when a call to Wendy Cloud failed: the id of that call. Give it to support so they can find the call in Wendy Cloud's logs. |
 
 Earlier stderr lines can hold progress output and notices, so read the last line. Outside JSON mode the same failure prints as styled text. So does a failure in automatic JSON mode when stderr is a terminal, as in `wendy device apps list | grep my-app`: stdout is piped, but the error is read by a person. Pass `--json` explicitly to get the JSON error there too.
 
