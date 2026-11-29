@@ -84,8 +84,8 @@ func (r *SiteRobot) BeginObjectView(received int64, width, height int) (*ObjectV
 	if !validObjectPose(r.observed.Pose) {
 		return nil, errors.New("object ranging requires a valid measured standing camera pose")
 	}
-	if r.frame == "" || r.moving || r.intentActive || r.closed || r.stopUnconfirmed {
-		return nil, errors.New("object ranging needs a stationary, localized Go2")
+	if r.moving || r.intentActive || r.closed || r.stopUnconfirmed {
+		return nil, errors.New("object ranging requires a stationary Go2 with active observations and confirmed Stop")
 	}
 	pose := r.observed.Pose
 	for _, p := range r.poseHistory {
@@ -264,7 +264,7 @@ func (r *SiteRobot) validateObjectViewLocked(view *ObjectView, ownerActive bool)
 	if !validObjectPose(r.observed.Pose) {
 		return errors.New("camera pose is invalid; find the object again")
 	}
-	if view == nil || now.Sub(view.at) > 2*time.Minute || now.Before(view.at) || r.closed || r.moving || r.intentActive != ownerActive || r.stopUnconfirmed || r.frame == "" || r.frame != view.frame || r.alignment != view.alignment || r.commandSequence != view.sequence || r.intentGeneration != view.generation || r.poseEpoch != view.epoch {
+	if view == nil || now.Sub(view.at) > 2*time.Minute || now.Before(view.at) || r.closed || r.moving || r.intentActive != ownerActive || r.stopUnconfirmed || r.frame != view.frame || r.alignment != view.alignment || r.commandSequence != view.sequence || r.intentGeneration != view.generation || r.poseEpoch != view.epoch {
 		return errors.New("object evidence expired or the robot/controller alignment changed; find the object again")
 	}
 	if err := r.observed.MeasurementsReady(now); err != nil {
@@ -279,8 +279,16 @@ func (r *SiteRobot) validateObjectViewLocked(view *ObjectView, ownerActive bool)
 	return nil
 }
 
+// Without a saved-room frame, target coordinates belong to the view's odometry epoch.
+func (view *ObjectView) targetPoint(point sitenav.Point) sitenav.Point {
+	if view.frame == "" {
+		return point
+	}
+	return view.alignment.ToSite(point)
+}
+
 func (view *ObjectView) measuredTarget(point sitenav.Point, count int) ObjectTarget {
-	site := view.alignment.ToSite(point)
+	site := view.targetPoint(point)
 	return ObjectTarget{Frame: view.frame, X: site.X, Z: -site.Y, CapturedAt: view.at, RangeMeters: point.Distance(view.pose.Position), Support: count, Calibration: "go2-front-720p-community-estimated"}
 }
 
@@ -363,7 +371,7 @@ func (r *SiteRobot) locateObjectViewLocked(view *ObjectView, box [4]float64) (Ob
 	if !found {
 		return result, errors.New("object is visible and ranged, but no approach route is supported by measured clear floor")
 	}
-	goal := r.alignment.ToSite(approach)
+	goal := view.targetPoint(approach)
 	result.ApproachX, result.ApproachZ = goal.X, -goal.Y
 	return result, nil
 }

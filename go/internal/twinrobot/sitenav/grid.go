@@ -25,6 +25,7 @@ const HalfLength = 0.35
 const HalfWidth = 0.155
 const StandingHeight = 0.40
 const MaxDistance = 8.0
+const MaxRouteLength = 12.0
 
 type Point struct{ X, Y float64 }
 type Cell struct{ X, Y int }
@@ -697,7 +698,7 @@ func (g Grid) PlanPose(start Point, yaw float64, goal Point) ([]Point, error) {
 		for i := 1; i < len(tail); i++ {
 			length += tail[i-1].Distance(tail[i])
 		}
-		if length <= 12 {
+		if length <= MaxRouteLength {
 			return append([]Point{start}, tail...), nil
 		}
 	}
@@ -821,7 +822,7 @@ func (g Grid) planPose(start Point, yaw float64, goal Point, deadline time.Time)
 			for i := 1; i < len(out); i++ {
 				length += out[i-1].Distance(out[i])
 			}
-			if length > 12 {
+			if length > MaxRouteLength {
 				return nil, errors.New("This route is longer than 12 metres. Choose a closer destination.")
 			}
 			return out, nil

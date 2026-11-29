@@ -244,3 +244,40 @@ func TestLookPreflightClearanceIsTypedAndDoesNotMove(t *testing.T) {
 		t.Fatal("blocked preflight issued a movement command")
 	}
 }
+
+func TestPreviewWithUnconfirmedStopLeavesMotionBlocked(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.stopUnconfirmed = true
+	r.motionFailure = stopUnconfirmedMessage
+	input, cloud := passiveLocalizationFixture(false)
+	input.PreviewOnly = true
+	r.observed.Surfaces = cloud
+	// Keep the observations fresh during registration, just as the live
+	// receiver does. The stop acknowledgement remains outstanding.
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				r.mu.Lock()
+				r.observed.Pose.Received, r.observed.Pose.Captured, r.observed.CloudAt = now, now, now
+				r.mu.Unlock()
+			}
+		}
+	}()
+	report, err := r.FuseLocalization(1, input)
+	cancel()
+	<-done
+	if err != nil || !report.HasUniqueFit() {
+		t.Fatalf("expected a fresh position preview: %s, %v", report.Message, err)
+	}
+	if !r.Status().StopUnconfirmed || r.motionFailure != stopUnconfirmedMessage || len(commands.commands) != 0 {
+		t.Fatal("preview changed motion state or sent a robot command")
+	}
+}

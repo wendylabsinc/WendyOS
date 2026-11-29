@@ -1221,13 +1221,12 @@ does not change its posture or motion mode.
 This is supervised waypoint movement. Unitree's voxel map accumulates observations
 and is not a safety-rated live obstacle sensor. Keep the route clear and remain
 with the robot. When an obstacle blocks the route or its stopping area, the
-controller confirms Stop, then searches for a replacement route to the same
-destination in both navigation modes. Detours reserve space for heading
-corrections, the command lease and braking, including beyond bends. A replacement
-can therefore require more room than a footprint-only route. Movement resumes
+controller confirms Stop and searches for another route to the same destination.
+Map routes on level floor can use sidesteps to get around a wall. Detours
+reserve room for turns and braking. Movement resumes
 on a later control tick only after telemetry and UI freshness pass again. The
-original 30-second deadline and floor policy remain in effect. If planning fails,
-the robot stays stopped and reports that no alternative route was found.
+original 30-second deadline and floor policy remain in effect. If a passage
+closes, Go2 can wait for one fresh scan and retry before ending the map order.
 The controller also stops on stale observations, lost UI activity and failed
 commands. The agent separately expires MOVE after
 500 ms. Tests cover synthetic closed-loop arrival, obstacle/unknown-floor
@@ -1243,11 +1242,13 @@ There is no **Locate Go2** button. Accepting the popup starts a bounded search:
 check clearance, turn, stop, wait for a fresh view, then match and turn again if
 ambiguous. A missing camera frame or lens calibration does not block LiDAR-based
 search. A calibrated camera adds visual evidence when available; **Calibrate
-camera** remains available separately. The panel shows sensor waits, clearance
-checks, turn progress and matching without opening Details. A rejected turn
+camera** remains available separately. The panel shows when Go2 is waiting for
+telemetry, gathering LiDAR data, checking clearance, turning, or matching. A rejected turn
 shows its reason with **Try rotation again** and **Place manually** actions;
 retrying requires accepting the rotation popup again. **Cancel search** stops
-pending and active searches. The search stops
+pending and active searches. If Go2 does not acknowledge Stop, the search retries Stop automatically and
+continues matching fresh observations for manual confirmation with motion disabled.
+The search stops
 when a suggestion is available, when its viewpoint or turn budget is exhausted, after five
 minutes excluding calibration, or on Stop/fault. It never confirms a pose.
 If the search budget produces no match, the panel keeps a
@@ -1438,8 +1439,7 @@ once every two seconds. The original five-minute session and movement budgets
 remain in force. Once the turn or movement budget is exhausted, discovery
 continues checking observations without starting another rotation. A blocked
 forward move can be retried at the current heading if movement budget remains.
-An expired operator lease, unexpected drift, a rejected movement command, or an
-unacknowledged Stop ends motion recovery.
+If the live map briefly disconnects, Go2 stops moving and discovery waits for the map to reconnect and deliver a fresh scan. Unexpected drift, a rejected movement command or an unacknowledged Stop ends motion recovery.
 
 The controller avoids recently visited endpoints and stops before rematching.
 New scans must contain new geometry to count as independent evidence. Merely

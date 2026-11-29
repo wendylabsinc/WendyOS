@@ -352,7 +352,13 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Sequence != 0 {
 		q.Sequence = session.sequenceBase + q.Sequence*desktopSequenceStride
-		session.lastReserved = max(session.lastReserved, q.Sequence+desktopSequenceStride-1)
+		if q.Operation != "local-destination" {
+			session.lastReserved = max(session.lastReserved, q.Sequence+desktopSequenceStride-1)
+		} else if q.Sequence <= session.lastReserved {
+			s.mu.Unlock()
+			respond(w, nil, twinrobot.ErrLocalMapChanged)
+			return
+		}
 	}
 	if q.MatchSequence != 0 {
 		q.MatchSequence = session.sequenceBase + q.MatchSequence*desktopSequenceStride
@@ -375,6 +381,30 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 
 	// Frame delivery and geometry negotiation never interrupt an order or renew motion.
 	switch q.Operation {
+	case "local-destination":
+		if q.MapEpoch == nil {
+			respond(w, nil, errors.New("Missing Go2 map epoch."))
+			return
+		}
+		err = robot.LocalDestination(q.Sequence, *q.MapEpoch, sitenav.Point{X: q.X, Y: -q.Z}, q.Enabled)
+		// A click from an obsolete floor map has no authority over a running job.
+		if !errors.Is(err, twinrobot.ErrLocalMapChanged) {
+			s.mu.Lock()
+			session.lastReserved = max(session.lastReserved, q.Sequence+desktopSequenceStride-1)
+			s.mu.Unlock()
+			session.searchMu.Lock()
+			if session.searchCancel != nil && session.searchRoot < q.Sequence {
+				session.searchCancel()
+			}
+			session.searchMu.Unlock()
+			session.findMu.Lock()
+			if session.findCancel != nil && session.findRoot < q.Sequence {
+				session.findCancel()
+			}
+			session.findMu.Unlock()
+		}
+		respond(w, out, err)
+		return
 	case "room-camera-frame":
 		err = session.deliverRoomCamera(q)
 		respond(w, out, err)
@@ -467,12 +497,6 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		}
-	case "local-destination":
-		if q.MapEpoch == nil {
-			err = errors.New("Missing Go2 map epoch.")
-		} else {
-			err = robot.LocalDestination(q.Sequence, *q.MapEpoch, sitenav.Point{X: q.X, Y: -q.Z}, q.Enabled)
 		}
 	case "surface-destination":
 		err = robot.SurfaceDestination(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Enabled)

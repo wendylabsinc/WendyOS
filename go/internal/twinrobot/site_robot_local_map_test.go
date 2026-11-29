@@ -144,8 +144,8 @@ func TestSupervisedLocalMapGaits(t *testing.T) {
 			if err := r.LocalDestination(2, 0, tc.goal, true); err != nil {
 				t.Fatal(err)
 			}
-			if r.routeGait != tc.gait {
-				t.Fatalf("got gait %v", r.routeGait)
+			if r.currentRouteGait() != tc.gait {
+				t.Fatalf("got gait %v", r.currentRouteGait())
 			}
 			now := time.Now()
 			for i := 0; i < 100 && r.moving; i++ {
@@ -251,5 +251,75 @@ func TestLocalMapKeepsOpenFloorAcrossPartialScans(t *testing.T) {
 	}
 	if atGoal() != 0 || r.LocalDestination(5, r.poseEpoch, goal, false) == nil {
 		t.Fatal("reset retained floor from before the latest packet")
+	}
+}
+
+func TestMapOrderSidestepsAroundWallAndArrives(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		local, lateWall bool
+		side            float64
+	}{
+		{"local/known-wall", true, false, 1},
+		{"room/new-wall", false, true, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, commands := readySiteRobot()
+			goal := sitenav.Point{X: 2}
+			wall := func() {
+				// The wall is inside the forward braking distance. Only one
+				// end can be passed within the measured floor.
+				for y := -20; y <= 4; y++ {
+					r.observed.Grid.Obstacles[sitenav.Cell{X: 5, Y: int(tc.side) * y}] = true
+				}
+			}
+			if !tc.lateWall {
+				wall()
+			}
+			var err error
+			if tc.local {
+				r.frame = ""
+				err = r.LocalDestination(1, r.poseEpoch, goal, true)
+			} else {
+				err = r.SurfaceDestination(1, r.frame, goal.X, -goal.Y, 0, true)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := r.started
+			if tc.lateWall {
+				r.stepLocked(started)
+				wall()
+				r.stepLocked(started.Add(10 * time.Millisecond))
+				if cmd := commands.commands[len(commands.commands)-1]; cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+					t.Fatalf("did not stop before rerouting: %v", cmd)
+				}
+			}
+			now := started
+			sidestepped := false
+			for i := 0; i < 300 && r.moving; i++ {
+				now = now.Add(100 * time.Millisecond)
+				r.heartbeat, r.observed.Pose.Received, r.observed.Pose.Captured, r.observed.CloudAt = now, now, now, now
+				r.stepLocked(now)
+				cmd := commands.commands[len(commands.commands)-1]
+				if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE {
+					continue
+				}
+				p := &r.observed.Pose
+				if p.Position.X < .1 && cmd.Lateral*tc.side > 0 {
+					sidestepped = true
+				}
+				s, c := math.Sincos(p.Yaw)
+				p.Position.X += (c*cmd.Forward - s*cmd.Lateral) * .1
+				p.Position.Y += (s*cmd.Forward + c*cmd.Lateral) * .1
+				p.Yaw += cmd.Yaw * .1
+				if !r.observed.Grid.ClearPose(p.Position, p.Yaw) {
+					t.Fatal("crossed the wall or left measured floor")
+				}
+			}
+			if !sidestepped || r.moving || r.message != "Arrived" || r.observed.Pose.Position.Distance(goal) >= .08 || r.started != started {
+				t.Fatalf("failed to reach original click: %s, pose=%v sidestepped=%t", r.message, r.observed.Pose, sidestepped)
+			}
+		})
 	}
 }

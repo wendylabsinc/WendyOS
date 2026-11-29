@@ -3,12 +3,17 @@ package twinrobot
 import (
 	"context"
 	"errors"
-	"google.golang.org/grpc"
+	"io"
+	"log"
 	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -18,10 +23,14 @@ import (
 // ErrObservationUnavailable identifies a preflight sensor wait, never a motion fault.
 var ErrObservationUnavailable = errors.New("robot observations are temporarily unavailable")
 
+var ErrLocalMapChanged = errors.New("Go2's map changed. Choose a destination again.")
+
 const stopUnconfirmedMessage = "Stop was not acknowledged. Use the Go2 controller to verify it has stopped."
 
 type SiteRobotSnapshot struct {
-	LocalMap *LocalNavigationMap `json:",omitempty"`
+	OperatorLeaseExpired bool                `json:"-"`
+	StopUnconfirmed      bool                `json:"-"`
+	LocalMap             *LocalNavigationMap `json:",omitempty"`
 	// Search compares settled observations in odometry space before it has a room alignment.
 	Odometry       sitenav.Pose `json:"-"`
 	OdometryEpoch  uint64       `json:"-"`
@@ -94,7 +103,8 @@ type SiteRobot struct {
 	route                           []sitenav.Point
 	localRouteOrigin                *sitenav.Point
 	routeOrigin                     sitenav.Point
-	routeGait                       routeGait
+	routeGaits                      []routeGait // One per waypoint for body-axis routes.
+	blockedRouteScan                time.Time   // Scan for which a stopped map order found no route.
 	forwardOrigin                   *sitenav.Pose
 	lastRouteRequest                *siteRouteRequest
 	navigationCommands              []siteNavigationCommand
@@ -184,7 +194,10 @@ func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string) (*S
 	r := newSiteRobot(life, cancel, pb.NewWendyUnitreeRobotServiceClient(conn), serial)
 	r.prepareDirectMovement(setup)
 	r.observed.ClockOffset = measureRobotClock(life, pb.NewWendyTimeSyncServiceClient(conn))
-	stream, err := r.client.Stream(life, &pb.UnitreeStreamRequest{Serial: serial, Topics: []string{sitenav.PoseTopic, sitenav.CloudTopic, sitenav.JointTopic}})
+	openStream := func() (siteRobotStream, error) {
+		return r.client.Stream(life, &pb.UnitreeStreamRequest{Serial: serial, Topics: []string{sitenav.PoseTopic, sitenav.CloudTopic, sitenav.JointTopic}})
+	}
+	stream, err := openStream()
 	if err != nil {
 		cancel()
 		return nil, err
@@ -194,15 +207,74 @@ func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string) (*S
 	// the observations used by the motion watchdog. Both end with this session.
 	r.videoFrames = make(chan []byte, 8)
 	go r.receiveVideo()
-	go r.receiveObservations(stream)
+	go r.observeStreams(stream, openStream)
 	go r.runRoomTracking()
 	go r.run()
 	return r, nil
 }
 
-func (r *SiteRobot) receiveObservations(stream interface {
+type siteRobotStream interface {
 	Recv() (*pb.UnitreeStreamMessage, error)
-}) {
+}
+
+func retrySiteStream(ctx context.Context, err error, delay time.Duration) bool {
+	if !errors.Is(err, io.EOF) && status.Code(err) != codes.Unavailable && status.Code(err) != codes.DeadlineExceeded {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(delay):
+		return ctx.Err() == nil
+	}
+}
+
+func (r *SiteRobot) observeStreams(stream siteRobotStream, open func() (siteRobotStream, error)) {
+	defer r.cancel()
+	delay := 200 * time.Millisecond
+	var err error
+	for {
+		if stream != nil {
+			delivered := false
+			delivered, err = r.receiveObservationBatch(stream)
+			if delivered {
+				delay = 200 * time.Millisecond
+			}
+			if err == nil || r.ctx.Err() != nil {
+				return
+			}
+			if open == nil {
+				break
+			}
+			r.mu.Lock()
+			if !r.closed && r.ctx.Err() == nil {
+				r.message = "Reconnecting to Go2 telemetry."
+				if r.moving {
+					r.stopForReplanLocked()
+				}
+				r.observed.ClearCloud(r.message)
+			}
+			r.mu.Unlock()
+		}
+		if !retrySiteStream(r.ctx, err, delay) {
+			break
+		}
+		delay = min(2*delay, time.Second)
+		stream, err = open()
+	}
+	r.endObservationStream(err)
+}
+
+func (r *SiteRobot) endObservationStream(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ctx.Err() == nil {
+		log.Printf("Go2 observation receive failed serial=%s: %v", r.serial, err)
+		r.disconnectStreamLocked("Go2 observation stream disconnected. Reconnecting to receive telemetry.")
+	}
+}
+
+func (r *SiteRobot) receiveObservationBatch(stream siteRobotStream) (bool, error) {
 	mailbox := newObservationMailbox()
 	done := make(chan struct{})
 	go func() {
@@ -212,20 +284,18 @@ func (r *SiteRobot) receiveObservations(stream interface {
 	defer func() {
 		mailbox.close("")
 		<-done
-		r.cancel()
 	}()
+	delivered := false
 	for {
 		m, err := stream.Recv()
 		if err != nil {
-			mailbox.close("Go2 observation stream disconnected. Reconnect to receive telemetry.")
-			return
+			return delivered, err
 		}
-		t := m.GetTopic()
-		if t == nil {
-			continue
-		}
-		if !mailbox.push(t) {
-			return
+		if t := m.GetTopic(); t != nil {
+			if !mailbox.push(t) {
+				return delivered, nil
+			}
+			delivered = true
 		}
 	}
 }
@@ -235,6 +305,7 @@ func (r *SiteRobot) prepareDirectMovement(ctx context.Context) {
 	// Older gateways cancel their move lease even for an unknown command.
 	// Stop explicitly before probing the new configuration command.
 	if _, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: pb.UnitreeCommand_UNITREE_COMMAND_STOP}); err != nil {
+		log.Printf("Go2 STOP failed during observer setup before configuring obstacle avoidance serial=%s: %v", r.serial, err)
 		r.stopUnconfirmed = true
 		r.motionRecoveryAllowed = false
 		return
@@ -325,15 +396,27 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 func (r *SiteRobot) receiveVideo() {
 	defer close(r.videoFrames)
 	waitingForKeyframe := false
-	stream, err := r.client.Stream(r.ctx, &pb.UnitreeStreamRequest{Serial: r.serial, Video: true})
-	if err != nil {
-		return
-	}
-	for {
-		message, err := stream.Recv()
-		if err != nil {
-			return
+	delay := 200 * time.Millisecond
+	var stream siteRobotStream
+	for r.ctx.Err() == nil {
+		var err error
+		var message *pb.UnitreeStreamMessage
+		if stream == nil {
+			stream, err = r.client.Stream(r.ctx, &pb.UnitreeStreamRequest{Serial: r.serial, Video: true})
 		}
+		if err == nil {
+			message, err = stream.Recv()
+		}
+		if err != nil {
+			if !retrySiteStream(r.ctx, err, delay) {
+				return
+			}
+			delay = min(2*delay, time.Second)
+			stream = nil
+			waitingForKeyframe = true
+			continue
+		}
+		delay = 200 * time.Millisecond
 		frame := message.GetVideo().GetAnnexb()
 		if len(frame) == 0 {
 			continue
@@ -443,6 +526,7 @@ func (r *SiteRobot) checkObservationStreamLocked(now time.Time) {
 }
 
 func (r *SiteRobot) disconnectStreamLocked(message string) {
+	log.Printf("Go2 observation disconnected serial=%s moving=%t reason=%q", r.serial, r.moving, message)
 	r.closed = true
 	r.streamDisconnected = true
 	r.message = message
@@ -531,7 +615,8 @@ func (r *SiteRobot) stopLocked() error {
 	}()
 	r.moving = false
 	r.goalHeight = nil
-	r.routeGait = routeForward
+	r.routeGaits = nil
+	r.blockedRouteScan = time.Time{}
 	r.localRouteOrigin = nil
 	r.strictMeasuredFloor = false
 	r.forwardOrigin = nil
@@ -620,6 +705,12 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
+	if !r.blockedRouteScan.IsZero() {
+		if r.observed.CloudAt.After(r.blockedRouteScan) {
+			r.replanLocked(r.navigationGridLocked(r.departure), p)
+		}
+		return
+	}
 	if !r.advanceRouteLocked() {
 		return
 	}
@@ -629,13 +720,14 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 		return
 	}
 	grid := r.navigationGridLocked(r.departure)
-	if !r.routeGait.transition(grid, p, r.observed.Pose.Yaw, r.route[0]) {
+	gait := r.currentRouteGait()
+	if !gait.transition(grid, p, r.observed.Pose.Yaw, r.route[0]) {
 		r.replanLocked(grid, p)
 		return
 	}
-	travelYaw := r.observed.Pose.Yaw + r.routeGait.offset()
+	travelYaw := r.observed.Pose.Yaw + gait.offset()
 	speed, turn := sitenav.Velocity(p, travelYaw, r.route[0])
-	forward, lateral := r.routeGait.axes(speed)
+	forward, lateral := gait.axes(speed)
 	speed = math.Hypot(forward, lateral)
 	// Check the stopping horizon as well as the full planned segment.
 	if turn != 0 {
@@ -758,7 +850,7 @@ func (r *SiteRobot) LocalDestination(sequence, epoch uint64, goal sitenav.Point,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if sequence <= r.commandSequence || r.closed || r.ctx.Err() != nil || r.frame != "" || epoch != r.poseEpoch {
-		return errors.New("Go2's map changed. Choose a destination again.")
+		return ErrLocalMapChanged
 	}
 	r.commandSequence = sequence
 	if r.moving || r.stopUnconfirmed {
@@ -771,14 +863,7 @@ func (r *SiteRobot) LocalDestination(sequence, epoch uint64, goal sitenav.Point,
 	if err := r.observed.ManualNavigationGrid().CheckLocalDestination(goal, r.allowUnobservedFloor); err != nil {
 		return err
 	}
-	if err := r.planRouteLocked(sitenav.Alignment{}, goal, move, false, nil); err != nil {
-		return err
-	}
-	if move {
-		origin := r.observed.Pose.Position
-		r.localRouteOrigin = &origin
-	}
-	return nil
+	return r.planRouteLocked(sitenav.Alignment{}, goal, move, false, nil)
 }
 
 func (r *SiteRobot) planRouteLocked(alignment sitenav.Alignment, p sitenav.Point, move, strict bool, height *float64) error {
@@ -808,25 +893,12 @@ func (r *SiteRobot) planRouteLocked(alignment sitenav.Alignment, p sitenav.Point
 	r.departure = r.departureLocked(time.Now())
 	grid := r.navigationGridLocked(r.departure)
 	pose := r.observed.Pose
-	gait := routeForward
-	if (r.frame == "" || height != nil) && !grid.HasRamp() {
-		gait = directMapGait(grid, pose, goal)
-	}
-	var path []sitenav.Point
-	var err error
-	if gait == routeForward {
-		path, err = grid.PlanPose(pose.Position, pose.Yaw, goal)
-	} else {
-		path = []sitenav.Point{pose.Position, goal}
-	}
+	path, gaits, err := planRoute(grid, pose, goal, r.frame == "" || height != nil, false)
 	if err != nil {
 		r.departure = nil
 		return err
 	}
-	arrivalYaw := r.observed.Pose.Yaw
-	if len(path) > 1 && path[len(path)-2].Distance(goal) > 1e-9 {
-		arrivalYaw = sitenav.Heading(path[len(path)-2], goal) - gait.offset()
-	}
+	arrivalYaw := routeArrivalYaw(path, gaits, pose.Yaw)
 	// The fixed departure allowance must never authorize hidden floor at a goal.
 	if err := r.navigationGridLocked(nil).PoseClearanceError(goal, arrivalYaw, "the destination"); err != nil {
 		r.departure = nil
@@ -841,7 +913,11 @@ func (r *SiteRobot) planRouteLocked(alignment sitenav.Alignment, p sitenav.Point
 	r.clearMotionFailureLocked()
 	r.message = "Route ready"
 	if move {
-		r.routeGait = gait
+		if r.frame == "" {
+			origin := pose.Position
+			r.localRouteOrigin = &origin
+		}
+		r.routeGaits = gaits
 		r.goalHeight = height
 		r.route = append([]sitenav.Point(nil), path[1:]...)
 		r.moving = true
@@ -996,6 +1072,8 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 		r.heartbeat = now
 	}
 	s := SiteRobotSnapshot{Frame: r.frame, Message: r.message, LastMotionFailure: r.motionFailure, Pose: sitenav.Fresh(r.observed.Pose.Received, now) && !r.closed, Aligned: r.frame != "", Moving: r.moving, FloorY: r.roomHeight(r.observed.FloorHeight)}
+	s.OperatorLeaseExpired = now.Sub(r.heartbeat) > 600*time.Millisecond
+	s.StopUnconfirmed = r.stopUnconfirmed
 	s.Odometry, s.OdometryEpoch = r.observed.Pose, r.poseEpoch
 	s.PoseReceivedAgeMS = observationAgeMS(r.observed.Pose.Received, now)
 	s.PoseCaptureAgeMS = observationAgeMS(r.observed.Pose.Captured, now)

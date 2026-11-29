@@ -205,13 +205,32 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 			return true
 		}
 	}
+	// Only a live map poll can restore the lease. Waiting here keeps the
+	// original mission deadline and never renews the operator heartbeat.
+	awaitOperator := func() (twinrobot.SiteRobotSnapshot, bool) {
+		state := robot.Status()
+		if state.OperatorLeaseExpired {
+			update(func(f *twinrobot.FindStatus) {
+				f.Phase, f.Message = "waiting", "Waiting for the live map to reconnect."
+			})
+		}
+		for state.OperatorLeaseExpired && !state.Disconnected && state.Aligned {
+			if !pause(100 * time.Millisecond) {
+				return state, false
+			}
+			state = robot.Status()
+		}
+		return state, ctx.Err() == nil
+	}
 	// settle waits for the current order to end and reports how it ended.
 	settle := func() (twinrobot.SiteRobotSnapshot, bool) {
 		for {
 			if !pause(100 * time.Millisecond) {
 				return twinrobot.SiteRobotSnapshot{}, false
 			}
-			if state := robot.Status(); state.Disconnected || !state.Moving {
+			if state, ok := awaitOperator(); !ok {
+				return state, false
+			} else if state.Disconnected || !state.Moving {
 				return state, true
 			}
 		}
@@ -220,12 +239,34 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 	// control warning is not one: it also reports a harmless missing avoidance
 	// switch, and an unconfirmed Stop makes the next order fail by itself.
 	lost := func(state twinrobot.SiteRobotSnapshot) bool {
-		return state.Disconnected || !state.Aligned || state.Message == twinrobot.MovementLeaseLostMessage
+		return state.Disconnected || !state.Aligned || state.Frame != "" && !strings.EqualFold(state.Frame, job.frame)
+	}
+	order := func(dispatch func(uint64) error) error {
+		for {
+			state, ok := awaitOperator()
+			if !ok {
+				return ctx.Err()
+			}
+			if lost(state) {
+				return errors.New(state.Message)
+			}
+			sequence++
+			err := dispatch(sequence)
+			if !errors.Is(err, twinrobot.ErrOperatorLease) {
+				return err
+			}
+			if !pause(100 * time.Millisecond) {
+				return ctx.Err()
+			}
+		}
 	}
 	// walk orders one supervised route. started is false when no route exists.
 	walk := func(x, z float64) (started, arrived bool, reason string, alive bool) {
-		sequence++
-		if err := robot.Destination(sequence, job.frame, x, z, true); err != nil {
+		if err := order(func(seq uint64) error { return robot.Destination(seq, job.frame, x, z, true) }); err != nil {
+			if ctx.Err() != nil {
+				stopped()
+				return false, false, "", false
+			}
 			if errors.Is(err, twinrobot.ErrOperatorLease) {
 				refused(err)
 				return false, false, "", false
@@ -364,7 +405,11 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 	}
 	var visited []sitenav.Point // site X, -Z, as routes are reported
 	for viewpoint := 1; ; viewpoint++ {
-		state := robot.Status()
+		state, ok := awaitOperator()
+		if !ok {
+			stopped()
+			return
+		}
 		if lost(state) {
 			fail(state.Message)
 			return
@@ -385,8 +430,11 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 				break
 			}
 			update(func(f *twinrobot.FindStatus) { f.Phase, f.Message = "turning", "Turning to look around" })
-			sequence++
-			err := robot.Look(sequence, direction)
+			err := order(func(seq uint64) error { return robot.Look(seq, direction) })
+			if ctx.Err() != nil {
+				stopped()
+				return
+			}
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) || errors.Is(err, twinrobot.ErrObservationUnavailable) {
 				break // no room to turn here; look from somewhere else
 			}

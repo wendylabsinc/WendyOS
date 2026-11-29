@@ -119,6 +119,22 @@ func (r *SiteRobot) NewDesktopSearchMotion(root uint64) SearchMotion {
 	return search
 }
 
+// RetryUnconfirmedStop only acts while this desktop search still owns the
+// command sequence. A delayed retry cannot interrupt a newer operator command.
+func (s *desktopSearchMotion) RetryUnconfirmedStop(sequence uint64) {
+	r := s.robot
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.stopUnconfirmed || r.closed || r.ctx.Err() != nil || r.intentActive || r.moving ||
+		r.poseEpoch != s.epoch || sequence <= r.commandSequence {
+		return
+	}
+	r.commandSequence = sequence
+	if r.stopLocked() == nil {
+		r.message = "Stopped"
+	}
+}
+
 func (s *desktopSearchMotion) nextLocked(sequence uint64) error {
 	r := s.robot
 	if sequence <= r.commandSequence || r.poseEpoch != s.epoch {

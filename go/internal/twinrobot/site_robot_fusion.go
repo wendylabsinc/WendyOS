@@ -13,6 +13,8 @@ import (
 )
 
 type SiteFusionRequest struct {
+	// PreviewOnly keeps an interrupted desktop search matching without issuing commands.
+	PreviewOnly   bool `json:"-"`
 	preparedModel *sitenav.LayeredRoom
 	Alternatives  []SiteFusionRequest   `json:"-"`
 	Explore       bool                  `json:"explore,omitempty"`
@@ -150,7 +152,13 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	if owner == nil {
 		r.commandSequence = sequence
 	}
-	if r.moving || r.stopUnconfirmed {
+	previewOnly := request.PreviewOnly
+	if previewOnly {
+		if r.moving {
+			r.mu.Unlock()
+			return report, errors.New("Waiting for a stationary view to match.")
+		}
+	} else if r.moving || r.stopUnconfirmed {
 		if err = r.stopLocked(); err != nil {
 			r.mu.Unlock()
 			return report, err
@@ -257,7 +265,9 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	}
 	// Waiting, failed, stale, or superseded passive matches must not erase
 	// the motion fault. Only completed matching acknowledges that result.
-	r.clearMotionFailureLocked()
+	if !previewOnly {
+		r.clearMotionFailureLocked()
+	}
 	if r.fusionFrame != request.Frame || r.fusionEpoch != epoch {
 		r.fusionTracker = sitenav.PoseTracker{}
 		r.fusionFrame = request.Frame

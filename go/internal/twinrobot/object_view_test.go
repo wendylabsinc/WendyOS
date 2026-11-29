@@ -164,32 +164,87 @@ func TestObjectApproachRejectsStaleAtAtomicDispatch(t *testing.T) {
 }
 
 func TestObjectApproachCompletesThroughMeasuredController(t *testing.T) {
-	r, view, box := objectFixture(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	result := make(chan CommandResult, 1)
-	go func() {
-		result <- r.ExecuteCommand(ctx, Command{Action: "approach_object", ObjectView: view, ObjectBox: box})
-	}()
-	for {
-		select {
-		case got := <-result:
-			if got.State != "completed" || got.Snapshot.Moving {
-				t.Fatalf("%+v", got)
+	for _, frame := range []string{"site/revision", ""} {
+		t.Run(map[bool]string{true: "room", false: "local grid"}[frame != ""], func(t *testing.T) {
+			r, _, box := objectFixture(t)
+			r.frame = frame
+			r.alignment.Site = sitenav.Point{X: 4, Y: -3}
+			view, err := r.BeginObjectView(time.Now().UnixNano(), 1280, 720)
+			if err != nil {
+				t.Fatal(err)
 			}
-			return
-		case <-time.After(5 * time.Millisecond):
-			r.mu.Lock()
-			now := time.Now()
-			r.observed.Pose.Received = now
-			r.observed.Pose.Captured = now
-			r.observed.CloudAt = now
-			if r.moving {
-				r.observed.Pose.Position = r.goal
-				r.stepLocked(now)
+			target, err := r.LocateObjectView(view, box)
+			if err != nil || target.Frame != frame {
+				t.Fatalf("target=%+v err=%v", target, err)
 			}
-			r.mu.Unlock()
-		}
+			if frame == "" {
+				if target.X != 2 || math.Abs(target.ApproachX-1.1) > .01 {
+					t.Fatalf("wrong odometry target: %+v", target)
+				}
+				if _, ok := r.PlaceInObjectView(view); ok || view.RecordedTarget(box).Frame != "" {
+					t.Fatal("local observation produced a room position")
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			result := make(chan CommandResult, 1)
+			go func() {
+				result <- r.ExecuteCommand(ctx, Command{Action: "approach_object", ObjectView: view, ObjectBox: box})
+			}()
+			for {
+				select {
+				case got := <-result:
+					if got.State != "completed" || got.Snapshot.Moving {
+						t.Fatalf("%+v", got)
+					}
+					return
+				case <-time.After(5 * time.Millisecond):
+					r.mu.Lock()
+					now := time.Now()
+					r.observed.Pose.Received = now
+					r.observed.Pose.Captured = now
+					r.observed.CloudAt = now
+					if r.moving {
+						if math.Abs(r.goal.X-1.1) > .01 || math.Abs(r.goal.Y) > .01 || !r.strictMeasuredFloor {
+							t.Errorf("unexpected approach route to %+v (strict=%t)", r.goal, r.strictMeasuredFloor)
+						}
+						r.observed.Pose.Position = r.goal
+						r.stepLocked(now)
+					}
+					r.mu.Unlock()
+				}
+			}
+		})
+	}
+}
+
+func TestLocalObjectApproachRevalidatesEvidence(t *testing.T) {
+	for _, change := range []string{"odometry reset", "room aligned", "floor lost", "stop unconfirmed", "stale LiDAR"} {
+		t.Run(change, func(t *testing.T) {
+			r, _, box := objectFixture(t)
+			r.frame = ""
+			view, err := r.BeginObjectView(time.Now().UnixNano(), 1280, 720)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "odometry reset":
+				r.poseEpoch++
+			case "room aligned":
+				r.frame = "other/revision"
+			case "floor lost":
+				r.observed.Grid.Floor = nil
+				r.allowUnobservedFloor = true
+			case "stop unconfirmed":
+				r.stopUnconfirmed = true
+			case "stale LiDAR":
+				r.observed.CloudAt = time.Now().Add(-time.Minute)
+			}
+			result := r.ExecuteCommand(t.Context(), Command{Action: "approach_object", ObjectView: view, ObjectBox: box})
+			if result.State != "rejected" || r.moving {
+				t.Fatalf("started approach after %s: %+v", change, result)
+			}
+		})
 	}
 }
 

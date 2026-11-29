@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const localizationContinuationReminder = "No localization tool was executed. Complete the promised localization action only if authorized by the user's current request; otherwise explain the concrete blocker. A navigation request already permits one bounded localize_active prerequisite unless the user forbids extra motion; no separate confirmation is needed. Call robot_command with action localize_active, then continue the requested move only after confirmed alignment. Do not end with a promise or claim execution without a tool result. A status question, passive-only alignment or no-extra-motion request grants no active motion. Do not retry failed, canceled or unknown localization."
+const localizationContinuationReminder = "No localization tool was executed. Complete the promised localization action only if authorized by the user's current request; otherwise explain the concrete blocker. A saved-destination go_to request permits one bounded localize_active prerequisite unless the user forbids extra motion; no separate confirmation is needed. Call robot_command with action localize_active, then continue the requested move only after confirmed alignment. Do not end with a promise or claim execution without a tool result. A status question, passive-only alignment or no-extra-motion request grants no active motion. Do not retry failed, canceled or unknown localization."
 
 // This requests another model decision, never a tool. Its evidence is limited
 // to this turn, and any localization/Stop attempt prevents another reminder.

@@ -10,6 +10,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -105,7 +107,7 @@ func (l *teleopFixtureLink) log() []string {
 	return append([]string(nil), l.calls...)
 }
 
-func teleopFixture(t *testing.T, authenticated bool, lease time.Duration) (pb.WendyUnitreeRobotServiceClient, *teleopFixtureLink, *UnitreeService) {
+func teleopFixture(t *testing.T, authenticated bool, lease time.Duration, loggers ...*zap.Logger) (pb.WendyUnitreeRobotServiceClient, *teleopFixtureLink, *UnitreeService) {
 	t.Helper()
 	p := testUnitreeService(t)
 	l := &teleopFixtureLink{testUnitreeLink: newTestUnitreeLink(),
@@ -125,7 +127,7 @@ func teleopFixture(t *testing.T, authenticated bool, lease time.Duration) (pb.We
 		grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, h grpc.StreamHandler) error {
 			return h(srv, peerStream{ss, withPeer(ss.Context())})
 		}))
-	svc := NewUnitreeRobotService(p)
+	svc := NewUnitreeRobotService(p, loggers...)
 	svc.lease = lease
 	pb.RegisterWendyUnitreeRobotServiceServer(server, svc)
 	go server.Serve(listener)
@@ -237,6 +239,27 @@ func TestUnitreeRobotCommandRejectsInvalidInput(t *testing.T) {
 	}
 	if got := l.log(); len(got) != 0 {
 		t.Fatalf("invalid input sent robot commands: %v", got)
+	}
+}
+
+func TestUnitreeRobotLogsFailedStop(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	client, link, _ := teleopFixture(t, true, time.Second, zap.New(core))
+	if err := teleopSend(client, pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	link.failStop = true
+	err := teleopSend(client, pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("failed STOP returned %v", err)
+	}
+	entries := logs.All()
+	if len(entries) != 1 || entries[0].Level != zap.ErrorLevel {
+		t.Fatalf("expected one error, got %v", entries)
+	}
+	fields := entries[0].ContextMap()
+	if fields["command"] != "UNITREE_COMMAND_STOP" || fields["serial"] != "GO2TEST1" || fields["error"] != context.DeadlineExceeded.Error() {
+		t.Fatalf("failed STOP diagnostics: %v", fields)
 	}
 }
 

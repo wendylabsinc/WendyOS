@@ -91,6 +91,8 @@ final class SiteRobotMapModel: ObservableObject {
     @Published var anchor: SitePoint?
     @Published var destination: SitePoint?
     @Published private(set) var handle: UInt64 = 0
+    private var pendingReset: (epoch: Int, sequence: UInt64, due: Date, delay: Int)?
+    private var nextStopRetry = Date.distantPast
     private var passiveLocalization = RobotPassiveLocalization()
     private var positioningEnabled = true
     private var reconnectWithoutMotion = false
@@ -106,12 +108,22 @@ final class SiteRobotMapModel: ObservableObject {
     private var rematchAfterLook = false
     let actions = AsyncActions()
 
+    // Older gateways report "matching" while waiting for the first usable scan
+    // or a Stop acknowledgement. Telemetry carries the reason during that wait.
+    var rotationFeedback: RobotRotationState {
+        guard case .matching = rotationState, let reading else { return rotationState }
+        if !reading.measurementsReady {
+            return .waitingForMeasurements(reading.controlWarning.isEmpty ? reading.message : reading.controlWarning)
+        }
+        return reading.scanReady ? rotationState : .gatheringSurfaces
+    }
+
     var statusLabel: String {
         if connecting { return "Connecting…" }
         if reading?.disconnected == true || (handle == 0 && error != nil) { return "Go2 disconnected" }
         if lensCalibrating { return "Measuring camera lens…" }
         if searchConclusion != nil { return "Search finished without a match" }
-        if let title = rotationState.title { return title }
+        if let title = rotationFeedback.title { return title }
         if reading?.moving == true {
             return reading?.message == "Route changed to avoid a blocked area." ? "Moving along an alternative route" : "Moving"
         }
@@ -210,7 +222,8 @@ final class SiteRobotMapModel: ObservableObject {
                  prepareRoom: (() async throws -> Bool)? = nil) async {
         // Replace the whole handle so camera, alignment and pending actions all
         // belong to the new subscription. Recovery never repeats a motion order.
-        for attempt in 0...3 {
+        var attempt = 0
+        while !Task.isCancelled {
             if attempt > 0 {
                 do { try await Task.sleep(for: .seconds(1 << (attempt - 1))) }
                 catch { return }
@@ -219,6 +232,7 @@ final class SiteRobotMapModel: ObservableObject {
             let retry = await observeConnection(session: session, site: site, modelURL: modelURL,
                 active: active, recovering: attempt > 0, prepareRoom: prepareRoom)
             guard retry, !Task.isCancelled else { return }
+            attempt = min(attempt + 1, 4)
         }
     }
 
@@ -272,7 +286,7 @@ final class SiteRobotMapModel: ObservableObject {
         } catch {
             if epoch == generation, !Task.isCancelled {
                 self.error = error.localizedDescription
-                retry = owned != 0 || recovering
+                retry = owned != 0 || Self.isRetryableConnectionError(error.localizedDescription)
             }
         }
         if owned != 0 { await observationClient.close(owned) }
@@ -285,9 +299,25 @@ final class SiteRobotMapModel: ObservableObject {
         }
         return retry && epoch == generation && !Task.isCancelled
     }
+    private static func isRetryableConnectionError(_ message: String) -> Bool {
+        ["unavailable", "disconnect", "interrupted", "timed out", "timeout", "deadline exceeded",
+         "connection", "session expired", "map is no longer active", "map changed", "tracked room changed", "room frame changed",
+         "controlled by another session", "eof"].contains { message.localizedCaseInsensitiveContains($0) }
+    }
+
     private func observeTelemetry(_ owned: UInt64, epoch: Int) async throws -> Bool {
+        var failures = 0
         while epoch == generation && !Task.isCancelled {
-            let result = try await observationClient.poll(owned)
+            let result: SiteRobotReading
+            do {
+                result = try await observationClient.poll(owned)
+                failures = 0
+            } catch {
+                guard failures < 3, Self.isRetryableConnectionError(error.localizedDescription) else { throw error }
+                failures += 1
+                try await Task.sleep(for: .milliseconds(100 * (1 << (failures - 1))))
+                continue
+            }
             guard epoch == generation, !Task.isCancelled else { break }
             accept(result)
             if result.disconnected {
@@ -301,6 +331,7 @@ final class SiteRobotMapModel: ObservableObject {
     }
 
     private func observeSearchProgress(_ owned: UInt64, epoch: Int) async throws -> Bool {
+        var failures = 0
         while epoch == generation && !Task.isCancelled {
             if remoteSearching {
                 let searchSequence = remoteSearchSequence
@@ -311,9 +342,13 @@ final class SiteRobotMapModel: ObservableObject {
                 let progress: SiteRobotClient.RemoteReply
                 do {
                     progress = try await searchClient.searchStatus(owned, sequence: searchSequence)
+                    failures = 0
                 } catch {
                     guard remoteSearching, searchSequence == actionGeneration else { continue }
-                    throw error
+                    guard failures < 3, Self.isRetryableConnectionError(error.localizedDescription) else { throw error }
+                    failures += 1
+                    try await Task.sleep(for: .milliseconds(100 * (1 << (failures - 1))))
+                    continue
                 }
                 guard epoch == generation, !Task.isCancelled else { break }
                 guard remoteSearching, searchSequence == remoteSearchSequence, searchSequence == actionGeneration else { continue }
@@ -329,7 +364,7 @@ final class SiteRobotMapModel: ObservableObject {
                         if let report = progress.Fusion, progress.SearchState == "complete" {
                             applyLocalizationReport(report, sequence: searchSequence)
                         } else { error = progress.SearchMessage }
-                        if candidates.isEmpty && !rotationState.canRetry { rotationState = .stopped(error ?? progress.SearchMessage) }
+                        if candidates.isEmpty && !rotationState.canRetry { rotationState = .waitingForMeasurements("Checking new observations for a position match.") }
                     }
                     try await Task.sleep(for: .milliseconds(100))
                     continue
@@ -339,7 +374,13 @@ final class SiteRobotMapModel: ObservableObject {
                 if let report = progress.Fusion { fusionReport = report }
                 if progress.SearchState == "searching" {
                     switch progress.SearchPhase {
-                    case "waiting": rotationState = .waitingForClearView(progress.SearchMessage)
+                    case "observing": rotationState = .observingAfterStop(progress.SearchMessage)
+                    case "waiting":
+                        if let report = progress.Fusion, report.waitingForObservations, report.message == progress.SearchMessage {
+                            rotationState = .waitingForMeasurements(progress.SearchMessage)
+                        } else {
+                            rotationState = .waitingForClearView(progress.SearchMessage)
+                        }
                     case "turning": rotationState = .turning(max(1, searchTurns))
                     case "matching": rotationState = .matching(searchTurns)
                     case "advancing": rotationState = .advancing(searchMoves)
@@ -352,7 +393,13 @@ final class SiteRobotMapModel: ObservableObject {
                         applyLocalizationReport(report, sequence: searchSequence)
                     } else {
                         let reason = Self.searchFailureMessage(progress.SearchMessage)
-                        error = reason; rotationState = .stopped(reason)
+                        error = reason
+                        if progress.SearchPhase == "observing", let reading = telemetry.reading,
+                           Self.isUnconfirmedStop(reading.controlWarning) {
+                            rotationState = .observingAfterStop(reading.controlWarning)
+                        } else {
+                            rotationState = Self.recoveryState(for: reason)
+                        }
                         passiveLocalization.start(after: telemetry.reading?.observationRevision)
                     }
                 }
@@ -381,6 +428,26 @@ final class SiteRobotMapModel: ObservableObject {
         if reading?.hasSameControls(as: result) != true { reading = result }
         if showRotationPrompt && !canStartRotationSearch { showRotationPrompt = false }
         let cameraSequence = cameraDecoder?.calibrationFrames.bufferedSequence ?? cameraFrame.flatMap { $0.isFresh(at: .now) ? $0.sequence : nil }
+        if let reset = pendingReset {
+            if reset.sequence != actionGeneration || reset.epoch != generation {
+                pendingReset = nil
+            } else if Date.now >= reset.due && canRestartDiscovery {
+                pendingReset = nil
+                restartDiscovery(retryDelay: reset.delay)
+            }
+        }
+        if case .observingAfterStop = rotationState, passiveLocalization.active,
+           !remoteSearching, !localizing, !result.disconnected, !result.moving, handle != 0,
+           Self.isUnconfirmedStop(result.controlWarning) || Self.isUnconfirmedStop(result.message),
+           Date.now >= nextStopRetry {
+            nextStopRetry = Date.now.addingTimeInterval(4)
+            actionGeneration += 1
+            let sequence = actionGeneration, h = handle, epoch = generation
+            actions.submit {
+                guard sequence == self.actionGeneration, epoch == self.generation else { return }
+                await self.turningClient.stop(h, sequence: sequence)
+            }
+        }
         if result.pose, result.measurementsReady, !result.disconnected, !result.moving, !result.aligned,
            result.localMap?.route.isEmpty != false, !localizing, canStartRotationSearch,
            passiveLocalization.takeAttempt(revision: result.observationRevision, cameraSequence: cameraSequence) {
@@ -394,6 +461,20 @@ final class SiteRobotMapModel: ObservableObject {
             startRotationSearch()
             #endif
         }
+    }
+
+    private static func isUnconfirmedStop(_ message: String) -> Bool {
+        message.localizedCaseInsensitiveContains("stop was not acknowledged") ||
+        message.localizedCaseInsensitiveContains("did not confirm stop")
+    }
+
+    private static func recoveryState(for reason: String) -> RobotRotationState {
+        if isUnconfirmedStop(reason) { return .observingAfterStop(reason) }
+        if isRetryableConnectionError(reason) || reason.localizedCaseInsensitiveContains("odometry reset") || reason.hasPrefix("Position search ended.") || reason.localizedCaseInsensitiveContains("stale") ||
+           reason.localizedCaseInsensitiveContains("waiting for fresh") {
+            return .waitingForMeasurements("Waiting for fresh observations to continue matching.")
+        }
+        return .stopped(reason)
     }
 
     private static func searchFailureMessage(_ message: String) -> String {
@@ -546,14 +627,16 @@ final class SiteRobotMapModel: ObservableObject {
         actionGeneration += 1
         let request = actionGeneration
         actions.submit {
-            guard request == self.actionGeneration, sourceHandle == self.handle,
-                  self.canUseLocalMap, self.telemetry.reading?.localMap?.epoch == mapEpoch else { return }
-            do {
-                try await SiteRobotClient.shared.localDestination(sourceHandle, sequence: request,
-                    mapEpoch: mapEpoch, point: point, move: move)
+            guard request == self.actionGeneration, sourceHandle == self.handle else { return }
+            defer {
                 if request == self.actionGeneration, sourceHandle == self.handle, self.positioningEnabled {
                     self.passiveLocalization.start(after: self.telemetry.reading?.observationRevision)
                 }
+            }
+            guard self.canUseLocalMap, self.telemetry.reading?.localMap?.epoch == mapEpoch else { return }
+            do {
+                try await SiteRobotClient.shared.localDestination(sourceHandle, sequence: request,
+                    mapEpoch: mapEpoch, point: point, move: move)
             } catch {
                 if request == self.actionGeneration, sourceHandle == self.handle { self.error = error.localizedDescription }
             }
@@ -636,7 +719,9 @@ final class SiteRobotMapModel: ObservableObject {
         !lensCalibrating && !showLensCalibration
     }
 
-    func restartDiscovery() {
+    func restartDiscovery() { restartDiscovery(retryDelay: 1) }
+
+    private func restartDiscovery(retryDelay: Int) {
         guard canRestartDiscovery else { return }
         automaticPaused = true; passiveLocalization.cancel(); remoteSearching = false
         actionGeneration += 1
@@ -655,7 +740,13 @@ final class SiteRobotMapModel: ObservableObject {
             } catch {
                 guard epoch == self.generation, request == self.actionGeneration else { return }
                 self.localizing = false; self.error = error.localizedDescription
-                self.rotationState = .stopped(error.localizedDescription)
+                guard Self.isUnconfirmedStop(error.localizedDescription) else {
+                    self.rotationState = .stopped(error.localizedDescription)
+                    return
+                }
+                self.rotationState = .waitingForMeasurements("Retrying Stop before restarting discovery.")
+                self.localizing = true
+                self.pendingReset = (epoch, request, Date.now.addingTimeInterval(Double(retryDelay)), min(retryDelay * 2, 8))
             }
         }
     }
@@ -711,7 +802,7 @@ final class SiteRobotMapModel: ObservableObject {
                 guard self.actionGeneration == sequence, self.generation == epoch else { return }
                 self.localizing = false
                 self.error = error.localizedDescription
-                if !stationary || !self.rotationState.canRetry { self.rotationState = .stopped(error.localizedDescription) }
+                if !stationary || !self.rotationState.canRetry { self.rotationState = Self.recoveryState(for: error.localizedDescription) }
                 if !stationary { self.passiveLocalization.start(after: self.telemetry.reading?.observationRevision) }
             }
         }
@@ -1051,7 +1142,7 @@ struct RobotRotationFeedback: View {
     @ObservedObject var model: SiteRobotMapModel
 
     var body: some View {
-        if let title = model.rotationState.title {
+        if let title = model.rotationFeedback.title {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     if model.rotationState.canRetry {
@@ -1061,7 +1152,7 @@ struct RobotRotationFeedback: View {
                     }
                     Text(title).font(.caption.weight(.semibold))
                 }
-                if let detail = model.rotationState.detail {
+                if let detail = model.rotationFeedback.detail {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

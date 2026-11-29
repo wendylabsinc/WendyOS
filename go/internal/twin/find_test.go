@@ -42,6 +42,8 @@ func (f *findFixture) Status() twinrobot.SiteRobotSnapshot {
 	state := twinrobot.SiteRobotSnapshot{Ready: true, Aligned: true, Pose: true, X: f.x, Z: f.z, LookState: 2, LookDirection: 1,
 		Message: "Live LiDAR and odometry.", ControlWarning: "Could not disable onboard avoidance."}
 	if f.leaseLost {
+		state.OperatorLeaseExpired = true
+		f.leaseLost = false
 		state.Message = twinrobot.MovementLeaseLostMessage
 	}
 	return state
@@ -189,10 +191,10 @@ func TestFindReportsFaultsWithoutClaimingSuccess(t *testing.T) {
 	if f := session.find; f.State != "failed" || !strings.Contains(f.Message, "camera frames") || robot.stopped != 1999999 {
 		t.Fatalf("missing frames: %+v stop=%d", f, robot.stopped)
 	}
-	// A movement that lost its operator lease ends the mission.
+	// A brief map heartbeat gap pauses the mission until the next live poll.
 	robot = &findFixture{seeAt: [2]int{1, 0}, leaseLost: true}
 	session, _ = runFind(t, robot, findJob{}, true)
-	if f := session.find; f.State != "failed" || f.Message != findViewClosed {
+	if f := session.find; f.State != "found" {
 		t.Fatalf("lease loss: %+v", f)
 	}
 	// Seen but unrangeable, and an agent without the bark command.

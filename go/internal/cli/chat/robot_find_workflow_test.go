@@ -403,21 +403,21 @@ func TestNavigationFindWorkflowCompletesRequestedApproach(t *testing.T) {
 				_ = json.Unmarshal(call.Arguments, &args)
 				if call.Name == "robot_find_object" {
 					looks++
-					if args["query"] != "the nearest human" {
+					if args["query"] != "the red chair" {
 						t.Fatal("changed target", args)
 					}
 					if looks > 1 && (args["serial"] != "robot-a" || args["model"] != "vision-a") {
 						t.Fatal("fresh lookup lost binding", args)
 					}
 					if !visible && looks == 1 {
-						return missedObjectResult("the nearest human"), nil
+						return localizableObjectMiss("the red chair"), nil
 					}
-					return navigableObjectResult("the nearest human"), nil
+					return navigableObjectResult("the red chair"), nil
 				}
 				switch args["action"] {
 				case "find_active":
 					searches++
-					if args["serial"] != "robot-a" || args["model"] != "vision-a" || args["query"] != "the nearest human" {
+					if args["serial"] != "robot-a" || args["model"] != "vision-a" || args["query"] != "the red chair" {
 						t.Fatal(args)
 					}
 					if searches == 1 {
@@ -426,7 +426,7 @@ func TestNavigationFindWorkflowCompletesRequestedApproach(t *testing.T) {
 					if args["receipt_only"] != true || commandIdentity(t, call) != commandIdentity(t, base.calls[1]) {
 						t.Fatal("search restarted", args)
 					}
-					return ToolResult{Text: `{"state":"completed","object_search":{"seen":true,"query":"the nearest human","navigable":false}}`, RobotSerial: "robot-a"}, nil
+					return ToolResult{Text: `{"state":"completed","object_search":{"seen":true,"query":"the red chair","navigable":false}}`, RobotSerial: "robot-a"}, nil
 				case "go_to_object":
 					approaches++
 					if args["serial"] != "robot-a" || args["evidence_id"] != "fresh-evidence" {
@@ -443,10 +443,10 @@ func TestNavigationFindWorkflowCompletesRequestedApproach(t *testing.T) {
 				if approaches != 1 {
 					t.Fatal("model asked before requested approach completed")
 				}
-				return Message{Content: "Arrived at the observed person."}, nil
+				return Message{Content: "Arrived at the red chair."}, nil
 			}), &robotCommandTools{base: base, followInterval: time.Millisecond}, "")
 			enableObjectWorkflow(engine)
-			err := engine.Turn(context.Background(), "Walk to the nearest human", nil, func(context.Context, ToolCall) (bool, error) { approvals++; return true, nil })
+			err := engine.Turn(context.Background(), "Go to the red chair", nil, func(context.Context, ToolCall) (bool, error) { approvals++; return true, nil })
 			if err != nil || providerCalls != 1 || approaches != 1 {
 				t.Fatal(err, providerCalls, approaches)
 			}
@@ -531,113 +531,7 @@ func localizableObjectMiss(query string) ToolResult {
 	return result
 }
 
-func TestObjectSearchLocalizesAndContinuesInOneTurn(t *testing.T) {
-	for _, tc := range []struct {
-		prompt, query string
-		approach      bool
-	}{
-		{"Find the blue chair in the room", "the blue chair", false},
-		{"Search for a blue chair in the room", "a blue chair", false},
-		{"Walk to the door", "the door", true},
-	} {
-		t.Run(tc.prompt, func(t *testing.T) {
-			base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{findObjectWorkflowTool(), robotCommandTestTool()}}}
-			base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
-				var args map[string]any
-				_ = json.Unmarshal(call.Arguments, &args)
-				if len(base.calls) > 1 && args["serial"] != "robot-a" {
-					t.Fatalf("lost robot binding: %v", args)
-				}
-				switch len(base.calls) {
-				case 1, 4:
-					if call.Name != "robot_find_object" || args["query"] != tc.query || (len(base.calls) == 4 && args["model"] != "vision-a") {
-						t.Fatalf("wrong camera lookup: %v", args)
-					}
-					if tc.approach && len(base.calls) == 4 {
-						return navigableObjectResult(tc.query), nil
-					}
-					// Even if the second view also offers localization, only try once.
-					return localizableObjectMiss(tc.query), nil
-				case 2, 3:
-					if args["action"] != "localize_active" || args["destination"] != nil {
-						t.Fatalf("expected automatic room selection: %v", args)
-					}
-					if len(base.calls) == 2 {
-						return ToolResult{Text: `{"state":"running"}`, RobotSerial: "robot-a"}, nil
-					}
-					if args["receipt_only"] != true || commandIdentity(t, call) != commandIdentity(t, base.calls[1]) {
-						t.Fatalf("localization restarted: %v", args)
-					}
-					return ToolResult{Text: `{"state":"completed","snapshot":{"Aligned":true}}`, RobotSerial: "robot-a"}, nil
-				case 5:
-					if tc.approach {
-						if args["action"] != "go_to_object" || args["evidence_id"] != "fresh-evidence" {
-							t.Fatal("lost refreshed evidence", args)
-						}
-						return ToolResult{Text: `{"state":"completed","message":"Arrived"}`, RobotSerial: "robot-a"}, nil
-					}
-					if args["action"] != "find_active" || args["model"] != "vision-a" || args["query"] != tc.query {
-						t.Fatal("did not resume the original search", args)
-					}
-					raw, _ := json.Marshal(map[string]any{"state": "completed", "object_search": map[string]any{"seen": true, "query": tc.query}})
-					return ToolResult{Text: string(raw), RobotSerial: "robot-a"}, nil
-				}
-				t.Fatalf("unexpected call: %+v", call)
-				return ToolResult{}, nil
-			}
-			engine := NewEngine(engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
-				if !tc.approach || len(base.calls) != 5 {
-					t.Fatal("model asked to resolve an automatic prerequisite")
-				}
-				return Message{Content: "Arrived."}, nil
-			}), &robotCommandTools{base: base, followInterval: time.Millisecond}, "")
-			enableObjectWorkflow(engine)
-			approvals := 0
-			err := engine.Turn(context.Background(), tc.prompt, nil, func(context.Context, ToolCall) (bool, error) { approvals++; return true, nil })
-			if err != nil || len(base.calls) != 5 || approvals != 4 {
-				t.Fatal(err, len(base.calls), approvals)
-			}
-		})
-	}
-}
-
-func TestObjectSearchStopsAfterUnconfirmedLocalization(t *testing.T) {
-	for _, mode := range []string{"denied", "failed", "canceled", "unknown", "unaligned", "wrong robot"} {
-		t.Run(mode, func(t *testing.T) {
-			base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{findObjectWorkflowTool(), robotCommandTestTool()}}}
-			base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
-				if len(base.calls) == 1 {
-					return localizableObjectMiss("a blue chair"), nil
-				}
-				if len(base.calls) > 2 || mode == "denied" {
-					t.Fatalf("unexpected command %s", call.Arguments)
-				}
-				serial, state, aligned := "robot-a", mode, false
-				if mode == "unaligned" || mode == "wrong robot" {
-					state = "completed"
-				}
-				if mode == "wrong robot" {
-					serial, aligned = "robot-b", true
-				}
-				raw, _ := json.Marshal(map[string]any{"state": state, "message": mode, "snapshot": map[string]any{"Aligned": aligned}})
-				return ToolResult{Text: string(raw), RobotSerial: serial}, nil
-			}
-			engine := NewEngine(engineTestProvider(func(context.Context, []Message, []Tool, func(string)) (Message, error) {
-				t.Fatal("returned control to model after terminal prerequisite")
-				return Message{}, nil
-			}), &robotCommandTools{base: base}, "")
-			enableObjectWorkflow(engine)
-			err := engine.Turn(context.Background(), "Search for a blue chair in the room", nil, func(_ context.Context, call ToolCall) (bool, error) {
-				return mode != "denied" || call.Name == "robot_find_object", nil
-			})
-			if mode == "denied" && len(base.calls) != 1 || mode != "denied" && (len(base.calls) != 2 || err == nil) {
-				t.Fatal(err, len(base.calls))
-			}
-		})
-	}
-}
-
-func TestSavedContextGuidesLocalizationAndFreshCameraLookup(t *testing.T) {
+func TestSavedContextGuidesLocalRoomSearch(t *testing.T) {
 	store := newTestMemoryStore(t)
 	saveTestMemory(t, store, MemoryInput{Scope: "device", Device: "go2", Kind: "preference", Title: "Blue chair", Content: "Keep blue chair search results brief.", Evidence: "The user stated this preference."})
 	base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{findObjectWorkflowTool(), robotCommandTestTool()}}}
@@ -646,9 +540,7 @@ func TestSavedContextGuidesLocalizationAndFreshCameraLookup(t *testing.T) {
 		case 1:
 			return localizableObjectMiss("blue chair"), nil
 		case 2:
-			return ToolResult{Text: `{"state":"completed","snapshot":{"Aligned":true}}`, RobotSerial: "robot-a"}, nil
-		case 3:
-			return navigableObjectResult("blue chair"), nil
+			return ToolResult{Text: `{"state":"completed","object_search":{"query":"blue chair","seen":true}}`, RobotSerial: "robot-a"}, nil
 		}
 		t.Fatalf("unexpected dispatch: %v", call)
 		return ToolResult{}, nil
@@ -664,17 +556,12 @@ func TestSavedContextGuidesLocalizationAndFreshCameraLookup(t *testing.T) {
 			}
 			switch round {
 			case 2:
-				if !strings.Contains(hint.Content, "localize_active") {
+				if !strings.Contains(hint.Content, "find_active") {
 					t.Fatal(hint)
 				}
 				return Message{Content: "Would you like me to localize first?"}, nil
 			case 3:
-				call = ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"serial":"robot-a","action":"localize_active"}`)}
-			case 4:
-				call.Arguments = json.RawMessage(`{"model":"vision-a","query":"blue chair","serial":"robot-a"}`)
-				if !strings.Contains(hint.Content, "robot_find_object") || !strings.Contains(hint.Content, "vision-a") {
-					t.Fatal(hint)
-				}
+				call = ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"serial":"robot-a","action":"find_active","model":"vision-a","query":"blue chair"}`)}
 			default:
 				t.Fatal("expected completed find")
 			}
@@ -687,7 +574,7 @@ func TestSavedContextGuidesLocalizationAndFreshCameraLookup(t *testing.T) {
 	if err := engine.Turn(context.Background(), "Search for a blue chair in the room", nil, func(context.Context, ToolCall) (bool, error) { return true, nil }); err != nil {
 		t.Fatal(err)
 	}
-	if round != 4 || len(base.calls) != 3 {
+	if round != 3 || len(base.calls) != 2 {
 		t.Fatal(round, base.calls)
 	}
 }

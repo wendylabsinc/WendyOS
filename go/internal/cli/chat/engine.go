@@ -149,7 +149,6 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 	var placeCommand *ToolCall
 	placeLookup := placeStatusLookup{serial: e.robotSession.localizedSerial, gateway: e.preferredDevice}
 	query, navigate := requestedObjectGoal(prompt)
-	roomScoped := strings.HasSuffix(strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!")), objectRoomScope)
 	location, locationSerial, locationQuestion, countScope := stationaryObject(prompt, e.robotSession)
 	survey := surveyQuestion(prompt, e.robotSession)
 	e.robotSession.surveyRoom = ""
@@ -186,12 +185,11 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 	e.lastObjectSearch = nil
 	workflow := followUp
 	if workflow != nil {
-		query, navigate, roomScoped = workflow.query, workflow.navigate, workflow.roomScoped
+		query, navigate = workflow.query, workflow.navigate
 	} else if query != "" {
-		workflow = &robotFindWorkflow{query: query, navigate: navigate, roomScoped: roomScoped}
+		workflow = &robotFindWorkflow{query: query, navigate: navigate}
 		if navigate && e.allowAutomaticObjectSearch && e.robotSession.localizedSerial != "" && automaticObjectSearchHistory(e.messages[:turnStart]) {
-			// Bind the camera lookup to the localized robot. The camera result
-			// determines whether the next step needs localization.
+			// Bind the camera lookup to the same robot as the preceding localization.
 			workflow.serial = e.robotSession.localizedSerial
 			workflow.queueCameraCheck()
 			followUp = workflow
@@ -439,7 +437,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		}
 		promise := len(message.ToolCalls) == 0 && (activeSearchPromise.MatchString(message.Content) || promisedSearchLocalization.MatchString(message.Content))
 		if searchActionPending {
-			if promise || (len(message.ToolCalls) == 0 && deferredObjectSearch.MatchString(message.Content)) || searchAdvice.rejectUnrelatedLocalization(&message) {
+			if promise || (len(message.ToolCalls) == 0 && deferredObjectSearch.MatchString(message.Content)) || rejectSearchLocalization(&message) {
 				if searchReminderSent {
 					return errors.New("only the current camera view was checked; the model did not start the requested search")
 				}
@@ -576,7 +574,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 					if stepped != nil {
 						terminalAnswer = "The stepped turn stopped because approval was declined."
 					}
-					if (objectSearch != nil && objectSearch.localizationRequested) || (advised != nil && advised.localizationRequested) {
+					if (objectSearch != nil || advised != nil) && roomSurvey == nil {
 						terminalAnswer = "The object search stopped because approval was declined."
 					}
 					searchAdvice = nil
@@ -696,7 +694,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 						}
 						if advised != nil {
 							if err := advised.observeResult(call, output, toolErr); err != nil {
-								if advised.localizationRequested || followUp != nil {
+								if followUp != nil {
 									turnErr = err
 								}
 								searchAdvice = nil
@@ -705,7 +703,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 							}
 						}
 						if toolErr == nil && turnErr == nil && e.allowAutomaticObjectSearch && query != "" && !navigate {
-							if reference := searchReference(query, roomScoped, call, output); reference != nil {
+							if reference := searchReference(query, call, output); reference != nil {
 								e.lastObjectSearch = reference
 								e.robotSession.target, e.robotSession.serial = simplePhysicalObject(reference.query), reference.serial
 								if reference.found {
@@ -729,7 +727,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 					if toolErr != nil {
 						if call.Name == "robot_find_object" && (objectSearch != nil || advised != nil) {
 							terminalAnswer = "Camera lookup failed. " + toolErr.Error()
-							if followUp != nil && !navigate && !followUp.activeAttempted && !followUp.localizationRequested {
+							if followUp != nil && !navigate && !followUp.activeAttempted {
 								// A failed stationary retry leaves the same search available
 								// if the user retries again after the link recovers.
 								e.lastObjectSearch = previousSearch

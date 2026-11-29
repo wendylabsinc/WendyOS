@@ -120,6 +120,9 @@ func (r *SiteRobot) applyRoomFitLocked(pose sitenav.Pose, fit sitenav.PoseCandid
 		// Preserve the user's site destination, then stop and replan through the
 		// existing live clearance checks. Never continue an old odometry route.
 		r.goal = updated.ToRobot(old.ToSite(r.goal))
+		if !r.blockedRouteScan.IsZero() {
+			return
+		}
 		r.replanLocked(r.navigationGridLocked(r.departure), r.observed.Pose.Position)
 	}
 }

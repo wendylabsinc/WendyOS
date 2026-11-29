@@ -176,23 +176,21 @@ func (e *Engine) automaticObjectSearchAllowed(ctx context.Context, history []Mes
 }
 
 type robotFindWorkflow struct {
-	query                 string
-	navigate              bool
-	roomScoped            bool
-	serial, model         string
-	refreshed             bool
-	approachAttempted     bool
-	queued                *ToolCall
-	activeAttempted       bool
-	localizationRequested bool
-	stopped               bool
-	approachingMatch      bool
+	query             string
+	navigate          bool
+	serial, model     string
+	refreshed         bool
+	approachAttempted bool
+	queued            *ToolCall
+	activeAttempted   bool
+	stopped           bool
+	approachingMatch  bool
 }
 
 // Keep the referent of the last search, never its movement evidence or ID.
 type objectSearchReference struct {
 	query, serial, model string
-	found, roomScoped    bool
+	found                bool
 }
 
 func (r *objectSearchReference) followUp(prompt string) *robotFindWorkflow {
@@ -201,7 +199,7 @@ func (r *objectSearchReference) followUp(prompt string) *robotFindWorkflow {
 	}
 	text := strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!"))
 	text = strings.TrimPrefix(text, "please ")
-	f := &robotFindWorkflow{query: r.query, serial: r.serial, model: r.model, roomScoped: r.roomScoped}
+	f := &robotFindWorkflow{query: r.query, serial: r.serial, model: r.model}
 	switch {
 	case r.found && (text == "approach" || text == "approach it"):
 		f.navigate, f.approachingMatch = true, true
@@ -280,13 +278,13 @@ func (f *robotFindWorkflow) bindFollowUp(call *ToolCall) bool {
 	return true
 }
 
-func searchReference(query string, roomScoped bool, call ToolCall, result ToolResult) *objectSearchReference {
+func searchReference(query string, call ToolCall, result ToolResult) *objectSearchReference {
 	var args struct{ Action, Query, Serial, Model string }
 	if query == "" || result.RobotSerial == "" || json.Unmarshal(call.Arguments, &args) != nil ||
 		searchTarget(args.Query) != searchTarget(query) || (args.Serial != "" && args.Serial != result.RobotSerial) {
 		return nil
 	}
-	reference := &objectSearchReference{query: args.Query, serial: result.RobotSerial, model: args.Model, roomScoped: roomScoped}
+	reference := &objectSearchReference{query: args.Query, serial: result.RobotSerial, model: args.Model}
 	switch call.Name {
 	case "robot_find_object":
 		var view struct {
@@ -370,9 +368,9 @@ func (f *robotFindWorkflow) followsAdvice(call ToolCall) bool {
 		json.Unmarshal(call.Arguments, &got) == nil && maps.Equal(want, got)
 }
 
-// Compare localization with the queued prerequisite, including its robot.
+// Object searches use the local grid, so a localization command is unrelated.
 // If the same batch contains Stop, retain it and discard the unrelated motion.
-func (f *robotFindWorkflow) rejectUnrelatedLocalization(message *Message) bool {
+func rejectSearchLocalization(message *Message) bool {
 	var stop *ToolCall
 	unrelated := false
 	for i, call := range message.ToolCalls {
@@ -384,7 +382,7 @@ func (f *robotFindWorkflow) rejectUnrelatedLocalization(message *Message) bool {
 		case "stop":
 			stop = &message.ToolCalls[i]
 		case "localize", "localize_active":
-			unrelated = unrelated || !f.followsAdvice(call)
+			unrelated = true
 		}
 	}
 	if unrelated && stop != nil {
@@ -465,26 +463,6 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 		f.queueCameraCheck()
 		return nil
 	}
-	if f.localizationRequested && call.Name == "robot_command" && args.Action == "localize_active" {
-		if err != nil {
-			return err
-		}
-		var receipt struct {
-			State, Message string
-			Snapshot       struct{ Aligned bool }
-		}
-		if f.serial == "" || args.Serial != f.serial || result.RobotSerial != f.serial {
-			return errors.New("object search stopped because the localization result belongs to a different or unknown robot")
-		}
-		if json.Unmarshal([]byte(result.Text), &receipt) != nil || receipt.State != "completed" || !receipt.Snapshot.Aligned {
-			if receipt.Message != "" {
-				return errors.New("object search stopped during localization: " + receipt.Message)
-			}
-			return errors.New("object search stopped because localization did not confirm the robot's position")
-		}
-		f.queue("robot_find_object", map[string]string{"query": f.query, "serial": f.serial, "model": f.model})
-		return nil
-	}
 	if err != nil {
 		return nil
 	}
@@ -513,12 +491,11 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 		return nil
 	}
 	var observation struct {
-		Seen                  *bool
-		Navigable             bool
-		Query, Model, Source  string
-		EvidenceID            string `json:"evidence_id"`
-		LocalizationAvailable bool   `json:"localization_available"`
-		Message               string
+		Seen                 *bool
+		Navigable            bool
+		Query, Model, Source string
+		EvidenceID           string `json:"evidence_id"`
+		Message              string
 	}
 	if json.Unmarshal([]byte(result.Text), &observation) != nil || observation.Seen == nil || (!*observation.Seen && observation.Navigable) {
 		if f.approachingMatch {
@@ -549,13 +526,7 @@ func (f *robotFindWorkflow) observeResult(call ToolCall, result ToolResult, err 
 		return nil
 	}
 	if !f.activeAttempted {
-		if (f.navigate || f.roomScoped) && observation.LocalizationAvailable && !f.localizationRequested {
-			f.localizationRequested = true
-			f.query = args.Query
-			f.queue("robot_command", map[string]string{"action": "localize_active", "serial": f.serial})
-		} else {
-			f.queue("robot_command", map[string]string{"action": "find_active", "query": args.Query, "serial": f.serial, "model": f.model})
-		}
+		f.queue("robot_command", map[string]string{"action": "find_active", "query": args.Query, "serial": f.serial, "model": f.model})
 	}
 	return nil
 }

@@ -9,7 +9,7 @@ type CameraPlacePosition struct {
 }
 
 func (r *SiteRobot) placeInViewLocked(view *ObjectView, owned bool) (CameraPlacePosition, bool) {
-	if r.validateObjectViewLocked(view, owned) != nil {
+	if r.frame == "" || r.validateObjectViewLocked(view, owned) != nil {
 		return CameraPlacePosition{}, false
 	}
 	p := view.alignment.ToSite(view.pose.Position)

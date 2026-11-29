@@ -112,28 +112,29 @@ func TestPronounSearchReportsExecutedTargetAndTerminalReason(t *testing.T) {
 	}
 }
 
-func TestCameraSearchRetainsStopAndChecksLocalizationRobot(t *testing.T) {
+func TestCameraSearchRejectsAlignmentAndRetainsStop(t *testing.T) {
 	f := &robotFindWorkflow{}
-	f.queue("robot_command", map[string]string{"action": "localize_active", "serial": "robot-a"})
-	other := ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active","serial":"robot-b"}`)}
+	f.queue("robot_command", map[string]string{"action": "find_active", "serial": "robot-a", "query": "chair"})
+	other := ToolCall{Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active","serial":"robot-a"}`)}
 	stop := ToolCall{ID: "stop", Name: "robot_command", Arguments: json.RawMessage(`{"action":"stop"}`)}
 	msg := Message{ToolCalls: []ToolCall{other}}
-	if !f.rejectUnrelatedLocalization(&msg) {
-		t.Fatal("localization selected a different robot")
+	if !rejectSearchLocalization(&msg) {
+		t.Fatal("search accepted unnecessary localization")
 	}
 	msg.ToolCalls = append(msg.ToolCalls, stop)
-	if f.rejectUnrelatedLocalization(&msg) || len(msg.ToolCalls) != 1 || msg.ToolCalls[0].ID != stop.ID {
+	if rejectSearchLocalization(&msg) || len(msg.ToolCalls) != 1 || msg.ToolCalls[0].ID != stop.ID {
 		t.Fatal("the unrelated command prevented Stop", msg.ToolCalls)
 	}
 	msg.ToolCalls = []ToolCall{*f.queued}
-	if f.rejectUnrelatedLocalization(&msg) {
-		t.Fatal("the camera requested localization of this robot")
+	if rejectSearchLocalization(&msg) {
+		t.Fatal("rejected the requested search")
 	}
 }
 
 func TestPlainSearchUsesLocalViewpointsWithAnAvailableRoom(t *testing.T) {
 	for _, tc := range []struct{ prompt, query string }{
 		{"Do it, find the door", "the door"},
+		{"Search for a blue chair in the room", "a blue chair"},
 		{"Find a pelican case", "a pelican case"},
 	} {
 		t.Run(tc.prompt, func(t *testing.T) {

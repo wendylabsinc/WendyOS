@@ -180,7 +180,7 @@ func TestObservationIngressDrainsWhileConsumerBlockedAndKeepsNewestFreshData(t *
 	stream.messages = append(stream.messages, mailboxPose(t, poseStamp, 0), mailboxCloud(t, cloudStamp))
 	done := make(chan struct{})
 	r.mu.Lock() // Simulate the controller lock being held by expensive cloud work.
-	go func() { r.receiveObservations(stream); close(done) }()
+	go func() { r.observeStreams(stream, nil); close(done) }()
 	select {
 	case <-stream.drained:
 	case <-time.After(time.Second):
@@ -242,7 +242,7 @@ func TestObservationPoseFIFOCannotHideDiscontinuity(t *testing.T) {
 	}}
 	done := make(chan struct{})
 	r.mu.Lock()
-	go func() { r.receiveObservations(stream); close(done) }()
+	go func() { r.observeStreams(stream, nil); close(done) }()
 	select {
 	case <-stream.drained:
 	case <-time.After(time.Second):

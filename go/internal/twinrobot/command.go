@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 // Command is a finite operator goal, never a velocity or an LLM control loop.
@@ -111,7 +113,6 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 	r.intentGeneration++
 	generation, sequence := r.intentGeneration, r.commandSequence
 	r.intentActive = true
-	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	defer func() {
@@ -130,7 +131,10 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 		steps = (remaining + 59) / 60
 	}
 	for step := 0; step < steps; step++ {
-		r.mu.Lock()
+		// Start the first step under the same lock as evidence validation.
+		if step > 0 {
+			r.mu.Lock()
+		}
 		if r.intentGeneration != generation || r.commandSequence != sequence {
 			r.mu.Unlock()
 			return result("superseded", "A newer operator command replaced this goal.")
@@ -148,6 +152,9 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 			remaining -= angle
 		} else if walking {
 			err = r.walkStraightLocked(q.Action, q.DistanceMeters)
+		} else if q.Frame == "" {
+			// Only a validated object view can supply a local navigation goal.
+			err = r.planRouteLocked(sitenav.Alignment{}, sitenav.Point{X: q.X, Y: -q.Z}, true, true, nil)
 		} else {
 			err = r.destinationWithPolicyLocked(q.Frame, q.X, q.Z, true, strictMeasuredFloor)
 		}

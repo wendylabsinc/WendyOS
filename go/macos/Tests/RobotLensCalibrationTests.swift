@@ -323,7 +323,8 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     var openedFrames: [String] = []
     var opens: Int { openedFrames.count }
     var closed: [UInt64] = []
-    private var failPoll = false
+    private var pollFailures = 0
+    private var failProgressPoll = false
     var observationRevision: UInt64 = 1
     var fusions: [UInt64] = []
     var resets: [UInt64] = []
@@ -341,9 +342,10 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     init(measurements: Bool, rejectTurns: Bool) { self.measurements = measurements; self.rejectTurns = rejectTurns }
     func open(session: UInt64, serial: String, frame: String) async throws -> UInt64 { openedFrames.append(frame); return UInt64(41 + opens) }
     func close(_ handle: UInt64) async { closed.append(handle) }
-    func failNextPoll() { failPoll = true }
+    func failNextPoll(count: Int = 1) { pollFailures = count }
+    func failNextProgressPoll() { failProgressPoll = true }
     func poll(_ handle: UInt64) async throws -> SiteRobotReading {
-        if failPoll { failPoll = false; throw WendyError(message: "The connection was interrupted.") }
+        if pollFailures > 0 { pollFailures -= 1; throw WendyError(message: "The connection was interrupted.") }
         return SiteRobotReading(message: "Live LiDAR and odometry.", pose: true, ready: false, aligned: aligned, moving: progress.SearchState == "searching" && progress.SearchTurns > 0,
             arrivalTiming: true, usingArrivalTiming: true, timingUnavailable: false, scanReady: false, measurementsReady: measurements,
             underBodyAllowance: true, x: 0, z: 0, yaw: 0, floorY: 0, observationRevision: observationRevision, route: [], joints: [])
@@ -408,6 +410,7 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     func holdNextFailedStatus() { holdStatus = true }
     func releaseStatus() { statusContinuation?.resume(); statusContinuation = nil }
     func searchStatus(_ handle: UInt64, sequence: UInt64) async throws -> SiteRobotClient.RemoteReply {
+        if failProgressPoll { failProgressPoll = false; throw WendyError(message: "Map unavailable") }
         if let report = passiveReports[sequence] {
             return .init(SearchState: "complete", SearchMessage: report.message, SearchTurns: 0, Fusion: report)
         }
@@ -429,6 +432,12 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     func publish(turns: Int, moves: Int? = nil, phase: String? = nil, message: String = "") {
         progress.SearchMessage = message
         progress.SearchTurns = turns; progress.SearchMoves = moves; progress.SearchPhase = phase
+    }
+    func waitForMeasurements(_ reason: String) async {
+        progress.Fusion = await fuse(searches.last ?? 0)
+        progress.Fusion?.message = reason
+        progress.Fusion?.waitingForObservations = true
+        publish(turns: 0, phase: "waiting", message: reason)
     }
 }
 
@@ -465,7 +474,7 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
 @MainActor @Test func robotTelemetryRecoversFromPollingErrorWithoutRestartingMovement() async throws {
     try await withRotationModel { model, robot in
         await robot.configureFusion(candidate: false)
-        await robot.failNextPoll()
+        await robot.failNextPoll(count: 4)
         for _ in 0..<250 {
             if await robot.opens == 2, model.reading?.pose == true { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -762,6 +771,88 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
 }
 
 @Suite @MainActor struct Go2DiscoveryTests {
+    @Test func briefMapPollFailuresKeepTheSameSearch() async throws {
+        try await withRotationModel { model, robot in
+            model.startRotationSearch()
+            for _ in 0..<100 {
+                if await robot.searches.count == 1 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            await robot.failNextPoll()
+            await robot.failNextProgressPoll()
+            await robot.setObservationRevision(4)
+            await robot.publish(turns: 1, phase: "settling", message: "Gathering observations")
+            for _ in 0..<150 {
+                if model.rotationState == .settling(0), model.telemetry.reading?.observationRevision == 4 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(model.rotationState == .settling(0))
+            #expect(model.telemetry.reading?.observationRevision == 4)
+            #expect(await robot.opens == 1)
+            #expect(await robot.closed.isEmpty)
+            #expect(await robot.searches.count == 1)
+            #expect(await robot.stops.isEmpty)
+        }
+    }
+
+    @Test func legacyLeaseFailureKeepsMatchingNewObservations() async throws {
+        for reason in ["Movement stopped because the map is no longer active.", "Stop was not acknowledged. Use the Go2 controller to verify it has stopped."] {
+            try await withRotationModel { model, robot in
+                model.startRotationSearch()
+                for _ in 0..<100 {
+                    if await robot.searches.count == 1 { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                await robot.failSearch(reason)
+                for _ in 0..<100 {
+                    if !model.localizing { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(!model.rotationState.canRetry)
+                await robot.setObservationRevision(2)
+                for _ in 0..<150 {
+                    if await robot.fusions.count == 1 { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(await robot.fusions.count == 1)
+            }
+        }
+    }
+
+    @Test func initialMatchShowsTelemetryAndReportedSensorWaits() async throws {
+        try await withRotationModel { model, robot in
+            model.startRotationSearch()
+            var reading = try #require(model.reading)
+            reading.measurementsReady = false
+            reading.controlWarning = "Go2 did not confirm Stop. Movement is blocked until Stop succeeds."
+            model.accept(reading)
+            #expect(model.rotationFeedback.detail == reading.controlWarning)
+            reading.controlWarning = ""
+            reading.message = "Waiting for fresh Go2 odometry."
+            model.accept(reading)
+            #expect(model.rotationFeedback == .waitingForMeasurements(reading.message))
+            reading.measurementsReady = true
+            model.accept(reading)
+            #expect(model.rotationFeedback == .gatheringSurfaces)
+            reading.scanReady = true
+            model.accept(reading)
+            #expect(model.rotationFeedback.detail == "Comparing Go2's current view with your room.")
+
+            let reason = "Waiting for fresh LiDAR and odometry. LiDAR needs fresh, timestamped Go2 odometry."
+            for _ in 0..<100 {
+                if await robot.searches.count == 1 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            await robot.waitForMeasurements(reason)
+            for _ in 0..<100 {
+                if model.rotationFeedback == .waitingForMeasurements(reason) { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(model.rotationFeedback == .waitingForMeasurements(reason))
+            #expect(model.localizing)
+        }
+    }
+
     @Test func discoveryRequestsTranslationAndShowsRemoteMovementPhases() async throws {
         try await withRotationModel { model, robot in
             model.startRotationSearch()
@@ -784,7 +875,18 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
                 try await Task.sleep(for: .milliseconds(10))
             }
             #expect(model.rotationState == .settling(1))
+            let reason = "Stop was not acknowledged. Position search is still matching fresh observations."
+            await robot.publish(turns: 3, moves: 1, phase: "observing", message: reason)
+            for _ in 0..<100 {
+                if model.rotationState == .observingAfterStop(reason) { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(model.rotationState.title == "Matching observations")
+            #expect(model.rotationState.detail == reason)
+            #expect(model.localizing && !model.rotationState.canRetry)
             #expect(await robot.turns.isEmpty)
+            model.stop()
+            #expect(!model.localizing)
         }
     }
 
@@ -898,7 +1000,7 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
         model.startRotationSearch()
         for _ in 0..<100 { if await robot.searches.count == 1 { break }; try await Task.sleep(for: .milliseconds(10)) }
         await robot.failSearch("Discovery stopped: LiDAR became stale.")
-        for _ in 0..<100 { if model.rotationState.canRetry { break }; try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 { if !model.localizing { break }; try await Task.sleep(for: .milliseconds(10)) }
         for revision in 2...5 {
             await robot.setObservationRevision(UInt64(revision))
             for _ in 0..<250 {
@@ -912,8 +1014,8 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
         #expect(await robot.confirmations.isEmpty)
         #expect(await robot.searches.count == 1)
         #expect(await robot.turns.isEmpty)
-        #expect(model.rotationState == .stopped("Discovery stopped: LiDAR became stale."))
-        #expect(model.statusLabel == "Discovery stopped")
+        #expect(!model.rotationState.canRetry)
+        #expect(model.statusLabel == "Waiting for Go2")
     }
 }
 
@@ -993,15 +1095,25 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
     }
 }
 
-@MainActor @Test func restartDiscoveryDoesNotSearchAfterResetStopFailure() async throws {
-    try await withRotationModel { model, robot in
-        await robot.setRejectReset(true)
-        model.restartDiscovery()
-        for _ in 0..<100 { if model.rotationState.canRetry { break }; try await Task.sleep(for: .milliseconds(10)) }
-        #expect(model.error == "Go2 did not confirm Stop.")
-        #expect(await robot.resets.count == 1)
-        #expect(await robot.searches.isEmpty)
-        #expect(await robot.turns.isEmpty)
+@MainActor @Test func restartDiscoveryRetriesStopUntilAcknowledgedOrCancelled() async throws {
+    for cancel in [true, false] {
+        try await withRotationModel { model, robot in
+            await robot.setRejectReset(true)
+            model.restartDiscovery()
+            for _ in 0..<100 {
+                if model.error == "Go2 did not confirm Stop." { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(model.localizing && !model.rotationState.canRetry)
+            #expect(await robot.searches.isEmpty)
+            if cancel { model.stop() }
+            await robot.setRejectReset(false)
+            try await Task.sleep(for: .milliseconds(1300))
+            let resets = await robot.resets
+            #expect(resets.count == (cancel ? 1 : 2))
+            #expect(await robot.searches.count == (cancel ? 0 : 1))
+            if resets.count == 2 { #expect(resets[1] > resets[0]) }
+        }
     }
 }
 

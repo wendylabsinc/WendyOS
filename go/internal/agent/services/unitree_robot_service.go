@@ -48,13 +48,43 @@ func NewUnitreeRobotService(pairing *UnitreeService, loggers ...*zap.Logger) *Un
 		gen: make(map[string]uint64), timers: make(map[string]*time.Timer), logger: logger}
 }
 
-func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeCommandRequest) (*pb.UnitreeCommandResponse, error) {
+func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeCommandRequest) (_ *pb.UnitreeCommandResponse, rpcErr error) {
 	if err := requireUnitreeTransport(ctx); err != nil {
 		return nil, err
 	}
 	if !unitree.ValidSerial(req.GetSerial()) {
 		return nil, status.Error(codes.InvalidArgument, "a paired Go2 serial is required")
 	}
+	started := time.Now()
+	var err error
+	defer func() {
+		level, message := zap.DebugLevel, "Go2 command"
+		if rpcErr != nil {
+			level, message = zap.ErrorLevel, "Go2 command failed"
+		}
+		entry := s.logger.Check(level, message)
+		if entry == nil {
+			return
+		}
+		transport := "unknown"
+		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+			transport = p.Addr.Network()
+		}
+		command := req.GetCommand().String()
+		if req.GetCommand() == pb.UnitreeCommand(unitree.CommandBark) {
+			command = "UNITREE_COMMAND_BARK"
+		}
+		// The RPC maps several robot errors to Unavailable. Keep the original
+		// error for diagnostics when the command reached the link.
+		cause := err
+		if cause == nil {
+			cause = rpcErr
+		}
+		entry.Write(zap.Time("started", started), zap.Duration("duration", time.Since(started)),
+			zap.String("command", command), zap.String("serial", req.GetSerial()), zap.String("transport", transport),
+			zap.Float64("forward", req.GetForward()), zap.Float64("lateral", req.GetLateral()),
+			zap.Float64("yaw", req.GetYaw()), zap.Error(cause))
+	}()
 	if req.GetCommand() == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && !unitree.ValidMotion(req.GetForward(), req.GetLateral(), req.GetYaw()) {
 		return nil, status.Error(codes.InvalidArgument, "Go2 velocity outside limits")
 	}
@@ -62,17 +92,6 @@ func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeComman
 	if err != nil {
 		return nil, err
 	}
-	started := time.Now()
-	transport := "unknown"
-	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
-		transport = p.Addr.Network()
-	}
-	defer func() {
-		s.logger.Debug("Go2 command", zap.Time("started", started),
-			zap.String("command", req.GetCommand().String()), zap.String("transport", transport),
-			zap.Float64("forward", req.GetForward()), zap.Float64("lateral", req.GetLateral()),
-			zap.Float64("yaw", req.GetYaw()), zap.Duration("duration", time.Since(started)), zap.Error(err))
-	}()
 
 	// Sound is not a motion command: leave any pending move expiry armed.
 	if req.GetCommand() == pb.UnitreeCommand(unitree.CommandBark) {
