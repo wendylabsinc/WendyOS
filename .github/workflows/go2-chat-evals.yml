@@ -86,6 +86,7 @@ jobs:
           if [[ "$EVENT_NAME" == pull_request ]]; then
             cases='find_miss,find_model_phrasing,find_no_motion,distinct_chairs_and_recall'
           fi
+          chmod g+r "$RUNNER_TEMP/go2-model/catalog.json"
           chmod g+w "$RUNNER_TEMP/go2-reports"
           docker run --rm --network none --group-add "$(stat -c %g "$RUNNER_TEMP/go2-reports")" --cap-drop ALL --security-opt no-new-privileges \
             --read-only --tmpfs /tmp:rw,nosuid,size=128m --tmpfs /root/.ollama:rw,nosuid,size=16m \
