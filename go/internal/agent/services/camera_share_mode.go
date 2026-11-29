@@ -126,8 +126,10 @@ type shareRecord struct {
 	// states when that is served (sized), and otherwise the size a capture
 	// that names none chooses. A pixels node is at it. encoded says the node
 	// carries frames the agent encodes, and so is at the largest size among
-	// the camera's records that do.
-	size           appconfig.CameraSize
+	// the camera's records that do. needs is the listed size the camera is
+	// captured at for a size it does not list, which the derived layer scales
+	// down to size, and noSize for an app whose own size is captured.
+	size, needs    appconfig.CameraSize
 	sized, encoded bool
 	// askedSize is the size the app's entitlement states when it is not
 	// served, and askedSizeWhyNot is why. Both are empty otherwise.

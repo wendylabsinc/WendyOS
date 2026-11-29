@@ -394,7 +394,7 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 
 	decision.Mode = node.Mode()
 	r := &shareRecord{cameraName: dev.GetName(), cameraPath: dev.GetPath(), mode: decision.Mode, stamp: stamp, preset: preset,
-		size: decision.Size, sized: decision.Size != decision.Default, encoded: decision.Encoded,
+		size: decision.Size, needs: decision.Needs, sized: decision.Size != decision.Default, encoded: decision.Encoded,
 		askedSize: decision.AskedSize, askedSizeWhyNot: decision.AskedSizeWhyNot,
 		askedFormat: decision.AskedFormat, askedWhyNot: decision.AskedWhyNot, settingsNote: settingsNote, node: nr, camera: id, nodeMade: made,
 		siblings: sameModelPorts(id, s.presentCameraIdentities())}
@@ -407,7 +407,7 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 	}
 	s.persistCameraShares()
 	start()
-	sizeNote := describeNodeSize(decision.Mode, decision.Size, decision.Capture)
+	sizeNote := describeNodeSize(decision.Mode, decision.Size, decision.Needs, decision.Capture)
 	if sizeNote != "" {
 		sizeNote = " (" + sizeNote + ")"
 	}
@@ -1986,8 +1986,11 @@ type cameraShareStateShare struct {
 	// its entitlement states it; a file with a share that is sized is version
 	// 3. Encoded is the record's. AskedSize and AskedSizeWhyNot are written in
 	// any version, like the asked format. A file from before sizes has none
-	// of them, and its records then have the size of their mode.
+	// of them, and its records then have the size of their mode. CaptureSize
+	// is the listed size the camera is captured at for a share whose Size it
+	// does not list; a share whose own size is captured has none.
 	Size            string `json:"size,omitempty"`
+	CaptureSize     string `json:"captureSize,omitempty"`
 	Sized           bool   `json:"sized,omitempty"`
 	Encoded         bool   `json:"encoded,omitempty"`
 	AskedSize       string `json:"askedSize,omitempty"`
@@ -2061,6 +2064,7 @@ func (s *VideoService) persistCameraShares() {
 				SameModelPorts: append([]string(nil), r.siblings...),
 				Sized:          r.sized, Encoded: r.encoded,
 				AskedSize: r.askedSize.String(), AskedSizeWhyNot: r.askedSizeWhyNot,
+				CaptureSize: r.needs.String(),
 			})
 			if r.sized || r.appSize() != r.mode.size() {
 				sc.Shares[len(sc.Shares)-1].Size = r.appSize().String()
@@ -2172,6 +2176,7 @@ func (s *VideoService) loadCameraShares() {
 				encoded:      sh.Encoded,
 			}
 			r.size, _ = appconfig.ParseCameraSize(sh.Size)
+			r.needs, _ = appconfig.ParseCameraSize(sh.CaptureSize)
 			r.askedSize, _ = appconfig.ParseCameraSize(sh.AskedSize)
 			r.askedSizeWhyNot = sh.AskedSizeWhyNot
 			_, formatKnown := shareFrameKinds[format]
@@ -3485,6 +3490,9 @@ func (s *VideoService) CameraShareReport(ctx context.Context) map[string]map[str
 							props[camerashare.KeyModeOfFormat(format)] = decision.Mode.String()
 						}
 					}
+					if listed, _ := s.listedCaptureSizes(dev.GetPath()); len(listed) != 0 {
+						props[camerashare.KeySizes] = camerashare.FormatSizes(listed)
+					}
 					h264 = decisions[appconfig.CameraFormatH264]
 					if h264.SoftwareEncoder != "" {
 						props[camerashare.KeyH264Encoder] = camerashare.SoftwareEncoder(h264.SoftwareEncoder)
@@ -3563,6 +3571,7 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		size, askedSize    appconfig.CameraSize
 		sized              bool
 		askedSizeWhyNot    string
+		needs              appconfig.CameraSize
 	}
 	capture := s.sizesInUse(path, "").capture
 	var snaps []snap
@@ -3574,7 +3583,7 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		for _, r := range c.shares {
 			if r != nil && r.cameraPath == path && !r.cameraAbsent {
 				snaps = append(snaps, snap{id, r.pump, r.tookRealCamera, r.coverFailed, r.modeNote, r.mode.Format, r.stamp, r.preset, r.askedFormat, r.askedWhyNot, r.settingsNote,
-					r.mode, r.appSize(), r.askedSize, r.sized, r.askedSizeWhyNot})
+					r.mode, r.appSize(), r.askedSize, r.sized, r.askedSizeWhyNot, r.needs})
 				break
 			}
 		}
@@ -3627,7 +3636,7 @@ func (s *VideoService) shareStatesOf(path string, h264 shareDecision) (ids, stat
 		if sn.asked != "" {
 			text += "; " + describeServedInstead(sn.asked, sn.format, sn.askedWhyNot)
 		}
-		if note := describeNodeSize(sn.mode, sn.size, capture); note != "" {
+		if note := describeNodeSize(sn.mode, sn.size, sn.needs, capture); note != "" {
 			text += "; " + note
 		}
 		if sn.askedSize != noSize {

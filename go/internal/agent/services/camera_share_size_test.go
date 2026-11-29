@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,36 +159,189 @@ func TestCameraSize_RemovingTheLargerAppReturnsTheCaptureToTheDefault(t *testing
 	}
 }
 
-// A size the camera does not list, or one above 1920x1080, leaves the app at
-// the default size. Its node is made all the same, and the log and the node's
-// status say what was asked and why.
+// szCameraLists makes the harness's camera list modes alone, in every format.
+// Its default size is the largest of them within 1280x720, and the smallest
+// when none is.
+func szCameraLists(t *testing.T, modes ...[2]uint32) {
+	t.Helper()
+	prevRaw, prevBest, prevMJPEG, prevCapture := enumerateRawFrameSizes, bestDefaultFrameSizeForDevice, deviceSupportsMJPEGSize, captureSizeFor
+	t.Cleanup(func() {
+		enumerateRawFrameSizes, bestDefaultFrameSizeForDevice, deviceSupportsMJPEGSize, captureSizeFor = prevRaw, prevBest, prevMJPEG, prevCapture
+	})
+	usual := modes[0]
+	for _, m := range modes {
+		fits, usualFits := m[0] <= 1280 && m[1] <= 720, usual[0] <= 1280 && usual[1] <= 720
+		if (fits && !usualFits) || (fits == usualFits && (m[0]*m[1] > usual[0]*usual[1]) == fits) {
+			usual = m
+		}
+	}
+	enumerateRawFrameSizes = func(string, uint32) [][2]uint32 { return modes }
+	bestDefaultFrameSizeForDevice = func(string) (uint32, uint32) { return usual[0], usual[1] }
+	captureSizeFor = func(string, uint32, uint32, uint32) (uint32, uint32) { return usual[0], usual[1] }
+	deviceSupportsMJPEGSize = func(_ string, w, h uint32) bool { return slices.Contains(modes, [2]uint32{w, h}) }
+}
+
+func (h *csHarness) startedAt(t *testing.T, fp *fakeProducers, r *shareRecord) appconfig.CameraSize {
+	t.Helper()
+	r.io.(*csNode).send(t, 1)
+	if !csWaitFor(2*time.Second, func() bool { return fp.count() == 1 }) {
+		t.Fatal("the camera did not start")
+	}
+	return appconfig.CameraSize{Width: fp.request(0).GetWidth(), Height: fp.request(0).GetHeight()}
+}
+
+// A camera that lists only 1920x1080 gives an app that states 1280x720 for
+// pictures a 1280x720 node: the camera is captured at 1920x1080, the smallest
+// size it lists that covers the stated one, and the pictures are scaled down.
+// The log and the node's status say so, and an agent restart keeps it.
+func TestCameraSize_PicturesOfASizeTheCameraDoesNotListAreScaledDownFromOneThatCoversIt(t *testing.T) {
+	h, fp := szHarness(t)
+	szCameraLists(t, [2]uint32{1920, 1080})
+	h.create("cv-a", szEntitlement("", "1280x720"))
+	r := h.onlyRecord(t, "cv-a")
+	if r.mode != sfPixelsMode || !r.sized || r.size != sfPixelsMode.size() || r.captureSize() != szFull || r.askedSize != noSize {
+		t.Fatalf("record holds %s (size %s, sized %v, captured at %s, asked %q); logs: %v", r.mode, r.size, r.sized, r.captureSize(), r.askedSize, h.logs.All())
+	}
+	const scaled = "pictures scaled down from 1920x1080, the size the camera is captured at because it does not list 1280x720"
+	if n := h.logged("camera share: cv-a shares Brio 101 (/dev/video0) through " + shareNodePath(r.node) +
+		" at 1280x720 YUYV, 30 fps, format pixels, stamp time, size 1280x720 (" + scaled + ")"); n != 1 {
+		t.Errorf("the scaling was logged %d times; logs: %v", n, h.logs.All())
+	}
+	if got, want := h.reportOf("/dev/video0")["share_state"], "cv-a [format pixels, stamp time, size 1280x720] (idle; "+scaled+")"; got != want {
+		t.Errorf("share_state = %q\nwant          %q", got, want)
+	}
+	if got := h.reportOf("/dev/video0")["share_sizes"]; got != "1920x1080" {
+		t.Errorf("share_sizes = %q, want the one size the camera lists", got)
+	}
+	state, err := os.ReadFile(cameraSharesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.startedAt(t, fp, r); got != szFull {
+		t.Errorf("the camera was started with %s, want 1920x1080", got)
+	}
+	h.s.mu.Lock()
+	hub := h.s.hubs["/dev/video0"]
+	h.s.mu.Unlock()
+	if sizes := hub.statedPictureSizes(); len(sizes) != 1 || sizes[0] != sfPixelsMode.size() {
+		t.Errorf("the pixels node asks the hub for pictures at %v, want its own 1280x720", sizes)
+	}
+	h.create("cv-a", szEntitlement("", "1280x720"))
+	if h.onlyRecord(t, "cv-a") != r {
+		t.Errorf("the container created again got another node")
+	}
+	h.s.Shutdown()
+
+	h, fp = szHarness(t)
+	szCameraLists(t, [2]uint32{1920, 1080})
+	h.loop.aux[r.node] = "Brio 101"
+	h.writeState(string(state))
+	h.s.loadCameraShares()
+	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+	h.create("cv-a", szEntitlement("", "1280x720"))
+	adopted := h.onlyRecord(t, "cv-a")
+	if adopted.node != r.node || adopted.mode != sfPixelsMode || adopted.captureSize() != szFull || len(h.openedNodes()) != 1 {
+		t.Fatalf("adopted node %d holds %s (captured at %s), %d nodes opened; logs: %v", adopted.node, adopted.mode, adopted.captureSize(), len(h.openedNodes()), h.logs.All())
+	}
+	h.s.checkAdoptedMode(context.Background(), "cv-a", adopted)
+	if h.logged("redeploy the app") != 0 {
+		t.Errorf("the adopted node was told to redeploy; logs: %v", h.logs.All())
+	}
+	if got := h.startedAt(t, fp, adopted); got != szFull {
+		t.Errorf("after the restart the camera was started with %s, want 1920x1080", got)
+	}
+}
+
+// Among the sizes that cover a stated one, the camera is captured at the
+// smallest of the same aspect ratio, not at a smaller one of another shape,
+// and at the largest any of its apps needs captured.
+func TestCameraSize_TheCoveringSizeKeepsTheAspectRatioAndTheCaptureIsTheLargestNeeded(t *testing.T) {
+	h, fp := szHarness(t)
+	szCameraLists(t, [2]uint32{1280, 720}, [2]uint32{1024, 768}, [2]uint32{1920, 1080})
+	h.create("cv-a", szEntitlement("", "960x540"))
+	r := h.onlyRecord(t, "cv-a")
+	want := sharedMode{960, 540, "YUYV", 1920, 30, "pixels", 0}
+	if r.mode != want || r.captureSize() != szNative.size() {
+		t.Fatalf("record holds %s captured at %s, want %s captured at 1280x720; logs: %v", r.mode, r.captureSize(), want, h.logs.All())
+	}
+	if capture, _ := h.s.sharedCaptureOf("/dev/video0"); capture.size() != szNative.size() {
+		t.Errorf("the capture is asked for %q, want 1280x720", capture.size())
+	}
+	// An app whose pictures need 1920x1080 captured raises the capture, and
+	// a node of the camera's own frames is then at it.
+	h.create("cv-b", szEntitlement("", "1600x900"))
+	h.create("cv-c", szEntitlement("native", ""))
+	if b, c := h.onlyRecord(t, "cv-b"), h.onlyRecord(t, "cv-c"); b.mode.size().String() != "1600x900" || b.captureSize() != szFull || c.mode != szFullNative {
+		t.Fatalf("cv-b holds %s captured at %s and cv-c %s; logs: %v", b.mode, b.captureSize(), c.mode, h.logs.All())
+	}
+	wantState := "cv-a [format pixels, stamp time, size 960x540] (idle; pictures scaled down from the 1920x1080 the camera is captured at for another app), " +
+		"cv-b [format pixels, stamp time, size 1600x900] (idle; pictures scaled down from 1920x1080, the size the camera is captured at because it does not list 1600x900), " +
+		"cv-c [format native, stamp time] (idle; larger than this app's 1280x720 because another app on the camera asked for 1920x1080)"
+	if got := h.reportOf("/dev/video0")["share_state"]; got != wantState {
+		t.Errorf("share_state = %q\nwant          %q", got, wantState)
+	}
+	if got := h.startedAt(t, fp, r); got != szFull {
+		t.Errorf("the camera was started with %s, want 1920x1080", got)
+	}
+}
+
+// H.264 the agent encodes from a webcam's JPEG is made by the derived layer
+// too: a stated size the camera does not list is served the same way.
+func TestCameraSize_EncodedH264OfASizeTheCameraDoesNotListIsServedFromOneThatCoversIt(t *testing.T) {
+	h, fp := szHarness(t)
+	szCameraLists(t, [2]uint32{1920, 1080})
+	h.create("cv-a", szEntitlement("h264", "1280x720"))
+	r := h.onlyRecord(t, "cv-a")
+	if r.mode != sfH264Mode || !r.encoded || !r.sized || r.captureSize() != szFull || r.askedSize != noSize {
+		t.Fatalf("record holds %s (encoded %v, sized %v, captured at %s, asked %q); logs: %v", r.mode, r.encoded, r.sized, r.captureSize(), r.askedSize, h.logs.All())
+	}
+	if got := h.startedAt(t, fp, r); got != szFull {
+		t.Errorf("the camera was started with %s, want 1920x1080", got)
+	}
+	h.s.mu.Lock()
+	hub := h.s.hubs["/dev/video0"]
+	h.s.mu.Unlock()
+	if got := hub.statedEncodeSize(); got != sfH264Mode.size() {
+		t.Errorf("the h264 node asks the hub's encoder for %s, want 1280x720", got)
+	}
+}
+
+// A size above 1920x1080, and one no size the camera lists covers, leave the
+// app at the default size. Its node is made all the same, and the log and the
+// node's status say what was asked and why. A node of the camera's own frames
+// is never scaled: a size the camera does not list leaves it at the default
+// too, though a larger one is listed.
 func TestCameraSize_ASizeThatIsNotServedGivesTheDefaultSizeAndSaysWhy(t *testing.T) {
-	for size, whyNot := range map[string]string{
-		"1600x900":  "the camera's own frames are not captured whole at 1600x900: " + sfNoOwnFrames + "the camera offers no JPEG at 1600x900",
-		"2560x1440": "a camera node is at most 1920x1080",
+	const notWhole = "the camera's own frames are not captured whole at 1600x900: " + sfNoOwnFrames + "the camera offers no JPEG at 1600x900"
+	for name, tc := range map[string]struct {
+		format, size, whyNot string
+		modes                [][2]uint32
+		mode                 sharedMode
+	}{
+		"nothing covers it": {"", "1600x900", "the camera lists no JPEG at 1600x900, and none larger within 1920x1080 to scale pictures down from",
+			[][2]uint32{{640, 480}, {1280, 720}}, sfPixelsMode},
+		"above the limit":         {"", "2000x1200", "a camera node is at most 1920x1080", [][2]uint32{{640, 480}, {1280, 720}, {1920, 1080}}, sfPixelsMode},
+		"the camera's own frames": {"native", "1600x900", notWhole, [][2]uint32{{640, 480}, {1280, 720}, {1920, 1080}}, sfNativeMode},
 	} {
-		t.Run(size, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			h, fp := szHarness(t)
-			h.create("cv-a", szEntitlement("", size))
+			szCameraLists(t, tc.modes...)
+			h.create("cv-a", szEntitlement(tc.format, tc.size))
 			r := h.onlyRecord(t, "cv-a")
-			if r.mode != sfPixelsMode || r.sized || r.askedSize.String() != size || r.askedSizeWhyNot != whyNot {
+			if r.mode != tc.mode || r.sized || r.askedSize.String() != tc.size || r.askedSizeWhyNot != tc.whyNot {
 				t.Fatalf("record holds %s (sized %v, asked %q because %q)", r.mode, r.sized, r.askedSize, r.askedSizeWhyNot)
 			}
-			told := "asked for size " + size + "; serving 1280x720 because " + whyNot
+			told := "asked for size " + tc.size + "; serving 1280x720 because " + tc.whyNot
 			if n := h.logged("camera share: cv-a: Brio 101 (/dev/video0): " + told); n != 1 {
 				t.Errorf("the size not served was warned of %d times; logs: %v", n, h.logs.All())
 			}
-			if got, want := h.reportOf("/dev/video0")["share_state"], "cv-a [format pixels, stamp time] (idle; "+told+")"; got != want {
+			if got, want := h.reportOf("/dev/video0")["share_state"], "cv-a [format "+tc.mode.Format+", stamp time] (idle; "+told+")"; got != want {
 				t.Errorf("share_state = %q\nwant          %q", got, want)
 			}
-			r.io.(*csNode).send(t, 1)
-			if !csWaitFor(2*time.Second, func() bool { return fp.count() == 1 }) {
-				t.Fatal("the camera did not start")
+			if got := h.startedAt(t, fp, r); got != noSize {
+				t.Errorf("the camera was started with %s, want no size", got)
 			}
-			if req := fp.request(0); req.GetWidth() != 0 || req.GetHeight() != 0 {
-				t.Errorf("the camera was started with %dx%d, want no size", req.GetWidth(), req.GetHeight())
-			}
-			h.create("cv-a", szEntitlement("", size))
+			h.create("cv-a", szEntitlement(tc.format, tc.size))
 			if h.onlyRecord(t, "cv-a") != r {
 				t.Errorf("the container created again got another node")
 			}

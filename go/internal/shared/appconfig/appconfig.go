@@ -505,8 +505,13 @@ var (
 // zero value states none: the camera's capture then chooses the size.
 type CameraSize struct{ Width, Height uint32 }
 
-// wendy.schema.json repeats the pattern.
 var cameraSizePattern = regexp.MustCompile(`^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$`)
+
+// statedCameraSizePattern is what an entitlement may state: a width and a
+// height that are even and at least 16, since a node's pictures are YUYV,
+// which holds its colour for two pixels at a time. wendy.schema.json repeats
+// the pattern.
+var statedCameraSizePattern = regexp.MustCompile(`^(1[68]|[2-9][02468]|[1-9][0-9]{1,3}[02468])x(1[68]|[2-9][02468]|[1-9][0-9]{1,3}[02468])$`)
 
 // ParseCameraSize reads a size written as WxH, for example "1920x1080".
 func ParseCameraSize(value string) (CameraSize, bool) {
@@ -1190,6 +1195,9 @@ func validateEntitlements(entitlements []Entitlement, prefix string) error {
 			}
 			if _, ok := ParseCameraSize(e.Size); e.Size != "" && !ok {
 				return fmt.Errorf("%s[%d]: %s size must be WxH in pixels, for example \"1920x1080\"; got %q", prefix, i, e.Type, e.Size)
+			}
+			if e.Size != "" && !statedCameraSizePattern.MatchString(e.Size) {
+				return fmt.Errorf("%s[%d]: %s size must have an even width and height of at least 16 pixels; got %q", prefix, i, e.Type, e.Size)
 			}
 		case EntitlementGPIO:
 			// Pins are optional; omitting them grants access to all GPIO chips.

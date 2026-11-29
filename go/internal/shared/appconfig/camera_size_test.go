@@ -59,6 +59,23 @@ func TestValidate_CameraSize(t *testing.T) {
 			`entitlement[1]: video size must be WxH in pixels, for example "1920x1080"; got "1920x0"`,
 		},
 		{
+			"an odd width",
+			[]Entitlement{camAt("1281x720")},
+			`entitlement[0]: camera size must have an even width and height of at least 16 pixels; got "1281x720"`,
+		},
+		{
+			"an odd height, on the video alias",
+			[]Entitlement{{Type: EntitlementVideo, Size: "640x481"}},
+			`entitlement[0]: video size must have an even width and height of at least 16 pixels; got "640x481"`,
+		},
+		{
+			"a tiny size",
+			[]Entitlement{camAt("14x16")},
+			`entitlement[0]: camera size must have an even width and height of at least 16 pixels; got "14x16"`,
+		},
+		{"the smallest size", []Entitlement{camAt("16x16")}, ""},
+		{"a size no camera lists", []Entitlement{camAt("962x542")}, ""},
+		{
 			"size with direct",
 			[]Entitlement{{Type: EntitlementCamera, Mode: "direct", Size: "1920x1080"}},
 			`entitlement[0]: camera size cannot be combined with mode "direct"` + noNode,
@@ -228,8 +245,8 @@ func TestEntitlementAnnotation_CarriesTheSize(t *testing.T) {
 func TestSchema_CameraSizePatternMatchesValidation(t *testing.T) {
 	for typ, props := range cameraSchemaVariants(t) {
 		prop, _ := props["size"].(map[string]any)
-		if prop["pattern"] != cameraSizePattern.String() {
-			t.Errorf("%s size pattern = %v, want %q", typ, prop["pattern"], cameraSizePattern.String())
+		if prop["pattern"] != statedCameraSizePattern.String() {
+			t.Errorf("%s size pattern = %v, want %q", typ, prop["pattern"], statedCameraSizePattern.String())
 		}
 		if _, defaulted := prop["default"]; defaulted {
 			t.Errorf("%s size has a schema default; an entry without the key states no size", typ)
@@ -255,6 +272,10 @@ func TestSchema_ValidatesCameraSize(t *testing.T) {
 		`{"type": "video", "format": "native", "size": "640x480"}`: true,
 		`{"type": "camera", "size": "1080p"}`:                      false,
 		`{"type": "camera", "size": "1920x0"}`:                     false,
+		`{"type": "camera", "size": "1281x720"}`:                   false,
+		`{"type": "camera", "size": "1280x8"}`:                     false,
+		`{"type": "camera", "size": "16x18"}`:                      true,
+		`{"type": "camera", "size": "100x98"}`:                     true,
 		`{"type": "video", "size": "1920X1080"}`:                   false,
 		`{"type": "camera", "size": 1080}`:                         false,
 		`{"type": "gpu", "size": "1920x1080"}`:                     false,

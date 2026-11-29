@@ -636,6 +636,17 @@ const (
 	cvAAt1080 = "cv-a [format native, stamp time, size 1920x1080] (reading)"
 )
 
+// c920RowListing is the camera's row from an agent that lists its sizes,
+// shared as state says.
+func c920RowListing(sizes, state string) *hwCap {
+	return rowListing(c920RowSharedBy(state), sizes)
+}
+
+func rowListing(row *hwCap, sizes string) *hwCap {
+	row.Properties[camerashare.KeySizes] = sizes
+	return row
+}
+
 func TestCameraShareNotice_NamesTheSizeOfEachNode(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cfg  *appconfig.AppConfig
@@ -651,6 +662,24 @@ func TestCameraShareNotice_NamesTheSizeOfEachNode(t *testing.T) {
 			`1280x720 YUYV, 30 fps, format pixels, stamp time (asked for size 2560x1440; serving 1280x720 because a camera node is at most 1920x1080).`},
 		"a stated size": {sizedCfg("cv-b", "native", "1920x1080"), c920Row(),
 			`1920x1080 MJPG, format native, stamp time (the size stated; a size the camera does not list is served at 1280x720 instead, and the node's status then says so).`},
+		"pictures of a size the camera does not list, scaled down from the one that covers it": {sizedCfg("cv-b", "", "1280x720"),
+			rowListing(shareRowAt(c920Row().Description, "/dev/video0", map[string]string{"pixels": "1920x1080 YUYV, 30 fps"}), "1920x1080"),
+			`1280x720 YUYV, format pixels, stamp time (pictures scaled down from 1920x1080, the size the camera is captured at because it does not list 1280x720).`},
+		"the covering size of the same aspect ratio": {sizedCfg("cv-b", "", "960x540"), c920RowListing("1280x720,1024x768,1920x1080", ""),
+			`960x540 YUYV, format pixels, stamp time (pictures scaled down from 1280x720, the size the camera is captured at because it does not list 960x540).`},
+		"scaled pictures under another app's larger capture": {sizedCfg("cv-b", "", "960x540"), c920RowListing("640x480,1280x720,1920x1080", cvAAt1080),
+			`960x540 YUYV, format pixels, stamp time (pictures scaled down from the 1920x1080 the camera is captured at for another app).`},
+		"another app's scaled pictures raise the capture": {sizedCfg("cv-b", "native", ""),
+			c920RowListing("640x480,1280x720,1920x1080", "cv-a [format pixels, stamp time, size 1600x900] (idle)"),
+			`1920x1080 MJPG, format native, stamp time (larger than this app's 1280x720 because another app on the camera asked for 1920x1080).`},
+		"a listed size needs no note": {sizedCfg("cv-b", "", "1920x1080"), c920RowListing("640x480,1280x720,1920x1080", ""),
+			`1920x1080 YUYV, format pixels, stamp time.`},
+		"a size nothing the camera lists covers": {sizedCfg("cv-b", "", "1600x900"), c920RowListing("640x480,1280x720", ""),
+			`1280x720 YUYV, 30 fps, format pixels, stamp time (asked for size 1600x900; serving 1280x720 because the camera lists neither it nor a larger size to scale pictures down from).`},
+		"the camera's own frames are not scaled": {sizedCfg("cv-b", "native", "1600x900"), c920RowListing("640x480,1280x720,1920x1080", ""),
+			`1280x720 MJPG, 30 fps, format native, stamp time (asked for size 1600x900; serving 1280x720 because the camera does not list it, and its own frames are not scaled).`},
+		"pictures on a row that lists no sizes": {sizedCfg("cv-b", "", "960x540"), c920Row(),
+			`960x540 YUYV, format pixels, stamp time (the size stated; a size the camera does not list is scaled down from the smallest size it lists that covers it, or served at 1280x720 when none does, and the node's status then says so).`},
 		"H.264 at the largest size among the apps that ask for it": {sizedCfg("cv-b", "h264", ""),
 			c920RowSharedBy(cvAAt1080 + ", cv-c [format h264, stamp time, preset fast, size 640x480] (idle; a note, with a comma), cv-d [format h264, stamp time] (idle)"),
 			`1280x720 H264, 30 fps, format h264, stamp time.`},

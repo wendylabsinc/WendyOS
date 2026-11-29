@@ -165,10 +165,13 @@ type shareDecision struct {
 	// The sizes of a decision made for an app's size (shareDecisionSized):
 	// Default is the size a capture that names none chooses, Size the app's
 	// own, and Capture the size the camera is captured at with this app on
-	// it. Encoded says the node carries frames the agent encodes. AskedSize is
+	// it. Needs is the listed size the camera is captured at for an app whose
+	// Size it does not list and is scaled down to, and noSize otherwise.
+	// Encoded says the node carries frames the agent encodes. AskedSize is
 	// set when the app states a size that is not served, and AskedSizeWhyNot
 	// says why.
 	Default, Size, Capture appconfig.CameraSize
+	Needs                  appconfig.CameraSize
 	Encoded                bool
 	AskedSize              appconfig.CameraSize
 	AskedSizeWhyNot        string

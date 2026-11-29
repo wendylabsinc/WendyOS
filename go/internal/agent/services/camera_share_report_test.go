@@ -206,6 +206,7 @@ func TestCameraShareReport_NamesTheSoftwareEncoderOfACamerasH264(t *testing.T) {
 			"share_mode_h264":     h264Mode,
 			"h264_encoder":        "x264enc (software)",
 			"h264_default_preset": "ultrafast",
+			"share_sizes":         "640x480,1280x720,1920x1080",
 			"stable_id":           "",
 		}
 		if got := h.reportOf("/dev/video4"); !reflect.DeepEqual(got, want) {

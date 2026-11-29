@@ -3,9 +3,13 @@ package services
 // The size of a camera node.
 //
 // Every app has a size for each camera: the one its entitlement states, when
-// the camera lists it in the format the agent captures it in and it is within
-// 1920x1080, and otherwise the size a capture that names none chooses. The
-// camera is captured at the largest size among the apps deployed on it. A
+// it is within 1920x1080 and is served, and otherwise the size a capture that
+// names none chooses. A stated size is served when the camera lists it in the
+// format the agent captures it in. Pictures and H.264 the agent encodes, which
+// the derived layer makes, are also served at a size the camera does not
+// list: the camera is then captured at the smallest size it lists that covers
+// the stated one, and the layer scales down to exactly the stated size. The
+// camera is captured at the largest size its deployed apps need captured. A
 // pixels node is at its own app's size, and the derived layer scales the
 // decoded pictures down to it when the capture is larger. A node of the
 // camera's own frames is at the capture's size, and a node of H.264 the agent
@@ -150,6 +154,7 @@ const _ = uint(maxPictureWidth-camerashare.MaxNodeWidth) + uint(maxPictureHeight
 
 const (
 	sizeNotListed       = "the camera lists no %s at %s"
+	sizeNotCovered      = "the camera lists no %s at %s, and none larger within %dx%d to scale pictures down from"
 	ownFramesNotWholeAt = "the camera's own frames are not captured whole at %s: %s"
 )
 
@@ -181,14 +186,48 @@ func (s *VideoService) sizeNotServed(path string, size appconfig.CameraSize) str
 	return ""
 }
 
+// listedCaptureSizes are the sizes the camera lists in the format the agent
+// captures it in, for a camera whose own frames a capture hands on whole, and
+// the name of that format. Only such a camera has a derived layer to scale
+// its pictures.
+func (s *VideoService) listedCaptureSizes(path string) (listed [][2]uint32, format string) {
+	own, declined, native := s.ownFramesAtDefaults(path)
+	if !native || declined != "" {
+		return nil, ""
+	}
+	return enumerateRawFrameSizes(path, compressedNodeFormats[own.codec].v4l2), compressedNodeFormats[own.codec].name
+}
+
+// captureCovering is the size the camera is captured at for pictures of a
+// size it does not list (camerashare.CoveringSize), among the sizes a capture
+// serves. It is noSize when none covers the size, and whyNot then says so for
+// a camera whose pictures the derived layer makes.
+func (s *VideoService) captureCovering(path string, size appconfig.CameraSize) (cover appconfig.CameraSize, whyNot string) {
+	listed, format := s.listedCaptureSizes(path)
+	if format == "" {
+		return noSize, ""
+	}
+	listed = slices.Clone(listed)
+	for {
+		w, h, ok := camerashare.CoveringSize(listed, size.Width, size.Height)
+		if !ok {
+			return noSize, fmt.Sprintf(sizeNotCovered, format, size, camerashare.MaxNodeWidth, camerashare.MaxNodeHeight)
+		}
+		if cover = (appconfig.CameraSize{Width: w, Height: h}); s.sizeNotServed(path, cover) == "" {
+			return cover, ""
+		}
+		listed = slices.DeleteFunc(listed, func(m [2]uint32) bool { return m == [2]uint32{w, h} })
+	}
+}
+
 // sizesInUse are the sizes of the apps deployed on one camera: the largest
-// of all, which the camera is captured at, and the largest among the apps
-// whose node carries H.264 the agent encodes. Either is noSize with no such
-// app.
+// any of them needs captured, which the camera is captured at, and the
+// largest among the apps whose node carries H.264 the agent encodes. Either
+// is noSize with no such app.
 type sizesInUse struct{ capture, encoded appconfig.CameraSize }
 
-func (u sizesInUse) with(size appconfig.CameraSize, encoded bool) sizesInUse {
-	u.capture = largerSize(u.capture, size)
+func (u sizesInUse) with(captured, size appconfig.CameraSize, encoded bool) sizesInUse {
+	u.capture = largerSize(u.capture, captured)
 	if encoded {
 		u.encoded = largerSize(u.encoded, size)
 	}
@@ -204,6 +243,15 @@ func (r *shareRecord) appSize() appconfig.CameraSize {
 	return r.size
 }
 
+// captureSize is the size the record's app needs the camera captured at: its
+// own, or the listed size its own is scaled down from.
+func (r *shareRecord) captureSize() appconfig.CameraSize {
+	if r.needs == noSize {
+		return r.appSize()
+	}
+	return r.needs
+}
+
 // sizesInUseLocked counts the records of the camera at path of every
 // container but except. Callers hold s.shares.mu.
 func (s *VideoService) sizesInUseLocked(path, except string) (inUse sizesInUse) {
@@ -213,7 +261,7 @@ func (s *VideoService) sizesInUseLocked(path, except string) (inUse sizesInUse) 
 		}
 		for _, r := range c.shares {
 			if r != nil && r.cameraPath == path && !r.cameraAbsent && !r.retired {
-				inUse = inUse.with(r.appSize(), r.encoded)
+				inUse = inUse.with(r.captureSize(), r.appSize(), r.encoded)
 			}
 		}
 	}
@@ -228,9 +276,11 @@ func (s *VideoService) sizesInUse(path, except string) sizesInUse {
 
 // shareDecisionSized is shareDecisionFor for an app whose entitlement states
 // a size for the camera's node, or none, on a camera whose other apps have
-// the sizes in others. A stated size that is not served leaves the app at the
-// size a capture chooses, and the decision says what was asked and why: no
-// node is refused for its size.
+// the sizes in others. A stated size the camera does not list is served to a
+// node of pictures or of H.264 the agent encodes by capturing the camera at
+// the listed size that covers it (captureCovering). A stated size that is not
+// served leaves the app at the size a capture chooses, and the decision says
+// what was asked and why: no node is refused for its size.
 func (s *VideoService) shareDecisionSized(dev *agentpb.VideoDevice, format string, stated appconfig.CameraSize, others sizesInUse) shareDecision {
 	chosen := s.shareDecisionAt(dev, noSize, format)
 	if !chosen.Shared {
@@ -238,18 +288,31 @@ func (s *VideoService) shareDecisionSized(dev *agentpb.VideoDevice, format strin
 	}
 	chosen.Default = chosen.Mode.size()
 	chosen.Size, chosen.Capture = chosen.Default, largerSize(chosen.Default, others.capture)
-	own := chosen.Default
+	own, needs := chosen.Default, chosen.Default
 	var asked appconfig.CameraSize
 	var whyNot string
 	if stated != noSize && stated != own {
-		if whyNot = s.sizeNotServed(dev.GetPath(), stated); whyNot == "" {
-			own = stated
-		} else {
+		whyNot = s.sizeNotServed(dev.GetPath(), stated)
+		derived := formatCarriesPictures(chosen.Mode.Format) || s.encodesNodeOf(dev, chosen.Mode)
+		switch {
+		case whyNot == "":
+			own, needs = stated, stated
+		case derived && whyNot != camerashare.SizeAboveLimit:
+			cover, whyNoCover := s.captureCovering(dev.GetPath(), stated)
+			if cover != noSize {
+				own, needs, whyNot = stated, cover, ""
+				break
+			}
+			if whyNoCover != "" {
+				whyNot = whyNoCover
+			}
+			asked = stated
+		default:
 			asked = stated
 		}
 	}
 	decision := chosen
-	capture := largerSize(own, others.capture)
+	capture := largerSize(needs, others.capture)
 	if capture != chosen.Default {
 		if decision = s.shareDecisionAt(dev, capture, format); !decision.Shared {
 			// Nothing of this format at that size: the node is as a capture
@@ -259,6 +322,9 @@ func (s *VideoService) shareDecisionSized(dev *agentpb.VideoDevice, format strin
 		}
 	}
 	decision.Default, decision.Size, decision.Capture = chosen.Default, own, capture
+	if needs != own {
+		decision.Needs = needs
+	}
 	decision.AskedSize, decision.AskedSizeWhyNot = asked, whyNot
 	decision.Encoded = s.encodesNodeOf(dev, decision.Mode)
 	switch {
@@ -300,10 +366,14 @@ func describeAppSize(size appconfig.CameraSize, sized bool) string {
 }
 
 // describeNodeSize says how a node's size comes of its app's, or "": pictures
-// scaled down from a larger capture, and a node larger than its app's size
-// because another app asked for more.
-func describeNodeSize(mode sharedMode, app, capture appconfig.CameraSize) string {
+// scaled down from the listed size the camera is captured at for a size it
+// does not list (needs, noSize for an app whose own size is captured),
+// pictures scaled down from a larger capture, and a node larger than its
+// app's size because another app asked for more.
+func describeNodeSize(mode sharedMode, app, needs, capture appconfig.CameraSize) string {
 	switch {
+	case formatCarriesPictures(mode.Format) && needs != noSize && capture == needs && sizeIsLarger(capture, mode.size()):
+		return camerashare.DescribeScaledToSize(capture.String(), mode.size().String())
 	case formatCarriesPictures(mode.Format) && capture != noSize && sizeIsLarger(capture, mode.size()):
 		return camerashare.DescribeScaledDown(capture.String())
 	case !formatCarriesPictures(mode.Format) && sizeIsLarger(mode.size(), app):
@@ -356,7 +426,7 @@ func (c sharedCapture) startRequest(req *agentpb.StreamVideoRequest) *agentpb.St
 }
 
 // sharedCaptureOf is how the camera at path is captured for the containers
-// that share it: at the largest of their apps' sizes. ok is false for a
+// that share it: at the largest size any of their apps needs captured. ok is false for a
 // camera no container shares.
 func (s *VideoService) sharedCaptureOf(path string) (capture sharedCapture, ok bool) {
 	s.shares.mu.Lock()
@@ -375,8 +445,8 @@ func (s *VideoService) sharedCaptureOf(path string) (capture sharedCapture, ok b
 			// An app at the size a capture chooses anyway goes before one
 			// that states it, and then the first container by name, so the
 			// answer never depends on the order the records are walked in.
-			if largest == nil || sizeIsLarger(r.appSize(), largest.appSize()) ||
-				(r.appSize() == largest.appSize() && (largest.sized && !r.sized || largest.sized == r.sized && id < largestID)) {
+			if largest == nil || sizeIsLarger(r.captureSize(), largest.captureSize()) ||
+				(r.captureSize() == largest.captureSize() && (largest.sized && !r.sized || largest.sized == r.sized && id < largestID)) {
 				largest, largestID = r, id
 			}
 			break
@@ -386,7 +456,7 @@ func (s *VideoService) sharedCaptureOf(path string) (capture sharedCapture, ok b
 		return sharedCapture{}, false
 	}
 	slices.Sort(capture.apps)
-	capture.mode, capture.sized = largest.mode.at(largest.appSize()), largest.sized
+	capture.mode, capture.sized = largest.mode.at(largest.captureSize()), largest.sized
 	return capture, true
 }
 
@@ -566,7 +636,7 @@ func (s *VideoService) remakeShareAt(ctx context.Context, stale staleSizedNode) 
 	}
 	s.shares.mu.Lock()
 	r := &shareRecord{cameraName: old.cameraName, cameraPath: old.cameraPath, cameraAbsent: old.cameraAbsent, mode: node.Mode(),
-		size: old.size, sized: old.sized, encoded: old.encoded, askedSize: old.askedSize, askedSizeWhyNot: old.askedSizeWhyNot,
+		size: old.size, needs: old.needs, sized: old.sized, encoded: old.encoded, askedSize: old.askedSize, askedSizeWhyNot: old.askedSizeWhyNot,
 		stamp: old.stamp, preset: old.preset, askedFormat: old.askedFormat, askedWhyNot: old.askedWhyNot, settingsNote: old.settingsNote,
 		node: nr, camera: old.camera, nodeMade: made, siblings: slices.Clone(old.siblings)}
 	retired := old.retired

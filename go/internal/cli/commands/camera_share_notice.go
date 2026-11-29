@@ -155,28 +155,57 @@ func largerCameraSize(a, b appconfig.CameraSize) appconfig.CameraSize {
 // nodeSizeOf returns the size the agent makes an app's node of the served
 // format at, and what to say of it: every app has a size for the camera, the
 // one its entitlement states or the default one, and the camera is captured
-// at the largest among the apps on it. A pixels node is at its app's size,
-// scaled down when the capture is larger; a node of the camera's own frames
-// is at the capture's size; and a node of H.264 the device encodes is at the
-// largest size among the apps that ask for H.264. The other apps' sizes are
-// read from the camera's share state; self is the app's own container, whose
-// node the deploy replaces. ok is false for a row whose mode gives no size.
+// at the largest size the apps on it need captured. Pictures, and H.264 the
+// device encodes, have a stated size the camera does not list by scaling
+// down from the smallest size it lists that covers it, which the row's
+// camerashare.KeySizes tells; the camera's own frames have only a size it
+// lists. A pixels node is at its app's size, scaled down when the capture is
+// larger; a node of the camera's own frames is at the capture's size; and a
+// node of H.264 the device encodes is at the largest size among the apps that
+// ask for H.264. The other apps' sizes are read from the camera's share
+// state; self is the app's own container, whose node the deploy replaces. ok
+// is false for a row whose mode gives no size.
 func nodeSizeOf(c *cameraRow, served, mode string, stated appconfig.CameraSize, self string) (size appconfig.CameraSize, notes []string, ok bool) {
 	props := c.GetProperties()
 	usual, ok := sizeOfMode(mode)
 	if !ok {
 		return appconfig.CameraSize{}, nil, false
 	}
-	own := usual
+	listed := camerashare.ParseSizes(props[camerashare.KeySizes])
+	lists := func(size appconfig.CameraSize) bool {
+		return len(listed) == 0 || slices.Contains(listed, [2]uint32{size.Width, size.Height})
+	}
+	covering := func(size appconfig.CameraSize) (appconfig.CameraSize, bool) {
+		w, h, covered := camerashare.CoveringSize(listed, size.Width, size.Height)
+		return appconfig.CameraSize{Width: w, Height: h}, covered
+	}
+	ownH264 := props[sharedCameraModeKey(appconfig.CameraFormatH264)] == props[sharedCameraModeKey(appconfig.CameraFormatNative)]
+	derived := served == appconfig.CameraFormatPixels || (served == appconfig.CameraFormatH264 && !ownH264)
+	// needs is the size the camera is captured at for this app: its own, or
+	// the listed size its own is scaled down from.
+	own, needs := usual, usual
 	switch {
 	case stated == (appconfig.CameraSize{}) || stated == usual:
 	case stated.Width > camerashare.MaxNodeWidth || stated.Height > camerashare.MaxNodeHeight:
 		notes = append(notes, camerashare.DescribeSizeServedInstead(stated.String(), usual.String(), camerashare.SizeAboveLimit))
-	default:
-		own = stated
+	case len(listed) == 0 && derived:
+		own, needs = stated, stated
+		notes = append(notes, fmt.Sprintf("the size stated; a size the camera does not list is scaled down from the smallest size it lists that covers it, or served at %s when none does, and the node's status then says so", usual))
+	case len(listed) == 0:
+		own, needs = stated, stated
 		notes = append(notes, fmt.Sprintf("the size stated; a size the camera does not list is served at %s instead, and the node's status then says so", usual))
+	case lists(stated):
+		own, needs = stated, stated
+	case derived:
+		if cover, covered := covering(stated); covered {
+			own, needs = stated, cover
+		} else {
+			notes = append(notes, camerashare.DescribeSizeServedInstead(stated.String(), usual.String(), camerashare.SizeNotCovered))
+		}
+	default:
+		notes = append(notes, camerashare.DescribeSizeServedInstead(stated.String(), usual.String(), camerashare.OwnFramesNotScaled))
 	}
-	capture, encoded := own, own
+	capture, encoded := needs, own
 	for _, node := range camerashare.NodesInState(props[camerashare.KeyState]) {
 		if node.App == self {
 			continue
@@ -185,16 +214,23 @@ func nodeSizeOf(c *cameraRow, served, mode string, stated appconfig.CameraSize, 
 		if !sized {
 			theirs = usual
 		}
-		capture = largerCameraSize(capture, theirs)
+		captured := theirs
+		if cover, covered := covering(theirs); !lists(theirs) && covered {
+			captured = cover
+		}
+		capture = largerCameraSize(capture, captured)
 		if node.Format == appconfig.CameraFormatH264 {
 			encoded = largerCameraSize(encoded, theirs)
 		}
 	}
-	ownH264 := props[sharedCameraModeKey(appconfig.CameraFormatH264)] == props[sharedCameraModeKey(appconfig.CameraFormatNative)]
 	switch {
 	case served == appconfig.CameraFormatPixels:
 		size = own
-		if capture != own {
+		switch {
+		case capture == own:
+		case capture == needs:
+			notes = append(notes, camerashare.DescribeScaledToSize(capture.String(), own.String()))
+		default:
 			notes = append(notes, camerashare.DescribeScaledDown(capture.String()))
 		}
 	case served == appconfig.CameraFormatH264 && !ownH264:
