@@ -31,6 +31,7 @@ var ErrDiscoveryBlocked = errors.New("no clear path to a new viewpoint")
 var errSettledClearance = errors.New("Discovery stopped after turning")
 
 type discoveryMove struct {
+	escape                      *sitenav.TranslationDeparture
 	sidestep                    int                 // +1 body left, -1 body right; yaw remains fixed.
 	nextView                    *sitenav.Point      // final viewpoint after an intermediate stop
 	search                      *localizationMotion // owns the floor policy and turn measurements
@@ -141,7 +142,11 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 	} else {
 		move, err = planDiscoveryView(grid, p, *history, turnSpeed, sighting, trace)
 	}
-	if err != nil {
+	if err != nil && search != nil && search.positionSearch && sighting == nil {
+		planner := discoveryPlanner{grid: grid, history: *history, turnSpeed: turnSpeed}
+		move = planner.escapeView(p, trace, sideOnly)
+	}
+	if move == nil {
 		return fmt.Errorf("%w: %v", ErrDiscoveryBlocked, err)
 	}
 	r.clearMotionFailureLocked()
@@ -313,7 +318,7 @@ func discoveryMoveSpeed(move *discoveryMove) float64 {
 	if move.sidestep != 0 {
 		return discoveryLateralSpeed
 	}
-	if move.backtrack {
+	if move.backtrack || move.escape != nil {
 		return backtrackSpeed
 	}
 	if move.relativeSpeed != 0 {
@@ -449,7 +454,12 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	if !arrived || speed < 0 {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
 		var err error
-		if move.sidestep != 0 {
+		if move.escape != nil {
+			var cells sitenav.ClearanceCells
+			if !move.escapeClear(grid, p, &cells) {
+				err = errors.New("The escape path or its stopping area lost clearance." + cells.HeightMessage())
+			}
+		} else if move.sidestep != 0 {
 			err = sidestepClearance(grid, p, move.target, move.sidestep, nil)
 		} else {
 			err = discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg, nil)
@@ -494,6 +504,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		if move.relativeSpeed == 0 {
 			r.discoveryHistory.leftViewpoint = true
 		}
+		r.approachTrail = approachTrail{}
+	} else if move.escape != nil {
+		r.discoveryHistory.leftViewpoint = true
 		r.approachTrail = approachTrail{}
 	} else if speed > 0 && !move.sentForward {
 		move.sentForward = true

@@ -323,7 +323,7 @@ func (g Grid) PoseClearanceError(p Point, yaw float64, subject string) error {
 	missing, blocked := false, false
 	var evidence ClearanceCells
 	g.sweptCells(p, p, yaw, 0, func(c Cell) bool {
-		blocked = blocked || g.obstacleOverlaps(c, p, p, yaw, 0, &evidence)
+		blocked = blocked || g.obstacleOverlaps(c, p, p, yaw, 0, &evidence, nil)
 		missing = missing || !g.Floor[c]
 		return true
 	})
@@ -396,7 +396,7 @@ func (g Grid) SweepWithMargin(a, b Point, yaw, margin float64) bool {
 	if !finite(margin) || margin < 0 || margin > 1 {
 		return false
 	}
-	return g.sweptCells(a, b, yaw, margin, func(c Cell) bool { return g.Floor[c] && !g.obstacleOverlaps(c, a, b, yaw, margin, nil) })
+	return g.sweptCells(a, b, yaw, margin, func(c Cell) bool { return g.Floor[c] && !g.obstacleOverlaps(c, a, b, yaw, margin, nil, nil) })
 }
 
 // CheckTranslation checks obstacles throughout the padded sweep. A straight
@@ -407,13 +407,23 @@ func (g Grid) CheckTranslation(a, b Point, yaw, margin float64, requiresFloor fu
 }
 
 func (g Grid) CheckTranslationCells(a, b Point, yaw, margin float64, requiresFloor func(Point) bool, evidence *ClearanceCells) (clear bool, gap *Point) {
+	return g.checkTranslationCells(a, b, yaw, margin, requiresFloor, evidence, nil)
+}
+
+// CheckEscapeTranslation keeps the full floor and obstacle sweep except for
+// raised departure returns whose initial separation is maintained.
+func (g Grid) CheckEscapeTranslation(a, b Point, yaw, margin float64, evidence *ClearanceCells, departure *TranslationDeparture) (bool, *Point) {
+	return g.checkTranslationCells(a, b, yaw, margin, nil, evidence, departure)
+}
+
+func (g Grid) checkTranslationCells(a, b Point, yaw, margin float64, requiresFloor func(Point) bool, evidence *ClearanceCells, departure *TranslationDeparture) (clear bool, gap *Point) {
 	if !finite(margin) || margin < 0 || margin > 1 {
 		return false, nil
 	}
 	blocked := false
 	distance := math.Inf(1)
 	valid := g.sweptCells(a, b, yaw, margin, func(c Cell) bool {
-		if !blocked && g.obstacleOverlaps(c, a, b, yaw, margin, evidence) {
+		if !blocked && g.obstacleOverlaps(c, a, b, yaw, margin, evidence, departure) {
 			blocked = true
 		}
 		if !g.Floor[c] {
@@ -458,7 +468,7 @@ func (g Grid) CheckTurnCells(p Point, from, to, margin float64, evidence *Cleara
 	}
 	return g.turnCellsAtMargin(p, from, to, margin, func(c Cell, yaw, padding float64) bool {
 		floor := g.Floor[c]
-		occupied := g.obstacleOverlaps(c, p, p, yaw, padding, evidence)
+		occupied := g.obstacleOverlaps(c, p, p, yaw, padding, evidence, nil)
 		if evidence != nil && !floor {
 			evidence.MissingFloor = &c
 		}
@@ -550,7 +560,7 @@ func (g Grid) planningSweep(a, b Point, heading float64) bool {
 	end := g.stoppingEnd(a, b)
 	return g.stoppingSweeps(heading, func(yaw, padding float64) bool {
 		return g.sweptCells(a, end, yaw, padding, func(c Cell) bool {
-			return g.Floor[c] && !g.obstacleOverlaps(c, a, end, yaw, padding, nil)
+			return g.Floor[c] && !g.obstacleOverlaps(c, a, end, yaw, padding, nil, nil)
 		})
 	})
 }

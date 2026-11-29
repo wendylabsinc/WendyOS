@@ -76,7 +76,7 @@ func (g Grid) addObstacleVoxel(p Point, resolution, height float64) {
 // The coarse cell is only a lookup bucket. Test the occupied voxel squares
 // against the same oriented body sweep used for floor coverage. Retaining
 // voxel size avoids treating sparse measurements as dimensionless points.
-func (g Grid) obstacleOverlaps(k Cell, a, b Point, yaw, padding float64, evidence *ClearanceCells) bool {
+func (g Grid) obstacleOverlaps(k Cell, a, b Point, yaw, padding float64, evidence *ClearanceCells, departure *TranslationDeparture) bool {
 	if !g.Obstacles[k] {
 		return false
 	}
@@ -103,7 +103,7 @@ func (g Grid) obstacleOverlaps(k Cell, a, b Point, yaw, padding float64, evidenc
 				break
 			}
 		}
-		if overlap {
+		if overlap && !departure.maintainsGap(v, g.returnHeights[v], a, b, s, c) {
 			if evidence != nil {
 				evidence.recordObstacle(k, g.returnHeights[v])
 			}
