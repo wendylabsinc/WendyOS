@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 // Use the body-lateral rate from the Go2 manual controls.
@@ -83,4 +85,47 @@ func sidestepClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.Poin
 		return errors.New("LiDAR has not observed all the floor in the sidestep and its stopping area.")
 	}
 	return errors.New("Invalid sidestep pose.")
+}
+
+// Stop on cross-track drift. A sidestep can still yield a measured viewpoint
+// if the stopped chassis stays within the originally checked clearance.
+func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distance, drift, yawError float64) bool {
+	move, pose := r.discoveryMove, r.observed.Pose
+	cornerRadius := math.Hypot(sitenav.HalfLength+sitenav.Clearance, sitenav.HalfWidth+sitenav.Clearance)
+	cornerDrift := 2 * cornerRadius * math.Sin(yawError/2)
+	if move.progress < .025 || progress < .025 || progress > distance+.1 || yawError > discoveryHeadingTolerance || drift+cornerDrift > discoveryMargin {
+		return false
+	}
+	if !move.settlingSidestep {
+		if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
+			r.message = siteCommandFailure("Discovery sidestep stop", err)
+			r.stopLocked()
+			return true
+		}
+		move.settlingSidestep = true
+		move.turnStopAt = now
+		if ack := time.Now(); ack.After(now) {
+			move.turnStopAt = ack
+		}
+		move.turnSampleAt = time.Time{}
+		r.message = "Sidestep stopped on drift. Checking the measured viewpoint."
+		return true
+	}
+	if now.Sub(move.turnStopAt) > 2*time.Second {
+		r.message = "Sidestep stopped without confirming stationary odometry and fresh LiDAR."
+		r.stopLocked()
+		return true
+	}
+	if !move.settledAfterStop(pose) || !r.observed.CloudAt.After(move.turnStopAt) {
+		return true
+	}
+	planner := discoveryPlanner{history: r.discoveryHistory}
+	if planner.viewpointRejection(move.origin, pose.Position) == "" {
+		r.finishDiscoveryLocked()
+	} else {
+		r.message = "Sidestep stopped before reaching a distinct viewpoint. Checking another route."
+		move.settlingSidestep = false // Stop and fresh stationary measurements confirmed.
+		r.stopForReplanLocked()
+	}
+	return true
 }

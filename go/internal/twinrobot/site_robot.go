@@ -499,7 +499,7 @@ func (r *SiteRobot) stopForReplanLocked() {
 		r.discoveryHistory.abortedSide = move.sidestep
 		r.discoveryHistory.abortedSidePose = r.observed.Pose
 	}
-	retry := r.lookTurn != nil || (r.discoveryMove != nil && r.discoveryMove.turnDrift == 0)
+	retry := r.lookTurn != nil || (r.discoveryMove != nil && r.discoveryMove.turnDrift == 0 && !r.discoveryMove.settlingSidestep)
 	if err := r.stopLocked(); err == nil && retry && !r.closed && r.ctx.Err() == nil && time.Since(r.heartbeat) <= 600*time.Millisecond {
 		r.motionRecoveryAllowed = true
 	}

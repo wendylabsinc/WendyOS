@@ -36,6 +36,7 @@ type discoveryMove struct {
 	search                      *localizationMotion // records a turn at the bend
 	canReplanTurn               bool                // one fresh plan before the first forward command
 	waitingAtBend               bool
+	settlingSidestep            bool
 	checkArrival                bool
 	measurement                 *SearchTurnMeasurement
 	origin, target              sitenav.Point
@@ -406,7 +407,12 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	}
 	lateral := math.Abs(-dx*math.Sin(travelYaw) + dy*math.Cos(travelYaw))
 	headingError := math.Abs(math.Remainder(p.Yaw-move.yaw, 2*math.Pi))
-	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+.1 {
+	if move.sidestep != 0 && (lateral > .06 || move.settlingSidestep) {
+		if r.settleDriftingSidestepLocked(now, progress, distance, lateral, headingError) {
+			return
+		}
+	}
+	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+.1 || move.settlingSidestep {
 		// Retain the measured cause before stopLocked discards the move. A
 		// later fresh pose cannot reconstruct which guard ended this attempt.
 		var faults []string
@@ -421,6 +427,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		}
 		if progress > distance+.1 {
 			faults = append(faults, fmt.Sprintf("overshoot %.3f m exceeds 0.100 m", progress-distance))
+		}
+		if len(faults) == 0 {
+			faults = append(faults, "odometry left the checked sidestep corridor during braking")
 		}
 		r.message = fmt.Sprintf("%s stopped: %s (progress %.3f/%.3f m; odometry epoch %d).", operation, strings.Join(faults, "; "), progress, distance, r.poseEpoch)
 		r.stopLocked()
@@ -466,21 +475,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		return
 	}
 	if arrived || move.backtrack && progress >= .05 && backtrackTurnRoom(grid, p.Position, p.Yaw) {
-		r.discoveryState = 2
-		if move.backtrack {
-			r.message = "Backtrack finished. Checking for a clear turn."
-		} else if move.relativeSpeed < 0 {
-			r.message = "Backward distance reached."
-		} else if move.relativeSpeed > 0 {
-			r.message = "Forward distance reached."
-		} else {
-			r.discoveryHistory.visited = append(r.discoveryHistory.visited, p.Position)
-			r.discoveryHistory.leftViewpoint = false
-			r.message = "New viewpoint reached. Gathering fresh observations."
-		}
-		if r.stopLocked() != nil {
-			r.discoveryState = 3
-		}
+		r.finishDiscoveryLocked()
 		return
 	}
 	forward, lateralSpeed := speed, 0.
@@ -499,6 +494,26 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 			r.discoveryHistory.leftViewpoint = true
 		}
 		r.approachTrail.record(p)
+	}
+}
+
+func (r *SiteRobot) finishDiscoveryLocked() {
+	move := r.discoveryMove
+	r.discoveryState = 2
+	if r.stopLocked() != nil {
+		r.discoveryState = 3
+		return
+	}
+	if move.backtrack {
+		r.message = "Backtrack finished. Checking for a clear turn."
+	} else if move.relativeSpeed < 0 {
+		r.message = "Backward distance reached."
+	} else if move.relativeSpeed > 0 {
+		r.message = "Forward distance reached."
+	} else {
+		r.discoveryHistory.visited = append(r.discoveryHistory.visited, r.observed.Pose.Position)
+		r.discoveryHistory.leftViewpoint = false
+		r.message = "New viewpoint reached. Gathering fresh observations."
 	}
 }
 

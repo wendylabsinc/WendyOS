@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -165,5 +166,78 @@ func TestDiscoverySidestepsTowardMeasuredFloorWhenOtherSideIsUnknown(t *testing.
 	}
 	if r.discoveryMove.sidestep != -1 || r.discoveryMove.turning {
 		t.Fatalf("expected a right sidestep: %+v", r.discoveryMove)
+	}
+}
+
+func TestSidestepUsesSettledViewAfterCrossTrackDrift(t *testing.T) {
+	for _, scenario := range []string{"reported stop", "short step", "continued drift", "unconfirmed stop", "stale scan", "yaw and drift exceed margin", "no fresh pose"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, commands := sideCorridor(0, 1)
+				if err := r.DiscoveryStep(1, 1); err != nil {
+					t.Fatal(err)
+				}
+				tick := func() {
+					time.Sleep(100 * time.Millisecond)
+					now := time.Now()
+					r.heartbeat, r.observed.CloudAt = now, now
+					r.observed.Pose.Received, r.observed.Pose.Captured = now, now
+					r.stepLocked(now)
+				}
+				tick()
+				r.observed.Pose.Position.Y = .10
+				tick()
+				r.observed.Pose.Position = sitenav.Point{X: .067, Y: .368}
+				switch scenario {
+				case "short step":
+					r.observed.Pose.Position.Y = .17
+				case "unconfirmed stop":
+					commands.stopError = errors.New("stop lost")
+				case "yaw and drift exceed margin":
+					r.observed.Pose.Yaw = .095
+				}
+				tick()
+				count := len(commands.commands)
+				if commands.commands[count-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP || r.Status().MotionRecoveryAllowed || len(r.discoveryHistory.visited) != 1 {
+					t.Fatalf("expected immediate stop without viewpoint credit: %s", r.message)
+				}
+				waiting := scenario != "unconfirmed stop" && scenario != "yaw and drift exceed margin"
+				if r.moving != waiting {
+					t.Fatalf("unexpected settling state: %s", r.message)
+				}
+				if scenario == "continued drift" {
+					r.observed.Pose.Position.X = .104
+				}
+				stopPose := r.observed.Pose
+				for i := 0; r.moving && i < 25; i++ {
+					time.Sleep(100 * time.Millisecond)
+					now := time.Now()
+					r.heartbeat = now
+					if scenario != "stale scan" {
+						r.observed.CloudAt = now
+					}
+					if scenario != "no fresh pose" {
+						r.observed.Pose.Received, r.observed.Pose.Captured = now, now
+					}
+					r.stepLocked(now)
+					if i == 0 && scenario == "reported stop" && (!r.moving || len(r.discoveryHistory.visited) != 1) {
+						t.Fatal("one stationary packet was credited as a new viewpoint")
+					}
+				}
+				for _, cmd := range commands.commands[count:] {
+					if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+						t.Fatal("sent another movement while settling", cmd)
+					}
+				}
+				state := r.Status()
+				if scenario == "reported stop" {
+					if state.DiscoveryState != 2 || state.Moving || len(r.discoveryHistory.visited) != 2 || r.discoveryHistory.visited[1] != stopPose.Position {
+						t.Fatalf("lost the measured viewpoint: %+v, %s", r.discoveryHistory.visited, state.Message)
+					}
+				} else if state.Moving || state.DiscoveryState != 3 || state.MotionRecoveryAllowed != (scenario == "short step") || len(r.discoveryHistory.visited) != 1 {
+					t.Fatalf("unexpected recovery: %+v, %s", r.discoveryHistory.visited, state.Message)
+				}
+			})
+		})
 	}
 }
