@@ -301,11 +301,15 @@ func (view *ObjectView) RecordedTarget(box [4]float64) ObjectTarget {
 	return view.measuredTarget(point, count)
 }
 
-func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, ownerActive bool) (sitenav.Point, ObjectTarget, error) {
-	if err := r.validateObjectViewLocked(view, ownerActive); err != nil {
+func (r *SiteRobot) measureObjectViewLocked(view *ObjectView, box [4]float64, forSearchMemory bool) (sitenav.Point, ObjectTarget, error) {
+	if err := r.validateObjectViewLocked(view, forSearchMemory); err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
 	}
-	point, count, err := corroboratedObject(view, objectSamples(r.observed), r.observed.Pose, box, navigationSurface)
+	purpose := navigationSurface
+	if forSearchMemory {
+		purpose = historicalSurface
+	}
+	point, count, err := corroboratedObject(view, objectSamples(r.observed), r.observed.Pose, box, purpose)
 	if err != nil {
 		return sitenav.Point{}, ObjectTarget{}, err
 	}

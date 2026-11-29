@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/twin"
@@ -107,10 +108,11 @@ func TestHistoricalQuestionsAcrossTenSetups(t *testing.T) {
 		t.Logf("%s\n%s", prompt, result)
 		return result
 	}
-	questions := []string{"Where did you last see the tan cardboard box in the %s?", "Where was the box last seen in the %s?", "Do you remember seeing it in the %s?", "When did you last see it in the %s?"}
+	questions := []string{"Where did you last see the tan cardboard box in the %s?", "Where was the box last seen in the %s?", "Do you remember seeing it in the %s?", "When did you last see it in the %s?", "Did you see the box in the %s?", "Have you ever seen the tan cardboard box in the %s?"}
 	for i, name := range names {
 		answer := ask(fmt.Sprintf(questions[i%len(questions)], name))
-		if !strings.Contains(answer, "in "+name+" at") || !strings.Contains(answer, coordinates[name]) {
+		timestamp := time.Unix(1700000000+int64(i), 0).UTC().Format(time.RFC3339)
+		if !strings.Contains(answer, "in "+name+" at "+timestamp) || !strings.Contains(answer, coordinates[name]) {
 			t.Fatal(answer)
 		}
 	}
