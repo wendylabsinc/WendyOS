@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,11 +54,28 @@ type derivedTransform struct {
 }
 
 // derivedDecoder is one way to decode a format: the stages from the framed
-// input to pictures in system memory, and the elements they need.
+// input to pictures in system memory, and the elements they need. A hardware
+// decoder that leaves its pictures in memory of its own names the two parts
+// of its stages too: decode, up to that memory, and converter, the element
+// that brings the pictures to system memory with the caps it is told. That
+// converter scales, and is the only element that scales such a decoder's
+// pictures (convertedTo).
 type derivedDecoder struct {
-	element  string
-	stages   string
-	elements []string
+	element           string
+	stages            string
+	decode, converter string
+	elements          []string
+}
+
+// convertedTo is a hardware decoder's converter making pictures of size, with
+// the format, width and height all stated: the converter fixes nothing it is
+// not told. noSize is the converter as the decoder's stages have it, at the
+// size of the camera's frames.
+func (d derivedDecoder) convertedTo(size appconfig.CameraSize) string {
+	if size == noSize {
+		return d.converter
+	}
+	return fmt.Sprintf("%s,width=%d,height=%d", d.converter, size.Width, size.Height)
 }
 
 const h264RawWhy = "camera streams H.264 natively; raw frames are not offered"
@@ -80,7 +98,10 @@ var derivedTransforms = map[agentpb.VideoCodec]derivedTransform{
 		decoders: []derivedDecoder{
 			// videoconvert cannot read nvv4l2decoder's memory, and nvvidconv
 			// negotiates nothing unless it is told a format.
-			{element: "nvv4l2decoder", stages: "h264parse ! nvv4l2decoder ! nvvidconv ! video/x-raw,format=I420", elements: []string{"nvv4l2decoder", "nvvidconv"}},
+			// videoscale after it fails to negotiate (the caps nvvidconv is
+			// left to fix are not fixed), so nvvidconv scales.
+			{element: "nvv4l2decoder", stages: "h264parse ! nvv4l2decoder ! nvvidconv ! video/x-raw,format=I420",
+				decode: "h264parse ! nvv4l2decoder", converter: "nvvidconv ! video/x-raw,format=I420", elements: []string{"nvv4l2decoder", "nvvidconv"}},
 			{element: "v4l2h264dec", stages: "h264parse ! v4l2h264dec", elements: []string{"v4l2h264dec"}},
 			// Frame threads hold back as many pictures as there are threads.
 			{element: "avdec_h264", stages: "h264parse ! avdec_h264 thread-type=slice", elements: []string{"avdec_h264"}},
@@ -375,28 +396,33 @@ func outputFDs(shape pipelineShape) (pictures, encoded int) {
 	return pictures, encoded
 }
 
+// derivedBranch is one output of the child: pictures of size (noSize for the
+// size of the camera's frames) through queue to tail.
+type derivedBranch struct {
+	queue string
+	size  appconfig.CameraSize
+	tail  string
+}
+
 func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 	picturesFD, encodedFD := outputFDs(shape)
-	decode := "fdsrc fd=0 ! gdpdepay ! " + l.decoder.stages
-	var branches []string
+	var outputs []derivedBranch
 	next := rawTapFD
 	if shape.pixels {
-		branches = append(branches, fmt.Sprintf("%s ! %s ! gdppay ! fdsink fd=%d", rawTapQueue, l.transform.pictureStages, picturesFD))
+		outputs = append(outputs, derivedBranch{rawTapQueue, noSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", l.transform.pictureStages, picturesFD)})
 		next++
 	}
 	if shape.encode {
-		scale := ""
-		if shape.encodeSize != noSize {
-			scale = scaleStages(shape.encodeSize) + " ! "
-		}
-		branches = append(branches, fmt.Sprintf("%s ! %s%s ! gdppay ! fdsink fd=%d", leakyRawQueue, scale,
-			encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate), shape.preset), encodedFD))
+		outputs = append(outputs, derivedBranch{leakyRawQueue, shape.encodeSize, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d",
+			encoderSegment(l.encoder.element, l.encoder.hasH264Parse, keyframeIntervalFrames(l.framerate), shape.preset), encodedFD)})
 		next++
 	}
 	for _, size := range shape.scaled.list() {
-		branches = append(branches, fmt.Sprintf("%s ! %s ! %s ! gdppay ! fdsink fd=%d", rawTapQueue, scaleStages(size), l.transform.pictureStages, next))
+		outputs = append(outputs, derivedBranch{rawTapQueue, size, fmt.Sprintf("%s ! gdppay ! fdsink fd=%d", l.transform.pictureStages, next)})
 		next++
 	}
+	decode, branches := l.scaledBy(outputs)
+	decode = "fdsrc fd=0 ! gdpdepay ! " + decode
 	pipeline := decode + " ! " + strings.Join(branches, "")
 	if len(branches) > 1 {
 		pipeline = decode + " ! tee name=" + derivedTeeName
@@ -405,6 +431,61 @@ func (l *derivedLayer) pipelineArgs(shape pipelineShape) []string {
 		}
 	}
 	return append([]string{l.gstPath, "-q"}, strings.Fields(pipeline)...)
+}
+
+// scaledBy is the decoder's stages and each output's branch after them, with
+// the outputs' sizes made by whatever scales this decoder's pictures. A
+// decoder whose pictures are in system memory has videoscale on each branch
+// of another size. A hardware decoder's converter scales instead, since
+// videoscale cannot read the decoder's memory and leaves the converter caps
+// it does not fix: when every output has one size the converter after the
+// decoder makes it, and otherwise the decoder's memory is teed and each
+// branch has a converter of its own.
+func (l *derivedLayer) scaledBy(outputs []derivedBranch) (decode string, branches []string) {
+	scales := slices.ContainsFunc(outputs, func(b derivedBranch) bool { return b.size != noSize })
+	if l.decoder.converter == "" || !scales {
+		for _, b := range outputs {
+			scale := ""
+			if b.size != noSize {
+				scale = scaleStages(b.size) + " ! "
+			}
+			branches = append(branches, fmt.Sprintf("%s ! %s%s", b.queue, scale, b.tail))
+		}
+		return l.decoder.stages, branches
+	}
+	oneSize := !slices.ContainsFunc(outputs, func(b derivedBranch) bool { return b.size != outputs[0].size })
+	for _, b := range outputs {
+		if oneSize {
+			branches = append(branches, fmt.Sprintf("%s ! %s", b.queue, b.tail))
+		} else {
+			branches = append(branches, fmt.Sprintf("%s ! %s ! %s", b.queue, l.decoder.convertedTo(b.size), b.tail))
+		}
+	}
+	if oneSize {
+		return l.decoder.decode + " ! " + l.decoder.convertedTo(outputs[0].size), branches
+	}
+	return l.decoder.decode, branches
+}
+
+// derivedScalingGaveUp opens what a layer says when the pipeline it gave up
+// on made only scaled pictures: what produced nothing is the scaling with
+// this decoder, which is not to be told as a failure to decode.
+const derivedScalingGaveUp = "the pipeline that scales this camera's pictures down to "
+
+func derivedGaveUpMessage(shape pipelineShape, decoder string, starts int, cause string) string {
+	if !shape.pixels && !shape.encode && shape.scaled != "" {
+		return fmt.Sprintf("%s%s with %s produced nothing in %d starts: %s", derivedScalingGaveUp, shape.scaled, decoder, starts, cause)
+	}
+	return fmt.Sprintf("derived frame pipeline produced nothing in %d starts: %s", starts, cause)
+}
+
+// whyNoDerivedPictures is why a camera whose layer gave up with why has no
+// pictures.
+func whyNoDerivedPictures(why string) string {
+	if strings.HasPrefix(why, derivedScalingGaveUp) {
+		return why
+	}
+	return "decoding this camera's frames failed: " + why
 }
 
 func (l *derivedLayer) launch(ctx context.Context, shape pipelineShape) error {
@@ -430,7 +511,7 @@ func (l *derivedLayer) launch(ctx context.Context, shape pipelineShape) error {
 	default:
 		if l.failedStarts++; l.failedStarts >= derivedFailedStartsBeforeGivingUp {
 			return derivedLayerGaveUp{afterPublishing: l.published.Load() > 0,
-				msg: fmt.Sprintf("derived frame pipeline produced nothing in %d starts: %s", l.failedStarts, status.Convert(err).Message())}
+				msg: derivedGaveUpMessage(shape, l.decoder.element, l.failedStarts, status.Convert(err).Message())}
 		}
 	}
 	l.logger.Warn("derived frame pipeline ended; restarting it", zap.String("device", l.device),

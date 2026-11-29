@@ -522,7 +522,7 @@ func (s *VideoService) derivedLayerFor(hub derivingHub, format agentpb.VideoCode
 // pictures.
 func (s *VideoService) pictureLayerFor(hub derivingHub, path string, frames ownFrames) (layer *derivedLayer, whyNot string) {
 	if why, failed := s.derivedFailures.recent(s.cameraIdentityKey(path)); failed {
-		return nil, "decoding this camera's frames failed: " + why
+		return nil, whyNoDerivedPictures(why)
 	}
 	layer, err := s.derivedLayerFor(hub, frames.codec, path, frames.width, frames.height, frames.framerate)
 	if err != nil {

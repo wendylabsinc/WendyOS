@@ -19,6 +19,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 var (
@@ -652,6 +653,77 @@ func TestCameraSize_OlderStateFilesLoad(t *testing.T) {
 				t.Errorf("capture = %+v, want the default size with no size asked of the camera", capture)
 			}
 		})
+	}
+}
+
+// A hardware decoder leaves its pictures in memory of its own, and the
+// converter that brings them to system memory is the one element that scales
+// them, with the format, width and height all stated: no videoscale reads
+// that memory or caps the converter has not fixed. One size goes through one
+// converter; several are teed in the decoder's memory with a converter each.
+// A software decoder's pictures are scaled by videoscale as before.
+func TestCameraSize_AHardwareDecodersConverterScalesThePictures(t *testing.T) {
+	layerWith := func(elements ...string) *derivedLayer {
+		available := map[string]bool{"gdpdepay": true, "gdppay": true, "h264parse": true}
+		for _, element := range elements {
+			available[element] = true
+		}
+		layer, err := newDerivedLayer(derivedLayerConfig{logger: zap.NewNop(), format: agentpb.VideoCodec_VIDEO_CODEC_H264, gstPath: "gst-launch-1.0",
+			available: available, width: 1920, height: 1080, framerate: 30})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return layer
+	}
+	const (
+		decoded = "-q fdsrc fd=0 ! gdpdepay ! h264parse ! nvv4l2decoder"
+		convert = " ! nvvidconv ! video/x-raw,format=I420"
+		tee     = " ! tee name=derived"
+		branch  = " derived. ! " + rawTapQueue
+	)
+	pictures := func(fd int) string {
+		return fmt.Sprintf(" ! videoconvert ! video/x-raw,format=YUY2 ! gdppay ! fdsink fd=%d", fd)
+	}
+	hardware := layerWith("nvv4l2decoder", "nvvidconv", "avdec_h264")
+	for name, tc := range map[string]struct {
+		shape pipelineShape
+		want  string
+	}{
+		"scaled pictures only": {pipelineShape{scaled: "1280x720"},
+			decoded + convert + ",width=1280,height=720 ! " + rawTapQueue + pictures(rawTapFD)},
+		"unscaled and scaled pictures together": {pipelineShape{pixels: true, scaled: "1280x720"},
+			decoded + tee + branch + convert + pictures(rawTapFD) + branch + convert + ",width=1280,height=720" + pictures(rawTapFD+1)},
+		"scaled pictures of two sizes": {pipelineShape{scaled: "640x480,1280x720"},
+			decoded + tee + branch + convert + ",width=640,height=480" + pictures(rawTapFD) + branch + convert + ",width=1280,height=720" + pictures(rawTapFD+1)},
+		"unscaled pictures, as before": {pipelineShape{pixels: true}, decoded + convert + " ! " + rawTapQueue + pictures(rawTapFD)},
+	} {
+		got := strings.Join(hardware.pipelineArgs(tc.shape)[1:], " ")
+		if got != tc.want {
+			t.Errorf("%s:\ngot  %q\nwant %q", name, got, tc.want)
+		}
+		if strings.Contains(got, "videoscale") {
+			t.Errorf("%s: videoscale reads a hardware decoder's pictures: %q", name, got)
+		}
+	}
+	software := "-q fdsrc fd=0 ! gdpdepay ! h264parse ! avdec_h264 thread-type=slice ! " + rawTapQueue +
+		" ! videoscale ! video/x-raw,width=1280,height=720" + pictures(rawTapFD)
+	if got := strings.Join(layerWith("avdec_h264").pipelineArgs(pipelineShape{scaled: "1280x720"})[1:], " "); got != software {
+		t.Errorf("software decoder:\ngot  %q\nwant %q", got, software)
+	}
+
+	// A pipeline that makes only scaled pictures and produces nothing is not
+	// reported as a failure to decode: what failed is told with the size and
+	// the decoder.
+	scaling := derivedGaveUpMessage(pipelineShape{scaled: "1280x720"}, "nvv4l2decoder", 5, "exit status 1")
+	if want := "the pipeline that scales this camera's pictures down to 1280x720 with nvv4l2decoder produced nothing in 5 starts: exit status 1"; scaling != want {
+		t.Errorf("message = %q\nwant      %q", scaling, want)
+	}
+	if got := whyNoDerivedPictures(scaling); got != scaling {
+		t.Errorf("reason = %q, want the message as it is", got)
+	}
+	decoding := derivedGaveUpMessage(pipelineShape{pixels: true, scaled: "1280x720"}, "nvv4l2decoder", 5, "exit status 1")
+	if want := "decoding this camera's frames failed: derived frame pipeline produced nothing in 5 starts: exit status 1"; whyNoDerivedPictures(decoding) != want {
+		t.Errorf("reason = %q\nwant     %q", whyNoDerivedPictures(decoding), want)
 	}
 }
 
