@@ -113,6 +113,10 @@ func TestRobotToolsUseSelectedDeviceAndFixedEndpoint(t *testing.T) {
 	if err != nil || recall.IsError || captured["action"] != "recall_object" || captured["serial"] != "robot-a" || captured["query"] != "blue chair" || captured["destination"] != "Office" || captured["request_id"] != nil {
 		t.Fatal("invalid memory lookup", captured, err)
 	}
+	recall, err = s.handleRobotTool(t.Context(), callToolReq("robot_recall_object", map[string]any{"query": "chair", "room": "Kitchen", "survey": true}))
+	if err != nil || recall.IsError || captured["action"] != "recall_survey" || captured["destination"] != "Kitchen" || captured["query"] != "chair" {
+		t.Fatal("invalid survey lookup", captured, err)
+	}
 	stop, err := s.handleRobotTool(context.Background(), callToolReq("robot_command", map[string]any{"action": "stop", "serial": "robot-b", "request_id": "stop-once"}))
 	if err != nil || stop.IsError || stop.Meta == nil || stop.Meta.AdditionalFields["robot_serial"] != "robot-b" {
 		t.Fatal("explicit Stop lost its distinct target", stop, err)

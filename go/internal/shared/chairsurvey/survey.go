@@ -136,3 +136,11 @@ func (s *Survey) Result(query string) Result {
 	}
 	return r
 }
+
+// Recall identifies the scope of a saved survey even when the lookup misses.
+type Recall struct {
+	Query      string  `json:"survey_query"`
+	RoomFilter string  `json:"room_filter"`
+	Room       string  `json:"room,omitempty"`
+	Survey     *Result `json:"last_survey"`
+}

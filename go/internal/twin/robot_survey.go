@@ -23,8 +23,18 @@ func (s *Server) rememberSurvey(result chairsurvey.Result) {
 	if s.Store == nil || result.Frame == "" || result.SeenAt.IsZero() {
 		return
 	}
+	if err := s.Store.SaveSurvey(result); err != nil {
+		log.Printf("save chair survey: %v", err)
+	}
+}
+
+// SaveSurvey records a completed count in the room revision that supplied its positions.
+func (s *Store) SaveSurvey(result chairsurvey.Result) error {
+	if !chairsurvey.Supports(result.Query) || result.SeenAt.IsZero() {
+		return errors.New("invalid chair survey")
+	}
 	key := surveyKey(result.Query)
-	err := s.Store.withRoomFrame(result.Frame, func(entry *cachedRoom) error {
+	return s.withRoomFrame(result.Frame, func(entry *cachedRoom) error {
 		if prior, ok := entry.room.Surveys[key]; ok && !prior.SeenAt.Before(result.SeenAt) {
 			return nil
 		}
@@ -43,11 +53,8 @@ func (s *Server) rememberSurvey(result chairsurvey.Result) {
 			delete(r.Surveys, oldest)
 		}
 		r.Revision++
-		return s.Store.write(r)
+		return s.write(r)
 	})
-	if err != nil {
-		log.Printf("save chair survey: %v", err)
-	}
 }
 
 func (s *Server) surveyStatus(session *robotSession, state twinrobot.SiteRobotSnapshot, query string) (map[string]any, error) {
@@ -86,4 +93,27 @@ func (s *Server) surveyStatus(session *robotSession, state twinrobot.SiteRobotSn
 		out["last_session_survey"] = latest
 	}
 	return out, nil
+}
+
+// Read only completed surveys in the current revision of each saved room.
+// An unqualified lookup returns the newest survey, never a sum across rooms.
+func (s *Store) recallSurvey(query, roomName string) (chairsurvey.Recall, error) {
+	result := chairsurvey.Recall{Query: query, RoomFilter: roomName}
+	rooms, err := s.List()
+	if err != nil {
+		return result, err
+	}
+	for _, room := range rooms {
+		if room.Removed || roomName != "" && !strings.EqualFold(room.Site.Name, roomName) {
+			continue
+		}
+		survey, ok := room.Surveys[surveyKey(query)]
+		if !ok || survey.Frame != room.Site.ID+"/"+room.Site.ModelRevision || survey.SeenAt.IsZero() {
+			continue
+		}
+		if result.Survey == nil || survey.SeenAt.After(result.Survey.SeenAt) {
+			result.Survey, result.Room = &survey, room.Site.Name
+		}
+	}
+	return result, nil
 }

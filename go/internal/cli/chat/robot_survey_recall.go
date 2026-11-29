@@ -17,29 +17,45 @@ import (
 var previousCount = regexp.MustCompile(`^how many(?: (.+?))? did you (?:last )?(?:see|count|find)(?: last time| in (?:the|this) room| (?:on|in) (?:your|the) last (?:scan|survey))?$`)
 var previousPositions = regexp.MustCompile(`^(?:where did you (?:last )?(?:see|find)|where were) (.+?)(?: last time| (?:on|in) (?:your|the) last (?:scan|survey))?$`)
 
-func surveyQuestion(prompt string, memory robotSessionMemory) (query, serial string, positions, ok bool) {
+func surveyQuestion(prompt string, memory robotSessionMemory) *objectRecallQuestion {
 	text := strings.TrimRight(strings.ToLower(strings.Join(strings.Fields(prompt), " ")), "?.!")
+	text, scope, scoped := strings.Cut(text, " in ")
+	room := strings.TrimPrefix(scope, "the ")
+	switch scope {
+	case "the room", "this room", "the last scan", "your last scan", "the last survey", "your last survey":
+		room = ""
+	}
+	if scoped && (scope == "" || len(room) > 80) {
+		return nil
+	}
 	match := previousCount.FindStringSubmatch(text)
-	if match == nil {
+	positions := match == nil
+	if positions {
 		match = previousPositions.FindStringSubmatch(text)
-		positions = true
 	}
 	if match == nil {
-		return
+		return nil
 	}
 	noun := match[1]
 	if positions && noun != "them" && noun != "they" && !strings.HasSuffix(noun, "chairs") {
-		return "", "", false, false
+		return nil
 	}
-	if noun == "" || noun == "they" || noun == "them" || noun == "it" {
-		query, serial = memory.target, memory.serial
-	} else {
-		query = simplePhysicalObject(strings.TrimSuffix(noun, "s"))
-		if query == memory.target {
-			serial = memory.serial
+	query := simplePhysicalObject(strings.TrimSuffix(noun, "s"))
+	switch noun {
+	case "", "them", "they", "it":
+		query = memory.target
+		if !scoped {
+			room = memory.surveyRoom
 		}
 	}
-	return query, serial, positions, chairsurvey.Supports(query)
+	if !chairsurvey.Supports(query) {
+		return nil
+	}
+	q := &objectRecallQuestion{Query: query, Room: room, Survey: true, positions: positions}
+	if query == memory.target {
+		q.Serial = memory.serial
+	}
+	return q
 }
 
 func recalledSurveyAnswer(query, serial string, positions bool, output ToolResult) (string, error) {
@@ -107,4 +123,29 @@ func surveyCountPhrase(query string, n int, resolved bool) string {
 		return fmt.Sprintf("%d distinct %s", n, noun)
 	}
 	return fmt.Sprintf("at least %d %s", n, noun)
+}
+
+func (q objectRecallQuestion) savedSurveyAnswer(output ToolResult) (string, error) {
+	var r chairsurvey.Recall
+	invalid := errors.New("the gateway did not verify the requested saved room survey")
+	if json.Unmarshal([]byte(output.Text), &r) != nil || output.RobotSerial == "" || q.Serial != "" && q.Serial != output.RobotSerial || r.Query != q.Query || r.RoomFilter != q.Room {
+		return "", invalid
+	}
+	s := r.Survey
+	if s == nil {
+		return fmt.Sprintf("I found no saved survey for %q in %q.", q.Query, q.Room), nil
+	}
+	if r.Room == "" || !strings.EqualFold(r.Room, q.Room) || s.Frame == "" || surveyNoun(s.Query) != q.Query || s.SeenAt.IsZero() || s.Visible < 0 || s.Visible > 30 || s.Resolved && len(s.Positions) != s.Visible || !s.Resolved && len(s.Positions) != 0 {
+		return "", invalid
+	}
+	answer := fmt.Sprintf("The survey in %s at %s recorded %s.", r.Room, s.SeenAt.UTC().Format(time.RFC3339), surveyCountPhrase(q.Query, s.Visible, s.Resolved))
+	if q.positions {
+		if !s.Resolved {
+			return answer + " The sightings did not establish separate positions.", nil
+		}
+		for i, p := range s.Positions {
+			answer += fmt.Sprintf(" Chair %d was at room coordinates x %.2f m, z %.2f m.", i+1, p.X, p.Z)
+		}
+	}
+	return answer, nil
 }

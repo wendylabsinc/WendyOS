@@ -116,11 +116,12 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 	query, navigate := requestedObjectGoal(prompt)
 	roomScoped := strings.HasSuffix(strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!")), objectRoomScope)
 	location, locationSerial, locationQuestion, countScope := stationaryObject(prompt, e.robotSession)
-	recallQuery, recallSerial, recallPositions, recalling := surveyQuestion(prompt, e.robotSession)
+	survey := surveyQuestion(prompt, e.robotSession)
+	e.robotSession.surveyRoom = ""
 	locationQuestion = locationQuestion && e.allowAutomaticObjectSearch
-	recalling = recalling && e.allowSurveyRecall
+	recalling := e.allowSurveyRecall && survey != nil
 	if recalling {
-		location, locationSerial, locationQuestion = recallQuery, recallSerial, true
+		location, locationSerial, locationQuestion = survey.Query, survey.Serial, survey.Room == ""
 	}
 	if e.robotControlMode {
 		defer e.robotSession.rememberRestriction(prompt)
@@ -137,7 +138,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 		locationTool = "robot_status"
 	}
 	var recall *objectRecallQuestion
-	if !recalling && e.robotControlMode && e.allowAutomaticObjectSearch {
+	if recalling && survey.Room != "" {
+		recall = survey
+	} else if !recalling && e.robotControlMode && e.allowAutomaticObjectSearch {
 		recall = parseObjectRecall(prompt, e.robotSession)
 	}
 	var roomSurvey *robotFindWorkflow
@@ -523,6 +526,9 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 							terminalAnswer, turnErr = recall.answer(output)
 							if turnErr == nil {
 								e.robotSession.target, e.robotSession.serial = recall.Query, output.RobotSerial
+								if recall.Survey {
+									e.robotSession.surveyRoom = recall.Room
+								}
 							}
 						}
 					}
@@ -552,7 +558,7 @@ func (e *Engine) Turn(ctx context.Context, prompt string, emit func(Event), appr
 								locationTool = "robot_status"
 							}
 						case recalling:
-							terminalAnswer, turnErr = recalledSurveyAnswer(location, locationSerial, recallPositions, output)
+							terminalAnswer, turnErr = recalledSurveyAnswer(location, locationSerial, survey.positions, output)
 							if turnErr == nil {
 								e.robotSession.target, e.robotSession.serial = location, output.RobotSerial
 							}

@@ -12,9 +12,11 @@ import (
 var pastObjectQuestion = regexp.MustCompile(`^(?:where (?:did you (?:last )?see|have you seen|was)|when did you (?:last )?see|did you see|have you (?:ever )?seen|do you remember (?:seeing|where you (?:last )?saw)) (.+?)(?: in (?:the )?(.+?))?[?.!]*$`)
 
 type objectRecallQuestion struct {
-	Query  string `json:"query"`
-	Room   string `json:"room,omitempty"`
-	Serial string `json:"serial,omitempty"`
+	Survey    bool `json:"survey,omitempty"`
+	positions bool
+	Query     string `json:"query"`
+	Room      string `json:"room,omitempty"`
+	Serial    string `json:"serial,omitempty"`
 }
 
 func parseObjectRecall(prompt string, session robotSessionMemory) *objectRecallQuestion {
@@ -41,6 +43,9 @@ func parseObjectRecall(prompt string, session robotSessionMemory) *objectRecallQ
 }
 
 func (q objectRecallQuestion) answer(output ToolResult) (string, error) {
+	if q.Survey {
+		return q.savedSurveyAnswer(output)
+	}
 	var r struct {
 		Query, Description string
 		Choices            []string

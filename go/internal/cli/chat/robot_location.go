@@ -16,6 +16,7 @@ import (
 // frame, pose, object location or navigation token.
 type robotSessionMemory struct {
 	target, serial string
+	surveyRoom     string
 	restrictions   []string
 }
 

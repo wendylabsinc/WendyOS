@@ -52,6 +52,15 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		respond(w, nil, err)
 		return
 	}
+	if q.Action == "recall_survey" {
+		if s.Store == nil {
+			respond(w, nil, errors.New("saved room store unavailable"))
+			return
+		}
+		result, err := s.Store.recallSurvey(q.Query, q.Destination)
+		respond(w, result, err)
+		return
+	}
 	if q.Action == "recall_object" {
 		result, err := s.Store.recallObject(q.Serial, q.Query, q.Destination)
 		respond(w, result, err)
@@ -339,7 +348,7 @@ func validateRobotCommand(q robotCommandRequest) error {
 		return errors.New("invalid robot serial")
 	}
 	switch q.Action {
-	case "recall_object":
+	case "recall_object", "recall_survey":
 		if normalizeObject(q.Query, 160) == "" || len(q.Query) > 160 || strings.ContainsFunc(q.Query, unicode.IsControl) || len(q.Destination) > 80 || strings.ContainsFunc(q.Destination, unicode.IsControl) {
 			return errors.New("provide an object description and an optional saved room name")
 		}
