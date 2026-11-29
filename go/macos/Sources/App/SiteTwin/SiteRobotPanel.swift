@@ -496,7 +496,6 @@ final class SiteRobotMapModel: ObservableObject {
             return
         }
         guard let reading, reading.aligned else { error = "Wait for a suggested Go2 position and confirm it, or place it manually."; return }
-        guard abs(point.y-reading.floorY) < 0.15 else { error = "Choose a point on the same level floor as Go2."; return }
         destination = point
         command(move: immediate)
     }

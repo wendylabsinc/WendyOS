@@ -1,5 +1,5 @@
 // Package sitenav plans bounded Go2 journeys through observed floor cells.
-// Unknown space, holes and slopes are not traversable. Site alignment is
+// Ramp routes require continuous measured ground. Site alignment is
 // session-local, manually placed or confirmed from scan-matching candidates.
 package sitenav
 
@@ -29,6 +29,7 @@ const MaxDistance = 8.0
 type Point struct{ X, Y float64 }
 type Cell struct{ X, Y int }
 type Grid struct {
+	terrain          rampSurface
 	Floor, Obstacles map[Cell]bool
 	// Occupied voxels retain their measured footprint within the coarse grid.
 	// A blocked cell without voxel detail is a drop or a full-cell obstacle.
@@ -94,7 +95,7 @@ func (o *Observations) Departure(now time.Time) *Departure {
 // Allow missing floor beneath the body, beside a loaded foot, or within the
 // search's fixed starting area. Check hazards against the live scan.
 func (g Grid) WithDeparture(d *Departure) Grid {
-	if d == nil || !d.Position.Valid() || !finite(d.Yaw) {
+	if g.terrain != nil || d == nil || !d.Position.Valid() || !finite(d.Yaw) {
 		return g
 	}
 	floor := make(map[Cell]bool, len(g.Floor)+100)
@@ -287,7 +288,7 @@ func (g Grid) enclosedFloorShadow(start Cell, body map[Cell]bool) bool {
 // missing floor within the bounded planning area, but never removes occupied
 // cells or measured drops. It must not be used as localization evidence.
 func (g Grid) WithUnobservedFloor(origin Point) Grid {
-	if !origin.Valid() {
+	if g.terrain != nil || !origin.Valid() {
 		return g
 	}
 	floor := make(map[Cell]bool, len(g.Floor))

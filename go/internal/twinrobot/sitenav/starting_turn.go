@@ -107,7 +107,7 @@ func (g Grid) WithStanceFloor(start *StanceFloor) Grid {
 }
 
 func (g Grid) applyStanceFloor(floor map[Cell]bool, start *StanceFloor) {
-	if start == nil || len(g.Floor) == 0 || math.Abs(g.floorHeight-start.height) > .06 {
+	if g.terrain != nil || start == nil || len(g.Floor) == 0 || math.Abs(g.floorHeight-start.height) > .06 {
 		return
 	}
 	for c := range start.hidden {

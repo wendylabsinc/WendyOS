@@ -131,6 +131,7 @@ func (r *SiteRobot) confirmLocalizationCandidateLocked(matchSequence uint64, fra
 	r.alignment = c.alignment
 	r.frame = frame
 	r.floorY = c.floorY
+	r.captureAlignedFloor(time.Now())
 	r.preview = nil
 	r.localizations = nil
 	r.clearMotionFailureLocked()

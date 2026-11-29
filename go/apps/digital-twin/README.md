@@ -151,10 +151,11 @@ remembered location is a hint for the next search, never proof the object is sti
 there. Camera intrinsics are the built-in Go2 720p preset without distortion, and
 the camera height is a constant, so floor-based distances are approximate.
 
-Historical points and supported horizontal tiles are for rendering and selecting
-a destination. They never become navigation free space. Route clearance uses the
-robot's current floor and obstacle measurements. USDZ export remains available
-for captured rooms; point-only robot rooms do not masquerade as USDZ archives.
+Historical points and supported horizontal tiles let you select a destination.
+Go2 checks the route against current floor and obstacle measurements. Even in
+supervised mode, a ramp route needs measured ground across Go2's footprint.
+USDZ export remains available for captured rooms; point-only robot rooms do not
+masquerade as USDZ archives.
 
 ## Verification
 

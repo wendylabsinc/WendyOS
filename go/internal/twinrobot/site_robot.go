@@ -52,6 +52,7 @@ type SiteRobotSnapshot struct {
 	ScanReceivedUnixNanos                                  int64
 	MotionRecoveryAllowed                                  bool
 	Route                                                  []sitenav.Point // site X, -Z
+	RouteHeights                                           []float64       `json:",omitempty"` // room Y for measured ramp waypoints
 	Joints                                                 []float64
 	Hazards                                                []SiteRobotHazard
 	HazardsReady                                           bool
@@ -84,6 +85,8 @@ type SiteRobot struct {
 	alignment                       sitenav.Alignment
 	frame                           string
 	floorY                          float64
+	alignedFloor                    *float64 // odometry height at the room alignment
+	goalHeight                      *float64 // room height selected in the 3D view
 	route                           []sitenav.Point
 	routeOrigin                     sitenav.Point
 	forwardOrigin                   *sitenav.Pose
@@ -251,6 +254,7 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 	}
 	received = received.Add(-r.observed.ClockOffset)
 	previousCapture := r.observed.Pose.Captured
+	wasRamp := r.observed.Grid.HasRamp()
 	err := r.observed.Receive(topic, raw, binary, received, now)
 	if err == nil && topic == sitenav.PoseTopic {
 		r.observeApproachLocked(previousCapture)
@@ -260,12 +264,19 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 		}
 	}
 	if err == nil && topic == sitenav.CloudTopic && r.observed.Ready(now) == nil {
+		if r.frame != "" && r.alignedFloor == nil {
+			r.captureAlignedFloor(now)
+		}
 		r.recordNavigationEvidence(now)
 	}
 	if err == nil && topic == sitenav.CloudTopic && r.moving {
 		if navErr := r.observed.Ready(now); navErr != nil {
 			r.message = navErr.Error()
 			r.stopForReplanLocked()
+		} else if wasRamp && !r.observed.Grid.HasRamp() {
+			r.message = "The scan lost the measured ramp. Choose a new route."
+			r.stopLocked()
+			return
 		}
 	}
 	if err == nil && topic == sitenav.CloudTopic && !r.moving && len(r.preview) == 0 && !r.stopUnconfirmed && r.motionFailure == "" {
@@ -502,6 +513,7 @@ func (r *SiteRobot) stopLocked() error {
 		r.flushCommandFaults()
 	}()
 	r.moving = false
+	r.goalHeight = nil
 	r.strictMeasuredFloor = false
 	r.forwardOrigin = nil
 	if r.lookTurn != nil && r.lookState != 2 {
@@ -572,6 +584,13 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 		r.message = "Align Go2 again before moving farther."
 		r.stopLocked()
 		return
+	}
+	if r.goalHeight != nil {
+		if err := r.checkGoalHeight(r.goal, *r.goalHeight); err != nil {
+			r.message = err.Error()
+			r.stopLocked()
+			return
+		}
 	}
 	if p.Distance(r.goal) < .08 {
 		r.message = "Arrived"
@@ -648,19 +667,28 @@ func (r *SiteRobot) Align(sequence uint64, frame string, x, z, floor, yaw float6
 	r.alignment = sitenav.Alignment{Origin: r.observed.Pose.Position, Site: p, Rotation: yaw - r.observed.Pose.Yaw}
 	r.frame = frame
 	r.floorY = floor
+	r.captureAlignedFloor(time.Now())
 	r.preview = nil
 	r.clearMotionFailureLocked()
 	r.message = "Aligned to this site using robot odometry."
 	return nil
 }
 func (r *SiteRobot) Destination(sequence uint64, frame string, x, z float64, move bool) error {
+	return r.siteDestination(sequence, frame, x, z, nil, move)
+}
+
+func (r *SiteRobot) SurfaceDestination(sequence uint64, frame string, x, z, height float64, move bool) error {
+	return r.siteDestination(sequence, frame, x, z, &height, move)
+}
+
+func (r *SiteRobot) siteDestination(sequence uint64, frame string, x, z float64, height *float64, move bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if sequence <= r.commandSequence {
 		return errors.New("This robot order was superseded.")
 	}
 	r.commandSequence = sequence
-	return r.destinationLocked(frame, x, z, move)
+	return r.planDestinationLocked(frame, x, z, move, false, height)
 }
 
 func (r *SiteRobot) destinationLocked(frame string, x, z float64, move bool) error {
@@ -668,6 +696,24 @@ func (r *SiteRobot) destinationLocked(frame string, x, z float64, move bool) err
 }
 
 func (r *SiteRobot) destinationWithPolicyLocked(frame string, x, z float64, move, strict bool) error {
+	return r.planDestinationLocked(frame, x, z, move, strict, nil)
+}
+
+func (r *SiteRobot) checkGoalHeight(goal sitenav.Point, height float64) error {
+	if r.observed.Grid.HasRamp() {
+		z, ok := r.observed.Grid.MeasuredHeight(goal)
+		if ok && r.alignedFloor != nil && math.Abs(height-r.roomHeight(z)) < .08 {
+			return nil
+		}
+		return errors.New("Choose a destination on the measured ramp or landing.")
+	}
+	if math.Abs(height-r.roomHeight(r.observed.FloorHeight)) < .15 {
+		return nil
+	}
+	return errors.New("Choose a destination on the current floor.")
+}
+
+func (r *SiteRobot) planDestinationLocked(frame string, x, z float64, move, strict bool, height *float64) error {
 	if r.moving || r.stopUnconfirmed {
 		if err := r.stopLocked(); err != nil {
 			return err
@@ -687,6 +733,11 @@ func (r *SiteRobot) destinationWithPolicyLocked(frame string, x, z float64, move
 		return errors.New("Invalid destination.")
 	}
 	goal := r.alignment.ToRobot(p)
+	if height != nil {
+		if err := r.checkGoalHeight(goal, *height); err != nil {
+			return err
+		}
+	}
 	r.strictMeasuredFloor = strict
 	defer func() {
 		if !r.moving {
@@ -718,6 +769,7 @@ func (r *SiteRobot) destinationWithPolicyLocked(frame string, x, z float64, move
 	r.clearMotionFailureLocked()
 	r.message = "Route ready"
 	if move {
+		r.goalHeight = height
 		r.route = append([]sitenav.Point(nil), path[1:]...)
 		r.moving = true
 		r.started = time.Now()
@@ -868,7 +920,7 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 	if renew {
 		r.heartbeat = now
 	}
-	s := SiteRobotSnapshot{Frame: r.frame, Message: r.message, LastMotionFailure: r.motionFailure, Pose: sitenav.Fresh(r.observed.Pose.Received, now) && !r.closed, Aligned: r.frame != "", Moving: r.moving, FloorY: r.floorY}
+	s := SiteRobotSnapshot{Frame: r.frame, Message: r.message, LastMotionFailure: r.motionFailure, Pose: sitenav.Fresh(r.observed.Pose.Received, now) && !r.closed, Aligned: r.frame != "", Moving: r.moving, FloorY: r.roomHeight(r.observed.FloorHeight)}
 	s.Odometry, s.OdometryEpoch = r.observed.Pose, r.poseEpoch
 	s.PoseReceivedAgeMS = observationAgeMS(r.observed.Pose.Received, now)
 	s.PoseCaptureAgeMS = observationAgeMS(r.observed.Pose.Captured, now)
@@ -985,6 +1037,13 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 	}
 	for _, p := range path {
 		s.Route = append(s.Route, r.alignment.ToSite(p))
+		if r.observed.Grid.HasRamp() {
+			height := s.FloorY
+			if z, ok := r.observed.Grid.MeasuredHeight(p); ok {
+				height = r.roomHeight(z)
+			}
+			s.RouteHeights = append(s.RouteHeights, height)
+		}
 	}
 	return s
 }

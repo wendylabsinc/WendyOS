@@ -274,7 +274,13 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 	}
 	p := Point{state.Position[0], state.Position[1]}
 	height := state.Position[2]
-	if !p.Valid() || height < 0.10 || height > 0.75 {
+	stanceHeight := height
+	if o.Grid.HasRamp() && o.Ready(now) == nil {
+		if ground, ok := o.Grid.MeasuredHeight(p); ok {
+			stanceHeight -= ground
+		}
+	}
+	if !p.Valid() || stanceHeight < 0.10 || stanceHeight > 0.75 {
 		return errors.New("Go2 must be standing on level ground.")
 	}
 	yaw := math.Atan2(2*(q[0]*q[3]+q[1]*q[2]), 1-2*(q[2]*q[2]+q[3]*q[3]))
@@ -297,7 +303,7 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 // Unitree publishes an accumulated voxel map in odom. Capture timing is the
 // default. Explicit supervised arrival timing supports rounded firmware stamps,
 // without claiming to verify sensor capture age. Absent voxels are never free.
-// Only observed level floor is traversable. This supports supervised waypoint
+// Measured ramps use a local ground height. This supports supervised waypoint
 // movement; the accumulated map is not a safety-rated live obstacle sensor.
 // Wire metadata: https://docs.dimensional.org/development/large_file_management/
 func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time) error {
@@ -414,6 +420,14 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	o.FloorFault = ""
 	o.Surfaces = SurfaceCloud{}
 	floor, err := observedFloorHeight(points, o.Pose.Position)
+	terrain, steep := measuredRamp(points, o.Pose, m.Resolution)
+	if z, ok := terrain.height(o.Pose.Position); ok {
+		if err == nil && math.Abs(z-floor) > .06 {
+			terrain = nil // The two estimates disagree about the supporting surface.
+		} else {
+			floor, err = z, nil
+		}
+	}
 	if err != nil {
 		o.setGrid(Grid{})
 		o.FloorFault = err.Error()
@@ -436,7 +450,16 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	// The body top is about 10 cm above its odometry base. Follow a raised
 	// stance instead of assuming every pose has the nominal standing height.
 	top := math.Max(StandingHeight, o.Pose.Height-floor+.10)
-	g := navigationGridForBody(points, floor, top, m.Resolution)
+	g := terrainGrid(points, floor, top, m.Resolution, terrain)
+	for c, z := range steep {
+		// Ignore overhead returns. A measured steep descent is a hazard
+		// even under the supervised unobserved-floor policy.
+		if z-floor-m.Resolution/2 <= top {
+			g.Obstacles[c] = true
+			delete(g.voxels, c)
+			delete(g.Floor, c)
+		}
+	}
 	o.LocalNavigationSamples = nil
 	for _, v := range points {
 		if (Point{v.X, v.Y}).Distance(o.Pose.Position) <= 1 {
@@ -618,14 +641,7 @@ func observedFloorHeight(points []Vertex, origin Point) (float64, error) {
 			continue
 		}
 		p := center(c)
-		q := 0
-		if p.X >= origin.X {
-			q += 1
-		}
-		if p.Y >= origin.Y {
-			q += 2
-		}
-		quadrants[q]++
+		quadrants[groundQuadrant(p.X-origin.X, p.Y-origin.Y)]++
 	}
 	for _, n := range quadrants {
 		if n < 15 {
@@ -640,11 +656,23 @@ func navigationGrid(points []Vertex, floor float64) Grid {
 }
 
 func navigationGridForBody(points []Vertex, floor, bodyTop, resolution float64) Grid {
-	g := Grid{Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}, belowFloor: map[Cell]bool{}, floorHeight: floor}
+	return terrainGrid(points, floor, bodyTop, resolution, nil)
+}
+
+func terrainGrid(points []Vertex, floor, bodyTop, resolution float64, terrain rampSurface) Grid {
+	g := Grid{terrain: terrain, Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}, belowFloor: map[Cell]bool{}, floorHeight: floor}
 	lower := map[Cell]float64{}
 	for _, v := range points {
-		c, h := cell(Point{v.X, v.Y}), v.Z-floor
-		if math.Abs(h) <= .06+1e-6 {
+		p := Point{v.X, v.Y}
+		c := cell(p)
+		h := v.Z - floor
+		supported := terrain == nil
+		if terrain != nil {
+			if z, ok := terrain.height(center(c)); ok {
+				h, supported = v.Z-z, true
+			}
+		}
+		if supported && math.Abs(h) <= .06+1e-6 {
 			g.Floor[c] = true
 			delete(g.belowFloor, c)
 		} else if h < 0 && !g.Floor[c] {
@@ -710,6 +738,7 @@ func navigationGridForBody(points []Vertex, floor, bodyTop, resolution float64) 
 			}
 		}
 	}
+	terrain.blockLedges(&g)
 	return g
 }
 

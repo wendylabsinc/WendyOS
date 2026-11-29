@@ -149,6 +149,10 @@ func WDSiteRobotPoll(handle C.uint64_t) *C.WDSiteRobotState {
 		out := &unsafe.Slice(p.route, len(s.Route))[i]
 		out.x = C.double(v.X)
 		out.z = C.double(-v.Y)
+		out.y = C.double(s.FloorY)
+		if len(s.RouteHeights) == len(s.Route) {
+			out.y = C.double(s.RouteHeights[i])
+		}
 	}
 	p.joint_count = C.size_t(len(s.Joints))
 	p.joints = alloc[C.double](len(s.Joints))
