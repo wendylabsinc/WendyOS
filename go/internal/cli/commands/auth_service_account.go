@@ -108,7 +108,7 @@ func postForToken(ctx context.Context, endpoint, contentType string, body []byte
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

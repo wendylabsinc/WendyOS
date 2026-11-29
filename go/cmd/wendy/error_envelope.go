@@ -68,7 +68,7 @@ func reportFailure(stderr io.Writer, err error, executed *cobra.Command, args []
 		// through so the failure is still reported, as text.
 	}
 	text := renderError(err)
-	if id := cloudrequest.RequestID(err); id != "" {
+	if id := requestID(err); id != "" {
 		text += "\n  (request id: " + id + ")"
 	}
 	fmt.Fprintln(stderr, text)
@@ -93,7 +93,7 @@ func newErrorEnvelope(err error, class string, outcome errorOutcome, executed *c
 		Message:   message,
 		Retryable: outcome.retryable,
 		NextSteps: steps,
-		RequestID: cloudrequest.RequestID(err),
+		RequestID: requestID(err),
 	}}
 }
 
@@ -162,4 +162,13 @@ func writeErrorEnvelope(w io.Writer, env errorEnvelope) error {
 	}
 	_, err := w.Write(buf.Bytes())
 	return err
+}
+
+// requestID is the id of the failed service call behind err, for support:
+// the one err carries, else that of this command's last call if it failed.
+func requestID(err error) string {
+	if id := cloudrequest.RequestID(err); id != "" {
+		return id
+	}
+	return cloudrequest.LastFailedRequestID()
 }

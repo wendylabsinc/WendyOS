@@ -3,8 +3,12 @@ package cloudrequest
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -92,5 +96,47 @@ func TestRequestIDLeavesSuccessAlone(t *testing.T) {
 	}
 	if RequestID(status.Error(codes.Unavailable, "no id")) != "" {
 		t.Fatal("an error from no Cloud call has a request id")
+	}
+}
+
+// HTTP calls to wendy-auth and pki-core carry a lowercase UUID; a refused one
+// is remembered as the last failed call until a later call succeeds.
+func TestRequestIDTransportNotesFailedHTTPCall(t *testing.T) {
+	var got []string
+	status := http.StatusUnauthorized
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("x-correlation-id"))
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+
+	get := func(header string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+		if header != "" {
+			req.Header.Set("x-correlation-id", header)
+		}
+		resp, err := HTTPClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	get("")
+	if _, err := uuid.Parse(got[0]); err != nil || got[0] != strings.ToLower(got[0]) {
+		t.Fatalf("sent x-correlation-id %q, want a lowercase UUID", got[0])
+	}
+	if LastFailedRequestID() != got[0] {
+		t.Fatalf("LastFailedRequestID() = %q, want the refused call's %q", LastFailedRequestID(), got[0])
+	}
+	get("supplied-id")
+	if got[1] != "supplied-id" || LastFailedRequestID() != "supplied-id" {
+		t.Fatalf("supplied id: sent %q, noted %q", got[1], LastFailedRequestID())
+	}
+	status = http.StatusOK
+	get("")
+	if LastFailedRequestID() != "" {
+		t.Fatalf("a successful call left %q as the last failure", LastFailedRequestID())
 	}
 }

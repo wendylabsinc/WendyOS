@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -269,5 +271,40 @@ func TestReportFailure_CloudRequestID(t *testing.T) {
 	reportFailure(&js, fmt.Errorf("listing devices: %w", cause), nil, []string{"--json"})
 	if strings.Contains(js.String(), "request_id") {
 		t.Errorf("envelope without a request id names one: %s", js.String())
+	}
+}
+
+// A refused wendy-auth or pki-core call is worded by its call site, so its
+// error carries no id; the printer shows the last failed call's instead, and
+// nothing once a later call has succeeded.
+func TestReportFailure_HTTPRequestID(t *testing.T) {
+	code := http.StatusUnauthorized
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+	t.Cleanup(srv.Close)
+	call := func() string {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL, nil)
+		resp, err := cloudrequest.HTTPClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return cloudrequest.LastFailedRequestID()
+	}
+	failed := errors.New("token endpoint returned 401")
+
+	id := call()
+	var text strings.Builder
+	reportFailure(&text, failed, nil, []string{"--json=false"})
+	if id == "" || !strings.HasSuffix(text.String(), "\n  (request id: "+id+")\n") {
+		t.Errorf("text output does not end with the refused call's id %q: %q", id, text.String())
+	}
+
+	code = http.StatusOK
+	call()
+	text.Reset()
+	reportFailure(&text, failed, nil, []string{"--json=false"})
+	if strings.Contains(text.String(), "request id") {
+		t.Errorf("a failure after a successful call shows an id: %q", text.String())
 	}
 }

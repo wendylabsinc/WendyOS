@@ -4,15 +4,18 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"sync"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
-// Cloud never sends a request id back, but it adopts the caller's
-// x-correlation-id and logs its request line under it. So every Cloud call
-// carries one, and a failed call's error remembers it for support.
+// No Wendy service sends a request id back, but Cloud, wendy-auth and
+// pki-core adopt the caller's x-correlation-id and log the request line under
+// it. So every call to them carries one, and a failed call's id is kept for
+// support: on the gRPC error itself, and as the last failed call.
 
 // RequestIDError is a failed Cloud call and the id it was sent under. Its text
 // is the call's own, so nothing that reads err.Error() changes; the id is
@@ -29,13 +32,74 @@ func (e *RequestIDError) Unwrap() error { return e.Err }
 // it the wrapped path would replace the message with the full error text.
 func (e *RequestIDError) GRPCStatus() *status.Status { return status.Convert(e.Err) }
 
-// RequestID returns the id of the failed Cloud call in err's chain, or "".
+// RequestID returns the id of the failed gRPC call in err's chain, or "".
 func RequestID(err error) string {
 	var r *RequestIDError
 	if errors.As(err, &r) {
 		return r.ID
 	}
 	return ""
+}
+
+// LastFailedRequestID returns the id of the last service call this process
+// made if that call failed, or "". It covers HTTP calls, whose errors each
+// call site words itself, and gRPC errors flattened to text.
+func LastFailedRequestID() string {
+	lastFailed.Lock()
+	defer lastFailed.Unlock()
+	return lastFailed.id
+}
+
+// lastFailed is the id of the most recent service call if it failed; any later
+// call that succeeds clears it, since a failure followed by success was
+// handled. ponytail: one per process, which is one command; a handled failure
+// followed by a failure that is no service call (a device, a file) still shows
+// this id. Carry the id on each site's error if that misleads support.
+var lastFailed struct {
+	sync.Mutex
+	id string
+}
+
+func noteCall(id string, failed bool) {
+	lastFailed.Lock()
+	defer lastFailed.Unlock()
+	lastFailed.id = ""
+	if failed {
+		lastFailed.id = id
+	}
+}
+
+// HTTPClient is http.DefaultClient with RequestIDTransport, for calls to
+// wendy-auth and pki-core.
+var HTTPClient = &http.Client{Transport: RequestIDTransport(nil)}
+
+// RequestIDTransport sends an x-correlation-id on every request through base
+// (http.DefaultTransport when nil), adopting one the request or its context
+// already has, and notes the id when the request fails or answers 400 or
+// above. Responses and errors pass through unchanged.
+func RequestIDTransport(base http.RoundTripper) http.RoundTripper {
+	return requestIDTransport{base}
+}
+
+type requestIDTransport struct{ base http.RoundTripper }
+
+func (t requestIDTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	id := req.Header.Get("x-correlation-id")
+	if id == "" {
+		var err error
+		if id, err = CorrelationID(req.Context()); err != nil {
+			return nil, err
+		}
+		req = req.Clone(req.Context())
+		req.Header.Set("x-correlation-id", id)
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport // read per call, like http.DefaultClient
+	}
+	resp, err := base.RoundTrip(req)
+	noteCall(id, err != nil || resp.StatusCode >= 400)
+	return resp, err
 }
 
 // RequestIDDialOptions sends an x-correlation-id on every call of a Cloud
@@ -49,7 +113,9 @@ func RequestIDDialOptions() []grpc.DialOption {
 			if err != nil {
 				return err
 			}
-			if err := invoker(ctx, method, req, reply, cc, opts...); err != nil {
+			err = invoker(ctx, method, req, reply, cc, opts...)
+			noteCall(id, err != nil)
+			if err != nil {
 				return &RequestIDError{Err: err, ID: id}
 			}
 			return nil
@@ -60,6 +126,7 @@ func RequestIDDialOptions() []grpc.DialOption {
 				return nil, err
 			}
 			stream, err := streamer(ctx, desc, cc, method, opts...)
+			noteCall(id, err != nil)
 			if err != nil {
 				return nil, &RequestIDError{Err: err, ID: id}
 			}
@@ -77,6 +144,7 @@ type requestIDStream struct {
 func (s *requestIDStream) RecvMsg(m any) error {
 	err := s.ClientStream.RecvMsg(m)
 	if err != nil && err != io.EOF {
+		noteCall(s.id, true)
 		return &RequestIDError{Err: err, ID: s.id}
 	}
 	return err

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -266,7 +267,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	// key, token cnf.jkt, and the proof's embedded JWK.
 	hooks.print(tui.InfoMessage("Requesting an operator certificate from pki-core..."))
 	certInfo, err := requestPKIIdentityCertificate(
-		ctx, http.DefaultClient, opts.IdentityEndpoint, privateKeyPEM, key,
+		ctx, cloudrequest.HTTPClient, opts.IdentityEndpoint, privateKeyPEM, key,
 		identityToken.AccessToken, "", subject,
 	)
 	if err != nil {
@@ -582,7 +583,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 		}
 	}
 	certInfo, err := requestPKIIdentityCertificate(
-		ctx, http.DefaultClient, identityEndpoint, csrKeyPEM, key,
+		ctx, cloudrequest.HTTPClient, identityEndpoint, csrKeyPEM, key,
 		identityToken.AccessToken, expectedTenant, subject,
 	)
 	if err != nil {

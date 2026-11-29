@@ -3,14 +3,18 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type fakeCloudAssetServer struct {
@@ -721,5 +725,18 @@ func TestMCPCloudContextIdentityHeadersOnlyForLegacy(t *testing.T) {
 				t.Errorf("principal %q: %s = %q, want %q", tc.principal, key, got, tc.want)
 			}
 		}
+	}
+}
+
+// A failed Cloud call's tool error names its request id; an error from no
+// Cloud call names none.
+func TestCloudErrResult_NamesRequestID(t *testing.T) {
+	cause := status.Error(codes.PermissionDenied, "not a member")
+	sc := structuredMap(t, cloudErrResult(fmt.Errorf("listing devices: %w", &cloudrequest.RequestIDError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})))
+	if msg := sc["message"].(string); !strings.HasSuffix(msg, " (request id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)") {
+		t.Fatalf("message = %q, want it to end with the request id", msg)
+	}
+	if msg := structuredMap(t, cloudErrResult(cause))["message"].(string); strings.Contains(msg, "request id") {
+		t.Fatalf("message without a request id names one: %q", msg)
 	}
 }

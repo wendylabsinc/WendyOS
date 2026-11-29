@@ -99,7 +99,7 @@ func discoverOIDCIssuer(ctx context.Context, authBase, email string) (string, er
 		return "", fmt.Errorf("building realm discovery request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("discovering organization: %w", err)
 	}
@@ -231,7 +231,7 @@ func discoverOIDC(ctx context.Context, issuer string) (*oidcProviderMetadata, er
 	if err != nil {
 		return nil, fmt.Errorf("building discovery request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching %s: %w", discoveryURL, err)
 	}
@@ -436,7 +436,7 @@ func exchangeDPoPToken(
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("DPoP", proof)
-		return http.DefaultClient.Do(req)
+		return cloudrequest.HTTPClient.Do(req)
 	}
 
 	resp, err := doRequest("")
