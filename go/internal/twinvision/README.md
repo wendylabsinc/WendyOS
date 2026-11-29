@@ -29,8 +29,8 @@ fit, a matching stored estimate, and a focal-length search, in that order.
 Estimated results remain assumed through verification and persistence.
 
 `solver.go` owns validation and native transport. `native/SiteLocalization.cpp`
-is the only solver source. Apple source files forward to it for scan-map capture,
-onboard-camera matching, and screen-based lens calibration. The worker and Apple
+is the only solver source. Apple source files forward to it for scan-map capture
+and screen-based lens calibration. The worker and Apple
 builds consume `native/opencv.lock`. The shared native tests run during Linux
 worker builds and through `macos/Scripts/test-localization.sh` on Apple. The
 `Digital twin parity` workflow checks both Linux architectures, Apple, and the
@@ -51,11 +51,7 @@ the room revision before passing a body-pose hint to LiDAR fusion. A camera
 failure leaves the bounded LiDAR search available and remains in its diagnostic
 receipt. Camera evidence alone never confirms alignment.
 
-This is not full desktop parity. Chat uses the native Go2 lens preset as an
-estimate; measured profiles stored only on macOS are not imported. Desktop
-geometry interpretation and its visual-reference filtering also remain client
-work. LiDAR registration, reference persistence, bounded turning and motion
-guards use the shared Linux service.
+Apple viewers use `match-room` for stationary localization and `search-room` for discovery on `POST /v1/robot`. They contribute geometry when requested and answer a `search-poll` camera demand with `room-camera-frame` and the matching local lens measurement, when available. Chat uses the native Go2 preset.
 
 Robot diagnostics should call `POST /v1/robot` with
 `{"Operation":"observe","Serial":"..."}`. This reads the existing observation

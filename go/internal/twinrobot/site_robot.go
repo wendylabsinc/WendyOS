@@ -5,6 +5,7 @@ import (
 	"errors"
 	"google.golang.org/grpc"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,8 +60,9 @@ type SiteRobotSnapshot struct {
 }
 
 type SiteRobotHazard struct {
-	X, Z, Size, Yaw float64
-	Drop            bool
+	HeightAboveFloorMetres float64 `json:",omitempty"`
+	X, Z, Size, Yaw        float64
+	Drop                   bool
 }
 
 // Each handle is bound to one authenticated device session and robot serial.
@@ -719,7 +721,7 @@ func (r *SiteRobot) planDestinationLocked(frame string, x, z float64, move, stri
 			return err
 		}
 	}
-	if r.closed || r.ctx.Err() != nil || frame == "" || r.frame != frame {
+	if r.closed || r.ctx.Err() != nil || frame == "" || !strings.EqualFold(r.frame, frame) {
 		return errors.New("Align Go2 with this site first.")
 	}
 	if time.Since(r.heartbeat) > 600*time.Millisecond {
@@ -998,7 +1000,7 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 		if s.HazardsReady {
 			for _, h := range r.observed.Grid.HazardFootprints() {
 				p := r.alignment.ToSite(h.Position)
-				s.Hazards = append(s.Hazards, SiteRobotHazard{X: p.X, Z: -p.Y, Size: h.Size, Yaw: r.alignment.Rotation, Drop: h.Drop})
+				s.Hazards = append(s.Hazards, SiteRobotHazard{X: p.X, Z: -p.Y, Size: h.Size, Yaw: r.alignment.Rotation, Drop: h.Drop, HeightAboveFloorMetres: h.HeightAboveFloorMetres})
 			}
 		}
 		s.Ready = s.Aligned && !r.closed && !r.stopUnconfirmed

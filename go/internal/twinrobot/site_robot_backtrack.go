@@ -166,7 +166,7 @@ func (o *LocalizationSearchOwner) ObjectSearchBacktrack(logical uint64) error {
 	if departure != nil {
 		departure.SearchStart = o.startFloor
 	}
-	grid := r.observed.Grid.WithDeparture(departure)
+	grid := r.observed.DepartureGrid(departure)
 	s, c := math.Sincos(p.Yaw)
 	var target sitenav.Point
 	// Stop at the first sampled point with room to turn, or at the measured

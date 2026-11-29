@@ -5,12 +5,23 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 	"io"
 	"net/http"
 )
 
 // Request carries intent. Planning, freshness checks and movement stay on Linux.
+type RoomCameraSample struct {
+	AfterDemandMS float64
+	Frame         twinvision.Frame
+	MeasuredLens  []float64
+}
+
 type Request struct {
+	CameraSample            *RoomCameraSample `json:",omitempty"`
+	CameraAvailable         bool              `json:",omitempty"`
+	Explore                 bool              `json:",omitempty"`
+	ExcludedLandmarks       *[]int            `json:",omitempty"`
 	Operation               string
 	Handle                  string
 	Serial                  string
@@ -52,6 +63,9 @@ type FindStatus struct {
 	BarkFailure       string
 }
 type Response struct {
+	NeedsGeometry bool   `json:",omitempty"`
+	CameraDemand  uint64 `json:",omitempty"`
+	CameraMessage string `json:",omitempty"`
 	Find          FindStatus
 	SearchState   string
 	SearchMessage string

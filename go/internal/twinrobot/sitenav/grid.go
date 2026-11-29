@@ -33,10 +33,12 @@ type Grid struct {
 	Floor, Obstacles map[Cell]bool
 	// Occupied voxels retain their measured footprint within the coarse grid.
 	// A blocked cell without voxel detail is a drop or a full-cell obstacle.
-	voxels       map[Cell][]obstacleVoxel
-	belowFloor   map[Cell]bool // lower returns without level floor above them
-	stoppingRoom bool
-	floorHeight  float64
+	voxels        map[Cell][]obstacleVoxel
+	returnHeights map[obstacleVoxel]float64 // highest blocking return above local ground
+	dropHeights   map[Cell]float64          // signed, where a lower surface was measured
+	belowFloor    map[Cell]bool             // lower returns without level floor above them
+	stoppingRoom  bool
+	floorHeight   float64
 }
 
 // ObservedClearFloor returns measured cells only. Call on the original scan,
@@ -315,8 +317,9 @@ func (g Grid) PoseClearanceError(p Point, yaw float64, subject string) error {
 		return errors.New("Invalid map pose.")
 	}
 	missing, blocked := false, false
+	var evidence ClearanceCells
 	g.sweptCells(p, p, yaw, 0, func(c Cell) bool {
-		blocked = blocked || g.obstacleOverlaps(c, p, p, yaw, 0)
+		blocked = blocked || g.obstacleOverlaps(c, p, p, yaw, 0, &evidence)
 		missing = missing || !g.Floor[c]
 		return true
 	})
@@ -389,7 +392,7 @@ func (g Grid) SweepWithMargin(a, b Point, yaw, margin float64) bool {
 	if !finite(margin) || margin < 0 || margin > 1 {
 		return false
 	}
-	return g.sweptCells(a, b, yaw, margin, func(c Cell) bool { return g.Floor[c] && !g.obstacleOverlaps(c, a, b, yaw, margin) })
+	return g.sweptCells(a, b, yaw, margin, func(c Cell) bool { return g.Floor[c] && !g.obstacleOverlaps(c, a, b, yaw, margin, nil) })
 }
 
 // CheckTranslation checks obstacles throughout the padded sweep. A straight
@@ -406,11 +409,8 @@ func (g Grid) CheckTranslationCells(a, b Point, yaw, margin float64, requiresFlo
 	blocked := false
 	distance := math.Inf(1)
 	valid := g.sweptCells(a, b, yaw, margin, func(c Cell) bool {
-		if !blocked && g.obstacleOverlaps(c, a, b, yaw, margin) {
+		if !blocked && g.obstacleOverlaps(c, a, b, yaw, margin, evidence) {
 			blocked = true
-			if evidence != nil {
-				evidence.Occupied = &c
-			}
 		}
 		if !g.Floor[c] {
 			p := center(c)
@@ -454,13 +454,10 @@ func (g Grid) CheckTurnCells(p Point, from, to, margin float64, evidence *Cleara
 	}
 	return g.turnCellsAtMargin(p, from, to, margin, func(c Cell, yaw, padding float64) bool {
 		floor := g.Floor[c]
-		occupied := g.obstacleOverlaps(c, p, p, yaw, padding)
+		occupied := g.obstacleOverlaps(c, p, p, yaw, padding, evidence)
 		if evidence != nil {
 			if !floor {
 				evidence.MissingFloor = &c
-			}
-			if occupied {
-				evidence.Occupied = &c
 			}
 		}
 		return floor && !occupied
@@ -551,7 +548,7 @@ func (g Grid) planningSweep(a, b Point, heading float64) bool {
 	end := g.stoppingEnd(a, b)
 	return g.stoppingSweeps(heading, func(yaw, padding float64) bool {
 		return g.sweptCells(a, end, yaw, padding, func(c Cell) bool {
-			return g.Floor[c] && !g.obstacleOverlaps(c, a, end, yaw, padding)
+			return g.Floor[c] && !g.obstacleOverlaps(c, a, end, yaw, padding, nil)
 		})
 	})
 }

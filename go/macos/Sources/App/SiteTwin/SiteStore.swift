@@ -411,6 +411,27 @@ public actor SiteStore {
         )
     }
 
+    static func roomName(_ input: String) -> String? {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 200, name.utf8.count <= 800 else { return nil }
+        return name
+    }
+
+    func renameRoom(id: UUID, to input: String) async throws -> StoredSite {
+        guard let name = Self.roomName(input) else { throw SiteError.invalidSite }
+        if endpoint != nil {
+            guard let room = remoteRooms[id], !room.removed else { throw SiteError.missingSite }
+            var site = room.site
+            site.name = name
+            // A revision-checked metadata update keeps the gateway's existing scan assets.
+            return try await putRemote(RemoteRoom(site: site, revision: room.revision, removed: false))
+        }
+        var stored = try read(id: id, folder: folder(id))
+        stored.site.name = name
+        try await save(stored.site)
+        return stored
+    }
+
     public func archive(id: UUID) async throws -> SiteArchive {
         if endpoint != nil {
             _ = try await remoteLoad(id)

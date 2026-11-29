@@ -96,7 +96,7 @@ func ExtractSurfaces(points []Vertex, floor float64) SurfaceCloud {
 	// interpreted as a filled box or as navigation free space beneath a desk.
 	tops := map[Cell]float64{}
 	for _, v := range points {
-		if v.Z < floor+.35 || v.Z > floor+1.6 {
+		if v.Z < floor+.35 {
 			continue
 		}
 		k := cell(Point{v.X, v.Y})
@@ -105,15 +105,7 @@ func ExtractSurfaces(points []Vertex, floor float64) SurfaceCloud {
 		}
 	}
 	for k, z := range tops {
-		neighbors := 0
-		for dy := -2; dy <= 2; dy++ {
-			for dx := -2; dx <= 2; dx++ {
-				if other, ok := tops[Cell{k.X + dx, k.Y + dy}]; ok && math.Abs(other-z) < .035 {
-					neighbors++
-				}
-			}
-		}
-		if neighbors < 20 {
+		if z > floor+1.6 || !levelPatch(tops, k, z) {
 			continue
 		}
 		p := center(k)
@@ -154,6 +146,33 @@ func ExtractSurfaces(points []Vertex, floor float64) SurfaceCloud {
 		}
 	}
 	return result
+}
+
+// A sparse top must have measured width in both horizontal directions. A strip
+// along a cabinet front or the top of a wall cannot supply a tabletop patch.
+func levelPatch(tops map[Cell]float64, k Cell, height float64) bool {
+	var n, x, y, xx, xy, yy float64
+	for dy := -2; dy <= 2; dy++ {
+		for dx := -2; dx <= 2; dx++ {
+			z, ok := tops[Cell{k.X + dx, k.Y + dy}]
+			if !ok || math.Abs(z-height) > .055 {
+				continue
+			}
+			n++
+			x += float64(dx)
+			y += float64(dy)
+			xx += float64(dx * dx)
+			xy += float64(dx * dy)
+			yy += float64(dy * dy)
+		}
+	}
+	if n < 8 {
+		return false
+	}
+	xx, xy, yy = xx/n-x*x/(n*n), xy/n-x*y/(n*n), yy/n-y*y/(n*n)
+	// The smaller covariance eigenvalue measures spread across the narrow
+	// axis regardless of how the object is rotated in the occupancy grid.
+	return (xx+yy-math.Hypot(xx-yy, 2*xy))/2 >= .6
 }
 
 func sortPoints(points []Point) {

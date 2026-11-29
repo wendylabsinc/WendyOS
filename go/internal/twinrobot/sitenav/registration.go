@@ -40,13 +40,20 @@ type RegistrationFit struct {
 type LayeredRoom struct {
 	Base           RoomMap
 	Walls, Objects []RoomMap
-	Tops           []Triangle
+	tops           furnitureTops
 }
 
 func NewLayeredRoom(architecture, furniture []Triangle) (LayeredRoom, error) {
 	base, err := RoomFromMesh(architecture)
 	if err != nil {
 		return LayeredRoom{}, err
+	}
+	for _, t := range furniture {
+		for _, p := range t {
+			if !finite(p.X) || !finite(p.Y) || !finite(p.Z) || max(math.Abs(p.X), math.Abs(p.Y), math.Abs(p.Z)) > 1000 {
+				return LayeredRoom{}, errors.New("Invalid room coordinates.")
+			}
+		}
 	}
 	model := LayeredRoom{Base: base}
 	var floors []Triangle
@@ -71,7 +78,7 @@ func NewLayeredRoom(architecture, furniture []Triangle) (LayeredRoom, error) {
 	for _, t := range furniture {
 		_, up := triangleArea(t)
 		if up > .95 && (t[0].Y+t[1].Y+t[2].Y)/3 > base.FloorY+.3 {
-			model.Tops = append(model.Tops, t)
+			model.tops.add(t)
 		}
 	}
 	return model, nil
@@ -82,24 +89,6 @@ func heightBand(z float64) int {
 	for i := range surfaceHeights {
 		if math.Abs(surfaceHeights[i]-z) < math.Abs(surfaceHeights[best]-z) {
 			best = i
-		}
-	}
-	return best
-}
-
-func topDistance(p Vertex, triangles []Triangle) float64 {
-	best := .0625
-	q := Point{p.X, p.Y}
-	for _, t := range triangles {
-		h := (t[0].Y + t[1].Y + t[2].Y) / 3
-		if math.Abs(p.Z-h) > .2 {
-			continue
-		}
-		a, b, c := Point{t[0].X, -t[0].Z}, Point{t[1].X, -t[1].Z}, Point{t[2].X, -t[2].Z}
-		cross := func(a, b Point) float64 { return (b.X-a.X)*(q.Y-a.Y) - (b.Y-a.Y)*(q.X-a.X) }
-		u, v, w := cross(a, b), cross(b, c), cross(c, a)
-		if (u >= 0 && v >= 0 && w >= 0) || (u <= 0 && v <= 0 && w <= 0) {
-			best = math.Min(best, (p.Z-h)*(p.Z-h))
 		}
 	}
 	return best
@@ -177,15 +166,22 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 		walls, objects *RoomMap
 	}
 	var prepared [900]preparedSurface
+	horizontalCount := 0
 	for i, sample := range scan {
 		p := &prepared[i]
 		p.x, p.y = sample.Position.X-input.Pose.Position.X, sample.Position.Y-input.Pose.Position.Y
 		p.z = model.Base.FloorY + sample.Position.Z - input.Cloud.Floor
-		if !sample.Horizontal {
+		if sample.Horizontal {
+			horizontalCount++
+		} else {
 			band := heightBand(sample.Position.Z - input.Cloud.Floor)
 			p.walls, p.objects = &model.Walls[band], &model.Objects[band]
 		}
 	}
+	// Many horizontal returns can come from seats and other unmapped objects.
+	// Bound their share of the point residual independently of the trial pose.
+	horizontalWeight := math.Min(.2, .1*float64(max(1, len(scan)-horizontalCount))/float64(max(1, horizontalCount)))
+	patches := furniturePatches(scan, input.Pose, model.Base.FloorY-input.Cloud.Floor)
 	evaluate := func(c PoseCandidate, stride int, details bool) RegistrationFit {
 		out := RegistrationFit{Pose: c}
 		if !model.Base.onFloor(c.Position) {
@@ -204,7 +200,7 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 		}
 		groups := map[[3]int]*group{}
 		cost, total, weight, inliers := 0., 0., 0., 0.
-		stableReferences := 0
+		referenceWeight := 0.0
 		if details {
 			out.Classes = make([]int, len(scan))
 		}
@@ -215,12 +211,11 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 			direction := Point{cs*sample.Direction.X - sn*sample.Direction.Y, sn*sample.Direction.X + cs*sample.Direction.Y}
 			d, kind := .0625, 0
 			residual := .36
-			referenceStable := false
 			var matched wallSurface
 			sampleWeight := 1.
 			if sample.Horizontal {
-				sampleWeight = .2
-				td := topDistance(q, model.Tops)
+				sampleWeight = horizontalWeight
+				td := model.tops.distance(q)
 				residual = td
 				if td < .04 {
 					d = .025 + .4*td
@@ -252,15 +247,6 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 					}
 				}
 			}
-			if len(reference.points) > 0 {
-				rd, stable := reference.distance(q, direction, sample.Horizontal)
-				residual = math.Min(residual, rd)
-				if rd < .04 && .012+.7*rd < d {
-					d = .012 + .7*rd
-					kind = 3
-					referenceStable = stable
-				}
-			}
 			cost += sampleWeight * d
 			total += sampleWeight * residual
 			weight += sampleWeight
@@ -272,36 +258,32 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 				if kind == 2 {
 					out.Furniture++
 				}
-				if kind == 3 {
+			}
+			// A saved scan inherits the pose used to store it. It can rank
+			// model fits, but matching it again cannot add measured support
+			// for the pose that generated it.
+			if details && kind == 0 && len(reference.points) > 0 {
+				rd, _ := reference.distance(q, direction, sample.Horizontal)
+				if rd < .04 {
+					kind = 3
 					out.Reference++
-					if referenceStable {
-						stableReferences++
-					}
+					referenceWeight += sampleWeight
 				}
 			}
 			if details {
 				out.Classes[i] = kind
 			}
-			if details && !sample.Horizontal && kind != 0 {
-				// Saved surfaces use their measured direction and offset. Model walls
-				// use their actual plane, keeping furniture and architecture distinct.
-				if kind == 3 {
-					matched = wallSurface{direction: direction, offset: -direction.Y*q.X + direction.X*q.Y}
-				}
+			if details && !sample.Horizontal && (kind == 1 || kind == 2) {
 				angle := math.Atan2(matched.direction.Y, matched.direction.X)
 				offset := matched.offset
 				if angle < 0 {
 					angle += math.Pi
 					offset = -offset
 				}
-				groupKind := kind
-				if kind == 3 && referenceStable {
-					groupKind = 4
-				}
-				k := [3]int{groupKind, int(math.Round(angle / (math.Pi / 18))), int(math.Round(offset / .15))}
+				k := [3]int{kind, int(math.Round(angle / (math.Pi / 18))), int(math.Round(offset / .15))}
 				g := groups[k]
 				if g == nil {
-					g = &group{direction: matched.direction, offset: matched.offset, architecture: kind == 1 || referenceStable, columns: map[Cell]bool{}}
+					g = &group{direction: matched.direction, offset: matched.offset, architecture: kind == 1, columns: map[Cell]bool{}}
 					groups[k] = g
 				}
 				ck := cell(Point{q.X, q.Y})
@@ -333,6 +315,15 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 			cost += .018 * math.Min(4, distance*distance/(.4*.4)+angle*angle/(.2*.2))
 			visualAgrees = distance < .6 && angle < .3
 		}
+		structuralCost := cost
+		first, second := model.patchAgreement(patches, c.Position, cs, sn)
+		if len(patches) > 0 {
+			// Rank complete patches independently of point density. The penalty
+			// also separates furniture matches in geometrically identical rooms.
+			cost = cost*(1-.32*first*first-.16*second*second) + .008*(1-first*first)
+		}
+		// Keep the entire reference preference below the competing-pose margin.
+		cost -= .001 * referenceWeight / weight
 		out.Pose.cost = cost
 		out.Cost = cost
 		if details {
@@ -356,14 +347,38 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 					}
 				}
 			}
-			// At least one architectural surface anchors furniture. A registered
-			// robot map may supply that anchor only with a broad measured match.
-			anchored := architecture && (out.Architecture >= 12 || stableReferences >= 12)
+			// Independently observed architecture anchors furniture and saved scans.
+			anchored := architecture && out.Architecture >= 12
 			// A well-fitting parallel-wall explanation remains a competing pose,
 			// even though it cannot establish position by itself. Discarding it
 			// would let a worse corner match appear uniquely determined.
-			out.Plausible = anchored && out.Directions >= 1 && out.Pose.Coverage >= .5 && cost < .045 && out.Pose.floorConflict <= .05
-			out.Valid = out.Plausible && (out.Directions >= 2 || visualAgrees)
+			wallFit := anchored && out.Directions >= 1 && structuralCost < .045 && out.Pose.floorConflict <= .05
+			topConstrainsPosition := false
+			if wallFit && first >= .8 {
+				for _, g := range supported {
+					if !g.architecture {
+						continue
+					}
+					// A wall fixes heading and cross-wall position. To resolve the
+					// remaining translation, the same measured patches must lose
+					// support when slid along the wall in either direction.
+					if model.constrainsAlongWall(patches, c.Position, g.direction, cs, sn, first+.5*second) {
+						topConstrainsPosition = true
+						break
+					}
+				}
+			}
+			// Distinct tabletop edges can corroborate a partially occluded wall.
+			coverage := out.Pose.Coverage
+			if topConstrainsPosition {
+				// Compare two independent measurements: individual surfaces and
+				// coverage of a spatially constraining patch. Furniture accounts
+				// for at most one fifth of this acceptance score.
+				coverage = .8*coverage + .2*first
+			}
+			coverageOK := coverage >= .5
+			out.Plausible = wallFit && coverageOK
+			out.Valid = out.Plausible && (out.Directions >= 2 || visualAgrees || topConstrainsPosition)
 			// A door-sized plane can supply the only cross-wall direction and
 			// make a shifted corner look convincing. Test loss of each supported
 			// plane; fragile geometry needs independent camera or view evidence.
@@ -385,19 +400,19 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 				}
 				robust = robust && independentDirections
 			}
-			out.NeedsCorroboration = !robust && !visualAgrees
+			out.NeedsCorroboration = !robust && !visualAgrees && !topConstrainsPosition
 			switch {
 			case out.Directions == 0:
 				out.Rejection = "Matched surface points do not span a reliable wall direction."
 			case !anchored:
 				out.Rejection = "No sufficiently broad architectural wall match anchors this position."
-			case out.Directions < 2 && !visualAgrees:
-				out.Rejection = "Only parallel surface directions match. A second direction or a verified camera match is needed."
+			case out.Directions < 2 && !visualAgrees && !topConstrainsPosition:
+				out.Rejection = "Only parallel surface directions match. This view still fits several positions along the wall."
 			case out.Pose.floorConflict > .05:
 				out.Rejection = "This alignment places observed clear floor across room walls."
-			case out.Pose.Coverage < .5:
+			case !coverageOK:
 				out.Rejection = "Too few observed surfaces match this room position."
-			case cost >= .045:
+			case structuralCost >= .045:
 				out.Rejection = "The alignment error is too large for the observed surfaces and available camera evidence."
 			}
 		}
@@ -431,7 +446,7 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 			continue
 		}
 		for _, other := range results {
-			if other.Furniture == 0 || other.Architecture >= 12 || other.Reference >= 12 || other.Pose.Coverage < math.Max(.8, fit.Pose.Coverage-.05) || other.Pose.RMS > fit.Pose.RMS+.03 {
+			if other.Furniture == 0 || other.Architecture >= 12 || other.Pose.Coverage < math.Max(.8, fit.Pose.Coverage-.05) || other.Pose.RMS > fit.Pose.RMS+.03 {
 				continue
 			}
 			if compatiblePose(fit.Pose, other.Pose) {

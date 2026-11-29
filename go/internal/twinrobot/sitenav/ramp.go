@@ -6,6 +6,9 @@ import "math"
 // they are not specifications for the robot's gait.
 const maxRampGrade = .12
 
+// Compare measured ground elevations in metres, allowing for rounding at 5 cm.
+const maxFloorBump = .05 + 1e-6
+
 type rampPatch struct {
 	blockedX, blockedY bool    // measured discontinuity along the positive edge
 	z, dx, dy          float64 // height at patch centre, rise per metre along X and Y
@@ -97,7 +100,7 @@ func (s *patchSamples) fit() (rampPatch, bool) {
 			continue
 		}
 		predicted := p.z + p.dx*(float64(i%10)-4.5)*CellSize + p.dy*(float64(i/10)-4.5)*CellSize
-		if math.Abs(s.top[i]-predicted) > .032 {
+		if math.Abs(s.top[i]-predicted) > maxFloorBump {
 			return rampPatch{}, false
 		}
 	}
@@ -111,7 +114,7 @@ func (s rampSurface) connectedEdge(key, next Cell, samples map[Cell]*patchSample
 	dx, dy := float64(next.X-key.X), float64(next.Y-key.Y)
 	for _, end := range []float64{-.5, .5} {
 		at := Point{float64(key.X) + .5 + dx*.5 + dy*end, float64(key.Y) + .5 + dy*.5 + dx*end}
-		if math.Abs(p.height(key, at)-other.height(next, at)) > .032 {
+		if math.Abs(p.height(key, at)-other.height(next, at)) > maxFloorBump {
 			return false
 		}
 	}

@@ -457,6 +457,20 @@ private actor CachedRoomServer {
     func fetch(_ request: URLRequest) throws -> (Data, URLResponse) {
         let url = request.url!
         paths.append(url.path)
+        if request.httpMethod == "PUT" {
+            struct Update: Decodable { var site: Site; var revision: UInt64; var removed: Bool }
+            let data = try #require(request.httpBody)
+            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(Set(fields.keys) == ["site", "revision", "removed"])
+            let update = try JSONDecoder().decode(Update.self, from: data)
+            #expect(url.lastPathComponent == room.site.id.uuidString.lowercased())
+            guard update.revision == room.revision else {
+                return (Data(), HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+            }
+            room.site = update.site
+            room.removed = update.removed
+            room.revision += 1
+        }
         var response = room
         if url.path.hasSuffix("/state") { response.model = nil; response.visualMap = nil }
         return (try JSONEncoder().encode(response), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -518,4 +532,29 @@ private actor CachedRoomServer {
     #expect(changed.modelURL != first.modelURL)
     #expect(changed.site.modelRevision != site.modelRevision)
     _ = try SiteVisualMap.read(changed.visualMapURL!, revision: changed.site.modelRevision, model: Data(contentsOf: changed.modelURL))
+}
+
+@Test func renameRoomPreservesScanAndConcurrentEdits() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var site = Site(name: "Scan", cameras: [SiteCamera(gatewayID: "gateway", sourceID: "door", name: "Door")])
+    let server = CachedRoomServer(site: site)
+    let store = SiteStore(directory: directory, endpoint: URL(string: "http://localhost")!,
+                          fetch: { try await server.fetch($0) })
+    let original = try await store.load(id: site.id)
+    for name in ["   ", String(repeating: "a", count: 201)] {
+        await #expect(throws: SiteError.self) { try await store.renameRoom(id: site.id, to: name) }
+    }
+    await server.updateObservations()
+    await #expect(throws: WendyError.self) { try await store.renameRoom(id: site.id, to: "Stale edit") }
+    let refreshed = try await store.load(id: site.id)
+    #expect(refreshed.site.name == "Scan")
+    let renamed = try await store.renameRoom(id: site.id, to: "  Workshop  ")
+    site.name = "Workshop"
+    #expect(renamed.site == site)
+    #expect(renamed.points == refreshed.points)
+    #expect(renamed.revision == refreshed.revision + 1)
+    #expect(renamed.modelURL == original.modelURL)
+    #expect(renamed.visualMapURL == original.visualMapURL)
+    #expect(try await store.load(id: site.id).site == site)
 }

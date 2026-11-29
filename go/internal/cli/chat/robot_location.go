@@ -14,8 +14,39 @@ import (
 // Keep conversational identity and operator constraints, never a previous
 // frame, pose, object location or navigation token.
 type robotSessionMemory struct {
-	target, serial string
-	restrictions   []string
+	target, serial  string
+	localizedSerial string
+	restrictions    []string
+}
+
+func (m *robotSessionMemory) observe(call ToolCall, output ToolResult) {
+	gatewayChanged := call.Name == "device_connect" || call.Name == "device_disconnect" || call.Name == "cloud_connect"
+	if gatewayChanged || (output.RobotSerial != "" && output.RobotSerial != m.localizedSerial) {
+		m.localizedSerial = ""
+	}
+	if gatewayChanged || (output.RobotSerial != "" && m.serial != "" && m.serial != output.RobotSerial) {
+		m.target, m.serial = "", ""
+	}
+	if call.Name == "robot_find_object" && output.RobotSerial != "" {
+		var binding struct{ Query, Serial string }
+		if json.Unmarshal(call.Arguments, &binding) == nil && (binding.Serial == "" || binding.Serial == output.RobotSerial) {
+			m.target, m.serial = simplePhysicalObject(binding.Query), output.RobotSerial
+		}
+	}
+	if call.Name == "robot_command" {
+		var args struct{ Action string }
+		_ = json.Unmarshal(call.Arguments, &args)
+		if args.Action != "localize" && args.Action != "localize_active" {
+			return
+		}
+		var receipt struct {
+			State    string
+			Snapshot struct{ Aligned bool }
+		}
+		if json.Unmarshal([]byte(output.Text), &receipt) == nil && receipt.State == "completed" && receipt.Snapshot.Aligned {
+			m.localizedSerial = output.RobotSerial
+		}
+	}
 }
 
 func (m *robotSessionMemory) rememberRestriction(prompt string) {

@@ -11,6 +11,13 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
+func replayAndreasStartingScan(t *testing.T, r *SiteRobot, now time.Time) {
+	t.Helper()
+	replayStandingScan(t, r, now, 1795893465541050175, "go2-andreas-standing-floor.bin",
+		`"position":[-0.018143,0.192173,0.314398],"imu_state":{"quaternion":[0.999063,-0.013099,0.002429,0.041184]}`,
+		`"foot_force":[113,129,94,108],"motor_state":[{"q":0.085058},{"q":0.756771},{"q":-1.538523},{"q":0.065165},{"q":0.85484},{"q":-1.445874},{"q":0.050203},{"q":0.684675},{"q":-1.417534},{"q":-0.114103},{"q":0.738902},{"q":-1.509567}]`)
+}
+
 // Replay the stationary pose, lowstate and cropped local voxel map from
 // andreas-dog. A chat search can open its observer before any pose arrives.
 func TestGo2SearchBeforeFirstOdometry(t *testing.T) {
@@ -27,9 +34,7 @@ func TestGo2SearchBeforeFirstOdometry(t *testing.T) {
 			t.Fatalf("look without measurements: %v", err)
 		}
 		now := time.Now()
-		replayStandingScan(t, r, now, 1795893465541050175, "go2-andreas-standing-floor.bin",
-			`"position":[-0.018143,0.192173,0.314398],"imu_state":{"quaternion":[0.999063,-0.013099,0.002429,0.041184]}`,
-			`"foot_force":[113,129,94,108],"motor_state":[{"q":0.085058},{"q":0.756771},{"q":-1.538523},{"q":0.065165},{"q":0.85484},{"q":-1.445874},{"q":0.050203},{"q":0.684675},{"q":-1.417534},{"q":-0.114103},{"q":0.738902},{"q":-1.509567}]`)
+		replayAndreasStartingScan(t, r, now)
 		if err := owner.DiscoveryStep(2); err != nil {
 			t.Fatal(err)
 		}

@@ -1,6 +1,8 @@
 package twinrobot
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
@@ -57,6 +59,30 @@ func (r *SiteRobot) ReleaseOperator() {
 	r.commandSequence = ^uint64(0)
 	r.heartbeat = time.Time{}
 	r.stopLocked()
+}
+
+// ResumeOperator keeps the continuous observation stream and its alignment.
+// The sequence barrier also rejects late steps from the previous handle's jobs.
+func (r *SiteRobot) ResumeOperator(frame string, lastReserved uint64) (uint64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.ctx.Err() != nil || frame == "" || !strings.EqualFold(r.frame, frame) {
+		return 0, errors.New("Go2's live room alignment changed. Reopen the map.")
+	}
+	if r.intentActive || r.moving || r.lookTurn != nil || r.discoveryMove != nil {
+		return 0, errors.New("Go2 is busy with another order.")
+	}
+	if r.commandSequence != ^uint64(0) { // ReleaseOperator fences all orders while detached.
+		lastReserved = max(lastReserved, r.commandSequence)
+	}
+	if lastReserved >= ^uint64(0)-1 {
+		return 0, errors.New("robot command sequence exhausted")
+	}
+	r.commandSequence = lastReserved + 1
+	r.localizations = nil
+	r.preview = nil
+	r.motionRecoveryAllowed = false
+	return r.commandSequence, nil
 }
 
 // StartRoomFromOdometry requires an explicit empty-room intent. It establishes

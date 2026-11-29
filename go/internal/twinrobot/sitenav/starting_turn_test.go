@@ -57,3 +57,52 @@ func TestViewpointTurnNeedsAllFourFeet(t *testing.T) {
 		})
 	}
 }
+
+// Positions and voxel size from andreas-dog's November 29 localization decision.
+func TestSearchDepartureWithUnderBodyReturn(t *testing.T) {
+	pose := Pose{Position: Point{.230945, -1.641057}, Yaw: 3.013869}
+	center := cell(pose.Position)
+	self := Point{.1750000000000001, -1.6749999999999998}
+	side := Point{.2250000000000001, -1.9249999999999998}
+	g := floorGrid()
+	delete(g.Floor, center)
+	g.belowFloor = map[Cell]bool{center: true}
+	g.voxels = make(map[Cell][]obstacleVoxel)
+	g.returnHeights = make(map[obstacleVoxel]float64)
+	g.addObstacleVoxel(self, .05, .15)
+	o := Observations{Pose: pose, Grid: g}
+	d := &Departure{Position: pose.Position, Yaw: pose.Yaw}
+	turnClear := func() bool {
+		return o.DepartureGrid(d).Turn(pose.Position, pose.Yaw, pose.Yaw+1)
+	}
+	if turnClear() {
+		t.Fatal("return cleared without the search allowance")
+	}
+	d.SearchStart = g.SearchStartFloor(pose)
+	if !turnClear() || !o.Grid.Obstacles[center] || o.Grid.Floor[center] {
+		t.Fatal("search should turn over the original return and preserve the measured grid")
+	}
+	o.Pose.Position.X += .2
+	if !o.DepartureGrid(d).Obstacles[center] {
+		t.Fatal("masked a return exposed by the robot moving away")
+	}
+	o.Pose = pose
+	o.Grid.addObstacleVoxel(Point{self.X + .035, self.Y}, .05, .15)
+	if turnClear() {
+		t.Fatal("masked a new return sharing the original cell")
+	}
+	o.Grid.voxels = make(map[Cell][]obstacleVoxel)
+	o.Grid.Obstacles = make(map[Cell]bool)
+	o.Grid.addObstacleVoxel(self, .05, .15)
+	delete(o.Grid.voxels, center) // A confirmed drop occupies the whole cell.
+	if turnClear() {
+		t.Fatal("masked a drop beneath the body")
+	}
+	o.Grid.addObstacleVoxel(self, .05, .15)
+	o.Grid.addObstacleVoxel(side, .05, .15)
+	d.SearchStart = o.Grid.SearchStartFloor(pose)
+	plan := o.DepartureGrid(d)
+	if plan.Obstacles[center] || !plan.Floor[center] || !plan.Obstacles[cell(side)] || turnClear() {
+		t.Fatal("the separate left-side return must still block the turn")
+	}
+}

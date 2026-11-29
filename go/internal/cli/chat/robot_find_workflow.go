@@ -48,7 +48,7 @@ func requestedObjectGoal(prompt string) (string, bool) {
 		}
 	}
 	prefix := ""
-	for _, candidate := range []string{"find ", "search for ", "walk to ", "go to ", "navigate to ", "approach "} {
+	for _, candidate := range []string{"find ", "search for ", "walk to ", "go to ", "move to ", "navigate to ", "approach "} {
 		if strings.HasPrefix(lower, candidate) {
 			prefix = candidate
 			break

@@ -52,7 +52,7 @@ func WDSiteRobotVideoNext(handle C.uint64_t) *C.WDUnitreeVideoFrame {
 }
 
 //export WDSiteRobotOpen
-func WDSiteRobotOpen(session C.uint64_t, serial *C.char) *C.WDUnitreeConnection {
+func WDSiteRobotOpen(session C.uint64_t, serial, frame *C.char) *C.WDUnitreeConnection {
 	p := alloc[C.WDUnitreeConnection](1)
 	siteRobotOpenMu.Lock()
 	defer siteRobotOpenMu.Unlock()
@@ -63,7 +63,7 @@ func WDSiteRobotOpen(session C.uint64_t, serial *C.char) *C.WDUnitreeConnection 
 	if previous != nil {
 		previous.Close()
 	}
-	r, err := desktop.OpenSiteRobot(uint64(session), key)
+	r, err := desktop.OpenSiteRobot(uint64(session), key, C.GoString(frame))
 	p.status = status(err)
 	if err != nil {
 		return p

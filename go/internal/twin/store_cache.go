@@ -126,6 +126,10 @@ func cloneRoom(room Room) Room {
 	}
 	if geometry := room.LocalizationGeometry; geometry != nil {
 		copy := *geometry
+		if geometry.ExcludedLandmarks != nil {
+			excluded := slices.Clone(*geometry.ExcludedLandmarks)
+			copy.ExcludedLandmarks = &excluded
+		}
 		copy.Architecture = slices.Clone(geometry.Architecture)
 		copy.Furniture = slices.Clone(geometry.Furniture)
 		room.LocalizationGeometry = &copy
@@ -174,6 +178,9 @@ func roomRetainedBytes(room Room) int64 {
 		n += int64(len(label)+128) + int64(cap(places))*int64(unsafe.Sizeof(RoomObject{}))
 	}
 	if geometry := room.LocalizationGeometry; geometry != nil {
+		if geometry.ExcludedLandmarks != nil {
+			n += int64(cap(*geometry.ExcludedLandmarks)) * int64(unsafe.Sizeof(int(0)))
+		}
 		n += int64(unsafe.Sizeof(*geometry)) + int64(len(geometry.Frame)) + int64(cap(geometry.Architecture)+cap(geometry.Furniture))*8
 	}
 	return n

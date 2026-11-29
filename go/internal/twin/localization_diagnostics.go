@@ -3,6 +3,7 @@ package twin
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -29,10 +30,35 @@ type localizationDiagnostics struct {
 
 type headingDiagnostics struct {
 	Registration *registrationDiagnostics     `json:"latestRegistration,omitempty"`
+	LandmarkLook *landmarkLookDiagnostics     `json:"landmarkLook,omitempty"`
 	Camera       []cameraDiagnostics          `json:"cameraChecks,omitempty"`
 	Attempts     int                          `json:"plannerAttempts"`
 	First        *twinrobot.ViewpointDecision `json:"firstDecision,omitempty"`
 	Latest       *twinrobot.ViewpointDecision `json:"latestRetry,omitempty"`
+}
+
+type landmarkLookDiagnostics struct {
+	Frame               string  `json:"roomFrame"`
+	ObservationRevision uint64  `json:"observationRevision"`
+	Degrees             float64 `json:"preferredDegrees"`
+	CurrentScore        float64 `json:"currentViewScore"`
+	PreferredScore      float64 `json:"preferredViewScore"`
+	Error               string  `json:"error,omitempty"`
+}
+
+func (d *localizationDiagnostics) recordLandmarkLook(report twinrobot.SiteFusionReport, side int, err error) {
+	idx := 1
+	if side < 0 {
+		idx = 2
+	}
+	look := &landmarkLookDiagnostics{Frame: report.Frame, ObservationRevision: report.ObservationRevision,
+		Degrees: float64(side) * 360 / twinrobot.LocalizationTurnCount, CurrentScore: report.LookScores[0], PreferredScore: report.LookScores[idx]}
+	if err != nil {
+		look.Error = err.Error()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.heading().LandmarkLook = look
 }
 
 type registrationDiagnostics struct {
@@ -87,6 +113,14 @@ func (s *Server) localizationDiagnostics(w http.ResponseWriter, r *http.Request)
 		record = session.diagnostics
 		session.searchMu.Unlock()
 	}
+	if record == nil {
+		var err error
+		record, err = s.Store.savedLocalization(serial)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	// Encode a consistent snapshot without holding the lock during network I/O.
 	if record != nil {
 		record.mu.Lock()
@@ -112,4 +146,10 @@ func (d *localizationDiagnostics) updateTurns(turns []twinrobot.SearchTurnMeasur
 		delta = fmt.Sprintf("odometry %+.0f°", *t.MeasuredDegrees)
 	}
 	return fmt.Sprintf(" Last %s turn requested %+.0f° at %+.1f rad/s, %s.", t.Kind, t.RequestedDegrees, t.Rate, delta)
+}
+
+func (s *Server) checkpointLocalization(serial string, record *localizationDiagnostics, start bool) {
+	if err := s.Store.checkpointLocalization(serial, record, start); err != nil {
+		log.Printf("could not save localization diagnostics for %s: %v", serial, err)
+	}
 }

@@ -66,7 +66,7 @@ func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure) sitenav.Grid {
 		// Search may leave the enabled starting footprint's LiDAR blind spot,
 		// but may not turn into unobserved floor outside that fixed footprint.
 		// Object approach keeps its separate, fully measured navigation policy.
-		return r.observed.Grid.WithDeparture(departure)
+		return r.observed.DepartureGrid(departure)
 	}
 	return r.navigationGridLocked(departure)
 }
@@ -103,7 +103,7 @@ func planSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, f
 	return side, angle, searchTurnSpeed
 }
 
-func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *LocalizationSearchOwner, allowSingleLease bool) error {
+func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search *localizationMotion, allowSingleLease bool) error {
 	if r.moving || r.stopUnconfirmed {
 		if err := r.stopLocked(); err != nil {
 			return err
@@ -121,25 +121,25 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *
 	}
 	p := r.observed.Pose
 	departure := r.departureLocked(now)
-	if departure != nil && owner != nil {
-		departure.SearchStart = owner.startFloor
+	if departure != nil && search != nil {
+		departure.SearchStart = search.startFloor
 	}
 	grid := r.lookGridLocked(departure)
 	var side int
 	singleLease := false
 	var startFloor *sitenav.StanceFloor
-	if owner != nil {
+	if search != nil {
 		// On an automatic retry, prefer the other side if the last look
 		// lost clearance here. Both sides still pass the full live sweep.
 		if direction == 0 {
-			if retry := owner.retryLookSide(p); retry != 0 {
+			if retry := search.retryLookSide(p); retry != 0 {
 				side, angle, speed = planSearchLook(grid, p, retry)
 			}
 		}
 		if side == 0 {
 			side, angle, speed = planSearchLook(grid, p, direction)
 		}
-		floor := owner.stationaryTurnFloor(departure)
+		floor := search.stationaryTurnFloor(departure)
 		if side == 0 && floor != nil {
 			side, angle, speed = planSearchLook(r.observed.Grid.WithStanceFloor(floor), p, direction)
 			if side != 0 {
@@ -175,8 +175,8 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, owner *
 	r.lookState = 1
 	r.lookDirection = direction
 	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor, singleLease: singleLease}
-	if owner != nil {
-		r.lookTurn.measurement = owner.beginTurn("look", p, target, float64(side)*speed)
+	if search != nil {
+		r.lookTurn.measurement = search.beginTurn("look", p, target, float64(side)*speed)
 	}
 	r.departure = departure
 	r.route = nil
@@ -245,6 +245,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		if !r.allowUnobservedFloor || r.strictMeasuredFloor {
 			r.message = "Look turn stopped: the scan marks blocked or unobserved floor in the turning footprint."
 		}
+		r.message += cells.HeightMessage()
 		r.stopForReplanLocked()
 		return
 	}

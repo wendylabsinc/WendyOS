@@ -29,6 +29,9 @@ func rampCloud(t *testing.T, pose Point, grade float64, fault string) Observatio
 					z += .15
 				}
 			}
+			if fault == "low threshold" && px < -1 {
+				z += .05
+			}
 			if fault == "step" && px >= 1 {
 				z += .15
 			}
@@ -56,6 +59,18 @@ func TestMeasuredRampAcrossLandings(t *testing.T) {
 				if !o.Grid.Transition(a, Heading(a, b), b) {
 					t.Fatalf("grade %.3f x %.2f: blocked %v", grade, x, span)
 				}
+			}
+		}
+	}
+}
+
+func TestCrossMeasuredFiveCentimetreThreshold(t *testing.T) {
+	for _, grade := range []float64{0, .05} {
+		o := rampCloud(t, Point{-.5, .05}, grade, "low threshold")
+		a, b := Point{-1.45, .05}, Point{2.5, .05}
+		for _, span := range [][2]Point{{a, b}, {b, a}} {
+			if !o.Grid.Transition(span[0], Heading(span[0], span[1]), span[1]) {
+				t.Fatalf("blocked measured 5 cm threshold on grade %.2f: %v", grade, span)
 			}
 		}
 	}

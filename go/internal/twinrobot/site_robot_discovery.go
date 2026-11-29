@@ -31,9 +31,9 @@ var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoin
 var errSettledClearance = errors.New("Discovery stopped after turning")
 
 type discoveryMove struct {
-	nextView                    *sitenav.Point           // final viewpoint after an intermediate stop
-	owner                       *LocalizationSearchOwner // records a turn at the bend
-	canReplanTurn               bool                     // one fresh plan before the first forward command
+	nextView                    *sitenav.Point      // final viewpoint after an intermediate stop
+	search                      *localizationMotion // records a turn at the bend
+	canReplanTurn               bool                // one fresh plan before the first forward command
 	waitingAtBend               bool
 	checkArrival                bool
 	measurement                 *SearchTurnMeasurement
@@ -111,7 +111,7 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 	if departure != nil {
 		departure.SearchStart = startFloor
 	}
-	grid := r.observed.Grid.WithDeparture(departure)
+	grid := r.observed.DepartureGrid(departure)
 	if trace != nil {
 		trace.ScanReceived = r.observed.CloudReceived
 		trace.ScanCaptured = r.observed.CloudCapture
@@ -314,6 +314,9 @@ func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.
 	if speed > 0 && leg.Position.Valid() && !math.IsNaN(leg.Yaw) && !math.IsInf(leg.Yaw, 0) {
 		requiresFloor = forwardFloorRequired(leg)
 	}
+	if evidence == nil {
+		evidence = &sitenav.ClearanceCells{}
+	}
 	clear, gap := grid.CheckTranslationCells(start, end, yaw, discoveryMargin, requiresFloor, evidence)
 	if clear {
 		return nil
@@ -328,9 +331,9 @@ func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.
 		if left < 0 {
 			side = "right"
 		}
-		return fmt.Errorf("LiDAR has not observed all the floor in the movement and stopping area, including the safety margin. The nearest floor gap is %.2f m %s and %.2f m %s of Go2's body center.", math.Abs(forward), along, math.Abs(left), side)
+		return fmt.Errorf("LiDAR has not observed all the floor in the movement and stopping area, including the safety margin. The nearest floor gap is %.2f m %s and %.2f m %s of Go2's body center.%s", math.Abs(forward), along, math.Abs(left), side, evidence.HeightMessage())
 	}
-	return errors.New("An obstacle or drop overlaps the movement or stopping area, including the safety margin.")
+	return errors.New("An obstacle or drop overlaps the movement or stopping area, including the safety margin." + evidence.HeightMessage())
 }
 
 func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
@@ -390,7 +393,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	if r.stopForDiscoveryStallLocked(now, progress, distance, false) {
 		return
 	}
-	grid := r.observed.Grid.WithDeparture(r.departure)
+	grid := r.observed.DepartureGrid(r.departure)
 	if !arrived || speed < 0 {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
 		if err := discoveryLegClearance(grid, p, move.target, p.Yaw, speed, leg, nil); err != nil {
@@ -590,13 +593,13 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 			return
 		}
 	}
-	grid := r.observed.Grid.WithDeparture(r.departure)
+	grid := r.observed.DepartureGrid(r.departure)
 	cells := sitenav.ClearanceCells{}
 	if !grid.CheckTurnCells(pose.Position, pose.Yaw, move.yaw+move.turnDirection*turnClearanceAngle(move.turnSpeed), discoveryMargin, &cells) {
 		if move.measurement != nil {
 			move.measurement.Blocker = &cells
 		}
-		r.message = "Discovery stopped: blocked or unobserved floor in the viewpoint turn."
+		r.message = "Discovery stopped: blocked or unobserved floor in the viewpoint turn." + cells.HeightMessage()
 		r.stopForReplanLocked()
 		return
 	}
@@ -637,7 +640,7 @@ func (r *SiteRobot) startSettledDiscoveryLegLocked(now time.Time) error {
 			return errors.New("Discovery stopped: the settled turn does not reach a separated viewpoint.")
 		}
 	}
-	grid := r.observed.Grid.WithDeparture(r.departure)
+	grid := r.observed.DepartureGrid(r.departure)
 	if err := discoveryClearanceError(grid, pose.Position, target, pose.Yaw); err != nil {
 		return fmt.Errorf("%w: %w", errSettledClearance, err)
 	}

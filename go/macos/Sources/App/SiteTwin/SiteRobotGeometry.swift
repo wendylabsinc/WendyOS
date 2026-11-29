@@ -103,6 +103,27 @@ enum SiteRobotGeometry {
         }
     }
 
+    static func excludedLandmarks(model: URL, revision: UUID) async throws -> [Int]? {
+        try await BlockingWork.run(on: .global(qos: .userInitiated)) {
+            let url = model.deletingLastPathComponent().appendingPathComponent("visual-map.json")
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            let map = try SiteVisualMap.read(url, revision: revision, model: Data(contentsOf: model))
+            return excludedLandmarks(in: map, exclusions: try referenceExclusions(model, scale: 1))
+        }
+    }
+
+    static func excludedLandmarks(in map: SiteVisualMap, exclusions: ReferenceExclusions) -> [Int] {
+        map.landmarks.withUnsafeBytes { raw in
+            (0..<map.count).filter { index in
+                let offset = index * 131 * MemoryLayout<Float>.size
+                func coordinate(_ axis: Int) -> Double {
+                    Double(raw.loadUnaligned(fromByteOffset: offset + axis * MemoryLayout<Float>.size, as: Float.self))
+                }
+                return exclusions.contains(x: coordinate(0), y: coordinate(1), z: coordinate(2))
+            }
+        }
+    }
+
     static func triangles(_ url: URL, scale: Double, furnitureOnly: Bool = false) throws -> [Double] {
         guard scale.isFinite, scale > 0 else { throw WendyError(message: "Invalid room scale.") }
         let scene = try SCNScene(url: url, options: [.checkConsistency: true, .convertToYUp: true, .convertUnitsToMeters: 1.0])

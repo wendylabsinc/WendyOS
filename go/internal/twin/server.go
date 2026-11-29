@@ -18,7 +18,12 @@ import (
 
 var ErrRobotBusy = errors.New("robot is controlled by another session; close it or wait 15 seconds after it disconnects")
 
+const desktopSequenceStride = uint64(1_000_000)
+
 type robotSession struct {
+	// Drain requests from an old handle before handing its live observer to a new operator.
+	operatorMu                 sync.RWMutex
+	sequenceBase, lastReserved uint64                   // protected by Server.mu
 	diagnostics                *localizationDiagnostics // protected by searchMu
 	localizationCamera         *localizationCameraJob   // protected by searchMu
 	activeObjectMu             sync.Mutex
@@ -36,6 +41,7 @@ type robotSession struct {
 	pendingFrame               string
 	pendingSequence            uint64
 	pendingRoot                uint64
+	roomCamera                 *roomCameraAttempt // protected by searchMu
 	searchMu                   sync.Mutex
 	searchCancel               context.CancelFunc
 	searchRoot                 uint64
@@ -56,6 +62,17 @@ func (session *robotSession) cancelFind() {
 	if session.findCancel != nil {
 		session.findCancel()
 	}
+}
+
+// Called with s.mu held. A fresh operator's polls and Stop must keep flowing
+// even if a second viewer tries to open while a long request is in flight.
+func (s *Server) hasLiveOperator(serial string) bool {
+	for _, owner := range s.robots {
+		if owner.serial == serial && (owner.lastActivity.IsZero() || time.Since(owner.lastActivity) < 15*time.Second) {
+			return true
+		}
+	}
+	return false
 }
 
 type Server struct {
@@ -194,7 +211,18 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		s.openMu.Lock()
 		defer s.openMu.Unlock()
 		s.mu.Lock()
+		if s.hasLiveOperator(q.Serial) {
+			s.mu.Unlock()
+			respond(w, nil, ErrRobotBusy)
+			return
+		}
 		previous := s.observers[q.Serial]
+		s.mu.Unlock()
+		if previous != nil {
+			previous.operatorMu.Lock()
+			defer previous.operatorMu.Unlock()
+		}
+		s.mu.Lock()
 		if previous != nil {
 			if controller, ok := previous.robot.(robotCommander); ok && controller.CommandActive() {
 				s.mu.Unlock()
@@ -202,10 +230,44 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		for _, v := range s.robots {
-			if v.serial == q.Serial && (v.lastActivity.IsZero() || time.Since(v.lastActivity) < 15*time.Second) {
+		if s.hasLiveOperator(q.Serial) {
+			s.mu.Unlock()
+			respond(w, nil, ErrRobotBusy)
+			return
+		}
+		if previous != nil && q.Frame != "" {
+			state := previous.robot.Status()
+			if state.Aligned && !state.Disconnected && strings.EqualFold(state.Frame, q.Frame) {
+				// The gateway still tracks this exact room revision. Keep its live
+				// odometry transform and give the new handle its own order numbers.
+				previous.searchMu.Lock()
+				searching := previous.searchState == "searching"
+				previous.searchMu.Unlock()
+				previous.findMu.Lock()
+				finding := previous.find.State == "searching"
+				previous.findMu.Unlock()
+				if searching || finding {
+					s.mu.Unlock()
+					respond(w, nil, ErrRobotBusy)
+					return
+				}
+				base, e := previous.robot.ResumeOperator(q.Frame, previous.lastReserved)
+				if e != nil {
+					s.mu.Unlock()
+					respond(w, nil, e)
+					return
+				}
+				for handle, owner := range s.robots {
+					if owner == previous {
+						delete(s.robots, handle)
+					}
+				}
+				previous.sequenceBase, previous.lastReserved = base, base
+				previous.lastActivity = time.Now()
+				out.Handle = uuid.NewString()
+				s.robots[out.Handle] = previous
 				s.mu.Unlock()
-				respond(w, nil, ErrRobotBusy)
+				respond(w, out, nil)
 				return
 			}
 		}
@@ -244,15 +306,41 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	session, ok := s.robots[q.Handle]
-	if ok {
-		session.lastActivity = time.Now()
-	}
+	session := s.robots[q.Handle]
 	s.mu.Unlock()
-	if !ok {
+	if session == nil {
 		respond(w, nil, errors.New("robot session expired"))
 		return
 	}
+	session.operatorMu.RLock()
+	defer session.operatorMu.RUnlock()
+	s.mu.Lock()
+	if s.robots[q.Handle] != session {
+		s.mu.Unlock()
+		respond(w, nil, errors.New("robot session expired"))
+		return
+	}
+	session.lastActivity = time.Now()
+	// Each order reserves a range for its asynchronous search steps and final Stop.
+	remaining := (^uint64(0) - session.sequenceBase) / desktopSequenceStride
+	if (q.Sequence != 0 && q.Sequence >= remaining) || q.MatchSequence > remaining {
+		s.mu.Unlock()
+		respond(w, nil, errors.New("sequence overflow"))
+		return
+	}
+	if q.Sequence != 0 {
+		q.Sequence = session.sequenceBase + q.Sequence*desktopSequenceStride
+		session.lastReserved = max(session.lastReserved, q.Sequence+desktopSequenceStride-1)
+	}
+	if q.MatchSequence != 0 {
+		q.MatchSequence = session.sequenceBase + q.MatchSequence*desktopSequenceStride
+	}
+	if q.Operation == "close" {
+		// Revoke immediately so a long request cannot delay the operator's Stop.
+		// A new owner waits for all prior requests (including this release).
+		delete(s.robots, q.Handle)
+	}
+	s.mu.Unlock()
 	robot := session.robot
 
 	switch q.Operation {
@@ -263,13 +351,17 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	const stride = uint64(1_000_000)
-	if q.Sequence > (^uint64(0))/stride || q.MatchSequence > (^uint64(0))/stride {
-		respond(w, nil, errors.New("sequence overflow"))
+	// Frame delivery and geometry negotiation never interrupt an order or renew motion.
+	switch q.Operation {
+	case "room-camera-frame":
+		err = session.deliverRoomCamera(q)
+		respond(w, out, err)
+		return
+	case "match-room", "search-room":
+		out.NeedsGeometry, err = s.startRoomLocalization(session, q)
+		respond(w, out, err)
 		return
 	}
-	q.Sequence *= stride
-	q.MatchSequence *= stride
 	finding := q.Operation == "find-poll" || q.Operation == "find-view"
 	if q.Operation != "poll" && q.Operation != "video" && q.Operation != "search-poll" && q.Operation != "reset-localization" && !finding {
 		session.searchMu.Lock()
@@ -279,7 +371,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		session.searchMu.Unlock()
 	}
 	// Any other order, including Stop and a manual destination, ends a find.
-	if q.Operation != "poll" && q.Operation != "video" && !finding {
+	if q.Operation != "poll" && q.Operation != "video" && q.Operation != "search-poll" && !finding {
 		session.cancelFind()
 	}
 	switch q.Operation {
@@ -301,6 +393,16 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		out.SearchMoves = session.searchMoves
 		out.SearchPhase = session.searchPhase
 		out.Fusion = session.searchReport
+		if camera := session.roomCamera; camera != nil && camera.root == session.searchRoot {
+			out.CameraMessage = camera.message
+			out.CameraDemand = camera.demand
+			if camera.demand != 0 && camera.requestedAt.IsZero() {
+				camera.requestedAt = time.Now()
+			}
+		}
+		if q.MatchSequence != 0 && q.MatchSequence != session.searchRoot {
+			err = errors.New("position request superseded")
+		}
 		session.searchMu.Unlock()
 	case "poll":
 		out.Snapshot = robot.Snapshot()
@@ -308,9 +410,6 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		out.Video, err = robot.NextVideo()
 	case "close":
 		robot.ReleaseOperator()
-		s.mu.Lock()
-		delete(s.robots, q.Handle)
-		s.mu.Unlock()
 	case "stop":
 		robot.Stop(q.Sequence)
 	case "reset-localization":

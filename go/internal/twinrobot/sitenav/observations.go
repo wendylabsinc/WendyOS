@@ -1,7 +1,6 @@
 package sitenav
 
 import (
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -11,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/pierrec/lz4/v4"
 )
 
 const PoseTopic = "rt/lf/sportmodestate"
@@ -308,35 +305,10 @@ func (o *Observations) Receive(topic string, raw []byte, isBinary bool, received
 // Wire metadata: https://docs.dimensional.org/development/large_file_management/
 func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time) error {
 	fail := func(message string) error { o.CloudAt = time.Time{}; o.Fault = message; return errors.New(message) }
-	if !isBinary || len(raw) < 4 {
-		return fail("Unsupported Go2 LiDAR frame.")
+	m, payload, err := parseVoxelPacket(raw, isBinary)
+	if err != nil {
+		return fail(err.Error())
 	}
-	// Firmware uses either the extended 12-byte header or a 4-byte header.
-	// The latter carries JSON length in its first uint16, not a format marker.
-	offset, n := 4, int(binary.LittleEndian.Uint16(raw))
-	if n == 2 && binary.LittleEndian.Uint16(raw[2:]) == 0 {
-		if len(raw) < 12 {
-			return fail("Invalid Go2 LiDAR header.")
-		}
-		offset, n = 12, int(binary.LittleEndian.Uint32(raw[4:]))
-	}
-	if n < 2 || n > 16384 || n > len(raw)-offset {
-		return fail("Invalid Go2 LiDAR header.")
-	}
-	var envelope struct {
-		Topic string `json:"topic"`
-		Data  struct {
-			Size       int         `json:"src_size"`
-			Origin     []float64   `json:"origin"`
-			Resolution float64     `json:"resolution"`
-			Frame      string      `json:"frame_id"`
-			Capture    json.Number `json:"stamp"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(raw[offset:offset+n], &envelope) != nil || envelope.Topic != CloudTopic {
-		return fail("Invalid Go2 LiDAR metadata.")
-	}
-	m := envelope.Data
 	capture, captureErr := m.Capture.Float64()
 	if captureErr != nil || !finite(capture) || capture <= 0 {
 		return fail("The Go2 obstacle map has no valid capture timestamp.")
@@ -365,48 +337,21 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	} else if !Fresh(captured, now) || capture <= o.CloudCapture || math.Abs(captured.Sub(o.Pose.Captured).Seconds()) > .2 {
 		return fail("LiDAR and odometry are stale or out of sync.")
 	}
-	if m.Frame != "odom" || m.Size <= 0 || m.Size > 2<<20 || len(m.Origin) != 3 || !finite(m.Resolution) || m.Resolution < .02 || m.Resolution > .10 {
-		return fail("LiDAR frame, resolution or bounds are unsupported.")
-	}
-	for _, v := range m.Origin {
-		if !finite(v) || math.Abs(v) > 10000 {
-			return fail("Invalid LiDAR origin.")
-		}
-	}
-	buf := make([]byte, m.Size)
-	decoded, err := lz4.UncompressBlock(raw[offset+n:], buf)
-	if err != nil || decoded != m.Size {
-		return fail("Could not decode Go2 LiDAR.")
+	voxels, err := m.decode(payload)
+	if err != nil {
+		return fail(err.Error())
 	}
 	// Count occupied bits before decoding so a dense cloud does not repeatedly
 	// copy an expanding point slice. Keep the existing retained-point limit:
 	// out-of-range voxels still do not count toward that limit.
-	pointCapacity := 0
-	for _, b := range buf {
-		pointCapacity += bits.OnesCount8(b)
-	}
-	pointCapacity = min(pointCapacity, 500001)
-	points := make([]Vertex, 0, pointCapacity)
-	// Bit and axis order match the existing Go2 ROS bridge decoder. Z is up.
-	for i, b := range buf {
-		if b == 0 {
+	points := make([]Vertex, 0, min(voxels.Count(), 500001))
+	for v := range voxels.Points {
+		if (Point{v.X, v.Y}).Distance(o.Pose.Position) > 10 {
 			continue
 		}
-		for bit := 0; bit < 8; bit++ {
-			if b&(1<<uint(7-bit)) == 0 {
-				continue
-			}
-			x := float64((i%16)*8+bit)*m.Resolution + m.Origin[0]
-			y := float64((i%2048)/16)*m.Resolution + m.Origin[1]
-			z := float64(i/2048)*m.Resolution + m.Origin[2]
-			p := Point{x, y}
-			if p.Distance(o.Pose.Position) > 10 {
-				continue
-			}
-			points = append(points, Vertex{x, y, z})
-			if len(points) > 500000 {
-				return fail("LiDAR contains too many points for local navigation.")
-			}
+		points = append(points, v)
+		if len(points) > 500000 {
+			return fail("LiDAR contains too many points for local navigation.")
 		}
 	}
 	// Decode structure before floor validation. A blocked navigation floor must
@@ -660,7 +605,7 @@ func navigationGridForBody(points []Vertex, floor, bodyTop, resolution float64) 
 }
 
 func terrainGrid(points []Vertex, floor, bodyTop, resolution float64, terrain rampSurface) Grid {
-	g := Grid{terrain: terrain, Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}, belowFloor: map[Cell]bool{}, floorHeight: floor}
+	g := Grid{terrain: terrain, Floor: map[Cell]bool{}, Obstacles: map[Cell]bool{}, voxels: map[Cell][]obstacleVoxel{}, returnHeights: map[obstacleVoxel]float64{}, dropHeights: map[Cell]float64{}, belowFloor: map[Cell]bool{}, floorHeight: floor}
 	lower := map[Cell]float64{}
 	for _, v := range points {
 		p := Point{v.X, v.Y}
@@ -679,7 +624,7 @@ func terrainGrid(points []Vertex, floor, bodyTop, resolution float64, terrain ra
 			g.belowFloor[c] = true
 		}
 		if h > .08 && h-resolution/2 <= bodyTop {
-			g.addObstacleVoxel(Point{v.X, v.Y}, resolution)
+			g.addObstacleVoxel(Point{v.X, v.Y}, resolution, h)
 		}
 		if h < -.08 {
 			if old, ok := lower[c]; !ok || v.Z > old {
@@ -734,6 +679,11 @@ func terrainGrid(points []Vertex, floor, bodyTop, resolution float64, terrain ra
 		if !continuesBeneathFloor && observedLowerSurface(samples) {
 			for _, c := range component {
 				g.Obstacles[c] = true
+				localFloor := floor
+				if z, ok := terrain.height(center(c)); ok {
+					localFloor = z
+				}
+				g.dropHeights[c] = lower[c] - localFloor
 				delete(g.voxels, c) // A drop occupies the entire floor cell.
 			}
 		}

@@ -21,7 +21,7 @@ type SearchTurnMeasurement struct {
 	epoch            uint64
 }
 
-func (o *LocalizationSearchOwner) beginTurn(kind string, pose sitenav.Pose, target, rate float64) *SearchTurnMeasurement {
+func (o *localizationMotion) beginTurn(kind string, pose sitenav.Pose, target, rate float64) *SearchTurnMeasurement {
 	m := &SearchTurnMeasurement{Kind: kind, RequestedDegrees: math.Remainder(target-pose.Yaw, 2*math.Pi) * 180 / math.Pi, Rate: rate, start: pose, PoseCaptured: pose.Captured, epoch: o.epoch}
 	o.turns = append(o.turns, m)
 	return m
@@ -59,7 +59,7 @@ func (o *LocalizationSearchOwner) TurnMeasurements() []SearchTurnMeasurement {
 	return out
 }
 
-func (o *LocalizationSearchOwner) retryLookSide(p sitenav.Pose) int {
+func (o *localizationMotion) retryLookSide(p sitenav.Pose) int {
 	if len(o.turns) == 0 {
 		return 0
 	}

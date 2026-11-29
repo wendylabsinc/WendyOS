@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,7 @@ func TestRecognizedNavigationRespectsCurrentMapAndOwnership(t *testing.T) {
 		{"requires localization", `{"snapshot":{"Aligned":false},"recognized_places":{"bedroom":{}}}`, ""},
 		{"pending receipt", `{"snapshot":{"Aligned":true},"recognized_places":{"bedroom":{}},"pending_command_receipt":{"state":"running"}}`, ""},
 		{"pending unknown", `{"snapshot":{"Aligned":true},"recognized_places":{"bedroom":{}},"pending_command_outcome":"unverified"}`, ""},
+		{"lost telemetry", `{"snapshot":{"Disconnected":true,"Aligned":false,"ReadinessMessage":"Go2 odometry stream stopped delivering packets."}}`, "odometry stream stopped"},
 		{"moving", `{"snapshot":{"Aligned":true,"Moving":true},"recognized_places":{"bedroom":{}}}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -186,5 +188,88 @@ func TestNavigationStatusPrerequisiteIsConditional(t *testing.T) {
 	}
 	if result.RobotSerial != "robot-a" {
 		t.Fatal("status target lost")
+	}
+}
+
+func TestMoveAfterLocalizationUsesCurrentMapAndCamera(t *testing.T) {
+	const serial = "go2-a"
+	base := &commandMetadataExecutor{engineTestExecutor: &engineTestExecutor{tools: []Tool{robotCommandTestTool(), navigationStatusTool(), findObjectWorkflowTool()}}}
+	base.runResult = func(_ context.Context, call ToolCall) (ToolResult, error) {
+		var args struct {
+			Serial, Action, Query string
+			EvidenceID            string `json:"evidence_id"`
+		}
+		_ = json.Unmarshal(call.Arguments, &args)
+		if args.Action == "localize_active" && len(base.calls) == 1 {
+			return ToolResult{RobotSerial: serial, Text: `{"state":"completed","message":"Position confirmed.","snapshot":{"Aligned":true}}`}, nil
+		}
+		if args.Serial != serial {
+			t.Fatalf("lost localized robot on %s: %s", call.Name, call.Arguments)
+		}
+		switch call.Name {
+		case "robot_status":
+			return ToolResult{RobotSerial: serial, Text: `{"snapshot":{"Aligned":true},"destinations":{}}`}, nil
+		case "robot_find_object":
+			if args.Query != "the brown chair" {
+				t.Fatal(args)
+			}
+			result := navigableObjectResult(args.Query)
+			result.RobotSerial = serial
+			return result, nil
+		case "robot_command":
+			if args.Action == "go_to_object" && args.EvidenceID == "fresh-evidence" {
+				return ToolResult{RobotSerial: serial, Text: `{"state":"completed","message":"Arrived."}`}, nil
+			}
+		}
+		t.Fatalf("unexpected tool call %s %s", call.Name, call.Arguments)
+		return ToolResult{}, nil
+	}
+	store := newTestMemoryStore(t)
+	saveTestMemory(t, store, MemoryInput{Scope: "global", Kind: "preference", Title: "Short replies", Content: "Keep replies brief.", Evidence: "User preference."})
+	provider := engineTestProvider(func(_ context.Context, _ []Message, _ []Tool, _ func(string)) (Message, error) {
+		switch len(base.calls) {
+		case 0:
+			return Message{ToolCalls: []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(`{"action":"localize_active"}`)}}}, nil
+		case 2:
+			return Message{ToolCalls: []ToolCall{{Name: "robot_find_object", Arguments: json.RawMessage(`{}`)}}}, nil
+		case 3:
+			return Message{ToolCalls: []ToolCall{{Name: "robot_command", Arguments: json.RawMessage(`{"action":"go_to_object"}`)}}}, nil
+		default:
+			t.Fatal("unexpected model decision", base.calls)
+			return Message{}, nil
+		}
+	})
+	engine := NewEngine(provider, NewMemoryTools(&robotCommandTools{base: base}, store), "")
+	enableObjectWorkflow(engine)
+	engine.SetMemoryEnabled(true)
+	for _, tc := range []struct{ prompt, answer string }{
+		{"Localize with motion in room 75F6FE5B-BCEC-4348-970B-6983905B1677", "Position confirmed."},
+		{"Move to the kitchen", "no destination"},
+		{"Move to the brown chair", "Arrived."},
+	} {
+		if err := engine.Turn(context.Background(), tc.prompt, nil, func(context.Context, ToolCall) (bool, error) { return true, nil }); err != nil {
+			t.Fatal(err)
+		}
+		if got := engine.messages[len(engine.messages)-1].Content; !strings.Contains(got, tc.answer) {
+			t.Fatalf("%s: %s", tc.prompt, got)
+		}
+	}
+}
+
+func TestPlaceLookupRetriesStatusOnceOnPreferredGateway(t *testing.T) {
+	lookup := placeStatusLookup{serial: "go2-a", gateway: "gateway"}
+	lookup.readStatus()
+	disconnected := ToolResult{Text: "[NOT_CONNECTED] no device connected"}
+	failed := errors.New("tool error")
+	_, _, err := lookup.observe("kitchen", disconnected, failed)
+	if err != nil || lookup.next == nil || lookup.next.Name != "device_connect" || string(lookup.next.Arguments) != `{"device":"gateway"}` {
+		t.Fatal(lookup, err)
+	}
+	_, _, err = lookup.observe("kitchen", ToolResult{}, nil)
+	if err != nil || lookup.next == nil || lookup.next.Name != "robot_status" || string(lookup.next.Arguments) != `{"serial":"go2-a"}` {
+		t.Fatal(lookup, err)
+	}
+	if _, _, err = lookup.observe("kitchen", disconnected, failed); err == nil || lookup.next != nil {
+		t.Fatal("repeated connection attempt", lookup, err)
 	}
 }

@@ -22,7 +22,7 @@ typedef struct {
     size_t hazard_count;
     int32_t hazards_ready;
 } WDSiteRobotState;
-WDUnitreeConnection *WDSiteRobotOpen(uint64_t session, char *serial);
+WDUnitreeConnection *WDSiteRobotOpen(uint64_t session, char *serial, char *frame);
 WDSiteRobotState *WDSiteRobotPoll(uint64_t handle);
 WDUnitreeVideoFrame *WDSiteRobotVideoNext(uint64_t handle);
 void WDSiteRobotStateFree(WDSiteRobotState *state);

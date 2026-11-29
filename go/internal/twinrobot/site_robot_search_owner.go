@@ -15,18 +15,14 @@ var ErrLocalizationSearchSuperseded = errors.New("Localization search was supers
 // the next real desktop order can still interrupt it. All fields other than
 // the immutable robot/context/cancel references are protected by robot.mu.
 type LocalizationSearchOwner struct {
-	robot                             *SiteRobot
+	localizationMotion
 	ctx                               context.Context
 	cancel                            context.CancelFunc
-	generation, sequence, epoch       uint64
+	generation, sequence              uint64
 	logical, matchLogical, matchToken uint64
 	closed                            bool
 	surveyOrigin                      *sitenav.Alignment
 	surveyFloor                       float64
-	startFloor                        *sitenav.StanceFloor
-	turnFloor                         *sitenav.StanceFloor
-	turnViewpoint                     int
-	turns                             []*SearchTurnMeasurement
 }
 
 func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
@@ -42,20 +38,14 @@ func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationS
 	r.heartbeat = time.Now()
 	r.localizations, r.preview = nil, nil
 	r.discoveryHistory = discoveryHistory{}
-	owner := &LocalizationSearchOwner{robot: r, ctx: life, cancel: cancel, generation: r.intentGeneration, sequence: r.commandSequence, epoch: r.poseEpoch}
+	owner := &LocalizationSearchOwner{
+		localizationMotion: localizationMotion{robot: r, epoch: r.poseEpoch},
+		ctx:                life, cancel: cancel, generation: r.intentGeneration, sequence: r.commandSequence,
+	}
 	owner.observeStartLocked()
 	r.mu.Unlock()
 	context.AfterFunc(life, owner.Close)
 	return owner, nil
-}
-
-// Starting the observer can precede its first odometry packet. Anchor once,
-// before any owned motion, when both the pose and floor scan are fresh.
-func (o *LocalizationSearchOwner) observeStartLocked() {
-	r := o.robot
-	if o.startFloor == nil && r.underBodyAllowance && r.allowUnobservedFloor && r.discoveryReadinessLocked(time.Now()) == nil {
-		o.startFloor = r.observed.Grid.SearchStartFloor(r.observed.Pose)
-	}
 }
 
 func (o *LocalizationSearchOwner) ownsLocked() bool {
@@ -134,30 +124,6 @@ func (o *LocalizationSearchOwner) FuseLocalization(logical uint64, input SiteFus
 	return o.robot.fuseLocalizationOwned(logical, input, nil, o)
 }
 
-// Freeze one turn allowance per stationary viewpoint. Failed translations
-// and backtracks do not establish a new viewpoint.
-func (o *LocalizationSearchOwner) stationaryTurnFloor(d *sitenav.Departure) *sitenav.StanceFloor {
-	r := o.robot
-	g, h := r.observed.Grid, r.discoveryHistory
-	if len(h.visited) < 2 || !r.allowUnobservedFloor || !g.PlantedStance(d) || h.leftViewpoint || h.blockedApproach != nil {
-		return nil
-	}
-	viewpoint := len(h.visited) - 1
-	anchor := h.visited[viewpoint]
-	if viewpoint != o.turnViewpoint {
-		o.turnFloor = nil
-		o.turnViewpoint = viewpoint
-	}
-	distance := r.observed.Pose.Position.Distance(anchor)
-	if o.turnFloor == nil && distance <= .01 {
-		o.turnFloor = g.ViewpointTurnFloor(d)
-	}
-	if distance > .08 {
-		return nil
-	}
-	return o.turnFloor
-}
-
 func (o *LocalizationSearchOwner) Look(logical uint64, direction int) error {
 	return o.look(logical, direction, false)
 }
@@ -174,14 +140,7 @@ func (o *LocalizationSearchOwner) look(logical uint64, direction int, allowSingl
 		return err
 	}
 	r.heartbeat = time.Now()
-	// Autonomous searches require measured floor beyond the fixed departure
-	// footprint, including during each subsequent turn command.
-	r.strictMeasuredFloor = true
-	if err := r.startLookLocked(direction, lookAngle, searchTurnSpeed, o, allowSingleLease); err != nil {
-		r.strictMeasuredFloor = false
-		return err
-	}
-	return nil
+	return o.lookLocked(direction, allowSingleLease)
 }
 
 func (o *LocalizationSearchOwner) DiscoveryStep(logical uint64) error {
@@ -217,20 +176,7 @@ func (o *LocalizationSearchOwner) discoveryStep(logical uint64, frame string, si
 		point := r.alignment.ToRobot(sitePoint)
 		sighting = &point
 	}
-	if err := r.discoveryStepLocked(o.generation, searchTurnSpeed, sighting, o.startFloor, trace); err != nil {
-		return err
-	}
-	// A discovery turn can stop before its first forward command. Keep the
-	// original stance fixed if the search needs to look again from here.
-	if r.discoveryMove.nextView != nil {
-		r.discoveryMove.owner = o
-	}
-	if r.discoveryMove.turning {
-		o.stationaryTurnFloor(r.departure)
-		move := r.discoveryMove
-		move.measurement = o.beginTurn("viewpoint", r.observed.Pose, move.yaw, move.turnDirection*move.turnSpeed)
-	}
-	return nil
+	return o.stepLocked(o.generation, sighting, trace)
 }
 
 func (o *LocalizationSearchOwner) ConfirmLocalization(logical, matchLogical uint64, frame string, index int) error {

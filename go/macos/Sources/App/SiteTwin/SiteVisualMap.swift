@@ -71,18 +71,13 @@ actor SiteLocalizationEngine {
     func snapshot(model: Data, revision: UUID) async throws -> SiteVisualMap {
         try await BlockingWork.run(on: queue) { [storage] in try storage.snapshot(model: model, revision: revision) }
     }
-    func load(_ map: SiteVisualMap, revision: UUID, model: Data) async throws {
-        try await BlockingWork.run(on: queue) { [storage] in try storage.load(map, revision: revision, model: model) }
-    }
-    func localize(gray: Data, width: Int, height: Int, revision: UUID, lens: SiteCameraLens?, estimated: Bool = false) async throws -> SiteLocalizationResult {
-        try await BlockingWork.run(on: queue) { [storage] in try storage.localize(gray: gray, width: width, height: height, revision: revision, lens: lens, estimated: estimated) }
-    }
+
 }
 
 // Accessed only by the engine's serial worker queue. Native image work never
 // blocks the main actor or Swift's cooperative executor.
 private final class SiteLocalizationStorage: @unchecked Sendable {
-    private var handle = SiteMapHandle()
+    private let handle = SiteMapHandle()
     private var frames = 0
 
     func add(_ frame: SiteReferenceFrame) throws -> Int {
@@ -118,34 +113,6 @@ private final class SiteLocalizationStorage: @unchecked Sendable {
             frameCount: frames, landmarks: values.withUnsafeBytes { Data($0) })
         try map.validate(modelRevision: revision, model: model)
         return map
-    }
-
-    func load(_ map: SiteVisualMap, revision: UUID, model: Data) throws {
-        try map.validate(modelRevision: revision, model: model)
-        let next = SiteMapHandle()
-        var values = [Float](repeating: 0, count: map.landmarks.count/4)
-        _ = values.withUnsafeMutableBytes { map.landmarks.copyBytes(to: $0) }
-        let count = values.withUnsafeBufferPointer { WSMapImport(next.pointer, $0.baseAddress, Int32(map.count)) }
-        guard count == map.count else { throw SiteLocalizationError.invalidMap }
-        handle = next; frames = map.frameCount
-    }
-
-    func localize(gray: Data, width: Int, height: Int, revision: UUID, lens: SiteCameraLens?, estimated: Bool = false) throws -> SiteLocalizationResult {
-        guard (32...8192).contains(width), (32...8192).contains(height), width*height <= 32_000_000,
-              gray.count == width*height else { throw SiteLocalizationError.invalidImage }
-        let existing = lens.flatMap { $0.isValid && ($0.measured || estimated) && $0.width == width && $0.height == height ? $0 : nil }
-        let known = existing.map { [$0.fx,$0.fy,$0.cx,$0.cy] + ($0.distortionModel == "none" ? [0,0,0,0,0] : $0.distortion) }
-        let output = gray.withUnsafeBytes { pixels in
-            if let known {
-                return known.withUnsafeBufferPointer {
-                    if existing?.measured == false { return WSLocalizeWithAssumedLens(handle.pointer, pixels.bindMemory(to: UInt8.self).baseAddress, Int32(width), Int32(height), $0.baseAddress) }
-                    return WSLocalize(handle.pointer, pixels.bindMemory(to: UInt8.self).baseAddress, Int32(width), Int32(height), $0.baseAddress)
-                }
-            }
-            if estimated { return WSLocalizeEstimated(handle.pointer, pixels.bindMemory(to: UInt8.self).baseAddress, Int32(width), Int32(height)) }
-            return WSLocalize(handle.pointer, pixels.bindMemory(to: UInt8.self).baseAddress, Int32(width), Int32(height), nil)
-        }
-        return try SiteLocalizationResult.decode(output, width: width, height: height, revision: revision, existing: existing)
     }
 }
 

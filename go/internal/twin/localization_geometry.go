@@ -13,25 +13,43 @@ import (
 // existing room renderer. Captured robot hints, search policy and observations
 // are never cached as architectural geometry.
 type RoomLocalizationGeometry struct {
-	Frame        string    `json:"frame"`
-	Architecture []float64 `json:"architecture"`
-	Furniture    []float64 `json:"furniture,omitempty"`
+	ExcludedLandmarks *[]int    `json:"excludedLandmarks,omitempty"`
+	Frame             string    `json:"frame"`
+	Architecture      []float64 `json:"architecture"`
+	Furniture         []float64 `json:"furniture,omitempty"`
 }
 
 func (s *Store) SaveLocalizationGeometry(input twinrobot.SiteFusionRequest) error {
+	return s.saveRoomGeometry(input, nil)
+}
+
+func (s *Store) saveRoomGeometry(input twinrobot.SiteFusionRequest, excluded *[]int) error {
+	if excluded != nil {
+		for i, idx := range *excluded {
+			if idx < 0 || idx >= 12000 || (i > 0 && idx <= (*excluded)[i-1]) {
+				return errors.New("invalid excluded room landmark")
+			}
+		}
+	}
 	return s.withFrame(input.Frame, func() error {
 		r, err := s.read(strings.Split(input.Frame, "/")[0])
 		if err != nil {
 			return err
 		}
 		input.Frame = r.Site.ID + "/" + r.Site.ModelRevision
-		if old := r.LocalizationGeometry; old != nil && old.Frame == input.Frame && slices.Equal(old.Architecture, input.Architecture) && slices.Equal(old.Furniture, input.Furniture) {
-			return nil
+		if old := r.LocalizationGeometry; old != nil && old.Frame == input.Frame {
+			if excluded == nil {
+				excluded = old.ExcludedLandmarks
+			}
+			if slices.Equal(old.Architecture, input.Architecture) && slices.Equal(old.Furniture, input.Furniture) &&
+				(excluded == nil || old.ExcludedLandmarks != nil && slices.Equal(*excluded, *old.ExcludedLandmarks)) {
+				return nil
+			}
 		}
 		if err := twinrobot.ValidateSearchGeometry(input); err != nil {
 			return err
 		}
-		r.LocalizationGeometry = &RoomLocalizationGeometry{Frame: input.Frame, Architecture: append([]float64(nil), input.Architecture...), Furniture: append([]float64(nil), input.Furniture...)}
+		r.LocalizationGeometry = &RoomLocalizationGeometry{ExcludedLandmarks: excluded, Frame: input.Frame, Architecture: append([]float64(nil), input.Architecture...), Furniture: append([]float64(nil), input.Furniture...)}
 		r.HasLocalizationGeometry = true
 		r.Revision++
 		return s.write(r)

@@ -62,6 +62,10 @@ type LocalizationMatchTiming struct {
 }
 
 type SiteFusionReport struct {
+	RequestConfirmation bool `json:"requestConfirmation,omitempty"`
+	// Predicted differences between competing poses looking ahead, left, and
+	// right by one nominal search turn. These only guide the current search.
+	LookScores             []float64                `json:"-"`
 	Frame                  string                   `json:"frame,omitempty"`
 	Timing                 *LocalizationMatchTiming `json:"timing,omitempty"`
 	Message                string                   `json:"message"`
@@ -73,6 +77,12 @@ type SiteFusionReport struct {
 	VisualUsed             bool   `json:"visualUsed"`
 	WaitingForObservations bool   `json:"waitingForObservations"`
 	ObservationRevision    uint64 `json:"observationRevision"`
+}
+
+// A viewer can acknowledge this candidate while it still owns the live session.
+func (r SiteFusionReport) HasUniqueFit() bool {
+	i := r.Tracking.Selected
+	return !r.WaitingForObservations && len(r.Candidates) == 1 && i >= 0 && i < len(r.Tracking.Fits) && r.Tracking.Fits[i].Valid
 }
 
 func fusionTriangles(values []float64) ([]sitenav.Triangle, error) {
@@ -192,6 +202,11 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	started := time.Now()
 	timing.Before = localizationSampleTiming(inputPose, inputScan, arrival, started)
 	matched, rivalCost, err := r.registerRoomSet(ctx, request, input)
+	// Only compare predictions in one coordinate frame. A rival room with a
+	// plausible fit needs more evidence before either map can guide a look.
+	if err == nil && request.Explore && math.IsInf(rivalCost, 1) {
+		report.LookScores = sitenav.ScoreLocalizationHeadings(&matched.model, matched.fits, pose.Yaw, []float64{0, lookAngle, -lookAngle})
+	}
 	request, model, fits := matched.request, matched.model, matched.fits
 	input.Reference = request.Reference
 	if input.Visual != nil && input.Visual.Frame != "" && input.Visual.Frame != request.Frame {

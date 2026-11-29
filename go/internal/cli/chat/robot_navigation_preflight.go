@@ -18,7 +18,7 @@ import (
 func requestedPlace(prompt string) string {
 	text := strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!"))
 	text = strings.TrimPrefix(text, "please ")
-	for _, prefix := range []string{"go to ", "walk to ", "navigate to "} {
+	for _, prefix := range []string{"go to ", "walk to ", "move to ", "navigate to "} {
 		name, ok := strings.CutPrefix(text, prefix)
 		if !ok {
 			continue
@@ -39,15 +39,73 @@ func requestedPlace(prompt string) string {
 	return ""
 }
 
+// A fresh chat can reach the first status read before its MCP connection
+// is ready. Connect only to the preferred gateway and retry the read once.
+type placeStatusLookup struct {
+	serial, gateway string
+	next            *ToolCall
+}
+
+func (l *placeStatusLookup) readStatus() {
+	args := map[string]string{}
+	if l.serial != "" {
+		args["serial"] = l.serial
+	}
+	encoded, _ := json.Marshal(args)
+	l.next = &ToolCall{Name: "robot_status", Arguments: encoded}
+}
+
+func (l *placeStatusLookup) observe(place string, result ToolResult, err error) (*ToolCall, string, error) {
+	name := l.next.Name
+	l.next = nil
+	if err != nil {
+		detail := strings.TrimSpace(result.Text)
+		if name == "robot_status" && l.gateway != "" && strings.HasPrefix(detail, "[NOT_CONNECTED]") {
+			args, _ := json.Marshal(map[string]string{"device": l.gateway})
+			l.gateway = ""
+			l.next = &ToolCall{Name: "device_connect", Arguments: args}
+			return nil, "", nil
+		}
+		if name == "robot_status" && strings.Contains(detail, "No robot observations are active.") {
+			return nil, "The controller has no active observations for this Go2. I couldn't check its map position or destinations.", nil
+		}
+		if detail != "" {
+			return nil, "", fmt.Errorf("could not check the Go2 map: %s", detail)
+		}
+		return nil, "", err
+	}
+	if name == "device_connect" {
+		l.readStatus()
+		return nil, "", nil
+	}
+	if l.serial != "" && l.serial != result.RobotSerial {
+		return nil, "", errors.New("the map status did not identify the localized Go2")
+	}
+	command, answer := namedPlaceNavigation(place, result)
+	return command, answer, nil
+}
+
 func namedPlaceNavigation(name string, status ToolResult) (*ToolCall, string) {
 	var state struct {
-		Snapshot     struct{ Aligned, Moving, Disconnected bool }
+		Snapshot struct {
+			Aligned, Moving, Disconnected bool
+			ReadinessMessage              string
+		}
 		Destinations map[string]json.RawMessage
 		Recognized   map[string]json.RawMessage `json:"recognized_places"`
 		Pending      json.RawMessage            `json:"pending_command_receipt"`
 		Unverified   json.RawMessage            `json:"pending_command_outcome"`
 	}
-	if status.RobotSerial == "" || json.Unmarshal([]byte(status.Text), &state) != nil || !state.Snapshot.Aligned || state.Snapshot.Moving || state.Snapshot.Disconnected || state.Pending != nil || state.Unverified != nil {
+	if status.RobotSerial == "" || json.Unmarshal([]byte(status.Text), &state) != nil || state.Pending != nil || state.Unverified != nil {
+		return nil, ""
+	}
+	if state.Snapshot.Disconnected {
+		if reason := strings.TrimSpace(state.Snapshot.ReadinessMessage); reason != "" {
+			return nil, reason
+		}
+		return nil, "The Go2 observation stream disconnected. I couldn't check its current map position."
+	}
+	if !state.Snapshot.Aligned || state.Snapshot.Moving {
 		return nil, ""
 	}
 	for _, places := range []map[string]json.RawMessage{state.Destinations, state.Recognized} {

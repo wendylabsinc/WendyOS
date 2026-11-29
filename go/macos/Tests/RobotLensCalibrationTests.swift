@@ -317,10 +317,11 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     var measurements: Bool
     let rejectTurns: Bool
     var searches: [UInt64] = []
-    var searchRequests: [RobotFusionRequest] = []
+    var searchRequests: [RobotRoomLocalization] = []
     var turns: [UInt64] = []
     var stops: [UInt64] = []
-    var opens = 0
+    var openedFrames: [String] = []
+    var opens: Int { openedFrames.count }
     var closed: [UInt64] = []
     private var failPoll = false
     var observationRevision: UInt64 = 1
@@ -338,7 +339,7 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     var statusPending = false
     var progress = SiteRobotClient.RemoteReply(SearchState: "searching", SearchMessage: "Waiting for measurements", SearchTurns: 0)
     init(measurements: Bool, rejectTurns: Bool) { self.measurements = measurements; self.rejectTurns = rejectTurns }
-    func open(session: UInt64, serial: String) async throws -> UInt64 { opens += 1; return UInt64(41 + opens) }
+    func open(session: UInt64, serial: String, frame: String) async throws -> UInt64 { openedFrames.append(frame); return UInt64(41 + opens) }
     func close(_ handle: UInt64) async { closed.append(handle) }
     func failNextPoll() { failPoll = true }
     func poll(_ handle: UInt64) async throws -> SiteRobotReading {
@@ -367,23 +368,49 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     }
     func configureFusion(candidate: Bool, hold: Bool = false) { fusionHasCandidate = candidate; holdFusion = hold }
     func releaseFusion() { holdFusion = false; fusionContinuation?.resume(); fusionContinuation = nil }
-    func fuse(_ handle: UInt64, sequence: UInt64, request: RobotFusionRequest) async throws -> RobotFusionReport {
+    private func fuse(_ sequence: UInt64) async -> RobotFusionReport {
         fusions.append(sequence)
         if holdFusion { await withCheckedContinuation { fusionContinuation = $0 } }
         return RobotFusionReport(message: fusionHasCandidate ? "Position matched" : "No position match yet", candidates: fusionHasCandidate ? [.init(X: 1, Z: 2, Yaw: 0, FloorY: 0, RMS: 0.1, Coverage: 0.8)] : [],
             tracking: .init(independentViews: 1, novelFraction: 1, selected: 0, message: ""), Accepted: 10, Rejected: 0,
-            waitingForObservations: false, visualUsed: false, observationRevision: observationRevision)
+            waitingForObservations: false, visualUsed: false, observationRevision: observationRevision, requestConfirmation: fusionHasCandidate)
     }
     func look(_ handle: UInt64, sequence: UInt64, direction: Int32) async throws { turns.append(sequence) }
     func stop(_ handle: UInt64, sequence: UInt64) async { stops.append(sequence) }
-    func search(_ handle: UInt64, sequence: UInt64, request: RobotFusionRequest) async throws {
-        searches.append(sequence)
-        searchRequests.append(request)
-        if rejectTurns { throw WendyError(message: "An obstacle or drop overlaps Go2's body during this turn.") }
+    private var passiveReports: [UInt64: RobotFusionReport] = [:]
+    var geometryUploads = 0
+    var needsGeometry = false
+    func requestGeometry() { needsGeometry = true }
+    func startLocalization(_ handle: UInt64, request: RobotRoomLocalization) async throws -> SiteRobotClient.RemoteReply {
+        if needsGeometry {
+            guard request.Fusion != nil else { return .init(SearchState: "", SearchMessage: "", SearchTurns: 0, NeedsGeometry: true) }
+            needsGeometry = false
+            geometryUploads += 1
+        }
+        if request.Operation == "match-room" {
+            passiveReports[request.Sequence] = await fuse(request.Sequence)
+        } else {
+            searches.append(request.Sequence)
+            searchRequests.append(request)
+            if rejectTurns { throw WendyError(message: "An obstacle or drop overlaps Go2's body during this turn.") }
+        }
+        return .init(SearchState: "", SearchMessage: "", SearchTurns: 0)
+    }
+    var suppliedFrames: [UInt64] = []
+    func demandCamera() { progress.CameraDemand = 1 }
+    func supplyCamera(_ handle: UInt64, sequence: UInt64, demand: UInt64, requestedAt: Date, frame: CameraCalibrationFrame?, lens: SiteCameraLens?) async throws {
+        #expect(sequence == searches.last)
+        #expect(demand == progress.CameraDemand)
+        guard let frame else { Issue.record("Expected a fresh camera measurement"); return }
+        suppliedFrames.append(frame.sequence)
+        progress.CameraDemand = nil
     }
     func holdNextFailedStatus() { holdStatus = true }
     func releaseStatus() { statusContinuation?.resume(); statusContinuation = nil }
-    func searchStatus(_ handle: UInt64) async throws -> SiteRobotClient.RemoteReply {
+    func searchStatus(_ handle: UInt64, sequence: UInt64) async throws -> SiteRobotClient.RemoteReply {
+        if let report = passiveReports[sequence] {
+            return .init(SearchState: "complete", SearchMessage: report.message, SearchTurns: 0, Fusion: report)
+        }
         if holdStatus {
             holdStatus = false; statusPending = true
             await withCheckedContinuation { statusContinuation = $0 }
@@ -397,7 +424,7 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
         progress.SearchMessage = "Position matched"
         progress.Fusion = RobotFusionReport(message: "Position matched", candidates: [.init(X: 1, Z: 2, Yaw: 0, FloorY: 0, RMS: 0.1, Coverage: 0.8)],
             tracking: .init(independentViews: 2, novelFraction: 0.5, selected: 0, message: ""), Accepted: 80, Rejected: 0,
-            waitingForObservations: false, visualUsed: false, observationRevision: observationRevision)
+            waitingForObservations: false, visualUsed: false, observationRevision: observationRevision, requestConfirmation: true)
     }
     func publish(turns: Int, moves: Int? = nil, phase: String? = nil, message: String = "") {
         progress.SearchMessage = message
@@ -406,11 +433,11 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
 }
 
 @MainActor
-private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = false, reconnecting: Bool = false,
-                               visualMatcher: any RobotVisualMatching = RobotVisualLocalization(),
+private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = false, reconnecting: Bool = false, aligned: Bool = false,
                                _ body: @MainActor (SiteRobotMapModel, RotationTestRobot) async throws -> Void) async throws {
     let robot = RotationTestRobot(measurements: measurements, rejectTurns: rejectTurns)
-    let model = SiteRobotMapModel(observationClient: robot, turningClient: robot, searchClient: robot, visualMatcher: visualMatcher)
+    await robot.setAligned(aligned)
+    let model = SiteRobotMapModel(observationClient: robot, turningClient: robot, searchClient: robot)
     model.serial = "rotation-test-\(UUID())"
     if reconnecting { model.reconnectRobot() }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -422,13 +449,15 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
     #expect(scene.write(to: url, options: nil, delegate: nil, progressHandler: nil))
     try await withThrowingTaskGroup(of: Void.self) { group in
         group.addTask { await model.actions.run() }
-        group.addTask { await model.observe(session: 7, site: Site(name: "Rotation test"), modelURL: url, active: true) }
+        let site = Site(name: "Rotation test")
+        group.addTask { await model.observe(session: 7, site: site, modelURL: url, active: true) }
         defer { group.cancelAll() }
         for _ in 0..<100 {
-            if model.canStartRotationSearch { break }
+            if model.reading?.pose == true { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        try #require(model.canStartRotationSearch)
+        try #require(model.reading?.pose == true)
+        #expect(await robot.openedFrames == ["\(site.id.uuidString)/\(site.modelRevision.uuidString)"])
         try await body(model, robot)
     }
 }
@@ -520,6 +549,16 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(await robot.searches.count == 2)
+    }
+}
+
+@MainActor @Test func openingAlignedRoomUsesLivePoseWithoutStartingDiscovery() async throws {
+    try await withRotationModel(aligned: true) { model, robot in
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(model.render.fresh)
+        #expect(await robot.fusions.isEmpty)
+        #expect(await robot.searches.isEmpty)
+        #expect(await robot.resets.isEmpty)
     }
 }
 
@@ -653,102 +692,57 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
 }
 
 
-@MainActor
-private final class PresetTestMatcher: RobotVisualMatching {
-    var receivedLens: SiteCameraLens?
-    var fail = false
-    var onLocate: (() -> Void)?
-    func load(model: URL, frame: String, revision: UUID) async throws {
-        if fail { throw SiteLocalizationError.invalidMap }
-    }
-    func locate(first: CameraCalibrationFrame, lens: SiteCameraLens?,
-                next: @MainActor () async throws -> CameraCalibrationFrame) async throws -> (RobotVisualHint, SiteCameraLens) {
-        receivedLens = lens
-        onLocate?()
-        let lens = try #require(lens)
-        return (RobotVisualHint(position: RobotMapPoint(X: 2, Y: 3), yaw: 0.5,
-                                at: first.received.timeIntervalSince1970, inliers: 80, residual: 1), lens)
+@MainActor @Test func localizationUploadsGeometryOnlyWhenRequestedByGateway() async throws {
+    try await withRotationModel { model, robot in
+        await robot.requestGeometry()
+        model.startRotationSearch()
+        for _ in 0..<200 {
+            if await robot.searches.count == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await robot.geometryUploads == 1)
+        #expect(await robot.searchRequests.first?.Fusion?.architecture.isEmpty == false)
+        await robot.failSearch()
+        for _ in 0..<100 {
+            if model.rotationState.canRetry { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        model.offerRotationRetry()
+        for _ in 0..<100 {
+            if await robot.searches.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await robot.searches.count == 2)
+        #expect(await robot.searchRequests.last?.Fusion == nil)
+        #expect(await robot.geometryUploads == 1)
     }
 }
 
-@Suite @MainActor struct Go2PresetSearchTests {
-    private func frame() -> CameraCalibrationFrame {
-        CameraCalibrationFrame(gray: Data(count: 1280 * 720), width: 1280, height: 720,
-                               received: .now, sequence: 1, codec: "H.264")
-    }
-
-    @Test func uniqueLidarPoseSkipsCameraAndSearchMotion() async throws {
-        let visual = PresetTestMatcher()
-        try await withRotationModel(visualMatcher: visual) { model, robot in
-            model.acceptCameraFrame(frame())
-            model.startRotationSearch()
-            for _ in 0..<200 {
-                if await robot.aligned { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            #expect(await robot.aligned)
-            #expect(await robot.fusions.count == 1)
-            #expect(await robot.searches.isEmpty)
-            #expect(visual.receivedLens == nil)
+@MainActor @Test func viewerSuppliesAFreshFrameOnlyWhenRequested() async throws {
+    try await withRotationModel { model, robot in
+        var frame = CameraCalibrationFrame(gray: Data(count: 32 * 32), width: 32, height: 32,
+                                          received: .now, sequence: 1, codec: "H.264")
+        model.acceptCameraFrame(frame)
+        model.startRotationSearch()
+        for _ in 0..<100 {
+            if await !robot.searchRequests.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
         }
-    }
-
-    @Test func activeLinuxSearchReceivesPresetCameraEvidence() async throws {
-        let visual = PresetTestMatcher()
-        try await withRotationModel(visualMatcher: visual) { model, robot in
-            await robot.configureFusion(candidate: false)
-            model.acceptCameraFrame(frame())
-            model.startRotationSearch()
-            for _ in 0..<200 {
-                if await robot.searches.count == 1 { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            #expect(visual.receivedLens?.measured == false)
-            #expect(visual.receivedLens?.fx == 864.39938)
-            #expect(model.lensSelection?.source == .go2Preset)
-            let request = try #require(await robot.searchRequests.first)
-            #expect(request.visual?.position.X == 2)
-            #expect(request.visual?.inliers == 80)
-            #expect(await robot.turns.isEmpty)
+        #expect(await robot.searchRequests.first?.CameraAvailable == true)
+        #expect(await robot.suppliedFrames.isEmpty)
+        await robot.demandCamera()
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(20))
+            frame.sequence += 1
+            frame.received = .now
+            model.acceptCameraFrame(frame)
+            if await !robot.suppliedFrames.isEmpty { break }
         }
-    }
-
-    @Test func failedCameraMatchStillStartsLidarSearchWithoutAHint() async throws {
-        let visual = PresetTestMatcher(); visual.fail = true
-        try await withRotationModel(visualMatcher: visual) { model, robot in
-            await robot.configureFusion(candidate: false)
-            model.acceptCameraFrame(frame())
-            model.startRotationSearch()
-            for _ in 0..<200 {
-                if await robot.searches.count == 1 { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            let request = try #require(await robot.searchRequests.first)
-            #expect(request.visual == nil)
-            #expect(await robot.turns.isEmpty)
-        }
-    }
-
-    @Test func stoppingDuringCameraMatchNeverStartsTheRemoteSearch() async throws {
-        let visual = PresetTestMatcher()
-        try await withRotationModel(visualMatcher: visual) { model, robot in
-            visual.onLocate = { model.stop() }
-            await robot.configureFusion(candidate: false)
-            model.acceptCameraFrame(frame())
-            model.startRotationSearch()
-            for _ in 0..<200 {
-                if visual.receivedLens != nil { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            #expect(visual.receivedLens != nil)
-            try await Task.sleep(for: .milliseconds(50))
-            #expect(await robot.searches.isEmpty)
-            #expect(!model.localizing)
-            #expect(await robot.turns.isEmpty)
-        }
+        let samples = await robot.suppliedFrames
+        #expect(samples.count == 1)
+        #expect((samples.first ?? 0) > 1)
     }
 }
-
 
 @Suite @MainActor struct Go2DiscoveryTests {
     @Test func discoveryRequestsTranslationAndShowsRemoteMovementPhases() async throws {
@@ -759,7 +753,7 @@ private final class PresetTestMatcher: RobotVisualMatching {
                 try await Task.sleep(for: .milliseconds(10))
             }
             let request = try #require(await robot.searchRequests.first)
-            #expect(request.explore)
+            #expect(request.Explore)
             await robot.publish(turns: 3, moves: 1, phase: "advancing")
             for _ in 0..<100 {
                 if model.rotationState == .advancing(1) { break }
@@ -822,7 +816,7 @@ private final class PresetTestMatcher: RobotVisualMatching {
                 try await Task.sleep(for: .milliseconds(10))
             }
             let request = try #require(await robot.searchRequests.first)
-            #expect(!request.explore)
+            #expect(!request.Explore)
         }
     }
 

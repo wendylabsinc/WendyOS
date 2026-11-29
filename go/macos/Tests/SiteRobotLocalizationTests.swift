@@ -60,9 +60,7 @@ import Testing
     let values = landmark(x: 1, y: 0.4, z: 2) + landmark(x: 1, y: 1.4, z: 2) + fixed
     let map = SiteVisualMap(modelRevision: UUID(), modelSHA256: String(repeating: "0", count: 64), capturedAt: Date(), frameCount: 1, landmarks: values.withUnsafeBytes { Data($0) })
     let chairs = [SiteRobotGeometry.ChairFootprint(minX: 0.5, maxX: 1.5, minZ: 1.5, maxZ: 2.5)]
-    let filtered = RobotVisualLocalization.removingChairReferences(from: map, chairs: chairs)
-    #expect(filtered.count == 1)
-    #expect(filtered.landmarks == fixed.withUnsafeBytes { Data($0) })
+    #expect(SiteRobotGeometry.excludedLandmarks(in: map, exclusions: .init(chairs: chairs, doors: [])) == [0, 1])
     #expect(map.count == 3)
 }
 
@@ -123,8 +121,7 @@ import Testing
     let retained = landmark(9,2,6) + landmark(5.5,6,6)
     let values = landmark(5.5,2,6) + retained
     let map = SiteVisualMap(modelRevision: UUID(), modelSHA256: String(repeating: "0", count: 64), capturedAt: Date(), frameCount: 1, landmarks: values.withUnsafeBytes { Data($0) })
-    let filtered = RobotVisualLocalization.removingMovableReferences(from: map, exclusions: exclusions)
-    #expect(filtered.landmarks == retained.withUnsafeBytes { Data($0) })
+    #expect(SiteRobotGeometry.excludedLandmarks(in: map, exclusions: exclusions) == [0])
     #expect(map.count == 3)
     door.removeFromParentNode()
     #expect(scene.write(to: url, options: nil, delegate: nil, progressHandler: nil))

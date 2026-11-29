@@ -1,10 +1,30 @@
 package sitenav
 
+import "fmt"
+
 // ClearanceCells identifies evidence encountered by the actual swept-body check.
 // Coordinates are 10 cm grid cells in the robot's odometry frame.
 type ClearanceCells struct {
-	MissingFloor *Cell `json:"missingFloor,omitempty"`
-	Occupied     *Cell `json:"occupied,omitempty"`
+	MissingFloor           *Cell   `json:"missingFloor,omitempty"`
+	Occupied               *Cell   `json:"occupied,omitempty"`
+	HeightAboveFloorMetres float64 `json:"heightAboveFloorMetres,omitempty"`
+}
+
+func (e *ClearanceCells) recordObstacle(c Cell, height float64) {
+	if e != nil {
+		e.Occupied, e.HeightAboveFloorMetres = &c, height
+	}
+}
+
+// HeightMessage describes the measured return in the blocking footprint.
+func (e ClearanceCells) HeightMessage() string {
+	if e.HeightAboveFloorMetres > 0 {
+		return fmt.Sprintf(" LiDAR measured a return %.0f cm above the floor.", 100*e.HeightAboveFloorMetres)
+	}
+	if e.HeightAboveFloorMetres < 0 {
+		return fmt.Sprintf(" LiDAR measured a surface %.0f cm below the floor.", -100*e.HeightAboveFloorMetres)
+	}
+	return ""
 }
 
 // ViewpointGrid retains the part of the decision-time scan covering the evaluated
@@ -43,7 +63,7 @@ func (g Grid) ViewpointSnapshot(at Point, radius float64, measured Grid) Viewpoi
 			for _, v := range g.voxels[k] {
 				if !seen[v] {
 					seen[v] = true
-					out.Voxels = append(out.Voxels, HazardFootprint{Position: v.position, Size: 2 * v.halfSize})
+					out.Voxels = append(out.Voxels, g.raisedFootprint(v))
 				}
 			}
 		}

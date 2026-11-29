@@ -114,6 +114,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     @State private var choosingCamera = false
     @State private var cameraToAdd: (camera: SiteCamera, siteID: UUID)?
     @State private var pendingCamera: SiteCamera?
+    @State private var roomToRename: StoredSite?
     @State private var removalCandidate: StoredSite?
     @State private var removedSites: [StoredSite] = []
     @State private var showingRemoved = false
@@ -260,6 +261,17 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             Button("Cancel", role: .cancel) {}
         } message: { candidate in
             Text("Move \(candidate.site.name) and its camera placements to Recently Removed on this device? You can restore it later.")
+        }
+        .sheet(item: $roomToRename) { room in
+            if let store {
+                RenameRoomView(name: room.site.name) { name in
+                    let updated = try await store.renameRoom(id: room.id, to: name)
+                    guard self.store === store,
+                          let index = sites.firstIndex(where: { $0.id == room.id }),
+                          sites[index].revision <= updated.revision else { return }
+                    sites[index] = updated
+                }
+            }
         }
         .sheet(isPresented: $showingRemoved) { removedCaptures }
 
@@ -467,6 +479,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                 }
             }
             if let current {
+                Button("Rename Room…", systemImage: "pencil") { roomToRename = current }
                 Button("Contribute model to this room") {
                     contributionTarget = current.site; contributionUsesLiDAR = false; registeringContribution = true
                 }
@@ -990,6 +1003,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
     private func load() async {
         let attempt = UUID()
         loadID = attempt
+        roomToRename = nil
         loading = true
         loadError = false
         store = nil
@@ -1143,6 +1157,74 @@ func isCancelledSiteOperation(_ error: any Error) -> Bool {
     error is CancellationError
         || (error as? URLError)?.code == .cancelled
         || (error as? WendyError)?.code == .cancelled
+}
+
+private struct RenameRoomView: View {
+    let originalName: String
+    let save: (String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var name: String
+    @State private var saving = false
+    @State private var error: String?
+    @State private var actions = AsyncActions()
+
+    init(name: String, save: @escaping (String) async throws -> Void) {
+        originalName = name
+        _name = State(initialValue: name)
+        self.save = save
+    }
+
+    private var newName: String? {
+        guard let value = SiteStore.roomName(name), value != originalName else { return nil }
+        return value
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Room name", text: $name)
+                    .focused($focused)
+                    .onSubmit(submit)
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+            .formStyle(.grouped)
+            .disabled(saving)
+            .navigationTitle("Rename Room")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: submit)
+                        .disabled(saving || newName == nil)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 180)
+        #else
+        .presentationDetents([.medium])
+        #endif
+        .interactiveDismissDisabled(saving)
+        .onAppear { focused = true }
+        .task { await actions.run() }
+    }
+
+    private func submit() {
+        guard !saving, let name = newName else { return }
+        saving = true
+        error = nil
+        actions.submit {
+            defer { saving = false }
+            do {
+                try await save(name)
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
 }
 
 private struct SiteFileDocument: FileDocument {

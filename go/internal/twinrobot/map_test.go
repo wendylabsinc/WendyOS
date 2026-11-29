@@ -107,3 +107,31 @@ func TestRampDestinationHeightMappingAndLoss(t *testing.T) {
 		t.Fatal("lost ramp continued movement")
 	}
 }
+
+func TestResumeOperatorPreservesLiveAlignmentAndFencesOldOrders(t *testing.T) {
+	r, transport := readySiteRobot()
+	if err := r.Align(5, r.frame, 1, -2, .4, .3); err != nil {
+		t.Fatal(err)
+	}
+	before := r.Status()
+	r.ReleaseOperator()
+	stopCount := len(transport.commands)
+	if _, err := r.ResumeOperator("site/another-revision", 100); err == nil {
+		t.Fatal("adopted alignment for a different map revision")
+	}
+	base, err := r.ResumeOperator("SITE/REVISION", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := r.Snapshot()
+	if !after.Aligned || !after.Pose || after.Frame != before.Frame || after.X != before.X || after.Z != before.Z || after.Yaw != before.Yaw || after.FloorY != before.FloorY {
+		t.Fatal("live room transform changed", before, after)
+	}
+	r.Stop(100) // Late cleanup from the previous handle.
+	if len(transport.commands) != stopCount || base <= 100 {
+		t.Fatal("reattachment or old order commanded the robot")
+	}
+	if err := r.Destination(base+1, "SITE/REVISION", after.X, after.Z, false); err != nil {
+		t.Fatal("new operator could not use the existing alignment:", err)
+	}
+}

@@ -29,6 +29,11 @@ struct WendyDesktopApp: App {
             SidebarCommands()
             DesktopNavigationCommands()
         }
+        WindowGroup("Go2 raw voxel map", for: Go2VoxelSource.self) { $source in
+            if let source { Go2VoxelMapView(source: source).id(source) }
+        }
+        .defaultSize(width: 760, height: 540)
+        .restorationBehavior(.disabled)
         Settings { AccountsSettingsView(model: model) }
         MenuBarExtra {
             VPNPopover(model: model, vpn: model.vpn, showsWindowActions: true)

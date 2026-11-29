@@ -13,6 +13,7 @@ type robotControl interface {
 	NextVideo() ([]byte, error)
 	Close()
 	ReleaseOperator()
+	ResumeOperator(frame string, lastReserved uint64) (uint64, error)
 	Stop(uint64)
 	ResetLocalization(uint64, string) error
 	StartRoomFromOdometry(uint64, string) error
@@ -20,8 +21,8 @@ type robotControl interface {
 	AlignWithGeometry(uint64, string, float64, float64, float64, float64, twinrobot.SiteFusionRequest) error
 	SurfaceDestination(uint64, string, float64, float64, float64, bool) error
 	Destination(uint64, string, float64, float64, bool) error
-	Look(uint64, int) error
-	DiscoveryStep(uint64, uint64) error
+	twinrobot.SearchMotion
+	NewDesktopSearchMotion(root uint64) twinrobot.SearchMotion
 	SetArrivalTiming(uint64, bool) error
 	SetUnderBodyAllowance(uint64, bool) error
 	SetAllowUnobservedFloor(uint64, bool) error

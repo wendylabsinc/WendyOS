@@ -17,6 +17,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 )
 
+var go2PresetLens = [9]float64{864.39938, 863.73849, 639.19798, 373.28118, -.354630, .102054, -.001614, -.001249, 0}
+
 type localizationCameraOwner interface {
 	activeSearchOwner
 	LocalizationCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error)
@@ -114,7 +116,7 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 		return unavailable(err)
 	}
 	// Same native Go2 community preset as the macOS UI, explicitly estimated.
-	lens := [9]float64{864.39938, 863.73849, 639.19798, 373.28118, -.354630, .102054, -.001614, -.001249, 0}
+	lens := go2PresetLens
 	a, err := s.solveLocalizationCamera(session, job, landmarks, first, lens, 2, false)
 	if err != nil {
 		return unavailable(err)
@@ -151,21 +153,9 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	if err != nil {
 		return unavailable(err)
 	}
-	verified, err := twinvision.Verify(a, b, 1280, 720)
+	verified, err := verifyGo2CameraPair(a, b, 1280, 720)
 	if err != nil {
 		return unavailable(err)
-	}
-	// Match the desktop's stricter estimated-lens agreement threshold.
-	d2, trace := 0., 0.
-	for i := 0; i < 3; i++ {
-		d := a.Transform[12+i] - b.Transform[12+i]
-		d2 += d * d
-		for j := 0; j < 3; j++ {
-			trace += a.Transform[4*i+j] * b.Transform[4*i+j]
-		}
-	}
-	if math.Sqrt(d2) > .25 || math.Acos(math.Max(-1, math.Min(1, (trace-1)/2))) > 8*math.Pi/180 {
-		return unavailable(errors.New("camera position did not agree between fresh frames"))
 	}
 	if err = cameraOwner.CheckSearchCameraView(first.view); err != nil {
 		return unavailable(err)
@@ -189,6 +179,26 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	}
 	s.cameraLocalizationProgress(session, job, "verified", "Camera room match verified on two fresh frames; checking it against LiDAR.")
 	return hint, true
+}
+
+func verifyGo2CameraPair(a, b twinvision.Result, width, height int) (twinvision.Result, error) {
+	verified, err := twinvision.Verify(a, b, width, height)
+	if err != nil {
+		return twinvision.Result{}, err
+	}
+	// Match the desktop's stricter estimated-lens agreement threshold.
+	d2, trace := 0., 0.
+	for i := 0; i < 3; i++ {
+		d := a.Transform[12+i] - b.Transform[12+i]
+		d2 += d * d
+		for j := 0; j < 3; j++ {
+			trace += a.Transform[4*i+j] * b.Transform[4*i+j]
+		}
+	}
+	if math.Sqrt(d2) > .25 || math.Acos(math.Max(-1, math.Min(1, (trace-1)/2))) > 8*math.Pi/180 {
+		return twinvision.Result{}, errors.New("camera position did not agree between fresh frames")
+	}
+	return verified, nil
 }
 
 func localizationCameraHint(result twinvision.Result, captured, now time.Time) (*sitenav.VisualHint, error) {

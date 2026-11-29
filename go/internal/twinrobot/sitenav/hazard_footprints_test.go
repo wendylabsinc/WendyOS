@@ -15,7 +15,7 @@ func TestHazardFootprintsMatchCollisionGeometry(t *testing.T) {
 	if hazards[0].Position.Distance(Point{-.15, -.25}) > 1e-9 || !hazards[0].Drop || hazards[0].Size != CellSize {
 		t.Fatalf("drop footprint: %+v", hazards[0])
 	}
-	if hazards[1] != (HazardFootprint{Point{.1, .1}, .05, false}) {
+	if hazards[1] != (HazardFootprint{Position: Point{.1, .1}, Size: .05, HeightAboveFloorMetres: .3}) {
 		t.Fatalf("voxel was inflated, lost or duplicated: %+v", hazards[1])
 	}
 	for i := 0; i < 10; i++ {

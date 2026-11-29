@@ -64,7 +64,7 @@ func (r *SiteRobot) replanSettledTurnLocked(now time.Time, remaining float64) bo
 	if remaining*move.turnDirection > 0 {
 		angles = append(angles, remaining)
 	}
-	planner := discoveryPlanner{grid: r.observed.Grid.WithDeparture(r.departure), history: history, turnSpeed: move.turnSpeed}
+	planner := discoveryPlanner{grid: r.observed.DepartureGrid(r.departure), history: history, turnSpeed: move.turnSpeed}
 	next, _ := planner.straightView(pose, angles, []float64{move.origin.Distance(move.target)}, nil)
 	if next == nil || !next.checkArrival {
 		return false
@@ -143,7 +143,7 @@ func (r *SiteRobot) stepDiscoveryBendLocked(now time.Time, arrived bool) {
 	target := *move.nextView
 	yaw := sitenav.Heading(pose.Position, target)
 	angle := math.Remainder(yaw-pose.Yaw, 2*math.Pi)
-	grid := r.observed.Grid.WithDeparture(r.departure)
+	grid := r.observed.DepartureGrid(r.departure)
 	if math.Abs(angle) > math.Pi/2 || pose.Position.Distance(r.discoveryHistory.visited[0]) > 1.3 ||
 		r.discoveryHistory.blockedApproach.enters(pose.Position, target) ||
 		!grid.TurnWithMargin(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(move.turnSpeed), angle), discoveryMargin) ||
@@ -154,8 +154,8 @@ func (r *SiteRobot) stepDiscoveryBendLocked(now time.Time, arrived bool) {
 	}
 	next := newDiscoveryLeg(pose, target, angle, move.turnSpeed)
 	next.checkArrival, next.progressAt, next.epoch = true, now, move.epoch
-	if next.turning && move.owner != nil {
-		next.measurement = move.owner.beginTurn("viewpoint", pose, next.yaw, next.turnDirection*next.turnSpeed)
+	if next.turning && move.search != nil {
+		next.measurement = move.search.beginTurn("viewpoint", pose, next.yaw, next.turnDirection*next.turnSpeed)
 	}
 	r.discoveryMove = next
 }

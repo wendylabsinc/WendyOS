@@ -108,16 +108,16 @@ are never restored as live readings after a restart.
 
 Linux retains observations after a UI disconnect, but background mapping and
 search status reads cannot renew the operator's motion lease. The existing
-600 ms operator watchdog and agent movement expiry remain in force. Restarting
-the service restores room geometry, not live robot handles, alignment or motion.
-Reconnect contributors explicitly. Localization reports turn attempts separately from new viewpoints measured by odometry. With viewpoint moves enabled, Go2 searches for up to five minutes and can stop and turn at an intermediate waypoint to walk around an obstacle. Five consecutive turns without a new viewpoint end the sweep. Chat compares the live scan against eligible saved rooms. To select one capture, give its full room ID or its unique first eight characters.
-Chat localization and object search request 10° to 60° turns at 1.0 rad/s. When a continuous turn lacks clearance, localization can request one 20° turn if a single movement command has room to brake. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
+600 ms operator watchdog and agent movement expiry remain in force. After a restart,
+retrying a saved chat command ID returns its recorded outcome, or `unknown` if
+the outcome was never recorded. Reconnect contributors and re-establish alignment. Localization reports turn attempts separately from new viewpoints measured by odometry. With viewpoint moves enabled, Go2 searches for up to five minutes and can stop and turn at an intermediate waypoint to walk around an obstacle. Five consecutive turns without a new viewpoint end the sweep. Chat compares the live scan against eligible saved rooms. To select one capture, give its full room ID or its unique first eight characters.
+When several positions fit the same room, Go2 can turn toward a wall or piece of furniture whose shape would distinguish them. Position and object searches request 10° to 60° turns at 1.0 rad/s. When a continuous turn lacks clearance, localization can request one 20° turn if a single movement command has room to brake. At a reached viewpoint, both floor allowances and four planted feet let Go2 turn over a small, enclosed gap beside a foot.
 
-Stationary chat localization uses LiDAR. For the latest movement-assisted chat search in the current observation session, read `GET /v1/robot/localization-diagnostics?serial=SERIAL` through the authenticated twin connection to inspect the requested and measured turns, LiDAR fits, camera matches and viewpoint decisions.
+Stationary chat localization uses LiDAR to match walls and visible table or countertop surfaces to the saved room. For the latest movement-assisted chat search, including its last saved checkpoint after restart, read `GET /v1/robot/localization-diagnostics?serial=SERIAL` through the authenticated twin connection to inspect the requested and measured turns, LiDAR fits, camera matches and viewpoint decisions.
+
+With the under-body and unobserved-floor allowances enabled, active searches treat unconfirmed floor within one metre of Go2’s starting center as solid ground. Go2 ignores raised returns already beneath its center at startup while they remain under its center. Other obstacles and drops still block movement. If neither walking nor turning is possible, its failure reports both reasons.
 
 ## Find an object
-
-With the under-body and unobserved-floor allowances enabled, active searches treat unconfirmed floor within one metre of Go2’s starting center as solid ground. Obstacles and drops still block movement. If neither walking nor turning is possible, its failure reports both reasons.
 
 `POST /v1/robot` with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
 starts a mission on an aligned, ready Go2. Linux does the looking and walking:

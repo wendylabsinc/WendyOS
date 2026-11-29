@@ -125,6 +125,8 @@ Long lists and robot details scroll inside the popover. Go2's Stop button remain
 available on the bottom bar when a robot is paired; closing its controls retains
 the existing stop behavior.
 
+On macOS, **Go2 → View raw voxel map** shows a height-colored snapshot even before Go2 finds its position. Choose **Top** for an overhead view or **Height slice** to isolate a horizontal layer. **Export PLY** saves every occupied voxel in Go2’s odometry coordinates, in metres with Z up.
+
 ### Automatic camera alignment
 
 Digital Twin aligns cameras automatically. While the view is
@@ -210,7 +212,9 @@ The renderer tests use a synthetic room and issue no robot commands. They write
 
 ### Importing and viewing sites
 
-Connect to a gateway, then open **Site Model** in its device tabs. **Pair Cameras**
+Connect to a gateway, then open **Site Model** in its device tabs. To rename the
+selected room for everyone on the gateway, choose **Rename Room…** from the folder menu.
+**Pair Cameras**
 opens the existing SensorLink and IP camera setup. **Refresh** reloads the gateway's
 camera inventory. Cameras with stable identities can be previewed before a model
 is available.
@@ -1229,7 +1233,7 @@ commands. The agent separately expires MOVE after
 rejection, source timestamps, command ordering, failed Stop, and lost leases;
 they do not establish physical navigation performance.
 
-Passive localization starts when the map opens. If matching produces no reliable
+Opening the map uses Go2's live position when the gateway already has an alignment for this room revision. If matching produces no reliable
 candidate, a popup offers **Start rotation**. It also appears after five seconds
 with a live pose but insufficient scan structure. **Not now** keeps passive
 matching active and suppresses further popups for that observation session.
@@ -1257,11 +1261,9 @@ room geometry and observed surfaces, stays on the Mac, and updates at most once
 every five seconds. It enables offline replay without commanding the robot.
 
 Turns use the live odometry frame before site alignment. The controller chooses
-a clear left or right turn at the navigation turning rate of 0.8 rad/s,
-without tapering below that rate. Each turn has an eight-second limit, a
+a clear left or right turn at 1.0 rad/s. Each turn has an eight-second limit, a
 two-second progress watchdog, and an 8 cm drift limit. Clearance covers the whole
-body and the angular command lease/braking margin. The hidden-floor
-allowance stays fixed to the original footprint. Obstacles, drops, missing floor,
+body and the angular command lease/braking margin. Obstacles, drops, missing floor,
 telemetry faults, lost UI heartbeat, Stop, or disconnect abort the search. New
 geometry is still required to count another view as independent. Hardware motion
 has not been verified by the build/tests.
@@ -1383,7 +1385,7 @@ Apple clients supply two fresh luminance frames and display the result. The
 service selects the lens, validates pose agreement and saves metadata with a
 revision check. The web example uses the same API and worker. See
 [the alignment contract](../internal/twinvision/README.md) for provenance,
-expiry, replay testing and the remaining robot-localization migration.
+expiry and replay testing.
 
 ## Go2 camera preset
 
@@ -1408,10 +1410,7 @@ to report the body origin instead of the camera origin. The translation is
 into the room, including pitch and roll. The robot's firmware already transforms
 its voxel map, so this does not apply another LiDAR mount transform.
 
-The Apple client supplies a verified camera hint to the Linux search's initial
-match when fresh video and room references are available. Linux checks its age
-and paired odometry, then discards it before any search turn. Camera failures
-fall back to LiDAR-only search. This does not add a factory-calibration API.
+When LiDAR leaves the position unresolved, the gateway can request two fresh Go2 camera frames from the open Apple app. It verifies the match against the room references and odometry. Missing video leaves LiDAR search available.
 Physical lens accuracy and mounting tolerances still need validation on a Go2. The bundled BSD-2-Clause notice is in `Resources/Notices/go2-camera-LICENSE.txt`.
 
 ## Go2 discovery viewpoints
@@ -1423,21 +1422,15 @@ at the current heading and up to 90 degrees to either side. It turns toward a
 reachable viewpoint before advancing, instead of requiring a fixed forward move.
 It matches again after each move and stops as
 soon as a candidate is available. It stops moving after three attempted viewpoints
-if matching is still inconclusive. When a move is blocked, it turns 60 degrees
-to check another heading, considering at most six distinct headings without
-repeating the initial orientation. Discovery is also limited to five minutes.
-Turn the option off for rotation-only discovery, which uses six 60-degree
-turns for a full rotation. Each turn pairs two former 30-degree steps, halving
-the stop-and-match cycles. Stop cancels the search and any active movement.
+if matching is still inconclusive. When a move is blocked, Go2 can turn up to 60 degrees to check another heading. Discovery is also limited to five minutes.
+Turn the option off for rotation-only discovery, which allows up to six turn attempts. Stop cancels the search and any active movement.
 
 Each move uses the live odometry frame, since the room transform is not yet
 confirmed. The body sweep uses a 10 cm drift margin. Before every command,
 the target segment and stopping horizon from the current pose must fit on
 observed clear floor. The check does not add a second stopping distance beyond
 the viewpoint. Turning includes its own stopping sweep. Each viewpoint attempt
-is limited to twelve seconds and stops after two seconds without progress. The hidden-floor allowance can cover the
-fixed departure footprint only. The supervised option that permits unobserved
-floor during ordinary navigation does not apply to discovery moves. Blocked
+is limited to twelve seconds and stops after two seconds without progress. Discovery uses the [position search floor allowances](../apps/digital-twin/README.md#state-and-control-rules). Blocked
 viewpoints report why they were skipped. Temporary sensor or clearance loss
 stops motion and waits for a newly accepted scan before checking again, at most
 once every two seconds. The original five-minute session and movement budgets

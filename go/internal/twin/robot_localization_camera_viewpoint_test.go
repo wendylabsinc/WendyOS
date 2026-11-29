@@ -34,7 +34,26 @@ func (o *parallelWallsCameraOwner) FuseLocalization(_ uint64, input twinrobot.Si
 
 func TestActiveLocalizationVerifiesFreshCameraPairAtNewViewpoint(t *testing.T) {
 	s, session, cameraOwner, q, frame := cameraLocalizationFixture(t)
+	// Two captures share a name. Only the second has visual landmarks.
+	firstRoom := saveLocalizeTestRoom(t, s.Store, "Robot room", true)
+	if err := s.Store.SaveLocalizationGeometry(localizationGeometryFixture(frame)); err != nil {
+		t.Fatal(err)
+	}
+	input, err := s.localizationInput(firstRoom.Site.Name, q.Serial)
+	if err != nil || len(input.Alternatives) != 1 {
+		t.Fatalf("expected both saved maps, got %v, %v", input.Frames(), err)
+	}
+	// The directory order depends on the generated room IDs. Exercise the
+	// case where the first eligible map lacks camera landmarks.
+	if input.Frame == frame {
+		second := input
+		second.Alternatives = nil
+		input = input.Alternatives[0]
+		input.Alternatives = []twinrobot.SiteFusionRequest{second}
+	}
+	input.Explore = true
 	owner := &parallelWallsCameraOwner{localizationCameraTestOwner: cameraOwner}
+	owner.report.Frame = frame
 	owner.matchAfterMove = true
 	session.searchRoot = 1
 	record := &localizationDiagnostics{RequestID: q.RequestID, Frame: frame, Headings: []headingDiagnostics{{}}}
@@ -55,7 +74,7 @@ func TestActiveLocalizationVerifiesFreshCameraPairAtNewViewpoint(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.runActiveLocalization(ctx, cancel, session, q, 1, twinrobot.SiteFusionRequest{Frame: frame, Explore: true}, owner, record)
+		s.runActiveLocalization(ctx, cancel, session, q, 1, input, owner, record)
 	}()
 	initial, firstID := waitCameraDemand(t, session, "")
 	submitCameraTestFrame(initial, time.Now())
@@ -79,14 +98,18 @@ func TestActiveLocalizationVerifiesFreshCameraPairAtNewViewpoint(t *testing.T) {
 		t.Fatalf("search diagnostics %+v", record.Headings)
 	}
 	h := record.Headings[0]
-	if h.Attempts != 1 || h.Registration == nil || h.Registration.Candidates != 1 || len(h.Camera) != 2 || h.Camera[0].State != "unavailable" || len(h.Camera[1].Frames) != 2 || !h.Camera[1].Frames[1].Verification || h.Camera[1].Frames[0].Inliers != cameraTestResult().Inliers {
+	if h.Attempts != 1 || h.Registration == nil || h.Registration.Candidates != 1 || len(h.Camera) == 0 {
 		t.Fatalf("missing per-view evidence: %+v", h)
 	}
+	pair := h.Camera[len(h.Camera)-1]
+	if h.Camera[0].State != "unavailable" || pair.State != "verified" || len(pair.Frames) != 2 || !pair.Frames[1].Verification || pair.Frames[0].Inliers != cameraTestResult().Inliers {
+		t.Fatalf("expected an unavailable first map and a verified pair: %+v", h.Camera)
+	}
 	result := activeReceipt(session, q.RequestID)
-	if result.State != "completed" || !result.Snapshot.Aligned || owner.confirms != 1 || owner.moves != 1 || owner.turns != 0 {
+	if result.State != "completed" || !result.Snapshot.Aligned || result.Snapshot.Frame != frame || owner.confirms != 1 || owner.moves != 1 || owner.turns != 0 {
 		t.Fatalf("receipt %s, alignment %t, confirms %d, moves %d, turns %d", result.State, result.Snapshot.Aligned, owner.confirms, owner.moves, owner.turns)
 	}
-	if len(verifies) != 3 || verifies[0] || verifies[1] || !verifies[2] || owner.hint == nil || owner.hint.At != float64(captured.UnixNano())/1e9 {
+	if len(verifies) != 3 || verifies[0] || verifies[1] || !verifies[2] || owner.hint == nil || owner.hint.Frame != frame || owner.hint.At != float64(captured.UnixNano())/1e9 {
 		t.Fatalf("camera solve modes %v, fused hint %+v", verifies, owner.hint)
 	}
 }

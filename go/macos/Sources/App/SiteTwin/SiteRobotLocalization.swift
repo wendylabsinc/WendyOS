@@ -12,19 +12,21 @@ struct RobotObservedSurface: Codable, Sendable {
     var horizontal: Bool
     var stable: Bool
 }
-struct RobotVisualHint: Encodable, Sendable {
-    var position: RobotMapPoint
-    var yaw, at: Double
-    var inliers: Int
-    var residual: Double
-}
 struct RobotFusionRequest: Encodable, Sendable {
     var frame: String
     var architecture, furniture: [Double]
-    var visual: RobotVisualHint?
-    var reference: [RobotObservedSurface]
-    var explore = false
 }
+
+struct RobotRoomLocalization: Encodable, Sendable {
+    var Operation: String
+    var Sequence: UInt64
+    var Frame: String
+    var Explore: Bool
+    var CameraAvailable: Bool
+    var Fusion: RobotFusionRequest?
+    var ExcludedLandmarks: [Int]?
+}
+
 struct RobotScanPoint: Decodable, Equatable, Sendable {
     var X, Y, Z: Double
     var Class: Int
@@ -48,6 +50,7 @@ struct RobotFusionReport: Decodable, Sendable {
     var waitingForObservations: Bool
     var visualUsed: Bool
     var observationRevision: UInt64
+    var requestConfirmation: Bool?
 }
 
 struct RobotSuggestionFreshness {
@@ -135,90 +138,6 @@ enum RobotReferenceStore {
         result.surfaces = all.count <= 3000 ? all : (0..<3000).map { all[$0*all.count/3000] }
         result.savedAt = Date()
         return result
-    }
-}
-
-@MainActor
-protocol RobotVisualMatching: AnyObject {
-    func load(model: URL, frame: String, revision: UUID) async throws
-    func locate(first: CameraCalibrationFrame, lens: SiteCameraLens?,
-                next: @MainActor () async throws -> CameraCalibrationFrame) async throws -> (RobotVisualHint, SiteCameraLens)
-}
-
-@MainActor
-final class RobotVisualLocalization: RobotVisualMatching {
-    private var engine = SiteLocalizationEngine()
-    private var loadedFrame = ""
-    private var loadedDigest = ""
-    private var revision: UUID?
-
-    func load(model: URL, frame: String, revision: UUID) async throws {
-        let digest = try await BlockingWork.run(on: .global(qos: .userInitiated)) {
-            SiteVisualMap.digest(try Data(contentsOf: model))
-        }
-        guard loadedFrame != frame || loadedDigest != digest else { return }
-        let visualURL = model.deletingLastPathComponent().appendingPathComponent("visual-map.json")
-        let (map, bytes) = try await BlockingWork.run(on: .global(qos: .userInitiated)) {
-            let bytes = try Data(contentsOf: model)
-            let original = try SiteVisualMap.read(visualURL, revision: revision, model: bytes)
-            let exclusions = try SiteRobotGeometry.referenceExclusions(model, scale: 1)
-            return (Self.removingMovableReferences(from: original, exclusions: exclusions), bytes)
-        }
-        try await engine.load(map, revision: revision, model: bytes)
-        self.revision = revision; loadedFrame = frame; loadedDigest = digest
-    }
-
-    nonisolated static func removingChairReferences(from map: SiteVisualMap, chairs: [SiteRobotGeometry.ChairFootprint]) -> SiteVisualMap {
-        removingMovableReferences(from: map, exclusions: .init(chairs: chairs, doors: []))
-    }
-
-    nonisolated static func removingMovableReferences(from map: SiteVisualMap, exclusions: SiteRobotGeometry.ReferenceExclusions) -> SiteVisualMap {
-        var result = map
-        var retained = Data()
-        let stride = 131 * MemoryLayout<Float>.size
-        map.landmarks.withUnsafeBytes { raw in
-            for index in 0..<map.count {
-                let offset = index * stride
-                let x = Double(raw.loadUnaligned(fromByteOffset: offset, as: Float.self))
-                let y = Double(raw.loadUnaligned(fromByteOffset: offset + 4, as: Float.self))
-                let z = Double(raw.loadUnaligned(fromByteOffset: offset + 8, as: Float.self))
-                if !exclusions.contains(x: x, y: y, z: z) {
-                    retained.append(contentsOf: raw[offset..<(offset + stride)])
-                }
-            }
-        }
-        result.landmarks = retained
-        return result
-    }
-
-    func locate(first: CameraCalibrationFrame, lens: SiteCameraLens?, next: @MainActor () async throws -> CameraCalibrationFrame) async throws -> (RobotVisualHint, SiteCameraLens) {
-        guard let revision, first.isFresh(at: Date()) else { throw SiteLocalizationError.invalidImage }
-        var solution: SiteLocalizationResult
-        do { solution = try await engine.localize(gray: first.gray, width: first.width, height: first.height, revision: revision, lens: lens, estimated: lens?.measured == false) }
-        catch let error as SiteLocalizationError {
-            guard case .noSolution = error, lens?.measured != true else { throw error }
-            solution = try await engine.localize(gray: first.gray, width: first.width, height: first.height, revision: revision, lens: lens, estimated: true)
-        }
-        let second = try await next()
-        guard second.received > first.received, second.sequence != first.sequence,
-              first.width == second.width, first.height == second.height, first.codec == second.codec,
-              second.isFresh(at: Date()) else { throw SiteLocalizationError.invalidImage }
-        let verification = try await engine.localize(gray: second.gray, width: second.width, height: second.height, revision: revision, lens: solution.lens, estimated: !solution.lens.measured)
-        let a = solution.pose.position, b = verification.pose.position
-        let distance = simd_distance(SIMD3(a.x,a.y,a.z), SIMD3(b.x,b.y,b.z))
-        let angle = 2*acos(min(1,abs(simd_dot(solution.pose.rotation,verification.pose.rotation))))
-        guard distance <= (solution.lens.measured ? 0.08 : 0.25), angle <= (solution.lens.measured ? 3 : 8)*Double.pi/180 else {
-            throw WendyError(message: "Camera position did not agree between fresh frames.")
-        }
-        let forward = simd_quatd(vector: verification.pose.rotation).act(SIMD3<Double>(0,0,1))
-        guard hypot(forward.x,forward.z) > 0.7 else { throw SiteLocalizationError.invalidResult }
-        // Convert the nominal Go2 front-camera mount to the body origin. This
-        // remains supporting evidence, verified against LiDAR by the backend.
-        let body = Go2CameraProfile.bodyPosition(camera: verification.pose)
-        let hint = RobotVisualHint(position: RobotMapPoint(X:body.x,Y:-body.z), yaw:atan2(-forward.z,forward.x),
-            at:second.received.timeIntervalSince1970, inliers:min(solution.inliers,verification.inliers), residual:max(solution.residual,verification.residual))
-        solution.lens.captureMode = "\(second.codec) \(second.width)x\(second.height)"
-        return (hint, solution.lens)
     }
 }
 

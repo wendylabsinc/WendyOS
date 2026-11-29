@@ -146,6 +146,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 	var objectSearch *robotFindWorkflow
 	place := requestedPlace(prompt)
 	var placeCommand *ToolCall
+	placeLookup := placeStatusLookup{serial: e.robotSession.localizedSerial, gateway: e.preferredDevice}
 	query, navigate := requestedObjectGoal(prompt)
 	roomScoped := strings.HasSuffix(strings.ToLower(strings.TrimRight(strings.TrimSpace(prompt), ".!")), objectRoomScope)
 	location, locationSerial, locationQuestion, countScope := stationaryObject(prompt, e.robotSession)
@@ -172,6 +173,13 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		query, navigate, roomScoped = workflow.query, workflow.navigate, workflow.roomScoped
 	} else if query != "" {
 		workflow = &robotFindWorkflow{query: query, navigate: navigate, roomScoped: roomScoped}
+		if navigate && e.allowAutomaticObjectSearch && e.robotSession.localizedSerial != "" && automaticObjectSearchHistory(e.messages[:turnStart]) {
+			// Bind the camera lookup to the localized robot. The camera result
+			// determines whether the next step needs localization.
+			workflow.serial = e.robotSession.localizedSerial
+			workflow.queueCameraCheck()
+			followUp = workflow
+		}
 	}
 	if workflow != nil && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 		objectSearch = workflow
@@ -242,12 +250,19 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		if workflowErr != nil {
 			return workflowErr
 		}
-		if place != "" && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
+		if place != "" && e.allowAutomaticObjectSearch && automaticObjectSearchHistory(e.messages[:turnStart]) {
 			if round == 0 {
 				if status, ok := byName["robot_status"]; ok && !status.RequiresApproval {
-					forced = &ToolCall{Name: "robot_status", Arguments: json.RawMessage(`{}`)}
+					placeLookup.readStatus()
 				}
-			} else if round == 1 && placeCommand != nil {
+			}
+			if next := placeLookup.next; next != nil {
+				tool, ok := byName[next.Name]
+				if !ok || validateArguments(tool, next.Arguments) != nil {
+					return errors.New("the current tool policy does not allow checking this Go2's map")
+				}
+				forced = next
+			} else if placeCommand != nil && e.automaticObjectSearchAllowed(ctx, e.messages[:turnStart]) {
 				command, ok := byName["robot_command"]
 				if !ok || validateArguments(command, placeCommand.Arguments) != nil {
 					return errors.New("named navigation is unavailable under the current tool policy")
@@ -523,7 +538,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 					if followUp != nil && roomSurvey == nil {
 						terminalAnswer = "The requested action stopped because approval was declined."
 					}
-					if forced != nil && forced == placeCommand {
+					if forced != nil && (forced == placeCommand || forced == placeLookup.next) {
 						terminalAnswer = "Navigation stopped because approval was declined."
 					}
 					if reverse != nil {
@@ -562,15 +577,7 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 						}
 					}
 					if e.robotControlMode && toolErr == nil {
-						if call.Name == "device_connect" || call.Name == "device_disconnect" || call.Name == "cloud_connect" || (output.RobotSerial != "" && e.robotSession.serial != "" && e.robotSession.serial != output.RobotSerial) {
-							e.robotSession.target, e.robotSession.serial = "", ""
-						}
-						if call.Name == "robot_find_object" && output.RobotSerial != "" {
-							var binding struct{ Query, Serial string }
-							if json.Unmarshal(call.Arguments, &binding) == nil && (binding.Serial == "" || binding.Serial == output.RobotSerial) {
-								e.robotSession.target, e.robotSession.serial = simplePhysicalObject(binding.Query), output.RobotSerial
-							}
-						}
+						e.robotSession.observe(call, output)
 					}
 					if roomSurvey != nil && call.Name == "robot_command" && ctx.Err() == nil {
 						var args struct{ Action string }
@@ -617,8 +624,8 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 							}
 						}
 					}
-					if place != "" && round == 0 && forced != nil && forced.Name == "robot_status" && toolErr == nil && ctx.Err() == nil {
-						placeCommand, terminalAnswer = namedPlaceNavigation(place, output)
+					if forced != nil && forced == placeLookup.next && ctx.Err() == nil {
+						placeCommand, terminalAnswer, turnErr = placeLookup.observe(place, output, toolErr)
 					}
 					if reverse != nil && ctx.Err() == nil {
 						terminalAnswer, turnErr = reverse.observe(call, output, toolErr)
@@ -740,6 +747,9 @@ func (e *Engine) runTurn(ctx context.Context, prompt string, emit func(Event), a
 		if stepped != nil && forced != nil && forced.Name == "robot_command" && terminalAnswer == "" {
 			// Verified repeats are bounded by the requested angle and use no model round.
 			roundLimit++
+		}
+		if forced == placeCommand {
+			placeCommand = nil
 		}
 		if terminalAnswer != "" {
 			return reply(terminalAnswer)

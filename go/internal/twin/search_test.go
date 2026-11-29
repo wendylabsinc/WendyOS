@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+func (s *Server) search(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest) {
+	s.searchWithCamera(ctx, cancel, session, root, input, nil)
+}
+
 type searchRobot struct {
 	*twinrobot.SiteRobot
 	ready                                          bool
@@ -30,6 +34,39 @@ type searchRobot struct {
 	fusionHook                                     func() (twinrobot.SiteFusionReport, error)
 	discoveryHook                                  func(int) error
 	matchTimes, discoveryTimes                     []time.Time
+}
+
+func (r *searchRobot) NewDesktopSearchMotion(uint64) twinrobot.SearchMotion { return r }
+
+type desktopMotionTestRobot struct {
+	*searchRobot
+	motion *searchRobot
+	root   uint64
+}
+
+func (r *desktopMotionTestRobot) NewDesktopSearchMotion(root uint64) twinrobot.SearchMotion {
+	r.root = root
+	return r.motion
+}
+
+func TestDesktopRoomSearchDispatchesThroughSearchMotion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &desktopMotionTestRobot{searchRobot: &searchRobot{ready: true, matchAfter: -1}, motion: &searchRobot{discoveryBlocked: true}}
+		robot.fusionHook = func() (twinrobot.SiteFusionReport, error) {
+			report := twinrobot.SiteFusionReport{}
+			if robot.motion.turns == 1 {
+				report.Candidates = []twinrobot.SiteRobotCandidate{{X: 1}}
+			}
+			return report, nil
+		}
+		const root = 1000000
+		session := &robotSession{robot: robot, searchRoot: root}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		(&Server{}).runRoomSearch(ctx, cancel, session, root, twinrobot.SiteFusionRequest{Explore: true}, nil, false)
+		if robot.root != root || robot.motion.discoveryAttempts != 1 || robot.motion.turns != 1 || robot.turns != 0 || robot.discoveryAttempts != 0 || session.searchState != "complete" {
+			t.Fatalf("desktop search root=%d, steps=%d, turns=%d: %s", robot.root, robot.motion.discoveryAttempts, robot.motion.turns, session.searchMessage)
+		}
+	})
 }
 
 func (r *searchRobot) Status() twinrobot.SiteRobotSnapshot {

@@ -81,32 +81,20 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	s.mu.Lock()
 	session := s.observers[q.Serial]
 	s.mu.Unlock()
-	if q.Action == "receipt" {
-		// Internal transport recovery is a lookup, never a replay. An observer
-		// replacement may have lost its receipts, so absence means unknown.
-		result := twinrobot.CommandResult{State: "unknown", Message: "No command receipt exists in the current observation session; the prior outcome is unknown. The lookup sent no new command."}
-		if session != nil {
-			session.commandMu.Lock()
-			if receipt, exists := session.commandReceipts[q.RequestID]; exists {
-				result = receipt.result
-			}
-			session.commandMu.Unlock()
+	// Check history before opening a controller. Looking up a lost response
+	// must work even while its robot is offline.
+	if q.Action != "stop" && q.Action != "status" {
+		old, err := s.commandHistory(session, q)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
-		respond(w, result, nil)
-		return
-	}
-	// Resolve an old identity before reconnecting. Retrying a lost command
-	// response must never create a fresh controller or execute that goal again.
-	if session != nil && q.Action != "stop" && q.Action != "status" {
-		session.commandMu.Lock()
-		old, exists := session.commandReceipts[q.RequestID]
-		session.commandMu.Unlock()
-		if exists {
-			if old.request != q {
-				respond(w, nil, errors.New("request_id was already used for a different command"))
-			} else {
-				respond(w, old.result, nil)
-			}
+		if old != nil {
+			replyWithReceipt(w, q, old)
+			return
+		}
+		if q.Action == "receipt" {
+			respond(w, twinrobot.CommandResult{State: "unknown", Message: "No command receipt exists for this request; the prior outcome is unknown."}, nil)
 			return
 		}
 	}
@@ -186,16 +174,24 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		respond(w, nil, errors.New("command history is full; reopen the robot view before sending another goal"))
 		return
 	}
+	// Claim this ID durably before the action can affect the robot or room.
+	existing, err := s.Store.savedCommand(q, true)
+	if err != nil || existing != nil {
+		session.commandMu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		} else {
+			replyWithReceipt(w, q, existing)
+		}
+		return
+	}
 	if session.commandReceipts == nil {
 		session.commandReceipts = map[string]robotCommandReceipt{}
 	}
-	session.commandReceipts[q.RequestID] = robotCommandReceipt{request: q, result: twinrobot.CommandResult{State: "running", Message: "Command in progress."}}
+	session.commandReceipts[q.RequestID] = robotCommandReceipt{request: q, store: s.Store, result: twinrobot.CommandResult{State: "running", Message: "Command in progress."}}
 	session.commandMu.Unlock()
 	finish := func(result twinrobot.CommandResult) {
-		session.commandMu.Lock()
-		session.commandReceipts[q.RequestID] = robotCommandReceipt{request: q, result: result}
-		session.commandMu.Unlock()
-		respond(w, result, nil)
+		respond(w, updateActiveReceipt(session, q, result), nil)
 	}
 	reject := func(message string) {
 		finish(twinrobot.CommandResult{State: "rejected", Message: message, Snapshot: session.robot.Status()})
@@ -326,6 +322,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 }
 
 type robotCommandReceipt struct {
+	store   *Store
 	request robotCommandRequest
 	result  twinrobot.CommandResult
 }

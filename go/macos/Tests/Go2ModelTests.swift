@@ -132,7 +132,7 @@ private actor RecoveringRobotObserver: SiteRobotObserving {
 
     init(alwaysDisconnect: Bool = false) { self.alwaysDisconnect = alwaysDisconnect }
 
-    func open(session: UInt64, serial: String) async throws -> UInt64 {
+    func open(session: UInt64, serial: String, frame: String) async throws -> UInt64 {
         opens += 1
         events.append("open \(opens) \(session) \(serial)")
         return UInt64(opens)

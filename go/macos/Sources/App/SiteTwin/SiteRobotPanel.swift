@@ -37,12 +37,10 @@ final class SiteRobotMapModel: ObservableObject {
 
     init(observationClient: any SiteRobotObserving = SiteRobotClient.shared,
          turningClient: any SiteRobotTurning = SiteRobotClient.shared,
-         searchClient: any SiteRobotSearching = SiteRobotClient.shared,
-         visualMatcher: any RobotVisualMatching = RobotVisualLocalization()) {
+         searchClient: any SiteRobotSearching = SiteRobotClient.shared) {
         self.observationClient = observationClient
         self.turningClient = turningClient
         self.searchClient = searchClient
-        self.visual = visualMatcher
     }
 
     @Published var robots: [UnitreeRobot] = []
@@ -79,10 +77,7 @@ final class SiteRobotMapModel: ObservableObject {
     private var rotationStartPending = false
     @Published private(set) var lensSelection: RobotLensSelection?
     private var lensSession: RobotLensSession?
-    private let visual: any RobotVisualMatching
-    private var savedMap: RobotSavedMap?
     private var siteRevision = UUID()
-    private var lastEvidence: UInt64 = 0
     private var suggestionFreshness: RobotSuggestionFreshness?
     private var matchSequence: UInt64 = 0
     private var geometryURL: URL?
@@ -99,12 +94,12 @@ final class SiteRobotMapModel: ObservableObject {
     private var passiveLocalization = RobotPassiveLocalization()
     private var positioningEnabled = true
     private var reconnectWithoutMotion = false
+    private var stationaryRequest = false
     private var remoteSearching = false
     private var remoteSearchSequence: UInt64 = 0
     private var frame = ""
     private var generation = 0
     private var actionGeneration: UInt64 = 0
-    private var automaticAttempts = 0
     private var nextAutomaticAttempt = Date.distantPast
     private var automaticPaused = false
     private var awaitingLook = false
@@ -240,7 +235,7 @@ final class SiteRobotMapModel: ObservableObject {
         candidates = []; localizing = false; candidateIndex = 0
         suggestionFreshness = nil
         geometryURL = modelURL; geometryScale = site.metresPerModelUnit
-        siteRevision = site.modelRevision; fusionReport = nil; savedMap = nil; cameraFrame = nil; cameraDecoder = nil; referenceCount = 0; lastEvidence = 0
+        siteRevision = site.modelRevision; fusionReport = nil; cameraFrame = nil; cameraDecoder = nil; referenceCount = 0
         scheduleAutomaticLocalization()
         // Reconnect telemetry without restarting a search or movement interrupted
         // by the lost connection. The user can explicitly locate again.
@@ -255,7 +250,7 @@ final class SiteRobotMapModel: ObservableObject {
         var owned: UInt64 = 0
         var retry = false
         do {
-            owned = try await observationClient.open(session: session, serial: serial)
+            owned = try await observationClient.open(session: session, serial: serial, frame: frame)
             guard !Task.isCancelled, epoch == generation else {
                 await observationClient.close(owned); return false
             }
@@ -310,13 +305,30 @@ final class SiteRobotMapModel: ObservableObject {
                 }
                 let progress: SiteRobotClient.RemoteReply
                 do {
-                    progress = try await searchClient.searchStatus(owned)
+                    progress = try await searchClient.searchStatus(owned, sequence: searchSequence)
                 } catch {
                     guard remoteSearching, searchSequence == actionGeneration else { continue }
                     throw error
                 }
                 guard epoch == generation, !Task.isCancelled else { break }
                 guard remoteSearching, searchSequence == remoteSearchSequence, searchSequence == actionGeneration else { continue }
+                if let message = progress.CameraMessage { visualStatus = message }
+                if let demand = progress.CameraDemand, demand != 0 {
+                    try await supplyCamera(handle: owned, sequence: searchSequence, epoch: epoch, demand: demand)
+                    continue
+                }
+                if isMatchingPassively {
+                    if progress.SearchState != "searching" {
+                        remoteSearching = false
+                        localizing = false
+                        if let report = progress.Fusion, progress.SearchState == "complete" {
+                            applyLocalizationReport(report, sequence: searchSequence)
+                        } else { error = progress.SearchMessage }
+                        if candidates.isEmpty && !rotationState.canRetry { rotationState = .stopped(error ?? progress.SearchMessage) }
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                    continue
+                }
                 searchTurns = progress.SearchTurns
                 searchMoves = progress.SearchMoves ?? 0
                 if let report = progress.Fusion { fusionReport = report }
@@ -332,13 +344,7 @@ final class SiteRobotMapModel: ObservableObject {
                 } else {
                     remoteSearching = false; positionSearch.cancel(); localizing = false
                     if let report = progress.Fusion, progress.SearchState == "complete" {
-                        fusionReport = report
-                        candidates = (report.candidates ?? []).map { SiteRobotCandidate(position: SitePoint(x: $0.X, y: $0.FloorY, z: $0.Z), yaw: $0.Yaw, rms: $0.RMS, coverage: $0.Coverage) }
-                        matchSequence = remoteSearchSequence; candidateIndex = 0
-                        error = nil
-                        suggestionFreshness = RobotSuggestionFreshness(observationRevision: report.observationRevision, received: .now)
-                        rotationState = .idle
-                        confirmAutomaticPosition(report)
+                        applyLocalizationReport(report, sequence: searchSequence)
                     } else {
                         let reason = Self.searchFailureMessage(progress.SearchMessage)
                         error = reason; rotationState = .stopped(reason)
@@ -373,7 +379,7 @@ final class SiteRobotMapModel: ObservableObject {
         if result.pose, result.measurementsReady, !result.disconnected, !result.moving, !result.aligned,
            !localizing, canStartRotationSearch,
            passiveLocalization.takeAttempt(revision: result.observationRevision, cameraSequence: cameraSequence) {
-            locate(passiveRecovery: true)
+            requestLocalization(stationary: true)
         }
         if !automaticPaused, Date.now >= nextAutomaticAttempt, canStartRotationSearch {
             startRotationSearch()
@@ -537,31 +543,16 @@ final class SiteRobotMapModel: ObservableObject {
     }
 
     private func scheduleAutomaticLocalization() {
-        automaticAttempts = 0
         automaticPaused = false
         nextAutomaticAttempt = Date.now.addingTimeInterval(1)
     }
 
-    private func waitForLocalizationMeasurements() {
-        if positionSearch.active { rotationState = .waitingForMeasurements }
-        error = "Waiting for fresh LiDAR and odometry. Try locating again when measurements are ready."
-        scheduleAutomaticLocalization()
-    }
-
-    var isMatchingPassively: Bool { localizing && passiveLocalization.active }
+    var isMatchingPassively: Bool { localizing && stationaryRequest && passiveLocalization.active }
 
     var canStartRotationSearch: Bool {
         handle != 0 && reading?.pose == true && reading?.disconnected != true && reading?.aligned != true && reading?.moving != true &&
-        (!localizing || isMatchingPassively) && !remoteSearching && !lensCalibrating && !showLensCalibration &&
+        (!localizing || isMatchingPassively) && (!remoteSearching || isMatchingPassively) && !lensCalibrating && !showLensCalibration &&
         !placing && candidates.isEmpty && !awaitingLook && !positionSearch.active
-    }
-
-    private func offerRotationIfNeeded(failedMatch: Bool = false) {
-        let eligible = canStartRotationSearch && !automaticPaused && !positionSearch.active
-        if rotationOffer.shouldPresent(eligible: eligible, scanReady: reading?.scanReady == true,
-                                       failedMatch: failedMatch, now: .now) {
-            startRotationSearch()
-        }
     }
 
     func dismissRotationPrompt() {
@@ -604,7 +595,7 @@ final class SiteRobotMapModel: ObservableObject {
                 try await self.searchClient.resetLocalization(h, sequence: request, frame: f)
                 guard epoch == self.generation, request == self.actionGeneration else { return }
                 self.lastPosition = nil; self.anchor = nil; self.explorationEpoch = UUID()
-                self.savedMap = nil; self.referenceCount = 0; self.localizing = false
+                self.referenceCount = 0; self.localizing = false
                 self.startRotationSearch(restarting: true)
             } catch {
                 guard epoch == self.generation, request == self.actionGeneration else { return }
@@ -617,195 +608,87 @@ final class SiteRobotMapModel: ObservableObject {
     func startRotationSearch() { startRotationSearch(restarting: false) }
 
     private func startRotationSearch(restarting: Bool) {
-        guard restarting ? canRestartDiscovery : canStartRotationSearch, let url = geometryURL, !remoteSearching else { return }
+        guard restarting ? canRestartDiscovery : canStartRotationSearch else { return }
         positioningEnabled = true
         automaticPaused = true
         dismissRotationPrompt()
-        // Reserve a sequence for LiDAR and one for a camera-assisted retry.
-        actionGeneration += 2
-        let request = actionGeneration, h = handle, epoch = generation, f = frame, scale = geometryScale, revision = siteRevision
-        let explore = exploreDuringSearch
-        remoteSearchSequence = request; remoteSearching = false; localizing = true
-        passiveLocalization.cancel(); error = nil
+        passiveLocalization.cancel()
         searchConclusion = nil; searchTurns = 0; searchMoves = 0; rotationState = .matching(0)
-        actions.submit {
-            do {
-                let mesh = try await SiteRobotGeometry.semantic(url, scale: scale)
-                guard epoch == self.generation, request == self.actionGeneration else { return }
-                var input = RobotFusionRequest(frame: f, architecture: mesh.architecture, furniture: mesh.furniture, reference: [], explore: explore)
-                if self.hasLocalizationVideo && self.reading?.measurementsReady == true {
-                    let lidar = try await self.searchClient.fuse(h, sequence: request - 1, request: input)
-                    guard epoch == self.generation, request == self.actionGeneration else { return }
-                    if !lidar.waitingForObservations {
-                        if !(lidar.candidates ?? []).isEmpty {
-                            self.localizing = false
-                            self.applyLocalizationReport(lidar, sequence: request - 1)
-                            return
-                        }
-                        input.visual = try await self.cameraHint(model: url, frame: f, revision: revision, request: request, epoch: epoch)
-                    }
-                }
-                guard epoch == self.generation, request == self.actionGeneration else { return }
-                try await self.searchClient.search(h, sequence: request, request: input)
-                if epoch == self.generation, request == self.actionGeneration { self.remoteSearching = true }
-            } catch {
-                guard epoch == self.generation, request == self.actionGeneration else { return }
-                self.remoteSearching = false; self.localizing = false
-                self.error = error.localizedDescription; self.rotationState = .stopped(error.localizedDescription)
-                self.passiveLocalization.start(after: self.telemetry.reading?.observationRevision)
-            }
-        }
+        requestLocalization(stationary: false)
     }
-
 
     func offerRotationRetry() {
         guard canStartRotationSearch else { return }
         startRotationSearch()
     }
 
-    private func cameraHint(model url: URL, frame f: String, revision: UUID, request: UInt64, epoch: Int,
-                            previous: SiteCameraLens? = nil, recalibrate: Bool = false) async throws -> RobotVisualHint? {
-        try Task.checkCancellation()
-        let robot = serial
-        var hint: RobotVisualHint?
+    private func requestLocalization(stationary: Bool) {
+        guard handle != 0, let url = geometryURL else { return }
+        actionGeneration += 1
+        let sequence = actionGeneration, h = handle, epoch = generation, revision = siteRevision, scale = geometryScale
+        let intent = RobotRoomLocalization(Operation: stationary ? "match-room" : "search-room", Sequence: sequence,
+            Frame: frame, Explore: !stationary && exploreDuringSearch, CameraAvailable: cameraDecoder != nil || hasLocalizationVideo)
+        stationaryRequest = stationary
+        remoteSearchSequence = sequence; remoteSearching = false; localizing = true
+        if !stationary { error = nil }
+        visualStatus = "Checking room geometry with LiDAR."
+        actions.submit {
+            do {
+                guard self.actionGeneration == sequence, self.generation == epoch else { return }
+                var reply = try await self.searchClient.startLocalization(h, request: intent)
+                if reply.NeedsGeometry == true {
+                    let mesh = try await SiteRobotGeometry.semantic(url, scale: scale)
+                    var upload = intent
+                    upload.Fusion = RobotFusionRequest(frame: intent.Frame, architecture: mesh.architecture, furniture: mesh.furniture)
+                    do {
+                        upload.ExcludedLandmarks = try await SiteRobotGeometry.excludedLandmarks(model: url, revision: revision)
+                    } catch {
+                        guard self.actionGeneration == sequence, self.generation == epoch else { return }
+                        self.visualStatus = error.localizedDescription
+                    }
+                    guard self.actionGeneration == sequence, self.generation == epoch else { return }
+                    reply = try await self.searchClient.startLocalization(h, request: upload)
+                    guard reply.NeedsGeometry != true else { throw WendyError(message: "Room localization geometry is unavailable.") }
+                }
+                guard self.actionGeneration == sequence, self.generation == epoch else { return }
+                self.remoteSearching = true
+            } catch {
+                guard self.actionGeneration == sequence, self.generation == epoch else { return }
+                self.localizing = false
+                self.error = error.localizedDescription
+                if !stationary || !self.rotationState.canRetry { self.rotationState = .stopped(error.localizedDescription) }
+                if !stationary { self.passiveLocalization.start(after: self.telemetry.reading?.observationRevision) }
+            }
+        }
+    }
+
+    private func supplyCamera(handle: UInt64, sequence: UInt64, epoch: Int, demand: UInt64) async throws {
         let frames = cameraDecoder?.calibrationFrames
         let lease = frames?.acquire()
         defer { if let lease { frames?.release(lease) } }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-        while frames?.bufferedSequence != nil && frames?.latest == nil && ContinuousClock.now < deadline {
-            try Task.checkCancellation()
-            guard request == actionGeneration, epoch == generation else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        if let first = frames?.latest ?? cameraFrame, first.isFresh(at: .now), first.received >= stationarySince {
-            do {
-                let mode = RobotCameraMode(first)
-                let profile = try await BlockingWork.run(on: .global(qos: .userInitiated)) {
-                    try RobotLensStore.read(robot: robot, mode: mode)
-                }
-                guard request == self.actionGeneration, epoch == self.generation else { throw CancellationError() }
-                let previous = previous.flatMap { mode.matches($0) ? $0 : nil }
-                let selection = RobotLensSelection.resolve(mode: mode, measured: profile?.lens,
-                                                           previous: previous, recalibrate: recalibrate)
-                let lens = selection?.lens
-                self.lensSelection = selection
-                if self.positionSearch.active && selection == nil {
-                    self.visualStatus = "Matching LiDAR geometry. No lens profile matches this camera mode; calibrate it to add visual measurements."
-                } else {
-                    try await self.visual.load(model: url, frame: f, revision: revision)
-                    guard request == self.actionGeneration, epoch == self.generation else { throw CancellationError() }
-                    let result = try await self.visual.locate(first: first, lens: lens) {
-                        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-                        while ContinuousClock.now < deadline {
-                            try Task.checkCancellation()
-                            guard request == self.actionGeneration, epoch == self.generation else { throw CancellationError() }
-                            if let next = frames?.latest ?? self.cameraFrame, first.received >= self.stationarySince, next.sequence != first.sequence,
-                               next.received.timeIntervalSince(first.received) >= 0.5, next.isFresh(at: Date()) { return next }
-                            try await Task.sleep(for: .milliseconds(100))
-                        }
-                        throw WendyError(message: "Waiting for a second fresh camera frame.")
-                    }
-                    guard request == self.actionGeneration, epoch == self.generation else { throw CancellationError() }
-                    guard first.received >= self.stationarySince, self.reading?.moving != true,
-                          let latest = frames?.latest ?? self.cameraFrame, RobotCameraMode(latest) == mode else {
-                        throw WendyError(message: "The Go2 camera mode changed while matching the room.")
-                    }
-                    hint = result.0
-                    if result.1.measured {
-                        self.lensSelection = RobotLensSelection(lens: result.1, source: .measured)
-                        self.visualStatus = "Calibrated camera pose verified on two frames."
-                    } else if selection?.source == .go2Preset {
-                        self.visualStatus = "Go2 preset matched on two frames; used as supporting evidence."
-                    } else {
-                        self.lensSelection = RobotLensSelection(lens: result.1, source: .estimated)
-                        self.visualStatus = "Estimated camera pose verified on two frames; used as supporting evidence."
-                    }
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch SiteLocalizationError.noSolution(let reason, let matches, let inliers) {
-                let detail: String
-                switch reason {
-                case 1: detail = "Too few shared features were found between this view and the room references."
-                case 3: detail = "Matches occupy too little of the image to verify a position."
-                case 7: detail = "Matches lie on one plane, so this view cannot determine the camera lens."
-                default: detail = "The matches did not pass camera geometry validation."
-                }
-                self.visualStatus = "Camera: \(matches) matches, \(inliers) consistent. \(detail) More room references from Go2's height are needed."
+        let requested = Date.now, deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        var sample: CameraCalibrationFrame?
+        var lens: SiteCameraLens?
+        while ContinuousClock.now < deadline {
+            guard sequence == actionGeneration, epoch == generation, telemetry.reading?.moving != true else { return }
+            if let frame = frames?.latest ?? cameraFrame, frame.received >= max(requested, stationarySince), frame.isFresh(at: .now) {
+                let mode = RobotCameraMode(frame), robot = serial
+                do {
+                    lens = try await BlockingWork.run(on: .global(qos: .utility)) { try RobotLensStore.read(robot: robot, mode: mode)?.lens }
+                    lensSelection = RobotLensSelection.resolve(mode: mode, measured: lens)
+                    sample = frame
+                } catch { visualStatus = error.localizedDescription }
+                break
             }
-            catch { self.visualStatus = "Camera: \(error.localizedDescription)" }
-        } else {
-            self.visualStatus = "No fresh camera reference yet. Matching measured geometry."
+            try await Task.sleep(for: .milliseconds(50))
         }
-        try Task.checkCancellation()
-        guard request == actionGeneration, epoch == generation else { throw CancellationError() }
-        return hint
-    }
-
-    func locate(recalibrate: Bool = false, passiveRecovery: Bool = false) {
-        guard handle != 0, !localizing, !lensCalibrating, reading?.moving != true, let url = geometryURL else { return }
-        positioningEnabled = true
-        // Reserve a sequence for LiDAR and one for a camera-assisted retry.
-        actionGeneration += 2
-        let request = actionGeneration, h = handle, epoch = generation, f = frame, scale = geometryScale, robot = serial, revision = siteRevision
-        rematchAfterLook = false
-        localizing = true; candidates = []; placing = false; destination = nil
-        if !passiveRecovery {
-            error = nil
-            if positionSearch.active { rotationState = .matching(searchTurns) }
-        }
-        actions.submit {
-            var noMatch = false
-            defer {
-                if epoch == self.generation, request == self.actionGeneration {
-                    self.localizing = false
-                    if noMatch && !passiveRecovery { self.offerRotationIfNeeded(failedMatch: true) }
-                    if passiveRecovery && self.candidates.isEmpty && !self.rotationState.canRetry {
-                        self.rotationState = .stopped(self.error ?? "No position match yet. Checking fresh observations while Go2 stays still.")
-                    }
-                }
-            }
-            do {
-                let mesh = try await SiteRobotGeometry.semantic(url, scale: scale)
-                // The Linux service supplies and persists room references.
-                var stored = RobotSavedMap(frame: f, modelDigest: "", robot: robot)
-                guard request == self.actionGeneration, epoch == self.generation else { return }
-                self.savedMap = stored; self.referenceCount = stored.surfaces.count
-                if self.reading?.measurementsReady != true {
-                    if passiveRecovery {
-                        self.error = "Waiting for fresh LiDAR and odometry before matching again."
-                    } else { self.waitForLocalizationMeasurements() }
-                    return
-                }
-                var input = RobotFusionRequest(frame: f, architecture: mesh.architecture, furniture: mesh.furniture, reference: stored.surfaces)
-                var sequence = request - 1
-                var report = try await self.searchClient.fuse(h, sequence: sequence, request: input)
-                guard request == self.actionGeneration, epoch == self.generation else { return }
-                if !report.waitingForObservations, (report.candidates ?? []).isEmpty, self.hasLocalizationVideo {
-                    input.visual = try await self.cameraHint(model: url, frame: f, revision: revision, request: request,
-                                                           epoch: epoch, previous: stored.lens, recalibrate: recalibrate)
-                    guard request == self.actionGeneration, epoch == self.generation else { return }
-                    if self.lensSelection?.source == .measured { stored.lens = self.lensSelection?.lens }
-                    self.savedMap = stored
-                    if input.visual != nil {
-                        sequence = request
-                        report = try await self.searchClient.fuse(h, sequence: sequence, request: input)
-                        guard request == self.actionGeneration, epoch == self.generation else { return }
-                    }
-                }
-                if report.waitingForObservations {
-                    if passiveRecovery {
-                        self.error = "Waiting for fresh LiDAR and odometry before matching again."
-                    } else { self.waitForLocalizationMeasurements() }
-                    return
-                }
-                self.applyLocalizationReport(report, sequence: sequence)
-                noMatch = (report.candidates ?? []).isEmpty
-            } catch {
-                if request == self.actionGeneration, epoch == self.generation {
-                    if self.positionSearch.active { self.rotationState = .stopped(error.localizedDescription) }
-                    self.positionSearch.cancel(); self.error = error.localizedDescription
-                }
-            }
+        guard sequence == actionGeneration, epoch == generation else { return }
+        do {
+            try await searchClient.supplyCamera(handle, sequence: sequence, demand: demand, requestedAt: requested, frame: sample, lens: lens)
+        } catch {
+            // A slow frame may arrive after this demand expires. The progress poll
+            // reports the gateway's decision and detects a lost transport.
+            if sequence == actionGeneration, epoch == generation { visualStatus = error.localizedDescription }
         }
     }
 
@@ -820,16 +703,8 @@ final class SiteRobotMapModel: ObservableObject {
         if !candidates.isEmpty {
             positionSearch.cancel(); rotationState = .idle
             error = nil
-            confirmAutomaticPosition(report)
+            if report.requestConfirmation == true { confirmPosition() }
         }
-    }
-
-    private func confirmAutomaticPosition(_ report: RobotFusionReport) {
-        // Only the server's unique, corroborated candidate can establish a pose.
-        // Confirmation rechecks the observation epoch, age and robot motion.
-        guard !report.waitingForObservations, report.tracking.selected >= 0,
-              report.candidates?.count == 1, candidates.count == 1 else { return }
-        confirmPosition()
     }
 
     func confirmPosition() {
@@ -902,6 +777,7 @@ struct SiteRobotPanel: View {
                         }.labelsHidden()
                     }
                     SiteRobotStatus(model: model, showsDetails: false)
+                    Go2VoxelMapButton(session: session, serial: model.serial)
                     if model.handle != 0 && model.reading?.disconnected != true {
                     if model.placing {
                         Text(model.anchor == nil ? "Click the floor beneath Go2." : "Click directly ahead of Go2 to set its heading.")

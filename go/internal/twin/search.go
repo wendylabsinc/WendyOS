@@ -65,6 +65,32 @@ func (v *localizationObservationWindow) observe(now time.Time, report twinrobot.
 // a new view, and turning back to an earlier one reuses its diagnostic record.
 type searchViewpoints []sitenav.Pose
 
+func nominalLookTarget(pose sitenav.Pose, side int) sitenav.Pose {
+	pose.Yaw += float64(side) * 2 * math.Pi / twinrobot.LocalizationTurnCount
+	return pose
+}
+
+// Prefer a new bearing only if the map predicts that it distinguishes the
+// remaining positions better than the view we just matched.
+func (v searchViewpoints) landmarkLook(pose sitenav.Pose, scores []float64) int {
+	if len(scores) != 3 {
+		return 0
+	}
+	// With two height bands and twelve adjacent ray pairs, this excludes a
+	// gain smaller than half a metre of depth difference on one ray pair.
+	const minGain = .5 / (2 * 12)
+	best, direction := scores[0], 0
+	for i, side := range [...]int{1, -1} {
+		target := nominalLookTarget(pose, side)
+		if scores[i+1]-scores[0] >= minGain && scores[i+1] > best && !slices.ContainsFunc(v, func(p sitenav.Pose) bool {
+			return !sitenav.DistinctViewpoint(p, target)
+		}) {
+			best, direction = scores[i+1], side
+		}
+	}
+	return direction
+}
+
 func (v *searchViewpoints) observe(pose sitenav.Pose) (index int, added bool) {
 	for i, previous := range *v {
 		if !sitenav.DistinctViewpoint(pose, previous) {
@@ -128,14 +154,24 @@ func (s *Server) startSearch(session *robotSession, q twinrobot.Request) error {
 	session.searchPhase = "matching"
 	session.searchReport = nil
 	session.searchMu.Unlock()
-	go s.search(ctx, cancel, session, q.Sequence, input)
+	go s.runRoomSearch(ctx, cancel, session, q.Sequence, input, nil, false)
 	return nil
-}
-func (s *Server) search(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest) {
-	s.searchWithCamera(ctx, cancel, session, root, input, nil)
 }
 
 func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest, camera func(context.Context, time.Time) (*sitenav.VisualHint, bool)) {
+	s.runSearch(ctx, cancel, session, root, input, session.robot, camera)
+}
+
+func (s *Server) runRoomSearch(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest, camera func(context.Context, time.Time) (*sitenav.VisualHint, bool), stationary bool) {
+	var motion twinrobot.SearchMotion
+	if !stationary {
+		motion = session.robot.NewDesktopSearchMotion(root)
+	}
+	s.runSearch(ctx, cancel, session, root, input, motion, camera)
+}
+
+func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, session *robotSession, root uint64, input twinrobot.SiteFusionRequest, motion twinrobot.SearchMotion, camera func(context.Context, time.Time) (*sitenav.VisualHint, bool)) {
+	stationary := motion == nil
 	defer cancel()
 	sequence := root
 	direction := 0
@@ -188,7 +224,9 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 			message = "Position search ended. " + details()
 		}
 		log.Printf("localization stopped: %s", message)
-		session.robot.Stop(root + 999999)
+		if !stationary {
+			session.robot.Stop(root + 999999)
+		}
 		finish("failed", message, lastReport)
 	}
 	phase := func(value string) {
@@ -201,6 +239,8 @@ func (s *Server) searchWithCamera(ctx context.Context, cancel context.CancelFunc
 	moves := 0
 	heading := 0
 	var viewpoints searchViewpoints
+	var landmarkAttempts []sitenav.Point
+	var landmarkTarget *sitenav.Pose
 	observedTurns, observedMoves := -1, -1
 	var epoch uint64
 	var beforeLook time.Time
@@ -257,6 +297,10 @@ searchLoop:
 			state := session.robot.Status()
 			if state.Disconnected {
 				fail(state.Message)
+				return
+			}
+			if stationary && (state.Moving || !state.MeasurementsReady) {
+				finish("failed", "Waiting for fresh stationary LiDAR and odometry.", nil)
 				return
 			}
 			if !state.MeasurementsReady && time.Since(lastSensorLog) >= 5*time.Second {
@@ -360,6 +404,7 @@ searchLoop:
 		}
 		session.searchMu.Unlock()
 		if err == nil && len(report.Candidates) > 0 {
+			report.RequestConfirmation = report.HasUniqueFit()
 			session.pendingMu.Lock()
 			// A reset or newer request can finish while matching is in flight.
 			// Never publish a candidate from the discarded alignment afterward.
@@ -379,6 +424,14 @@ searchLoop:
 			session.pendingRoot = root
 			session.pendingMu.Unlock()
 			finish("complete", report.Message, &report)
+			return
+		}
+		if stationary && (err != nil || report.WaitingForObservations || camera == nil || cameraCheckedHere) {
+			if err != nil {
+				finish("failed", err.Error(), nil)
+			} else {
+				finish("complete", report.Message, &report)
+			}
 			return
 		}
 		finalHeading := turn >= twinrobot.LocalizationTurnCount
@@ -418,11 +471,12 @@ searchLoop:
 		earlyRetry := cameraChecksLeft > 1 && (plausibleView || blockedRetry)
 		const laterCameraBearing = 115 * math.Pi / 180 // two nominal looks, with stopping tolerance
 		yawSinceCamera := math.Abs(math.Remainder(settledPose.Yaw-lastCameraYaw, 2*math.Pi))
+		landmarkRetry := cameraChecksLeft > 0 && newView && landmarkTarget != nil && !sitenav.DistinctViewpoint(settledPose, *landmarkTarget)
 		reservedRetry := cameraChecksLeft == 1 && plausibleView && (translatedSinceCamera || yawSinceCamera >= laterCameraBearing)
 		// An unused camera check at the last distinct viewpoint can resolve
 		// parallel walls even when LiDAR has no plausible fit of its own.
 		finalCameraCheck := finalHeading && newView && cameraChecksLeft > 0
-		if camera != nil && err == nil && !cameraCheckedHere && (cameraChecksLeft == maxCameraChecks || earlyRetry || reservedRetry || finalCameraCheck) {
+		if camera != nil && err == nil && !cameraCheckedHere && (cameraChecksLeft == maxCameraChecks || earlyRetry || reservedRetry || landmarkRetry || finalCameraCheck) {
 			cameraChecksLeft--
 			newHeadingSinceCamera = false
 			lastCameraYaw = settledPose.Yaw
@@ -453,6 +507,14 @@ searchLoop:
 			fail(blockedFailure())
 			return
 		}
+		// Try one informative look from each measured position before walking.
+		// Consume the choice on dispatch, including a clearance rejection, so
+		// repeated scans or a partial turn cannot starve the ordinary search.
+		lookPreference := 0
+		if input.Explore && err == nil && !finalHeading && blocked.deadline.IsZero() &&
+			!slices.ContainsFunc(landmarkAttempts, func(p sitenav.Point) bool { return settledPose.Position.Distance(p) < .20 }) {
+			lookPreference = viewpoints.landmarkLook(settledPose, report.LookScores)
+		}
 		// Translation and turn budgets are independent. Started translations
 		// count even when aborted, because they may already have moved the robot.
 		// Exhausting them must not discard the remaining permitted headings.
@@ -462,14 +524,14 @@ searchLoop:
 		if abortedMoveAt != nil && (finalHeading || sitenav.DistinctViewpoint(settledPose, *abortedMoveAt)) {
 			abortedMoveAt = nil
 		}
-		if input.Explore && moves < 3 && !attempted[turn] && abortedMoveAt == nil {
+		if input.Explore && lookPreference == 0 && moves < 3 && !attempted[turn] && abortedMoveAt == nil {
 			attempted[turn] = true
 			if ctx.Err() != nil {
 				fail("Position search ended. " + details())
 				return
 			}
 			sequence++
-			err := session.robot.DiscoveryStep(sequence, root)
+			err := motion.DiscoveryStep(sequence, root)
 			if errors.Is(err, twinrobot.ErrObservationUnavailable) {
 				awaitObservations(turn, err.Error(), true)
 				continue
@@ -485,6 +547,7 @@ searchLoop:
 			}
 			if err == nil {
 				moves++
+				landmarkTarget = nil
 				blocked = localizationObservationWindow{}
 				phase("advancing")
 				session.searchMu.Lock()
@@ -545,10 +608,20 @@ searchLoop:
 			return
 		}
 		phase("turning")
+		side := direction
+		landmarkTarget = nil
+		if lookPreference != 0 {
+			side = lookPreference
+			landmarkAttempts = append(landmarkAttempts, settledPose.Position)
+		}
 		sequence++
-		if err = session.robot.Look(sequence, direction); err != nil {
+		err = motion.Look(sequence, side)
+		if owner, ok := session.robot.(*ownedLocalizationRobot); ok && lookPreference != 0 {
+			owner.diagnostics.recordLandmarkLook(report, side, err)
+		}
+		if err != nil {
 			if errors.Is(err, twinrobot.ErrDiscoveryBlocked) {
-				if direction == 0 { // Neither side has room for a look.
+				if side == 0 { // Neither side has room for a look.
 					abortedMoveAt = nil
 				}
 				direction = 0 // Re-evaluate both sides on the next fresh scan.
@@ -567,8 +640,15 @@ searchLoop:
 		if session.searchRoot == root {
 			session.searchTurns = turn + 1
 			session.searchMessage = "Turning and matching on Linux"
+			if lookPreference != 0 {
+				session.searchMessage = "Turning to compare mapped surfaces that distinguish the possible positions"
+			}
 		}
 		session.searchMu.Unlock()
+		if lookPreference != 0 {
+			target := nominalLookTarget(settledPose, side)
+			landmarkTarget = &target
+		}
 		turn++
 		beforeLook = settledPose.Captured
 		blocked = localizationObservationWindow{}

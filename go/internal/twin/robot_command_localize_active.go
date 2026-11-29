@@ -189,6 +189,7 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 	session.searchTurns, session.searchMoves = 0, 0
 	session.searchCancel = cancelOwner
 	session.searchMu.Unlock()
+	s.checkpointLocalization(session.serial, record, true)
 	initial := twinrobot.CommandResult{State: "running", Message: "Movement-assisted localization started: matching current observations, then bounded turns and nearby viewpoints as needed. Go2 checks new headings for up to five minutes and may start up to three viewpoint moves. Stop cancels it; a running receipt is not confirmed alignment.", Snapshot: session.robot.Status()}
 	if len(input.Alternatives) > 0 {
 		initial.Message = fmt.Sprintf("Checking %d saved maps during this localization search. ", len(input.Alternatives)+1) + initial.Message
@@ -246,8 +247,12 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 	go func() { defer close(done); s.searchWithCamera(searchContext, cancelSearch, job, 1, input, camera) }()
 	progress := time.NewTicker(500 * time.Millisecond)
 	defer progress.Stop()
+	checkpoint := time.NewTicker(10 * time.Second)
+	defer checkpoint.Stop()
 	for {
 		select {
+		case <-checkpoint.C:
+			s.checkpointLocalization(session.serial, record, false)
 		case <-progress.C:
 			turnSummary := record.updateTurns(owner.TurnMeasurements())
 			job.searchMu.Lock()
@@ -312,8 +317,7 @@ func (s *Server) concludeActiveLocalization(ctx context.Context, job *robotSessi
 	job.pendingMu.Lock()
 	report, frame, match := job.pending, job.pendingFrame, job.pendingSequence
 	job.pendingMu.Unlock()
-	selected := report.Tracking.Selected
-	if report.WaitingForObservations || len(report.Candidates) != 1 || selected < 0 || selected >= len(report.Tracking.Fits) || !report.Tracking.Fits[selected].Valid || !input.ContainsFrame(frame) {
+	if !report.HasUniqueFit() || !input.ContainsFrame(frame) {
 		return result("rejected", "The search did not produce one reliable position. No alignment was confirmed.")
 	}
 	err := s.Store.withFrame(frame, func() error {
@@ -348,21 +352,15 @@ func (s *Server) concludeActiveLocalization(ctx context.Context, job *robotSessi
 	return result("completed", message)
 }
 
-func updateActiveReceipt(session *robotSession, q robotCommandRequest, result twinrobot.CommandResult) {
-	session.commandMu.Lock()
-	defer session.commandMu.Unlock()
-	if old, ok := session.commandReceipts[q.RequestID]; ok && old.request == q {
-		old.result = result
-		session.commandReceipts[q.RequestID] = old
-	}
-}
 func (s *Server) finishActiveLocalization(session *robotSession, q robotCommandRequest, root uint64, result twinrobot.CommandResult) {
+	var checkpoint *localizationDiagnostics
 	session.searchMu.Lock()
 	if session.searchRoot == root {
 		if d := session.diagnostics; d != nil && d.RequestID == q.RequestID {
 			d.mu.Lock()
 			d.State, d.Message = result.State, result.Message
 			d.mu.Unlock()
+			checkpoint = d
 		}
 		session.searchState = "failed"
 		if result.State == "completed" {
@@ -373,5 +371,5 @@ func (s *Server) finishActiveLocalization(session *robotSession, q robotCommandR
 		session.searchCancel = nil
 	}
 	session.searchMu.Unlock()
-	updateActiveReceipt(session, q, result)
+	session.recordCommandResult(q, result, checkpoint)
 }

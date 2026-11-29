@@ -3,12 +3,15 @@ package sitenav
 import (
 	"maps"
 	"math"
+	"slices"
 )
 
 // StanceFloor records a fixed floor allowance in odometry coordinates.
 type StanceFloor struct {
 	hidden map[Cell]bool
 	height float64
+	// Raised footprints already beneath the center at the start of the search.
+	underBody map[Cell][]obstacleVoxel
 	// At a reached viewpoint, remember the raw holes as well as the subset
 	// beside a planted foot. A new gap in their measured collar revokes them.
 	pocket map[Cell]bool
@@ -29,7 +32,7 @@ func (g Grid) SearchStartFloor(p Pose) *StanceFloor {
 		return nil
 	}
 	const radius = 1.0
-	start := &StanceFloor{hidden: make(map[Cell]bool), height: g.floorHeight}
+	start := &StanceFloor{hidden: make(map[Cell]bool), height: g.floorHeight, underBody: make(map[Cell][]obstacleVoxel)}
 	low := cell(Point{p.Position.X - radius, p.Position.Y - radius})
 	high := cell(Point{p.Position.X + radius, p.Position.Y + radius})
 	for x := low.X; x <= high.X; x++ {
@@ -38,12 +41,70 @@ func (g Grid) SearchStartFloor(p Pose) *StanceFloor {
 			mid := center(c)
 			dx := math.Abs(mid.X-p.Position.X) + CellSize/2
 			dy := math.Abs(mid.Y-p.Position.Y) + CellSize/2
-			if dx*dx+dy*dy <= radius*radius && !g.Floor[c] && !g.Obstacles[c] {
+			if dx*dx+dy*dy > radius*radius {
+				continue
+			}
+			if g.Obstacles[c] {
+				voxels := g.voxels[c]
+				if !beneathBodyCenter(voxels, p.Position) {
+					continue
+				}
+				start.underBody[c] = slices.Clone(voxels)
+			}
+			if !g.Floor[c] {
 				start.hidden[c] = true
 			}
 		}
 	}
 	return start
+}
+
+// Use the disk inscribed in the standing body so a turn cannot expose a
+// masked voxel. The entire voxel square must fit, even across cell boundaries.
+func beneathBodyCenter(voxels []obstacleVoxel, at Point) bool {
+	if len(voxels) == 0 || !at.Valid() {
+		return false
+	}
+	for _, v := range voxels {
+		dx := math.Abs(v.position.X-at.X) + v.halfSize
+		dy := math.Abs(v.position.Y-at.Y) + v.halfSize
+		if dx*dx+dy*dy > HalfWidth*HalfWidth {
+			return false
+		}
+	}
+	return true
+}
+
+// DepartureGrid applies the starting allowance to a planning copy. Recheck
+// the live footprints and pose before every movement, including replans.
+func (o *Observations) DepartureGrid(d *Departure) Grid {
+	g := o.Grid
+	if d != nil && d.SearchStart != nil && g.terrain == nil && math.Abs(g.floorHeight-d.SearchStart.height) <= .06 {
+		cloned := false
+		for c, initial := range d.SearchStart.underBody {
+			live := g.voxels[c]
+			if !beneathBodyCenter(live, o.Pose.Position) || !sameStartReturns(live, initial) {
+				continue
+			}
+			if !cloned {
+				g.Obstacles = maps.Clone(g.Obstacles)
+				g.voxels = maps.Clone(g.voxels)
+				cloned = true
+			}
+			delete(g.Obstacles, c)
+			delete(g.voxels, c)
+		}
+	}
+	return g.WithDeparture(d)
+}
+
+func sameStartReturns(live, initial []obstacleVoxel) bool {
+	for _, v := range live {
+		if !slices.Contains(initial, v) {
+			return false
+		}
+	}
+	return true
 }
 
 // ViewpointTurnFloor covers only cells beside a planted sole in a small
