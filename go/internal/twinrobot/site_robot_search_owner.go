@@ -26,6 +26,14 @@ type LocalizationSearchOwner struct {
 }
 
 func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
+	return r.beginSearch(ctx, false)
+}
+
+func (r *SiteRobot) BeginPositionSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
+	return r.beginSearch(ctx, true)
+}
+
+func (r *SiteRobot) beginSearch(ctx context.Context, positionSearch bool) (*LocalizationSearchOwner, error) {
 	life, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	r.mu.Lock()
 	if err := r.passiveLocalizationReadyLocked(life); err != nil {
@@ -39,7 +47,7 @@ func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationS
 	r.localizations, r.preview = nil, nil
 	r.discoveryHistory = discoveryHistory{}
 	owner := &LocalizationSearchOwner{
-		localizationMotion: localizationMotion{robot: r, epoch: r.poseEpoch},
+		localizationMotion: localizationMotion{robot: r, epoch: r.poseEpoch, positionSearch: positionSearch},
 		ctx:                life, cancel: cancel, generation: r.intentGeneration, sequence: r.commandSequence,
 	}
 	owner.observeStartLocked()

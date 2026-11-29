@@ -96,16 +96,14 @@ func (r *SiteRobot) settleDriftingSidestepLocked(now time.Time, progress, distan
 	if (move.relativeSpeed == 0 && move.progress < .025) || progress < .025 || progress > distance+.1 || yawError > discoveryHeadingTolerance || drift+cornerDrift > discoveryMargin {
 		return false
 	}
-	if move.relativeSpeed != 0 {
-		if move.firstLateralAt.IsZero() || !pose.Captured.After(move.firstLateralAt) {
-			return false
-		}
-		grid := r.observed.DepartureGrid(r.departure)
-		if err := grid.PoseClearanceError(pose.Position, pose.Yaw, "the sidestep"); err != nil {
-			r.message = "Sidestep stopped: " + err.Error()
-			r.stopLocked()
-			return true
-		}
+	if move.relativeSpeed != 0 && (move.firstLateralAt.IsZero() || !pose.Captured.After(move.firstLateralAt)) {
+		return false
+	}
+	grid := r.searchGridLocked(r.departure, move.search)
+	if err := grid.PoseClearanceError(pose.Position, pose.Yaw, "the sidestep viewpoint"); err != nil {
+		r.message = "Discovery sidestep stopped: " + err.Error()
+		r.stopLocked()
+		return true
 	}
 	if !move.settlingSidestep {
 		if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {

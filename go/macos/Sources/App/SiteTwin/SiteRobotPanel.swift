@@ -891,7 +891,7 @@ struct SiteRobotRotationPrompt: ViewModifier {
             Button("Not now", role: .cancel) { model.dismissRotationPrompt() }
         } message: {
             Text(model.exploreDuringSearch
-                 ? "Go2 will turn and navigate to up to three nearby viewpoints on observed clear floor, stopping when it finds a position match. Keep Go2 in sight and Stop within reach."
+                 ? "Go2 will turn and navigate to up to three nearby viewpoints, stopping when it finds a position match. Keep Go2 in sight and Stop within reach."
                  : "Go2 will check clearance and turn in 60° steps to match its LiDAR observations. Keep Go2 in sight and its turning area clear.")
         }
     }
@@ -1054,7 +1054,7 @@ struct SiteRobotLocalizationControls: View {
         Toggle("Move between views during discovery", isOn: $model.exploreDuringSearch)
             .font(.caption)
             .disabled(model.localizing || model.reading?.moving == true)
-        Text("Fill gaps by navigating to up to three nearby viewpoints on observed clear floor. Stops when a position match is found. Turn this off for rotation only.")
+        Text("Fill gaps by navigating to up to three nearby viewpoints. Stops when a position match is found. Turn this off for rotation only.")
             .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if let conclusion = model.searchConclusion {
             VStack(alignment: .leading, spacing: 8) {

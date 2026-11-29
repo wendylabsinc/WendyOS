@@ -1427,8 +1427,8 @@ Turn the option off for rotation-only discovery, which allows up to six turn att
 
 Each move uses the live odometry frame, since the room transform is not yet
 confirmed. The body sweep uses a 10 cm drift margin. Before every command,
-the target segment and stopping horizon from the current pose must fit on
-observed clear floor. The check does not add a second stopping distance beyond
+the target segment and stopping horizon from the current pose must clear
+measured obstacles and drops. The check does not add a second stopping distance beyond
 the viewpoint. Turning includes its own stopping sweep. Each viewpoint attempt
 is limited to twelve seconds and stops after two seconds without progress. Discovery uses the [position search floor allowances](../apps/digital-twin/README.md#state-and-control-rules). Blocked
 viewpoints report why they were skipped. Temporary sensor or clearance loss

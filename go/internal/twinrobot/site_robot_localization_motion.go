@@ -10,12 +10,28 @@ import (
 // localizationMotion keeps clearance tied to the measured viewpoints of one
 // search. The caller supplies its own command ordering and operator heartbeat.
 type localizationMotion struct {
-	robot         *SiteRobot
-	epoch         uint64
-	startFloor    *sitenav.StanceFloor
-	turnFloor     *sitenav.StanceFloor
-	turnViewpoint int
-	turns         []*SearchTurnMeasurement
+	robot          *SiteRobot
+	positionSearch bool
+	epoch          uint64
+	startFloor     *sitenav.StanceFloor
+	turnFloor      *sitenav.StanceFloor
+	turnViewpoint  int
+	turns          []*SearchTurnMeasurement
+}
+
+// Use the operator's floor setting for position search. Object searches and
+// surveys keep their measured-floor policy.
+func (o *localizationMotion) permitsUnknown(r *SiteRobot) bool {
+	return o != nil && o.positionSearch && r.allowUnobservedFloor
+}
+
+func (r *SiteRobot) searchGridLocked(d *sitenav.Departure, search *localizationMotion) sitenav.Grid {
+	grid := r.observed.DepartureGrid(d)
+	if search.permitsUnknown(r) {
+		// Two metres covers the viewpoint, braking distance and padded body.
+		return grid.WithUnobservedFloorWithin(r.observed.Pose.Position, 2)
+	}
+	return grid
 }
 
 // Starting the observer can precede its first odometry packet. Anchor once,
@@ -53,9 +69,7 @@ func (o *localizationMotion) stationaryTurnFloor(d *sitenav.Departure) *sitenav.
 
 func (o *localizationMotion) lookLocked(direction int, allowSingleLease bool) error {
 	r := o.robot
-	// Autonomous searches require measured floor beyond the fixed departure
-	// footprint, including during each subsequent turn command.
-	r.strictMeasuredFloor = true
+	r.strictMeasuredFloor = !o.permitsUnknown(r)
 	if err := r.startLookLocked(direction, lookAngle, searchTurnSpeed, o, allowSingleLease); err != nil {
 		r.strictMeasuredFloor = false
 		return err
@@ -65,14 +79,11 @@ func (o *localizationMotion) lookLocked(direction int, allowSingleLease bool) er
 
 func (o *localizationMotion) stepLocked(root uint64, sighting *sitenav.Point, trace *ViewpointDecision, sideOnly bool) error {
 	r := o.robot
-	if err := r.discoveryStepLocked(root, searchTurnSpeed, sighting, o.startFloor, trace, sideOnly); err != nil {
+	if err := r.discoveryStepLocked(root, searchTurnSpeed, sighting, o, trace, sideOnly); err != nil {
 		return err
 	}
 	// A discovery turn can stop before its first forward command. Keep the
 	// original stance fixed if the search needs to look again from here.
-	if r.discoveryMove.nextView != nil {
-		r.discoveryMove.search = o
-	}
 	if r.discoveryMove.turning {
 		o.stationaryTurnFloor(r.departure)
 		move := r.discoveryMove
@@ -99,7 +110,7 @@ func (r *SiteRobot) NewDesktopSearchMotion(root uint64) SearchMotion {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	search := &desktopSearchMotion{
-		localizationMotion: localizationMotion{robot: r, epoch: r.poseEpoch},
+		localizationMotion: localizationMotion{robot: r, epoch: r.poseEpoch, positionSearch: true},
 		root:               root,
 	}
 	if !r.moving && !r.stopUnconfirmed {

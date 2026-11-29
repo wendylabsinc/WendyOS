@@ -14,6 +14,7 @@ import (
 // A look turn is explicit, bounded and independent of the unconfirmed site
 // transform. Clearance is evaluated in the live odometry frame throughout.
 type siteLookTurn struct {
+	search                         *localizationMotion
 	measurement                    *SearchTurnMeasurement
 	origin                         sitenav.Point
 	startYaw, targetYaw, direction float64
@@ -61,12 +62,9 @@ func (r *SiteRobot) lookLocked(direction int) error {
 	return r.startLookLocked(direction, lookAngle, searchTurnSpeed, nil, false)
 }
 
-func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure) sitenav.Grid {
-	if r.strictMeasuredFloor {
-		// Search may leave the enabled starting footprint's LiDAR blind spot,
-		// but may not turn into unobserved floor outside that fixed footprint.
-		// Object approach keeps its separate, fully measured navigation policy.
-		return r.observed.DepartureGrid(departure)
+func (r *SiteRobot) lookGridLocked(departure *sitenav.Departure, search *localizationMotion) sitenav.Grid {
+	if search != nil {
+		return r.searchGridLocked(departure, search)
 	}
 	return r.navigationGridLocked(departure)
 }
@@ -124,7 +122,7 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search 
 	if departure != nil && search != nil {
 		departure.SearchStart = search.startFloor
 	}
-	grid := r.lookGridLocked(departure)
+	grid := r.lookGridLocked(departure, search)
 	var side int
 	singleLease := false
 	var startFloor *sitenav.StanceFloor
@@ -174,7 +172,7 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search 
 	r.clearMotionFailureLocked()
 	r.lookState = 1
 	r.lookDirection = direction
-	r.lookTurn = &siteLookTurn{origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor, singleLease: singleLease}
+	r.lookTurn = &siteLookTurn{search: search, origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor, singleLease: singleLease}
 	if search != nil {
 		r.lookTurn.measurement = search.beginTurn("look", p, target, float64(side)*speed)
 	}
@@ -219,7 +217,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 	if turn.startFloor != nil {
 		grid = r.observed.Grid.WithStanceFloor(turn.startFloor)
 	} else {
-		grid = r.lookGridLocked(r.departure)
+		grid = r.lookGridLocked(r.departure, turn.search)
 	}
 	cells := sitenav.ClearanceCells{}
 	sweep := remaining + turnClearanceAngle(turn.speed)

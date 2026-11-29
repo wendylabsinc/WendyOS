@@ -290,6 +290,11 @@ func (g Grid) enclosedFloorShadow(start Cell, body map[Cell]bool) bool {
 // missing floor within the bounded planning area, but never removes occupied
 // cells or measured drops. It must not be used as localization evidence.
 func (g Grid) WithUnobservedFloor(origin Point) Grid {
+	return g.WithUnobservedFloorWithin(origin, MaxDistance+1) // goal plus braking room
+}
+
+// WithUnobservedFloorWithin bounds the planning copy to the motion being checked.
+func (g Grid) WithUnobservedFloorWithin(origin Point, radius float64) Grid {
 	if g.terrain != nil || !origin.Valid() {
 		return g
 	}
@@ -297,7 +302,6 @@ func (g Grid) WithUnobservedFloor(origin Point) Grid {
 	for c, v := range g.Floor {
 		floor[c] = v
 	}
-	radius := MaxDistance + 1 // footprint and stopping margin beyond the goal
 	lo, hi := cell(Point{origin.X - radius, origin.Y - radius}), cell(Point{origin.X + radius, origin.Y + radius})
 	for y := lo.Y; y <= hi.Y; y++ {
 		for x := lo.X; x <= hi.X; x++ {

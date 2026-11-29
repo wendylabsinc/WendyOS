@@ -582,11 +582,11 @@ searchLoop:
 				session.searchMu.Lock()
 				if session.searchRoot == root {
 					session.searchMoves = moves
-					session.searchMessage = "Moving to a nearby viewpoint on observed floor"
+					session.searchMessage = "Moving to a nearby viewpoint"
 					if sideOnly {
 						session.searchMessage = "Sidestepping to a nearby viewpoint"
 					} else if seekWall {
-						session.searchMessage = "Moving across observed floor for a view of another wall"
+						session.searchMessage = "Moving for a view of another wall"
 					}
 				}
 				session.searchMu.Unlock()

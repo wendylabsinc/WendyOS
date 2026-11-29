@@ -103,7 +103,7 @@ func (o *activeOwnerTest) Stop(uint64) { o.Close() }
 func activeCommandCall(s *Server, ctx context.Context, factory activeSearchOwnerFactory, q robotCommandRequest) *httptest.ResponseRecorder {
 	raw, _ := json.Marshal(q)
 	w := httptest.NewRecorder()
-	s.robotCommandUsingSearch(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(raw)).WithContext(ctx), nil, factory)
+	s.robotCommandUsingSearch(w, httptest.NewRequest(http.MethodPost, "/v1/robot/command", bytes.NewReader(raw)).WithContext(ctx), nil, factory, factory)
 	return w
 }
 func activeFixture(t *testing.T) (*Server, *robotSession, *activeOwnerTest, robotCommandRequest, activeSearchOwnerFactory) {

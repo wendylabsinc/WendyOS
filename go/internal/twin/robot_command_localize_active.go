@@ -44,6 +44,16 @@ func beginLocalizationSearchOwner(ctx context.Context, robot robotControl) (acti
 	return engine.BeginLocalizationSearch(ctx)
 }
 
+func beginPositionSearchOwner(ctx context.Context, robot robotControl) (activeSearchOwner, error) {
+	engine, ok := robot.(interface {
+		BeginPositionSearch(context.Context) (*twinrobot.LocalizationSearchOwner, error)
+	})
+	if !ok {
+		return nil, errors.New("This controller needs the movement-assisted localization update.")
+	}
+	return engine.BeginPositionSearch(ctx)
+}
+
 // The desktop search sees the same operations but private logical sequences.
 // The owner performs all checks under the engine lock and makes an old search's
 // cleanup Stop harmless to a newer desktop/chat operator.

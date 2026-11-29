@@ -40,10 +40,10 @@ func (s *Server) robotCommand(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) robotCommandUsing(w http.ResponseWriter, r *http.Request, open commandRobotOpener) {
-	s.robotCommandUsingSearch(w, r, open, beginLocalizationSearchOwner)
+	s.robotCommandUsingSearch(w, r, open, beginPositionSearchOwner, beginLocalizationSearchOwner)
 }
 
-func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request, open commandRobotOpener, begin activeSearchOwnerFactory) {
+func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request, open commandRobotOpener, beginPosition, beginSurvey activeSearchOwnerFactory) {
 	var q robotCommandRequest
 	if !decode(w, r, &q, 4096) {
 		return
@@ -259,7 +259,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if q.Action == "map_room" {
-		initial, launch := s.prepareRoomSurvey(r.Context(), session, q, begin)
+		initial, launch := s.prepareRoomSurvey(r.Context(), session, q, beginSurvey)
 		finish(initial)
 		if launch != nil {
 			launch()
@@ -275,7 +275,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if q.Action == "localize_active" {
-		initial, launch := s.prepareActiveLocalization(r.Context(), session, q, controller, begin)
+		initial, launch := s.prepareActiveLocalization(r.Context(), session, q, controller, beginPosition)
 		finish(initial)
 		if launch != nil {
 			launch()

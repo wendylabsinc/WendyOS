@@ -25,7 +25,7 @@ const discoveryMargin = .10           // 6 cm lateral drift plus the footprint s
 
 // ErrDiscoveryBlocked identifies preflight clearance loss for a viewpoint or
 // look turn. A search can wait for new measurements and recheck the full path.
-var ErrDiscoveryBlocked = errors.New("no observed clear floor for a new viewpoint")
+var ErrDiscoveryBlocked = errors.New("no clear path to a new viewpoint")
 
 // The turn stopped at its target but the straight leg lost live clearance.
 var errSettledClearance = errors.New("Discovery stopped after turning")
@@ -33,7 +33,7 @@ var errSettledClearance = errors.New("Discovery stopped after turning")
 type discoveryMove struct {
 	sidestep                    int                 // +1 body left, -1 body right; yaw remains fixed.
 	nextView                    *sitenav.Point      // final viewpoint after an intermediate stop
-	search                      *localizationMotion // records a turn at the bend
+	search                      *localizationMotion // owns the floor policy and turn measurements
 	canReplanTurn               bool                // one fresh plan before the first forward command
 	waitingAtBend               bool
 	settlingSidestep            bool
@@ -67,8 +67,7 @@ type discoveryHistory struct {
 }
 
 // DiscoveryStep gathers a translated view before room alignment is known. It
-// only uses live odometry and measured floor, never a candidate room transform
-// or the supervised policy that permits walking on unobserved floor.
+// uses live odometry independently of any candidate room transform.
 func (r *SiteRobot) DiscoveryStep(sequence, root uint64) error {
 	return r.discoveryStep(sequence, root, false)
 }
@@ -98,7 +97,7 @@ func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
 	return nil
 }
 
-func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, startFloor *sitenav.StanceFloor, trace *ViewpointDecision, sideOnly bool) error {
+func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, search *localizationMotion, trace *ViewpointDecision, sideOnly bool) error {
 	if r.moving || r.stopUnconfirmed {
 		return errors.New("Stop Go2 before gathering another viewpoint.")
 	}
@@ -121,10 +120,10 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 		return fmt.Errorf("%w: the search has reached its three-viewpoint movement limit", ErrDiscoveryBlocked)
 	}
 	departure := r.departureLocked(now)
-	if departure != nil {
-		departure.SearchStart = startFloor
+	if departure != nil && search != nil {
+		departure.SearchStart = search.startFloor
 	}
-	grid := r.observed.DepartureGrid(departure)
+	grid := r.searchGridLocked(departure, search)
 	if trace != nil {
 		trace.ScanReceived = r.observed.CloudReceived
 		trace.ScanCaptured = r.observed.CloudCapture
@@ -147,6 +146,7 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 	}
 	r.clearMotionFailureLocked()
 	history.starts++
+	move.search = search
 	move.progressAt = now
 	move.epoch = r.poseEpoch
 	r.discoveryMove = move
@@ -162,7 +162,7 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 // Sample bounded turn-and-advance trajectories in the live odometry grid. A
 // viewpoint needs separation from earlier samples, not an exact forward target.
 // Use the same swept-body geometry as waypoint navigation, without requiring a
-// site alignment or permitting the general unobserved-floor navigation policy.
+// site alignment.
 func planDiscoveryView(grid sitenav.Grid, pose sitenav.Pose, history discoveryHistory, turnSpeed float64, sighting *sitenav.Point, trace *ViewpointDecision) (*discoveryMove, error) {
 	// Prefer the smallest clear turn. A viewpoint between the 30-degree
 	// headings can avoid accumulating drift during a longer rotation.
@@ -445,7 +445,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	if r.stopForDiscoveryStallLocked(now, progress, distance, false) {
 		return
 	}
-	grid := r.observed.DepartureGrid(r.departure)
+	grid := r.searchGridLocked(r.departure, move.search)
 	if !arrived || speed < 0 {
 		leg := sitenav.Departure{Position: move.origin, Yaw: move.yaw}
 		var err error
@@ -673,7 +673,7 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 			return
 		}
 	}
-	grid := r.observed.DepartureGrid(r.departure)
+	grid := r.searchGridLocked(r.departure, move.search)
 	cells := sitenav.ClearanceCells{}
 	if !grid.CheckTurnCells(pose.Position, pose.Yaw, move.yaw+move.turnDirection*turnClearanceAngle(move.turnSpeed), discoveryMargin, &cells) {
 		if move.measurement != nil {
@@ -720,7 +720,7 @@ func (r *SiteRobot) startSettledDiscoveryLegLocked(now time.Time) error {
 			return errors.New("Discovery stopped: the settled turn does not reach a separated viewpoint.")
 		}
 	}
-	grid := r.observed.DepartureGrid(r.departure)
+	grid := r.searchGridLocked(r.departure, move.search)
 	if err := discoveryClearanceError(grid, pose.Position, target, pose.Yaw); err != nil {
 		return fmt.Errorf("%w: %w", errSettledClearance, err)
 	}

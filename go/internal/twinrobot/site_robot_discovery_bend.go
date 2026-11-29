@@ -64,7 +64,7 @@ func (r *SiteRobot) replanSettledTurnLocked(now time.Time, remaining float64) bo
 	if remaining*move.turnDirection > 0 {
 		angles = append(angles, remaining)
 	}
-	planner := discoveryPlanner{grid: r.observed.DepartureGrid(r.departure), history: history, turnSpeed: move.turnSpeed}
+	planner := discoveryPlanner{grid: r.searchGridLocked(r.departure, move.search), history: history, turnSpeed: move.turnSpeed}
 	next, _ := planner.straightView(pose, angles, []float64{move.origin.Distance(move.target)}, nil)
 	if next == nil || !next.checkArrival {
 		return false
@@ -76,6 +76,7 @@ func (r *SiteRobot) replanSettledTurnLocked(now time.Time, remaining float64) bo
 		m.observe(r)
 		m.StopReason = "Stopped after turn drift. A straight walk is clear from the settled heading."
 	}
+	next.search = move.search
 	r.discoveryMove = next
 	return true
 }
@@ -143,7 +144,7 @@ func (r *SiteRobot) stepDiscoveryBendLocked(now time.Time, arrived bool) {
 	target := *move.nextView
 	yaw := sitenav.Heading(pose.Position, target)
 	angle := math.Remainder(yaw-pose.Yaw, 2*math.Pi)
-	grid := r.observed.DepartureGrid(r.departure)
+	grid := r.searchGridLocked(r.departure, move.search)
 	if math.Abs(angle) > math.Pi/2 || pose.Position.Distance(r.discoveryHistory.visited[0]) > 1.3 ||
 		r.discoveryHistory.blockedApproach.enters(pose.Position, target) ||
 		!grid.TurnWithMargin(pose.Position, pose.Yaw, yaw+math.Copysign(turnClearanceAngle(move.turnSpeed), angle), discoveryMargin) ||
@@ -157,5 +158,6 @@ func (r *SiteRobot) stepDiscoveryBendLocked(now time.Time, arrived bool) {
 	if next.turning && move.search != nil {
 		next.measurement = move.search.beginTurn("viewpoint", pose, next.yaw, next.turnDirection*next.turnSpeed)
 	}
+	next.search = move.search
 	r.discoveryMove = next
 }
