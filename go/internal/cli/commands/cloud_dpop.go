@@ -19,10 +19,10 @@ func authIsDPoPBound(auth *config.AuthConfig) bool {
 
 // dpopDialOptions installs the shared per-RPC DPoP interceptor for a bound
 // session, driven by the CLI token provider (which refreshes an expired token),
-// then the request id every Cloud call carries. Unbound sessions keep Bearer.
+// then the correlation id every Cloud call carries. Unbound sessions keep Bearer.
 // Every commands-package Cloud dial appends it.
 func dpopDialOptions(auth *config.AuthConfig) []grpc.DialOption {
-	return append(cloudrequest.DPoPDialOptions(auth, cliDPoPTokenProvider(auth)), cloudrequest.RequestIDDialOptions()...)
+	return append(cloudrequest.DPoPDialOptions(auth, cliDPoPTokenProvider(auth)), cloudrequest.CorrelationIDDialOptions()...)
 }
 
 // cliDPoPTokenProvider refreshes the OAuth access token if needed and returns it

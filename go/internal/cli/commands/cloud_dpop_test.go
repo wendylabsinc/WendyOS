@@ -57,7 +57,7 @@ func TestCloudContextBearerOnlyForUnboundSessions(t *testing.T) {
 }
 
 // dpopDialOptions installs the DPoP interceptor only for a bound session, and
-// the request id interceptor for every session.
+// the correlation id interceptor for every session.
 func TestDPoPDialOptionsWiring(t *testing.T) {
 	if opts := dpopDialOptions(dpopBoundSession(t)); len(opts) != 4 {
 		t.Fatalf("bound session got %d dial options, want 4", len(opts))

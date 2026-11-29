@@ -44,7 +44,7 @@ func loadOIDCTokenVerifier(ctx context.Context, meta *oidcProviderMetadata) (*oi
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("issuer JWKS returned %d", resp.StatusCode)
+		return nil, cloudrequest.Correlate(resp, fmt.Errorf("issuer JWKS returned %d", resp.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {

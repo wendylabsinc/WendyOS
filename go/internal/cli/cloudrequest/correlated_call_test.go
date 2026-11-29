@@ -2,10 +2,13 @@ package cloudrequest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,7 +23,7 @@ import (
 
 // requestIDServer answers every method with fail (nil = success) and records
 // the x-correlation-id each call arrived with.
-func requestIDServer(t *testing.T, fail error) (*grpc.ClientConn, *[]string) {
+func correlationServer(t *testing.T, fail error) (*grpc.ClientConn, *[]string) {
 	t.Helper()
 	var seen []string
 	lis := bufconn.Listen(1 << 16)
@@ -40,7 +43,7 @@ func requestIDServer(t *testing.T, fail error) (*grpc.ClientConn, *[]string) {
 	conn, err := grpc.NewClient("passthrough:///cloud", append([]grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
-	}, RequestIDDialOptions()...)...)
+	}, CorrelationIDDialOptions()...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,14 +51,14 @@ func requestIDServer(t *testing.T, fail error) (*grpc.ClientConn, *[]string) {
 	return conn, &seen
 }
 
-func TestRequestIDMarksFailedCloudCall(t *testing.T) {
-	conn, seen := requestIDServer(t, status.Error(codes.PermissionDenied, "not a member"))
+func TestCorrelationIDMarksFailedCloudCall(t *testing.T) {
+	conn, seen := correlationServer(t, status.Error(codes.PermissionDenied, "not a member"))
 	err := conn.Invoke(context.Background(), "/wendycloud.v2.X/Y", &emptypb.Empty{}, &emptypb.Empty{})
 	if len(*seen) != 1 || (*seen)[0] == "" {
 		t.Fatalf("server saw x-correlation-id %q, want one id", *seen)
 	}
-	if got := RequestID(err); got != (*seen)[0] {
-		t.Fatalf("RequestID(err) = %q, want the id Cloud logged, %q", got, (*seen)[0])
+	if got := ErrorCorrelationID(err); got != (*seen)[0] {
+		t.Fatalf("ErrorCorrelationID(err) = %q, want the id Cloud logged, %q", got, (*seen)[0])
 	}
 	// The error reads and classifies exactly as the call's own status.
 	if st, _ := status.FromError(err); st.Code() != codes.PermissionDenied || st.Message() != "not a member" {
@@ -73,70 +76,86 @@ func TestRequestIDMarksFailedCloudCall(t *testing.T) {
 	_ = stream.SendMsg(&emptypb.Empty{})
 	_ = stream.CloseSend()
 	err = stream.RecvMsg(&emptypb.Empty{})
-	if got := RequestID(err); got == "" || got != (*seen)[1] {
-		t.Fatalf("stream RequestID(err) = %q, want %q", got, (*seen)[1])
+	if got := ErrorCorrelationID(err); got == "" || got != (*seen)[1] {
+		t.Fatalf("stream ErrorCorrelationID(err) = %q, want %q", got, (*seen)[1])
 	}
 }
 
 // A signed call puts its signed correlation_id in the context first; the
 // call must go out under that id, since Cloud refuses a header that differs.
-func TestRequestIDAdoptsTheCallersID(t *testing.T) {
-	conn, seen := requestIDServer(t, status.Error(codes.Internal, "boom"))
+func TestCorrelationIDAdoptsTheCallersID(t *testing.T) {
+	conn, seen := correlationServer(t, status.Error(codes.Internal, "boom"))
 	ctx := metadata.AppendToOutgoingContext(context.Background(), "x-correlation-id", "signed-id")
 	err := conn.Invoke(ctx, "/wendycloud.v2.X/Y", &emptypb.Empty{}, &emptypb.Empty{})
-	if len(*seen) != 1 || (*seen)[0] != "signed-id" || RequestID(err) != "signed-id" {
-		t.Fatalf("server saw %q, RequestID %q; want signed-id once", *seen, RequestID(err))
+	if len(*seen) != 1 || (*seen)[0] != "signed-id" || ErrorCorrelationID(err) != "signed-id" {
+		t.Fatalf("server saw %q, ErrorCorrelationID %q; want signed-id once", *seen, ErrorCorrelationID(err))
 	}
 }
 
-func TestRequestIDLeavesSuccessAlone(t *testing.T) {
-	conn, _ := requestIDServer(t, nil)
+func TestCorrelationIDLeavesSuccessAlone(t *testing.T) {
+	conn, _ := correlationServer(t, nil)
 	if err := conn.Invoke(context.Background(), "/wendycloud.v2.X/Y", &emptypb.Empty{}, &emptypb.Empty{}); err != nil {
 		t.Fatalf("Invoke = %v, want nil", err)
 	}
-	if RequestID(status.Error(codes.Unavailable, "no id")) != "" {
-		t.Fatal("an error from no Cloud call has a request id")
+	if ErrorCorrelationID(status.Error(codes.Unavailable, "no id")) != "" {
+		t.Fatal("an error from no Cloud call has a correlation id")
 	}
 }
 
-// HTTP calls to wendy-auth and pki-core carry a lowercase UUID; a refused one
-// is remembered as the last failed call until a later call succeeds.
-func TestRequestIDTransportNotesFailedHTTPCall(t *testing.T) {
-	var got []string
-	status := http.StatusUnauthorized
+// HTTP calls to wendy-auth and pki-core carry a lowercase UUID, and each
+// refused call's error carries the id of that call: with several calls in
+// flight, and whatever succeeds or fails after it.
+func TestCorrelationIDTransportMarksEachCallsOwnError(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.Header.Get("x-correlation-id"))
-		w.WriteHeader(status)
+		id := r.Header.Get("x-correlation-id")
+		mu.Lock()
+		seen[id] = true
+		mu.Unlock()
+		if r.URL.Path == "/ok" {
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	t.Cleanup(srv.Close)
 
-	get := func(header string) {
-		t.Helper()
-		req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	call := func(path, header string) error {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
 		if header != "" {
 			req.Header.Set("x-correlation-id", header)
 		}
 		resp, err := HTTPClient.Do(req)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		_ = resp.Body.Close()
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return Correlate(resp, fmt.Errorf("%s returned %d", path, resp.StatusCode))
+		}
+		return nil
 	}
 
-	get("")
-	if _, err := uuid.Parse(got[0]); err != nil || got[0] != strings.ToLower(got[0]) {
-		t.Fatalf("sent x-correlation-id %q, want a lowercase UUID", got[0])
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(2)
+		go func() { defer wg.Done(); errs[i] = call("/refuse", "") }()
+		go func() { defer wg.Done(); _ = call("/ok", "") }()
 	}
-	if LastFailedRequestID() != got[0] {
-		t.Fatalf("LastFailedRequestID() = %q, want the refused call's %q", LastFailedRequestID(), got[0])
+	wg.Wait()
+	ids := map[string]bool{}
+	for _, err := range errs {
+		id := ErrorCorrelationID(err)
+		if _, perr := uuid.Parse(id); perr != nil || id != strings.ToLower(id) || !seen[id] || ids[id] {
+			t.Fatalf("refused call's error has id %q: want its own lowercase UUID, sent once", id)
+		}
+		ids[id] = true
 	}
-	get("supplied-id")
-	if got[1] != "supplied-id" || LastFailedRequestID() != "supplied-id" {
-		t.Fatalf("supplied id: sent %q, noted %q", got[1], LastFailedRequestID())
+	if err := call("/refuse", "supplied-id"); ErrorCorrelationID(err) != "supplied-id" {
+		t.Fatalf("supplied id: error has %q", ErrorCorrelationID(err))
 	}
-	status = http.StatusOK
-	get("")
-	if LastFailedRequestID() != "" {
-		t.Fatalf("a successful call left %q as the last failure", LastFailedRequestID())
+	if ErrorCorrelationID(errors.New("unrelated")) != "" || Correlate(nil, errors.New("x")).Error() != "x" {
+		t.Fatal("an error from no call has a correlation id")
 	}
 }

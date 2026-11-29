@@ -1,0 +1,150 @@
+package cloudrequest
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+// Cloud, wendy-auth and pki-core adopt the caller's x-correlation-id and log
+// their request line under it, but none sends it back. So every call to them
+// carries one, and a failed call's error carries the id it was sent under, for
+// support. It is the correlation id of the whole chain, not an id one
+// service mints for itself.
+
+// CorrelatedError is a failed call and the correlation id it was sent under.
+// Its text is the call's own, so nothing that reads err.Error() changes; the
+// id is shown only where the error reaches a person.
+type CorrelatedError struct {
+	Err error
+	ID  string
+}
+
+func (e *CorrelatedError) Error() string { return e.Err.Error() }
+func (e *CorrelatedError) Unwrap() error { return e.Err }
+
+// GRPCStatus keeps status.FromError returning a gRPC call's own status (the
+// wrapped path would replace its message with the full error text), and
+// returns nil for an HTTP call's error, which status reads as a non-gRPC error.
+func (e *CorrelatedError) GRPCStatus() *status.Status {
+	if s, ok := status.FromError(e.Err); ok {
+		return s
+	}
+	return nil
+}
+
+// ErrorCorrelationID returns the correlation id of the failed call in err's
+// chain, or "".
+func ErrorCorrelationID(err error) string {
+	var c *CorrelatedError
+	if errors.As(err, &c) {
+		return c.ID
+	}
+	return ""
+}
+
+// Correlate marks err, which a call site built from resp, with the correlation
+// id resp's request was sent under. It returns err unchanged when err is nil
+// or the request carried no id.
+func Correlate(resp *http.Response, err error) error {
+	if err == nil || resp == nil || resp.Request == nil {
+		return err
+	}
+	if id := resp.Request.Header.Get("x-correlation-id"); id != "" {
+		return &CorrelatedError{Err: err, ID: id}
+	}
+	return err
+}
+
+// HTTPClient is http.DefaultClient with CorrelationIDTransport, for calls to
+// wendy-auth and pki-core.
+var HTTPClient = &http.Client{Transport: CorrelationIDTransport(nil)}
+
+// CorrelationIDTransport sends an x-correlation-id on every request through
+// base (http.DefaultTransport when nil), adopting one the request or its
+// context already has. Call sites mark their errors with Correlate.
+func CorrelationIDTransport(base http.RoundTripper) http.RoundTripper {
+	return correlationIDTransport{base}
+}
+
+type correlationIDTransport struct{ base http.RoundTripper }
+
+func (t correlationIDTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("x-correlation-id") == "" {
+		id, err := CorrelationID(req.Context())
+		if err != nil {
+			return nil, err
+		}
+		req = req.Clone(req.Context())
+		req.Header.Set("x-correlation-id", id)
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport // read per call, like http.DefaultClient
+	}
+	resp, err := base.RoundTrip(req)
+	if resp != nil {
+		resp.Request = req // what Correlate reads, whatever base did
+	}
+	return resp, err
+}
+
+// CorrelationIDDialOptions sends an x-correlation-id on every call of a Cloud
+// connection (adopting one already in the context, as signed calls do) and
+// marks a failed call's error with it. Install it after DPoP so a token
+// refresh failure, which sends nothing, is not marked.
+func CorrelationIDDialOptions() []grpc.DialOption {
+	return []grpc.DialOption{
+		grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			ctx, id, err := withCorrelationID(ctx)
+			if err != nil {
+				return err
+			}
+			if err := invoker(ctx, method, req, reply, cc, opts...); err != nil {
+				return &CorrelatedError{Err: err, ID: id}
+			}
+			return nil
+		}),
+		grpc.WithChainStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+			ctx, id, err := withCorrelationID(ctx)
+			if err != nil {
+				return nil, err
+			}
+			stream, err := streamer(ctx, desc, cc, method, opts...)
+			if err != nil {
+				return nil, &CorrelatedError{Err: err, ID: id}
+			}
+			return &correlatedStream{ClientStream: stream, id: id}, nil
+		}),
+	}
+}
+
+// correlatedStream marks a stream's failure, which gRPC reports from RecvMsg.
+type correlatedStream struct {
+	grpc.ClientStream
+	id string
+}
+
+func (s *correlatedStream) RecvMsg(m any) error {
+	err := s.ClientStream.RecvMsg(m)
+	if err != nil && err != io.EOF {
+		return &CorrelatedError{Err: err, ID: s.id}
+	}
+	return err
+}
+
+func withCorrelationID(ctx context.Context) (context.Context, string, error) {
+	id, err := CorrelationID(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	md, _ := metadata.FromOutgoingContext(ctx)
+	md = md.Copy()
+	md.Set("x-correlation-id", id)
+	return metadata.NewOutgoingContext(ctx, md), id, nil
+}

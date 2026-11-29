@@ -61,7 +61,7 @@ func (h *headerCloud) Invoke(ctx context.Context, method string, args, reply any
 }
 
 // Cloud refuses a header that differs from the signed correlation_id, and the
-// request id interceptor adopts the header, so a signed call sends its signed
+// correlation id interceptor adopts the header, so a signed call sends its signed
 // id as the header.
 func TestInvokeSendsTheSignedCorrelationIDAsHeader(t *testing.T) {
 	auth, _, _ := testAuth(t)

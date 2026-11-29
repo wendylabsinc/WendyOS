@@ -150,7 +150,7 @@ var issueLegacyCertificate = func(ctx context.Context, cloudGRPC string, req *cl
 	if err != nil {
 		return nil, err
 	}
-	certConn, err := grpc.NewClient(cloudGRPC, append(cloudrequest.RequestIDDialOptions(), grpc.WithTransportCredentials(creds))...)
+	certConn, err := grpc.NewClient(cloudGRPC, append(cloudrequest.CorrelationIDDialOptions(), grpc.WithTransportCredentials(creds))...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to cloud: %w", err)
 	}

@@ -240,71 +240,61 @@ func TestReportFailure_AdviceInTheMessageBecomesNextSteps(t *testing.T) {
 	}
 }
 
-// A failed Cloud call ends with its request id, after the message and its
-// steps; JSON mode carries it as request_id. Without one nothing changes.
-func TestReportFailure_CloudRequestID(t *testing.T) {
+// A failed call ends with its correlation id, after the message and its
+// steps; JSON mode carries it as correlation_id. Without one nothing changes.
+func TestReportFailure_CorrelationID(t *testing.T) {
 	prevProfile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.Ascii)
 	t.Cleanup(func() { lipgloss.SetColorProfile(prevProfile) })
 
 	cause := status.Error(codes.PermissionDenied, "not a member of this organization")
-	failed := fmt.Errorf("listing devices: %w", &cloudrequest.RequestIDError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})
+	failed := fmt.Errorf("listing devices: %w", &cloudrequest.CorrelatedError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})
 
 	var text strings.Builder
 	reportFailure(&text, failed, nil, []string{"--json=false"})
-	if !strings.HasSuffix(text.String(), "\n  (request id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n") {
-		t.Errorf("text output does not end with the request id: %q", text.String())
+	if !strings.HasSuffix(text.String(), "\n  (correlation id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n") {
+		t.Errorf("text output does not end with the correlation id: %q", text.String())
 	}
 
 	var plain strings.Builder
 	reportFailure(&plain, fmt.Errorf("listing devices: %w", cause), nil, []string{"--json=false"})
-	if want := strings.TrimSuffix(text.String(), "  (request id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n"); plain.String() != want {
-		t.Errorf("without a request id: %q, want %q", plain.String(), want)
+	if want := strings.TrimSuffix(text.String(), "  (correlation id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)\n"); plain.String() != want {
+		t.Errorf("without a correlation id: %q, want %q", plain.String(), want)
 	}
 
 	var js strings.Builder
 	reportFailure(&js, failed, nil, []string{"--json"})
-	if got := decodeEnvelope(t, js.String()); got.RequestID != "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71" || strings.Contains(got.Message, "request id") {
-		t.Errorf("envelope = %+v, want request_id set and the message unchanged", got)
+	if got := decodeEnvelope(t, js.String()); got.CorrelationID != "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71" || strings.Contains(got.Message, "correlation id") {
+		t.Errorf("envelope = %+v, want correlation_id set and the message unchanged", got)
 	}
 	js.Reset()
 	reportFailure(&js, fmt.Errorf("listing devices: %w", cause), nil, []string{"--json"})
-	if strings.Contains(js.String(), "request_id") {
-		t.Errorf("envelope without a request id names one: %s", js.String())
+	if strings.Contains(js.String(), "correlation_id") {
+		t.Errorf("envelope without a correlation id names one: %s", js.String())
 	}
 }
 
-// A refused wendy-auth or pki-core call is worded by its call site, so its
-// error carries no id; the printer shows the last failed call's instead, and
-// nothing once a later call has succeeded.
-func TestReportFailure_HTTPRequestID(t *testing.T) {
-	code := http.StatusUnauthorized
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+// An error shows only the id of the call it came from: a refused HTTP call
+// earlier in the command does not lend its id to a later, unrelated failure.
+func TestReportFailure_NoBorrowedCorrelationID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
 	t.Cleanup(srv.Close)
-	call := func() string {
-		t.Helper()
-		req, _ := http.NewRequest(http.MethodPost, srv.URL, nil)
-		resp, err := cloudrequest.HTTPClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		return cloudrequest.LastFailedRequestID()
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, nil)
+	resp, err := cloudrequest.HTTPClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	failed := errors.New("token endpoint returned 401")
+	_ = resp.Body.Close()
+	refused := cloudrequest.Correlate(resp, errors.New("token endpoint returned 401"))
 
-	id := call()
 	var text strings.Builder
-	reportFailure(&text, failed, nil, []string{"--json=false"})
-	if id == "" || !strings.HasSuffix(text.String(), "\n  (request id: "+id+")\n") {
-		t.Errorf("text output does not end with the refused call's id %q: %q", id, text.String())
+	reportFailure(&text, refused, nil, []string{"--json=false"})
+	if !strings.Contains(text.String(), "(correlation id: "+cloudrequest.ErrorCorrelationID(refused)+")") {
+		t.Errorf("the refused call's own error lacks its id: %q", text.String())
 	}
-
-	code = http.StatusOK
-	call()
 	text.Reset()
-	reportFailure(&text, failed, nil, []string{"--json=false"})
-	if strings.Contains(text.String(), "request id") {
-		t.Errorf("a failure after a successful call shows an id: %q", text.String())
+	reportFailure(&text, errors.New("could not open project file"), nil, []string{"--json=false"})
+	if strings.Contains(text.String(), "correlation id") {
+		t.Errorf("an unrelated failure shows a correlation id: %q", text.String())
 	}
 }

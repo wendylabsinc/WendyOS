@@ -728,15 +728,15 @@ func TestMCPCloudContextIdentityHeadersOnlyForLegacy(t *testing.T) {
 	}
 }
 
-// A failed Cloud call's tool error names its request id; an error from no
+// A failed Cloud call's tool error names its correlation id; an error from no
 // Cloud call names none.
-func TestCloudErrResult_NamesRequestID(t *testing.T) {
+func TestCloudErrResult_NamesCorrelationID(t *testing.T) {
 	cause := status.Error(codes.PermissionDenied, "not a member")
-	sc := structuredMap(t, cloudErrResult(fmt.Errorf("listing devices: %w", &cloudrequest.RequestIDError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})))
-	if msg := sc["message"].(string); !strings.HasSuffix(msg, " (request id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)") {
-		t.Fatalf("message = %q, want it to end with the request id", msg)
+	sc := structuredMap(t, cloudErrResult(fmt.Errorf("listing devices: %w", &cloudrequest.CorrelatedError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})))
+	if msg := sc["message"].(string); !strings.HasSuffix(msg, " (correlation id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)") {
+		t.Fatalf("message = %q, want it to end with the correlation id", msg)
 	}
-	if msg := structuredMap(t, cloudErrResult(cause))["message"].(string); strings.Contains(msg, "request id") {
-		t.Fatalf("message without a request id names one: %q", msg)
+	if msg := structuredMap(t, cloudErrResult(cause))["message"].(string); strings.Contains(msg, "correlation id") {
+		t.Fatalf("message without a correlation id names one: %q", msg)
 	}
 }

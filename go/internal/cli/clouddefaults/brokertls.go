@@ -129,7 +129,7 @@ func DialBroker(auth *config.AuthConfig, brokerURL string, extra ...grpc.DialOpt
 			Timeout:             KeepaliveACKTimeout,
 			PermitWithoutStream: true,
 		}),
-	}, append(cloudrequest.RequestIDDialOptions(), extra...)...)
+	}, append(cloudrequest.CorrelationIDDialOptions(), extra...)...)
 
 	conn, err := grpc.NewClient(brokerURL, opts...)
 	if err != nil {

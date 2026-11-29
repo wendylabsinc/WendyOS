@@ -106,7 +106,7 @@ func invoke(ctx context.Context, conn grpc.ClientConnInterface, auth *config.Aut
 	}
 	// Registration, retries and later calls adopt an existing operation ID.
 	// It also goes in x-correlation-id, which Cloud refuses when it differs
-	// from the signed one, so RequestIDDialOptions adopts it instead of minting.
+	// from the signed one, so CorrelationIDDialOptions adopts it instead of minting.
 	ctx, correlationID, err := withCorrelationID(ctx)
 	if err != nil {
 		return err

@@ -106,7 +106,7 @@ func discoverOIDCIssuer(ctx context.Context, authBase, email string) (string, er
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("organization discovery returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
+		return "", cloudrequest.Correlate(resp, fmt.Errorf("organization discovery returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody))))
 	}
 	var result struct {
 		LoginURL string `json:"loginURL"`
@@ -239,7 +239,7 @@ func discoverOIDC(ctx context.Context, issuer string) (*oidcProviderMetadata, er
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("discovery at %s returned %d: %s", discoveryURL, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, cloudrequest.Correlate(resp, fmt.Errorf("discovery at %s returned %d: %s", discoveryURL, resp.StatusCode, strings.TrimSpace(string(body))))
 	}
 
 	var meta oidcProviderMetadata
@@ -464,7 +464,7 @@ func exchangeDPoPToken(
 			defer func() { _ = retry.Body.Close() }()
 			return parseTokenResponse(retry)
 		}
-		return nil, oidcTokenFailure(http.StatusBadRequest, body)
+		return nil, cloudrequest.Correlate(resp, oidcTokenFailure(http.StatusBadRequest, body))
 	}
 
 	return parseTokenResponse(resp)
@@ -473,7 +473,7 @@ func exchangeDPoPToken(
 func parseTokenResponse(resp *http.Response) (*oidcTokenResponse, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, oidcTokenFailure(resp.StatusCode, body)
+		return nil, cloudrequest.Correlate(resp, oidcTokenFailure(resp.StatusCode, body))
 	}
 	var out oidcTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {

@@ -570,8 +570,8 @@ func cloudErrDetail(err error) (errorCode, string) {
 		msg = fmt.Sprintf("Wendy Cloud did not accept the session (%s); %s", msg, signInAgainHint)
 	}
 	// The id travels on the error only: this server outlives any one call.
-	if id := cloudrequest.RequestID(err); id != "" {
-		msg += " (request id: " + id + ")"
+	if id := cloudrequest.ErrorCorrelationID(err); id != "" {
+		msg += " (correlation id: " + id + ")"
 	}
 	return code, msg
 }
@@ -882,7 +882,7 @@ func mcpDialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
 	dialOptions := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 	// Per-RPC DPoP proof for a cnf-bound token; nil for unbound sessions.
 	dialOptions = append(dialOptions, cloudrequest.DPoPDialOptions(auth, cloudTokenProvider(auth))...)
-	dialOptions = append(dialOptions, cloudrequest.RequestIDDialOptions()...)
+	dialOptions = append(dialOptions, cloudrequest.CorrelationIDDialOptions()...)
 	conn, err := grpc.NewClient(auth.CloudGRPC, dialOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to cloud: %w", err)

@@ -29,8 +29,9 @@ type errorBody struct {
 	Message   string   `json:"message"`
 	Retryable bool     `json:"retryable"`
 	NextSteps []string `json:"next_steps"`
-	// RequestID is the id of the failed Wendy Cloud call, for support.
-	RequestID string `json:"request_id,omitempty"`
+	// CorrelationID is the correlation id of the failed service call, for
+	// support.
+	CorrelationID string `json:"correlation_id,omitempty"`
 }
 
 // reportFailure reports err the way the invocation asked for (a JSON envelope
@@ -68,8 +69,8 @@ func reportFailure(stderr io.Writer, err error, executed *cobra.Command, args []
 		// through so the failure is still reported, as text.
 	}
 	text := renderError(err)
-	if id := requestID(err); id != "" {
-		text += "\n  (request id: " + id + ")"
+	if id := cloudrequest.ErrorCorrelationID(err); id != "" {
+		text += "\n  (correlation id: " + id + ")"
 	}
 	fmt.Fprintln(stderr, text)
 	if isInternal {
@@ -88,12 +89,12 @@ func newErrorEnvelope(err error, class string, outcome errorOutcome, executed *c
 		steps = append(steps, fmt.Sprintf("Run '%s --help' for usage.", executed.CommandPath()))
 	}
 	return errorEnvelope{Error: errorBody{
-		Code:      code,
-		Exit:      outcome.exit,
-		Message:   message,
-		Retryable: outcome.retryable,
-		NextSteps: steps,
-		RequestID: requestID(err),
+		Code:          code,
+		Exit:          outcome.exit,
+		Message:       message,
+		Retryable:     outcome.retryable,
+		NextSteps:     steps,
+		CorrelationID: cloudrequest.ErrorCorrelationID(err),
 	}}
 }
 
@@ -162,13 +163,4 @@ func writeErrorEnvelope(w io.Writer, env errorEnvelope) error {
 	}
 	_, err := w.Write(buf.Bytes())
 	return err
-}
-
-// requestID is the id of the failed service call behind err, for support:
-// the one err carries, else that of this command's last call if it failed.
-func requestID(err error) string {
-	if id := cloudrequest.RequestID(err); id != "" {
-		return id
-	}
-	return cloudrequest.LastFailedRequestID()
 }
