@@ -59,6 +59,18 @@ func stubEnrollPrompts(t *testing.T) {
 		t.Fatal("unexpected device-name prompt")
 		return "", nil
 	}
+	origLogin := confirmInstallLogin
+	confirmInstallLogin = func() (bool, error) {
+		t.Fatal("unexpected login question")
+		return false, nil
+	}
+	origNames := orgDeviceNamesFn
+	orgDeviceNamesFn = func(context.Context, *config.AuthConfig) ([]string, error) { return nil, nil }
+	origNameDefault := promptDeviceNameDefault
+	promptDeviceNameDefault = func(string, string, string, tui.ValidateFunc) (string, error) {
+		t.Fatal("unexpected device-name prompt")
+		return "", nil
+	}
 	// Default org resolver returns a stable test org so tests that reach
 	// preEnrollDeviceFn don't need a live cloud connection.
 	resolveOrgFn = func(_ context.Context, _ *config.AuthConfig, _ bool) (OrgResolution, error) {
@@ -71,6 +83,9 @@ func stubEnrollPrompts(t *testing.T) {
 		preEnrollDeviceFn = origEnroll
 		preEnrollACMEFn = origACME
 		promptDeviceName = origName
+		confirmInstallLogin = origLogin
+		promptDeviceNameDefault = origNameDefault
+		orgDeviceNamesFn = origNames
 		resolveOrgFn = origResolveOrg
 	})
 }
@@ -401,10 +416,18 @@ func TestACMEPreEnrollmentBakesEABMaterial(t *testing.T) {
 		return want, nil
 	}
 	name := "dev"
-	got, err := resolveACMEPreEnrollment(context.Background(), validSessionConfig(t),
-		preEnrollOptions{mode: preEnrollForced, cloudGRPC: "prod.example.com:443"}, false, &name)
+	var got *acmeEnrollmentBake
+	out, err := captureCommandStdout(t, func() error {
+		var err error
+		got, err = resolveACMEPreEnrollment(context.Background(), validSessionConfig(t),
+			preEnrollOptions{mode: preEnrollForced, cloudGRPC: "prod.example.com:443"}, false, &name)
+		return err
+	})
 	if err != nil {
 		t.Fatalf("resolveACMEPreEnrollment: %v", err)
+	}
+	if !strings.Contains(out, "✓ Cloud enrollment reserved") || strings.Contains(out, "Automatic ACME enrollment requires") || strings.Contains(out, "Pre-enrolling device with Wendy Cloud") {
+		t.Fatalf("output %q; want one short reserved line", out)
 	}
 	if got != want {
 		t.Fatalf("bake = %#v, want %#v", got, want)
@@ -563,7 +586,7 @@ func takenFirst(t *testing.T, taken string) *[]string {
 func TestPreEnrollAsksAnotherNameWhenTaken(t *testing.T) {
 	stubEnrollPrompts(t)
 	tried := takenFirst(t, "hackathon-display")
-	promptDeviceName = func(string, string, tui.ValidateFunc) (string, error) { return "hackathon-display-2", nil }
+	promptDeviceNameDefault = func(_, _, def string, _ tui.ValidateFunc) (string, error) { return def, nil }
 	name := "hackathon-display"
 	var out []byte
 	stdout := captureStdout(t, func() {
@@ -576,7 +599,8 @@ func TestPreEnrollAsksAnotherNameWhenTaken(t *testing.T) {
 	if name != "hackathon-display-2" || len(out) == 0 || fmt.Sprint(*tried) != "[hackathon-display hackathon-display-2]" {
 		t.Fatalf("name %q, tried %v", name, *tried)
 	}
-	if !strings.Contains(stdout, "The name hackathon-display is already used by another device in this organization.") || strings.Contains(stdout, "rpc error") {
+	if !strings.Contains(stdout, "Another device in your organization already uses hackathon-display.") || strings.Contains(stdout, "rpc error") ||
+		!strings.Contains(stdout, "? Device name: hackathon-display-2") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 }
@@ -588,7 +612,7 @@ func TestPreEnrollTakenNameWithoutTerminal(t *testing.T) {
 	takenFirst(t, "hackathon-display")
 	name := "hackathon-display"
 	_, err := mintProvisioningJSON(context.Background(), &acmePreEnrollPlan{auth: &config.AuthConfig{}}, &name)
-	want := "The name hackathon-display is already used by another device in this organization. Names are unique per organization, regardless of upper and lower case. Choose another name. Pass a different name with --device-name."
+	want := "Another device in your organization already uses hackathon-display. Pass a different --device-name.\n  If that is this device's old entry, remove it with: wendy cloud device unenroll --device hackathon-display"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v", err)
 	}
@@ -599,7 +623,7 @@ func TestPreEnrollTakenNameWithoutTerminal(t *testing.T) {
 func TestPreEnrollTakenNameStopKeepsTheWayOut(t *testing.T) {
 	stubEnrollPrompts(t)
 	takenFirst(t, "hackathon-display")
-	promptDeviceName = func(string, string, tui.ValidateFunc) (string, error) { return "", tui.ErrCancelled }
+	promptDeviceNameDefault = func(string, string, string, tui.ValidateFunc) (string, error) { return "", tui.ErrCancelled }
 	asked := false
 	confirmContinueUnenrolled = func() (bool, error) { asked = true; return false, nil }
 	name := "hackathon-display"
@@ -616,13 +640,9 @@ func TestPreEnrollTakenNameStopKeepsTheWayOut(t *testing.T) {
 func TestInstallEnrollmentChecksTheCertificateWhenChosen(t *testing.T) {
 	resolvers := map[string]func(context.Context, *config.Config, preEnrollOptions, bool) (*config.AuthConfig, error){
 		"full OS": func(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool) (*config.AuthConfig, error) {
-			name := ""
-			plan, err := planACMEPreEnrollment(ctx, cfg, opts, interactive, &name)
+			plan, err := planACMEPreEnrollment(ctx, cfg, opts, interactive)
 			if plan == nil {
 				return nil, err
-			}
-			if name != "lab-box" {
-				t.Errorf("device name = %q, want the prompted one", name)
 			}
 			return plan.auth, err
 		},
@@ -703,5 +723,226 @@ func TestInstallEnrollmentChecksTheCertificateWhenChosen(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An install on a CLI that holds no Wendy Cloud login used to skip enrollment
+// without a word, or with --pre-enroll to name the command to type. It now
+// offers the login itself, before anything is downloaded, built or written, and
+// enrolls with the session that login saved. Declining installs without
+// enrollment and asks nothing more.
+func TestInstallEnrollmentOffersLoginWhenLoggedOut(t *testing.T) {
+	resolvers := map[string]func(context.Context, *config.Config, preEnrollOptions, bool) (*config.AuthConfig, error){
+		"full OS": func(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool) (*config.AuthConfig, error) {
+			plan, err := planACMEPreEnrollment(ctx, cfg, opts, interactive)
+			if plan == nil {
+				return nil, err
+			}
+			return plan.auth, err
+		},
+		"Wendy Lite": resolveLiteInstallEnrollment,
+	}
+	const savedCloud = "grpc.wendy.sh:443"
+	yes, no := true, false
+	for kind, resolve := range resolvers {
+		for _, tc := range []struct {
+			name        string
+			opts        preEnrollOptions
+			interactive bool
+			login       *bool // the answer to the login question; nil when it must not be asked
+			cancelled   bool  // the login question is closed with Ctrl+C
+			loginErr    error // the login's failure
+			ack         *bool // the answer to "Continue installing without enrollment?"; nil when it must not be asked
+			wantSession bool
+			wantErr     error
+		}{
+			{name: "logs in and enrolls", opts: preEnrollOptions{mode: preEnrollAuto}, interactive: true, login: &yes, wantSession: true},
+			{name: "logs in and enrolls with --pre-enroll", opts: preEnrollOptions{mode: preEnrollForced}, interactive: true, login: &yes, wantSession: true},
+			{name: "login declined", opts: preEnrollOptions{mode: preEnrollAuto}, interactive: true, login: &no},
+			{name: "login question cancelled", opts: preEnrollOptions{mode: preEnrollAuto}, interactive: true, cancelled: true, wantErr: ErrUserCancelled},
+			{name: "login failed and the install goes on", opts: preEnrollOptions{mode: preEnrollAuto}, interactive: true, login: &yes, loginErr: errors.New("browser login timed out"), ack: &yes},
+			{name: "login failed and the install is stopped", opts: preEnrollOptions{mode: preEnrollAuto}, interactive: true, login: &yes, loginErr: errors.New("browser login timed out"), ack: &no, wantErr: ErrUserCancelled},
+			{name: "no terminal", opts: preEnrollOptions{mode: preEnrollAuto}},
+			{name: "--pre-enroll without a terminal", opts: preEnrollOptions{mode: preEnrollForced}, wantErr: config.ErrNotLoggedIn},
+			{name: "--cloud-grpc names a session", opts: preEnrollOptions{mode: preEnrollAuto, cloudGRPC: "dev.example.com:443"}, interactive: true},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				stubEnrollPrompts(t)
+				t.Setenv("WENDY_SECRET_STORE", "file")
+				setTempConfig(t, &config.Config{})
+				asked := 0
+				confirmInstallLogin = func() (bool, error) {
+					asked++
+					if tc.cancelled {
+						return false, ErrUserCancelled
+					}
+					if tc.login == nil {
+						t.Fatal("unexpected login question")
+					}
+					return *tc.login, nil
+				}
+				logins := 0
+				stubEnrollmentLogin(t, func(_ context.Context, opts oidcLoginOptions) error {
+					logins++
+					if opts.CloudGRPC != defaultProdCloudGRPC {
+						t.Errorf("login went to %q, want the production Cloud", opts.CloudGRPC)
+					}
+					if tc.loginErr != nil {
+						return tc.loginErr
+					}
+					saved := *oidcEnrollmentAuth(t)
+					saved.CloudGRPC = savedCloud
+					return config.Save(&config.Config{Auth: []config.AuthConfig{saved}})
+				})
+				acks := 0
+				confirmContinueUnenrolled = func() (bool, error) {
+					acks++
+					if tc.ack == nil {
+						t.Fatal("unexpected continue-unenrolled question")
+					}
+					return *tc.ack, nil
+				}
+				names := 0
+				promptDeviceName = func(string, string, tui.ValidateFunc) (string, error) {
+					names++
+					return "lab-box", nil
+				}
+
+				got, err := resolve(context.Background(), &config.Config{}, tc.opts, tc.interactive)
+
+				if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+					t.Fatalf("error = %v, want %v", err, tc.wantErr)
+				}
+				if tc.wantSession {
+					if got == nil || got.CloudGRPC != savedCloud {
+						t.Fatalf("session = %v, want the one the login saved", got)
+					}
+				} else if got != nil {
+					t.Fatalf("session = %v, want an install without enrollment", got)
+				}
+				wantAsked, wantLogins, wantAcks := 0, 0, 0
+				if tc.login != nil || tc.cancelled {
+					wantAsked = 1
+				}
+				if tc.login != nil && *tc.login {
+					wantLogins = 1
+				}
+				if tc.ack != nil {
+					wantAcks = 1
+				}
+				if asked != wantAsked || logins != wantLogins || acks != wantAcks {
+					t.Fatalf("login questions = %d, logins = %d, continue-unenrolled questions = %d; want %d, %d and %d", asked, logins, acks, wantAsked, wantLogins, wantAcks)
+				}
+				if !tc.wantSession && names != 0 {
+					t.Fatal("asked for a device name to enroll with no session to enroll")
+				}
+				if tc.name == "--pre-enroll without a terminal" && !strings.Contains(err.Error(), "--pre-enroll:") {
+					t.Fatalf("error = %v, want it to name --pre-enroll", err)
+				}
+			})
+		}
+	}
+}
+
+// saveOneSession makes one signed-in Cloud session the install can enroll with.
+func saveOneSession(t *testing.T) {
+	t.Helper()
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	if err := config.Save(&config.Config{Auth: []config.AuthConfig{{CloudGRPC: "prod.example.com:443", Certificates: []config.CertificateInfo{{OrganizationID: 7, PemCertificate: testCertPEM(t, time.Now().Add(24*time.Hour))}}}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFirstBootChoicesAskEnrollBeforeName(t *testing.T) {
+	stubEnrollPrompts(t)
+	saveOneSession(t)
+	setInteractive(t, true)
+	var events []string
+	confirmPreEnroll = func() (bool, error) { events = append(events, "enroll"); return true, nil }
+	promptDeviceName = func(string, string, tui.ValidateFunc) (string, error) {
+		events = append(events, "name")
+		return "lab-box", nil
+	}
+	name, plan, err := resolveFirstBootChoices(context.Background(), "", preEnrollOptions{mode: preEnrollAuto})
+	if err != nil || name != "lab-box" || plan == nil || strings.Join(events, ",") != "enroll,name" {
+		t.Fatalf("name %q, plan %v, err %v, events %v; want enroll asked before name", name, plan, err, events)
+	}
+}
+
+func TestInstallNamePromptRejectsTakenName(t *testing.T) {
+	stubEnrollPrompts(t)
+	stubOrgDeviceNames(t, []string{"brave-dolphin"}, nil)
+	setInteractive(t, true)
+	promptDeviceName = func(_, _ string, validate tui.ValidateFunc) (string, error) {
+		err := validate("brave-dolphin")
+		if want := "Another device in your organization already uses brave-dolphin. Try another name."; err == nil || err.Error() != want {
+			t.Fatalf("validate(taken) = %v; want %q", err, want)
+		}
+		var hinted interface{ Hint() string }
+		if !errors.As(err, &hinted) || hinted.Hint() != takenNameHint("brave-dolphin") {
+			t.Fatalf("validate(taken) = %v; want the old-entry hint under the error", err)
+		}
+		if err := validate("otter-one"); err != nil {
+			t.Fatalf("validate(free) = %v", err)
+		}
+		return "otter-one", nil
+	}
+	name, err := resolveInstallDeviceName(context.Background(), "", &config.AuthConfig{}, true)
+	if err != nil || name != "otter-one" {
+		t.Fatalf("name %q, err %v", name, err)
+	}
+}
+
+func TestInstallTakenFlagNameFailsWithoutTerminal(t *testing.T) {
+	stubEnrollPrompts(t) // the reservation fails the test if reached
+	saveOneSession(t)
+	config.SetOrganizationName("prod.example.com:443", "7", "Wendy Labs, Inc.")
+	stubOrgDeviceNames(t, []string{"brave-dolphin"}, nil)
+	setInteractive(t, false)
+	name := "brave-dolphin"
+	_, err := resolveProvisioningJSON(context.Background(), preEnrollOptions{mode: preEnrollForced, cloudGRPC: "prod.example.com:443"}, &name)
+	want := "Another device in Wendy Labs, Inc. already uses brave-dolphin. Pass a different --device-name.\n  If that is this device's old entry, remove it with: wendy cloud device unenroll --device brave-dolphin"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v; want %q", err, want)
+	}
+}
+
+func TestInstallTakenFlagNameAsksWithSuggestion(t *testing.T) {
+	stubEnrollPrompts(t)
+	stubOrgDeviceNames(t, []string{"brave-dolphin", "brave-dolphin-2"}, nil)
+	setInteractive(t, true)
+	promptDeviceNameDefault = func(_, _, def string, _ tui.ValidateFunc) (string, error) {
+		if def != "brave-dolphin-3" {
+			t.Fatalf("suggested %q; want brave-dolphin-3", def)
+		}
+		return def, nil
+	}
+	var name string
+	var err error
+	out := captureStdout(t, func() {
+		name, err = resolveInstallDeviceName(context.Background(), "brave-dolphin", &config.AuthConfig{}, true)
+	})
+	if err != nil || name != "brave-dolphin-3" || !strings.Contains(out, "Another device in your organization already uses brave-dolphin.") {
+		t.Fatalf("name %q, err %v, output %q", name, err, out)
+	}
+}
+
+func TestInstallNameCheckLookupFailureCarriesOn(t *testing.T) {
+	stubEnrollPrompts(t)
+	stubOrgDeviceNames(t, nil, errors.New("issuer not found"))
+	setInteractive(t, false)
+	name, err := resolveInstallDeviceName(context.Background(), "brave-dolphin", &config.AuthConfig{}, true)
+	if err != nil || name != "brave-dolphin" {
+		t.Fatalf("name %q, err %v; want the flag name kept when Cloud can't be asked", name, err)
+	}
+}
+
+func TestInstallNameNotCheckedWithoutEnrollment(t *testing.T) {
+	stubEnrollPrompts(t)
+	calls := stubOrgDeviceNames(t, []string{"brave-dolphin"}, nil)
+	setInteractive(t, false)
+	name, err := resolveInstallDeviceName(context.Background(), "brave-dolphin", nil, true)
+	if err != nil || name != "brave-dolphin" || *calls != 0 {
+		t.Fatalf("name %q, err %v, lookups %d; want no Cloud check without enrollment", name, err, *calls)
 	}
 }

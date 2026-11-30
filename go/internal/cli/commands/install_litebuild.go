@@ -54,10 +54,10 @@ func liteCatalogInstallEnabled() bool {
 // litePickerItems returns the Microcontrollers entries of the install
 // picker: the published-firmware targets when liteCatalogInstallEnabled,
 // with their boards for the picker's device map, then the Wendy Lite build.
-func litePickerItems(nightly bool) (items []tui.PickerItem, boards []WendyLiteBoard) {
+func litePickerItems(ctx context.Context, nightly bool) (items []tui.PickerItem, boards []WendyLiteBoard) {
 	if liteCatalogInstallEnabled() {
 		var targets []WendyLiteTarget
-		boards, targets = fetchLiteCatalog(nightly)
+		boards, targets = fetchLiteCatalog(ctx, nightly)
 		for _, t := range targets {
 			items = append(items, tui.PickerItem{
 				Name:    t.DisplayName,
@@ -261,9 +261,11 @@ var (
 	// fetchLiteCatalog returns the boards with published firmware and their
 	// targets: a catalog entry with no build yet would otherwise reach the
 	// picker and fail immediately after selection, and a target with no
-	// board would lead to an empty second picker.
-	fetchLiteCatalog = func(nightly bool) ([]WendyLiteBoard, []WendyLiteTarget) {
-		boards, err := WendyLiteBoardsWithFirmware(nightly)
+	// board would lead to an empty second picker. The firmware list is in the
+	// master manifest, which a ctx from withMainManifestMemo does not
+	// download twice.
+	fetchLiteCatalog = func(ctx context.Context, nightly bool) ([]WendyLiteBoard, []WendyLiteTarget) {
+		boards, err := WendyLiteBoardsWithFirmware(ctx, nightly)
 		if err != nil {
 			log.Printf("WARNING: could not fetch Wendy Lite board catalog: %v", err)
 		}
@@ -370,7 +372,7 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 		return err
 	}
 	// No version: the device reports the version it was built with.
-	return flashLiteImage(ctx, fw.img, fw.chip, port, autoDiscover, prov, "")
+	return flashLiteImage(ctx, fw.img, fw.chip, port, autoDiscover, prov, "", nil)
 }
 
 // liteFirmware is a Wendy Lite build: the merged flash image, without the

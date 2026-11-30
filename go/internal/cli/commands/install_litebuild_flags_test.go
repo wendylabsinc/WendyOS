@@ -179,7 +179,7 @@ func stubLiteCatalog(t *testing.T) *int {
 	fetches := 0
 	prev := fetchLiteCatalog
 	t.Cleanup(func() { fetchLiteCatalog = prev })
-	fetchLiteCatalog = func(bool) ([]WendyLiteBoard, []WendyLiteTarget) {
+	fetchLiteCatalog = func(context.Context, bool) ([]WendyLiteBoard, []WendyLiteTarget) {
 		fetches++
 		return []WendyLiteBoard{{Board: "xiao_c6", Target: "esp32c6"}},
 			[]WendyLiteTarget{{Name: "esp32c6", DisplayName: "ESP32-C6"}}
@@ -190,13 +190,13 @@ func stubLiteCatalog(t *testing.T) *int {
 func TestLitePickerItems(t *testing.T) {
 	fetches := stubLiteCatalog(t)
 	t.Setenv(liteCatalogInstallEnv, "")
-	items, boards := litePickerItems(false)
+	items, boards := litePickerItems(context.Background(), false)
 	if len(items) != 1 || items[0].Value != liteBuildValue || len(boards) != 0 || *fetches != 0 {
 		t.Fatalf("catalog off: items %+v, boards %+v, %d fetches; want only the ESP32 platform entry and no fetch", items, boards, *fetches)
 	}
 
 	t.Setenv(liteCatalogInstallEnv, "1")
-	items, boards = litePickerItems(false)
+	items, boards = litePickerItems(context.Background(), false)
 	var values []any
 	for _, item := range items {
 		values = append(values, item.Value)
