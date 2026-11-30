@@ -821,6 +821,9 @@ func main() {
 		logger.Fatal("Invalid agent port", zap.String("port", agentPort), zap.Error(err))
 	}
 	mtlsPortNum := agentPortNum + 1
+	var applicationRelayMu sync.RWMutex
+	var applicationRelayListener *meshsession.ApplicationListener
+	var retireCloudApplicationEndpoint func()
 
 	// startTunnelBroker launches the tunnel broker presence loop in the background.
 	// ProvisioningInfo() is called inside the goroutine to avoid re-entering the
@@ -850,7 +853,16 @@ func main() {
 				markCloudEnrolled(logger)
 				client := &cloudrelay.Agent{Endpoint: endpoint, Verifier: &cloudrelay.Verifier{Issuer: issuer},
 					StateDir: filepath.Join(configPath, "cloud-relay"), Credentials: provisioningSvc.ProvisioningCerts,
-					Logger: logger, MTLSPort: mtlsPortNum, OnRegistered: cloudReachedMark(logger), OnLost: cloudLostMark(logger)}
+					Logger: logger, MTLSPort: mtlsPortNum, OnRegistered: cloudReachedMark(logger), OnLost: cloudLostMark(logger),
+					ApplicationDial: func(ctx context.Context) (net.Conn, error) {
+						applicationRelayMu.RLock()
+						listener := applicationRelayListener
+						applicationRelayMu.RUnlock()
+						if listener == nil {
+							return nil, net.ErrClosed
+						}
+						return listener.Dial(ctx)
+					}}
 				client.Run(ctx)
 				return
 			}
@@ -1242,8 +1254,22 @@ func main() {
 			logger.Error("wendy net native agent TLS ingress unavailable", zap.Error(err))
 			return
 		}
-		localMeshLife.Start(ctx, func(meshCtx context.Context, launch func(func())) {
-			meshCtx, stopSessions := context.WithCancel(meshCtx)
+		localMeshLife.Start(ctx, func(identityCtx context.Context, launch func(func())) {
+			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress, appUDPMessages, logger, launch)
+			applicationRelayMu.Lock()
+			applicationRelayListener = applicationListener
+			retireCloudApplicationEndpoint = retireEndpoint
+			applicationRelayMu.Unlock()
+			launch(func() {
+				<-identityCtx.Done()
+				applicationRelayMu.Lock()
+				if applicationRelayListener == applicationListener {
+					applicationRelayListener = nil
+					retireCloudApplicationEndpoint = nil
+				}
+				applicationRelayMu.Unlock()
+			})
+			meshCtx, stopSessions := context.WithCancel(identityCtx)
 			appClient, err := meshsession.NewClient(credentials, appUDPMessages)
 			if err != nil {
 				logger.Error("wendy net app client unavailable", zap.Error(err))
@@ -1308,11 +1334,11 @@ func main() {
 			if meshCtx.Err() != nil {
 				return
 			}
-			name, _ := os.Hostname()
 			launch(func() {
 				runMeshSupervisor(meshCtx, 5*time.Second, func(ctx context.Context) error {
+					cloudName := func() string { return meshRoster.LocalCloudName(credentials.Device) }
 					return runConfiguredNetCarriers(ctx, configPath, localmesh.TCPIdentity{
-						Name: name, AgentPort: uint16(mtlsPortNum), TimePolicy: &meshTimePolicy,
+						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), TimePolicy: &meshTimePolicy,
 						Agent:               services.MeshAgentMetadata(),
 						AppEndpoints:        []localmesh.AppEndpoint{{Transport: localmesh.AppQUIC, Port: meshsession.Port}, {Transport: localmesh.AppTLS, Port: meshsession.TLSPort}},
 						PreparedCredentials: credentials,
@@ -1336,6 +1362,9 @@ func main() {
 	// unenrolled device the cert fields are empty, so DialDevice simply
 	// fails closed at runtime with a clear error instead of never starting.
 	cloudHost, orgID, assetID, _ := provisioningSvc.ProvisioningInfo()
+	meshRoster = services.NewMeshRoster(logger, cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
+	meshRoster.UseLocalNameCache(configPath)
+	agentSvc.SetMeshRoster(meshRoster)
 	var activeProvisioningIdentity provisioningIdentityTracker
 	if alreadyProvisioned {
 		activeProvisioningIdentity.Changed(certPEM, chainPEM, keyPEM, orgID, assetID)
@@ -1348,6 +1377,7 @@ func main() {
 		meshMetrics.Collect(ctx)
 	}()
 	meshDialer = services.NewMeshDialer(logger, certPEM, keyPEM, chainPEM, meshMetrics)
+	meshDialer.SetCloudEndpoint(cloudHost)
 	meshDialer.SetSelfDialer(func(dialCtx context.Context, port uint16) (net.Conn, error) {
 		bounded, cancel := context.WithTimeout(dialCtx, 5*time.Second)
 		defer cancel()
@@ -1392,10 +1422,8 @@ func main() {
 		}
 		return (&net.Dialer{}).DialContext(dialCtx, "tcp6", net.JoinHostPort(peer.MeshAddress().String(), strconv.Itoa(int(port))))
 	})
-	// VIP dialing is mesh-local only. Without a configured local mesh the
-	// app dialer fails closed with ErrNoRoute rather than falling back to
-	// the asset-addressed cloud relay, which carries no device-principal
-	// app admission.
+	// VIP dialing prefers the local mesh. Without a route, the app-only Cloud
+	// path verifies the same device identity and published application port.
 	// Keep the dialer attached across first enrollment/configuration. Its local
 	// callback resolves the current runtime on every dial and fails closed while
 	// no admitted route exists; a boot-time file check would disable it forever.
@@ -1417,21 +1445,26 @@ func main() {
 		snapshot := localMeshSnapshot
 		appClient := localMeshAppClient
 		localMeshMu.RUnlock()
-		if snapshot == nil || appClient == nil {
-			return nil, meshsession.ErrNoRoute
-		}
-		address, err := meshsession.ResolveApp(snapshot(), peer)
-		if err != nil {
-			appClient.WithdrawRoute(peer)
-			return nil, err
-		}
-		if address.Transport == localmesh.AppTLS {
-			return appClient.DialUDPTLS(dialCtx, peer, address.Address, port, options)
-		}
-		if address.Transport != localmesh.AppQUIC {
-			return nil, meshsession.ErrUDPUnsupported
-		}
-		return appClient.DialUDPWithRouteSnapshot(dialCtx, peer, address.Address, port, currentAppRoutes(appClient), options)
+		return dialApplicationUDPWithCloudFallback(func() (mesh.UDPFlow, error) {
+			if snapshot == nil || appClient == nil {
+				return nil, meshsession.ErrNoRoute
+			}
+			address, err := meshsession.ResolveApp(snapshot(), peer)
+			if err != nil {
+				appClient.WithdrawRoute(peer)
+				return nil, err
+			}
+			switch address.Transport {
+			case localmesh.AppTLS:
+				return appClient.DialUDPTLS(dialCtx, peer, address.Address, port, options)
+			case localmesh.AppQUIC:
+				return appClient.DialUDPWithRouteSnapshot(dialCtx, peer, address.Address, port, currentAppRoutes(appClient), options)
+			default:
+				return nil, meshsession.ErrUDPUnsupported
+			}
+		}, func() (mesh.UDPFlow, error) {
+			return meshDialer.DialApplicationUDPViaCloud(dialCtx, peer, port, options)
+		})
 	}), meshIngress, meshVIPs, appUDPMessages)
 	if udpErr == nil {
 		udpErr = udpProxy.Start(fmt.Sprintf(":%d", mesh.UDPProxyPort))
@@ -1440,26 +1473,26 @@ func main() {
 		logger.Warn("net UDP proxy failed to start; UDP VIP egress disabled", zap.Error(udpErr))
 	}
 
-	// Hybrid friendly-name resolver: <devicename>.<org-slug>.cloud.wendy.dev.
+	// The friendly-name resolver serves short names and org-qualified aliases.
 	// Mirrors the meshDialer construction just above — not gated on
 	// alreadyProvisioned. On an unenrolled device certPEM/keyPEM are empty, so
 	// MeshRoster has no device principal to authenticate with and Sync simply
 	// fails closed (logged, retried) until the device is provisioned, rather
 	// than never starting at all.
-	meshRoster = services.NewMeshRoster(logger, cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 	meshBrowse := func(ctx context.Context) ([]models.LANDevice, error) {
-		col, err := discovery.Discover(ctx, discovery.DiscoveryOptions{
-			Types:   []models.InterfaceType{models.InterfaceLAN},
-			Timeout: 1 * time.Second,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return col.LANDevices, nil
+		return discovery.CollectLANUntilTimeout(ctx, discovery.StreamOptions{}, time.Second)
 	}
 	meshResolver := services.NewMeshResolver(logger, meshRoster, meshBrowse)
-	// The tenant mesh names resolve under follows the roster's provisioned
-	// identity; unset until provisioning completes.
+	meshResolver.SetMeshSnapshot(func() localmesh.NodeSnapshot {
+		localMeshMu.RLock()
+		snapshot := localMeshSnapshot
+		localMeshMu.RUnlock()
+		if snapshot == nil {
+			return localmesh.NodeSnapshot{}
+		}
+		return snapshot()
+	})
+	// The roster's provisioned identity scopes names to the enrolled tenant.
 	var meshTenant meshid.Tenant
 	if tenant, ok := meshRoster.OwnTenant(); ok {
 		meshTenant = tenant
@@ -1470,11 +1503,6 @@ func main() {
 			meshDNS.SetMeshIdentity(meshTenant, meshVIPs)
 		}
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		meshRoster.RunSync(ctx, 5*time.Minute)
-	}()
 
 	// Report every app's state to cloud (apps spec section 2). Like the
 	// roster it starts unconditionally and stays silent until enrolled.
@@ -1503,6 +1531,15 @@ func main() {
 		startTunnelBroker()
 		configpartition.PersistDeviceUUID(logger, certPEM)
 		advertiseProvisionedMeshIdentity(logger, mtlsPortNum, provisioningSvc)
+	}
+	// Publish after the provisioned Avahi service exists. Roster and DNS
+	// readiness must also survive a slow Bluetooth advertising attempt.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		meshRoster.RunSync(ctx, 5*time.Minute, services.CloudNameAdvertisement(logger))
+	}()
+	if alreadyProvisioned {
 		startBLEPeripheral(certPEM, chainPEM, keyPEM)
 	}
 
@@ -1650,6 +1687,16 @@ func main() {
 		keyPEM := string(keyData)
 		cloudHost, orgID, assetID, _ := provisioningSvc.ProvisioningInfo()
 		if activeProvisioningIdentity.Changed(certPEM, chainPEM, keyPEM, orgID, assetID) {
+			// Retire incoming and outgoing Cloud app sessions before the
+			// provisioning response grace period.
+			applicationRelayMu.Lock()
+			retire := retireCloudApplicationEndpoint
+			retireCloudApplicationEndpoint, applicationRelayListener = nil, nil
+			applicationRelayMu.Unlock()
+			if retire != nil {
+				retire()
+			}
+			meshDialer.SetCloudEndpoint("")
 			// The persisted identity is already durable. Let the provisioning RPC
 			// finish, then restart so the app server, pool, and every carrier
 			// replace their credentials together. Cancellation enters normal shutdown,
@@ -1660,18 +1707,18 @@ func main() {
 		}
 		startMTLSServer(certPEM, chainPEM, keyPEM)
 		startTunnelBroker()
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
 		// Refresh the mesh dialer with the fresh identity — like the mTLS
 		// server and tunnel broker above, it consumes cert material, and BLE
 		// first-boot enrollment happens while the agent is running, so the
 		// boot-time snapshot is empty on virtually every new device.
-		meshDialer.UpdateIdentity(certPEM, keyPEM, chainPEM)
+		meshDialer.UpdateCloudIdentity(cloudHost, certPEM, keyPEM, chainPEM)
 		// Same story for the friendly-name roster/resolver: the boot-time
 		// snapshot has no certificate and so no device principal, meaning the
 		// roster cannot authenticate a sync and the resolver rejects every LAN
 		// peer, until the agent is restarted — so swap in the freshly issued
 		// identity here.
 		meshRoster.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
+		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
 		if reportedState != nil {
 			reportedState.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 			postbox.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
@@ -1688,16 +1735,9 @@ func main() {
 				meshDNS.SetMeshIdentity(meshTenant, meshVIPs)
 			}
 		}
-		// Resync immediately so friendly names work without waiting for the periodic tick.
-		go func() {
-			sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-			if err := meshRoster.Sync(sctx); err != nil {
-				logger.Warn("wendy net roster resync after provisioning failed", zap.Error(err))
-			}
-		}()
 		configpartition.PersistDeviceUUID(logger, certPEM)
 		advertiseProvisionedMeshIdentity(logger, mtlsPortNum, provisioningSvc)
+		meshRoster.RequestSync()
 		startBLEPeripheral(certPEM, chainPEM, keyPEM)
 		if agentServer != nil {
 			logger.Info("Device provisioned — shutting down plaintext gRPC port", zap.String("port", agentPort))
@@ -1722,7 +1762,7 @@ func main() {
 		localMeshMu.Lock()
 		localMeshSnapshot, localMeshAppClient, reloadLocalMeshIssuers = nil, nil, nil
 		localMeshMu.Unlock()
-		meshDialer.UpdateIdentity("", "", "")
+		meshDialer.UpdateCloudIdentity("", "", "", "")
 		meshRoster.UpdateIdentity("", "", "", "")
 		if reportedState != nil {
 			reportedState.UpdateIdentity("", "", "", "")
