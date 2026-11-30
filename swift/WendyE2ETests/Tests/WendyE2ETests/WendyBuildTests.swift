@@ -69,18 +69,20 @@ struct `'wendy build'` {
     }
 
     /**
-     Reads `wendy.json` and project markers from the current directory,
-     selects the build strategy, and produces a container image for the
-     target WendyOS architecture. Success output names the image and build
-     type.
+     Builds the selected worker and its API dependency from locked Stagefiles in
+     the current project. Both local images have their own source and configured
+     entrypoint. An independent service appears only after building the full project.
      */
-    @Test(
-        .disabled(
-            "WDY-1950: successful builds need pinned sample projects, builders/toolchains, image namespaces, and cleanup rather than ambient runner installations."
-        )
-    )
+    @Test(.enabled(if: StagefileBuildFixture.dockerRoot != nil))
     func `builds the project in the current directory`() async throws {
-        // TODO: enable with isolated build fixtures (WDY-1950).
+        let fixture = StagefileBuildFixture()
+        let scenario = CLIAndAgentScenario(
+            before: { cli, _ in try await fixture.prepare(cli) },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.buildAndInspect(cli)
+        }
     }
 
     /**

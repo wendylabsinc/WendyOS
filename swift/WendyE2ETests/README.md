@@ -369,6 +369,24 @@ The peer must keep its original response and process. The fixture removes the
 owned apps, images, Buildx builder and local build cache, and checks the final
 inventory against the original one.
 
+### Build a selected Stagefile service
+
+Use the isolated Linux Docker runtime described above. Set
+`WENDY_E2E_STAGEFILE_DOCKER_ROOT` to that daemon’s expected absolute
+`--data-root` path. Run the wrapper serially with per-test isolation and filter
+`wendy build../.builds the project in the current directory`. The check requires
+a private mount namespace and verifies the Docker root before acquiring any
+fixture resources. The comparable Ubuntu coverage run uses the managed Agent
+on loopback port 50051.
+
+The case copies the locked `Examples/IsolatedServices` project, adds one
+independent service and builds with its own Docker Buildx builder. Selecting
+`worker` produces the worker and API tags. Building the full project also
+produces the independent tag. Each inspection reads the actual image
+entrypoint and packaged source. The scenario after hook removes its own tags,
+inspection containers, builder, cache volume and temporary project and verifies
+that pre-existing image tags still point to the original image IDs.
+
 ### Run the HTTP app lifecycle specs
 
 For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct
