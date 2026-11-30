@@ -121,10 +121,10 @@ For Raspberry Pi and Orange Pi devices—and Orin with `--rootfs-only`, the inte
 1. **Resolve version** — `--version` if provided, otherwise latest (or nightly with `--nightly`).
 2. **Resolve drive** — `--drive` if provided, otherwise an interactive picker of external drives. Without a terminal, `--drive` is required. Internal drives require `--yes-overwrite-internal` in non-interactive mode; in interactive mode the user must type the device path to confirm.
 3. **Choose the image and check the drive** — the SD or NVMe image is picked for the drive (asking only when a USB drive could be either), and a drive too small for it is refused before any first-boot question.
-4. **Settle first boot, then confirm** — Wi-Fi and the device name come from the flags or are asked for. When pre-enrollment is chosen, its questions come next, including a name if none was given. A summary of what first boot will apply is printed, with the Cloud line `will pre-enroll` or `not enrolled`. Only then is the erase confirmed (`--force` skips the question).
+4. **Settle first boot, then confirm** — Wi-Fi comes from the flags or is asked for, then pre-enrollment, then the device name. A summary of what first boot will apply is printed, with the Cloud line `will pre-enroll` or `not enrolled`. Only then is the erase confirmed (`--force` skips the question).
 5. **Pre-enroll** — only after the confirmation does Wendy Cloud reserve the device name and issue the enrollment credential, so a declined or refused install leaves no name reserved. If this fails, a run without a terminal stops; in a terminal you can continue without enrollment.
-6. **Download image** — fetched from GCS with a progress bar. Downloaded to `~/Library/Caches/wendy/os-images/` (macOS) or `~/.cache/wendy/os-images/` (Linux). Zip archives are streamed through to the first `.img`, `.raw`, `.wic`, or `.sdimg` entry; gzip-compressed images (`.img.gz`, detected by magic bytes regardless of extension) are decompressed and streamed on the fly. Seekable-zstd images (`.img.zst`) are downloaded and cached directly; when a block map is present, only mapped ranges are decoded during the write step, skipping hole frames entirely. Parallel download is used when the server supports HTTP range requests.
-7. **Write image** — `dd`-equivalent write with elevated privileges (`sudo` on Unix, UAC on Windows), progress bar. A drive too small for the image is refused before anything is written. An image with a GPT partition table (such as the Orin NVMe image) only needs a drive that holds its partitions, and its partition table is rewritten for the drive's real size after the write; see [Drive-size check](/docs/advanced/wendyos/flashing#drive-size-check). When a block map is used and the bmap write fails (e.g. checksum mismatch or a stale/incorrect published bmap), the CLI automatically falls back to a full sequential write using the already-cached `.img.zst` or `.zip` — no re-download is required. A failure *during* the fallback write is fatal.
+6. **Download and verify the image.** Downloads are cached for reuse. When a manifest checksum is available, a mismatched cached image is downloaded again; a mismatched download stops the install. See [image caching](/docs/advanced/wendyos/flashing#caching).
+7. **Write the image.** Writes with elevated privileges and a progress bar, after checking the [drive size](/docs/advanced/wendyos/flashing#drive-size-check). If a block-map write fails, the CLI rechecks the cached image before attempting a full write. A checksum mismatch removes the file and stops the install; run it again to download a replacement. A failed full write also stops the install. See [flashing details](/docs/advanced/wendyos/flashing).
 8. **Write config partition** — downloads the latest `wendy-agent` for the image's channel (nightly with `--nightly`, otherwise stable) and CPU, writes it along with any pre-seeded WiFi credentials and device name to the config partition on the newly written drive, then prints one line naming what was written. Skipped silently on platforms that don't support config-partition writes. The OS image is already on the drive by this point, and the device boots regardless of this step — it runs the agent baked into the image and fetches updates and configuration after first boot. When provisioning was **not** explicitly requested, a failure here is advisory: a warning is printed and the install is still reported as successful. When `--binary`, `--wifi`, `--device-name`, or `--pre-enroll` **was** requested and could not be applied, the install exits non-zero (see the exit-code note below). On an interactive terminal the CLI offers to retry the write after each failed attempt (useful after, e.g., re-seating an SD card whose config partition couldn't be located); non-interactively it prints guidance and does not retry.
 9. **Eject** — the drive is ejected automatically after writing.
 
@@ -298,16 +298,21 @@ Without a terminal on the input (CI, an agent's shell), nothing is asked, and ev
 | Internal drive | `--yes-overwrite-internal` is required. |
 | Several boards in recovery or EDL mode | Connect only the one to flash. |
 
-Before anything is erased or flashed, the installer prints what first boot will apply, also with `--force`. Passwords are never printed:
+Before anything is erased or flashed, the first-boot settings are on screen; passwords are never printed. Answered questions stay as one line each:
 
 ```text
-First boot will apply:
-  Device name  lab-pi
-  Wi-Fi        MyNetwork, Cafe (open)
-  Cloud        not enrolled
+? Wi-Fi: MyNetwork, Cafe (open)
+? Pre-enroll with Wendy Cloud: yes (Wendy Labs, Inc.)
+? Device name: lab-pi
 ```
 
-SD card and NVMe installs show `will pre-enroll`, because the name is reserved only after the erase is confirmed. The Cloud line is left out for Wendy Lite, which enrolls after flashing. Jetson and Dragonwing flash logs start with the same summary.
+Settings that come from flags, including `--force` runs, show as one line:
+
+```text
+› First boot: name lab-pi · Wi-Fi MyNetwork, Cafe (open) · Cloud not enrolled
+```
+
+The Cloud part says `will pre-enroll` when pre-enrolling and is left out for Wendy Lite. Jetson and Dragonwing flash logs start with the same settings.
 
 ## Agent-driven installation
 

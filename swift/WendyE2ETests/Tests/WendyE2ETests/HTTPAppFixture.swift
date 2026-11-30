@@ -9,6 +9,7 @@ struct HTTPAppFixture: Sendable {
     let app = "e2e-" + UUID().uuidString.lowercased()
     let port = Int.random(in: 30_000...49_999)
     let device: String
+    let volume: VolumeCleanup?
     let mode: ProjectMode
 
     enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose }
@@ -19,9 +20,10 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    init(device: String, mode: ProjectMode) throws {
+    init(device: String, mode: ProjectMode, persistedData: Bool = false) throws {
         self.device = try Self.requireLANDevice(device)
         self.mode = mode
+        volume = persistedData ? VolumeCleanup(name: app + "-data") : nil
     }
 
     static func requireLANDevice(_ device: String?) throws -> String {
@@ -152,6 +154,7 @@ struct HTTPAppFixture: Sendable {
         cli: WendyE2ESession,
         imageMayBeImported: Bool = true,
         mode: ProjectMode = .sourceBuild,
+        persistedData: Bool = false,
         body: @Sendable (HTTPAppFixture) async throws -> Void
     ) async throws {
         let device = try requireLANDevice(WendyE2EEnvironment.deviceAddress)
@@ -159,9 +162,19 @@ struct HTTPAppFixture: Sendable {
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"
         )
-        let fixture = try HTTPAppFixture(device: device, mode: mode)
+        let fixture = try HTTPAppFixture(device: device, mode: mode, persistedData: persistedData)
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })
+        var initialVolumes: [Volume]?
+        if let name = fixture.volume?.name {
+            let volumes = try await fixture.volumes(cli)
+            try #require(
+                !volumes.contains { $0.name == name },
+                "Volume already exists: \(name)"
+            )
+            try #require(!before.contains { $0.httpPort == fixture.port })
+            initialVolumes = volumes
+        }
         // A pre-existing listener must never be mistaken for this service's readiness.
         try await cli.sh(
             "python3 -c \(quote("import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex((\(String(reflecting: device)), \(fixture.port))) != 0, 'fixture port already in use'"))"
@@ -194,6 +207,21 @@ struct HTTPAppFixture: Sendable {
         } catch {
             Issue.record("HTTP fixture cleanup failed for \(fixture.app): \(error)")
             primaryError = primaryError ?? error
+        }
+        if let volume = fixture.volume, let initialVolumes {
+            do {
+                try await fixture.cleanVolume(
+                    cli,
+                    volume: volume,
+                    initialApps: before,
+                    initialVolumes: initialVolumes
+                )
+            } catch {
+                Issue.record(
+                    "Verify residual volume \(volume.name) for \(fixture.app) on \(device): \(error)"
+                )
+                primaryError = primaryError ?? error
+            }
         }
         if let primaryError { throw primaryError }
     }
@@ -352,12 +380,16 @@ struct HTTPAppFixture: Sendable {
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent(".github/ci-tests/http-app-loop").path
+        var entitlements: [[String: Any]] = [
+            ["type": "network", "mode": "host"], ["type": "http", "port": port],
+        ]
+        if let volumeName = volume?.name {
+            entitlements.append(["type": "persist", "name": volumeName, "path": "/data"])
+        }
         let config: [String: Any] = [
             "appId": app, "version": "1.0.0", "language": "python",
             "env": ["E2E_HTTP_PORT": String(port)],
-            "entitlements": [
-                ["type": "network", "mode": "host"], ["type": "http", "port": port],
-            ],
+            "entitlements": entitlements,
             "readiness": ["tcpSocket": ["port": port], "timeoutSeconds": 20],
         ]
         let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
@@ -396,12 +428,16 @@ struct HTTPAppFixture: Sendable {
     func deploy(
         _ cli: WendyE2ESession,
         waitReady: Bool = false,
-        expectedVersion: String = "1.0.0"
+        expectedVersion: String = "1.0.0",
+        environment: [String: String] = [:]
     ) async throws {
         let flags = waitReady ? "--wait-ready --readiness-timeout 20s" : ""
+        let overrides = environment.sorted { $0.key < $1.key }.map { key, value in
+            "--env " + Self.quote("\(key)=\(value)")
+        }.joined(separator: " ")
         let builder = mode == .sourceBuild ? buildHostArgument : ""
         try await cli.sh(
-            "\(command) run --prefix \(Self.quote(app)) \(builder) --skip-cloud-registration --detach --no-restart \(flags)"
+            "\(command) run --prefix \(Self.quote(app)) \(builder) --skip-cloud-registration --detach --no-restart \(flags) \(overrides)"
         ) { result in
             try #require(result.status.isSuccess)
             let output = try JSONDecoder().decode(RunResult.self, from: Data(result.stdout.utf8))

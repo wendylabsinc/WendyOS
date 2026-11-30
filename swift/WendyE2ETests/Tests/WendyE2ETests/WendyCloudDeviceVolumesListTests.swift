@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -89,6 +90,58 @@ struct `'wendy cloud device volumes list'` {
         )
     )
     func `lists persistent volumes`() async throws {}
+
+    /**
+     The selected Cloud device and its LAN address list the same populated
+     volume. Each inventory identifies its owning app and accounts for at
+     least the bytes that the app wrote.
+     */
+    @Test(
+        .enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled),
+        .enabled(
+            if: CloudReferenceFixture.brokerHostSupported,
+            "Broker-only observation requires a local macOS CLI"
+        )
+    )
+    func `lists the same populated volume and owning app as the LAN device`() async throws {
+        try await HTTPAppFixture.withPersistedApp(brokerOnly: CloudReferenceFixture.brokerOnly) {
+            app,
+            cli,
+            observer,
+            target in
+            let volume = try #require(app.volume)
+            let process = try await app.response(cli)
+            let bytes = try await app.writeFreshRecord(cli, process: process)
+            do {
+                let lan = try await app.volumes(cli)
+                await volume.checkInventory(
+                    lan,
+                    owner: app.app,
+                    route: "LAN",
+                    minimumSize: bytes.count
+                )
+                let result = try await CloudReferenceFixture.readDevice(
+                    observer,
+                    ["cloud", "device", "volumes", "list"],
+                    target: target,
+                    brokerOnly: CloudReferenceFixture.brokerOnly
+                )
+                let cloud = try JSONDecoder().decode(
+                    [HTTPAppFixture.Volume].self,
+                    from: Data(result.stdout.utf8)
+                )
+                await volume.checkInventory(
+                    cloud,
+                    owner: app.app,
+                    route: "Cloud",
+                    minimumSize: bytes.count
+                )
+            } catch {
+                await volume.retain("Active volume inventory unverified: \(error)")
+                throw error
+            }
+        }
+    }
 
     /**
      With `--json`, emits volume objects with stable name, path, size, and
