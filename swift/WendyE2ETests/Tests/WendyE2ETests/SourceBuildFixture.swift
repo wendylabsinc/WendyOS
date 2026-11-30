@@ -2,9 +2,11 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
-struct SourceBuildFixture: Sendable {
+actor SourceBuildFixture {
     static let enabled = ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"
 
+    // The after hook also runs if before throws. Arm teardown only after all collision checks pass.
+    private var initialInventory: [HTTPAppFixture.App]?
     private let id = "e2e-src-" + UUID().uuidString.lowercased()
     private let device = "127.0.0.1:50051"
     private let port = Int.random(in: 20000...29999)
@@ -14,7 +16,7 @@ struct SourceBuildFixture: Sendable {
         "env WENDY_RUN_NO_CLOUD_FALLBACK=1 WENDY_BUILDX_BUILDER=\(id) DOCKER_HOST=unix:///var/run/docker.sock XDG_CACHE_HOME=\"$HOME/cache-\(id)\" wendy"
     }
 
-    func exercise(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
+    func prepare(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
         try #require(cli.machine.isLocal && cli.machine.os == .linux)
         try #require(agent.machine.isLocal && agent.machine.os == .linux)
         try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
@@ -41,23 +43,29 @@ struct SourceBuildFixture: Sendable {
         try #require(!before.contains { $0.name == id || $0.name == control })
         try await resources(cli, cleanup: false)
 
-        var primaryError: (any Error)?
-        do {
-            try await scaffold(cli, app: id, port: port)
-            try await scaffold(cli, app: control, port: controlPort)
-            try await edit(cli, app: control, message: control)
-            let original = try await deploy(cli, app: id, port: port, message: "hello-world")
-            let peer = try await deploy(cli, app: control, port: controlPort, message: control)
+        initialInventory = before
+    }
 
-            try await edit(cli, app: id, message: "edited-\(id)")
-            let edited = try await deploy(cli, app: id, port: port, message: "edited-\(id)")
-            try #require(original != edited, "Redeploy must replace the running project")
-            try #require(try await process(cli, app: control, port: controlPort) == peer)
-            try await response(cli, url: "http://127.0.0.1:\(controlPort)", message: control)
-            let unrelated = try await inventory(cli).filter { $0.name != id && $0.name != control }
-            try #require(unrelated == before)
-        } catch { primaryError = error }
+    func exercise(_ cli: WendyE2ESession) async throws {
+        let before = try #require(initialInventory)
+        try await scaffold(cli, app: id, port: port)
+        try await scaffold(cli, app: control, port: controlPort)
+        try await edit(cli, app: control, message: control)
+        let original = try await deploy(cli, app: id, port: port, message: "hello-world")
+        let peer = try await deploy(cli, app: control, port: controlPort, message: control)
 
+        try await edit(cli, app: id, message: "edited-\(id)")
+        let edited = try await deploy(cli, app: id, port: port, message: "edited-\(id)")
+        try #require(original != edited, "Redeploy must replace the running project")
+        try #require(try await process(cli, app: control, port: controlPort) == peer)
+        try await response(cli, url: "http://127.0.0.1:\(controlPort)", message: control)
+        let unrelated = try await inventory(cli).filter { $0.name != id && $0.name != control }
+        try #require(unrelated == before)
+    }
+
+    func cleanUp(_ cli: WendyE2ESession) async throws {
+        guard let before = initialInventory else { return }
+        var failures: [String] = []
         for app in [id, control] {
             do {
                 if try await inventory(cli).contains(where: { $0.name == app }) {
@@ -66,21 +74,28 @@ struct SourceBuildFixture: Sendable {
                     )
                 }
             } catch {
-                Issue.record("Removing \(app) failed: \(error)")
-                primaryError = primaryError ?? error
+                failures.append("Removing \(app) failed: \(error)")
             }
         }
-        do {
-            try await resources(cli, cleanup: true)
-            try #require(try await inventory(cli) == before)
-        } catch {
-            Issue.record("Source build cleanup failed for \(id): \(error)")
-            primaryError = primaryError ?? error
+        do { try await resources(cli, cleanup: true) } catch {
+            failures.append("Resource cleanup failed: \(error)")
         }
-        if let primaryError { throw primaryError }
+        do {
+            let remaining = try await inventory(cli)
+            if remaining != before {
+                failures.append("Expected original app inventory \(before), found \(remaining)")
+            }
+        } catch { failures.append("Reading final app inventory failed: \(error)") }
+
+        // Record cleanup diagnostics even when scenario.run rethrows an earlier body error.
+        try #require(failures.isEmpty, "\(failures.joined(separator: "\n"))")
     }
 
-    private func scaffold(_ cli: WendyE2ESession, app: String, port: Int) async throws {
+    private struct FixtureError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    private nonisolated func scaffold(_ cli: WendyE2ESession, app: String, port: Int) async throws {
         try await cli.sh(
             "\(command) init \(app) --target wendyos --language python --template simple-api "
                 + "--var APP_ID=\(app) --var PORT=\(port) --assistant skip --git-init no </dev/null"
@@ -198,47 +213,19 @@ struct SourceBuildFixture: Sendable {
     }
 
     private func resources(_ cli: WendyE2ESession, cleanup: Bool) async throws {
-        let result = try await FirstAppFixture.python(
-            cli,
-            """
-            import os, pathlib, shutil, socket, subprocess, sys
-            apps = sys.argv[1:3]
-            builders = {apps[0] + suffix for suffix in ('', '-oci', '-mtls')}
-            clean = sys.argv[3] == 'true'
-            def lines(*args):
-                return subprocess.check_output(args, text=True).splitlines()
-            def owned_image(ref):
-                return ref.rsplit('/', 1)[-1] in {app + ':latest' for app in apps}
-            def inspect(remove):
-                builders_found = builders.intersection(lines('docker', 'buildx', 'ls', '--format', '{{.Name}}'))
-                agent_tags = [r for r in lines('ctr', '-n', 'default', 'images', 'ls', '-q') if owned_image(r)]
-                local_tags = [r for r in lines('docker', 'image', 'ls', '--format', '{{.Repository}}:{{.Tag}}') if owned_image(r)]
-                for prefix, found in [(('docker','buildx','rm'), builders_found),
-                                      (('ctr','-n','default','images','rm'), agent_tags),
-                                      (('docker','image','rm'), local_tags)]:
-                    for name in found:
-                        if not remove:
-                            raise RuntimeError(f'unexpected owned resource: {name}')
-                        subprocess.run([*prefix, name], check=True)
-            cache = pathlib.Path(os.environ['HOME']) / ('cache-' + apps[0])
-            if clean:
-                if cache.exists():
-                    shutil.rmtree(cache)
-                inspect(True)
-            assert not cache.exists()
-            inspect(False)
-            for name in lines('ctr', '-n', 'default', 'containers', 'ls', '-q'):
-                assert name not in apps, name
-            nodes = {'buildx_buildkit_' + b + '0' for b in builders}
-            assert not nodes.intersection(lines('docker', 'ps', '-a', '--format', '{{.Names}}'))
-            assert not {n + '_state' for n in nodes}.intersection(lines('docker', 'volume', 'ls', '-q'))
-            for port in sys.argv[4:]:
-                with socket.socket() as s:
-                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    s.bind(('0.0.0.0', int(port)))
-            """,
-            arguments: [id, control, String(cleanup), String(port), String(controlPort)]
-        )
-        try result.requireSuccess()
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts/E2ESourceBuildResources.py")
+        let arguments = [
+            script.path, id, control, cleanup ? "cleanup" : "preflight", String(port),
+            String(controlPort),
+        ]
+        try await cli.sh(
+            "python3 " + arguments.map(LocalCLIAssertions.quote).joined(separator: " ")
+        ) { result in
+            guard result.status.isSuccess else {
+                throw FixtureError(description: "\(result.status): \(result.readableStderr)")
+            }
+        }
     }
 }

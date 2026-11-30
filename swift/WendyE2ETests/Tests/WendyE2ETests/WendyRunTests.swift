@@ -292,8 +292,13 @@ struct `'wendy run'` {
      */
     @Test(.enabled(if: SourceBuildFixture.enabled))
     func `builds, deploys, and starts the current project`() async throws {
-        try await self.scenario.run(authenticated: false) { cli, agent in
-            try await SourceBuildFixture().exercise(cli, agent: agent)
+        let fixture = SourceBuildFixture()
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in try await fixture.prepare(cli, agent: agent) },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exercise(cli)
         }
     }
 
