@@ -23,6 +23,8 @@ actor LegacyResourceFixture {
         }
     }
 
+    private let owner = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+    private var deploymentAttempted = false
     private var initialInventory: [String]?
 
     init(name: String, script: String) {
@@ -41,14 +43,17 @@ actor LegacyResourceFixture {
             let verify = try HTTPAppFixture.managedAgentVerification()
             try await verify(cli, agent)
             try await cli.sh(#"test ! -e "$WENDY_CONFIG_DIR/config.json""#)
+        } else {
+            _ = try await helper(cli, agent: agent, action: "target")
         }
         let before = try await inventory(cli, agent: agent)
         try #require(!before.contains { $0.name == app })
-        _ = try await helper(cli, agent: agent, action: "prepare")
         initialInventory = before.flatMap(\.identities).sorted()
+        _ = try await helper(cli, agent: agent, action: "prepare")
     }
 
     func runAttached(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws -> [String] {
+        deploymentAttempted = true
         let run = try await helper(cli, agent: agent, action: "run")
         let output = run.normalizedStdout + "\n" + run.normalizedStderr
         try #require(
@@ -86,16 +91,28 @@ actor LegacyResourceFixture {
     }
 
     func cleanUp(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
-        // An unarmed hook can follow a refused target, an inventory error or a collision.
         guard let initialInventory else { return }
+        do {
+            if managedHTTPAppTestsEnabled {
+                let verify = try HTTPAppFixture.managedAgentVerification()
+                try await verify(cli, agent)
+            }
+            let receipt = try await helper(cli, agent: agent, action: "authorize")
+            let ownership = receipt.normalizedStdout.trimmingCharacters(in: .newlines)
+            if !deploymentAttempted && ownership == "unclaimed" { return }
+            try #require(ownership == "owned", "Missing fixture ownership receipt")
+            if !deploymentAttempted {
+                _ = try await helper(cli, agent: agent, action: "release")
+                return
+            }
+        } catch {
+            Issue.record("Could not establish cleanup ownership for \(app): \(error)")
+            throw error
+        }
         var failures: [String] = []
         do {
             if try await inventory(cli, agent: agent).contains(where: { $0.name == app }) {
-                _ = try await wendy(
-                    cli,
-                    agent: agent,
-                    ["device", "apps", "remove", app, "--force", "--cleanup"]
-                )
+                _ = try await helper(cli, agent: agent, action: "remove")
             }
         } catch { failures.append("Removing \(app): \(error)") }
         do { _ = try await helper(cli, agent: agent, action: "cleanup") } catch {
@@ -109,6 +126,10 @@ actor LegacyResourceFixture {
         } catch { failures.append("Reading final app inventory: \(error)") }
         // Record even when the scenario rethrows an earlier setup or payload failure.
         try #require(failures.isEmpty, "\(failures.joined(separator: "\n"))")
+        do { _ = try await helper(cli, agent: agent, action: "release") } catch {
+            Issue.record("Releasing \(app) fixture directory failed: \(error)")
+            throw error
+        }
     }
 
     private func inventory(
@@ -142,7 +163,7 @@ actor LegacyResourceFixture {
         action: String
     ) async throws -> WendyE2EShellResult {
         let args =
-            [script, action, name, app, agent.machine.address]
+            [script, action, name, app, agent.machine.address, "--owner", owner]
             + (managedHTTPAppTestsEnabled ? ["--managed"] : [])
         return try await cli.sh(
             posix: "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "),
