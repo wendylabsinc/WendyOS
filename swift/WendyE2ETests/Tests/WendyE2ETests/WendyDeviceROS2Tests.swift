@@ -46,6 +46,62 @@ struct `'wendy device ros2'` {
         }
     }
 
+    /**
+     Inspects the device-scoped DDS bus of two explicitly host-networked services. The
+     talker publishes strings to its listener on domain 42 using the system clock. A different domain
+     has neither node. Removing the app makes both nodes leave the original bus.
+     */
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_MANAGED_ROS2"] == "true"
+        && ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_DEVICE_BUS"] == "true"))
+    func `follows host-network chatter on the device bus and checks its talker clock`() async throws {
+        let fixture = ROS2Fixture(deviceBus: true)
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in try await fixture.prepare(cli, agent: agent) },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.deploy(cli)
+            try await fixture.requireNodes(cli)
+            let ros = fixture.command + " device ros2"
+            let other = try await fixture.output(cli, "\(ros) nodes --domain 43 --json")
+            struct Node: Decodable {
+                let name, namespace: String
+            }
+            let nodes = try JSONDecoder().decode([Node].self, from: Data(other.utf8))
+            try #require(!nodes.contains { $0.namespace == "/" && ["listener", "talker"].contains($0.name) })
+
+            struct ListedTopic: Decodable {
+                let name, rmw: String
+                let types: [String]
+                let publishers, subscribers: Int?
+            }
+            let list = try await fixture.output(cli, "\(ros) topics --all --json")
+            let topics = try JSONDecoder().decode([ListedTopic].self, from: Data(list.utf8))
+            let chatter = topics.filter { $0.name == "/chatter" }
+            try #require(chatter.count == 1)
+            let topic = try #require(chatter.first)
+            try #require(topic.types == ["std_msgs/msg/String"] && topic.rmw == "rmw_cyclonedds_cpp")
+            try #require(topic.publishers == 1 && topic.subscribers == 1)
+
+            let params = try await fixture.output(cli, "\(ros) params --node /talker --json")
+            let names = try JSONDecoder().decode([String: [String]].self, from: Data(params.utf8))
+            try #require(names.keys.sorted() == ["/talker"] && names["/talker"]?.contains("use_sim_time") == true)
+            let clock = try await fixture.output(cli, "\(ros) param get /talker use_sim_time --json")
+            let value = try JSONDecoder().decode([String: String].self, from: Data(clock.utf8))
+            try #require(value["node"] == "/talker" && value["param"] == "use_sim_time")
+            try #require(value["value"] == "Boolean value is: False")
+
+            let graph = try await fixture.output(cli, "\(ros) graph --format dot")
+            let edges = graph.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            try #require(edges.contains(#""/talker" -> "/listener" [label="/chatter"];"#))
+            let echo = try await fixture.output(cli, "timeout -k 5s 35s \(ros) echo /chatter --count 2")
+            try await fixture.requireLogMatch(cli, try Self.chatter(echo))
+            try await fixture.runtime(cli, "device-bus-observe")
+            try await fixture.remove(cli)
+            try await fixture.runtime(cli, "departed")
+        }
+    }
+
     private struct Topic: Decodable {
         let name: String
         let types: [String]

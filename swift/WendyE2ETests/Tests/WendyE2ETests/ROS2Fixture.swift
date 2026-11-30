@@ -7,6 +7,12 @@ actor ROS2Fixture {
     private static let repo = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
+    private let deviceBus: Bool
+
+    init(deviceBus: Bool = false) {
+        self.deviceBus = deviceBus
+    }
+
     private var initial: [HTTPAppFixture.App]?
     nonisolated var command: String {
         "env WENDY_RUN_NO_CLOUD_FALLBACK=1 WENDY_BUILDX_BUILDER=\(app) "
@@ -28,14 +34,20 @@ actor ROS2Fixture {
         let verifier = Self.repo.appendingPathComponent(
             ".github/ci-tests/http-app-loop/verify_managed_agent.py"
         )
+        let runDirectory = try #require(WendyE2EEnvironment.runDirectory)
         let args = [
-            verifier.path, try #require(WendyE2EEnvironment.runDirectory),
+            verifier.path, runDirectory,
             try #require(WendyE2EEnvironment.agentBinDirectory),
         ]
         try await cli.sh("python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
         let apps = try await inventory(cli)
         try #require(!apps.contains { $0.name == app })
-        try await runtime(cli, "prepare")
+        if deviceBus {
+            try #require(apps.isEmpty)
+            try await runtime(cli, "device-bus-prepare", argument: runDirectory)
+        } else {
+            try await runtime(cli, "prepare")
+        }
         initial = apps
     }
 
@@ -49,7 +61,7 @@ actor ROS2Fixture {
                 .count == 1
         )
         try #require(apps.filter { $0.name != app } == initial)
-        try await runtime(cli, "services")
+        try await runtime(cli, deviceBus ? "device-bus-services" : "services")
     }
 
     func requireNodes(_ cli: WendyE2ESession) async throws {
@@ -81,7 +93,7 @@ actor ROS2Fixture {
                     $0.service == app + "_talker" || $0.service == app + "_listener"
                 }
             )
-            if Self.matchedSequence(entries, app: app, sequences: sequences) { return }
+            if Self.matchedSequence(entries, app: app, sequences: sequences, recordedLines: deviceBus) { return }
             try await Task.sleep(for: .seconds(1))
         }
         try #require(Bool(false), "No echoed sequence appeared in both owned services' logs")
@@ -90,16 +102,23 @@ actor ROS2Fixture {
     static func matchedSequence(
         _ entries: [HTTPAppFixture.LogEntry],
         app: String,
-        sequences: [Int]
+        sequences: [Int],
+        recordedLines: Bool = false
     ) -> Bool {
-        sequences.contains { n in
+        func endsWithMessage(_ body: String, _ message: String) -> Bool {
+            if recordedLines && (body.last == "\n" || body.last == "\r\n") {
+                return body.dropLast().hasSuffix(message)
+            }
+            return body.hasSuffix(message)
+        }
+        return sequences.contains { n in
             entries.contains {
                 $0.service == app + "_talker"
-                    && $0.body.hasSuffix("Publishing: 'Hello World: \(n)'")
+                    && endsWithMessage($0.body, "Publishing: 'Hello World: \(n)'")
             }
                 && entries.contains {
                     $0.service == app + "_listener"
-                        && $0.body.hasSuffix("I heard: [Hello World: \(n)]")
+                        && endsWithMessage($0.body, "I heard: [Hello World: \(n)]")
                 }
         }
     }
@@ -124,9 +143,10 @@ actor ROS2Fixture {
         try #require(errors.isEmpty, "\(errors)")
     }
 
-    func runtime(_ cli: WendyE2ESession, _ phase: String) async throws {
+    func runtime(_ cli: WendyE2ESession, _ phase: String, argument: String? = nil) async throws {
         let script = Self.repo.appendingPathComponent("swift/Scripts/E2EROS2Fixture.py")
-        try await cli.sh("python3 -I \(LocalCLIAssertions.quote(script.path)) \(app) \(phase)")
+        let args = [script.path, app, phase] + [argument].compactMap { $0 }
+        try await cli.sh("python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
     }
 
     func output(_ cli: WendyE2ESession, _ command: String) async throws -> String {

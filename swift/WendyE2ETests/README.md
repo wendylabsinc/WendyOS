@@ -324,6 +324,15 @@ The test follows `/chatter` across graph discovery, bounded echo and stored
 service logs. A passive participant in the original domain observes both nodes
 before and after app removal.
 
+For the separate device-scoped bus journey, also set `WENDY_E2E_ROS2_DEVICE_BUS=true`
+and select `--filter 'follows host-network chatter'`. It uses a separate two-service
+manifest with an explicit host entitlement and the example's locked Stagefiles.
+Run the test, managed Agent and private containerd in one new guest network
+namespace with only loopback up. Supply the build dependencies through the owned
+Docker builder. The scenario verifies that runtime boundary before deployment.
+It checks DDS domain isolation, the talker's clock parameter, actual listener
+receipt and both nodes' departure after removal.
+
 ### Run the HTTP app lifecycle specs
 
 For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct

@@ -61,7 +61,26 @@ def inventory():
     }
 
 
-def prepare(app):
+def verify_device_bus(run_dir):
+    # The verified managed Agent listens on this namespace's loopback. The
+    # runtime that creates host-network tasks must live in it too.
+    namespace = Path("/proc/self/ns/net")
+    require(not namespace.samefile("/proc/1/ns/net"), "device bus shares the guest init network")
+    require(Path("/proc/self/ns/pid").samefile("/proc/1/ns/pid"), "device bus requires the guest PID namespace")
+    agent_pid = int((Path(run_dir) / "managed-agent/pid").read_text())
+    require(agent_pid > 1 and namespace.samefile(f"/proc/{agent_pid}/ns/net"), "unexpected Agent network")
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect("/run/containerd/containerd.sock")
+        pid, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    require(pid > 1 and uid == 0 and Path(f"/proc/{pid}/comm").read_text().strip() == "containerd"
+            and namespace.samefile(f"/proc/{pid}/ns/net"), "unexpected containerd network")
+    links = json.loads(run("ip", "-json", "link", "show"))
+    require(len(links) == 1 and links[0]["ifname"] == "lo" and {"LOOPBACK", "UP"} <= set(links[0]["flags"]),
+            "device bus requires an active loopback and no other interface")
+    print("Private device bus:", os.readlink(namespace))
+
+
+def prepare(app, device_bus=False):
     require(platform.machine() == "aarch64", "requires an ARM64 guest")
     # The managed-Agent verifier already checked the Agent and containerd. The
     # source build also needs a private local Docker daemon.
@@ -76,6 +95,9 @@ def prepare(app):
         require(free >= 12 * 1024**3, "insufficient private build space")
     before = inventory()
     print(json.dumps(before, sort_keys=True))
+    if device_bus:
+        require(not before["containers"] and not before["tasks"] and not before["images"],
+                "device bus requires an empty private containerd runtime")
     require(any(row.startswith("moby/buildkit:buildx-stable-1 ") for row in before["dockerImages"]),
             "warm the private Docker cache with moby/buildkit:buildx-stable-1 before this scenario")
     require(not any(app in row for rows in before.values() for row in rows), "owned name collision")
@@ -85,9 +107,21 @@ def prepare(app):
         require(not name.startswith("wendy-ros2-") and not any("ros2" in k for k in labels),
                 "ROS runtime already in use: " + name)
     require(not (Path("/run/wendy/shm") / app).exists(), "shared memory path already exists")
-    shutil.copytree(EXAMPLE, app)
     manifest = Path(app, "wendy.json")
-    config = json.loads(manifest.read_text())
+    if device_bus:
+        Path(app).mkdir()
+        for service in ("talker", "listener"):
+            shutil.copytree(EXAMPLE / service, Path(app, service))
+        config = {
+            "platform": "linux", "version": "1.0.0",
+            "entitlements": [{"type": "network", "mode": "host"}],
+            "frameworks": {"ros2": {"scope": "device", "domainId": 42, "rmw": RMW, "distro": "humble"}},
+            "services": {"talker": {"context": "./talker"},
+                         "listener": {"context": "./listener", "dependsOn": ["talker"]}},
+        }
+    else:
+        shutil.copytree(EXAMPLE, app)
+        config = json.loads(manifest.read_text())
     config["appId"] = app
     manifest.write_text(json.dumps(config))
     for service in ("talker", "listener"):
@@ -98,12 +132,19 @@ def prepare(app):
     Path(app, "inventory.json").write_text(json.dumps(before))
 
 
-def service_info(app, service):
+def service_info(app, service, device_bus=False):
     name = f"{app}_{service}"
     data = info(name)
     labels = data["Labels"]
-    require(labels["sh.wendy/app.id"] == app and labels["sh.wendy/service"] == service and
-            labels["sh.wendy/isolation"] == "shared-ipc", f"{name}: incorrect ownership or isolation")
+    require(labels["sh.wendy/app.id"] == app and labels["sh.wendy/service"] == service, f"{name}: incorrect owner")
+    if device_bus:
+        require(labels.get("sh.wendy/entitlement.network") == "mode=host" and not labels.get("sh.wendy/isolation"),
+                f"{name}: incorrect device-bus entitlement or group isolation")
+        namespaces = data["Spec"]["linux"]["namespaces"]
+        require(isinstance(namespaces, list) and any(ns["type"] == "ipc" for ns in namespaces)
+                and all(ns["type"] != "network" for ns in namespaces), f"{name}: incorrect host-network spec")
+    else:
+        require(labels["sh.wendy/isolation"] == "shared-ipc", f"{name}: incorrect shared isolation")
     require("sh.wendy/entitlement.ros2" in labels, f"{name}: missing ROS graph identity")
     require(data["Image"] == f"localhost:5000/{app}-{service}:latest", f"{name}: unexpected image")
     pid = pid_of(name)
@@ -134,14 +175,32 @@ def record_image(image, pid):
               "ros-humble-demo-nodes-cpp", "ros-humble-rmw-cyclonedds-cpp"))
 
 
-def services(app):
-    talker, _, publisher_image = service_info(app, "talker")
-    listener, _, subscriber_image = service_info(app, "listener")
+def task_birth(app, role):
+    pid = pid_of(app + "_" + role)
+    ticks = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+    return pid, ticks
+
+
+def services(app, device_bus=False):
+    if device_bus:
+        initial = [task_birth(app, role) for role in ("talker", "listener")]
+    talker, _, publisher_image = service_info(app, "talker", device_bus)
+    listener, _, subscriber_image = service_info(app, "listener", device_bus)
     record_image(publisher_image, talker)
     record_image(subscriber_image, listener)
     require(talker != listener, "service process identities must differ")
-    for path in ("ns/net", "ns/ipc", "root/dev/shm"):
-        require(Path(f"/proc/{talker}/{path}").samefile(f"/proc/{listener}/{path}"), "unshared " + path)
+    if device_bus:
+        require(all(Path("/proc/self/ns/net").samefile(f"/proc/{pid}/ns/net") for pid in (talker, listener)),
+                "both services must use the private device network")
+        require(not Path(f"/proc/{talker}/ns/ipc").samefile(f"/proc/{listener}/ns/ipc"), "unexpected shared IPC")
+        final = [task_birth(app, role) for role in ("talker", "listener")]
+        require(initial == final and [p for p, _ in final] == [talker, listener], "services changed during inspection")
+        for pid, ticks in final:
+            print(f"task {pid} start {ticks} net {os.readlink(Path(f'/proc/{pid}/ns/net'))}"
+                  f" ipc {os.readlink(Path(f'/proc/{pid}/ns/ipc'))}")
+    else:
+        for path in ("ns/net", "ns/ipc", "root/dev/shm"):
+            require(Path(f"/proc/{talker}/{path}").samefile(f"/proc/{listener}/{path}"), "unshared " + path)
     print("Service PIDs:", talker, listener)
     print("\n".join(inventory()["images"]))
 
@@ -162,7 +221,7 @@ while rclpy.ok():
 """
 
 
-def observe(app, departed):
+def observe(app, departed, device_bus=False):
     observer = app + "-observer"
     node = observer.replace("-", "_")
     anchor_names = {app + "_talker", app + "_listener"}
@@ -177,7 +236,7 @@ def observe(app, departed):
         labels = sidecar["Labels"]
         require(labels["sh.wendy/ros2.anchor.id"] in anchor_names and
                 labels["sh.wendy/ros2.rmw"] == RMW, "incorrect sidecar owner")
-        anchor, env, image = service_info(app, "talker")
+        anchor, env, image = service_info(app, "talker", device_bus)
         args = []
         for key in ("ROS_DOMAIN_ID", "RMW_IMPLEMENTATION", "ROS_LOCALHOST_ONLY", "CYCLONEDDS_URI"):
             if key in env:
@@ -286,9 +345,18 @@ def cleanup(app):
 
 
 if __name__ == "__main__":
-    app, phase = sys.argv[1:]
+    app, phase, *arguments = sys.argv[1:]
+    require(len(arguments) == int(phase == "device-bus-prepare"), "unexpected phase arguments")
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid fixture ID")
-    if phase in ("observe", "departed"):
+    if phase == "device-bus-prepare":
+        run_dir, = arguments
+        verify_device_bus(run_dir)
+        prepare(app, device_bus=True)
+    elif phase == "device-bus-services":
+        services(app, device_bus=True)
+    elif phase == "device-bus-observe":
+        observe(app, departed=False, device_bus=True)
+    elif phase in ("observe", "departed"):
         observe(app, departed=phase == "departed")
     else:
         {"prepare": prepare, "services": services, "cleanup": cleanup}[phase](app)
