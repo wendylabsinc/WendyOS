@@ -41,6 +41,14 @@ actor NetworkAppFixture {
         mode: String?,
         port: Int
     ) async throws {
+        let startServer = mode == "none" ? """
+            from socketserver import TCPServer
+            class OfflineHTTPServer(HTTPServer):
+                def server_bind(self):
+                    TCPServer.server_bind(self)
+                    self.server_name, self.server_port = self.server_address
+            OfflineHTTPServer(('0.0.0.0', int(sys.argv[1])), Reply).serve_forever()
+            """ : "HTTPServer(('', int(sys.argv[1])), Reply).serve_forever()"
         let server = """
             import os, sys, uuid
             from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -58,7 +66,7 @@ actor NetworkAppFixture {
                     self.send_header('X-Client', self.client_address[0])
                     self.end_headers()
                     self.wfile.write(body)
-            HTTPServer(('', int(sys.argv[1])), Reply).serve_forever()
+            \(startServer)
             """
         var web: [String: Any] = [
             "image": HTTPAppFixture.prebuiltImage,

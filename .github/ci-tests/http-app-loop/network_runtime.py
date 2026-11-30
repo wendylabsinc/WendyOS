@@ -91,6 +91,35 @@ def require_no_default(ip):
                 f"unexpected {family} default route: {routes}")
 
 
+def wait_for_offline_listener(row):
+    pid, ticks = row["process"]
+    proc = Path(f"/proc/{pid}")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        require(identity(pid) == [pid, ticks] and ns(pid, "net") == row["netns"],
+                f"offline task identity changed: {row}")
+        # /proc/PID/net/tcp includes every socket in the task's namespace.
+        # Match the wildcard listener to a descriptor held by this task itself.
+        listeners = {}
+        for line in (proc / "net/tcp").read_text().splitlines()[1:]:
+            fields = line.split()
+            if fields[1] == "00000000:1F90" and fields[3] == "0A":
+                inode = int(fields[9])
+                listeners[f"socket:[{inode}]"] = inode
+        if listeners:
+            for fd in (proc / "fd").iterdir():
+                try:
+                    target = os.readlink(fd)
+                except FileNotFoundError:
+                    continue
+                if target in listeners:
+                    require(identity(pid) == [pid, ticks] and ns(pid, "net") == row["netns"],
+                            f"offline task changed during listener observation: {row}")
+                    return dict(address="0.0.0.0", port=8080, inode=listeners[target], fd=int(fd.name))
+        time.sleep(0.05)
+    raise RuntimeError(f"offline task {pid}/{ticks} in netns {row['netns']} did not own a listener on 8080")
+
+
 def service_network(app, service):
     row = task(app, service)
     pid = row["process"][0]
@@ -182,6 +211,9 @@ def main(phase, *args):
         ip = ("nsenter", "-t", pid, "-n", "ip", "-j")
         require([x["ifname"] for x in json.loads(output(*ip, "link"))] == ["lo"], "offline interfaces")
         require_no_default(ip)
+        row["listener"] = wait_for_offline_listener(row)
+        tasks, _ = inventory()
+        require(tasks.get(args[0]) == (row["process"][0], "RUNNING"), "offline task replaced before attach")
         print(json.dumps(row))
     elif phase == "services":
         app, = args
