@@ -54,7 +54,7 @@ def validate_fixture():
     return "WQ-" + tag + "-A", "WQ-" + tag + "-B"
 
 
-def rows(lines, security, *, ranking=False, message=None):
+def rows(lines, security, *, ranking=False, message=None, allow_cleared=False):
     # Read the columns from the rendered header. Security can be blank even on
     # a real network row, so it cannot identify where the table starts or ends.
     header_pattern = r" (SSID) +(Known) +(Status) +(Security) +(Signal) *"
@@ -70,7 +70,9 @@ def rows(lines, security, *, ranking=False, message=None):
     if not content or content.pop() not in footers:
         return {}
     if message is not None:
-        if not content or content.pop() != message:
+        if content and content[-1] == message:
+            content.pop()
+        elif not allow_cleared:
             return {}
     elif content and content[-1] in {f"Connected to {ssid}." for ssid in security}:
         content.pop()
@@ -157,11 +159,11 @@ def manage_saved(term, secured, peer, secret):
                         and type(profile["priority"]) is int, "invalid saved profile receipt")
         print(json.dumps(proof), flush=True)
 
-    def select_secured():
+    def select_secured(previous_message):
         # A refresh can move the connected peer back to the top. Read the
         # actual cursor and order before navigating to the inactive network.
         def direction(lines):
-            visible = rows(lines, security)
+            visible = rows(lines, security, message=previous_message, allow_cleared=True)
             if visible != saved:
                 return None
             if any(line.startswith(">" + secured + " ") for line in lines):
@@ -177,8 +179,8 @@ def manage_saved(term, secured, peer, secret):
         visible = rows(lines, security, **view)
         return visible == saved and list(visible) == order
 
-    def preview():
-        select_secured()
+    def preview(previous_message=None):
+        select_secured(previous_message)
         term.send(b"r")
         term.until("rank mode with current peer first", lambda lines:
                    ordered(lines, [peer, secured], ranking=True))
@@ -190,11 +192,12 @@ def manage_saved(term, secured, peer, secret):
     profile_check("rank-baseline")
     preview()
     term.send(b"\x1b")
+    canceled = "Cancelled rank edit."
     term.until("canceled order restored", lambda lines:
-               ordered(lines, [peer, secured], message="Cancelled rank edit."))
+               ordered(lines, [peer, secured], message=canceled))
     profile_check("rank-canceled")
 
-    preview()
+    preview(canceled)
     # Browsing pins the connected peer first. Commit it as the preferred
     # network so the order remains verifiable even after a fresh scan.
     term.send(b"j")
@@ -202,11 +205,12 @@ def manage_saved(term, secured, peer, secret):
                ordered(lines, [peer, secured], ranking=True)
                and any(line.startswith(">" + secured + " ") for line in lines))
     term.send(b"\r")
+    committed = "Updated priority for 2 known networks."
     term.until("committed saved-network order", lambda lines:
-               ordered(lines, [peer, secured], message="Updated priority for 2 known networks."))
+               ordered(lines, [peer, secured], message=committed))
     profile_check("rank-committed")
 
-    select_secured()
+    select_secured(committed)
     term.send(b"f")
     term.until("only inactive network forgotten", lambda lines:
                rows(lines, security, message=f"Forgot {secured}.") == {secured: (False, False), peer: (True, True)})
@@ -259,6 +263,9 @@ def run_table(secured, peer, secret, cmd):
                    COLORTERM="truecolor", COLORFGBG="15;0", WENDY_ANALYTICS="false", WENDY_NO_UPDATE_CHECK="1")
         for key in ("CI", "NO_COLOR"):
             env.pop(key, None)
+        if sys.argv[1:] == ["manage-saved"]:
+            # The plain table marks its selected row with a textual cursor.
+            env["NO_COLOR"] = "1"
         master, slave = pty.openpty()
         try:
             term = Terminal(master, slave, columns=120, rows=24, transcript=DiscardTerminalBytes())
