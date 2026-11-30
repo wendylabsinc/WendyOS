@@ -125,6 +125,8 @@ type csHarness struct {
 	loop  *fakeLoopback
 	logs  *observer.ObservedLogs
 	clock *csClock
+	// listingHeld, when set, is closed to let camera listings go on. Guarded by mu.
+	listingHeld chan struct{}
 
 	mu            sync.Mutex
 	cams          map[string]csCamera // by base
@@ -227,6 +229,16 @@ func (h *csHarness) vanish(nr int) {
 // newCSHarness builds a service whose /dev holds cams, whose loopback is the
 // recording fake, whose share nodes open as csNodes, and whose state file is
 // in a temporary directory.
+// holdCameraListings makes every camera listing wait until the returned
+// function is called.
+func (h *csHarness) holdCameraListings() (release func()) {
+	held := make(chan struct{})
+	h.mu.Lock()
+	h.listingHeld = held
+	h.mu.Unlock()
+	return sync.OnceFunc(func() { close(held) })
+}
+
 func newCSHarness(t *testing.T, cams ...csCamera) *csHarness {
 	t.Helper()
 	sizes := brioSizes()
@@ -355,6 +367,12 @@ func newCSHarness(t *testing.T, cams ...csCamera) *csHarness {
 	s.readStableNames = func() map[string]stableNames { return nil }
 	s.classifyTransport = func(string) (camera.Transport, string) { return camera.TransportUSB, "uvcvideo" }
 	s.globDevices = func() ([]string, error) {
+		h.mu.Lock()
+		held := h.listingHeld
+		h.mu.Unlock()
+		if held != nil {
+			<-held
+		}
 		var paths []string
 		h.mu.Lock()
 		for base := range h.cams {
@@ -874,7 +892,10 @@ func TestCameraShares_RedeployCyclesLeakNothing(t *testing.T) {
 func TestSyncCameraShares_AdoptsNodesAfterAgentRestart(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	// A mode the policy would not pick today: adoption must reopen the node at
-	// the mode its writer locked in, never a recomputed one.
+	// the mode its writer locked in, never a recomputed one. The check that
+	// follows adoption makes such a node again at today's mode, so its camera
+	// listing is held until what adoption itself did has been looked at.
+	defer h.holdCameraListings()()
 	stored := sharedMode{Width: 640, Height: 480, Fourcc: "YUYV", BytesPerLine: 1280, FPS: 15, Format: appconfig.CameraFormatPixels}
 	h.writeState(`{"version":1,"containers":{"cv-a":{"app":"sh.wendy.cv-a","shares":[` +
 		csStateRecord(csBrio(), "/dev/video0", stored, 254) + `]}}}`)
