@@ -21,6 +21,14 @@ const (
 	IDFPreview = "idf_preview" // idf.py --preview
 )
 
+// The attributes of the ESP-NOW companion: the firmware of a board's radio
+// chip, built by tools/espnow-companion/build.sh in wendy-lite. Master
+// configurations older than the companion have neither.
+const (
+	ESPNowCompanion    = "espnow_companion"     // true: build and install the companion
+	ESPNowCompanionIDF = "espnow_companion_idf" // its ESP-IDF version, the one build.sh checks
+)
+
 // Solver applies the rules of a model.
 type Solver struct {
 	Model *Model

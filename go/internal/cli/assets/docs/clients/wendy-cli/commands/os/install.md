@@ -42,7 +42,7 @@ wendy install --device-type esp32 --build-attr board=esp32c61_devkit_c_1 \
   --build-attr cloud_tunnel=false --no-wifi
 ```
 
-> **Note:** `--device-type esp32` builds Wendy Lite for your board and flashes it to the connected ESP32. The install asks a few build questions, starting with the board. To answer one in advance, pass `--build-attr NAME=VALUE`, for example `--build-attr board=esp32c61_devkit_c_1`. You don't need to answer what the board already sets, such as its chip and flash size. Without a terminal, the install stops at the first unanswered question and lists its allowed values.
+> **Note:** `--device-type esp32` builds Wendy Lite for your board and flashes it to the connected ESP32. The install asks a few build questions, starting with the board. To answer one in advance, pass `--build-attr NAME=VALUE`, for example `--build-attr board=esp32c61_devkit_c_1`. You don't need to answer what the board already sets, such as its chip and flash size. Without a terminal, the install stops at the first unanswered question and lists its allowed values. For boards with an ESP32-P4, the install also builds the ESP-NOW companion firmware for the board's radio chip and installs it over native USB after flashing.
 
 > **Without a terminal**, also pass a Wi-Fi choice (`--wifi`, `--wifi-ssid` or `--no-wifi`) and `--force`. See [Running without a terminal](#running-without-a-terminal).
 

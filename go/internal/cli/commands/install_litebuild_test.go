@@ -48,23 +48,34 @@ func TestInstallPickerLiteBuildFirst(t *testing.T) {
 }
 
 // liteBuildStepsConf has the attributes that liteBuildSteps reads: the chip,
-// the ESP-IDF version and the --preview flag, each set by a rule.
+// the ESP-IDF version, the --preview flag and the ESP-NOW companion, each set
+// by a rule, as in wendy-lite's master_config.yaml.
 const liteBuildStepsConf = `
 attributes:
-  board: {type: string, enum: [seeed_xiao, esp32s31_korvo_1]}
-  chip: {type: string, enum: [esp32s3, esp32s31]}
+  board: {type: string, enum: [seeed_xiao, esp32s31_korvo_1, dfr1172_firebeetle_2]}
+  chip: {type: string, enum: [esp32s3, esp32s31, esp32p4]}
   idf_version: {type: string, enum: ["6.0.3", "6.1"]}
   idf_preview: {type: boolean}
+  espnow_companion: {type: boolean}
+  espnow_companion_idf: {type: string, enum: ["6.0.3"]}
   app_type: {type: string, enum: [native, wasm]}
 rules:
   - if: board == "seeed_xiao"
     set: {chip: esp32s3}
   - if: board == "esp32s31_korvo_1"
     set: {chip: esp32s31}
-  - if: chip == "esp32s3"
-    set: {idf_version: "6.0.3", idf_preview: false}
+  - if: board == "dfr1172_firebeetle_2"
+    set: {chip: esp32p4}
   - if: chip == "esp32s31"
     set: {idf_version: "6.1", idf_preview: true}
+  - else:
+    set: {idf_version: "6.0.3", idf_preview: false}
+  - if: board == "dfr1172_firebeetle_2"
+    set: {espnow_companion: true}
+  - else:
+    set: {espnow_companion: false}
+  - if: espnow_companion
+    set: {espnow_companion_idf: "6.0.3"}
   - if: app_type == "native"
     sdkconfig: CONFIG_NATIVE=y
 `
@@ -79,13 +90,15 @@ func TestLiteBuildSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		args       []string
-		chip       string
-		eimVersion string
-		build      []string
+		args         []string
+		chip         string
+		eimVersion   string
+		build        []string
+		companionIDF string
 	}{
-		{[]string{"board=seeed_xiao", "app_type=native"}, "esp32s3", "v6.0.3", []string{"build"}},
-		{[]string{"board=esp32s31_korvo_1", "app_type=native"}, "esp32s31", "v6.1", []string{"--preview", "build"}},
+		{[]string{"board=seeed_xiao", "app_type=native"}, "esp32s3", "v6.0.3", []string{"build"}, ""},
+		{[]string{"board=esp32s31_korvo_1", "app_type=native"}, "esp32s31", "v6.1", []string{"--preview", "build"}, ""},
+		{[]string{"board=dfr1172_firebeetle_2", "app_type=native"}, "esp32p4", "v6.0.3", []string{"build"}, "v6.0.3"},
 	} {
 		t.Run(tc.chip, func(t *testing.T) {
 			inputs, err := m.ParseAssignments(tc.args)
@@ -112,7 +125,142 @@ func TestLiteBuildSteps(t *testing.T) {
 			if _, err := chipModelForTarget(b.chip); err != nil {
 				t.Errorf("the flasher does not know the chip: %v", err)
 			}
+			if b.companionIDF != tc.companionIDF {
+				t.Errorf("companion ESP-IDF %q, want %q", b.companionIDF, tc.companionIDF)
+			}
 		})
+	}
+}
+
+// A companion needs its ESP-IDF version, and an ESP32-P4 host to install it.
+func TestLiteBuildStepsCompanionErrors(t *testing.T) {
+	m, err := litebuild.Load([]byte(liteBuildStepsConf), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		values map[string]any
+		want   string
+	}{
+		"no ESP-IDF version": {
+			map[string]any{"chip": "esp32p4", "idf_version": "6.0.3", "idf_preview": false, "espnow_companion": true},
+			"has no espnow_companion_idf",
+		},
+		"not a P4": {
+			map[string]any{"chip": "esp32s3", "idf_version": "6.0.3", "idf_preview": false, "espnow_companion": true, "espnow_companion_idf": "6.0.3"},
+			"only an ESP32-P4 can install one",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := liteBuildSteps(m, &litebuild.Result{Solution: &litebuild.Solution{Values: tc.values}})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want an error with %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// build.sh is a bash script: Windows cannot build the companion.
+func TestCheckLiteCompanionHost(t *testing.T) {
+	companion := liteBuild{companionIDF: "v6.0.3"}
+	for _, goos := range []string{"darwin", "linux"} {
+		if err := checkLiteCompanionHost(goos, companion); err != nil {
+			t.Errorf("%s: %v, want nil", goos, err)
+		}
+	}
+	if err := checkLiteCompanionHost("windows", companion); err == nil || !strings.Contains(err.Error(), "only on macOS and Linux") {
+		t.Errorf("windows: %v, want the macOS and Linux error", err)
+	}
+	if err := checkLiteCompanionHost("windows", liteBuild{}); err != nil {
+		t.Errorf("windows without companion: %v, want nil", err)
+	}
+}
+
+// stubLiteCompanionBuild replaces build.sh with a function that writes the
+// outputs of build.sh with version id and image data, and counts the runs.
+func stubLiteCompanionBuild(t *testing.T, id string, data []byte) *int {
+	t.Helper()
+	runs := 0
+	prev := runLiteCompanionBuildFn
+	t.Cleanup(func() { runLiteCompanionBuildFn = prev })
+	runLiteCompanionBuildFn = func(_ context.Context, _ io.Writer, dir, eimVersion, staging string) error {
+		runs++
+		if eimVersion != "v6.0.3" {
+			t.Errorf("ESP-IDF %s, want v6.0.3", eimVersion)
+		}
+		// build.sh refuses a staging folder that already has slave/.
+		slave := filepath.Join(dir, staging, "slave")
+		if _, err := os.Stat(slave); err == nil {
+			t.Errorf("the staging folder of the last build is still there")
+		}
+		built := filepath.Join(slave, "build")
+		if err := os.MkdirAll(filepath.Join(built, "config"), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(built, "config", "sdkconfig.json"), []byte(`{"APP_PROJECT_VER": "`+id+`"}`), 0o644); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(built, "network_adapter.bin"), data, 0o644)
+	}
+	return &runs
+}
+
+func TestBuildLiteCompanion(t *testing.T) {
+	dir := t.TempDir()
+	// A build that failed: a staging folder, no build ID.
+	if err := os.MkdirAll(filepath.Join(dir, liteCompanionFolder, liteCompanionStaging, "slave"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runs := stubLiteCompanionBuild(t, "wendy-abc", []byte("radio"))
+
+	check := func(c *liteCompanionDownload) {
+		t.Helper()
+		if c.companion.BuildID != "wendy-abc" || string(c.data) != "radio" || c.companion.SizeBytes != 5 {
+			t.Fatalf("companion %+v %q, want wendy-abc with the built image", c.companion, c.data)
+		}
+	}
+	c, err := buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(c)
+
+	// The next build of the commit reuses it.
+	c, err = buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(c)
+	if *runs != 1 {
+		t.Fatalf("build.sh ran %d times, want 1", *runs)
+	}
+}
+
+// Without a version, the build is refused and nothing is kept for the next one.
+func TestBuildLiteCompanionWithoutVersion(t *testing.T) {
+	dir := t.TempDir()
+	stubLiteCompanionBuild(t, "", []byte("radio"))
+	if _, err := buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3"); err == nil || !strings.Contains(err.Error(), "has no APP_PROJECT_VER") {
+		t.Fatalf("got %v, want the missing version error", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, liteCompanionFolder, liteCompanionBuildID)); !os.IsNotExist(err) {
+		t.Fatalf("%s: %v, want none", liteCompanionBuildID, err)
+	}
+}
+
+// A built companion goes to the device from a temporary file, removed after.
+func TestLiteCompanionFileOfLocalBuild(t *testing.T) {
+	c := newLiteCompanion("wendy-abc", []byte("radio"))
+	path, err := c.file(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "radio" {
+		t.Fatalf("file %q: %q, %v; want the image", path, data, err)
+	}
+	c.close()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("%s after close: %v, want removed", path, err)
 	}
 }
 

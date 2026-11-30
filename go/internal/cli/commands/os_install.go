@@ -3519,7 +3519,11 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 		return fmt.Errorf("writing config to firmware image: %w", err)
 	}
 
-	return flashLiteImage(ctx, img, expectedChip, serialDevice, autoDiscoverPort, prov, asset.Version, asset.Companion)
+	var companion *liteCompanionDownload
+	if asset.Companion != nil {
+		companion = &liteCompanionDownload{companion: asset.Companion, url: gcsBaseURL + "/" + asset.Companion.Path}
+	}
+	return flashLiteImage(ctx, img, expectedChip, serialDevice, autoDiscoverPort, prov, asset.Version, companion)
 }
 
 // liteProvisioning is the device configuration of a Wendy Lite install: the
@@ -3633,9 +3637,10 @@ func checkLiteInstallPort(port discovery.SerialPortInfo, prov *liteProvisioning)
 // flashLiteImage flashes a Wendy Lite flash image to serialDevice, with the
 // retry prompts, installs the ESP-Hosted companion when there is one, then
 // enrolls the device when prov has an account. version names the firmware in
-// the messages and in the enrollment; it can be empty. companion is nil for
-// firmware without an ESP-Hosted companion update.
-func flashLiteImage(ctx context.Context, img *EspFlashImage, expectedChip chipModel, serialDevice discovery.SerialPortInfo, autoDiscoverPort bool, prov *liteProvisioning, version string, companion *firmwareCompanion) error {
+// the messages and in the enrollment; it can be empty. companion is the
+// ESP-Hosted companion image, downloaded or built; nil for firmware without
+// one.
+func flashLiteImage(ctx context.Context, img *EspFlashImage, expectedChip chipModel, serialDevice discovery.SerialPortInfo, autoDiscoverPort bool, prov *liteProvisioning, version string, companion *liteCompanionDownload) error {
 	interactive := !jsonOutput && isInteractiveTerminal()
 	enrollmentAuth := prov.auth
 	provCreds := prov.creds
