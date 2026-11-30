@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"io"
 	"net"
 	"net/netip"
@@ -40,6 +41,8 @@ import (
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/appcgroup"
@@ -932,6 +935,9 @@ func (c *Client) AssembleImage(ctx context.Context, imageName string, layers []*
 		return fmt.Errorf("image name %q is reserved for registry releases", imageName)
 	}
 	ctx = c.withNamespace(ctx)
+	if err := ImageReplaceError(ctx, c.client, imageName); err != nil {
+		return err
+	}
 	cleanupCtx := c.withNamespace(context.Background())
 	cs := c.client.ContentStore()
 	is := c.client.ImageService()
@@ -1613,6 +1619,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 
+	if err := entitlementRoleError(ctx, &entCfg); err != nil {
+		return err
+	}
 	if err := localoci.ApplyEntitlements(spec, &entCfg, opts); err != nil {
 		return fmt.Errorf("applying entitlements: %w", err)
 	}
@@ -3216,7 +3225,30 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 // StartContainerWithStdin uses the same validated task-start lifecycle as
 // StartContainer and only changes the task's stdin stream.
 func (c *Client) StartContainerWithStdin(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy) (<-chan services.ContainerOutput, error) {
+	// Attach restarts the app with the caller's stdin. A lookup failure is
+	// left to startContainer to report; Open and Enrolled devices skip it.
+	if _, closed := trustedkeys.CallerRole(ctx); closed {
+		if ctr, err := c.runningContainerForApp(c.withNamespace(ctx), appName); err == nil {
+			if err := roleMayDrive(c.withNamespace(ctx), ctr); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return c.startContainer(ctx, appName, stdin, postStartAgentCommand, restartPolicy)
+}
+
+// roleMayDrive refuses, on a Closed device, an exec into or an attach to an
+// app whose entitlements the caller's role could not deploy: exec copies the
+// container's process spec, so the command runs with its privileges.
+func roleMayDrive(ctx context.Context, ctr containerd.Container) error {
+	if _, closed := trustedkeys.CallerRole(ctx); !closed {
+		return nil
+	}
+	labels, err := ctr.Labels(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the app's entitlements: %w", err)
+	}
+	return entitlementRoleError(ctx, &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(labels)})
 }
 
 // execCounter disambiguates concurrent exec IDs within the agent process.
@@ -3259,6 +3291,9 @@ func (c *Client) ExecInContainer(ctx context.Context, appName string, command []
 
 	container, err := c.runningContainerForApp(ctx, appName)
 	if err != nil {
+		return -1, err
+	}
+	if err := roleMayDrive(ctx, container); err != nil {
 		return -1, err
 	}
 	task, err := container.Task(ctx, nil)
@@ -6187,4 +6222,79 @@ func ensureDataSockets(provider AppDataSocketProvider, appID, service string, en
 		return "", fmt.Errorf("agent does not support recording streams")
 	}
 	return p.EnsureStreams(appID, service, streams)
+}
+
+// entitlementRoleError refuses, on a Closed device, the entitlements the
+// caller's role must not grant: admin needs a key (operator), and build, which
+// is privileged-equivalent, needs the owner. Open and Enrolled devices carry no
+// role and are not checked.
+func entitlementRoleError(ctx context.Context, cfg *appconfig.AppConfig) error {
+	role, closed := trustedkeys.CallerRole(ctx)
+	if !closed {
+		return nil
+	}
+	if name, min, denied := deniedEntitlement(role, cfg); denied {
+		return fmt.Errorf("the %s entitlement needs the %s key and this deploy has %s; remove it from wendy.json or deploy with the %s key", name, min, describeRole(role), min)
+	}
+	return nil
+}
+
+// deniedEntitlement returns the first entitlement in cfg that role must not
+// grant, and the role it needs.
+func deniedEntitlement(role trustedkeys.Role, cfg *appconfig.AppConfig) (string, trustedkeys.Role, bool) {
+	for _, e := range []struct {
+		name string
+		min  trustedkeys.Role
+	}{
+		{appconfig.EntitlementAdmin, trustedkeys.RoleOperator},
+		{appconfig.EntitlementBuild, trustedkeys.RoleOwner},
+	} {
+		if role < e.min && cfg.HasEntitlement(e.name) {
+			return e.name, e.min, true
+		}
+	}
+	return "", trustedkeys.RoleNone, false
+}
+
+// ImageReplaceError refuses, on a Closed device, pointing imageName at new
+// content while an app made from it holds an entitlement the caller's role
+// could not deploy: the app's next restart would run the new image with that
+// entitlement. Open and Enrolled devices are not checked. imageName is
+// normalized first, because containers record the normalized name.
+func ImageReplaceError(ctx context.Context, client containerLister, imageName string) error {
+	if _, closed := trustedkeys.CallerRole(ctx); !closed {
+		return nil
+	}
+	imageName = normalizeImageName(imageName)
+	ctrs, err := client.Containers(ctx, fmt.Sprintf("image==%q", imageName))
+	if err != nil {
+		return fmt.Errorf("finding the apps made from %s: %w", imageName, err)
+	}
+	return imageReplaceError(ctx, ctrs)
+}
+
+// containerLister is the part of *containerd.Client ImageReplaceError uses.
+type containerLister interface {
+	Containers(ctx context.Context, filters ...string) ([]containerd.Container, error)
+}
+
+func imageReplaceError(ctx context.Context, ctrs []containerd.Container) error {
+	role, _ := trustedkeys.CallerRole(ctx)
+	for _, ctr := range ctrs {
+		labels, err := ctr.Labels(ctx)
+		if err != nil {
+			return fmt.Errorf("reading the app's entitlements: %w", err)
+		}
+		if name, min, denied := deniedEntitlement(role, &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(labels)}); denied {
+			return status.Errorf(codes.PermissionDenied, "app %s has the %s entitlement, so only the %s key can update it; ask the device owner to deploy it, or use another app name", labels[labelKeyAppID], name, min)
+		}
+	}
+	return nil
+}
+
+func describeRole(r trustedkeys.Role) string {
+	if r == trustedkeys.RoleNone {
+		return "no key"
+	}
+	return "the " + r.String() + " role"
 }
