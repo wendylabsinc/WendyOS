@@ -2,6 +2,7 @@ package localkey
 
 import (
 	"bytes"
+	"crypto/tls"
 	"crypto/x509"
 	"os"
 	"os/user"
@@ -115,5 +116,20 @@ func TestPathUnderSudoIsTheInvokingUsersKey(t *testing.T) {
 	t.Setenv("WENDY_CONFIG_DIR", pinned)
 	if got, _ := Path(); got != filepath.Join(pinned, FileName) {
 		t.Errorf("Path() with WENDY_CONFIG_DIR = %q, want it kept", got)
+	}
+}
+
+func TestDeviceTLSRejectsOperatorCertificateAsServer(t *testing.T) {
+	key, err := LoadOrCreate(filepath.Join(t.TempDir(), FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DeviceTLSConfig(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator := cfg.Certificates[0].Leaf
+	if err := cfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{operator}}); err == nil {
+		t.Fatal("accepted a client-only certificate as a Closed-device server")
 	}
 }
