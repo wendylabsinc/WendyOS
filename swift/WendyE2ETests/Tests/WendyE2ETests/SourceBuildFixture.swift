@@ -187,11 +187,19 @@ actor SourceBuildFixture {
         return try await process(cli, app: app, port: port)
     }
 
-    func runReady(_ cli: WendyE2ESession, app: String, port: Int) async throws -> (String, String) {
+    func runReady(
+        _ cli: WendyE2ESession,
+        app: String,
+        port: Int,
+        recordBuildFailureLog: Bool = false
+    ) async throws -> (String, String) {
         let (outcome, log) = try await cli.sh(
             "\(command) run --prefix \(app) --device \(device) --builder docker --skip-cloud-registration "
                 + "--detach --wait-ready --no-restart --json </dev/null"
         ) { result in
+            if recordBuildFailureLog && result.status.isFailure {
+                await Self.recordBuildFailureLog(cli, stderr: result.normalizedStderr)
+            }
             try result.requireSuccess()
             let outcome = try JSONDecoder().decode(
                 HTTPAppFixture.RunResult.self,

@@ -117,12 +117,50 @@ extension SourceBuildFixture {
         let effectiveUID: Int
     }
 
+    static func recordBuildFailureLog(_ cli: WendyE2ESession, stderr: String) async {
+        let prefix = "  Build log: "
+        let references = stderr.split(separator: "\n").filter { $0.hasPrefix(prefix) }
+        guard !references.isEmpty else { return }  // The CLI can emit the log directly.
+        guard references.count == 1, let reference = references.first else {
+            Issue.record("Multiple build log paths in the failed deployment's stderr")
+            return
+        }
+        do {
+            let result = try await FirstAppFixture.python(
+                cli,
+                """
+                import os, re, shutil, stat, sys
+                tmp = os.environ['TMPDIR']
+                parent, name = os.path.split(sys.argv[1])
+                if parent != tmp or os.path.realpath(tmp) != tmp or not re.fullmatch(r'wendy-build-image-[0-9]+[.]log', name):
+                    raise ValueError('expected an image build log in this CLI session temp directory')
+                directory = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, 'rb') as log:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+                        raise ValueError('expected an owned, single-link regular build log')
+                    shutil.copyfileobj(log, sys.stdout.buffer)
+                """,
+                arguments: [String(reference.dropFirst(prefix.count))]
+            )
+            try result.requireSuccess()
+        } catch {
+            Issue.record(error, "Could not record the CLI-referenced Buildx log")
+        }
+    }
+
     private func observeDeployment(
         _ cli: WendyE2ESession,
         phase: Phase,
         contract: NativeLayerContract
     ) async throws -> Snapshot {
-        let (url, log) = try await runReady(cli, app: id, port: port)
+        let (url, log) = try await runReady(
+            cli,
+            app: id,
+            port: port,
+            recordBuildFailureLog: contract == .layerReuse && phase == .recipe
+        )
         let native = "App layer(s) rebuilt natively (deps unchanged; container builder skipped)"
         try #require(log.contains(native) == (phase == .source))
         try #require(
