@@ -780,6 +780,123 @@ switching keyless off precede Open restoration. The provisioner owns builder/sto
 shutdown. Per-test artifact paths prevent receipt collisions even with per-run
 CLI isolation; no registry crypto client or custom proxy is introduced.
 
+`WENDY_E2E_AUTH_MODES_APP_LIFECYCLE=true` extends that same registry fixture
+with ordinary operator start/stop/restart for both registry image versions. It checks
+independent loopback HTTP marker bytes and fresh instance tokens, actual backend
+tasks and inventory state, and viewer refusals that leave the workload serving.
+The operator also uses public app attach to read the image’s exact marker via
+its harmless `/app --marker` command; viewer attach is refused. A third version
+uses normal `wendy run --chunking force --no-restart` and that one-shot marker
+command, proving chunked delivery, actual output, stopped state and independently
+exported replacement bytes/digest. The base registry tier remains stopped-only.
+This requires containerd's standard client FIFO directory `/run/containerd/fifo`
+to be provisioned for the ordinary Agent user in the disposable guest. The
+registry/chunk tier also needs an externally owned, writable private
+`/var/lib/wendy` tmpfs: forced chunking uses `/var/lib/wendy/chunk-staging` and
+`/var/lib/wendy/chunk-index.db`. This prerequisite applies to chunk delivery as
+well as the namespace tier’s local socket paths. The provisioner owns this
+mount and its teardown. The test adds no sudo and never uses a host runtime. Cleanup stops/reaps only exact owned
+tasks and apps, including failed starts.
+
+`WENDY_E2E_AUTH_MODES_SEED=true` enables A30 against an externally provisioned,
+empty, writable guest `/config` (a small tmpfs suffices). The production Agent
+first retains an unusable truncated seed without installing or consuming it,
+and continues protectively Closed on the same PID. Its valid owner handoff then
+recovers ownership, writes 0600 state/hash, and preserves ordinary role
+changes across cold starts and retains Open after a repeated consumed handoff.
+This is separate from the three deferred assisted USB cases and writes no disk.
+A29 uses only its own private store and valid backup: truncation occurs while the
+Agent is stopped. Truncated, group-writable and incompatible saved-role fixtures
+retain their exact bytes/modes while the same live PID refuses them protectively.
+The valid backup restores the original roles and owner Open transition.
+
+WDY-4446's explicit desktop-alias early-refusal assertion runs by default. Only
+the exact alias-not-found route after an otherwise successful manifest lookup is
+a known issue; catalog warnings, setup/tool errors and changed identity stay red.
+`WENDY_E2E_AUTH_MODES_STRICT_DESKTOP=true` reruns that assertion strictly.
+Agent-only Linux Desktop/Unitree installation previews remain no-write checks.
+
+An additional `WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE=/private/namespaces.json`
+opts into pre-provisioned Agent/client network namespaces outside the runner
+namespace, both executing as the ordinary guest user with no default route.
+The JSON declares `disposable: true`, `agentPrefix` and `clientPrefix` argument
+arrays for external exec launchers, `agentIP`, and `publisherPythonPath` for the
+publishing fixture only. Private Agent runtime views must provide its admin and
+sensor socket directories and `/run/wendy-agent`; no existing nodes or PID
+markers may be present. The test verifies actual descendant Agent executable,
+UID and native counter PID even when a launcher has a monitor. Local UDS status
+must report operator and leave the LAN marker unchanged; authenticated viewer
+info/logs must record the actual Agent PID. The fixture installs the packaged Avahi service only if absent, then checks
+the real Agent-authored access/TLS/port (and Enrolled principal) XML. The private
+publisher uses those values with a declared instance/display name. Public CLI
+fresh-computer PTY discovery must show the name, address and ◐ in one row and
+the literal `◐ closed (trusted keys only)` legend; ordinary pipe JSON independently
+checks target identity/access. The owner trusts the fresh browser as viewer
+before its first scan. The same viewer then re-discovers unchanged Closed state.
+Only WDY-4450’s exact successful-command/missing-marker result is known; setup,
+transport and different functional failures stay red. Set
+`WENDY_E2E_AUTH_MODES_STRICT_DISCOVERY=true` for the positive strict assertion.
+Publisher cleanup bounds shutdown, reaps launchers and verifies no
+process-group members remain, with its own cleanup receipt. There is no Avahi daemon
+or physical advertising claim. Only the owned template is removed in cleanup.
+
+The namespace tier also exercises offline Enrolled startup using the existing
+first-party `deliverypki` utility. An uninstrumented setup-only Go test creates
+fresh isolated-tenant credentials and private files via a temporary overlay;
+it supplies no coverage or behavioral assertions. Production CLI/Agent processes
+verify Enrolled reporting and six Cloud-managed refusals without changing
+persisted enrollment or dormant keys. The exact first-contact notice and saved
+tenant/device binding, SPKI fingerprint and expiry are checked independently.
+A fresh local-key-only computer must receive organization sign-in guidance,
+while the tenant operator still reads ordinary info using the same binding. An
+offline truncated dormant store must retain live Enrolled behavior and enrollment
+bytes; restoring its own valid backup preserves the original dormant keys.
+No real account, live Cloud issuance, Cloud authorization substitute or live unenrollment is involved. Namespace tests
+are explicit skips without their fixture; opted-in missing prerequisites fail.
+
+`WENDY_E2E_AUTH_MODES_INTERACTIVE=true` adds bounded PTY desktop selection and
+owner Yes consent. Navigation waits for the selected desktop row before Enter.
+Linux instructions must include `--network-access network`; Mac instructions
+must describe first-launch network consent. Both selected-machine headings and
+both actionable `--close` refusals are checked without running the printed command.
+`WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG=true` additionally checks the ordinary
+Pi drive `--close` refusal against an absent private path; it requires the catalog,
+but never writes a destination or runs a physical first-boot route.
+
+The optional `WENDY_E2E_AUTH_MODES_LEGACY_FIXTURE=/private/legacy.json` schema is
+`{"disposable":true,"binary":"/absolute/pre-feature/wendy-agent","sha256":"expected hash"}`.
+It verifies ordinary read-only info and actionable unsupported access/key-list
+refusals using the current CLI. The separate old Agent is uninstrumented and
+never contributes coverage; its process/cleanup receipt is separate from the
+current Agent participants. The old binary contributes no counters; the current
+CLI and the normal managed Agent’s regular capture interval remain eligible.
+The existing setup-only Go overlay also generates two public unsupported-profile
+inputs for A10; production CLI/Agent refusals must preserve the trusted state.
+
+`WENDY_E2E_AUTH_MODES_SUDO_FIXTURE=/private/sudo-identity.json` enables A01
+on an externally provisioned private mount/network namespace. Its JSON contains
+`disposable: true`, `ordinaryPrefix`, `elevatedPrefix`, `invokingHome`, `rootHome`,
+`privateUserSource` and `privateRootSource`. Both actual account homes must be
+blank private tmpfs mounts with those source labels, with only loopback present.
+The elevated prefix must use real `sudo -n -H`, preserving `GOCOVERDIR`; no
+`WENDY_CONFIG_DIR` override is used. Source/coverage paths must remain accessible.
+Before ordinary creation, sudo show and non-flash installer entry points must
+refuse to create a key. After creation, sudo must preserve the exact identity,
+owner UID and 0600 mode and announce its fingerprint before unsupported-storage
+refusal. Only observed, exact test-created identity/config artifacts are deleted;
+the external provisioner owns namespace teardown. Public CLI counters and a
+separate cleanup receipt are retained, with no private key bytes in recordings.
+Each elevated invocation uses a fresh private `GOCOVERDIR` and a before/after
+native-file manifest: one invocation PID must match its counters. Only its new
+regular receipt/counter/metadata files are handed back to the ordinary UID and
+imported into the normal scenario directory. Existing covmeta is deduplicated
+only after identical bytes/hash, preserving its owner. The ordinary UID must
+read/hash imported files before the runner’s unmodified aggregate/archive. An
+invocation that exits without counters retains its matched readable receipt and
+fails. Identity files never participate in this handoff.
+A29 also checks specific persistence errors in its own read-only config directory,
+restores permissions in `finally`, and verifies normal keyless/reopen retries.
+
 [AuthModesCoverage.json](AuthModesCoverage.json) maps all 31 approved scenarios to
 implemented assertions and explicitly unfinished/external sub-assertions. It is
 not a results file. The 207-row frozen matrix is independent of the runtime

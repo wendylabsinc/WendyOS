@@ -29,7 +29,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A01 preserves an unreadable local identity"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A01 true sudo preserves the invoking users identity and refuses root creation"
         }
+      ],
+      "implementedIsolatedIdentityAssertions": [
+        "opt-in externally provisioned private tmpfs invoking-user and root homes: actual sudo refuses key creation; normal user creates 0600 identity; elevated public show and inert installer seed announcement preserve identical public output, bytes, UID and mode with no root key; exact owned files removed; only actual current binaries contribute native captures; per-command before/after native manifests bind one actual invocation PID to counters, transfer only that invocation\u2019s new regular coverage files and verify ordinary UID read/hash access without changing earlier captures or identity-file ownership"
       ]
     },
     {
@@ -97,10 +104,15 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A04 A28 desktop picker previews and explicit owner consent remain non flashing"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Agent remains Open after nonterminal close without --yes"
+        "production Agent remains Open after nonterminal close without --yes",
+        "opt-in real PTY explicit Yes closes as the original owner and reopens; unchanged local key and absent trusted state are independently checked"
       ]
     },
     {
@@ -149,7 +161,8 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "four real local identities reconnect with assigned roles; each JSON inventory row matches its fingerprint, role, expected label, AddedBy and current-key marker, including the closing owner; nonowner management refusals preserve file bytes"
+        "four real local identities reconnect with assigned roles; each JSON inventory row matches its fingerprint, role, expected label, AddedBy and current-key marker, including the closing owner; nonowner management refusals preserve file bytes",
+        "owner builder-role enable/status/disable persists the private 0600 marker and status; operator refusal preserves both before owner disable; no remote build is submitted"
       ]
     },
     {
@@ -243,7 +256,8 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Agent refuses a 129-byte label without changing the trusted list"
+        "production Agent refuses a 129-byte label without changing the trusted list",
+        "real owner CLI submits valid P-256 and ML-DSA-44 public keys to production Agent; exact ML-DSA-65 refusal preserves trusted-file bytes and every listed identity/metadata field; setup-only key generation contributes no counters"
       ]
     },
     {
@@ -283,10 +297,16 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "deploys and updates an ordinary image through the authenticated registry"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "viewer replays an actual key-add action containing its fresh fingerprint from this production Agent\u2019s private telemetry store"
+        "viewer replays an actual key-add action containing its fresh fingerprint from this production Agent\u2019s private telemetry store",
+        "WENDY_E2E_AUTH_MODES_APP_LIFECYCLE=true adds real operator start/stop/restart for owner v1 and operator v2 images, independent HTTP payload and distinct instance tokens, actual backend task and RUNNING/STOPPED state, viewer start/stop refusals with unchanged running payload, and exact cleanup",
+        "optional existing runtime fixture: viewer public app attach is refused; subsequent operator marker-only exec and unchanged HTTP instance independently check the owned image and original running workload"
       ]
     },
     {
@@ -311,7 +331,9 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "normal CLI owner deploy and operator update of a stopped scratch-image app via authenticated registry; independent owned-backend exports verify v1/v2 marker bytes and changed manifest digest; exact app removal preserves pre-existing image refs"
+        "normal CLI owner deploy and operator update of a stopped scratch-image app via authenticated registry; independent owned-backend exports verify v1/v2 marker bytes and changed manifest digest; exact app removal preserves pre-existing image refs",
+        "WENDY_E2E_AUTH_MODES_APP_LIFECYCLE=true adds real operator start/stop/restart for owner v1 and operator v2 images, independent HTTP payload and distinct instance tokens, actual backend task and RUNNING/STOPPED state, viewer start/stop refusals with unchanged running payload, and exact cleanup",
+        "optional existing runtime fixture: real operator app attach returns exact image marker bytes; positive chunking-force delivery of a third version runs the harmless marker-only command and stops, with independent exported image bytes/digest and final keyless control preservation"
       ]
     },
     {
@@ -492,6 +514,27 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A20 accepts TXT only when the selected host and shape agree"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A20 observes private LAN discovery local socket status and the real remote contact PID"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A20 legacy Agent info remains usable while access shape commands explain compatibility"
+        }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "opt-in provisioned private namespaces: normal local UDS reports operator with 0660 socket and does not count as LAN; authenticated viewer info/log replay changes remote-seen.lan to actual Agent PID; separate fresh trusted-viewer PTY and ordinary pipe JSON discovery check the exact target; the name, address and \u25d0 share one row with a separate literal \u25d0 closed (trusted keys only) legend; access=closed, tls=false and bootstrap port come from independently checked Agent-authored XML; only the instance/display name is declared by the fixture",
+        "optional separately hashed, uninstrumented pre-feature Agent: real current CLI read-only info succeeds while access/key-list commands explain unsupported access shapes; identity unchanged, legacy PID reaped with zero legacy counter credit"
+      ],
+      "knownIssues": [
+        {
+          "id": "WDY-4450",
+          "url": "https://linear.app/wendylabsinc/issue/WDY-4450/repeated-lan-discovery-drops-the-closed-marker-for-a-trusted-device",
+          "assertion": "the same trusted viewer re-discovers the unchanged Closed target with the same \u25d0 row and literal Closed legend",
+          "matching": "successful PTY command with the exact target name/address in one \u25cb row and the exact full normalized provisioned/unprovisioned legend line (extra warnings remain red), after positive fresh discovery; signed viewer access, persisted state and Agent XML remain unchanged",
+          "strictEnvironment": "WENDY_E2E_AUTH_MODES_STRICT_DISCOVERY=true"
         }
       ]
     },
@@ -603,7 +646,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A25 refuses access mutations while the isolated service is Enrolled"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A25 offline Enrolled startup retains dormant keys across six Cloud managed refusals"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "opt-in offline Enrolled startup with fresh first-party deliverypki tenant credentials and no default route: real CLI Enrolled reporting and six Cloud-managed refusals preserve enrolled files and dormant keys across cold start; no live Cloud issuance or removal is claimed; exact first-contact notice precedes independent checks of saved tenant/device binding, SPKI fingerprint and certificate expiry; a fresh local-key-only computer receives organization sign-in guidance while the tenant operator still reads info with unchanged binding; offline truncated dormant state retains Enrolled behavior on the same PID and exact enrollment bytes, then its valid backup is restored"
       ]
     },
     {
@@ -685,8 +735,9 @@
         "isolated drive/Lite rejection, Open/old Agent/wrong-owner/unreachable first boots, prompt pin-mismatch failure",
         "seed 0600 serialization",
         "seed-write failure cannot report success",
-        "Linux desktop and headless Mac reject before config load, token minting or installer instructions",
-        "normal executable announces the existing owner fingerprint before an unsupported-storage refusal, preserving the same 0600 local key without model, manifest or disk selection"
+        "isolated desktop handler refuses before config/token work; public explicit desktop aliases execute the positive early-refusal assertion by default, with only the exact WDY-4446 manifest-route failure known and strict rerun available",
+        "normal executable announces the existing owner fingerprint before an unsupported-storage refusal, preserving the same 0600 local key without model, manifest or disk selection",
+        "public no-write agent-only previews for Linux Desktop and Unitree G1 state their method, requirements and absence of image command/artifact; identity remains unchanged"
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [],
@@ -698,7 +749,33 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A28 keeps the announced owner through a non-flash installer refusal"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
+          "name": "A28 refuses close on desktop routes before image lookup"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A04 A28 desktop picker previews and explicit owner consent remain non flashing"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A01 true sudo preserves the invoking users identity and refuses root creation"
         }
+      ],
+      "knownIssues": [
+        {
+          "id": "WDY-4446",
+          "assertion": "desktop --close must refuse before observable image-manifest fetching",
+          "matching": "exact successful manifest lookup followed by alias-not-found; catalog warnings, tool/setup errors and identity changes stay red",
+          "strictEnvironment": "WENDY_E2E_AUTH_MODES_STRICT_DESKTOP=true"
+        }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "opt-in PTY picker selects Linux Desktop and Headless Mac: selected-machine heading, Linux network-access one-liner, Mac first-launch consent, and both actionable --close refusals; optional catalog-backed Pi drive refusal leaves its absent destination absent and the announced owner unchanged"
+      ],
+      "implementedIsolatedIdentityAssertions": [
+        "actual sudo installer --close refuses without creating a missing invoking-user identity; after ordinary creation, the same fingerprint is announced before deterministic unsupported-storage refusal without manifest fetch or disk selection"
       ]
     },
     {
@@ -709,7 +786,7 @@
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
-        "real process/supervisor fallback and listener failure are not exercised; live fault injection excluded"
+        "automatic supervisor fallback and listener failure are not exercised; physical/live fault injection remains excluded"
       ],
       "testDeclarations": [
         {
@@ -719,7 +796,15 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A29 enrollment takes precedence over an unusable dormant local store"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A29 recovers the same owners from its own backup after offline truncation"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "offline accidental truncation of this fixture own store keeps the production Agent Closed with no trusted key; normal CLI read is refused and file is preserved; restoring its own valid 0600 backup recovers identical owner/operator metadata and permits owner Open restoration; group-writable and incompatible saved-role fixtures also retain exact bytes/mode and the same protective live PID before restoring the valid owner backup",
+        "private config directory temporarily read-only: owner keyless/reopen persistence errors retain exact disk inventory and Closed GetAccess on the same PID; permissions restored in finally, normal keyless/reopen retries succeed"
       ]
     },
     {
@@ -736,7 +821,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A30 never replaces existing owners or reapplies a consumed seed"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A30 consumes the owner seed and persists ordinary ownership across cold starts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "real production Agent consumes a valid same-owner seed from guest tmpfs /config, persists exact 0600 state and seed hash, retains later owner/operator changes across cold starts, ignores a pending same-owner handoff and does not reclose on a consumed seed after reopen; no USB or image write; an initially truncated seed remains unconsumed and leaves the same live Agent protectively Closed, then the fixture\u2019s own valid seed recovers its owner"
       ]
     },
     {
@@ -758,5 +850,5 @@
   "liveExecution": "Not run by the implementation helper. Worker observations and future opt-in runs are separate evidence; skipped cases are not passes.",
   "hardwareMethodRowsObservedByImplementationHelper": [],
   "hardwareMethodAttribution": "Worker normal-entry recordings establish the operations observed, not complete wire-method attribution. The implementation helper used no hardware.",
-  "isolatedAgentExecution": "Opt-in disposable local Linux guest via WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true. The public CLI controls fixture-owned production Agent processes using the runner binary, private paths/ports and a local listener/discovery policy (not outbound isolation; ordinary Roughtime remains). Per-process native counter receipts are distinct from the unchanged-PID runner managed Agent; Go fixture unit assertions are not Agent coverage. Physical and Cloud evidence remain separate. The optional registry case uses explicitly provisioned disposable Docker and containerd sockets; it preserves pre-existing image refs and verifies the fixture Agent owns loopback port 5000. App creation is checked stopped; no running-app or physical proof is inferred."
+  "isolatedAgentExecution": "Opt-in disposable local Linux guest via WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true. The public CLI controls fixture-owned production Agent processes using the runner binary, private paths/ports and a local listener/discovery policy (not outbound isolation; ordinary Roughtime remains). Per-process native counter receipts are distinct from the unchanged-PID runner managed Agent; Go fixture unit assertions are not Agent coverage. Physical and Cloud evidence remain separate. The optional registry case uses explicitly provisioned disposable Docker and containerd sockets; it preserves pre-existing image refs and verifies the fixture Agent owns loopback port 5000. The base registry case checks stopped creation; the additional app-lifecycle flag independently verifies running instances. No physical proof is inferred. A29/A30 use ordinary offline recovery and a tmpfs install-seed handoff. The optional app-lifecycle flag proves running HTTP instances; the basic registry-only tier remains stopped. Private namespace discovery uses a fixture-declared instance/display name with independently checked Agent-authored access/TLS/port XML; no Avahi daemon or physical advertising proof is claimed. Offline Enrolled credentials are test-only deliverypki setup, uninstrumented and private; only production CLI/Agent execution contributes."
 }

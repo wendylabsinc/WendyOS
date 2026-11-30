@@ -230,6 +230,38 @@ struct `'Auth Modes isolated acceptance'` {
         )
     }
 
+    @Test
+    func `A28 refuses close on desktop routes before image lookup`() async throws {
+        let artifacts = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
+            .testDirectoryPath
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let script = AuthModesFixture.root + "/.github/ci-tests/auth-modes/agent_journey.py"
+            try await cli.sh(
+                "python3 \(AuthModesFixture.quote(script)) --desktop-close-validation --artifacts \(AuthModesFixture.quote(artifacts)) --cli \"$(command -v wendy)\""
+            ) { result in
+                #expect(result.status.isSuccess)
+                #expect(result.stderr.isEmpty)
+                let known =
+                    result.status.isSuccess && result.stderr.isEmpty
+                    && result.stdout.split(separator: "\n").contains(
+                        "AUTH_MODES_DESKTOP_MANIFEST_ROUTE"
+                    )
+                if known
+                    && ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_STRICT_DESKTOP"]
+                        != "true"
+                {
+                    withKnownIssue(
+                        "WDY-4446: desktop aliases reach image-manifest lookup before the required --close refusal"
+                    ) {
+                        #expect(result.stdout.contains("DESKTOP_CLOSE_CONTRACT_PASSED"))
+                    }
+                } else {
+                    #expect(result.stdout.contains("DESKTOP_CLOSE_CONTRACT_PASSED"))
+                }
+            }
+        }
+    }
+
     /** The installer announces this computer's existing owner key before an
      unsupported storage choice is refused, without fetching a model or selecting a disk. */
     @Test
