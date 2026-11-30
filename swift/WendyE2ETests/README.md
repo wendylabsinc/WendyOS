@@ -79,6 +79,27 @@ The spec creates a per-test virtual environment, installs with `--no-index`, and
 runs the installed console script outside the source tree. Without that fixture,
 only this installation spec is skipped; parsed build settings remain covered.
 
+### Record and download device-local telemetry
+
+The `wendy data record` and `wendy data download` suites run automatically with
+a sequential, per-test local Linux CLI and a wrapper-managed Linux Agent at
+an explicit IPv4 loopback address. The wrapper gives the Agent a private
+episode store beneath the attempt directory. The tests require an empty
+inventory, record only the built-in telemetry source, and delete their own
+episode ID. The download spec checks the sealed manifest, payload sizes and
+SHA-256, preserves a completed copy and resumes a staged telemetry prefix.
+Use `--managed-agent --device-address 127.0.0.1:50051 --filter "a telemetry episode"`
+with `E2ETest.sh` to select both cases on the Ubuntu runner.
+
+The two `offline telemetry campaign` cases use the same managed store. They
+deploy a telemetry plan with manual upload and `--skip-cloud-registration`,
+disarm it, and redeploy an edited trigger. One verifies that the plan stays off.
+The other arms the revised plan, triggers it manually and waits for the Agent
+to seal its ten-second recording. It removes the plan, downloads the preserved
+episode, and checks the campaign revision, trigger, health samples and payload
+checksums. Campaign episodes also include the built-in application-record
+source. Select both cases with `--filter "offline telemetry campaign"`.
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)
