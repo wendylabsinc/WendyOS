@@ -158,10 +158,11 @@ def exclude_peer(entries, app, responses):
 
 def main(selected, peer, recording):
     apps = []
+    initial_http = []
     for name, port in (selected, peer):
         data = read_service(name, int(port))
         app = App(name, port, data["instance"])
-        app.validate(data)
+        initial_http.append(app.validate(data))
         apps.append(app)
     require(apps[0].name != apps[1].name and apps[0].instance != apps[1].instance
             and apps[0].port != apps[1].port, "shared app identity")
@@ -206,6 +207,8 @@ def main(selected, peer, recording):
             print("Cancelled observer", proc.pid, "exit", code, flush=True)
             require(code == 0, f"observer cancellation exit {code}")
             require(not transcripts[i].with_suffix(".stderr").read_bytes(), "observer diagnostic")
+    after = []
+    final_http = []
     for i, proc in enumerate(observers):
         try:
             os.killpg(proc.pid, 0)
@@ -216,9 +219,12 @@ def main(selected, peer, recording):
         entries = rows(transcripts[i], final=True)
         require(verify_stream(entries, apps[i], history[i]), "partial final stream")
         exclude_peer(entries, apps[1-i], history[1-i])
-        require(task_identity(apps[i]) == before[i] and request(apps[i])["instance"] == apps[i].instance,
-                "serving app changed")
-    result = dict(apps=[a.name for a in apps], tasks=before, responses=history,
+        after.append(task_identity(apps[i]))
+        final_http.append(request(apps[i]))
+        require(after[i] == before[i] and final_http[i]["instance"] == apps[i].instance
+                and final_http[i]["requests"] > initial_http[i]["requests"], "serving app changed")
+    result = dict(apps=[a.name for a in apps], initialTasks=before, finalTasks=after,
+                  initialHTTP=initial_http, finalHTTP=final_http, responses=history,
                   observers=[dict(pid=p.pid,exit=p.returncode) for p in observers])
     (recording/"telemetry-receipt.json").write_text(json.dumps(result, indent=2))
     print("Final telemetry receipt", json.dumps(result))
