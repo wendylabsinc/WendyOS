@@ -375,7 +375,7 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    private func prepare(_ cli: WendyE2ESession) async throws {
+    func prepare(_ cli: WendyE2ESession) async throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

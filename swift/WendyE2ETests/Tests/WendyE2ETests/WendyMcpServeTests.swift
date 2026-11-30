@@ -80,6 +80,31 @@ struct `'wendy mcp serve'` {
     }
 
     /**
+     Connects a signed-out MCP client to the managed Linux Agent, reads its identity,
+     and checks a Dockerfile project before deployment. Invalid build instructions
+     identify the faulty input. Disconnecting clears the target for subsequent calls.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.managedLoopback))
+    func `validates a project on a signed-out loopback connection`() async throws {
+        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await MCPJourneyFixture.validate(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
+     Deploys an HTTP app through MCP, fetches its ready response, then diagnoses that
+     same running container. Exec preserves separate streams and the command exit
+     code. Inspection probes the project's declared port, and an error-level log
+     query returns the app's fresh error without its companion information message.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.runtimeEnabled))
+    func `deploys and diagnoses a running app over MCP`() async throws {
+        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await MCPJourneyFixture.diagnose(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
      Explicitly enabling the cloud tool group keeps the core tools available
      and advertises cloud connection tools to MCP clients.
      */
