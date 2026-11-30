@@ -417,6 +417,9 @@ directory. The fixture verifies that the Agent has written to an open log segmen
 before exercising stored replay.
 The CLI selects `127.0.0.1:50051`; the service responds on its own port at
 `127.0.0.1`. A URL advertised by the guest is verified against its local interfaces.
+Select `watches one Compose service change` to exercise a detached watcher.
+This case uses two HTTP ports and the private runtime's `ctr` to check service
+task PIDs before the edit, after redeployment and after Ctrl-C.
 
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \

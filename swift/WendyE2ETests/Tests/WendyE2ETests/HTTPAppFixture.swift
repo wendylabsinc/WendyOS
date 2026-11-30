@@ -128,10 +128,7 @@ struct HTTPAppFixture: Sendable {
             WendyE2EEnvironment.isolation != .none,
             "HTTP app tests require an isolated HOME"
         )
-        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".github/ci-tests/http-app-loop/prepare_lan_auth.py").path
+        let script = supportDirectory.appendingPathComponent("prepare_lan_auth.py").path
         return CLIAndAgentScenario(
             before: { cli, _ in
                 try #require(
@@ -166,10 +163,7 @@ struct HTTPAppFixture: Sendable {
         try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".github/ci-tests/http-app-loop/verify_managed_agent.py").path
+        let script = supportDirectory.appendingPathComponent("verify_managed_agent.py").path
         let local = CLIAndAgentScenario(before: { cli, _ in
             try await cli.sh("python3 -I \(quote(script)) \(quote(run)) \(quote(bin))")
         })
@@ -437,10 +431,7 @@ struct HTTPAppFixture: Sendable {
     }
 
     func prepare(_ cli: WendyE2ESession) async throws {
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".github/ci-tests/http-app-loop").path
+        let source = Self.supportDirectory.path
         var entitlements: [[String: Any]] = [
             ["type": "network", "mode": "host"], ["type": "http", "port": port],
         ]
@@ -594,7 +585,12 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    private static func quote(_ value: String) -> String {
+    static let supportDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent(".github/ci-tests/http-app-loop")
+
+    static func quote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
