@@ -296,7 +296,7 @@ jobs:
       - name: 'Post to #ci'
         if: env.SLACK_READY == 'true'
         # SECURITY: the tag v4.0.0 resolves to exactly this commit (verified with the GitHub API on 2026-10-19).
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           method: chat.postMessage
           # SECURITY: deliberate - one Wendy CI token (chat:write, chat:write.public; it cannot read channels) serves all CI alarms; this job only runs on scheduled runs of main.
@@ -362,7 +362,7 @@ jobs:
       - name: 'Post to #feed-janitor'
         if: env.SLACK_READY == 'true'
         # SECURITY: the tag v4.0.0 resolves to exactly this commit (verified with the GitHub API on 2026-10-19).
-        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           method: chat.postMessage
           # SECURITY: deliberate - the Wendy CI token (chat:write, chat:write.public; it cannot read channels) serves all CI reports; this job only runs on scheduled runs and manual dispatches.
