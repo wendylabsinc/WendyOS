@@ -59,6 +59,47 @@ bash Scripts/E2ETest.sh \
 
 Repeat `--filter` to pass multiple test filters.
 
+The project-authoring journey has two local POSIX terminal specs: manual
+WendyOS initialization and service-scoped capability editing with discard,
+declined save, and confirmed save. Run just those with:
+
+```bash
+bash Scripts/E2ETest.sh --no-managed-agent --output-dir /path/to/evidence \
+  --filter "runs the interactive project wizard" \
+  --filter "discards then reviews and saves a service capability interactively"
+```
+
+They require a local POSIX CLI and per-test isolation; other transport/isolation
+modes skip before scenario setup. The wizard also requires Python 3.11+ for
+parsed package metadata and checks it before any fixture writes. They use
+isolated per-test homes and scenario-owned setup/cleanup. The editor
+copies the existing two-service Python fixture and verifies manifest bytes,
+service scope, source bytes, file types, and permissions in fresh CLI processes.
+The init flow supplies the target explicitly and chooses the remaining options through
+the real wizard; it uses the manual scaffold without fetching a template catalog.
+Neither spec requires auth, a device, or a running Agent.
+
+The session's capture-only PTY method has no interactive input callback.
+`.github/ci-tests/project-authoring/pty_driver.py` supplies prompt-driven input
+with a 44-by-140 terminal, eight-second prompt bounds, and a forty-second child
+deadline. It retains the scenario environment (including coverage), records the
+actual exit, and terminates/reaps its own child on failure or cancellation.
+It answers the CLI's background-color/cursor queries as they arrive. Completion
+requires the actual exit and generated files, without a final output-banner wait.
+Cleanup terminates the owned process group on every path, escalates to KILL within
+two seconds, and requires both leader reaping and group disappearance. Scenario
+teardown verifies those receipts and removes its unique project tree. Prior sandbox
+config bytes stay in a private backup; recorded state contains only mode/hash metadata.
+Before fixture writes, setup rejects redirected, multiply linked, foreign-owned,
+or shared-writable config paths. Saved manifests must remain regular owned files;
+only their content digest is exempted from the full type/owner/link/mode comparison.
+Manifest observation checks the opened file's type, owner and single link before
+reading any bytes. A rejected path stops the scenario before fresh CLI inspection.
+New fixture config directories/files use 0700/0600, including with a 0002 umask;
+accepted pre-existing config modes are preserved.
+Its process controls run independently of product behavior with
+`python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
+
 The first-app Python scaffold checks (default parsed build settings and optional
 installation) require Python 3.11+ on the CLI machine. They check this prerequisite
 before scaffolding and report how to select a supported `python3` on `PATH`.
