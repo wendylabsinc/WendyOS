@@ -330,6 +330,18 @@ struct `'wendy run'` {
     }
 
     /**
+     Editing the tutorial’s HTTP message and redeploying replaces the running app.
+     A warm deployment reuses its dependency layers and leaves the peer serving.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `serves the edited Stagefile tutorial from a warm source redeployment`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseTutorialSourceEdit(cli)
+        }
+    }
+
+    /**
      `--deploy` creates or updates the container on the target device and
      leaves it stopped. The command exits successfully after deployment and
      prints no live log stream.

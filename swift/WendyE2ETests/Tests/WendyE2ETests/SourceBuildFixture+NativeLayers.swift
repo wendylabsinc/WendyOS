@@ -84,6 +84,46 @@ extension SourceBuildFixture {
         try await requirePeer(cli, processID: peer)
     }
 
+    func exerciseTutorialSourceEdit(_ cli: WendyE2ESession) async throws {
+        let peer = try await startPeer(cli)
+        let example = Self.repository.appendingPathComponent("Examples/StagefileGettingStarted")
+        func requirePinnedRecipe() async throws {
+            for file in ["build.stagefile.yaml", "build.stagefile.lock.yaml"] {
+                let pinned = LocalCLIAssertions.quote(example.appendingPathComponent(file).path)
+                let project = LocalCLIAssertions.quote(id + "/" + file)
+                try await cli.sh("cmp " + pinned + " " + project) { try $0.requireSuccess() }
+            }
+        }
+
+        let cold = try await observeDeployment(cli, phase: .initial, contract: .layerReuse)
+        let initialProcess = try await process(cli, app: id, port: port)
+        try await requirePinnedRecipe()
+        try await requirePeer(cli, processID: peer)
+
+        try await replaceOnce(
+            cli,
+            file: "app.py",
+            original: "Hello from Stagefile",
+            replacement: "Hello after an edit"
+        )
+        let warm = try await observeDeployment(cli, phase: .source, contract: .layerReuse)
+        let editedProcess = try await process(cli, app: id, port: port)
+        try #require(editedProcess != initialProcess)
+        let initial = try #require(cold.layout)
+        let edited = try #require(warm.layout)
+        try #require(
+            initial.depsHash == edited.depsHash && initial.dependencies == edited.dependencies
+        )
+        try #require(initial.appLayer != edited.appLayer && initial.manifest != edited.manifest)
+        try #require(cold.payload != warm.payload && cold.deviceManifest != warm.deviceManifest)
+        try #require(
+            initial.runtimeConfig == edited.runtimeConfig
+                && cold.runtimeConfig == warm.runtimeConfig
+        )
+        try await requirePinnedRecipe()
+        try await requirePeer(cli, processID: peer)
+    }
+
     private func replaceOnce(
         _ cli: WendyE2ESession,
         file: String,
