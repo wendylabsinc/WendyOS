@@ -202,64 +202,32 @@ extension MCPJourneyFixture {
         try #require(errors.isEmpty, "\(errors.joined(separator: "\n"))")
     }
 
+    // Each test calls scenario.run directly so its recorder and native interval use the test's name.
+    nonisolated var scenario: CLIAndAgentScenario {
+        CLIAndAgentScenario(
+            before: { cli, agent in try await self.prepare(cli, device: agent.machine.address) },
+            after: { cli, _ in try await self.cleanUp(cli) }
+        )
+    }
+
     nonisolated func diagnose(_ cli: WendyE2ESession, device: String) async throws {
         let app = fixture.app
-        let replies = try await Self.exchange(
+        let (replies, _) = try await observeRunningApp(
             cli,
-            """
-            import http.client, urllib.parse
-            device, app, port = sys.argv[1:]
-            with session(builder=app) as call:
-                call('device_connect', {'device': device})
-                target = call('wendy_status')
-                if target['command_target']['device'] != device or target['auth'] != 'logged_out':
-                    raise ValueError(f'unexpected deployment target: {target}')
-                run = call('run', {'project_path': app, 'wait_ready': True, 'timeout_seconds': 240,
-                                   'readiness_timeout_seconds': 30}, timeout=260)
-                url = urllib.parse.urlsplit(run['url'])
-                if url.scheme != 'http' or url.port != int(port) or run['app'] != app:
-                    raise ValueError(f'unexpected readiness receipt: {run}')
-                # Only dial the local guest. Verify the receipt also names a guest address.
-                import subprocess
-                interfaces = json.loads(subprocess.check_output(['ip', '-j', 'address', 'show']))
-                if url.hostname not in {a['local'] for i in interfaces for a in i['addr_info']}:
-                    raise ValueError(f'endpoint outside the selected guest: {url}')
-                http = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
-                try:
-                    http.request('GET', '/ready')
-                    response = http.getresponse()
-                    if response.status != 200:
-                        raise ValueError(f'readiness HTTP status: {response.status}')
-                    payload = json.load(response)
-                finally:
-                    http.close()
-                inventory = call('container_list')['containers']
-                success = call('container_exec', {'app_name': app, 'command': ['printenv', 'WENDY_APP_ID']})
-                failure = call('container_exec', {'app_name': app, 'command': ['sh', '-c',
-                    'printf "%s-out" "$WENDY_APP_ID"; printf "%s-err" "$WENDY_APP_ID" >&2; exit 7']},
-                    error='COMMAND_FAILED')
-                inspect = call('app_inspect', {'app_name': app, 'project_path': app,
-                                               'fields': ['state', 'readiness']})
-                missing = call('app_inspect', {'app_name': app + '-absent'}, error='NOT_FOUND')
-                query = {'app_name': app, 'service_name': app}
-                all_logs = call('telemetry_logs', query)['logs']
-                logs = call('telemetry_logs', {**query, 'min_severity': 17})
-                call('device_disconnect')
-            print(json.dumps(dict(run=run, payload=payload, inventory=inventory, success=success,
-                                  failure=failure, inspect=inspect, missing=missing, all_logs=all_logs, logs=logs['logs'])))
-            """,
-            arguments: [device, app, String(fixture.port)]
+            device: device,
+            observation: """
+                def observe(call, app):
+                    inventory = call('container_list')['containers']
+                    success = call('container_exec', {'app_name': app, 'command': ['printenv', 'WENDY_APP_ID']})
+                    failure = call('container_exec', {'app_name': app, 'command': ['sh', '-c',
+                        'printf "%s-out" "$WENDY_APP_ID"; printf "%s-err" "$WENDY_APP_ID" >&2; exit 7']},
+                        error='COMMAND_FAILED')
+                    inspect = call('app_inspect', {'app_name': app, 'project_path': app,
+                                                   'fields': ['state', 'readiness']})
+                    missing = call('app_inspect', {'app_name': app + '-absent'}, error='NOT_FOUND')
+                    return dict(inventory=inventory, success=success, failure=failure, inspect=inspect, missing=missing)
+                """
         )
-        let receipt = try #require(replies["run"] as? [String: Any])
-        #expect(
-            receipt["status"] as? String == "ready" && receipt["readiness"] as? String == "passed"
-        )
-        let payload = try #require(replies["payload"] as? [String: Any])
-        #expect(payload["app"] as? String == app && payload["version"] as? String == "1.0.0")
-        let instance = try #require(payload["instance"] as? String)
-        try #require(UUID(uuidString: instance) != nil)
-        let request = try #require(payload["requests"] as? Int)
-        try #require(request > 0)
         let rows = try #require(replies["inventory"] as? [[String: Any]])
         let matches = rows.filter { $0["app_name"] as? String == app }
         try #require(matches.count == 1)
@@ -288,8 +256,22 @@ extension MCPJourneyFixture {
                 && checks[0]["port"] as? Int == fixture.port
         )
         #expect(checks[0]["status"] as? String == "passed")
+    }
+
+    nonisolated func collectLogs(_ cli: WendyE2ESession, device: String) async throws {
+        let app = fixture.app
+        let (replies, marker) = try await observeRunningApp(
+            cli,
+            device: device,
+            observation: """
+                def observe(call, app):
+                    query = {'app_name': app, 'service_name': app}
+                    all_logs = call('telemetry_logs', query)['logs']
+                    logs = call('telemetry_logs', {**query, 'min_severity': 17})
+                    return dict(all_logs=all_logs, logs=logs['logs'])
+                """
+        )
         let logs = try #require(replies["logs"] as? [[String: Any]])
-        let marker = "app=\(app) instance=\(instance) version=1.0.0 request=\(request)"
         let unfiltered = try #require(replies["all_logs"] as? [[String: Any]])
         #expect(
             unfiltered.contains {
@@ -312,6 +294,60 @@ extension MCPJourneyFixture {
             #expect(severity.hasPrefix("ERROR") || severity.hasPrefix("FATAL"))
             #expect((row["body"] as? String)?.contains("INFO e2e stdout " + marker) == false)
         }
+    }
+
+    private nonisolated func observeRunningApp(
+        _ cli: WendyE2ESession,
+        device: String,
+        observation: String
+    ) async throws -> (replies: [String: Any], marker: String) {
+        let app = fixture.app
+        let replies = try await Self.exchange(
+            cli,
+            observation + "\n" + """
+                import http.client, urllib.parse
+                device, app, port = sys.argv[1:]
+                with session(builder=app) as call:
+                    call('device_connect', {'device': device})
+                    target = call('wendy_status')
+                    if target['command_target']['device'] != device or target['auth'] != 'logged_out':
+                        raise ValueError(f'unexpected deployment target: {target}')
+                    run = call('run', {'project_path': app, 'wait_ready': True, 'timeout_seconds': 240,
+                                       'readiness_timeout_seconds': 30}, timeout=260)
+                    url = urllib.parse.urlsplit(run['url'])
+                    if url.scheme != 'http' or url.port != int(port) or run['app'] != app:
+                        raise ValueError(f'unexpected readiness receipt: {run}')
+                    # Only dial the local guest. Verify the receipt also names a guest address.
+                    import subprocess
+                    interfaces = json.loads(subprocess.check_output(['ip', '-j', 'address', 'show']))
+                    if url.hostname not in {a['local'] for i in interfaces for a in i['addr_info']}:
+                        raise ValueError(f'endpoint outside the selected guest: {url}')
+                    http = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+                    try:
+                        http.request('GET', '/ready')
+                        response = http.getresponse()
+                        if response.status != 200:
+                            raise ValueError(f'readiness HTTP status: {response.status}')
+                        payload = json.load(response)
+                    finally:
+                        http.close()
+                    observations = observe(call, app)
+                    call('device_disconnect')
+                print(json.dumps(dict(run=run, payload=payload, **observations)))
+                """,
+            arguments: [device, app, String(fixture.port)]
+        )
+        let receipt = try #require(replies["run"] as? [String: Any])
+        #expect(
+            receipt["status"] as? String == "ready" && receipt["readiness"] as? String == "passed"
+        )
+        let payload = try #require(replies["payload"] as? [String: Any])
+        #expect(payload["app"] as? String == app && payload["version"] as? String == "1.0.0")
+        let instance = try #require(payload["instance"] as? String)
+        try #require(UUID(uuidString: instance) != nil)
+        let request = try #require(payload["requests"] as? Int)
+        try #require(request > 0)
+        return (replies, "app=\(app) instance=\(instance) version=1.0.0 request=\(request)")
     }
 
     private static func runtimeResources(
