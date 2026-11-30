@@ -213,6 +213,16 @@ episode, and checks the campaign revision, trigger, health samples and payload
 checksums. Campaign episodes also include the built-in application-record
 source. Select both cases with `--filter "offline telemetry campaign"`.
 
+### Record and reopen the virtual camera
+
+On the qualified Ubuntu media guest, select `records and reopens a camera with distinct verified episode frames`
+with `WENDY_E2E_CAMERA_EPISODES=1`, sequential per-test isolation, a managed Agent and
+`--device-address 127.0.0.1:50051`. The camera owner provisions and restores the
+loopback module. The scenario uses the pinned phase feeder, observes raw pixels
+between captures, then decodes both episode downloads. The attempt's
+`e2e-camera-<UUID>/` directory retains command exits, holder identities, raw
+frame hashes, downloads, verification results and the cleanup receipt.
+
 ### Export durable records from an entitled app
 
 In the private Ubuntu container runtime described under the managed HTTP app

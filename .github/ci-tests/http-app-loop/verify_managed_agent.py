@@ -54,6 +54,11 @@ def verify_agent_identity(run, bin_dir):
     return managed, pid, owned
 
 
+def verify_target(run, bin_dir):
+    _, pid, owned = verify_agent_identity(run, bin_dir)
+    return pid, owned
+
+
 def verify_identity(run, bin_dir):
     managed, pid, owned = verify_agent_identity(run, bin_dir)
     return managed, owned, pid
