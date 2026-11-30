@@ -13,7 +13,6 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compose_pair import read_service
-from dashboard_terminal import terminal
 from inspect_top import ctr, require
 
 
@@ -173,6 +172,8 @@ def operate(t, target, peer, expected, key):
 
 
 def main(target, peer, recording):
+    from dashboard_terminal import terminal
+
     require(target.name != peer.name and target.port != peer.port and target.instance != peer.instance,
             "dashboard requires two independent owned apps")
     names = {target.name, peer.name + "_web"}

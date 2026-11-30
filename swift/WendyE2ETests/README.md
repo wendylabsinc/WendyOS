@@ -707,6 +707,16 @@ private Docker socket and the explicitly selected Agent. The case exercises
 manifest repair, a disconnected Docker socket, a held unreachable endpoint and
 a diagnostic deadline, then checks that the original app still serves.
 
+The managed Linux `wendy device telemetry-stream` case `streams telemetry as JSONL`
+also requires `WENDY_E2E_TELEMETRY_SDK_ARCHIVE`, the absolute path to the
+qualified private ARM64 SDK image archive (SHA-256
+`4e6c15ae013aff152ea9972f6b44ea1605a6b0364c33ef250cb0d2bb7be1daec`).
+It layers OpenTelemetry Python SDK and OTLP/gRPC exporters 1.45.2 on the
+existing pinned Python image. The launcher allocates an explicit loopback
+gRPC receiver port. Scenario hooks import and remove the private image.
+Each app serves real digest requests while a CLI observer verifies its logs,
+server spans and cumulative metrics. Both observers exit before app cleanup.
+
 For the local device dashboard journey, also set `WENDY_E2E_DASHBOARD_PYTHON`
 to the absolute Python executable in a guest virtual environment with
 `pyte==0.8.2` and `wcwidth==0.2.13`. Select the local dashboard suite's

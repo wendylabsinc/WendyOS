@@ -42,7 +42,7 @@ def drain_group(watcher):
 
 
 @contextmanager
-def owned_process(command, transcript=None, *, terminal=None, env=None):
+def owned_process(command, transcript=None, *, terminal=None, env=None, stderr=subprocess.STDOUT):
     if sys.platform == "linux":
         # PR_SET_CHILD_SUBREAPER lets us wait for orphans even under a minimal PID 1.
         libc = ctypes.CDLL(None, use_errno=True)
@@ -65,7 +65,7 @@ def owned_process(command, transcript=None, *, terminal=None, env=None):
             watcher = subprocess.Popen(
                 command, start_new_session=True, env=env,
                 stdin=subprocess.DEVNULL if terminal is None else terminal,
-                stdout=output, stderr=subprocess.STDOUT,
+                stdout=output, stderr=stderr,
             )
             active = True
             if interrupted is not None:
