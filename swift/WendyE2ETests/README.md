@@ -364,7 +364,10 @@ hooks are excluded by file from derived handwritten-source totals. Native data
 remains lossless. Non-Go and unlinked source are outside the overall build scope.
 
 A CLI-only attempt can contribute to the run-level CLI+Agent total when both
-use the same revision, source identity, atomic counter mode and covered CLI build.
+use the same revision, source identity, atomic counter mode and Go build information
+for the covered CLI. Each attempt records the SHA-256 of its own executable.
+Separate checkout paths can change those bytes in an untrimmed build. The build
+comparison ignores only the local executable path printed by `go version -m`.
 The reference is an actual passing CLI+Agent profile. Its CLI package, file and
 weighted block subset must match the CLI-only build. Each attempt supplies its
 own validated passing intervals. A failed interval contributes zero to this

@@ -8,7 +8,7 @@ enum CLIOnlyCoverage {
         return Set(packages.keys) == ["wendy", "wendy-agent"]
     }
 
-    private static func cliBuild(_ source: [String: Any]) throws -> (String, Substring) {
+    private static func cliBuildInfo(_ source: [String: Any]) throws -> Substring {
         guard let packages = source["packages"] as? [String: [String]],
             let binaries = source["binaries"] as? [String: [String: Any]],
             Set(binaries.keys) == Set(packages.keys),
@@ -20,7 +20,7 @@ enum CLIOnlyCoverage {
             info.contains("\n\tpath\t"), info.contains("-cover=true")
         else { throw ValidationError("Missing covered CLI binary identity") }
         // go version -m prefixes the build record with the attempt-local executable path.
-        return (hash, info[separator.upperBound...])
+        return info[separator.upperBound...]
     }
 
     static func validate(_ source: [String: Any], against full: [String: Any]) throws {
@@ -28,7 +28,7 @@ enum CLIOnlyCoverage {
             source["revision"] as? String == full["revision"] as? String,
             source["sourceID"] as? String == full["sourceID"] as? String,
             source["counterMode"] as? String == full["counterMode"] as? String,
-            try cliBuild(source) == cliBuild(full),
+            try cliBuildInfo(source) == cliBuildInfo(full),
             let packages = source["packages"] as? [String: [String]],
             let fullPackages = full["packages"] as? [String: [String]],
             let cliPackages = fullPackages["wendy"],

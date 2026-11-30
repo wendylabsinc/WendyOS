@@ -69,52 +69,92 @@ struct CLIOnlyCoverageTests {
         try #require(agent.terminationStatus == 0)
         try FileManager.default.moveItem(at: f.run, to: full)
 
-        try f.buildBinaries()
-        try collector.startCapture(control: nil)
-        let right = try f.native(directory + "/coverage/go")
-        try #require(try f.invoke(right, "right") == 0)
-        var pass = try f.record("suite/pass()", directory: directory)
+        let peer = try GoCoverageFixture(cloning: f)
+        let cliCollector = GoCoverage(repo: peer.repo, run: peer.run)
+        try peer.buildBinaries()
+        try cliCollector.startCapture(control: nil)
+        let right = try peer.native(directory + "/coverage/go")
+        try #require(try peer.invoke(right, "right") == 0)
+        var pass = try peer.record("suite/pass()", directory: directory)
         pass["testExitStatus"] = 0
-        try f.records([pass])
-        try f.attempt()
-        try f.write(
+        try peer.records([pass])
+        try peer.attempt()
+        try peer.write(
             "run/test-results.xml",
             #"<testsuite><testcase classname="suite" name="pass()"/></testsuite>"#
         )
-        try #require(try collector.finishCapture(control: nil) == 0)
-        let green = f.repo.appendingPathComponent("run-green-input").appendingPathComponent(
+        try #require(try cliCollector.finishCapture(control: nil) == 0)
+        let green = peer.repo.appendingPathComponent("run-green-input").appendingPathComponent(
             cli.lastPathComponent
         )
         try FileManager.default.createDirectory(
             at: green.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try FileManager.default.copyItem(at: f.run, to: green)
+        try FileManager.default.copyItem(at: peer.run, to: green)
         let failed = "observations/suite/cancel"
-        let cancelled = try f.native(failed + "/coverage/go")
-        try #require(try f.invoke(cancelled, "fail") == 7)
-        var red = try f.record("suite/cancel()", directory: failed)
+        let cancelled = try peer.native(failed + "/coverage/go")
+        try #require(try peer.invoke(cancelled, "fail") == 7)
+        var red = try peer.record("suite/cancel()", directory: failed)
         red["testExitStatus"] = 1
         red["status"] = "incomplete"
         red["error"] = "Original cancellation diagnostic"
         let missing = "observations/suite/missing"
-        let lost = try f.native(missing + "/coverage/go")
-        try #require(try f.invoke(lost, "right") == 0)
-        let interrupted = try f.record("suite/missing()", directory: missing)
+        let lost = try peer.native(missing + "/coverage/go")
+        try #require(try peer.invoke(lost, "right") == 0)
+        let interrupted = try peer.record("suite/missing()", directory: missing)
         let counter = try #require(try CoverageIO.files(lost, prefix: "covcounters.").first)
         try CoverageIO.remove(counter)
         let marker = try #require(try CoverageIO.files(lost, prefix: "invocation.").first)
-        try f.records([pass, red, interrupted])
-        try f.attempt(exit: 1)
-        try f.write(
+        try peer.records([pass, red, interrupted])
+        try peer.attempt(exit: 1)
+        try peer.write(
             "run/test-results.xml",
             #"<testsuite><testcase classname="suite" name="pass()"/><testcase classname="suite" name="cancel()"><failure/></testcase><testcase classname="suite" name="missing()"><failure/></testcase></testsuite>"#
         )
-        try #require(try collector.finishCapture(control: nil) == 1)
-        try FileManager.default.moveItem(at: f.run, to: cli)
-        let fullSource = try CoverageIO.read(full.appendingPathComponent("coverage/source.json"))
-        let cliSource = try CoverageIO.read(cli.appendingPathComponent("coverage/source.json"))
+        try #require(try cliCollector.finishCapture(control: nil) == 1)
+        try FileManager.default.moveItem(at: peer.run, to: cli)
+        let fullManifest = full.appendingPathComponent("coverage/source.json")
+        let cliManifest = cli.appendingPathComponent("coverage/source.json")
+        let originalFullManifest = try Data(contentsOf: fullManifest)
+        let originalCLIManifest = try Data(contentsOf: cliManifest)
+        let fullSource = try CoverageIO.read(fullManifest)
+        let cliSource = try CoverageIO.read(cliManifest)
+        let fullBinary = full.appendingPathComponent("coverage/bin/wendy")
+        let cliBinary = cli.appendingPathComponent("coverage/bin/wendy")
+        let fullHash = try CoverageIO.sha256(file: fullBinary)
+        let cliHash = try CoverageIO.sha256(file: cliBinary)
+        let fullReceipt = try #require(
+            (fullSource["binaries"] as? [String: [String: String]])?["wendy"]
+        )
+        let cliReceipt = try #require(
+            (cliSource["binaries"] as? [String: [String: String]])?["wendy"]
+        )
+        #expect(fullReceipt["sha256"] == fullHash)
+        #expect(cliReceipt["sha256"] == cliHash)
+        #expect(fullHash != cliHash)
+        #expect(fullReceipt["buildInfo"]?.contains("-trimpath=true") == false)
+        #expect(cliReceipt["buildInfo"]?.contains("-trimpath=true") == false)
         try CLIOnlyCoverage.validate(cliSource, against: fullSource)
+        // A genuine build-setting difference at this same revision still rejects.
+        try cliCollector.prepare(managed: false)
+        _ = try peer.native("coverage/bin")
+        _ = try CoverageIO.command(
+            [
+                "go", "build", "-cover", "-covermode=atomic", "-tags=e2e_coverage", "-ldflags=-s",
+                "-o", peer.cli.path, "./go/cmd/wendy",
+            ],
+            cwd: peer.repo
+        )
+        try cliCollector.startCapture(control: nil)
+        let stripped = try peer.source
+        let strippedInfo = try #require(
+            (stripped["binaries"] as? [String: [String: String]])?["wendy"]?["buildInfo"]
+        )
+        #expect(strippedInfo.contains("-ldflags=-s"))
+        #expect(throws: (any Error).self) {
+            try CLIOnlyCoverage.validate(stripped, against: fullSource)
+        }
         try checkMetadataRejections(cliSource, fullSource)
         let expected = try f.native("expected")
         _ = try GoCoverage.profile(
@@ -162,13 +202,10 @@ struct CLIOnlyCoverageTests {
             )
             #expect(
                 try Data(contentsOf: coverage.appendingPathComponent("source.json"))
-                    == Data(contentsOf: full.appendingPathComponent("coverage/source.json"))
+                    == originalFullManifest
             )
-            #expect(
-                try
-                    (CoverageIO.read(cli.appendingPathComponent("coverage/source.json"))["packages"]
-                    as? [String: [String]])?.count == 1
-            )
+            #expect(try Data(contentsOf: fullManifest) == originalFullManifest)
+            #expect(try Data(contentsOf: cliManifest) == originalCLIManifest)
         }
         let greenOut = f.repo.appendingPathComponent("run-green")
         var greenCommand = try AggregateCommand.parse([
@@ -239,11 +276,7 @@ struct CLIOnlyCoverageTests {
             ("counterMode", "count"), ("packages", ["other": ["foreign"]]),
             ("packages", ["wendy": ["unrelated"]]),
         ]
-        binaries["wendy"]!["buildInfo"] =
-            (binaries["wendy"]!["buildInfo"] as! String) + "\n\tbuild\tforeign=true"
-        changes.append(("binaries", binaries))
-        binaries = cli["binaries"] as! [String: [String: Any]]
-        binaries["wendy"]!["sha256"] = String(repeating: "f", count: 64)
+        binaries["wendy"]!["sha256"] = "invalid-digest"
         changes.append(("binaries", binaries))
         var files = cli["files"] as! [String: [String: Any]]
         let key = try #require(files.keys.sorted().first)
