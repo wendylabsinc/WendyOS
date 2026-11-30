@@ -44,6 +44,10 @@ func connectKnownCloudName(ctx context.Context, device string, options resolveCo
 	}
 	conn, err := connectToPinnedCloudName(ctx, cfg, device)
 	if err != nil {
+		var localPin *localPinnedUnreachableError
+		if errors.As(err, &localPin) {
+			return nil, false, nil // Try the pinned device on the LAN.
+		}
 		if ctx.Err() != nil || cloudNameRefusal(err) {
 			return nil, true, &cloudNameResolutionError{err}
 		}
@@ -128,8 +132,15 @@ func connectUnresolvedCloudName(ctx context.Context, device string, cause error,
 func connectToPinnedCloudName(ctx context.Context, cfg *config.Config, name string) (*grpcclient.AgentConnection, error) {
 	var auth *config.AuthConfig
 	var expected *certs.WendyIdentity
-	var err error
-	if pin, key, pinned := lookupPin(cfg, pinKeyForAddr(name)); pinned {
+	key := pinKeyForAddr(name)
+	localPin, err := hasSavedLocalDeviceKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if localPin {
+		return nil, &localPinnedUnreachableError{msg: fmt.Sprintf("device %q has a saved Closed-device key and cannot be reached by cloud name; if you verified that it was enrolled, run 'wendy device unpin %s'", name, key)}
+	}
+	if pin, key, pinned := lookupPin(cfg, key); pinned {
 		expected = expectedIdentityForPin(pin)
 		auth, err = resolvePinnedCloudAuth(ctx, cfg, key, pin)
 	} else {

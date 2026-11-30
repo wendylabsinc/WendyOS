@@ -2684,14 +2684,14 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	candidates := target.dialCandidates()
 	walk := &mtlsWalk{target: target, tlsDebug: os.Getenv("WENDY_TLS_DEBUG") != ""}
 	tryCloud := len(allCerts) > 0 && len(candidates) > 0
-	if tryCloud && target.Expected == nil && target.PinKey != "" {
-		// An unbound Cloud certificate cannot replace a saved Closed-device
-		// key. Successful enrollment records the exact Cloud identity.
-		store, err := openLocalPinStoreFn()
+	if tryCloud {
+		// Cloud discovery can bind a different asset under the same name.
+		// Only verified enrollment or an explicit unpin retires a local key.
+		pinned, err := hasSavedLocalDeviceKey(target.PinKey)
 		if err != nil {
-			return nil, nil, refuseIdentity("cannot check the device key for %q: %v", target.PinKey, err)
+			return nil, nil, err
 		}
-		tryCloud = !store.Has(devicepin.LocalPinKey(target.PinKey))
+		tryCloud = !pinned
 	}
 	if tryCloud {
 		walk.pins = openPinStore()

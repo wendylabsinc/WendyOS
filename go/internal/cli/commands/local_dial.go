@@ -48,6 +48,19 @@ var openLocalPinStoreFn = func() (*devicepin.Store, error) {
 	return devicepin.OpenForLocalKeys(dir)
 }
 
+// hasSavedLocalDeviceKey guards both the LAN cloud-certificate attempt and
+// implicit cloud tunnels for a name with an established local identity.
+func hasSavedLocalDeviceKey(name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	store, err := openLocalPinStoreFn()
+	if err != nil {
+		return false, refuseIdentity("cannot check the device key for %q: %v", name, err)
+	}
+	return store.Has(devicepin.LocalPinKey(name)), nil
+}
+
 // localDialResult is what the local rung learned when it produced no
 // connection.
 type localDialResult struct {
