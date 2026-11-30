@@ -192,6 +192,52 @@ if sys.argv[1] == 'cancel': time.sleep(120)
             self.assertEqual(config.stat().st_mode & 0o777, 0o640)
             self.assertFalse((work / "authoring-state.json").exists())
 
+    def test_shared_or_linked_config_is_rejected_before_fixture_writes(self):
+        driver = pathlib.Path(__file__).with_name("pty_driver.py").resolve()
+        for kind in ("init", "services"):
+            for arrangement in ("directory-link", "file-link", "hard-link", "shared-directory", "shared-file"):
+                with self.subTest(kind=kind, arrangement=arrangement), tempfile.TemporaryDirectory() as directory:
+                    base = pathlib.Path(directory)
+                    home = base / "home"
+                    work = home / "work"
+                    work.mkdir(parents=True)
+                    other = base / "other"
+                    other.mkdir()
+                    original = b'{"private_test_value":"separate-owner"}\n'
+                    external = other / "config.json"
+                    external.write_bytes(original)
+                    external.chmod(0o640)
+                    config_directory = home / ".wendy"
+                    if arrangement == "directory-link":
+                        config_directory.symlink_to(other, target_is_directory=True)
+                    else:
+                        config_directory.mkdir()
+                        config = config_directory / "config.json"
+                        if arrangement == "file-link":
+                            config.symlink_to(external)
+                        elif arrangement == "hard-link":
+                            os.link(external, config)
+                        else:
+                            config.write_bytes(original)
+                            config.chmod(0o640)
+                            if arrangement == "shared-directory":
+                                config_directory.chmod(0o770)
+                            else:
+                                config.chmod(0o660)
+                    def snapshot():
+                        return {p.relative_to(base).as_posix(): (
+                            p.lstat().st_mode, p.lstat().st_uid, p.lstat().st_nlink,
+                            os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+                        ) for p in base.rglob("*")}
+                    before = snapshot()
+                    result = subprocess.run([sys.executable, "-I", str(driver), "prepare", kind],
+                                            cwd=work, env={**os.environ, "HOME": str(home)},
+                                            capture_output=True, timeout=5)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"requires owned, unlinked config paths", result.stderr)
+                    self.assertEqual(snapshot(), before)
+                    self.assertEqual(list(work.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

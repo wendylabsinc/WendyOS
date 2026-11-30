@@ -9,7 +9,8 @@ struct `'wendy project'` {
      menu or declining the save confirmation preserves the original manifest
      bytes. Reviewing and saving persistence for the API service changes only
      that service, retaining its dependency, the database service, source files,
-     and manifest permissions. Fresh inspection and validation see the saved data.
+     and full permissions. The manifest remains a regular owned file at its
+     original path. Fresh inspection and validation see the saved data.
      */
     @Test(.enabled(if: ProjectAuthoringFixture.supported, ProjectAuthoringFixture.prerequisite))
     func `discards then reviews and saves a service capability interactively`() async throws {
@@ -60,12 +61,22 @@ struct `'wendy project'` {
             #expect(saved["mode"] as? Int == 0o640)
             var filesBefore = try #require(before["files"] as? [String: Any])
             var filesAfter = try #require(saved["files"] as? [String: Any])
-            filesBefore.removeValue(forKey: "wendy.json")
-            filesAfter.removeValue(forKey: "wendy.json")
+            var manifestBefore = try #require(filesBefore["wendy.json"] as? [String: Any])
+            var manifestAfter = try #require(filesAfter["wendy.json"] as? [String: Any])
+            #expect(manifestBefore["type"] as? String == "file")
+            #expect(manifestAfter["type"] as? String == "file")
+            #expect(manifestAfter["links"] as? Int == 1)
+            // Only the saved content may change; retain path type, owner,
+            // link count, and all permission bits in the tree comparison.
+            manifestBefore.removeValue(forKey: "sha256")
+            manifestAfter.removeValue(forKey: "sha256")
+            filesBefore["wendy.json"] = manifestBefore
+            filesAfter["wendy.json"] = manifestAfter
             #expect(filesAfter as NSDictionary == filesBefore as NSDictionary)
             #expect(
                 Set(filesAfter.keys) == [
-                    "api", "api/Dockerfile", "api/main.py", "db", "db/Dockerfile", "db/main.py",
+                    "wendy.json", "api", "api/Dockerfile", "api/main.py", "db", "db/Dockerfile",
+                    "db/main.py",
                 ]
             )
             try await ProjectAuthoringFixture.inspectInFreshProcesses(

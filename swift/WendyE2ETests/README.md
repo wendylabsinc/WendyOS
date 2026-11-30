@@ -90,6 +90,9 @@ Cleanup terminates the owned process group on every path, escalates to KILL with
 two seconds, and requires both leader reaping and group disappearance. Scenario
 teardown verifies those receipts and removes its unique project tree. Prior sandbox
 config bytes stay in a private backup; recorded state contains only mode/hash metadata.
+Before fixture writes, setup rejects redirected, multiply linked, foreign-owned,
+or shared-writable config paths. Saved manifests must remain regular owned files;
+only their content digest is exempted from the full type/owner/link/mode comparison.
 Its process controls run independently of product behavior with
 `python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
 

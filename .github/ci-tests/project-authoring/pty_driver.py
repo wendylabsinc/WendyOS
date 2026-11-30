@@ -240,14 +240,30 @@ def drive(plan_path):
     print("\nPTY_RESULT " + terminal.receipt.read_text())
 
 
+def private_config(home):
+    """Reject shared/redirected paths before changing any fixture state."""
+    directory = home / ".wendy"
+    config = directory / "config.json"
+    for path, is_directory in ((home, True), (directory, True), (config, False)):
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            continue
+        regular = stat.S_ISDIR(metadata.st_mode) if is_directory else stat.S_ISREG(metadata.st_mode)
+        if (not regular or metadata.st_uid != os.getuid()
+                or stat.S_IMODE(metadata.st_mode) & 0o022
+                or (not is_directory and metadata.st_nlink != 1)):
+            raise RuntimeError("Authoring fixture requires owned, unlinked config paths without shared write access")
+    return config
+
+
 def prepare(kind):
-    home = pathlib.Path(os.environ["HOME"]).resolve()
+    home = pathlib.Path(os.environ["HOME"])
+    config = private_config(home)
+    home = home.resolve()
     assert pathlib.Path.cwd().resolve() == home / "work", "requires scenario-owned HOME/work"
     assert not STATE.exists(), "stale authoring state needs cleanup"
     assert kind in ("init", "services"), "unknown authoring fixture"
-    config = home / ".wendy/config.json"
-    assert not config.is_symlink(), "sandbox config must be a regular file"
-    assert not config.exists() or config.is_file(), "sandbox config must be a regular file"
     root = pathlib.Path.cwd() / ("project-authoring-" + uuid.uuid4().hex)
     root.mkdir(mode=0o700)
     metadata = None
@@ -280,18 +296,20 @@ def observe(project):
     manifest = project / "wendy.json"
     data = manifest.read_bytes()
     print(json.dumps({"bytes": data.decode(), "manifest": json.loads(data),
-          "mode": manifest.stat().st_mode & 0o777,
+          "mode": stat.S_IMODE(manifest.lstat().st_mode),
           "files": {p.relative_to(project).as_posix(): file_metadata(p)
                     for p in project.rglob("*")}}))
 
 
 def file_metadata(path):
-    mode = path.lstat().st_mode
-    value = {"mode": stat.S_IMODE(mode)}
+    metadata = path.lstat()
+    mode = metadata.st_mode
+    value = {"mode": stat.S_IMODE(mode), "uid": metadata.st_uid}
     if stat.S_ISLNK(mode):
         value.update(type="symlink", target=os.readlink(path))
     elif stat.S_ISREG(mode):
-        value.update(type="file", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        value.update(type="file", links=metadata.st_nlink,
+                     sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     elif stat.S_ISDIR(mode):
         value.update(type="directory")
     else:
@@ -320,7 +338,7 @@ def cleanup():
             if birth(pid) == identity:
                 os.killpg(pid, signal.SIGKILL)
         failures.append(f"terminal group {pid} lacked a reaping/group-gone receipt")
-    config = pathlib.Path(os.environ["HOME"]) / ".wendy/config.json"
+    config = private_config(pathlib.Path(os.environ["HOME"]))
     if state["configBefore"] is None:
         config.unlink(missing_ok=True)
     else:
