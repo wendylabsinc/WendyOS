@@ -97,7 +97,7 @@ def prepare(app, example):
     home = pathlib.Path(os.environ['HOME']).resolve()
     require(pathlib.Path.cwd().resolve() == home/'work', 'requires per-test HOME/work')
     require(re.fullmatch(r'e2e-llb-[a-f0-9-]+', app), 'invalid owned app name')
-    require(not STATE.exists(), 'stale LLB fixture state')
+    require(not os.path.lexists(STATE), 'stale LLB fixture state')
     for name in ('WENDY_AGENT_SOCKET','DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CONFIG','BUILDX_CONFIG',
                  'BUILDX_BUILDER','BUILDKIT_HOST','WENDY_BUILDX_BUILDER','WENDY_STAGEFILE_BACKEND'):
         require(not os.environ.get(name), 'unset ambient '+name)
@@ -223,10 +223,12 @@ def edit():
     unchanged(state)
 
 
-def cleanup():
-    if not STATE.exists():
+def cleanup(app):
+    if not os.path.lexists(STATE):
         return
+    require(STATE.is_file() and not STATE.is_symlink() and STATE.stat().st_nlink == 1, 'unsafe LLB state path')
     state = json.loads(STATE.read_text()); failures=[]
+    require(state['id'] == app, 'refusing cleanup of another fixture identity')
     root=pathlib.Path(state['root'])
     require(root.parent==pathlib.Path.cwd() and root.name==state['id'], 'unsafe project cleanup path')
     if not state['armed']:
@@ -284,5 +286,5 @@ if __name__ == '__main__':
     if command=='prepare': prepare(sys.argv[2],sys.argv[3])
     elif command=='verify': verify(sys.argv[2])
     elif command=='edit': edit()
-    elif command=='cleanup': cleanup()
+    elif command=='cleanup': cleanup(sys.argv[2])
     else: raise ValueError(command)

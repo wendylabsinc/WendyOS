@@ -34,7 +34,7 @@ struct StagefileLLBFixture: Sendable {
                     ]
                 )
             },
-            after: { cli, _ in try await command(cli, ["cleanup"]) }
+            after: { cli, _ in try await command(cli, ["cleanup", id]) }
         )
     }
 

@@ -3,6 +3,9 @@ import copy
 import hashlib
 import json
 import pathlib
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -63,6 +66,23 @@ class FixtureControls(unittest.TestCase):
             lock.write_bytes(lock.read_bytes()+b'\n# unexpected mutation\n')
             with self.assertRaises(RuntimeError): unchanged(state)
         self.assertEqual(before,{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in example.iterdir() if p.is_file()})
+
+
+    def test_preexisting_linked_state_is_refused_without_touching_its_target(self):
+        driver=pathlib.Path(__file__).with_name('fixture.py').resolve()
+        example=driver.parents[3]/'Examples/IsolatedServices/api'
+        with tempfile.TemporaryDirectory() as directory:
+            home=pathlib.Path(directory); work=home/'work'; work.mkdir()
+            target=home/'unrelated.json'; original=b'{"keep":"unrelated bytes"}\n'; target.write_bytes(original)
+            state=work/'llb-state.json'; state.symlink_to(target)
+            env={**os.environ,'HOME':str(home)}
+            for command in (['prepare','e2e-llb-a1',str(example)],['cleanup','e2e-llb-a1']):
+                result=subprocess.run([sys.executable,'-I',str(driver),*command],cwd=work,env=env,
+                                      capture_output=True,timeout=5)
+                self.assertNotEqual(result.returncode,0)
+                self.assertEqual(target.read_bytes(),original)
+                self.assertTrue(state.is_symlink())
+            self.assertEqual(set(work.iterdir()),{state})
 
 
 if __name__ == '__main__': unittest.main()
