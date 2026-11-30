@@ -157,6 +157,17 @@ struct HTTPAppFixture: Sendable {
             try await scenario().run(filePath: filePath, function: function, line: line, body)
             return
         }
+        let local = try CLIAndAgentScenario(before: managedAgentVerification())
+        try await local.run(
+            authenticated: false,
+            filePath: filePath,
+            function: function,
+            line: line,
+            body
+        )
+    }
+
+    static func managedAgentVerification() throws -> CLIAndAgentScenario.Hook {
         try #require(
             !httpAppTestsEnabled && !CloudReferenceFixture.enabled
                 && !CloudReferenceFixture.lanEnabled
@@ -168,16 +179,9 @@ struct HTTPAppFixture: Sendable {
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
         let script = supportDirectory.appendingPathComponent("verify_managed_agent.py").path
-        let local = CLIAndAgentScenario(before: { cli, _ in
+        return { cli, _ in
             try await cli.sh("python3 -I \(quote(script)) \(quote(run)) \(quote(bin))")
-        })
-        try await local.run(
-            authenticated: false,
-            filePath: filePath,
-            function: function,
-            line: line,
-            body
-        )
+        }
     }
 
     static func withApp(
