@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import select
 import selectors
 import signal
@@ -18,6 +19,7 @@ out = base.parent
 model = "qwen2.5:0.5b"
 prompts = {
     "short": "In two short sentences explain why ice floats. Reply in prose without tools.",
+    "interactive": "In two short sentences explain why ice floats. Reply in prose without tools.",
     "cancel": "Explain how ice forms in twenty numbered paragraphs. Reply directly without tools.",
 }
 
@@ -300,17 +302,24 @@ def run(kind):
         version = api("version")
         save("version.json", version)
         assert version["version"] == "0.40.13"
-        turn(kind)
+        if kind == "interactive":
+            terminal = runpy.run_path(str(Path(__file__).with_name("interactive.py")))
+            terminal["run"](jail("client"), prompts[kind], Path(sys.argv[3]).parent, out, shutdown)
+        else:
+            turn(kind)
         (loaded,) = api("ps")["models"]
         save("loaded.json", loaded)
         assert loaded["size_vram"] == 0 and loaded["context_length"] == 32768
         assert loaded["name"] == model and loaded["digest"] == item["digest"]
         assert b"truncating input prompt" not in (out / "ollama.log").read_bytes().lower()
         # Wait only for delivery of already-generated packets.
-        events = [json.loads(row) for row in (out / (kind + ".stdout")).read_bytes().splitlines()]
-        received = "".join(e["text"] for e in events if e["type"] == "text")
-        (cli_usage,) = [e["usage"] for e in events if e["type"] == "usage"]
-        assert received.strip()
+        if kind != "interactive":
+            events = [
+                json.loads(row) for row in (out / (kind + ".stdout")).read_bytes().splitlines()
+            ]
+            received = "".join(e["text"] for e in events if e["type"] == "text")
+            (cli_usage,) = [e["usage"] for e in events if e["type"] == "usage"]
+            assert received.strip()
         deadline = time.monotonic() + 5
         while True:
             if capture.poll() is not None:
@@ -318,7 +327,12 @@ def run(kind):
             try:
                 candidate = read_wire(kind, max(0.001, deadline - time.monotonic()))
                 delivered = "".join(candidate["chunks"])
-                if kind == "cancel":
+                if kind == "interactive":
+                    terminal["verify_answer"](
+                        json.loads((out / "terminal.json").read_bytes()), candidate
+                    )
+                    matched = True
+                elif kind == "cancel":
                     matched = delivered.startswith(received)
                 else:
                     counts = candidate["usage"]

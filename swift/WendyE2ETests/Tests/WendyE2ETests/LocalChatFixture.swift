@@ -3,7 +3,7 @@ import Testing
 import WendyE2ETesting
 
 actor LocalChatFixture {
-    enum Turn: String { case short, cancel }
+    enum Turn: String { case short, cancel, interactive }
 
     static var enabled: Bool {
         ProcessInfo.processInfo.environment["WENDY_E2E_LOCAL_CHAT"] == "true"
@@ -58,7 +58,39 @@ actor LocalChatFixture {
             driver.path, action, directory.path, turn.rawValue, payload, bin + "/wendy",
             cli.env["GOCOVERDIR"] ?? "",
         ]
-        try await cli.sh("/bin/bash " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
+        let command = "/bin/bash " + args.map(LocalCLIAssertions.quote).joined(separator: " ")
+        if action == "run" && turn == .interactive {
+            let id = self.id
+            try await cli.pty(command) { result in
+                try result.requireSuccess()
+                // Linux script(1) can return zero even when its command failed.
+                try #require(result.stdout.contains("Completed interactive service " + id))
+                let raw = try Data(contentsOf: directory.appendingPathComponent("terminal.bin"))
+                try #require(
+                    !raw.isEmpty && result.stdout.contains(String(decoding: raw, as: UTF8.self))
+                )
+            }
+        } else {
+            try await cli.sh(command)
+        }
+    }
+
+    func interactiveTurn(
+        _ cli: WendyE2ESession
+    ) async throws -> (InteractiveChatTurn, LocalChatObservation.Wire) {
+        let path = try #require(ownedDirectory)
+        try await phase("run", cli, path)
+        let decoder = JSONDecoder()
+        return (
+            try decoder.decode(
+                InteractiveChatTurn.self,
+                from: Data(contentsOf: path.appendingPathComponent("terminal.json"))
+            ),
+            try decoder.decode(
+                LocalChatObservation.Wire.self,
+                from: Data(contentsOf: path.appendingPathComponent("wire.json"))
+            )
+        )
     }
 
     func run(_ cli: WendyE2ESession) async throws -> LocalChatObservation {

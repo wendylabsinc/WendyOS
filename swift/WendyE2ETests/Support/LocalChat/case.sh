@@ -11,7 +11,7 @@ native=$6
 support=$(cd "$(dirname "$0")" && pwd)
 nonce=${state##*/local-chat-}
 [[ "$nonce" =~ ^[a-f0-9-]{36}$ && "$state" == /*/local-chat-"$nonce" ]]
-[[ "$kind" == short || "$kind" == cancel ]]
+[[ "$kind" == short || "$kind" == cancel || "$kind" == interactive ]]
 [[ "$(id -u)" == 0 && "$(uname -m)" == aarch64 && "$(hostname)" == lima-e2e-coverage-runtime ]]
 . /etc/os-release
 [[ "$ID:$VERSION_ID" == ubuntu:24.04 ]]
@@ -66,13 +66,22 @@ prepare)
 run)
     unit_gone
     # The service manager bounds the entire process tree, including exceptional exits.
-    systemd-run --unit="$unit" --wait --pipe --collect --quiet --service-type=exec \
+    run_service() {
+        systemd-run --unit="$unit" --wait --pipe --collect --quiet --service-type=exec \
         -p CPUQuota=400% -p MemoryMax=8G -p MemorySwapMax=0 -p TasksMax=256 \
         -p RuntimeMaxSec=540 -p TimeoutStopSec=12 -p KillMode=control-group \
         /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
         unshare --net --mount --ipc --uts --propagation private --pid --fork --kill-child=KILL --mount-proc \
-        /bin/bash "$support/case.sh" isolated "$state" "$kind" "$packet" "$bin" "$native" \
-        > "$state/service.log" 2>&1 || { rc=$?; cat "$state/service.log" >&2; exit "$rc"; }
+        /bin/bash "$support/case.sh" isolated "$state" "$kind" "$packet" "$bin" "$native"
+    }
+    if [[ "$kind" == interactive ]]; then
+        [[ -t 0 && -t 1 ]]
+        stty -opost
+        run_service 2>&1 | tee "$state/service.log"
+        echo "Completed interactive service $nonce"
+    else
+        run_service > "$state/service.log" 2>&1 || { rc=$?; cat "$state/service.log" >&2; exit "$rc"; }
+    fi
     ;;
 isolated)
     [[ "$$" == 1 ]]
@@ -110,7 +119,7 @@ PY
     install -d -m 700 -o 45192 -g 45192 "$roles/client/tmp/coverage"
     ulimit -f 65536
     rc=0
-    python3 -IB "$support/observe.py" "$roles" "$kind" || rc=$?
+    python3 -IB "$support/observe.py" "$roles" "$kind" "$packet" || rc=$?
     echo "$rc" > "$state/observer.exit"
     sealed_model > "$state/sealed-model.after"
     cmp "$state/sealed-model.before" "$state/sealed-model.after"

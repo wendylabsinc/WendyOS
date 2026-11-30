@@ -138,10 +138,12 @@ else:
         "--no-memory",
         "--max-tokens",
         "256",
-        "--json",
-        "--prompt",
-        sys.argv[3],
     ]
+    if len(sys.argv) == 3:
+        assert all(os.isatty(fd) for fd in (0, 1, 2))
+        env.update(TERM="xterm-256color", COLORFGBG="15;0")
+    else:
+        args.extend(["--json", "--prompt", sys.argv[3]])
 print(
     "role-preflight "
     + json.dumps(

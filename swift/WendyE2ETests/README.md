@@ -416,9 +416,9 @@ locally built CLI and run `test_lan_no_cloud.py` with Python's unittest runner.
 It uses only synthetic credentials, an unreachable loopback Agent, and a local
 Cloud contact counter, including an unset-guard positive control.
 
-### Headless chat with local Ollama
+### Chat with local Ollama
 
-The two `wendy chat` cases exercise separate real CPU generations. One compares
+The two headless `wendy chat` cases exercise separate real CPU generations. One compares
 streamed text and usage to the model's HTTP/SSE response. The other sends SIGINT
 to the running Wendy process after its first nonblank text and checks partial
 usage, connection closure and the terminal cancellation event.
@@ -436,6 +436,15 @@ separate PID/mount namespaces and chroots, and share only the private loopback
 network. The harness retains raw PCAP, NDJSON, process exits and signals in each
 case's recording directory. Coverage mode exports the CLI's actual native files
 into that case's standard collector interval.
+
+The interactive case additionally requires `WENDY_E2E_LOCAL_CHAT_INTERACTIVE=true`
+and the pinned pyte 0.8.2 and wcwidth 0.2.13 wheels beside the CPU archive.
+The test operator uses these wheels to read the isolated terminal screen.
+It submits a prompt with Enter and compares a growing assistant reply and the
+completed reply with the real provider stream. After the UI returns to Ready,
+it types `/quit` and checks normal exit and termios restoration. The scenario
+PTY records the isolated terminal output. The observation directory retains
+the original terminal bytes, input timeline, three screen snapshots and PCAP.
 
 ## Test environment
 
