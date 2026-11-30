@@ -198,7 +198,8 @@ def main(target, peer, recording):
             def stopped(lines):
                 return {n: state for n, _, state in row_states(lines, target.name, peer.name)} == {
                     target.name: "○", peer.name: "●"}
-            t.until("stopped target and running peer", stopped)
+            # Allow the Agent's 10s TERM grace, 5s kill wait and the next inventory refresh.
+            t.until("stopped target and running peer", stopped, seconds=25)
             with socket.socket() as probe:
                 probe.settimeout(2)
                 require(probe.connect_ex(("127.0.0.1", target.port)) == errno.ECONNREFUSED, "target port still open")
