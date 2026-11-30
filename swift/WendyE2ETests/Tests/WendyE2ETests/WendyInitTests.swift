@@ -250,13 +250,62 @@ struct `'wendy init'` {
     }
 
     /**
-     Without enough flags for non-interactive creation, prompts for missing
-     project choices, validates answers, and writes the same project shape
-     as the non-interactive path.
+     In a manual WendyOS project, the terminal wizard asks for the missing
+     language and capability choices. Selecting Python, no extra capabilities,
+     and no ROS 2 produces a consistent manifest, runnable Python source, and
+     container entry point without launching an assistant or contacting a device.
      */
-    @Test(.disabled("INTERACTIVE: requires a PTY wizard harness for the project prompts."))
+    @Test(.enabled(if: WendyE2EMachine.cli.os != .windows, "Requires a POSIX PTY"))
     func `runs the interactive project wizard`() async throws {
-        // TODO: enable with a PTY-driven wizard harness.
+        try await ProjectAuthoringFixture.scenario(kind: "init").run(authenticated: false) {
+            cli,
+            _ in
+            let state = try await ProjectAuthoringFixture.state(cli)
+            _ = try await ProjectAuthoringFixture.terminal(
+                cli,
+                root: state.root,
+                name: "init",
+                arguments: [
+                    "init", "--here", "--app-id", state.appID, "--target", "wendyos", "--assistant",
+                    "skip", "--git-init", "no",
+                ],
+                steps: [
+                    .init("What language will you use?", send: "\r", also: ["Python", "Swift"]),
+                    .init("What does your app need access to?", send: "\r"),
+                    .init("Does your app use ROS 2", send: "n"),
+                    .init("Created pyproject.toml"),
+                ]
+            )
+            let observed = try await ProjectAuthoringFixture.observe(cli, root: state.root)
+            let expected: [String: Any] = [
+                "appId": state.appID, "version": "0.1.0", "platform": "linux", "language": "python",
+                "python": [:] as [String: String], "entitlements": [["type": "network"]],
+            ]
+            #expect(observed["manifest"] as? NSDictionary == expected as NSDictionary)
+            let package = state.appID.replacingOccurrences(of: "-", with: "_")
+            let source = try await LocalCLIAssertions.read(
+                cli,
+                path: state.root + "/project/\(package)/__init__.py"
+            )
+            #expect(source.contains("def main():"))
+            #expect(source.contains("Hello from \(state.appID)!"))
+            try await cli.sh(
+                "python3 -I \(LocalCLIAssertions.quote(state.root + "/project/\(package)/__init__.py"))"
+            ) { result in
+                #expect(result.status.isSuccess)
+                #expect(result.normalizedStdout == "Hello from \(state.appID)!\n")
+            }
+            let docker = try await LocalCLIAssertions.read(
+                cli,
+                path: state.root + "/project/Dockerfile"
+            )
+            #expect(docker.contains("\"--no-sync\", \"\(package)\""))
+            try await ProjectAuthoringFixture.inspectInFreshProcesses(
+                cli,
+                root: state.root,
+                expected: expected
+            )
+        }
     }
 
     /**

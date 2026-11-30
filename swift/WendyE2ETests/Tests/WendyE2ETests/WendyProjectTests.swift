@@ -1,0 +1,74 @@
+import Foundation
+import Testing
+import WendyE2ETesting
+
+@Suite
+struct `'wendy project'` {
+    /**
+     The terminal editor changes one selected service at a time. Discarding the
+     menu or declining the save confirmation preserves the original manifest
+     bytes. Reviewing and saving persistence for the API service changes only
+     that service, retaining its dependency, the database service, source files,
+     and manifest permissions. Fresh inspection and validation see the saved data.
+     */
+    @Test(.enabled(if: WendyE2EMachine.cli.os != .windows, "Requires a POSIX PTY"))
+    func `discards then reviews and saves a service capability interactively`() async throws {
+        try await ProjectAuthoringFixture.scenario(kind: "services").run(authenticated: false) {
+            cli,
+            _ in
+            let state = try await ProjectAuthoringFixture.state(cli)
+            let before = try await ProjectAuthoringFixture.observe(cli, root: state.root)
+            let original = try #require(before["manifest"] as? [String: Any])
+            let namespace = state.appID + "-data"
+            for ending in ["discard", "decline"] {
+                let transcript = try await ProjectAuthoringFixture.terminal(
+                    cli,
+                    root: state.root,
+                    name: ending,
+                    arguments: ["project"],
+                    steps: ProjectAuthoringFixture.storageSteps(
+                        namespace: namespace,
+                        ending: ending
+                    )
+                )
+                if ending == "decline" { #expect(transcript.contains("No changes saved.")) }
+                let unchanged = try await ProjectAuthoringFixture.observe(cli, root: state.root)
+                #expect(unchanged as NSDictionary == before as NSDictionary)
+                try await ProjectAuthoringFixture.inspectInFreshProcesses(
+                    cli,
+                    root: state.root,
+                    expected: original
+                )
+            }
+            _ = try await ProjectAuthoringFixture.terminal(
+                cli,
+                root: state.root,
+                name: "save",
+                arguments: ["project"],
+                steps: ProjectAuthoringFixture.storageSteps(namespace: namespace, ending: "save")
+            )
+            var expected = original
+            var services = try #require(expected["services"] as? [String: Any])
+            var api = try #require(services["api"] as? [String: Any])
+            api["entitlements"] = [
+                ["type": "persist", "name": namespace, "path": "/data/authoring"]
+            ]
+            services["api"] = api
+            expected["services"] = services
+            let saved = try await ProjectAuthoringFixture.observe(cli, root: state.root)
+            #expect(saved["manifest"] as? NSDictionary == expected as NSDictionary)
+            #expect(saved["mode"] as? Int == 0o640)
+            var filesBefore = try #require(before["files"] as? [String: String])
+            var filesAfter = try #require(saved["files"] as? [String: String])
+            filesBefore.removeValue(forKey: "wendy.json")
+            filesAfter.removeValue(forKey: "wendy.json")
+            #expect(filesAfter == filesBefore)
+            #expect(filesAfter.count == 4)
+            try await ProjectAuthoringFixture.inspectInFreshProcesses(
+                cli,
+                root: state.root,
+                expected: expected
+            )
+        }
+    }
+}

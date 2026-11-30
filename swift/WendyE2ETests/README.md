@@ -59,6 +59,32 @@ bash Scripts/E2ETest.sh \
 
 Repeat `--filter` to pass multiple test filters.
 
+The project-authoring journey has two local POSIX terminal specs: manual
+WendyOS initialization and service-scoped capability editing with discard,
+declined save, and confirmed save. Run just those with:
+
+```bash
+bash Scripts/E2ETest.sh --no-managed-agent --output-dir /path/to/evidence \
+  --filter "runs the interactive project wizard" \
+  --filter "discards then reviews and saves a service capability interactively"
+```
+
+They use isolated per-test homes and scenario-owned setup/cleanup. The editor
+copies the existing two-service Python fixture and verifies manifest bytes,
+service scope, source files, and permissions in fresh CLI processes. The init
+flow supplies the target explicitly and chooses the remaining options through
+the real wizard; it uses the manual scaffold without fetching a template catalog.
+Neither spec requires auth, a device, or a running Agent.
+
+The session's capture-only PTY method has no interactive input callback.
+`.github/ci-tests/project-authoring/pty_driver.py` supplies prompt-driven input
+with a 44-by-140 terminal, eight-second prompt bounds, and a forty-second child
+deadline. It retains the scenario environment (including coverage), records the
+actual exit, and terminates/reaps its own child on failure or cancellation.
+Scenario teardown verifies those receipts and removes its unique project tree.
+Its process controls run independently of product behavior with
+`python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
+
 The first-app Python scaffold checks (default parsed build settings and optional
 installation) require Python 3.11+ on the CLI machine. They check this prerequisite
 before scaffolding and report how to select a supported `python3` on `PATH`.
