@@ -7,6 +7,26 @@ struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     Runs a finite Dockerfile application attached to the local Docker target.
+     Its stdout and stderr retain their exact application lines and stream routing;
+     the inspected Wendy-managed container exits cleanly from the built ARM64 image.
+     Editing source and running again produces new output, image and container,
+     removes the previous owned container, and preserves the manifest, Dockerfile,
+     unrelated project content and a live HTTP sentinel's identity and process.
+     Requires the same private Linux daemon fixture as the direct LLB journey.
+     Natural completion is tested; provider cancellation has no cleanup guarantee.
+     */
+    @Test(.enabled(if: DockerTargetFixture.enabled, "Requires an isolated Linux Docker fixture"))
+    func `runs and replaces a finite app on the local Docker target`() async throws {
+        let fixture = DockerTargetFixture()
+        try await fixture.scenario.run(authenticated: false) { cli, _ in
+            try await fixture.run(cli, revision: "first")
+            try await fixture.editSource(cli)
+            try await fixture.run(cli, revision: "second")
+        }
+    }
+
+    /**
      A named persistent volume keeps the bytes written by the running app.
      Restarting the app and deploying a changed version each start a new
      process that reads the original record without receiving it again.

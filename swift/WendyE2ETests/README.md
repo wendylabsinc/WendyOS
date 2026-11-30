@@ -57,7 +57,7 @@ and the BuildKit digest in `.github/ci-tests/stagefile-llb/fixture.py`.
 Select only `builds and rebuilds a locked Stagefile through direct LLB`.
 It builds a standalone copy, checks the loaded ARM64 image and exact source,
 serves its real HTTP API, edits/rebuilds, and checks the new payload while the
-first image and an independent sentinel keep serving. Source/lock inputs stay
+first image and an independent sentinel keep serving. Stagefile, lock and manifest stay
 unchanged; teardown removes only its containers, tags, builder and volume.
 Container HTTP probes use loopback inside `--network none`; no host ports,
 auth or target Agent are required. A managed instrumented Agent may still be
@@ -65,6 +65,18 @@ started by the normal runner to retain the canonical coverage scope.
 Without the opt-in or on another platform these specs skip before setup.
 Offline fixture controls: `python3 ../.github/ci-tests/stagefile-llb/fixture_test.py`
 from `swift/`. Runtime packet preparation and actual Linux execution are separate.
+
+The local Docker-target journey reuses that same private daemon opt-in and
+pinned Python base (no additional supervisor or BuildKit container is created).
+Select only `runs and replaces a finite app on the local Docker target`.
+It executes `wendy run --device docker` twice, checking exact application output
+on each stream, clean finite exit, built image/source and container identities,
+replacement, unchanged project inputs and an unrelated live HTTP sentinel.
+Only natural completion is asserted; provider Ctrl-C/SIGTERM can leave apps running.
+The normal scenario after hook removes only the fixture's containers, images,
+project and private configuration. Offline controls:
+`python3 ../.github/ci-tests/docker-target/docker_target_test.py` from `swift/`.
+Compose remains a separate prerequisite-dependent case; this spec needs no plugin.
 
 ### Run a single test or suite
 
