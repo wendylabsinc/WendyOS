@@ -103,33 +103,34 @@ class Terminal:
             self.read(deadline)
         raise TimeoutError(f"waiting for {description}")
 
-    def quit(self):
+    def quit(self, keys):
+        action = "q" if keys == b"q" else repr(keys)
         if termios.tcgetattr(self.slave)[3] & termios.ICANON:
             raise RuntimeError("CLI never entered interactive terminal mode")
-        self.send(b"q")
+        self.send(keys)
         deadline = min(self.deadline, time.monotonic() + 5)
         while self.proc.poll() is None and time.monotonic() < deadline:
             self.read(deadline)
         if self.proc.poll() is None:
-            raise TimeoutError("CLI did not exit after q")
+            raise TimeoutError(f"CLI did not exit after {action}")
         restored = termios.tcgetattr(self.slave)
         if sys.platform == "darwin":
             # Darwin marks pending input for retyping on the raw-to-canonical
             # transition. PENDIN is kernel state, independent of the CLI modes.
             restored[3] = (restored[3] & ~termios.PENDIN) | (self.original[3] & termios.PENDIN)
         if self.proc.poll() != 0 or restored != self.original:
-            raise RuntimeError(f"q exit {self.proc.returncode}, termios before {self.original}, after {restored}")
+            raise RuntimeError(f"{action} exit {self.proc.returncode}, termios before {self.original}, after {restored}")
         try:
             os.killpg(self.proc.pid, 0)
         except ProcessLookupError:
             self.drain(deadline)
-            self.phase(f"q restored termios and reaped process group {self.proc.pid}")
+            self.phase(f"{action} restored termios and reaped process group {self.proc.pid}")
             return
         raise RuntimeError("PTY group survived successful CLI exit")
 
 
 @contextmanager
-def terminal(command, env, transcript):
+def terminal(command, env, transcript, *, exit_keys=b"q"):
     master, slave = pty.openpty()
     try:
         with transcript.open("xb", buffering=0) as raw:
@@ -137,7 +138,7 @@ def terminal(command, env, transcript):
             try:
                 with owned_process(command, terminal=slave, env=env) as term.proc:
                     yield term
-                    term.quit()
+                    term.quit(exit_keys)
             except BaseException as error:
                 term.phase(f"failure: {error}")
                 # The assertion already failed. Preserve its cause and capture
