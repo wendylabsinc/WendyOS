@@ -347,6 +347,25 @@ entrypoint and packaged source. The scenario after hook removes its own tags,
 inspection containers, builder, cache volume and temporary project and verifies
 that pre-existing image tags still point to the original image IDs.
 
+### Redeploy the Stagefile tutorial after a source edit
+
+Run the selected `wendy run` case with `WENDY_E2E_NATIVE_LAYER_DOCKER_ROOT`
+set to the isolated guest daemon’s exact Docker data root. Use a local Linux
+ARM64 CLI and managed Agent, serial per-test isolation, and the loopback Agent
+at `127.0.0.1:50051`. The controller needs Docker/Buildx and public registry,
+Python package and template access. Start its private containerd process with
+umask 0022 inside the 0700 workspace. The example uses guest port 8000.
+
+One scenario deploys a unique copy of `Examples/StagefileGettingStarted`,
+edits its HTTP message, then adds the tutorial’s Stagefile environment setting.
+The first deployment must establish an eligible native OCI layout. A missing
+warm layout is reported as a fixture prerequisite failure. The case verifies
+the native diagnostic, retained dependency layers, changed source and image
+identity, actual HTTP and health responses, and a normal rebuild for the
+recipe edit. An independently deployed peer keeps serving its original
+response. Teardown owns both app names, their project directories and the
+private cache, tags and builders.
+
 ### Run the HTTP app lifecycle specs
 
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures

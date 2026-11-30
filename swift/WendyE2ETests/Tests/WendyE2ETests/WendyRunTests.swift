@@ -303,6 +303,23 @@ struct `'wendy run'` {
     }
 
     /**
+     A source-only edit to the Stagefile tutorial app rebuilds the app layer
+     natively and serves the new message with the original dependency layers.
+     Changing the recipe environment requires the image builder again.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `redeploys a source edit using the warm Stagefile app layer`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in try await fixture.prepareNativeLayers(cli, agent: agent) },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli)
+        }
+    }
+
+    /**
      `--deploy` creates or updates the container on the target device and
      leaves it stopped. The command exits successfully after deployment and
      prints no live log stream.

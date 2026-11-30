@@ -1,0 +1,137 @@
+import Foundation
+import Testing
+import WendyE2ETesting
+
+extension SourceBuildFixture {
+    static let nativeDockerRoot = ProcessInfo.processInfo.environment[
+        "WENDY_E2E_NATIVE_LAYER_DOCKER_ROOT"
+    ]
+    .flatMap { $0.isEmpty ? nil : $0 }
+
+    private static let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+
+    func prepareNativeLayers(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
+        let root = try #require(Self.nativeDockerRoot)
+        try await StagefileBuildFixture.requirePrivateDocker(cli, root: root)
+        for key in ["WENDY_NATIVE_LAYERS", "WENDY_CHUNK_EXPORT", "WENDY_BUILDX_BUILDER"] {
+            try #require((ProcessInfo.processInfo.environment[key] ?? "").isEmpty, "Unset \(key)")
+        }
+        try await prepare(cli, agent: agent)
+        try await createProjectDirectories(cli)
+        let example = Self.repository.appendingPathComponent("Examples/StagefileGettingStarted")
+        let copy = try await FirstAppFixture.python(
+            cli,
+            """
+            import json, pathlib, shutil, sys
+            source, destination = map(pathlib.Path, sys.argv[1:])
+            for name in ('app.py', 'requirements.txt', 'build.stagefile.yaml', 'build.stagefile.lock.yaml'):
+                shutil.copy(source / name, destination / name)
+            manifest = json.loads((source / 'wendy.json').read_bytes())
+            assert manifest['appId'] == 'sh.wendy.examples.stagefile-getting-started'
+            manifest['appId'] = destination.name
+            (destination / 'wendy.json').write_text(json.dumps(manifest))
+            """,
+            arguments: [example.path, id]
+        )
+        try copy.requireSuccess()
+        try await FirstAppFixture.validate(cli, path: id + "/wendy.json")
+    }
+
+    func exerciseNativeLayers(_ cli: WendyE2ESession) async throws {
+        let peer = try await startPeer(cli)
+        let cold = try await observeDeployment(cli, phase: .initial)
+        try await replaceOnce(
+            cli,
+            file: "app.py",
+            original: "Hello from Stagefile",
+            replacement: "Hello after an edit"
+        )
+        let warm = try await observeDeployment(cli, phase: .source)
+        let original = try #require(cold.layout)
+        let edited = try #require(warm.layout)
+        try #require(
+            original.depsHash == edited.depsHash && original.dependencies == edited.dependencies
+        )
+        try #require(original.appLayer != edited.appLayer && original.manifest != edited.manifest)
+        try #require(warm.payload != cold.payload && warm.deviceManifest != cold.deviceManifest)
+        try await requirePeer(cli, processID: peer)
+
+        let env = "    env:\n"
+        try await replaceOnce(
+            cli,
+            file: "build.stagefile.yaml",
+            original: env,
+            replacement: env + "      LESSON_REVISION: \"2\"\n"
+        )
+        let rebuilt = try await observeDeployment(cli, phase: .recipe)
+        try #require(
+            rebuilt.payload == warm.payload && rebuilt.deviceManifest != warm.deviceManifest
+        )
+        try await requirePeer(cli, processID: peer)
+    }
+
+    private func replaceOnce(
+        _ cli: WendyE2ESession,
+        file: String,
+        original: String,
+        replacement: String
+    ) async throws {
+        let path = id + "/" + file
+        let input = try await LocalCLIAssertions.read(cli, path: path)
+        try #require(input.components(separatedBy: original).count == 2)
+        try await LocalCLIAssertions.write(
+            cli,
+            path: path,
+            text: input.replacingOccurrences(of: original, with: replacement)
+        )
+    }
+
+    private enum Phase: String { case initial, source, recipe }
+
+    private struct Snapshot: Decodable {
+        let deviceManifest, payload: String
+        let layout: Layout?
+    }
+
+    private struct Layout: Decodable {
+        let manifest, depsHash, appLayer: String
+        let dependencies: [String]
+    }
+
+    private func observeDeployment(_ cli: WendyE2ESession, phase: Phase) async throws -> Snapshot {
+        let (url, log) = try await runReady(cli, app: id, port: port)
+        let native = "App layer(s) rebuilt natively (deps unchanged; container builder skipped)"
+        try #require(log.contains(native) == (phase == .source))
+        try #require(
+            log.contains("Building image (OCI layout) for linux/arm64") == (phase != .source)
+        )
+        let message = phase == .initial ? "Hello from Stagefile" : "Hello after an edit"
+        for (path, body) in [
+            ("/", "{\"message\":\"\(message)\"}\n"), ("/health", "{\"status\":\"ok\"}\n"),
+        ] {
+            try await cli.sh(
+                "curl --silent --show-error --fail --noproxy '*' --max-time 4 \(LocalCLIAssertions.quote(url + path))"
+            ) { result in
+                try result.requireSuccess()
+                try #require(result.stdout.utf8.elementsEqual(body.utf8))
+            }
+        }
+        let apps = try await inventory(cli).filter { $0.name == id }
+        try #require(
+            apps.count == 1 && apps[0].version == "1.0.0" && apps[0].runningState == "RUNNING"
+                && apps[0].httpPort == port
+        )
+        let identity = try await process(cli, app: id, port: port)
+        let script = Self.repository.appendingPathComponent(
+            "swift/Scripts/E2ENativeLayerSnapshot.py"
+        )
+        return try await cli.sh(
+            "python3 -I \(LocalCLIAssertions.quote(script.path)) \(id) \(phase.rawValue) \(LocalCLIAssertions.quote(identity))"
+        ) { result in
+            try result.requireSuccess()
+            return try JSONDecoder().decode(Snapshot.self, from: Data(result.stdout.utf8))
+        }
+    }
+}

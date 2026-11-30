@@ -7,9 +7,18 @@ actor SourceBuildFixture {
 
     // The after hook also runs if before throws. Arm teardown only after all collision checks pass.
     private var initialInventory: [HTTPAppFixture.App]?
-    private let id = "e2e-src-" + UUID().uuidString.lowercased()
+    let id = "e2e-src-" + UUID().uuidString.lowercased()
     private let device = "127.0.0.1:50051"
-    private let port = Int.random(in: 20000...29999)
+    let port: Int
+    private var projectDirectories: [String] = []
+
+    enum Project { case pythonTemplate, stagefileTutorial }
+    private let project: Project
+
+    init(project: Project = .pythonTemplate) {
+        self.project = project
+        self.port = project == .stagefileTutorial ? 8000 : Int.random(in: 20000...29999)
+    }
     private let controlPort = Int.random(in: 30000...39999)
     private var control: String { id + "-peer" }
     private var command: String {
@@ -47,17 +56,39 @@ actor SourceBuildFixture {
     }
 
     func exercise(_ cli: WendyE2ESession) async throws {
-        let before = try #require(initialInventory)
+        try #require(initialInventory != nil)
         try await scaffold(cli, app: id, port: port)
-        try await scaffold(cli, app: control, port: controlPort)
-        try await edit(cli, app: control, message: control)
+        try await preparePeer(cli)
         let original = try await deploy(cli, app: id, port: port, message: "hello-world")
         let peer = try await deploy(cli, app: control, port: controlPort, message: control)
 
         try await edit(cli, app: id, message: "edited-\(id)")
         let edited = try await deploy(cli, app: id, port: port, message: "edited-\(id)")
         try #require(original != edited, "Redeploy must replace the running project")
-        try #require(try await process(cli, app: control, port: controlPort) == peer)
+        try await requirePeer(cli, processID: peer)
+    }
+
+    private func preparePeer(_ cli: WendyE2ESession) async throws {
+        try await scaffold(cli, app: control, port: controlPort)
+        try await edit(cli, app: control, message: control)
+    }
+
+    func startPeer(_ cli: WendyE2ESession) async throws -> String {
+        try #require(initialInventory != nil)
+        try await preparePeer(cli)
+        return try await deploy(cli, app: control, port: controlPort, message: control)
+    }
+
+    func createProjectDirectories(_ cli: WendyE2ESession) async throws {
+        for directory in [id, control] {
+            try await cli.sh("mkdir \(directory)")
+            projectDirectories.append(directory)
+        }
+    }
+
+    func requirePeer(_ cli: WendyE2ESession, processID: String) async throws {
+        let before = try #require(initialInventory)
+        try #require(try await process(cli, app: control, port: controlPort) == processID)
         try await response(cli, url: "http://127.0.0.1:\(controlPort)", message: control)
         let unrelated = try await inventory(cli).filter { $0.name != id && $0.name != control }
         try #require(unrelated == before)
@@ -86,6 +117,14 @@ actor SourceBuildFixture {
                 failures.append("Expected original app inventory \(before), found \(remaining)")
             }
         } catch { failures.append("Reading final app inventory failed: \(error)") }
+
+        for directory in projectDirectories {
+            do {
+                try await cli.sh(
+                    "rm -rf -- \(directory) && test ! -e \(directory) && test ! -L \(directory)"
+                )
+            } catch { failures.append("Removing owned project \(directory): \(error)") }
+        }
 
         // Record cleanup diagnostics even when scenario.run rethrows an earlier body error.
         try #require(failures.isEmpty, "\(failures.joined(separator: "\n"))")
@@ -138,15 +177,27 @@ actor SourceBuildFixture {
         port: Int,
         message: String
     ) async throws -> String {
-        let outcome = try await cli.sh(
+        let (url, _) = try await runReady(cli, app: app, port: port)
+        try await response(cli, url: url, message: message)
+        let matches = try await inventory(cli).filter { $0.name == app }
+        try #require(
+            matches.count == 1 && matches[0].runningState == "RUNNING"
+                && matches[0].version == "0.1.0"
+        )
+        return try await process(cli, app: app, port: port)
+    }
+
+    func runReady(_ cli: WendyE2ESession, app: String, port: Int) async throws -> (String, String) {
+        let (outcome, log) = try await cli.sh(
             "\(command) run --prefix \(app) --device \(device) --builder docker --skip-cloud-registration "
                 + "--detach --wait-ready --no-restart --json </dev/null"
         ) { result in
             try result.requireSuccess()
-            return try JSONDecoder().decode(
+            let outcome = try JSONDecoder().decode(
                 HTTPAppFixture.RunResult.self,
                 from: Data(result.stdout.utf8)
             )
+            return (outcome, result.stderr)
         }
         try #require(outcome.app == app && outcome.device == "127.0.0.1")
         try #require(outcome.status == "ready" && outcome.readiness == "passed")
@@ -160,13 +211,7 @@ actor SourceBuildFixture {
             return try JSONDecoder().decode([Interface].self, from: Data(result.stdout.utf8))
         }
         try #require(addresses.flatMap(\.addr_info).contains { $0.local == host })
-        try await response(cli, url: url, message: message)
-        let matches = try await inventory(cli).filter { $0.name == app }
-        try #require(
-            matches.count == 1 && matches[0].runningState == "RUNNING"
-                && matches[0].version == "0.1.0"
-        )
-        return try await process(cli, app: app, port: port)
+        return (url, log)
     }
 
     private struct Interface: Decodable {
@@ -184,7 +229,7 @@ actor SourceBuildFixture {
         try #require(result == ["message": message])
     }
 
-    private func process(_ cli: WendyE2ESession, app: String, port: Int) async throws -> String {
+    func process(_ cli: WendyE2ESession, app: String, port: Int) async throws -> String {
         // Bind the served payload to this exact containerd task and to the rendered source bytes.
         try await cli.sh(
             """
@@ -201,7 +246,7 @@ actor SourceBuildFixture {
         }
     }
 
-    private func inventory(_ cli: WendyE2ESession) async throws -> [HTTPAppFixture.App] {
+    func inventory(_ cli: WendyE2ESession) async throws -> [HTTPAppFixture.App] {
         try await cli.sh("\(command) --json --device \(device) device apps list") { result in
             try result.requireSuccess()
             return try JSONDecoder().decode(
@@ -216,10 +261,12 @@ actor SourceBuildFixture {
         let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Scripts/E2ESourceBuildResources.py")
-        let arguments = [
-            script.path, id, control, cleanup ? "cleanup" : "preflight", String(port),
-            String(controlPort),
-        ]
+        let variant = project == .stagefileTutorial ? ["native-layers"] : []
+        let arguments =
+            [script.path] + variant + [
+                id, control, cleanup ? "cleanup" : "preflight", String(port),
+                String(controlPort),
+            ]
         try await cli.sh(
             "python3 " + arguments.map(LocalCLIAssertions.quote).joined(separator: " ")
         ) { result in
