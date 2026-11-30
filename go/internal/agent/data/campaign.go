@@ -68,8 +68,10 @@ type SourceCapture struct {
 	Fragment string `json:"fragment,omitempty" yaml:"fragment,omitempty"`
 	// MaxResolution caps camera capture as WxH, for example 1280x720 (camera sources only).
 	MaxResolution string `json:"max_resolution,omitempty" yaml:"max_resolution,omitempty"`
-	// Store is what the episode keeps of a camera's continuous recording: video
-	// (default), frames, or both (camera sources only, not snapshot mode).
+	// Store is what the episode keeps of a source's continuous recording. Of a
+	// camera: video (default), frames, or both (not snapshot mode). Of a sensor
+	// (a ros2 source): data (default, its readings as they are), picture (a
+	// video rendered from them, instead), or both.
 	Store string `json:"store,omitempty" yaml:"store,omitempty"`
 	// Preset is how fast the software encoder works for the video this source
 	// stores, one of appconfig.EncodePresets (camera sources that store
@@ -84,7 +86,27 @@ const (
 	CaptureStoreBoth   = "both"
 )
 
+// What a sensor source's episode keeps: its readings as they are, a picture
+// rendered from them, or (CaptureStoreBoth) the two.
+const (
+	CaptureStoreData    = "data"
+	CaptureStorePicture = "picture"
+)
+
 var validCaptureStores = []string{CaptureStoreVideo, CaptureStoreFrames, CaptureStoreBoth}
+
+var validSensorCaptureStores = []string{CaptureStoreData, CaptureStorePicture, CaptureStoreBoth}
+
+// StoresData reports whether a sensor source's readings are kept as they are.
+func (sc *SourceCapture) StoresData() bool {
+	return sc == nil || sc.Store != CaptureStorePicture
+}
+
+// StoresPicture reports whether a sensor source's readings are also rendered
+// and kept as video. Nothing is rendered unless a source asks.
+func (sc *SourceCapture) StoresPicture() bool {
+	return sc != nil && (sc.Store == CaptureStorePicture || sc.Store == CaptureStoreBoth)
+}
 
 func (sc *SourceCapture) StoresVideo() bool {
 	return sc == nil || sc.Store != CaptureStoreFrames
@@ -886,6 +908,9 @@ func (m *Manager) resolveCampaignSources(campaign Campaign, degradeROS2 bool) ([
 			}
 			for _, id := range ids {
 				selected[id] = true
+				if requested.Capture != nil {
+					captures[id] = requested.Capture
+				}
 			}
 		case requested.Camera != "":
 			cameras, err := camerasNamedBy(all, requested.Camera)
@@ -1502,9 +1527,16 @@ func validateSourceCapture(source CampaignSource) error {
 			return err
 		}
 	}
-	if capture.Store != "" {
+	if capture.Store != "" && source.ROS2 != "" {
+		if !slices.Contains(validSensorCaptureStores, capture.Store) {
+			return fmt.Errorf("store on a sensor source must be one of %s; %s and %s apply only to camera sources", strings.Join(validSensorCaptureStores, ", "), CaptureStoreVideo, CaptureStoreFrames)
+		}
+	} else if capture.Store != "" {
 		if source.Camera == "" {
-			return errors.New("store applies only to camera sources")
+			return errors.New("store applies only to camera and sensor sources")
+		}
+		if capture.Store == CaptureStoreData || capture.Store == CaptureStorePicture {
+			return fmt.Errorf("store: %s applies only to sensor sources; a camera stores one of %s", capture.Store, strings.Join(validCaptureStores, ", "))
 		}
 		if mode == "snapshot" {
 			return errors.New("store applies only to continuous capture; snapshot mode always stores single frames")

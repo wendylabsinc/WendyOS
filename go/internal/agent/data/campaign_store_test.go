@@ -74,7 +74,6 @@ func TestCaptureStoreRejectsUnknownValue(t *testing.T) {
 func TestCaptureStoreRejectedOnNonCameraSources(t *testing.T) {
 	for name, source := range map[string]string{
 		"audio":     "audio: C920\n    capture: {store: frames}",
-		"ros2":      "ros2: /lidar/points\n    capture: {store: both}",
 		"telemetry": "telemetry: true\n    capture: {store: video}",
 	} {
 		_, err := ParseCampaign(minimalCampaign(1, source, "wifi"))
@@ -82,8 +81,62 @@ func TestCaptureStoreRejectedOnNonCameraSources(t *testing.T) {
 			t.Errorf("store on a %s source was accepted", name)
 			continue
 		}
-		if want := "sources[0].capture: store applies only to camera sources"; err.Error() != want {
+		if want := "sources[0].capture: store applies only to camera and sensor sources"; err.Error() != want {
 			t.Errorf("%s: error %q, want %q", name, err, want)
+		}
+	}
+}
+
+func sensorStoreCampaign(capture string) []byte {
+	source := "ros2: sensorlink:domain-0:/sensorlink/porch/thermal"
+	if capture != "" {
+		source += "\n    capture: {" + capture + "}"
+	}
+	return minimalCampaign(1, source, "wifi")
+}
+
+// A sensor's readings are recorded as they are unless its source asks for a
+// picture of them.
+func TestSensorStoreDefaultsToDataAndAcceptsPictureAndBoth(t *testing.T) {
+	for capture, want := range map[string]struct{ data, picture bool }{
+		"":               {data: true},
+		"store: data":    {data: true},
+		"store: picture": {picture: true},
+		"store: both":    {data: true, picture: true},
+	} {
+		campaign, err := ParseCampaign(sensorStoreCampaign(capture))
+		if err != nil {
+			t.Errorf("%q was rejected: %v", capture, err)
+			continue
+		}
+		got := campaign.Sources[0].Capture
+		if got.StoresData() != want.data || got.StoresPicture() != want.picture {
+			t.Errorf("%q stores data=%v picture=%v, want data=%v picture=%v", capture, got.StoresData(), got.StoresPicture(), want.data, want.picture)
+		}
+	}
+}
+
+func TestSensorStoreRejectsCameraValuesAndCamerasRejectSensorValues(t *testing.T) {
+	for _, store := range []string{CaptureStoreVideo, CaptureStoreFrames} {
+		_, err := ParseCampaign(sensorStoreCampaign("store: " + store))
+		if want := "sources[0].capture: store on a sensor source must be one of data, picture, both; video and frames apply only to camera sources"; err == nil || err.Error() != want {
+			t.Errorf("store: %s on a sensor source: error %v, want %q", store, err, want)
+		}
+	}
+	for _, store := range []string{CaptureStoreData, CaptureStorePicture} {
+		_, err := ParseCampaign(cameraStoreCampaign("store: " + store))
+		if want := "sources[0].capture: store: " + store + " applies only to sensor sources; a camera stores one of video, frames, both"; err == nil || err.Error() != want {
+			t.Errorf("store: %s on a camera: error %v, want %q", store, err, want)
+		}
+	}
+	// A camera's own values mean what they meant.
+	for store, want := range map[string]struct{ video, frames bool }{"": {video: true}, "store: video": {video: true}, "store: frames": {frames: true}, "store: both": {video: true, frames: true}} {
+		campaign, err := ParseCampaign(cameraStoreCampaign(store))
+		if err != nil {
+			t.Fatalf("camera %q was rejected: %v", store, err)
+		}
+		if got := campaign.Sources[0].Capture; got.StoresVideo() != want.video || got.StoresFrames() != want.frames {
+			t.Errorf("camera %q stores video=%v frames=%v", store, got.StoresVideo(), got.StoresFrames())
 		}
 	}
 }
