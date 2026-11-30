@@ -50,17 +50,45 @@ enum MCPJourneyFixture {
         return try FirstAppFixture.object(result.stdout)
     }
 
+    private static func prepareValidProject(_ cli: WendyE2ESession) async throws -> String {
+        let app = "e2e-mcp-" + UUID().uuidString.lowercased()
+        try await cli.sh(
+            """
+            set -eu
+            mkdir valid
+            printf '%s' '{"appId":"\(app)","version":"1.0.0","platform":"linux"}' > valid/wendy.json
+            printf '%s\\n' 'FROM scratch' > valid/Dockerfile
+            """
+        )
+        return app
+    }
+
+    static func validatePlatform(_ cli: WendyE2ESession, device: String) async throws {
+        try await requireManagedListener(cli, device: device)
+        let app = try await prepareValidProject(cli)
+        let valid = try await exchange(
+            cli,
+            """
+            with session() as call:
+                call('device_connect', {'device': sys.argv[1]})
+                valid = call('project_validate', {'project_path': 'valid'})
+                call('device_disconnect')
+            print(json.dumps(valid))
+            """,
+            arguments: [device]
+        )
+        #expect(valid["app_id"] as? String == app)
+        #expect(valid["valid"] as? Bool == true, "\(valid)")
+    }
+
     static func validate(_ cli: WendyE2ESession, device: String) async throws {
         try await requireManagedListener(cli, device: device)
-        let app = "e2e-mcp-" + UUID().uuidString.lowercased()
+        let app = try await prepareValidProject(cli)
         let cwd = try #require(cli.workingDirectory)
         try await cli.sh(
             """
             set -eu
-            mkdir valid invalid
-            printf '%s' '{"appId":"\(app)","version":"1.0.0","platform":"linux"}' > valid/wendy.json
-            printf '%s\\n' 'FROM scratch' > valid/Dockerfile
-            cp valid/wendy.json invalid/
+            cp -R valid invalid
             printf '%s\\n' 'NOT_AN_INSTRUCTION image' > invalid/Dockerfile
             """
         )
@@ -79,8 +107,8 @@ enum MCPJourneyFixture {
                 results = dict(initial=call('wendy_status'),
                                connect=call('device_connect', {'device': device}),
                                active=call('wendy_status'), info=call('device_info'),
-                               valid=call('project_validate', {'project_path': 'valid'}),
-                               invalid=call('project_validate', {'project_path': 'invalid'}),
+                               valid=call('project_validate', {'project_path': 'valid', 'check_device': False}),
+                               invalid=call('project_validate', {'project_path': 'invalid', 'check_device': False}),
                                disconnect=call('device_disconnect'), final=call('wendy_status'),
                                after=call('device_info', error='NOT_CONNECTED'))
             print(json.dumps(results))
@@ -108,6 +136,8 @@ enum MCPJourneyFixture {
         #expect(valid["valid"] as? Bool == true, "\(valid)")
         #expect(valid["app_id"] as? String == app)
         #expect(valid["build_type"] as? String == "docker")
+        let compatibility = try #require(valid["compatibility"] as? [String: Any])
+        #expect(compatibility["status"] as? String == "unknown")
         let builds = try #require(valid["builds"] as? [[String: String]])
         #expect(builds == [["type": "docker", "file": cwd + "/valid/Dockerfile"]])
         let invalid = try #require(replies["invalid"] as? [String: Any])
@@ -150,13 +180,16 @@ extension MCPJourneyFixture {
                     "\(fixture.command) device apps remove \(fixture.app) --force --cleanup"
                 )
             }
+        } catch { Issue.record("Removing \(fixture.app) failed: \(error)") }
+        do {
             try await runtimeResources(cli, fixture, clean: true)
+        } catch {
+            Issue.record("Cleaning up the builder and images for \(fixture.app) failed: \(error)")
+        }
+        do {
             let after = try await fixture.inventory(cli)
             #expect(after.sorted { $0.name < $1.name } == before.sorted { $0.name < $1.name })
-        } catch {
-            Issue.record("MCP deployment cleanup failed for \(fixture.app): \(error)")
-            failure = failure ?? error
-        }
+        } catch { Issue.record("Final inventory after \(fixture.app) failed: \(error)") }
         if let failure { throw failure }
     }
 
@@ -203,10 +236,12 @@ extension MCPJourneyFixture {
                 inspect = call('app_inspect', {'app_name': app, 'project_path': app,
                                                'fields': ['state', 'readiness']})
                 missing = call('app_inspect', {'app_name': app + '-absent'}, error='NOT_FOUND')
-                logs = call('telemetry_logs', {'app_name': app, 'service_name': app, 'min_severity': 17})
+                query = {'app_name': app, 'service_name': app}
+                all_logs = call('telemetry_logs', query)['logs']
+                logs = call('telemetry_logs', {**query, 'min_severity': 17})
                 call('device_disconnect')
             print(json.dumps(dict(run=run, payload=payload, inventory=inventory, success=success,
-                                  failure=failure, inspect=inspect, missing=missing, logs=logs['logs'])))
+                                  failure=failure, inspect=inspect, missing=missing, all_logs=all_logs, logs=logs['logs'])))
             """,
             arguments: [device, app, String(fixture.port)]
         )
@@ -250,13 +285,27 @@ extension MCPJourneyFixture {
         #expect(checks[0]["status"] as? String == "passed")
         let logs = try #require(replies["logs"] as? [[String: Any]])
         let marker = "app=\(app) instance=\(instance) version=1.0.0 request=\(request)"
-        #expect(logs.contains { $0["body"] as? String == "ERROR e2e stderr " + marker })
+        let unfiltered = try #require(replies["all_logs"] as? [[String: Any]])
+        #expect(
+            unfiltered.contains {
+                $0["body"] as? String == "INFO e2e stdout " + marker + "\n"
+                    && $0["severityText"] as? String == "INFO"
+                    && ($0["attributes"] as? [String: String])?["stream"] == "stdout"
+                    && ($0["resource"] as? [String: Any])?["service.name"] as? String == app
+            }
+        )
+        #expect(
+            logs.contains {
+                $0["body"] as? String == "ERROR e2e stderr " + marker + "\n"
+                    && ($0["attributes"] as? [String: String])?["stream"] == "stderr"
+            }
+        )
         for row in logs {
             let resource = try #require(row["resource"] as? [String: Any])
             #expect(resource["service.name"] as? String == app)
             let severity = try #require(row["severityText"] as? String)
             #expect(severity.hasPrefix("ERROR") || severity.hasPrefix("FATAL"))
-            #expect(row["body"] as? String != "INFO e2e stdout " + marker)
+            #expect((row["body"] as? String)?.contains("INFO e2e stdout " + marker) == false)
         }
     }
 
@@ -273,6 +322,7 @@ extension MCPJourneyFixture {
             app, port, clean = sys.argv[1:]
             def lines(*command):
                 return subprocess.check_output(command, text=True).splitlines()
+            errors = []
             for listing, removal, matches in [
                 (['docker','buildx','ls','--format','{{.Name}}'], ['docker','buildx','rm'],
                  lambda ref: ref in (app, app + '-oci', app + '-mtls')),
@@ -281,10 +331,17 @@ extension MCPJourneyFixture {
                 (['ctr','-n','default','images','ls','-q'], ['ctr','-n','default','images','rm'],
                  lambda ref: ref.rsplit('/', 1)[-1] == app + ':latest'),
             ]:
-                if clean == 'true':
-                    for ref in filter(matches, lines(*listing)):
-                        subprocess.run([*removal, ref], check=True)
-                assert not any(map(matches, lines(*listing))), (app, listing)
+                try:
+                    if clean == 'true':
+                        for ref in filter(matches, lines(*listing)):
+                            if subprocess.run([*removal, ref]).returncode:
+                                errors.append(f'could not remove {ref}')
+                    if any(map(matches, lines(*listing))):
+                        errors.append(f'{app} still present in {listing}')
+                except subprocess.CalledProcessError as error:
+                    errors.append(str(error))
+            if errors:
+                sys.exit('; '.join(errors))
             assert app not in lines('ctr', '-n', 'default', 'containers', 'ls', '-q')
             with socket.socket() as sock:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

@@ -81,13 +81,24 @@ struct `'wendy mcp serve'` {
 
     /**
      Connects a signed-out MCP client to the managed Linux Agent, reads its identity,
-     and checks a Dockerfile project before deployment. Invalid build instructions
+     and validates its project's build inputs with device checks disabled. Invalid instructions
      identify the faulty input. Disconnecting clears the target for subsequent calls.
      */
     @Test(.enabled(if: MCPJourneyFixture.managedLoopback))
     func `validates a project on a signed-out loopback connection`() async throws {
         try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
             try await MCPJourneyFixture.validate(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
+     A Linux Dockerfile project is compatible with a connected Ubuntu Linux Agent
+     of the same architecture when project validation checks the device.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.managedLoopback))
+    func `accepts a Linux project on the connected Linux Agent`() async throws {
+        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await MCPJourneyFixture.validatePlatform(cli, device: agent.machine.address)
         }
     }
 

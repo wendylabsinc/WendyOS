@@ -37,6 +37,13 @@ def session(builder=None):
         child.stdin.write(json.dumps({'jsonrpc': '2.0', **message}) + '\n')
         child.stdin.flush()
 
+    def replies():
+        # Tool envelopes include a JSON text fallback alongside the structured result.
+        while line := child.stdout.readline(2 * 1024 * 1024):
+            if not line.endswith('\n'):
+                raise ValueError('incomplete or oversized MCP stdout frame')
+            yield json.loads(line)
+
     def notification(reply):
         return (reply.get('jsonrpc') == '2.0' and 'id' not in reply
                 and isinstance(reply.get('method'), str)
@@ -47,11 +54,10 @@ def session(builder=None):
         request_id += 1
         with deadline(timeout, f'{method} {params} (id {request_id})'):
             send({'id': request_id, 'method': method, 'params': params})
-            for line in child.stdout:
-                reply = json.loads(line)
+            for reply in replies():
                 if notification(reply):
                     continue
-                if (reply.get('jsonrpc') != '2.0' or reply.get('id') != request_id
+                if (reply.get('jsonrpc') != '2.0' or type(reply.get('id')) is not int or reply['id'] != request_id
                         or 'error' in reply or 'result' not in reply):
                     raise ValueError(f'unexpected response to {method} (id {request_id}): {reply}')
                 return reply['result']
@@ -76,14 +82,19 @@ def session(builder=None):
         yield call
         with deadline(8, 'shutdown after stdin EOF'):
             child.stdin.close()
-            for line in child.stdout:
-                if not notification(json.loads(line)):
-                    raise ValueError(f'unexpected response after final request: {line}')
+            for reply in replies():
+                if not notification(reply):
+                    raise ValueError(f'unexpected response after final request: {reply}')
             if child.wait() != 0:
                 raise RuntimeError(f'MCP server exited with status {child.returncode}')
     finally:
         if child.poll() is None:
-            child.kill()
-        child.wait()
+            # Let the server cancel a nested deployment before escalating.
+            child.terminate()
+            try:
+                child.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
         child.stdin.close()
         child.stdout.close()
