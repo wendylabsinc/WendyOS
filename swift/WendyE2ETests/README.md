@@ -333,6 +333,12 @@ for a native two-service build. The fast and group CLI hooks run while the slow
 port is closed. A signed-out MCP exec releases the slow process. The journal,
 HTTP responses, task IDs and attached process-group exit are recorded together.
 
+With the same managed HTTP and source-build flags, select `diagnoses a serving project`
+in the `wendy doctor` suite. It checks a prebuilt Compose project against the
+private Docker socket and the explicitly selected Agent. The case exercises
+manifest repair, a disconnected Docker socket, a held unreachable endpoint and
+a diagnostic deadline, then checks that the original app still serves.
+
 For the local device dashboard journey, also set `WENDY_E2E_DASHBOARD_PYTHON`
 to the absolute Python executable in a guest virtual environment with
 `pyte==0.8.2` and `wcwidth==0.2.13`. Select the local dashboard suite's

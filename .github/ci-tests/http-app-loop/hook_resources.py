@@ -11,16 +11,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "swift/Scripts"))
 from E2ESourceBuildResources import ResourceChecks
 
 
+def verify_docker_socket():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        client.connect("/run/docker.sock")
+        pid, _, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if not Path("/proc/self/ns/mnt").samefile(f"/proc/{pid}/ns/mnt"):
+        raise ValueError("unexpected Docker namespace")
+
+
 def check(app, ports, cleanup, *, single=False):
     if not re.fullmatch(r"e2e-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app):
         raise ValueError(f"unexpected app ID {app}")
     # runDirect verified containerd. The local builder must also belong to
     # this namespace before either its preflight or its cleanup touches Docker.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.connect("/run/docker.sock")
-        pid, _, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    if not Path("/proc/self/ns/mnt").samefile(f"/proc/{pid}/ns/mnt"):
-        raise ValueError("unexpected Docker namespace")
+    verify_docker_socket()
     os.environ["DOCKER_HOST"] = "unix:///run/docker.sock"
 
     names = {app + "_" + role for role in ("fast", "slow")}
