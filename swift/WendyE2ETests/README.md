@@ -98,6 +98,23 @@ Agent, add `WENDY_E2E_KNOWN_MCP_DEFECTS=1` and select
 expects the valid Linux Dockerfile project to pass the device check.
 [WDY-4442 — MCP project_validate rejects Linux projects on Ubuntu Agents](https://linear.app/wendylabsinc/issue/WDY-4442/mcp-project-validate-rejects-linux-projects-on-ubuntu-agents).
 
+The default deployment case verifies HTTP readiness, inventory, command output,
+exit status and app inspection. Log collection has a separate known-defect case.
+On a healthy app with retained records, the default ten-second collection can
+return `TIMEOUT`. Reliable collection and severity filtering remain unverified.
+To replay both original log expectations in one scenario, run:
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true WENDY_E2E_KNOWN_MCP_DEFECTS=1 \
+  bash Scripts/E2ETest.sh --managed-agent --coverage \
+    --device-address 127.0.0.1:50051 --isolation per-test --no-parallel \
+    --filter "collects and filters logs from a running app over MCP"
+```
+
+The replay expects the fresh INFO stdout marker in the default result and the
+matching ERROR stderr marker in the error-filtered result. A tool error fails
+the scenario on that call. [WDY-4443 — MCP log collection intermittently fails at its ten-second limit](https://linear.app/wendylabsinc/issue/WDY-4443/mcp-log-collection-intermittently-fails-at-its-ten-second-limit).
+
 ### Record and download device-local telemetry
 
 The `wendy data record` and `wendy data download` suites run automatically with

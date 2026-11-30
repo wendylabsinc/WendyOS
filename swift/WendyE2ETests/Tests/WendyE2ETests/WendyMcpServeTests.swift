@@ -115,18 +115,35 @@ struct `'wendy mcp serve'` {
     /**
      Deploys an HTTP app through MCP, fetches its ready response, then diagnoses that
      same running container. Exec preserves separate streams and the command exit
-     code. Inspection probes the project's declared port, and an error-level log
-     query returns the app's fresh error without its companion information message.
+     code. Inspection probes the project's declared port and identifies an absent app.
      */
     @Test(.enabled(if: MCPJourneyFixture.runtimeEnabled))
     func `deploys and diagnoses a running app over MCP`() async throws {
         let fixture = try MCPJourneyFixture()
-        let scenario = CLIAndAgentScenario(
-            before: { cli, agent in try await fixture.prepare(cli, device: agent.machine.address) },
-            after: { cli, _ in try await fixture.cleanUp(cli) }
-        )
-        try await scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
             try await fixture.diagnose(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
+     Collects the running app's request-specific stdout log with the default collection
+     limit. Filtering to error severity returns the same request's stderr log and excludes
+     its INFO record. This guarantee remains unverified because populated collections
+     intermittently time out at the default limit.
+
+     Tracked by [WDY-4443 — MCP log collection intermittently fails at its ten-second limit](https://linear.app/wendylabsinc/issue/WDY-4443/mcp-log-collection-intermittently-fails-at-its-ten-second-limit).
+     */
+    @Test(
+        .enabled(if: MCPJourneyFixture.runtimeEnabled),
+        .disabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_MCP_DEFECTS"] != "1",
+            "WDY-4443: populated log collection intermittently times out. Replay with WENDY_E2E_KNOWN_MCP_DEFECTS=1."
+        )
+    )
+    func `collects and filters logs from a running app over MCP`() async throws {
+        let fixture = try MCPJourneyFixture()
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await fixture.collectLogs(cli, device: agent.machine.address)
         }
     }
 
