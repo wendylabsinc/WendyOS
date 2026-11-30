@@ -54,6 +54,8 @@ extension SourceBuildFixture {
         try #require(
             original.depsHash == edited.depsHash && original.dependencies == edited.dependencies
         )
+        try #require(original.runtimeConfig == edited.runtimeConfig)
+        try #require(cold.runtimeConfig == warm.runtimeConfig)
         try #require(original.appLayer != edited.appLayer && original.manifest != edited.manifest)
         try #require(warm.payload != cold.payload && warm.deviceManifest != cold.deviceManifest)
         try await requirePeer(cli, processID: peer)
@@ -66,6 +68,7 @@ extension SourceBuildFixture {
             replacement: env + "      LESSON_REVISION: \"2\"\n"
         )
         let rebuilt = try await observeDeployment(cli, phase: .recipe)
+        try #require(rebuilt.runtimeConfig == warm.runtimeConfig)
         try #require(
             rebuilt.payload == warm.payload && rebuilt.deviceManifest != warm.deviceManifest
         )
@@ -91,12 +94,12 @@ extension SourceBuildFixture {
     private enum Phase: String { case initial, source, recipe }
 
     private struct Snapshot: Decodable {
-        let deviceManifest, payload: String
+        let deviceManifest, payload, runtimeConfig: String
         let layout: Layout?
     }
 
     private struct Layout: Decodable {
-        let manifest, depsHash, appLayer: String
+        let manifest, depsHash, appLayer, runtimeConfig: String
         let dependencies: [String]
     }
 

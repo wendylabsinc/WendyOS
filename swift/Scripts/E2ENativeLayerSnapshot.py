@@ -73,6 +73,26 @@ def inventory_row(kind, identifier):
     return match
 
 
+def runtime_config(image, revision):
+    cfg = image["config"]
+    assert cfg["User"] == "65532" and cfg["WorkingDir"] == "/app"
+    assert cfg["Cmd"] == ["python", "app.py"]
+    env = cfg["Env"]
+    assert [v for v in env if v.startswith("PYTHONUNBUFFERED=")] == ["PYTHONUNBUFFERED=1"]
+    assert [v for v in env if v.startswith("LESSON_REVISION=")] == revision
+    health = cfg["Healthcheck"]
+    assert health["Test"] == [
+        "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+    ]
+    assert health["Interval"] == 30_000_000_000 and health["Timeout"] == 3_000_000_000
+    assert health["StartPeriod"] == 5_000_000_000 and health["Retries"] == 3
+
+    # Keep all runtime fields, including unknown fields and the order of existing env entries.
+    # Only the tutorial's verified recipe edit is removed for comparison with the source phase.
+    comparable = dict(cfg, Env=[v for v in env if v not in revision])
+    return json.dumps(comparable, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 def snapshot(app, phase, process):
     source = Path(app) / "app.py"
     example = Path(__file__).resolve().parents[2] / "Examples/StagefileGettingStarted"
@@ -91,15 +111,10 @@ def snapshot(app, phase, process):
     device_digest = inventory_row("images", ref)[2]
     device_manifest = json.loads(ctr("content", "get", device_digest))
     device_config = json.loads(ctr("content", "get", device_manifest["config"]["digest"]))
-    images = [device_config]
     if config is not None:
         assert device_config["rootfs"]["diff_ids"] == config["rootfs"]["diff_ids"]
-        images.append(config)
-    for image in images:
-        cfg = image["config"]
-        assert cfg["User"] == "65532" and cfg["WorkingDir"] == "/app"
-        assert cfg["Cmd"] == ["python", "app.py"]
-        assert [v for v in cfg["Env"] if v.startswith("LESSON_REVISION=")] == revision
+        layout["runtimeConfig"] = runtime_config(config, revision)
+    deployed_runtime = runtime_config(device_config, revision)
     pid, start = process.split()
     assert pid.isdecimal() and start.isdecimal()
     proc = Path("/proc") / pid
@@ -108,9 +123,10 @@ def snapshot(app, phase, process):
     assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, 0, stat.S_IMODE(source.stat().st_mode))
     assert source_on_device.read_bytes() == expected
     env = (proc / "environ").read_bytes().split(b"\x00")
+    assert [v for v in env if v.startswith(b"PYTHONUNBUFFERED=")] == [b"PYTHONUNBUFFERED=1"]
     assert [v for v in env if v.startswith(b"LESSON_REVISION=")] == [v.encode() for v in revision]
     assert (proc / "stat").read_text().rsplit(")", 1)[1].split()[19] == start
-    return dict(layout=layout, deviceManifest=device_digest, payload=sha256(expected))
+    return dict(layout=layout, deviceManifest=device_digest, payload=sha256(expected), runtimeConfig=deployed_runtime)
 
 
 if __name__ == "__main__":
