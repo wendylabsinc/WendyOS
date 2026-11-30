@@ -15,7 +15,7 @@ struct `'wendy run'` {
      */
     @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
     func `isolates attached service readiness and app-level postStart hooks`() async throws {
-        let resources = ServiceHookResources()
+        let resources = HTTPBuildResources()
         try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
             try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
             for key in [

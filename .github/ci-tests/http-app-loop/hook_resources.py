@@ -1,4 +1,4 @@
-"""Reconcile the two service tags, task IDs and private builder of a hook journey."""
+"""Reconcile owned HTTP fixture tasks, images and private builder resources."""
 import os
 from pathlib import Path
 import re
@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "swift/Scripts"))
 from E2ESourceBuildResources import ResourceChecks
 
 
-def check(app, ports, cleanup):
+def check(app, ports, cleanup, *, single=False):
     if not re.fullmatch(r"e2e-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app):
         raise ValueError(f"unexpected app ID {app}")
     # runDirect verified containerd. The local builder must also belong to
@@ -25,6 +25,8 @@ def check(app, ports, cleanup):
 
     names = {app + "_" + role for role in ("fast", "slow")}
     tags = {app + "-" + role + ":latest" for role in ("fast", "slow")}
+    if single:
+        names, tags = {app}, {app + ":latest"}
     builders = {app + suffix for suffix in ("", "-oci", "-mtls")}
     nodes = {"buildx_buildkit_" + builder + "0" for builder in builders}
     volumes = {name + "_state" for name in nodes}
@@ -55,7 +57,11 @@ def check(app, ports, cleanup):
 
 
 if __name__ == "__main__":
-    mode, app, *ports = sys.argv[1:]
+    mode, *args = sys.argv[1:]
+    single = args[:1] == ["--single"]
+    app, *ports = args[1:] if single else args
     if mode not in ("preflight", "cleanup"):
         raise ValueError(mode)
-    check(app, [int(port) for port in ports], mode == "cleanup")
+    if len(ports) != (1 if single else 2):
+        raise ValueError("expected one single-container port or both hook service ports")
+    check(app, [int(port) for port in ports], mode == "cleanup", single=single)

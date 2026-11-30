@@ -42,7 +42,7 @@ def drain_group(watcher):
 
 
 @contextmanager
-def owned_process(command, transcript):
+def owned_process(command, transcript, *, terminal=None, env=None):
     if sys.platform == "linux":
         # PR_SET_CHILD_SUBREAPER lets us wait for orphans even under a minimal PID 1.
         libc = ctypes.CDLL(None, use_errno=True)
@@ -62,8 +62,11 @@ def owned_process(command, transcript):
     previous = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         with transcript.open("wb") as output:
-            watcher = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
-                                       stdout=output, stderr=subprocess.STDOUT)
+            watcher = subprocess.Popen(
+                command, start_new_session=True, env=env,
+                stdin=subprocess.DEVNULL if terminal is None else terminal,
+                stdout=output if terminal is None else terminal, stderr=subprocess.STDOUT,
+            )
             active = True
             if interrupted is not None:
                 raise SystemExit(128 + interrupted)

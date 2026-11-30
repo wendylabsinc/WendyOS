@@ -333,6 +333,13 @@ for a native two-service build. The fast and group CLI hooks run while the slow
 port is closed. A signed-out MCP exec releases the slow process. The journal,
 HTTP responses, task IDs and attached process-group exit are recorded together.
 
+For the local device dashboard journey, also set `WENDY_E2E_DASHBOARD_PYTHON`
+to the absolute Python executable in a guest virtual environment with
+`pyte==0.8.2` and `wcwidth==0.2.13`. Select the local dashboard suite's
+`shows a live device dashboard` case. It uses a real PTY, a single-container
+HTTP app for the Agent's CPU and memory sampler, and a second prebuilt HTTP
+app. Both CLI processes inherit the scenario's normal coverage environment.
+
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
   --device-address 127.0.0.1:50051 --isolation per-test --no-parallel --coverage \
