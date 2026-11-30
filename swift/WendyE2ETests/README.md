@@ -1365,3 +1365,16 @@ Prefer the wrapper for normal development; use this only when debugging the
 harness itself. Authenticated tests copy `CLI_AUTH_CONFIG_PATH` into sandbox
 directories, so keep the fixture out of version control and remove stale
 sandboxes when they are no longer needed.
+
+The CPU detection campaign uses `WENDY_E2E_INFERENCE_CAMPAIGN=1` in the
+reserved Linux camera fixture. Select `records detections and preserves peer capture
+across disarm and rearm` with a serial per-test
+managed Agent at `127.0.0.1:50051`. The private qualification packet provides
+the Agent's locked ARM64 dependencies, pinned DETR weights and two annotated
+COCO photographs. The scenario downloads the triggered episodes after removing
+the detector. It checks decoded pictures, person boxes, scored absence and
+cooldown, and records a separate camera episode while the detector is disarmed.
+
+The positive photograph is “Han” by Nick J Webb (COCO val2017 image 785,
+person annotation 442619). The fixture resizes the full photograph to 320×240
+and converts it to limited-range YUYV422. [Original photograph](https://www.flickr.com/photos/nickwebb/6795644157/) · [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)
