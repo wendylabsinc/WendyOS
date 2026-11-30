@@ -356,8 +356,9 @@ at `127.0.0.1:50051`. The controller needs Docker/Buildx and public registry,
 Python package and template access. Start its private containerd process with
 umask 0022 inside the 0700 workspace. The example uses guest port 8000.
 
-The two recipe-rebuild scenarios each deploy their own unique copy of `Examples/StagefileGettingStarted`,
-edits its HTTP message, then adds the tutorial’s Stagefile environment setting.
+Each recipe-rebuild scenario deploys a unique copy of
+`Examples/StagefileGettingStarted`, edits its HTTP message, then adds the
+tutorial’s Stagefile environment setting.
 The first deployment must establish an eligible native OCI layout. A missing
 warm layout is reported as a fixture prerequisite failure. The case verifies
 the native diagnostic, retained dependency layers, changed source and image
