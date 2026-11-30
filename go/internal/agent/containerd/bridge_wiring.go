@@ -17,6 +17,16 @@ func findBridgeEntitlement(entitlements []appconfig.Entitlement) (ent appconfig.
 	return appconfig.Entitlement{}, false
 }
 
+// isIsolatedService reports whether a container is a named service of an
+// isolated app. Such a service gets an address on the per-app CNI bridge
+// (needsCNIBridgeWiring) and the app's hosts file as /etc/hosts
+// (mountServiceHosts), where its siblings look that address up by service
+// name. Both ask this one function, so that no service gets an address without
+// the hosts file (WDY-4452).
+func isIsolatedService(isolation, serviceName string) bool {
+	return isolation == "isolated" && serviceName != ""
+}
+
 // needsCNIBridgeWiring is the single predicate that decides whether a
 // container's networking requires attachment to the per-app CNI bridge (ADD
 // on start, DEL on stop): a service within a multi-service isolated app group
@@ -34,7 +44,7 @@ func findBridgeEntitlement(entitlements []appconfig.Entitlement) (ent appconfig.
 // conditions all return false. This stays aligned with needsGatewayDNS, which
 // already recognises the single-service isolated mesh case (WDY-1853).
 func needsCNIBridgeWiring(isolation, serviceName string, entitlements []appconfig.Entitlement) bool {
-	if isolation == "isolated" && serviceName != "" {
+	if isIsolatedService(isolation, serviceName) {
 		return true
 	}
 	// A single-service isolated app with a "mesh" entitlement (top-level
