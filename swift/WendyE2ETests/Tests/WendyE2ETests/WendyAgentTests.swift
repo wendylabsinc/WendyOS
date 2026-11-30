@@ -25,9 +25,12 @@ struct `'wendy-agent'` {
             try await cli.sh("mkdir " + campaign.name)
             let deployed = try await campaign.deploy(cli, event: "commissioning_fault", state: "armed")
             let change: TelemetryEpisodeFixture.CampaignStateChange = try await campaign.json(cli, "campaign disarm " + campaign.name)
-            try #require(change.changed && change.campaign.state == "disarmed")
+            try #require(change.changed && change.campaign.name == deployed.name)
+            try #require(change.campaign.state == "disarmed" && change.campaign.revision == deployed.revision)
             let saved: TelemetryEpisodeFixture.CampaignPlan = try await campaign.json(cli, "campaign inspect " + campaign.name)
             try #require(saved.revision == deployed.revision && saved.name == deployed.name && saved.state == "disarmed")
+            try #require(saved.version == deployed.version && saved.sources == deployed.sources)
+            try #require(saved.capture == deployed.capture && saved.upload == deployed.upload && saved.export == deployed.export)
             try await agent.stop(cli)
 
             try await agent.start(cli)
