@@ -177,11 +177,16 @@ struct `'wendy cloud device apps start'` {
                             stoppedInventory.filter { $0.name != app.app }
                                 == before.filter { $0.name != app.app }.sorted { $0.name < $1.name }
                         )
+                        let stoppedProbe = """
+                            import errno, socket
+                            with socket.socket() as probe:
+                                probe.settimeout(2)
+                                result = probe.connect_ex(('192.168.50.251', \(app.port)))
+                                if result != errno.ECONNREFUSED:
+                                    raise OSError(result, 'stopped endpoint must return ECONNREFUSED; observed ' + errno.errorcode.get(result, str(result)))
+                            """
                         try await cli.sh(
-                            "python3 -I -c "
-                                + LocalCLIAssertions.quote(
-                                    "import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex(('192.168.50.251', \(app.port))) != 0, 'stopped app endpoint still accepts connections'; s.close()"
-                                )
+                            "python3 -I -c " + LocalCLIAssertions.quote(stoppedProbe)
                         )
                         let stillServing = try await other.response(cli, retryStartup: false)
                         try #require(
