@@ -132,6 +132,11 @@ func TestDeviceAccessCommandsEndToEnd(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, trustedkeys.FileName)); !os.IsNotExist(err) {
 		t.Fatal("access file left after open")
 	}
+	// A new CLI process can dial while the old Closed listeners are still up.
+	// It may get a transient error, but must be able to reconnect after restart.
+	if _, err := runWendy(t, dev.Addr, "device", "access"); err == nil || !strings.Contains(err.Error(), "reopening") {
+		t.Fatalf("access during restart: got %v, want a retry hint", err)
+	}
 	dev.Restart(t) // into Open: the pin on its key must not refuse it
 	mustRun(t, dev.Addr, "Access: Open", "device", "access")
 }
@@ -223,20 +228,26 @@ func TestRegistryOverLocalKey(t *testing.T) {
 // The whole output of `wendy auth local-key show` is what `keys add` takes.
 func TestLocalKeyShowOutputIsAddableAsIs(t *testing.T) {
 	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
-	var shown bytes.Buffer
-	if err := runAuthLocalKeyShow(&shown, false); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "alice.pub")
-	if err := os.WriteFile(path, shown.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	der, err := readPublicKeyArg(path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fp := trustedkeys.Fingerprint(der); !strings.Contains(shown.String(), "Fingerprint: "+fp) {
-		t.Fatalf("show printed a fingerprint other than its key's %s:\n%s", fp, shown.String())
+	for _, asJSON := range []bool{false, true} {
+		var shown bytes.Buffer
+		if err := runAuthLocalKeyShow(&shown, asJSON); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "alice.pub")
+		if err := os.WriteFile(path, shown.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		der, err := readPublicKeyArg(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fp := trustedkeys.Fingerprint(der); !strings.Contains(shown.String(), fp) {
+			t.Fatalf("show printed a fingerprint other than its key's %s:\n%s", fp, shown.String())
+		}
+		stdinDER, err := readPublicKeyArg("-", &shown)
+		if err != nil || !bytes.Equal(stdinDER, der) {
+			t.Fatalf("stdin import (JSON %v): %v, key matches: %v", asJSON, err, bytes.Equal(stdinDER, der))
+		}
 	}
 }
 

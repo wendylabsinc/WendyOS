@@ -97,6 +97,9 @@ var (
 )
 
 func (a *ClosedAuthorizer) authorize(ctx context.Context, method string) (context.Context, error) {
+	if !a.Keys.Closed() {
+		return nil, status.Error(codes.Unavailable, "device is reopening; retry after the agent restarts")
+	}
 	min, mapped := methodRoles[method]
 	if !mapped {
 		return nil, a.deny(ctx, method, Caller{}, status.Errorf(codes.PermissionDenied,
