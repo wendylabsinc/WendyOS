@@ -12,11 +12,12 @@ import threading
 import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
+from camera_episode import owned_camera_id
 from camera_episode_capture import (PACKET, binding, birth, command, data, event, inventory, load,
                                     require, store)
 from inference_episode import EVENT, MODEL, PHOTOS, REV, SOURCE, inputs, verify
 
-STAGER = "13261675f440ef96652528995783112d67d19dc32b5afa649d88761e8d857841"
+STAGER = "1807f01131d2e011a7d8d4556ea4c320cb386014d06f6861280f4f24bf8fede7"
 
 
 def clock():
@@ -179,8 +180,9 @@ def capture(work,owner,observer):
     name, peer = work.name, work.name+"-peer"
     project = Path(load(work/"project.json"))
     with photos(work,owner["label"]) as switch:
-        camera, = data(work,"sources","--kind","camera")["sources"]
-        require((camera["id"],camera["name"],camera["healthy"]) == (SOURCE,owner["label"],True), "wrong active camera")
+        listing = data(work,"sources","--kind","camera")
+        store(work/"sources.json",listing)
+        owned_camera_id(listing,owner["label"])
         peer_rev = plan(work,peer,True)
         rev = plan(work,name,False)
         worker = ready(work,name,rev,owner,project)

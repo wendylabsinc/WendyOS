@@ -19,11 +19,17 @@ SOURCE = "v4l2:/dev/video63"
 PIXELS_SHA256 = "b0e96f5d25aa27841425d96325a528a448fc9e7313c003914d96d5996acd0782"
 
 
-def indexed_stream(root, manifest, label, *, earliest_offset=0):
+def owned_camera_id(listing, label):
+    listed, = listing["sources"]
+    require((listed["id"], listed["kind"], listed["name"]) == (SOURCE, "camera", label)
+            and listed["healthy"] is True, "discovery does not identify the owned camera")
+    return listed["id"]
+
+
+def indexed_stream(root, manifest, source_id, *, earliest_offset=0):
     stats, = manifest["sources"]
     camera = stats["source"]
-    require((camera["id"], camera["kind"], camera["healthy"]) == (SOURCE, "camera", True)
-            and label in camera["detail"].split(), "manifest camera identity differs")
+    require((camera["id"], camera["kind"], camera["healthy"]) == (source_id, "camera", True), "manifest camera identity differs")
     require(camera["clock_domain"] == "GSTREAMER_PIPE/AGENT_RECEIPT"
             and manifest["canonical_clock"] == "CLOCK_BOOTTIME", "wrong capture clock")
     origin = manifest["request_boottime_nanos"]
@@ -32,7 +38,7 @@ def indexed_stream(root, manifest, label, *, earliest_offset=0):
     camera_files = set()
     for entry in manifest["files"]:
         if entry["path"].startswith("cameras/"):
-            require(entry.get("source_id") == SOURCE, "camera file attributed to another source")
+            require(entry.get("source_id") == source_id, "camera file attributed to another source")
             camera_files.add(entry["path"])
     index_path, = [p for p in camera_files if re.fullmatch(r"cameras/[^/]+/index\.jsonl", p)]
     folder = Path(index_path).parent
@@ -109,12 +115,12 @@ def decode_phase(encoded, phase, pixels_file, decoder):
 
 def verify_capture(workspace, episode, name, label, boot, phase, pixels_file, decoder):
     root = workspace / "complete"
-    listed, = load(workspace / "sources.json")["sources"]
-    require((listed["id"], listed["kind"], listed["name"], listed["healthy"]) == (SOURCE, "camera", label, True),
-            "discovery does not identify the owned camera")
+    source_id = owned_camera_id(load(workspace / "sources.json"), label)
     manifest = verify_download(Path("complete"), episode, name, workspace)
     require(manifest["boot_id"] == boot, "episode belongs to a different boot")
-    encoded, count, times = indexed_stream(root, manifest, label)
+    stats, = manifest["sources"]
+    require(label in stats["source"]["detail"].split(), "direct recording lacks the owned camera label")
+    encoded, count, times = indexed_stream(root, manifest, source_id)
     patterns = decode_phase(encoded, phase, pixels_file, decoder)
     return dict(episode=episode, source=SOURCE, label=label, boot=manifest["boot_id"], indexRows=count,
                 firstReceiptOffset=times[0], lastReceiptOffset=times[1], origin=manifest["request_boottime_nanos"],

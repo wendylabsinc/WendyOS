@@ -6,15 +6,15 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from camera_episode import SOURCE, indexed_stream
-from episode_download import require, verify_download
+from camera_episode import SOURCE, indexed_stream, owned_camera_id
+from episode_download import load, require, verify_download
 
 MODEL = "facebook/detr-resnet-50"
 REV = "1d5f47bd3bdd2c4bbfa585418ffe6da5028b4c0b"
 EVENT = "person_detected"
 PHOTOS = Path("/root/wendy-inference-qualification/assets/photos")
 PINS = {"negative": "645b80150974a638bff69dd39621b06f52fa1d14d1a876e4c704f5400fecffdd",
-        "positive": "393b81625b7fa7f669f3b45f8647c735449bfa4bda048cf3e308c89ea70189ca"}
+        "positive": "85dccfdbe17c85de7f7fe341de01c3995e83ed5f64073c3966ed82b3035927bb"}
 
 
 def inputs(directory=PHOTOS):
@@ -60,8 +60,8 @@ def decode(encoded, expected, *, directory=PHOTOS, decoder=("/usr/bin/gst-launch
 
 
 def box_matches(box):
-    # Independent COCO val2017 annotation 441960 (xywh, original 640 x 495).
-    a = (2.22/2, 192.44*240/495, (2.22+513.91)/2, (192.44+294.77)*240/495)
+    # Independent COCO val2017 annotation 442619 (image 785, xywh in the original 640 x 425).
+    a = (280.79/2, 44.73*240/425, (280.79+218.70)/2, (44.73+346.68)*240/425)
     x,y,r,b = box
     if not all(math.isfinite(v) for v in box) or not (r > x and b > y):
         return False
@@ -77,11 +77,12 @@ def verify(work, ident, name, revision, owner, positive_at, negative_at, disarme
     t = manifest["trigger"]
     require((t["campaign_name"],t["campaign_revision"],t["expression"],t["reason"]) ==
             (name,revision,expression,reason) and manifest["boot_id"] == owner["boot"], "wrong trigger or boot")
+    source_id = owned_camera_id(load(work/"sources.json"),owner["label"])
     stats = {s["source"]["id"]: s for s in manifest["sources"]}
-    require(len(manifest["sources"]) == 2 and set(stats) == {SOURCE,"applications"}, "unexpected sources")
-    camera_manifest = dict(manifest, sources=[stats[SOURCE]])
+    require(len(manifest["sources"]) == 2 and set(stats) == {source_id,"applications"}, "unexpected sources")
+    camera_manifest = dict(manifest, sources=[stats[source_id]])
     earliest = (positive_at if disarmed else negative_at) - manifest["request_boottime_nanos"]
-    encoded, count, times = indexed_stream(dest/"complete",camera_manifest,owner["label"],earliest_offset=earliest)
+    encoded, count, times = indexed_stream(dest/"complete",camera_manifest,source_id,earliest_offset=earliest)
     groups = decode(encoded, ["positive"] if disarmed else ["negative","positive"])
     root = dest/"complete"
     event_files = [f for f in manifest["files"] if f["path"] == "events.jsonl"]
