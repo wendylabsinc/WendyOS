@@ -65,7 +65,7 @@ func TestEnrollClosedDeviceOverLocalKey(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			_, err = runEnrollDeviceIdentity(ctx, conn, auth, "box", 0)
+			_, _, err = runEnrollDeviceIdentity(ctx, conn, auth, "box", 0)
 			if c.ok {
 				if err != nil || agent.req == nil {
 					t.Fatalf("owner enroll: err=%v, device started=%v", err, agent.req != nil)
