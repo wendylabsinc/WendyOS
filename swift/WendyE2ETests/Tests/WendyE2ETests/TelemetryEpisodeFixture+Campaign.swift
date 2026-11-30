@@ -3,6 +3,16 @@ import Testing
 import WendyE2ETesting
 
 extension TelemetryEpisodeFixture {
+    private static let campaignCaptureSeconds = 10
+
+    static func acceptsCampaignCaptureStop(_ episodeNanos: Int64) -> Bool {
+        let requested = Duration.seconds(campaignCaptureSeconds)
+        // Allow two one-second telemetry periods for capture startup and timer scheduling.
+        // The Agent stamps this field before its post-capture drain.
+        let window = requested...(requested + .seconds(2))
+        return window.contains(.nanoseconds(episodeNanos))
+    }
+
     struct CampaignPlan: Decodable, Equatable {
         struct Capture: Decodable, Equatable {
             let buffer, after_trigger: String
@@ -93,7 +103,7 @@ extension TelemetryEpisodeFixture {
               - telemetry: true
             capture:
               buffer: 0s
-              after_trigger: 10s
+              after_trigger: \(Self.campaignCaptureSeconds)s
               triggers:
                 - event: \(event)
             upload:
@@ -105,7 +115,7 @@ extension TelemetryEpisodeFixture {
         let plan: CampaignPlan = try await json(cli, "campaign deploy \(path) --skip-cloud-registration")
         try #require(plan.name == name && plan.state == state && !plan.revision.isEmpty)
         try #require(plan.version == 1 && plan.sources == [["telemetry": true]])
-        try #require(plan.capture.buffer == "0s" && plan.capture.after_trigger == "10s")
+        try #require(plan.capture.buffer == "0s" && plan.capture.after_trigger == "\(Self.campaignCaptureSeconds)s")
         try #require(plan.capture.triggers == [["event": event]])
         try #require(plan.upload == ["when": "manual"] && plan.export == ["annotation": "none"])
         let inspected: CampaignPlan = try await json(cli, "campaign inspect \(name)")

@@ -30,7 +30,7 @@ struct `'wendy data campaign trigger'` {
             let manifest = try JSONDecoder().decode(SealedCampaignEpisode.self, from: data)
             try #require(manifest.trigger.reason == "commissioning" && manifest.trigger.expression == "manual")
             try #require(manifest.trigger.campaign_name == plan.name && manifest.trigger.campaign_revision == plan.revision)
-            try #require(manifest.capture_stopped_episode_nanos >= 10_000_000_000)
+            try #require(TelemetryEpisodeFixture.acceptsCampaignCaptureStop(manifest.capture_stopped_episode_nanos))
             try #require(manifest.upload.state == "pending" && (manifest.upload.attempts ?? 0) == 0)
             try #require(manifest.labeling.destination == "none")
             try await fixture.download(cli, episode: episode, to: "complete", includesApplicationRecords: true)

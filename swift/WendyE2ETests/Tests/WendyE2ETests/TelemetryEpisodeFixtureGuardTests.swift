@@ -4,6 +4,25 @@ import WendyE2ETesting
 @Suite
 struct `telemetry episode fixture guards` {
     /**
+     The ten-second campaign capture can finish up to two seconds late.
+     The longer deadline for observing a sealed episode is independent.
+     */
+    @Test
+    func `bounds the campaign capture stop independently of sealing`() {
+        for (nanos, accepted): (Int64, Bool) in [
+            (9_000_000_000, false),
+            (9_999_999_999, false),
+            (10_000_000_000, true),
+            (11_000_000_000, true),
+            (12_000_000_000, true),
+            (12_000_000_001, false),
+            (30_000_000_000, false),
+        ] {
+            #expect(TelemetryEpisodeFixture.acceptsCampaignCaptureStop(nanos) == accepted)
+        }
+    }
+
+    /**
      A repeat download may succeed or report that the completed destination exists.
      A signal or another failure must fail the check, even after the expected diagnostic.
      */
