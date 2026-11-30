@@ -1,10 +1,12 @@
 """Diagnose one serving app through the public CLI's interactive container shell."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 import termios
 import time
 import uuid
@@ -14,6 +16,15 @@ from compose_build_args import start_ticks
 from dashboard_terminal import terminal
 from inspect_top import ctr, require
 from runtime_dashboard import task_pids
+
+
+@contextmanager
+def attach_environment():
+    # A successful interactive command can offer to install shell completions.
+    # Dismiss that preference for this CLI alone in the isolated scenario HOME.
+    with TemporaryDirectory(dir=Path.home()) as config:
+        Path(config, "config.json").write_text('{"completionPromptDismissed":true}')
+        yield dict(os.environ, WENDY_CONFIG_DIR=config, WENDY_RUN_NO_CLOUD_FALLBACK="1")
 
 
 def observe_size(term, rows, columns, previous=None):
@@ -65,7 +76,7 @@ def main(app, instance, recording):
             f"unexpected app processes before attach: {before}")
     path = Path(recording) / "device-attach.pty"
     command = ["wendy", "--device", "127.0.0.1:50051", "device", "attach", app, "--", "/bin/sh", "-i"]
-    with terminal(command, dict(os.environ, WENDY_RUN_NO_CLOUD_FALLBACK="1"), path, exit_keys=b"\x04") as term:
+    with attach_environment() as env, terminal(command, env, path, exit_keys=b"\x04") as term:
         result = diagnose(term, app)
     require(term.output.splitlines().count(("CLOSED " + app).encode()) == 1, "missing remote shell exit")
     require(ctr("tasks", "ps", task) == before, "attached process survived EOF")
