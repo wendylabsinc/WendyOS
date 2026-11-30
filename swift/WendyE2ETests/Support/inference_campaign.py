@@ -30,7 +30,6 @@ def photos(work, label):
     stop = threading.Event()
     cv = threading.Condition()
     wanted, written, errors = ["negative"], {}, []
-    fd = api["opened"](os.O_WRONLY | os.O_NONBLOCK,label)
     def write():
         try:
             while not stop.is_set():
@@ -56,7 +55,9 @@ def photos(work, label):
             if errors:
                 raise errors[0]
             return written[phase]
+    fd = api["opened"](os.O_WRONLY, label)
     try:
+        os.set_blocking(fd, False)
         api["configure_output"](fd)
         thread = threading.Thread(target=write)
         thread.start()
