@@ -46,7 +46,7 @@ func TestProducedSourceIsCapturedAsItsOwnFramesUntilRemoved(t *testing.T) {
 	if source.wanted() {
 		t.Fatal("a source nothing captures says its pictures are wanted")
 	}
-	taken := time.Unix(1_700_000_000, 0)
+	taken := time.Now()
 	picture, err := sensorPictureFrame(ros2sensor.Message{Grid: testGrid, Values: gridValues(testGrid, 1, 1, 0, 0)}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +74,18 @@ func TestProducedSourceIsCapturedAsItsOwnFramesUntilRemoved(t *testing.T) {
 	if frame.codec != videoCodecMJPEG || !frame.native || !frame.auAligned || frame.sampleID == 0 || !frame.sequenceValid || frame.sequence == 0 {
 		t.Fatalf("frame codec=%d native=%v whole=%v sample=%d sequence=%d/%v", int32(frame.codec), frame.native, frame.auAligned, frame.sampleID, frame.sequence, frame.sequenceValid)
 	}
-	if want := taken.Add(time.Duration(frame.sequence) * time.Second).UnixNano(); frame.nativeNs != want || frame.tsNs != uint64(want) || frame.nativeClock != producedFrameClock {
-		t.Fatalf("frame %d is timed %d on %s, want its maker's %d on %s", frame.sequence, frame.nativeNs, frame.nativeClock, want, producedFrameClock)
+	if want := taken.Add(time.Duration(frame.sequence) * time.Second).UnixNano(); frame.tsNs != uint64(want) || frame.nativeClock != producedFrameClock || !capturedOnMonotonicClock(frame.nativeClock) {
+		t.Fatalf("frame %d is timed %d on %s, want its maker's %d on %s", frame.sequence, frame.tsNs, frame.nativeClock, want, producedFrameClock)
+	}
+	// Its capture time is on the monotonic clock, near now, and two frames
+	// are exactly as far apart there as their maker placed them.
+	later := waitForFrame(t, frames, "a later frame of the source")
+	placedApart := time.Duration(later.sequence-frame.sequence) * time.Second
+	if apart := time.Duration(later.nativeNs - frame.nativeNs); later.sequence <= frame.sequence || apart != placedApart {
+		t.Fatalf("frames %d and %d are %s apart on the monotonic clock, want the %s their maker placed them apart", frame.sequence, later.sequence, apart, placedApart)
+	}
+	if ahead := time.Duration(frame.nativeNs - monotonicNs()); ahead < 0 || ahead > time.Duration(frame.sequence)*time.Second {
+		t.Fatalf("frame %d placed %ds after the test began is %s ahead of the monotonic clock", frame.sequence, frame.sequence, ahead)
 	}
 
 	remove()

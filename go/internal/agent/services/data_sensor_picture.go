@@ -31,6 +31,9 @@ type sensorPictures struct {
 	bridge sensorTopicBridge
 	// video is the camera path, nil or returning nil on an agent without one.
 	video func() *VideoService
+	// monotonicMapping is the camera recorder's test seam over
+	// data.SampleMonotonicMapping, which only Linux implements.
+	monotonicMapping func() (data.MonotonicMappingSample, error)
 
 	mu   sync.Mutex
 	live map[string]*livePicture
@@ -170,7 +173,7 @@ func (p *sensorPictures) record(session data.CaptureSession, source data.Source,
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
 	c.started = make(chan sensorPictureStart, 1)
-	recorder := &cameraDataAdapter{video: p.video()}
+	recorder := &cameraDataAdapter{video: p.video(), monotonicMapping: p.monotonicMapping}
 	// The capture block is the camera recorder's own default: video.
 	pictured := data.Source{ID: source.ID, Kind: source.Kind, ClockDomain: producedFrameClock, Healthy: true, Detail: source.Detail}
 	go func() {

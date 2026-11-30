@@ -542,6 +542,7 @@ type cameraCapture struct {
 	sawSequence       bool
 	lastMapping       data.MonotonicMappingSample
 	haveMapping       bool
+	mappedClock       string // the clock domain of the capture times the mapping moves
 	mappingNumber     int
 	mappingStart      int64
 	mappingMaxError   int64
@@ -1039,7 +1040,8 @@ func (c *cameraCapture) computeCanonicalTime(frame *videoFrame) (canonical, unce
 	}
 	canonical = receipt
 	mappingID = "receipt-bracket-v1"
-	if frame.nativeClock == "CLOCK_MONOTONIC_V4L2" {
+	if capturedOnMonotonicClock(frame.nativeClock) {
+		c.mappedClock = frame.nativeClock
 		if !c.haveMapping || receipt-c.lastMapping.BootAfterNanos >= int64(time.Second) {
 			if err := c.sampleMapping(receipt); err != nil {
 				return 0, 0, "", 0, err
@@ -1568,7 +1570,7 @@ func (c *cameraCapture) finishMapping(_ uint64) {
 		return
 	}
 	end, _, _, _ := data.CaptureReceipt()
-	c.mappingSummaries = append(c.mappingSummaries, data.ClockMapping{ID: fmt.Sprintf("monotonic-boottime-%d", c.mappingNumber), SourceClockDomain: "CLOCK_MONOTONIC_V4L2", CanonicalClock: "CLOCK_BOOTTIME", StartedEpisodeNS: c.mappingStart, EndedEpisodeNS: end - c.session.RequestBootNanos, MaxErrorNanos: c.mappingMaxError, Samples: c.mappingSamples, Algorithm: "boottime-monotonic-sandwich-v1"})
+	c.mappingSummaries = append(c.mappingSummaries, data.ClockMapping{ID: fmt.Sprintf("monotonic-boottime-%d", c.mappingNumber), SourceClockDomain: c.mappedClock, CanonicalClock: "CLOCK_BOOTTIME", StartedEpisodeNS: c.mappingStart, EndedEpisodeNS: end - c.session.RequestBootNanos, MaxErrorNanos: c.mappingMaxError, Samples: c.mappingSamples, Algorithm: "boottime-monotonic-sandwich-v1"})
 	c.mappingSamples = 0
 	c.mappingMaxError = 0
 }

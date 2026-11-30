@@ -28,8 +28,32 @@ import (
 const producedHubKeyPrefix = "produced:"
 
 // producedFrameClock is the clock domain of a produced frame's own time: the
-// time its maker gave it, on this device's wall clock.
-const producedFrameClock = "CLOCK_REALTIME_SAMPLE_PLACED"
+// time its maker placed it at, carried on CLOCK_MONOTONIC as a camera frame's
+// kernel capture time is, so that a recording times both by one rule.
+const producedFrameClock = "CLOCK_MONOTONIC_SAMPLE_PLACED"
+
+// capturedOnMonotonicClock reports whether a frame's own time says when it
+// was taken, on CLOCK_MONOTONIC: the kernel's stamp on a camera buffer, or
+// the time a produced frame's maker placed it at.
+func capturedOnMonotonicClock(clock string) bool {
+	return clock == v4l2MonotonicClock || clock == producedFrameClock
+}
+
+// producedClock moves a maker's time onto CLOCK_MONOTONIC. It is read once
+// for a capture, so two frames are exactly as far apart on that clock as
+// their maker placed them, whatever each waited before it was handed on.
+type producedClock struct {
+	at          time.Time
+	monotonicNs int64
+}
+
+func readProducedClock() producedClock {
+	return producedClock{at: time.Now(), monotonicNs: monotonicNs()}
+}
+
+func (c producedClock) monotonic(taken time.Time) int64 {
+	return c.monotonicNs + taken.Sub(c.at).Nanoseconds()
+}
 
 // producedFrameBuffer is how many pictures a hub may fall behind before the
 // oldest is dropped. The maker is never stalled.
@@ -156,6 +180,10 @@ func (s *VideoService) captureProducedSource(ctx context.Context, h *deviceHub, 
 	if err != nil {
 		return err
 	}
+	clock := readProducedClock()
+	if clock.monotonicNs == 0 {
+		return status.Errorf(codes.Internal, "the monotonic clock cannot be read, so %s has no capture times", key)
+	}
 	// The rate is whatever the maker's readings arrive at, which nothing
 	// states ahead of them, so the layer is left its own default.
 	layer, err := s.derivedLayerFor(h, videoCodecMJPEG, key, uint32(first.width), uint32(first.height), 0)
@@ -165,8 +193,7 @@ func (s *VideoService) captureProducedSource(ctx context.Context, h *deviceHub, 
 	return s.captureDeriving(ctx, h, layer, func(ctx context.Context) error {
 		offered := false
 		for frame := first; ; {
-			at := frame.taken.UnixNano()
-			stamp := frameTimestamp{wallNs: uint64(at), nativeNs: at, nativeClock: producedFrameClock, sequence: frame.number, sequenceValid: true, auAligned: true, native: true}
+			stamp := frameTimestamp{wallNs: uint64(frame.taken.UnixNano()), nativeNs: clock.monotonic(frame.taken), nativeClock: producedFrameClock, sequence: frame.number, sequenceValid: true, auAligned: true, native: true}
 			if !h.produceCaptured(frame.jpeg, stamp, videoCodecMJPEG) {
 				return nil
 			}

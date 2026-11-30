@@ -28,7 +28,34 @@ func picturedBridge(t *testing.T, svc *VideoService) (adapter *sensorROS2DataAda
 	bridge, thermal, temperature = porchBridge(t)
 	adapter = newSensorROS2DataAdapter(bridge).(*sensorROS2DataAdapter)
 	adapter.pictures.video = func() *VideoService { return svc }
+	adapter.pictures.monotonicMapping = steadyMonotonicMapping()
 	return adapter, bridge, thermal, temperature
+}
+
+// steadyMonotonicMapping maps CLOCK_MONOTONIC onto the receipt clock by an
+// offset read once, as on a device that does not suspend while it records.
+func steadyMonotonicMapping() func() (data.MonotonicMappingSample, error) {
+	_, receipt, _, _ := data.CaptureReceipt()
+	offset := receipt - monotonicNs()
+	return func() (data.MonotonicMappingSample, error) {
+		_, now, _, _ := data.CaptureReceipt()
+		return data.MonotonicMappingSample{BootBeforeNanos: now, MonotonicNanos: now - offset, BootAfterNanos: now, OffsetLowerNanos: offset, OffsetUpperNanos: offset}, nil
+	}
+}
+
+// picturesAreTimedByWhenTheirReadingsWereTaken checks the rule a camera
+// recording holds: a frame's canonical time is its capture time moved onto
+// the canonical clock, so the two differ by one constant.
+func picturesAreTimedByWhenTheirReadingsWereTaken(t *testing.T, index []cameraIndexRecord) {
+	t.Helper()
+	for i, record := range index {
+		if record.NativeClockDomain != producedFrameClock || !strings.HasPrefix(record.MappingSegment, "monotonic-boottime-") {
+			t.Fatalf("picture %d is timed on %s by %s, want its reading's time mapped from %s", i, record.NativeClockDomain, record.MappingSegment, producedFrameClock)
+		}
+		if offset, first := record.CanonicalEpisodeNanos-record.NativeTimestampNanos, index[0].CanonicalEpisodeNanos-index[0].NativeTimestampNanos; offset != first {
+			t.Fatalf("picture %d has canonical time %d ns from its capture time, picture 0 has %d: not one rule", i, offset, first)
+		}
+	}
 }
 
 func storing(t *testing.T, adapter *sensorROS2DataAdapter, id, store string) data.Source {
@@ -221,8 +248,8 @@ func TestSensorSourceStoringBothRecordsTheBagAndAPictureOfEveryReading(t *testin
 		if record.Sequence == nil || *record.Sequence != *first.Sequence+uint32(i) {
 			t.Fatalf("picture %d has number %v, want %d: one per reading, none passed over", i, record.Sequence, *first.Sequence+uint32(i))
 		}
-		if want := readingTimes[*record.Sequence-1]; record.NativeTimestampNanos != want || record.AgentCaptureRealtimeNanos != uint64(want) || record.NativeClockDomain != producedFrameClock {
-			t.Fatalf("picture of reading %d is timed %d on %s, want the reading's %d", *record.Sequence, record.NativeTimestampNanos, record.NativeClockDomain, want)
+		if want := readingTimes[*record.Sequence-1]; record.AgentCaptureRealtimeNanos != uint64(want) {
+			t.Fatalf("picture of reading %d is timed %d, want the reading's %d", *record.Sequence, record.AgentCaptureRealtimeNanos, want)
 		}
 		if record.Codec != codecIndexName(agentpb.VideoCodec_VIDEO_CODEC_H264) || record.ByteSize == 0 || record.SampleID == 0 {
 			t.Fatalf("picture %d is indexed as %+v, want encoded video", i, record)
@@ -234,6 +261,8 @@ func TestSensorSourceStoringBothRecordsTheBagAndAPictureOfEveryReading(t *testin
 			t.Fatalf("picture %d names bytes its segment %q does not hold: %v", i, record.Segment, err)
 		}
 	}
+
+	picturesAreTimedByWhenTheirReadingsWereTaken(t, index)
 
 	// One result for the source: the bag's count, with the picture said.
 	if len(results) != 1 || results[0].SourceID != testThermalSourceID || results[0].Count != uint64(written) {
@@ -285,4 +314,83 @@ func TestSensorSourceStoringPictureRecordsNoBag(t *testing.T) {
 		t.Fatalf("store: picture wrote a bag: %v", err)
 	}
 	waitUntil(t, "the picture source to be gone", func() bool { return nothingIsProduced(svc) })
+}
+
+// tappedTopic stands in for the bridge with one open grid topic, so a test
+// places its readings where it wants them.
+type tappedTopic struct {
+	topic ros2sensor.Topic
+	taps  []func(ros2sensor.Message)
+}
+
+func (b *tappedTopic) Topics() []ros2sensor.Topic { return []ros2sensor.Topic{b.topic} }
+
+func (b *tappedTopic) Tap(fn func(ros2sensor.Message)) (remove func()) {
+	b.taps = append(b.taps, fn)
+	return func() {}
+}
+
+func (b *tappedTopic) reading(taken time.Time, values []byte) {
+	for _, tap := range b.taps {
+		tap(ros2sensor.Message{Topic: b.topic.Name, Type: b.topic.Type, Grid: b.topic.Grid, Values: values, Taken: taken, Arrival: time.Now()})
+	}
+}
+
+// A picture is timed by when its reading was taken, not by when it reached
+// the recorder: readings a stalled link delivers at once, placed half a second
+// apart, are half a second apart in the recording.
+func TestSensorPicturesOfReadingsArrivingInABurstAreTimedByWhenTheyWereTaken(t *testing.T) {
+	if _, err := exec.LookPath("gst-launch-1.0"); err != nil {
+		t.Skip("GStreamer is not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	svc := NewVideoService(ctx, zap.NewNop(), nil)
+	defer svc.Shutdown()
+	if _, err := svc.derivedLayerFor(nil, videoCodecMJPEG, "", sensorPictureWidth, sensorPictureWidth, 0); err != nil {
+		t.Skipf("this GStreamer cannot derive H.264 from JPEG: %v", err)
+	}
+	grid := &ros2sensor.Grid{Width: 32, Height: 24, PerDegreeCelsius: 50}
+	bridge := &tappedTopic{topic: ros2sensor.Topic{Name: testThermalTopic, Type: "sensor_msgs/msg/Image", Grid: grid}}
+	pictures := &sensorPictures{bridge: bridge, video: func() *VideoService { return svc }, monotonicMapping: steadyMonotonicMapping()}
+	episode := t.TempDir()
+	values := gridValues(grid, 5, 5, 20, 10)
+	recording := pictures.record(data.CaptureSession{ID: "episode-test", Directory: episode}, data.Source{ID: testThermalSourceID, Kind: "ros2"}, testThermalTopic)
+
+	// Readings as they come, until the encoder has started.
+	for len(readPictureIndex(t, episode)) == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("no pictures were recorded")
+		}
+		bridge.reading(time.Now(), values)
+		time.Sleep(100 * time.Millisecond)
+	}
+	// The link stalls, then delivers what it held in one go.
+	const burst, apart = 3, 500 * time.Millisecond
+	time.Sleep(burst * apart)
+	before := len(readPictureIndex(t, episode))
+	oldest := time.Now().Add(-burst * apart)
+	for i := 1; i <= burst; i++ {
+		bridge.reading(oldest.Add(time.Duration(i)*apart), values)
+	}
+	waitUntil(t, "the burst's pictures to be recorded", func() bool { return len(readPictureIndex(t, episode)) == before+burst })
+	recorded, whyNot, err := recording.stop(ctx)
+	if err != nil || recorded == nil {
+		t.Fatalf("stop = %+v, %q, %v", recorded, whyNot, err)
+	}
+
+	index := readPictureIndex(t, episode)
+	picturesAreTimedByWhenTheirReadingsWereTaken(t, index)
+	held := index[len(index)-burst:]
+	if arrived := time.Duration(held[burst-1].AgentReceiptBootNanos - held[0].AgentReceiptBootNanos); arrived >= apart {
+		t.Fatalf("the burst took %s to arrive; it proves nothing unless it arrives closer together than it was taken", arrived)
+	}
+	for i := 1; i < burst; i++ {
+		if got := time.Duration(held[i].CanonicalEpisodeNanos - held[i-1].CanonicalEpisodeNanos); got != apart {
+			t.Errorf("burst pictures %d and %d are %s apart in the recording, want the %s their readings were taken apart", i-1, i, got, apart)
+		}
+		if got := time.Duration(held[i].AgentCaptureRealtimeNanos - held[i-1].AgentCaptureRealtimeNanos); got != apart {
+			t.Errorf("burst pictures %d and %d carry wall times %s apart, want %s", i-1, i, got, apart)
+		}
+	}
 }
