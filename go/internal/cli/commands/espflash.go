@@ -265,7 +265,7 @@ const (
 
 const (
 	espFlashBlockSize = 0x1000            // 4 KiB per flash data block
-	espFlashChunkSize = 0x10000           // 64 KiB per FLASH_BEGIN; a multiple of espFlashBlockSize
+	espFlashChunkSize = 0x80000           // 512 KiB per FLASH_BEGIN, see writeFlashChunks; a multiple of espFlashBlockSize
 	maxFlashSize      = 128 * 1024 * 1024 // 128 MiB, generous upper bound for NOR flash
 	espSyncTimeout    = 1 * time.Second
 	espCmdTimeout     = 10 * time.Second
@@ -1413,6 +1413,10 @@ func (f *espFlasher) prepareFlash(expectedChip chipModel) (uint32, error) {
 // chunk that is all 0xFF (the erased value) gets only its FLASH_BEGIN and no
 // FLASH_DATA. That FLASH_BEGIN still announces the chunk's usual block count:
 // esptool's ROM-mode erase_region erases the same way.
+//
+// Chunking keeps progress moving while a large image is erased. Each extra
+// FLASH_BEGIN costs about 1 s of erase time (measured on ESP32-P4), so chunks
+// are 512 KiB rather than smaller.
 func (f *espFlasher) writeFlashChunks(firmware []byte, progressFn func(pct float64)) error {
 	if espFlashChunkSize%espFlashBlockSize != 0 {
 		return fmt.Errorf("flash chunk size 0x%x is not a multiple of the block size 0x%x", espFlashChunkSize, espFlashBlockSize)
