@@ -25,6 +25,9 @@ type Topic struct {
 	// Name is the topic of the channel's readings; Type is its message type,
 	// such as "sensor_msgs/msg/Image".
 	Name, Type string
+	// Grid is how each reading lays out as a grid of values, nil for a
+	// channel whose readings are not one. A grid is what can be drawn.
+	Grid *Grid
 }
 
 // Message is one message the bridge built, as it goes on the wire.
@@ -38,6 +41,11 @@ type Message struct {
 	// Taken is when the reading was taken, placed on this device's clock.
 	// Arrival is when its frame reached this device, on the same clock.
 	Taken, Arrival time.Time
+	// Grid and Values are set for a reading that is a grid of values: how it
+	// is laid out, and its bytes as the source sent them, which must not be
+	// changed either. Both are nil for any other message.
+	Grid   *Grid
+	Values []byte
 }
 
 // Topics lists the open channels, by topic name.
@@ -45,7 +53,7 @@ func (b *Bridge) Topics() []Topic {
 	b.mu.Lock()
 	topics := make([]Topic, 0, len(b.topics))
 	for name, c := range b.topics {
-		topics = append(topics, Topic{Name: name, Type: c.enc.rosType})
+		topics = append(topics, Topic{Name: name, Type: c.enc.rosType, Grid: c.enc.grid})
 	}
 	b.mu.Unlock()
 	sort.Slice(topics, func(i, j int) bool { return topics[i].Name < topics[j].Name })
@@ -80,7 +88,11 @@ func (c *Channel) tap(taps []func(Message), timingMessage []byte, messages []mes
 			fn(Message{Topic: TimingTopic(c.topic), Type: TimingType, Data: timingMessage, Taken: when.stamp, Arrival: arrival})
 		}
 		for _, m := range messages {
-			fn(Message{Topic: c.topic, Type: c.enc.rosType, Data: m.data, Taken: m.taken, Arrival: arrival})
+			msg := Message{Topic: c.topic, Type: c.enc.rosType, Data: m.data, Taken: m.taken, Arrival: arrival}
+			if m.values != nil {
+				msg.Grid, msg.Values = c.enc.grid, m.values
+			}
+			fn(msg)
 		}
 	}
 }

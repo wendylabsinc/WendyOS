@@ -24,13 +24,17 @@ func TestATapReceivesEveryMessageWithNoROS2AppRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if topics := b.Topics(); len(topics) != 1 || topics[0] != (Topic{Name: "/sensorlink/porch/thermal", Type: "sensor_msgs/msg/Image"}) {
+	grid := gridOf(schemaThermalGrid)
+	if topics := b.Topics(); len(topics) != 1 || topics[0] != (Topic{Name: "/sensorlink/porch/thermal", Type: "sensor_msgs/msg/Image", Grid: grid}) {
 		t.Fatalf("topics = %+v", topics)
+	}
+	if grid == nil || grid.Width != 32 || grid.Height != 24 || grid.PerDegreeCelsius != 50 {
+		t.Fatalf("the thermal schema's grid = %+v, want 32x24 values of degrees Celsius times 50", grid)
 	}
 	var got []Message
 	remove := b.Tap(func(m Message) { got = append(got, m) })
 
-	if !ch.WriteFrame(&sensorlink.SensorFrame{Seq: 1, Payload: make([]byte, thermalGridBytes)}) {
+	if !ch.WriteFrame(&sensorlink.SensorFrame{Seq: 1, Payload: make([]byte, gridOf(schemaThermalGrid).Bytes())}) {
 		t.Fatal("the frame was not turned into a message")
 	}
 	if len(got) != 2 {
@@ -42,6 +46,10 @@ func TestATapReceivesEveryMessageWithNoROS2AppRunning(t *testing.T) {
 	}
 	if reading.Topic != "/sensorlink/porch/thermal" || reading.Type != "sensor_msgs/msg/Image" {
 		t.Fatalf("reading = %s (%s)", reading.Topic, reading.Type)
+	}
+	// A grid reading carries its layout and its values as sent; timing does not.
+	if reading.Grid != grid || len(reading.Values) != grid.Bytes() || timing.Grid != nil || timing.Values != nil {
+		t.Fatalf("reading grid %+v with %d value bytes; timing grid %+v", reading.Grid, len(reading.Values), timing.Grid)
 	}
 	for _, m := range got {
 		// An unstamped frame is placed at its arrival.
@@ -57,7 +65,7 @@ func TestATapReceivesEveryMessageWithNoROS2AppRunning(t *testing.T) {
 	}
 
 	remove()
-	ch.WriteFrame(&sensorlink.SensorFrame{Seq: 3, Payload: make([]byte, thermalGridBytes)})
+	ch.WriteFrame(&sensorlink.SensorFrame{Seq: 3, Payload: make([]byte, gridOf(schemaThermalGrid).Bytes())})
 	if len(got) != 2 {
 		t.Fatalf("a removed tap still received messages: %d", len(got))
 	}

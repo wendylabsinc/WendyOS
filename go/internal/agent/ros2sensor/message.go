@@ -27,16 +27,25 @@ const schemaTemperature = "wendy.temperature.celsius.f32le.v1"
 // little-endian int16 readings, each degrees Celsius times 50.
 const schemaThermalGrid = "dev.wendy.mlx90642.celsius-times50.v1"
 
-const (
-	thermalGridWidth  = 32
-	thermalGridHeight = 24
-	thermalGridBytes  = thermalGridWidth * thermalGridHeight * 2
-)
+// Grid says how a schema lays one reading out as a grid of values: Height
+// rows of Width little-endian signed 16-bit values, each a temperature in
+// degrees Celsius times PerDegreeCelsius. It is all a consumer needs to read
+// the values, or to draw them, without knowing which sensor sent them.
+type Grid struct {
+	Width, Height int
+	// PerDegreeCelsius is how much a value rises for one degree Celsius.
+	PerDegreeCelsius float64
+}
+
+// Bytes is the size of one reading of the grid.
+func (g *Grid) Bytes() int { return g.Width * g.Height * 2 }
 
 // message is one serialized ROS 2 message and when its reading was taken.
 type message struct {
 	data  []byte
 	taken time.Time
+	// values are the reading's own bytes when its schema is a Grid.
+	values []byte
 }
 
 // encoding turns the payload of one SensorLink frame into ROS 2 messages.
@@ -48,6 +57,8 @@ type encoding struct {
 	// zero when the source does not say. It may return both messages and an
 	// error when only part of the frame was usable.
 	encode func(stamp time.Time, period time.Duration, payload []byte) ([]message, error)
+	// grid is how a reading lays out as a grid, nil when the schema is none.
+	grid *Grid
 }
 
 // frames are the names a message header can carry: the paired source, and the
@@ -62,6 +73,9 @@ type typedSchema struct {
 	sampleBytes      uint32
 	ddsType, rosType string
 	encode           func(stamp time.Time, period time.Duration, ids frames, payload []byte) ([]message, error)
+	// grid is set for a schema whose reading is a grid of values, in place of
+	// encode: its geometry and scale are stated here and nowhere else.
+	grid *Grid
 }
 
 // typedSchemas maps the sensor schemas this agent knows to their ROS 2
@@ -75,9 +89,17 @@ var typedSchemas = []typedSchema{
 		}},
 	{schema: schemaThermalGrid,
 		ddsType: "sensor_msgs::msg::dds_::Image_", rosType: "sensor_msgs/msg/Image",
-		encode: func(stamp time.Time, _ time.Duration, ids frames, payload []byte) ([]message, error) {
-			return encodeThermalGrid(stamp, ids.channel, payload)
-		}},
+		grid: &Grid{Width: 32, Height: 24, PerDegreeCelsius: 50}},
+}
+
+// gridOf is the grid a schema's readings are laid out as, nil when none.
+func gridOf(schema string) *Grid {
+	for _, row := range typedSchemas {
+		if row.schema == schema {
+			return row.grid
+		}
+	}
+	return nil
 }
 
 // rawBytes is the message of every schema typedSchemas does not list.
@@ -92,6 +114,12 @@ func encodingFor(f *sensorlinkpb.SensorFormat, frameID, topic string) encoding {
 	for _, row := range typedSchemas {
 		if row.schema != f.GetSchema() || row.sampleBytes != 0 && row.sampleBytes != f.GetSampleBytes() {
 			continue
+		}
+		if row.grid != nil {
+			return encoding{ddsType: row.ddsType, rosType: row.rosType, grid: row.grid,
+				encode: func(stamp time.Time, _ time.Duration, payload []byte) ([]message, error) {
+					return encodeGrid(stamp, ids.channel, row.grid, payload)
+				}}
 		}
 		return encoding{ddsType: row.ddsType, rosType: row.rosType,
 			encode: func(stamp time.Time, period time.Duration, payload []byte) ([]message, error) {
@@ -133,25 +161,25 @@ func encodeTemperature(stamp time.Time, period time.Duration, frameID string, pa
 	return out, bad
 }
 
-// encodeThermalGrid serializes one sensor_msgs/msg/Image holding a thermal
-// grid exactly as the sensor sent it: 16SC1 is one signed 16-bit value per
-// pixel, and the bytes are little-endian already, so nothing is converted and
-// a subscriber divides a pixel by 50 to get degrees Celsius.
-func encodeThermalGrid(stamp time.Time, frameID string, payload []byte) ([]message, error) {
-	if len(payload) != thermalGridBytes {
-		return nil, fmt.Errorf("thermal grid frame of %d bytes is not one %dx%d grid of %d bytes", len(payload), thermalGridWidth, thermalGridHeight, thermalGridBytes)
+// encodeGrid serializes one sensor_msgs/msg/Image holding a grid exactly as
+// the sensor sent it: 16SC1 is one signed 16-bit value per pixel, and the
+// bytes are little-endian already, so nothing is converted and a subscriber
+// divides a pixel by the grid's scale to get degrees Celsius.
+func encodeGrid(stamp time.Time, frameID string, grid *Grid, payload []byte) ([]message, error) {
+	if len(payload) != grid.Bytes() {
+		return nil, fmt.Errorf("thermal grid frame of %d bytes is not one %dx%d grid of %d bytes", len(payload), grid.Width, grid.Height, grid.Bytes())
 	}
 	e := cdr.NewEncoder()
 	e.Int32(int32(stamp.Unix())) // std_msgs/Header: stamp, then frame_id
 	e.Uint32(uint32(stamp.Nanosecond()))
 	e.String(frameID)
-	e.Uint32(thermalGridHeight)
-	e.Uint32(thermalGridWidth)
+	e.Uint32(uint32(grid.Height))
+	e.Uint32(uint32(grid.Width))
 	e.String("16SC1")
-	e.Uint8(0)                     // is_bigendian
-	e.Uint32(thermalGridWidth * 2) // step: bytes in one row
+	e.Uint8(0)                       // is_bigendian
+	e.Uint32(uint32(grid.Width) * 2) // step: bytes in one row
 	e.Bytes(payload)
-	return []message{{data: e.Payload(), taken: stamp}}, nil
+	return []message{{data: e.Payload(), taken: stamp, values: payload}}, nil
 }
 
 // encodeBytes serializes a std_msgs/msg/UInt8MultiArray holding payload as
