@@ -310,12 +310,22 @@ struct `'wendy run'` {
     @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
     func `redeploys a source edit using the warm Stagefile app layer`() async throws {
         let fixture = SourceBuildFixture(project: .stagefileTutorial)
-        let scenario = CLIAndAgentScenario(
-            before: { cli, agent in try await fixture.prepareNativeLayers(cli, agent: agent) },
-            after: { cli, _ in try await fixture.cleanUp(cli) }
-        )
-        try await scenario.run(authenticated: false) { cli, _ in
-            try await fixture.exerciseNativeLayers(cli)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .deployedRuntime)
+        }
+    }
+
+    /**
+     A source edit replaces the packaged and running app while reusing the
+     dependency layers. Editing the Stagefile environment invalidates that cache.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `reuses dependency layers for source edits and rebuilds after a Stagefile edit`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .layerReuse)
         }
     }
 

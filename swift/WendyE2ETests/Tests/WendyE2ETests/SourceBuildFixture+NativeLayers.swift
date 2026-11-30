@@ -12,7 +12,14 @@ extension SourceBuildFixture {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
 
-    func prepareNativeLayers(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
+    nonisolated func nativeLayerScenario() -> CLIAndAgentScenario {
+        CLIAndAgentScenario(
+            before: { cli, agent in try await self.prepareNativeLayers(cli, agent: agent) },
+            after: { cli, _ in try await self.cleanUp(cli) }
+        )
+    }
+
+    private func prepareNativeLayers(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
         let root = try #require(Self.nativeDockerRoot)
         try await StagefileBuildFixture.requirePrivateDocker(cli, root: root)
         for key in ["WENDY_NATIVE_LAYERS", "WENDY_CHUNK_EXPORT", "WENDY_BUILDX_BUILDER"] {
@@ -39,16 +46,18 @@ extension SourceBuildFixture {
         try await FirstAppFixture.validate(cli, path: id + "/wendy.json")
     }
 
-    func exerciseNativeLayers(_ cli: WendyE2ESession) async throws {
+    enum NativeLayerContract { case deployedRuntime, layerReuse }
+
+    func exerciseNativeLayers(_ cli: WendyE2ESession, contract: NativeLayerContract) async throws {
         let peer = try await startPeer(cli)
-        let cold = try await observeDeployment(cli, phase: .initial)
+        let cold = try await observeDeployment(cli, phase: .initial, contract: contract)
         try await replaceOnce(
             cli,
             file: "app.py",
             original: "Hello from Stagefile",
             replacement: "Hello after an edit"
         )
-        let warm = try await observeDeployment(cli, phase: .source)
+        let warm = try await observeDeployment(cli, phase: .source, contract: contract)
         let original = try #require(cold.layout)
         let edited = try #require(warm.layout)
         try #require(
@@ -67,7 +76,7 @@ extension SourceBuildFixture {
             original: env,
             replacement: env + "      LESSON_REVISION: \"2\"\n"
         )
-        let rebuilt = try await observeDeployment(cli, phase: .recipe)
+        let rebuilt = try await observeDeployment(cli, phase: .recipe, contract: contract)
         try #require(rebuilt.runtimeConfig == warm.runtimeConfig)
         try #require(
             rebuilt.payload == warm.payload && rebuilt.deviceManifest != warm.deviceManifest
@@ -103,7 +112,16 @@ extension SourceBuildFixture {
         let dependencies: [String]
     }
 
-    private func observeDeployment(_ cli: WendyE2ESession, phase: Phase) async throws -> Snapshot {
+    private struct RuntimeIdentity: Decodable {
+        let hasDeclaredHealthcheck: Bool
+        let effectiveUID: Int
+    }
+
+    private func observeDeployment(
+        _ cli: WendyE2ESession,
+        phase: Phase,
+        contract: NativeLayerContract
+    ) async throws -> Snapshot {
         let (url, log) = try await runReady(cli, app: id, port: port)
         let native = "App layer(s) rebuilt natively (deps unchanged; container builder skipped)"
         try #require(log.contains(native) == (phase == .source))
@@ -130,9 +148,28 @@ extension SourceBuildFixture {
         let script = Self.repository.appendingPathComponent(
             "swift/Scripts/E2ENativeLayerSnapshot.py"
         )
-        return try await cli.sh(
+        let probe =
             "python3 -I \(LocalCLIAssertions.quote(script.path)) \(id) \(phase.rawValue) \(LocalCLIAssertions.quote(identity))"
-        ) { result in
+        let command: String
+        switch contract {
+        case .deployedRuntime:
+            let runtime = try await cli.sh(probe + " identity") { result in
+                try result.requireSuccess()
+                return try JSONDecoder().decode(
+                    RuntimeIdentity.self,
+                    from: Data(result.stdout.utf8)
+                )
+            }
+            #expect(
+                runtime.hasDeclaredHealthcheck,
+                "The deployed image must retain the Stagefile healthcheck"
+            )
+            #expect(runtime.effectiveUID == 65532, "The app must run as the declared image user")
+            command = probe
+        case .layerReuse:
+            command = probe + " reuse"
+        }
+        return try await cli.sh(command) { result in
             try result.requireSuccess()
             return try JSONDecoder().decode(Snapshot.self, from: Data(result.stdout.utf8))
         }
