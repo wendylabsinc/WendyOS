@@ -52,6 +52,11 @@ actor ROS2Fixture {
     }
 
     func deploy(_ cli: WendyE2ESession) async throws {
+        try await deployApp(cli)
+        try await runtime(cli, deviceBus ? "device-bus-services" : "services")
+    }
+
+    func deployApp(_ cli: WendyE2ESession) async throws {
         try await cli.sh(
             "\(command) run --prefix \(app) --builder docker --skip-cloud-registration --detach --no-restart </dev/null"
         )
@@ -61,7 +66,6 @@ actor ROS2Fixture {
                 .count == 1
         )
         try #require(apps.filter { $0.name != app } == initial)
-        try await runtime(cli, deviceBus ? "device-bus-services" : "services")
     }
 
     func requireNodes(_ cli: WendyE2ESession) async throws {
