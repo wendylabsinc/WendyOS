@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dashboard_terminal import Terminal
@@ -53,7 +54,7 @@ def validate_fixture():
     return "WQ-" + tag + "-A", "WQ-" + tag + "-B"
 
 
-def rows(lines, security):
+def rows(lines, security, *, ranking=False, message=None):
     # Read the columns from the rendered header. Security can be blank even on
     # a real network row, so it cannot identify where the table starts or ends.
     header_pattern = r" (SSID) +(Known) +(Status) +(Security) +(Signal) *"
@@ -64,9 +65,14 @@ def rows(lines, security):
     content = [line.rstrip() for line in lines[first + 1:] if line.strip()]
     footers = {"↑/↓ move · enter connect · / filter · r rank · n new · f forget · q quit",
                "type to filter · ↑/↓ move · enter connect · esc cancel"}
+    if ranking:
+        footers = {"rank mode: ↑/↓ reorder · enter commit · esc cancel"}
     if not content or content.pop() not in footers:
         return {}
-    if content and content[-1] in {f"Connected to {ssid}." for ssid in security}:
+    if message is not None:
+        if not content or content.pop() != message:
+            return {}
+    elif content and content[-1] in {f"Connected to {ssid}." for ssid in security}:
         content.pop()
     ssid_col, known_col, status_col, security_col, signal_col = (header.start(i) for i in range(1, 6))
     visible = {}
@@ -128,13 +134,93 @@ def drive(term, secured, peer, secret):
     prove_association("open", peer, secret)
 
 
+def manage_saved(term, secured, peer, secret):
+    security = {secured: "WPA2", peer: "Open"}
+    saved = {secured: (False, True), peer: (True, True)}
+
+    def profile_check(step):
+        result = subprocess.run([sys.executable, "-I", str(FIXTURE / "association.py"), step],
+                                capture_output=True, timeout=20)
+        require(result.returncode == 0, f"{step} profile verification failed")
+        # Emit only checked public UUIDs and priorities, never private files or their hashes.
+        proof = json.loads(result.stdout)
+        require(set(proof) == {"wifiProfiles", "peer", "secured", "sentinelUUID"}
+                and proof["wifiProfiles"] == step, "unexpected profile receipt")
+        require(str(uuid.UUID(proof["sentinelUUID"])) == proof["sentinelUUID"], "invalid sentinel UUID")
+        for role in ("secured", "peer"):
+            profile = proof[role]
+            if role == "secured" and step == "rank-forgotten":
+                require(profile is None, "forgotten profile still present")
+            else:
+                require(isinstance(profile, dict) and set(profile) == {"uuid", "priority"}
+                        and str(uuid.UUID(profile["uuid"])) == profile["uuid"]
+                        and type(profile["priority"]) is int, "invalid saved profile receipt")
+        print(json.dumps(proof), flush=True)
+
+    def select_secured():
+        # A refresh can move the connected peer back to the top. Read the
+        # actual cursor and order before navigating to the inactive network.
+        def direction(lines):
+            visible = rows(lines, security)
+            if visible != saved:
+                return None
+            if any(line.startswith(">" + secured + " ") for line in lines):
+                return "selected"
+            if any(line.startswith(">" + peer + " ") for line in lines):
+                return "j" if list(visible)[0] == peer else "k"
+        key = term.until("saved networks and cursor", direction)
+        if key != "selected":
+            term.send(key.encode("ascii"))
+            term.until("inactive secured row selected", lambda lines: direction(lines) == "selected")
+
+    def ordered(lines, order, **view):
+        visible = rows(lines, security, **view)
+        return visible == saved and list(visible) == order
+
+    def preview():
+        select_secured()
+        term.send(b"r")
+        term.until("rank mode with current peer first", lambda lines:
+                   ordered(lines, [peer, secured], ranking=True))
+        term.send(b"k")
+        term.until("secured network first in proposed order", lambda lines:
+                   ordered(lines, [secured, peer], ranking=True)
+                   and any(line.startswith(">" + secured + " ") for line in lines))
+
+    profile_check("rank-baseline")
+    preview()
+    term.send(b"\x1b")
+    term.until("canceled order restored", lambda lines:
+               ordered(lines, [peer, secured], message="Cancelled rank edit."))
+    profile_check("rank-canceled")
+
+    preview()
+    # Browsing pins the connected peer first. Commit it as the preferred
+    # network so the order remains verifiable even after a fresh scan.
+    term.send(b"j")
+    term.until("open peer first in proposed order", lambda lines:
+               ordered(lines, [peer, secured], ranking=True)
+               and any(line.startswith(">" + secured + " ") for line in lines))
+    term.send(b"\r")
+    term.until("committed saved-network order", lambda lines:
+               ordered(lines, [peer, secured], message="Updated priority for 2 known networks."))
+    profile_check("rank-committed")
+
+    select_secured()
+    term.send(b"f")
+    term.until("only inactive network forgotten", lambda lines:
+               rows(lines, security, message=f"Forgot {secured}.") == {secured: (False, False), peer: (True, True)})
+    profile_check("rank-forgotten")
+    prove_association("open", peer, secret)
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     secured, peer = validate_fixture()
     if sys.argv[1:] == ["cleanup"]:
         cleanup(secured, peer)
         return
-    require(not sys.argv[1:], "unexpected Wi-Fi driver arguments")
+    require(sys.argv[1:] in ([], ["manage-saved"]), "unexpected Wi-Fi driver arguments")
     secret = (FIXTURE / "passphrase").read_bytes()
     require(re.fullmatch(rb"[0-9a-f]{40}", secret), "invalid fixture passphrase format")
     cmd = ["wendy", "--device", "127.0.0.1:50051", "device", "wifi", "--allow-unverified-device"]
@@ -178,6 +264,8 @@ def run_table(secured, peer, secret, cmd):
             term = Terminal(master, slave, columns=120, rows=24, transcript=DiscardTerminalBytes())
             with owned_process(cmd, terminal=slave, env=env) as term.proc:
                 drive(term, secured, peer, secret)
+                if sys.argv[1:] == ["manage-saved"]:
+                    manage_saved(term, secured, peer, secret)
                 term.quit()
                 require(secret not in term.output, "terminal exposed the synthetic input")
             print(json.dumps({"wifiTable": "completed", "pid": term.proc.pid, "exit": term.proc.returncode,
