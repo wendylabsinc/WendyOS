@@ -63,7 +63,8 @@ struct `'wendy device top'` {
                 """
             try await cli.sh(capture) { result in
                 try result.requireSuccess()
-                #expect(result.stderr.isEmpty)
+                let expectedStderr = json ? "" : "Hint: connected without mTLS. Run 'wendy device setup' to provision this device.\n"
+                #expect(result.stderr == expectedStderr)
             }
         }
         struct Kernel: Decodable {
