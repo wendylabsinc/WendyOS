@@ -4,6 +4,9 @@ import WendyE2ETesting
 
 // Shared state for the local validation specs. No saved sign-in or device is used.
 enum LocalCLIAssertions {
+    static let legacyDefaultDeviceNotice =
+        "The saved default device is ignored; use --device <device> or set WENDY_DEVICE for this shell."
+
     static let entitlements =
         #"[{"type":"gpio","pins":[4,17]},{"type":"i2c","device":"i2c-1"},{"type":"persist","name":"recordings","path":"/data/recordings"}]"#
     static let project =
@@ -71,27 +74,35 @@ enum LocalCLIAssertions {
         _ args: [String],
         exit: Int,
         monitorNetwork: Bool = false,
-        monitorSavedDefault: Bool = false
+        monitorSavedDefault: Bool = false,
+        brokerOnly: Bool = false
     ) async throws -> WendyE2EShellResult {
         let posixArgs = args.map(quote).joined(separator: " ")
         let powerArgs = args.map(powerQuote).joined(separator: ", ")
         try #require(!monitorSavedDefault || monitorNetwork)
         let monitorFlag = monitorSavedDefault ? "--saved-default " : ""
-        let posixCommand =
-            monitorNetwork ? "python3 -I -c \(quote(networkCounter)) \(monitorFlag)wendy" : "wendy"
+        let posixCommand: String
+        if brokerOnly {
+            try #require(cli.machine.os == .macOS && !monitorNetwork)
+            posixCommand = CloudReferenceFixture.brokerLauncher + #" "$(command -v wendy)""#
+        } else if monitorNetwork {
+            posixCommand = "python3 -I -c \(quote(networkCounter)) \(monitorFlag)wendy"
+        } else {
+            posixCommand = "wendy"
+        }
         let powerCommand =
             monitorNetwork
             ? "python -I -c \(powerQuote(networkCounter)) \(monitorFlag)wendy" : "wendy"
         let result = try await cli.sh(
             posix: """
-                env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" WENDY_CONFIG_DIR="$HOME/.wendy" \
+                env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" GOCOVERDIR="${GOCOVERDIR:-}" WENDY_CONFIG_DIR="$HOME/.wendy" \
                   WENDY_ANALYTICS=false WENDY_NO_UPDATE_CHECK=1 WENDY_SECRET_STORE=file CI=1 NO_COLOR=1 \
                   \(posixCommand) \(posixArgs)
                 code=$?; printf '%s' "$code" > cli-exit; exit "$code"
                 """,
             power: """
                 Get-ChildItem Env:WENDY* | Remove-Item
-                $env:WENDY_CONFIG_DIR = (Resolve-Path '../.wendy').Path
+                $env:WENDY_CONFIG_DIR = Join-Path $env:HOME '.wendy'
                 $env:WENDY_ANALYTICS = 'false'; $env:WENDY_NO_UPDATE_CHECK = '1'; $env:WENDY_SECRET_STORE = 'file'
                 $env:CI = '1'; $env:NO_COLOR = '1'
                 & \(powerCommand) @(\(powerArgs))
@@ -182,11 +193,23 @@ enum LocalCLIAssertions {
         _ result: WendyE2EShellResult,
         code: String,
         exit: Int,
-        message: String
+        message: String,
+        precedingLines: [String]? = nil,
+        nextStepContaining: String? = nil
     ) throws {
         #expect(result.stdout == "")
+        // global-flags.md: only the final stderr line is the JSON error record.
+        // Remove one line terminator, never skip blank or malformed final lines.
+        var lines = result.normalizedStderr.components(separatedBy: "\n")
+        if lines.last == "" {
+            lines.removeLast()
+        }
+        let lastLine = try #require(lines.last)
+        if let precedingLines {
+            #expect(Array(lines.dropLast()) == precedingLines)
+        }
         let object = try #require(
-            try JSONSerialization.jsonObject(with: Data(result.stderr.utf8)) as? [String: Any]
+            try JSONSerialization.jsonObject(with: Data(lastLine.utf8)) as? [String: Any]
         )
         #expect(Set(object.keys) == ["error"])
         let error = try #require(object["error"] as? [String: Any])
@@ -196,41 +219,38 @@ enum LocalCLIAssertions {
         #expect(error["retryable"] as? Bool == false)
         #expect((error["message"] as? String)?.contains(message) == true)
         let steps = try #require(error["next_steps"] as? [String])
-        #expect(code == "cli_usage" ? steps.count == 1 : steps.isEmpty)
+        if let nextStepContaining {
+            #expect(steps.contains { $0.contains(nextStepContaining) })
+        } else {
+            #expect(code == "cli_usage" ? steps.count == 1 : steps.isEmpty)
+        }
         #expect(!result.stderr.contains("\u{1B}"))
     }
 
-    static func defaultSelection(
+    static func removedDeviceDefaults(
         _ cli: WendyE2ESession,
-        command: [String],
-        selectors: [[String]]
+        parent: [String]
     ) async throws {
-        try await prepare(cli, config: nil)
-        // A fresh HOME, unrelated saved settings, and a saved default must all
-        // reject the same missing/blank selection without creating or editing state.
-        for state in [
-            nil, config,
-            config.replacingOccurrences(
-                of: "{\"analytics\"",
-                with: "{\"defaultDevice\":\"127.0.0.1:1\",\"analytics\""
-            ),
+        let legacy = config.replacingOccurrences(
+            of: "{\"analytics\"",
+            with: "{\"defaultDevice\":\"127.0.0.1:1\",\"analytics\""
+        )
+        try await prepare(cli, config: legacy)
+        for arguments in [
+            ["set-default", "127.0.0.1:1"], ["set-default"],
+            ["set-default", ""], ["set-default", "first", "second"],
+            ["get-default"], ["unset-default"],
         ] {
-            if let state {
-                try await write(cli, path: "../.wendy/config.json", text: state)
-                try await write(cli, path: "before-config/config.json", text: state)
-            }
-            for selector in selectors {
-                for format in ["--json", "--json=false"] {
-                    let result = try await run(cli, command + selector + [format], exit: 4)
-                    if format == "--json" {
-                        try error(result, code: "no_device", exit: 4, message: "no device given")
-                    }
-                    #expect(result.stdout == "")
-                    #expect(result.readableStderr.contains("wendy device set-default <device>"))
-                    #expect(!result.stderr.contains("could not open a new TTY"))
-                    #expect(!result.stderr.contains("\u{1B}"))
-                    try await unchanged(cli)
+            for format in ["--json", "--json=false"] {
+                let result = try await run(cli, parent + arguments + [format], exit: 2)
+                if format == "--json" {
+                    try error(result, code: "cli_usage", exit: 2, message: "was removed")
                 }
+                #expect(result.stdout == "")
+                #expect(result.readableStderr.contains("use --device <device> or set WENDY_DEVICE"))
+                #expect(!result.stderr.contains("could not open a new TTY"))
+                #expect(!result.stderr.contains("\u{1B}"))
+                try await unchanged(cli)
             }
         }
     }

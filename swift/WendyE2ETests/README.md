@@ -79,6 +79,206 @@ The spec creates a per-test virtual environment, installs with `--no-index`, and
 runs the installed console script outside the source tree. Without that fixture,
 only this installation spec is skipped; parsed build settings remain covered.
 
+### Collect Go source coverage
+
+Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)
+and manual runs of **Swift E2E Tests**. Main push/build and reusable Build/release
+calls run without coverage, including manual Build dispatches. For example,
+collect two local CLI tests:
+
+```bash
+bash Scripts/E2ETest.sh --coverage --no-managed-agent \
+  --output-dir ../Build/e2e \
+  --filter "prints CLI and system information" \
+  --filter "prints JSON info for automation"
+```
+
+Use `--managed-agent` on an isolated Ubuntu host to include the managed Go
+Agent. Existing device Agents are never replaced; CLI-only runs explicitly
+record the Agent as uninstrumented. Remote CLI transport and managed macOS
+Agent coverage are currently unsupported. `WENDY_E2E_COVERAGE=true` is equivalent
+to `--coverage`; combining coverage with `--parallel` is an error.
+
+The runner builds dedicated binaries under the attempt's `coverage/bin`, leaving
+ordinary build outputs alone. Both coverage and ordinary mode use one normal
+sequential Swift suite invocation and its native xUnit output. Coverage is owned
+by `CLIAndAgentScenario.run`: the managed Agent resets before scenario setup and
+exports after all scenario-owned hooks, body and teardown, including partial
+setup failure cleanup. All CLI sessions in that scenario share its recorder's
+native coverage directory. The current product suite uses one scenario per
+command-bearing test; overlapping or repeated intervals are rejected.
+
+The managed Agent is started and checked for readiness before measurement. It
+stays alive through interval export and attempt finalization. Background Agent
+activity during a scenario interval is included; Swift process startup/discovery,
+Agent initialization and Swift-only work outside scenarios are excluded. Its
+private Unix socket control and CLI invocation receipts exist only in
+`e2e_coverage` builds. Skipped tests and Swift-only controls have no interval and
+retain skipped/no-data labels from native xUnit. A fatal suite-process crash stops
+the remaining suite; the durable active receipt permits best-effort Agent export,
+but interrupted/unexecuted work is explicitly incomplete, never inferred passed.
+Suite capture completeness is retained in the existing `coverage/source.json`;
+no separate runner or test-list/XML assembly is used.
+
+Native files use `observations/<suite>/<test>/coverage/go/`. CI packages these
+paths, plus startup native evidence, losslessly in `coverage/go-native.tar.gz`.
+Ordinary tar hard links store byte-identical metadata once while restoring every
+test's original paths. From the downloaded attempt directory:
+
+```bash
+tar -xzf coverage/go-native.tar.gz
+sha256sum -c coverage/native.sha256
+```
+
+Standard Go coverage tools work on the unpacked directories. Aggregation's
+run-level `coverage/coverage.out` combines test evidence by source with Go's
+`covdata merge -pcombine`, so shared CLI/Agent packages have one denominator.
+Percentages use covered statements divided by statements, including zero-hit
+packages linked into the measured binaries. They are never averages of tests.
+This is platform-specific coverage of linked main-module Go packages; third-party
+dependencies, unlinked packages and non-Go source are outside its scope.
+
+Execution records source/build provenance in `coverage/source.json`, interval
+receipts in `coverage/tests.json`, and native metadata/counters under
+`observations/<suite>/<test>/coverage/go/`. The existing shell/Make entry points
+only coordinate execution; their private `_capture` CLI calls perform collection
+in Swift. There is no separate public coverage command family. The managed Go
+Agent resets once before each scenario and exports after its cleanup, while
+still alive; all sessions of that scenario share an interval. Ordinary builds omit
+the instrumentation hooks. Missing counters, crashed participants and timeouts
+remain explicit incomplete evidence, without hiding the original test failure.
+
+### Aggregate, then display
+
+With the matching source checkout, use the existing aggregation command:
+
+```bash
+swift run swift-e2e-testing aggregate --package-dir . --output-dir /path/to/runs \
+  /path/to/swift-e2e-tests.RUN.TARGET.0001
+swift run swift-e2e-testing report --run-dir /path/to/runs/swift-e2e-tests.RUN
+```
+
+`aggregate` saves per-test participant/completeness summaries, derives per-attempt
+source totals, and computes one consolidated native
+source union with standard Go covdata `-pcombine`; it never averages percentages.
+It verifies source identities, immutable revisions and linked file/package scopes
+before combining attempts. Uncollected attempts/targets are explicitly listed as
+`not-collected` and do not invalidate a compatible collected union. A requested
+capture missing provenance/counters remains `incomplete` and fails aggregation;
+new runner metadata records `coverageRequested` even when preparation fails.
+Capture records and execution exit status remain
+unchanged by derivation, so restoring matching source/evidence permits a clean
+retry. Derived participant states are saved in summaries and test coverage
+metadata. Incompatible evidence is incomplete, not a smaller successful
+denominator. The run's `coverage/summary.json` saves totals and scope;
+`coverage/coverage.out` is its one overall profile. Generated Go files and test-only
+hooks are excluded by file from derived handwritten-source totals. Native data
+remains lossless. Non-Go and unlinked source are outside the overall build scope.
+
+Aggregation compacts each input attempt in place: binaries (after recording
+hashes/settings) and reproducible per-test profiles are omitted, while native
+files use standard `coverage/go-native.tar.gz` with hard links for repeated
+metadata. SHA-256 manifests are verified before originals are removed. Restore
+original paths inside the downloaded raw attempt with:
+
+```bash
+tar -xzf coverage/go-native.tar.gz
+```
+
+Reaggregation reads an existing native archive in scratch space, so it requires
+no new test execution or permanent unpack. Supply all raw attempts for a run
+when reaggregating coverage; use a fresh output directory for a subset. The
+aggregate stores `coverage/coverage.out` and `coverage/functions.txt` for the run.
+For multiple targets it also merges attempts by target under
+`coverage/targets/<target>/`. For multiple attempts it retains the individual
+profiles in `attempts/<target>/<attempt>/coverage/`. A
+single-attempt run shares its run artifacts with that attempt and target.
+
+Report reads saved totals and renders `source.html` for complete run and target
+profiles. Hover or focus a target row for the source report and plain-text
+function list. To generate a missing function list, reaggregate the attempts.
+If a source refresh fails, report preserves the previous page and omits its link.
+Diff appears in comparison mode. Older runs can display saved totals even when
+the matching source checkout is unavailable.
+
+For split checkouts, pass `--repo TESTED_REPO` to aggregate, review, and report.
+Report uses the measured Go source for source views and
+`TESTED_REPO/swift/WendyE2ETests` to join Swift tests to outcomes and recordings.
+`--tests-dir` can narrow that source selection. When attempts record a revision,
+report checks the selected checkout revision and verifies the selected
+`*Tests.swift` files against its Git blobs before joining test cards.
+Changes elsewhere in the checkout do not affect this check. Templates, prompts and executed
+tools come from the trusted `--package-dir`. The review harness starts in the
+trusted tooling repository. The workflow materializes the tested revision,
+including a synthetic merge, from validated raw Git blobs without running
+checkout or archive filters.
+
+### Optional Git comparison
+
+Aggregation uses the same Git range convention as optional AI `review --diff`:
+
+```bash
+swift run swift-e2e-testing aggregate --package-dir . --output-dir /path/to/runs \
+  --diff origin/main...TESTED /path/to/swift-e2e-tests.RUN.TARGET.0001
+```
+
+`BASE...TESTED` resolves an immutable merge base; `BASE..TESTED` uses the explicit
+base. TESTED must match the recorded run revision. Reaggregate with another base
+to change the comparison without rerunning tests. The run saves revisions,
+source/profile identity, metric results and spec entries in `diff.json`
+and `coverage/summary.json`. No patch, patch archive or whole-patch AI prompt is
+stored. The unreleased earlier patch-file/reference-comparison interface has
+been removed; full reference generation remains independent.
+
+Changed-code coverage uses `git diff --unified=0` new-side added/changed line
+ranges intersecting Go coverage block spans. Each block's statements count once;
+a block is covered when its counter is positive. **This is a block/line overlap
+approximation:** comment or formatting edits inside a block may count, and whole
+blocks (including several blocks on one physical line) contribute. No semantic
+Go lexer or AST filter is used. Removed lines, `_test.go`, `testdata`, the
+repository’s `go/internal/testfixture/` test helpers, generated files (header or
+`linguist-generated` attribute), nonproduction paths and test-only
+hooks are excluded. The Closed-device CLI test helper
+(`go/internal/cli/closedtest/closedtest.go`) is also excluded when it is absent
+from the measured binaries. Production `go/` paths such as simulator code remain eligible.
+Changed eligible files absent from the measured build are explicitly incomplete;
+no eligible blocks means **Not applicable**, never 100%. Wrong revisions or an
+unresolvable range produce an unavailable comparison and a stderr warning,
+without failing otherwise valid aggregation or changing test outcomes. This
+intentional approximation replaces the old token-based metric; results need not
+equal that metric.
+
+Aggregate retains spec-comparison entries and their independent extraction status
+in saved metadata. HTML displays the full current suite without Added/Changed/Removed
+highlights or a Removed-spec section; those report annotations are deferred.
+Optional AI review keeps its existing `--diff RANGE` behavior and can inspect the
+matching repository plus recorded results; it is not required to collect,
+aggregate or display coverage.
+
+The **Swift E2E Tests** workflow collects coverage on its active Ubuntu route
+only for direct nightly and manual runs. It automatically aggregates/renders
+its artifact, including failed test runs.
+`quiet=true` skips AI/GitHub/Slack reporting; normal reporting remains enabled by
+default. `diff_base_ref` requests the optional aggregate comparison against that
+base and the tested head. Omit `tests` for the full isolated Ubuntu suite. Paused
+Mac, remote and Windows routes remain paused; never run the full suite on a
+shared Mac. Framework checks use real instrumented Go fixtures in the Swift
+`native Go coverage` and aggregate comparison suites, separate from product specs.
+
+Set workflow `diff_base_ref` explicitly to request comparison before rendering
+the artifact; an empty value leaves changed-source comparison uncollected.
+Likewise, local aggregation requires explicit `--diff RANGE`. The analyzer forwards the PR range already selected for its AI review; otherwise
+only explicit input requests a comparison. No push/main fallback is selected. Comparison problems remain informational labels;
+there are no coverage thresholds or gates.
+
+The previous process-per-test implementation had a measured execution cost: the E2E step took 7.6 minutes on
+[main, Build run45633937865](https://github.com/wendylabsinc/WendyOS/actions/runs/45633937865)
+and 18.1 minutes in
+[coverage run45386626330, Swift E2E Tests](https://github.com/wendylabsinc/WendyOS/actions/runs/45386626330). These are
+observed runs, not a controlled benchmark. CI coverage is now limited to direct
+nightly and manual Swift E2E runs. These historical timings do not measure the
+current single-suite scenario implementation.
+
 ### Test against a remote device
 
 From `swift/`:
@@ -109,7 +309,8 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
 
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures
 from `.github/ci-tests/http-app-loop`. Select an explicit WendyOS device and
-an isolated CLI HOME. This fixture accepts plain dotted LAN hostnames or IPv4
+per-test isolation. Supply a dedicated single-account auth fixture without refresh
+or registry credentials before starting the runner. This fixture accepts plain dotted LAN hostnames or IPv4
 addresses only; it rejects cloud/provider/VM/socket selectors, explicit ports,
 credentials and unsupported IPv6 forms before scenario setup or inventory.
 The CLI host needs Python 3, curl, and OpenSSL. Before
@@ -153,6 +354,47 @@ Other Compose cases leave that assertion to the disabled defect spec. To replay
 that known failure, explicitly set both `WENDY_E2E_REPLAY_KNOWN_DEFECTS=true` and
 `WENDY_E2E_HTTP_APP=true` and filter `preserves the companion version`.
 The replay retains the original `1.0.0` assertion.
+
+To observe a running app from a separate Cloud CLI home, enable both
+`WENDY_E2E_HTTP_APP` and `WENDY_E2E_CLOUD_READ_ONLY`, supply the enrolled-device
+fixture described below, and select `lists a running HTTP app deployed over LAN`.
+The reserved LAN address must already be pinned to the Cloud asset's principal.
+The LAN CLI and Cloud observer share one scenario recording and coverage interval.
+The Cloud-selected inventory must identify the deployed app, running state and
+HTTP port. The command recording shows which transport the CLI selected.
+
+For a broker-only observer on a local Mac, also set
+`WENDY_E2E_CLOUD_BROKER_ONLY=true`. Select the same three populated reads
+with repeated filters:
+
+```sh
+--filter "lists a running HTTP app deployed over LAN" \
+--filter "replays recent errors from the selected HTTP app" \
+--filter "lists the same populated volume and owning app as the LAN device"
+```
+
+Before deployment the fixture verifies the process sandbox, the pinned target
+and the target's live Bonjour service port. This profile supports direct Agent
+ports 50051 and 50052 and their TLS successors (through 50053), and a Cloud
+endpoint on port 443. It requires a principal-bearing Bonjour advertisement.
+Only the populated observer command runs under the port restriction. Its exit
+status must be zero and its entire route output must be the selected device's
+tunnel notice. The ordinary fixture allows the CLI's usual LAN/tunnel race.
+Other CLI platforms explicitly skip the broker-only selection.
+
+The everyday update/log batch uses the same prebuilt service. Select the exact
+test-name filters `replays owned stdout`, `limits stored replay`,
+`keeps serving after output`, `redeploys changed HTTP`, and
+`preserves the working HTTP`. The replay cases compare actual request markers
+from both streams, app and severity filtering, and recent versus older matching
+batches. `--tail` counts batches, not JSON lines. The pressure case writes a
+bounded 2 MiB per stream without a log reader and requires the same process to
+keep serving HTTP. It does not prove unlimited output handling or attribution
+of Agent events from a crash-loop that emits no stdout; the latter remains
+uncovered. Changed runtime configuration must change the served payload version
+and process while preserving a second owned app. Invalid-manifest preservation
+is checked before deployment, followed by a repaired successful redeploy; it
+does not assert rollback after an accepted replacement starts or crashes.
 
 Five source-build positive specs retain complete bodies but remain disabled:
 the available test Jetson lacks BuildKit and the CLI host has no container
@@ -220,6 +462,24 @@ sandbox. Prefer a dedicated E2E fixture config instead of your live
 `~/.wendy/config.json`; do not commit fixture configs, and avoid putting
 credential-related values directly in shell history. If the variable is not set,
 the runner uses the current CLI user's `~/.wendy/config.json` where possible.
+
+For the enrolled-device discovery specs, supply the owned target through
+`WENDY_E2E_CLOUD_ENDPOINT`, `WENDY_E2E_CLOUD_TENANT_UUID`, `WENDY_E2E_CLOUD_ASSET_ID`,
+`WENDY_E2E_CLOUD_DEVICE_NAME`, `WENDY_E2E_CLOUD_PKI_DEVICE_NAME`, `WENDY_E2E_CLOUD_DEVICE_TYPE`,
+`WENDY_E2E_CLOUD_OS` and `WENDY_E2E_CLOUD_CPU_ARCHITECTURE`. Enable
+`WENDY_E2E_LAN_READ_ONLY=true` and set `WENDY_E2E_DEVICE_ADDRESS` to the
+device’s reserved LAN IP to check discovery and signed-out device info. Enable
+`WENDY_E2E_CLOUD_READ_ONLY=true` for authenticated Cloud checks. With both
+enabled, the tests also inspect the discovered LAN device using its existing
+principal binding. When the Cloud-selected device is reachable on the LAN, set
+`WENDY_E2E_CLOUD_LAN_ROUTE` to its expected route (for example
+`192.0.2.1:50052`) to validate the notice for whichever route that call uses.
+A call that selects LAN does not exercise the broker relay. Use per-test isolation and a single-tenant auth fixture
+with a fresh access token, operator certificate and matching device pin.
+For either read-only opt-in, pass a dedicated limited file explicitly with
+`--cli-auth-config` or `WENDY_E2E_CLI_AUTH_CONFIG_PATH`. A signed-out-only
+run may supply an empty JSON object. Exclude refresh and registry credentials
+before supplying the file to the runner.
 
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or
@@ -341,7 +601,7 @@ has the spec/test source that produced them.
 
 AI review files are Markdown. Top-level `review.md` is the compact aggregate
 that can be posted as a CI comment. Attempt, overview, and AI review JSON
-schemas live in `Support/Schemas/`.
+schemas live in `Support/Schemas/`. The coverage schema describes the source manifest, captured test records, and attempt and aggregate summaries. The diff and test schemas describe the saved comparison and observation metadata.
 
 ### Reference directory
 
@@ -551,6 +811,12 @@ Prefer direct, useful assertions while a pattern is new:
 #expect(result.stderr.isEmpty)
 #expect(result.stdout.contains("Project Commands:"))
 ```
+
+Check which resource produced the observation, for example by reading the app ID
+inside the running app. For a filtered result, require every expected row and
+reject any row outside the filter. When a command should fail, verify that the
+child exited normally before checking its error. A timeout, signal, or test
+harness error must fail the test.
 
 When a pattern repeats, move it into a named helper so test bodies read like
 executable requirements.

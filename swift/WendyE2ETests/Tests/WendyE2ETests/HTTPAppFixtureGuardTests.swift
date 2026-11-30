@@ -5,6 +5,27 @@ import WendyE2ETesting
 @Suite
 struct `HTTP app fixture guards` {
     @Test
+    func `broker reads require a successful command and only the selected tunnel notice`() {
+        let name = "test-device"
+        let tunnel = "Connecting to test-device via cloud tunnel...\n"
+        let lan = "Connected to test-device via LAN (192.0.2.1:50052).\n"
+        for (success, stderr, accepted) in [
+            (true, tunnel, true), (true, "", false), (true, lan, false),
+            (true, tunnel + lan, false),
+            (true, "Connecting to another-device via cloud tunnel...\n", false),
+            (false, "sandbox-exec: failed to initialize sandbox\n", false), (false, tunnel, false),
+        ] {
+            #expect(
+                CloudReferenceFixture.brokerReadSucceeded(
+                    success: success,
+                    stderr: stderr,
+                    deviceName: name
+                ) == accepted
+            )
+        }
+    }
+
+    @Test
     func `accepts only supported plain LAN hosts`() throws {
         for host in ["wendyos-kb-jetson-orin-nano-004.local", "127.0.0.1", "192.168.50.251"] {
             #expect(try HTTPAppFixture.requireLANDevice(host) == host)

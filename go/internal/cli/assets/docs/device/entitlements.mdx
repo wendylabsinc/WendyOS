@@ -5,7 +5,7 @@ description: Configure hardware access and permissions for your WendyOS applicat
 
 ## Understanding Entitlements
 
-Entitlements are permissions that grant your application access to hardware resources and system capabilities on your WendyOS device. By default, applications run in isolated containers with minimal privileges. Entitlements allow you to selectively enable access to features like networking, GPU, video capture, audio, and Bluetooth.
+Entitlements are permissions that grant your application access to hardware resources and system capabilities on your WendyOS device. By default, applications run in isolated containers with minimal privileges. Entitlements allow you to selectively enable access to features like networking, GPU, NPU, video capture, audio, and Bluetooth.
 
 <Callout type="info">
   Entitlements apply to WendyOS container targets (`linux`/`wendyos`) and `wendy-lite`. Native macOS (`darwin`) apps run non-containerized and do not use the WendyOS entitlement system.
@@ -139,6 +139,23 @@ When enabled, this entitlement:
   **Hardware-specific behavior**: What the `gpu` entitlement exposes depends on the device — NVIDIA GPU access on Jetson, and VideoCore board telemetry on Raspberry Pi. See [GPU access](/docs/hardware/gpu#raspberry-pi-board-telemetry) for the details.
 </Callout>
 
+### NPU Entitlement
+
+The NPU entitlement gives your application the Hexagon NPU on Qualcomm Dragonwing boards, for on-device inference with QNN or Genie.
+
+```json
+{
+  "type": "npu"
+}
+```
+
+When enabled, this entitlement:
+- Grants the FastRPC device nodes and `/dev/dma_heap/system`
+- Injects the board's FastRPC transport library and DSP files
+- Sets `FASTRPC_PROCESS_ATTRS` and `MACHINE_NAME`
+
+Your image bundles the rest of the Qualcomm AI Runtime. See [NPU access](/docs/hardware/npu) for an example Dockerfile.
+
 ### Display Entitlement
 
 The display entitlement allows your application to present to a locally-attached monitor as a Wayland client. This is essential for applications that draw directly to the screen without a web browser.
@@ -185,6 +202,12 @@ When enabled, this entitlement:
 - Mounts `/dev` to expose all video capture devices (USB, CSI, and any network camera's loopback node — see below)
 - Configures device permissions for video capture
 - Enables access to V4L2 (Video4Linux2) and libcamera interfaces
+
+Omit to share the camera with other apps at its shared mode (one size up to 1280x720, one rate, YUYV for MJPEG cameras). `"direct"` gives this app the real device, with its own formats, sizes and controls. Only the exact value `"direct"` does; any other value also shares.
+
+```json
+{ "type": "camera", "mode": "direct" }
+```
 
 A `camera` entitlement can also carry `user`/`password` fields, but they are not read at deploy or container-create time: the CLI consults them — in place of an interactive prompt — only the first time `wendy device camera view` needs a login for that camera, storing the result on the device from there. A container-only consumer still needs that credential stored on the device before it starts, so run `wendy device camera login <id>` (or `camera view --id <id>` once) first. See the [`camera` entitlement fields](/docs/reference/app-configuration#camera) for the field reference and its plaintext-storage caveat.
 
@@ -425,6 +448,8 @@ An app with `admin` can start, stop, and delete apps and read all device data lo
 <Callout type="warning">
   **Security**: `admin` is a privileged, deliberate grant equivalent to local device control. Grant it only to fully-trusted first-party apps (e.g. the WendyOS shell). Requires an agent build that serves the local socket.
 </Callout>
+
+An app that only needs the agent's version or the device's name does not need `admin`: every app can read them from the `WENDY_AGENT_VERSION` and `WENDY_DEVICE_NAME` [environment variables](/docs/advanced/cloud/telemetry#environment-variables-injected-into-app-containers).
 
 ## Common Configurations
 

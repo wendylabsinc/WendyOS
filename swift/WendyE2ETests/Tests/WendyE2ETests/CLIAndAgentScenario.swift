@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import WendyE2ETesting
 
 final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
@@ -18,45 +19,42 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     func run<Result>(
         authenticated: Bool = true,
         useDeviceCache: Bool = false,
+        isolation: WendyE2EIsolation = WendyE2EEnvironment.isolation,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line,
         _ body: @Sendable (_ cli: WendyE2ESession, _ agent: WendyE2ESession) async throws -> Result
     ) async throws -> Result {
-        let (cli, agent) = try await self.setUp(
-            authenticated: authenticated,
-            useDeviceCache: useDeviceCache,
-            filePath: filePath,
-            function: function,
-            line: line
-        )
-
+        let recorder = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
+        let capture = try WendyE2ECoverage.begin(recorder: recorder)
         var result: Result?
         var primaryError: (any Error)?
 
         do {
-            if let before {
-                try await before(cli, agent)
-            }
-            result = try await body(cli, agent)
-        } catch {
-            primaryError = error
-        }
+            let (cli, agent) = try await self.setUp(
+                authenticated: authenticated,
+                useDeviceCache: useDeviceCache,
+                isolation: isolation,
+                recorder: recorder
+            )
+            do {
+                if let before { try await before(cli, agent) }
+                result = try await body(cli, agent)
+            } catch { primaryError = error }
 
-        do {
-            if let after {
-                try await after(cli, agent)
+            do {
+                if let after { try await after(cli, agent) }
+            } catch { primaryError = primaryError ?? error }
+
+            do { try await Self.tearDown(cli: cli, agent: agent) } catch {
+                primaryError = primaryError ?? error
             }
         } catch {
+            // setUp already tears down any partially created sessions.
             primaryError = primaryError ?? error
         }
-
-        do {
-            try await Self.tearDown(
-                cli: cli,
-                agent: agent
-            )
-        } catch {
+        do { try capture?.finish() } catch {
+            FileHandle.standardError.write(Data("ERROR: E2E coverage: \(error)\n".utf8))
             primaryError = primaryError ?? error
         }
 
@@ -67,6 +65,51 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         return result!
     }
 
+    func runWithCloudObserver(
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        _ body: @Sendable (_ cli: WendyE2ESession, _ observer: WendyE2ESession) async throws -> Void
+    ) async throws {
+        try #require(WendyE2EEnvironment.isolation == .perTest && CloudReferenceFixture.enabled)
+        try await run(filePath: filePath, function: function, line: line) { cli, _ in
+            let home = try #require(cli.env["HOME"])
+            let testDirectory = Self.parentPath(Self.parentPath(home))
+            let sandbox = Self.roleSandbox(
+                role: "cloudObserver",
+                runDirectory: nil,
+                fallbackTestDirectory: testDirectory,
+                testName: "",
+                isolation: .perTest
+            )
+            // Keep the managed binary and per-test counters from the primary CLI.
+            let environment = cli.env.merging(
+                Self.roleEnvironment(sandbox: sandbox, binDirectory: nil, machineOS: cli.machine.os)
+            ) { _, observerValue in observerValue }
+            let observer = try await WendyE2ESession.begin(
+                for: cli.machine,
+                workingDirectory: sandbox.workingDirectory,
+                env: environment,
+                recorder: cli.recorder
+            )
+            var primaryError: (any Error)?
+            do {
+                try await Self.installCLIAuthFixture(into: observer)
+                try await body(cli, observer)
+            } catch { primaryError = error }
+            do { try await CloudReferenceFixture.cleanUp(observer) } catch {
+                Issue.record("Cloud observer cleanup failed: \(error)")
+                primaryError = primaryError ?? error
+            }
+            do { try await observer.end() } catch { primaryError = primaryError ?? error }
+            if let primaryError { throw primaryError }
+        }
+    }
+
+    private static var requiresLimitedAuth: Bool {
+        CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled || httpAppTestsEnabled
+    }
+
     // MARK: - Private
 
     private let before: Hook?
@@ -75,19 +118,33 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     private func setUp(
         authenticated: Bool,
         useDeviceCache: Bool,
-        filePath: String,
-        function: String,
-        line: Int
+        isolation: WendyE2EIsolation,
+        recorder: WendyE2ERecorder
     ) async throws -> (cli: WendyE2ESession, agent: WendyE2ESession) {
+        if authenticated && Self.requiresLimitedAuth {
+            guard isolation == .perTest, WendyE2EEnvironment.cliAuthConfigPath != nil else {
+                throw NSError(
+                    domain: "CLIAndAgentScenario",
+                    code: 1,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Hardware specs require per-test isolation and an explicit limited CLI auth fixture."
+                    ]
+                )
+            }
+        }
+        let cacheSource = useDeviceCache ? WendyE2EEnvironment.cliDeviceCachePath : nil
+        if cacheSource != nil && !(authenticated && isolation == .perTest) {
+            throw NSError(
+                domain: "CLIAndAgentScenario", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Device cache fixtures require authenticated per-test isolation."]
+            )
+        }
         var cliSession: WendyE2ESession?
         var agentSession: WendyE2ESession?
+        var stagedAuth: String?
 
         do {
-            let recorder = try WendyE2ERecorder(
-                filePath: filePath,
-                function: function,
-                line: line
-            )
             let repositoryRootDirectoryURL = Self.repositoryRootDirectoryURL()
             let testDirectoryURL = URL(
                 fileURLWithPath: recorder.testDirectoryPath,
@@ -99,7 +156,6 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 testName
             )
             let fallbackTestDirectory = testDirectoryURL.path
-            let isolation = WendyE2EEnvironment.isolation
             let resetDirectoriesOnFirstCommand =
                 isolation == .perRun
                 && !WendyE2EEnvironment.parallel
@@ -119,11 +175,14 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 runDirectory: WendyE2EEnvironment.cliRunDirectory,
                 fallbackDirectory: repositoryRootDirectoryURL.appendingPathComponent("go/bin").path
             )
-            let cliEnvironment = Self.roleEnvironment(
+            var cliEnvironment = Self.roleEnvironment(
                 sandbox: cliSandbox,
                 binDirectory: cliBinDirectory,
                 machineOS: cliOS
             )
+            if let directory = recorder.goCoverageDirectoryPath {
+                cliEnvironment["GOCOVERDIR"] = directory
+            }
             let agentSandbox = Self.roleSandbox(
                 role: "agent",
                 runDirectory: WendyE2EEnvironment.agentRunDirectory,
@@ -149,20 +208,40 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 recorder: recorder
             )
             cliSession = cli
-            if authenticated {
-                try await Self.installCLIAuthFixture(into: cli)
-            }
-            if useDeviceCache, let source = WendyE2EEnvironment.cliDeviceCachePath {
-                guard authenticated, isolation == .perTest else {
-                    throw NSError(
-                        domain: "CLIAndAgentScenario",
-                        code: 1,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Device cache fixtures require authenticated per-test isolation."
-                        ]
-                    )
+            var needsAuthCopy = authenticated
+            if authenticated, isolation == .none, cliOS == .windows {
+                let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
+                needsAuthCopy = try await cli.sh(
+                    """
+                    $source = \(Self.powerShellQuote(source))
+                    $target = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:HOME '.wendy') 'config.json'))
+                    $sameConfig = $false
+                    if ($source -and (Test-Path -LiteralPath $source -PathType Leaf) -and [IO.File]::Exists($target)) {
+                        $selected = (Get-Item -LiteralPath $source -Force).FullName
+                        if ([string]::Equals($selected, $target, [StringComparison]::Ordinal)) {
+                            $sameConfig = $true
+                        } elseif ([string]::Equals($selected, $target, [StringComparison]::OrdinalIgnoreCase)) {
+                            # A case-sensitive directory can contain distinct files with case-only names.
+                            $selectedHash = (Get-FileHash -LiteralPath $selected -ErrorAction Stop).Hash
+                            $targetHash = (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash
+                            if (-not $selectedHash -or -not $targetHash) { throw 'Cannot verify both CLI config hashes.' }
+                            $sameConfig = $selectedHash -eq $targetHash
+                        }
+                    }
+                    [Console]::Write($sameConfig)
+                    """
+                ) { result in
+                    try result.requireSuccess()
+                    return result.stdout != "True"
                 }
+            }
+            if needsAuthCopy {
+                // Record ownership before copying so a partial write can be removed.
+                let filename = "config-\(UUID().uuidString).tmp"
+                stagedAuth = filename
+                try await Self.installCLIAuthFixture(into: cli, filename: filename)
+            }
+            if let source = cacheSource {
                 try await cli.sh(
                     posix: """
                         if [ -n "${WENDY_AGENT_SOCKET:-}" ]; then
@@ -189,8 +268,50 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             )
             agentSession = agent
 
+            if let stagedAuth {
+                let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
+                try await cli.sh(
+                    posix: """
+                        staged="$HOME/.wendy/\(stagedAuth)"
+                        target="$HOME/.wendy/config.json"
+                        if [ \(Self.shellQuote(source)) -ef "$target" ]; then
+                          rm -f "$staged"
+                        else
+                          test ! -d "$target" && mv -f "$staged" "$target"
+                        fi
+                        """,
+                    power: """
+                        $staged = Join-Path $env:HOME '.wendy/\(stagedAuth)'
+                        $target = Join-Path $env:HOME '.wendy/config.json'
+                        if ([IO.File]::Exists($target)) {
+                            # Keep existing links when the selected bytes are already in place.
+                            $existingHash = (Get-FileHash -LiteralPath $target -ErrorAction Stop).Hash
+                            if ($existingHash -eq (Get-FileHash -LiteralPath $staged -ErrorAction Stop).Hash) {
+                                [IO.File]::Delete($staged)
+                            } else {
+                                [IO.File]::Replace($staged, $target, [NullString]::Value)
+                            }
+                        } else {
+                            [IO.File]::Move($staged, $target)
+                        }
+                        """
+                )
+            }
             return (cli, agent)
         } catch {
+            if let stagedAuth, let cliSession {
+                do {
+                    try await cliSession.sh(
+                        posix: #"rm -f "$HOME/.wendy/\#(stagedAuth)""#,
+                        power: """
+                            try { [IO.File]::Delete((Join-Path $env:HOME '.wendy/\(stagedAuth)')) }
+                            catch [IO.DirectoryNotFoundException] { exit 0 }
+                            """
+                    )
+                } catch {
+                    Issue.record("Failed to remove the staged CLI auth fixture: \(error)")
+                }
+            }
             try? await Self.tearDown(
                 cli: cliSession,
                 agent: agentSession
@@ -231,8 +352,30 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         let workingDirectory: String?
     }
 
-    private static func installCLIAuthFixture(into cli: WendyE2ESession) async throws {
+    private static func installCLIAuthFixture(into cli: WendyE2ESession, filename: String = "config.json") async throws {
         let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
+        if Self.requiresLimitedAuth {
+            let repo = WendyE2EEnvironment.cliRepoDirectory ?? repositoryRootDirectoryURL().path
+            let check = repo + "/swift/Scripts/E2EReadOnlyAuth.py"
+            // Resolve the destination inside the sandbox. Check and copy as the original
+            // CLI user so the validator can recognize that user's default credential file.
+            let destination = try await cli.sh(
+                posix: #"printf '%s/\#(filename)' "$WENDY_CONFIG_DIR""#,
+                power: "[Console]::Write((Join-Path $env:WENDY_CONFIG_DIR '\(filename)'))"
+            ) { result in
+                try result.requireSuccess()
+                return result.stdout
+            }
+            try await WendyE2ESession.with(cli.machine) { caller in
+                try await caller.sh(
+                    posix:
+                        "python3 -I \(shellQuote(check)) \(shellQuote(source)) \(shellQuote(destination))",
+                    power:
+                        "python -I \(powerShellQuote(check)) \(powerShellQuote(source)) \(powerShellQuote(destination)); exit $LASTEXITCODE"
+                )
+            }
+            return
+        }
         try await cli.sh(
             posix: """
                 auth_config_source=
@@ -241,11 +384,13 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                   echo "ERROR: authenticated Wendy E2E scenario requires a CLI auth fixture config. Run 'wendy auth login' or set WENDY_E2E_CLI_AUTH_CONFIG_PATH." >&2
                   exit 1
                 fi
-                mkdir -p "$HOME/.wendy"
-                auth_config_target="$HOME/.wendy/config.json"
-                if [ "$auth_config_source" != "$auth_config_target" ]; then
-                  cp "$auth_config_source" "$auth_config_target"
+                if [ "$auth_config_source" -ef "$HOME/.wendy/config.json" ]; then
+                  exit 0
                 fi
+                mkdir -p "$HOME/.wendy"
+                auth_config_target="$HOME/.wendy/\(filename)"
+                umask 077
+                cp "$auth_config_source" "$auth_config_target" || exit $?
                 chmod 600 "$auth_config_target" 2>/dev/null || true
                 """,
             power: """
@@ -256,9 +401,9 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 }
                 $authConfigDirectory = Join-Path $env:HOME '.wendy'
                 New-Item -ItemType Directory -Force -Path $authConfigDirectory | Out-Null
-                $authConfigTarget = Join-Path $authConfigDirectory 'config.json'
+                $authConfigTarget = Join-Path $authConfigDirectory '\(filename)'
                 if ($authConfigSource -ne $authConfigTarget) {
-                    Copy-Item -LiteralPath $authConfigSource -Destination $authConfigTarget -Force
+                    Copy-Item -LiteralPath $authConfigSource -Destination $authConfigTarget -Force -ErrorAction Stop
                 }
                 """
         )

@@ -72,6 +72,9 @@ var rpcTestDeviceMethods = []string{
 	"/wendy.agent.services.v1.WendyContainerService/WriteChunks",
 	"/wendy.agent.services.v1.WendyContainerService/PrepareImage",
 	"/wendy.agent.services.v2.WendyMeshService/MeshDial",
+	"/wendy.agent.services.v2.WendyBuildDeliveryService/GetDeliveryCapabilities",
+	"/wendy.agent.services.v2.WendyBuildDeliveryService/AdmitDelivery",
+	"/wendy.agent.services.v2.WendyBuildDeliveryService/GetDeliveryStatus",
 	"/wendy.agent.services.v2.WendySensorService/GetSensorManifest",
 	"/wendy.agent.services.v2.WendySensorService/StreamSensors",
 }
@@ -159,6 +162,8 @@ func TestRPCDeviceExactMethods(t *testing.T) {
 		"/wendy.agent.services.v1.WendyContainerService/ListContainers",
 		"/wendy.agent.services.v1.WendyContainerService/WriteLayer",
 		"/wendy.agent.services.v1.WendyAgentService/GetAgentVersion",
+		// A peer device must never be able to reboot this one.
+		agentpbv2.WendyPowerService_Reboot_FullMethodName,
 		// Version/service lookalikes must not inherit the actual MeshDial grant.
 		"/wendy.agent.services.v1.WendyMeshService/MeshDial",
 		"/wendy.agent.services.v1.WendyWiFiService/Connect",

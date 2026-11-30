@@ -808,8 +808,7 @@ func runWithInterruptChannel(parent context.Context, sigCh <-chan os.Signal, run
 
 // resolveRunTarget resolves the target device for the run command. It first
 // tries resolveTarget (direct/picker). If that fails and cloud auth entries
-// exist, it retries via the cloud tunnel using the device name from --device
-// or the configured default.
+// exist, it retries via the cloud tunnel using the device name from --device.
 func resolveRunTarget(ctx context.Context, opts ...resolveOption) (*SelectedDevice, error) {
 	return resolveWithCloudFallback(ctx, "", opts...)
 }
@@ -819,24 +818,21 @@ func resolveRunTarget(ctx context.Context, opts ...resolveOption) (*SelectedDevi
 // An explicit name always wins, and must never be silently replaced by
 // deviceFlag: those name two different machines during `wendy run --build-host`,
 // and preferring the flag would build on the deploy target.
-func cloudFallbackDeviceName(explicit, flagValue, configDefault string) string {
+func cloudFallbackDeviceName(explicit, flagValue string) string {
 	if explicit != "" {
 		return explicit
 	}
-	if flagValue != "" {
-		return flagValue
-	}
-	return configDefault
+	return flagValue
 }
 
 // A LAN hostname often differs from the Cloud display name. When the name has
 // a saved asset identity, look up that exact asset through Cloud; the identity
 // check still verifies the selected org and asset before connecting.
-func cloudDefaultSelector(defaultName string, expected *certs.WendyIdentity) string {
+func cloudNameSelector(name string, expected *certs.WendyIdentity) string {
 	if expected != nil && expected.EntityType == certs.EntityAsset && expected.EntityID != "" {
 		return expected.EntityID
 	}
-	return defaultName
+	return name
 }
 
 // resolveWithCloudFallback is resolveRunTarget with the cloud-tunnel device name
@@ -853,46 +849,14 @@ func cloudDefaultSelector(defaultName string, expected *certs.WendyIdentity) str
 // An empty cloudName preserves the original behaviour for the deploy target,
 // where --device IS the device being resolved.
 func resolveWithCloudFallback(ctx context.Context, cloudName string, opts ...resolveOption) (*SelectedDevice, error) {
-	// A saved default that fails on LAN should get its existing Cloud route
-	// before the picker asks to move this run to another device. The hook is
-	// only called for an implicit default, so explicit --device and build-host
-	// selectors retain their normal fallback behavior.
-	cloudCheckedBeforePicker := false
-	resolveOpts := append(append([]resolveOption(nil), opts...), func(c *resolveConfig) {
-		c.sameTargetFallback = func(ctx context.Context, defaultName string) (*SelectedDevice, error) {
-			cloudCheckedBeforePicker = true
-			cfg, err := config.Load()
-			if err != nil {
-				return nil, err
-			}
-			if len(cfg.Auth) == 0 {
-				return nil, fmt.Errorf("no Wendy Cloud session available")
-			}
-			conn, err := connectToPinnedCloudName(ctx, cfg, defaultName)
-			if err != nil {
-				return nil, err
-			}
-			return &SelectedDevice{Agent: conn}, nil
-		}
-	})
-	target, err := resolveTarget(ctx, resolveOpts...)
+	target, err := resolveTarget(ctx, opts...)
 	if err == nil {
 		return target, nil
-	}
-	// If Cloud was already checked, the error came from the ensuing recovery
-	// flow (possibly after the user selected another device). Retrying Cloud
-	// here could silently replace that selection with the saved default.
-	if cloudCheckedBeforePicker {
-		return nil, err
 	}
 	// An MCP-spawned run deploys to the MCP session's device or fails. An
 	// explicit name already checked in Cloud must keep that session's result.
 	var cloudNameErr *cloudNameResolutionError
 	if stopConnectionRecovery(err) || errors.As(err, &cloudNameErr) || cloudFallbackDisabled(cloudName) {
-		return nil, err
-	}
-	var stopped *defaultDeviceRecoveryStoppedError
-	if errors.As(err, &stopped) {
 		return nil, err
 	}
 	// The user picked a local VM. Falling back to a cloud device here would
@@ -906,13 +870,13 @@ func resolveWithCloudFallback(ctx context.Context, cloudName string, opts ...res
 		return nil, err
 	}
 
-	deviceName := cloudFallbackDeviceName(cloudName, deviceFlag, cfg.DefaultDevice)
+	deviceName := cloudFallbackDeviceName(cloudName, deviceFlag)
 	if deviceName == "" {
 		return nil, err
 	}
 
 	// An explicit --device or build host whose dial failed without a DNS miss
-	// is pinned here just as the default is.
+	// is pinned here.
 	cloudConn, cloudErr := cloudFallbackConnectFn(ctx, cfg, deviceName)
 	if cloudErr != nil {
 		if errors.Is(cloudErr, errDeviceIdentityRefused) {
@@ -1008,6 +972,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 		ctx, finish = startActivationOperation(ctx, "run", "wendy run")
 		defer func() { finish(retErr) }()
 	}
+	defer func() { retErr = runPhaseFailure(ctx, retErr) }()
 	ctx = withDevicePickerPurpose(ctx, mainDevicePicker)
 	mark := phaseTimer()
 	activationStep(ctx, "project", nil)
@@ -1416,7 +1381,7 @@ func resolveRunWorkingDir(opts runOptions) (string, error) {
 // runMacOSNativeContainer creates, optionally starts, and optionally streams
 // from a container that was deployed via file sync (not an OCI image pull).
 // It is shared by both the SwiftPM and Xcode macOS run paths.
-func runMacOSNativeContainer(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, createReq *agentpb.CreateContainerRequest, opts runOptions) error {
+func runMacOSNativeContainer(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, createReq *agentpb.CreateContainerRequest, opts runOptions) (retErr error) {
 	appConfigData, err := json.Marshal(appCfg)
 	if err != nil {
 		return fmt.Errorf("marshaling app config: %w", err)
@@ -1490,6 +1455,9 @@ func runMacOSNativeContainer(ctx context.Context, conn *grpcclient.AgentConnecti
 		return nil
 	}
 
+	var recent recentRunOutput
+	defer func() { retErr = recent.failure(retErr) }()
+
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 	logSub := startRunLogSubscription(runCtx, conn, appCfg.AppID, os.Stdout, runLogStreamWarning)
@@ -1532,7 +1500,7 @@ func runMacOSNativeContainer(ctx context.Context, conn *grpcclient.AgentConnecti
 			if runCtx.Err() != nil {
 				break
 			}
-			return fmt.Errorf("receiving container output: %w", recvErr)
+			return diagnoseRunStreamFailure(ctx, conn, appCfg, hookFired, recvErr)
 		}
 		if resp.GetStarted() != nil && !hookFired {
 			hookFired = true
@@ -1540,9 +1508,11 @@ func runMacOSNativeContainer(ctx context.Context, conn *grpcclient.AgentConnecti
 			runner.startAsync(runCtx, appCfg)
 		}
 		if out := resp.GetStdoutOutput(); out != nil {
+			recent.stdout = appendRunTail(recent.stdout, out.GetData())
 			_, _ = os.Stdout.Write(out.GetData())
 		}
 		if out := resp.GetStderrOutput(); out != nil {
+			recent.stderr = appendRunTail(recent.stderr, out.GetData())
 			_, _ = os.Stderr.Write(out.GetData())
 		}
 	}
@@ -1582,10 +1552,7 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 
 	regPort := registryPort(agentOS)
 
-	if err := checkLocalBuildSpace(toolchainBuildSpaceDirs(cwd), []string{wendyCacheClearStep}); err != nil {
-		return err
-	}
-	if err := checkDeviceDiskSpace(versionResp); err != nil {
+	if err := checkToolchainBuildPrerequisites(ctx, cwd, versionResp); err != nil {
 		return err
 	}
 	if err := checkAgentEntitlements(versionResp, appCfg); err != nil {
@@ -1692,10 +1659,7 @@ func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	if deviceArch != runtime.GOARCH {
 		return commandErrorf(errProjectTargetMismatch, "architecture mismatch: device is %s but host is %s", deviceArch, runtime.GOARCH)
 	}
-	if err := checkLocalBuildSpace(toolchainBuildSpaceDirs(cwd), []string{wendyCacheClearStep}); err != nil {
-		return err
-	}
-	if err := checkDeviceDiskSpace(versionResp); err != nil {
+	if err := checkToolchainBuildPrerequisites(ctx, cwd, versionResp); err != nil {
 		return err
 	}
 
@@ -2153,7 +2117,7 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		return nil, wrapped
 	}
 
-	board, err := pickWendyLiteBoard("", false)
+	board, err := pickWendyLiteBoard(ctx, "", false)
 	if err != nil {
 		if errors.Is(err, ErrUserCancelled) {
 			return nil, wrapped
@@ -2176,7 +2140,7 @@ func offerLiteReinstallAndRebuild(ctx context.Context, p providers.DeviceProvide
 		Port:      device.ConnectionInfo["serialPort"],
 		Transport: discovery.SerialTransportNativeUSB,
 	}
-	if err := installESP32Firmware(ctx, false, board, serialDevice, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
+	if err := installESP32Firmware(ctx, false, "", board, serialDevice, wifiCLIOptions{}, "", preEnrollOptions{mode: preEnrollAuto}); err != nil {
 		return nil, fmt.Errorf("reinstalling Wendy Lite: %w", err)
 	}
 
@@ -2358,6 +2322,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 
 	if isContainerPlatform(platform) && projectType != "compose" {
 		printMissingNetworkWarnings(appCfg)
+		printCameraShareNotice(ctx, conn, appCfg)
 	}
 
 	if appCfg.Run != nil && appCfg.Run.Command != "" {
@@ -2536,10 +2501,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 
 	// A build will run below (the no-build fast path returned above). Refuse it
 	// now if this computer's disk, or the device's, is too full to hold it.
-	if err := checkLocalBuildSpace(imageBuildSpaceDirs(), imageBuildSpaceSteps(opts.builder, true)); err != nil {
-		return err
-	}
-	if err := checkDeviceDiskSpace(versionResp); err != nil {
+	if err := checkRunBuildPrerequisites(ctx, opts.builder, true, versionResp, defaultDoctorDeps()); err != nil {
 		return err
 	}
 	ctx = withDeviceStorage(ctx, versionResp)
@@ -2928,16 +2890,16 @@ func startAndStreamContainer(ctx context.Context, conn *grpcclient.AgentConnecti
 
 // startExistingContainer starts a previously created container without building
 // or recreating it, preserving the usual readiness, hook, and output lifecycle.
-func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, opts runOptions) error {
+func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, opts runOptions) (retErr error) {
 	if opts.detach {
 		stream, err := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(ctx, appCfg), &agentpb.StartContainerRequest{
 			AppName: appCfg.ContainerName(),
 		})
 		if err != nil {
-			return deviceRefusalOr(err, "starting container")
+			return inRunPhase("app start", deviceRefusalOr(err, "starting container"))
 		}
 		if err := awaitStarted(stream); err != nil {
-			return deviceRefusalOr(err, "waiting for container start")
+			return inRunPhase("app start", deviceRefusalOr(err, "waiting for container start"))
 		}
 		opts.reportDeployStarted()
 		if !isRobotTour(ctx) {
@@ -2963,10 +2925,10 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 			AppName: appCfg.ContainerName(),
 		})
 		if err != nil {
-			return deviceRefusalOr(err, "starting container")
+			return inRunPhase("app start", deviceRefusalOr(err, "starting container"))
 		}
 		if err := awaitStarted(stream); err != nil {
-			return deviceRefusalOr(err, "waiting for container start")
+			return inRunPhase("app start", deviceRefusalOr(err, "waiting for container start"))
 		}
 		opts.reportDeployStarted()
 		startCancel()
@@ -2976,6 +2938,9 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 		return nil
 	}
 
+	var recent recentRunOutput
+	defer func() { retErr = recent.failure(retErr) }()
+
 	// Start and stream output using AttachContainer so stdin is forwarded.
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
@@ -2984,7 +2949,7 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 
 	outStream, stdinAttempted, err := openContainerStream(runCtx, conn.ContainerService, appCfg.ContainerName(), appCfg)
 	if err != nil {
-		return err
+		return inRunPhase("app start", err)
 	}
 
 	cliLogln("Application %s started.", containerDisplayName(appCfg))
@@ -3022,7 +2987,7 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 					AppName: appCfg.ContainerName(),
 				})
 				if startErr != nil {
-					return deviceRefusalOr(startErr, "starting container")
+					return inRunPhase("app start", deviceRefusalOr(startErr, "starting container"))
 				}
 				outStream = startStream
 				stdinAttempted = false
@@ -3034,9 +2999,9 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 			// drop, auth). A clean container exit arrives as io.EOF above, so
 			// reaching here always means the run did not succeed. Record it, run
 			// the normal cleanup, then return it so `wendy run` exits non-zero
-			// instead of reporting a false success. Use the status message so the
-			// output reads as a container failure, not a CLI crash.
-			runErr = fmt.Errorf("container run failed: %s", status.Convert(recvErr).Message())
+			// instead of reporting a false success. Inspect the app before
+			// attributing a broken output connection to an application failure.
+			runErr = diagnoseRunStreamFailure(ctx, conn, appCfg, hookFired, recvErr)
 			break
 		}
 		gotFirstResponse = true
@@ -3050,9 +3015,11 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 			}
 		}
 		if out := resp.GetStdoutOutput(); out != nil {
+			recent.stdout = appendRunTail(recent.stdout, out.GetData())
 			_, _ = os.Stdout.Write(out.GetData())
 		}
 		if out := resp.GetStderrOutput(); out != nil {
+			recent.stderr = appendRunTail(recent.stderr, out.GetData())
 			_, _ = os.Stderr.Write(out.GetData())
 		}
 	}
@@ -3787,7 +3754,9 @@ func streamRunContainer(ctx context.Context, conn *grpcclient.AgentConnection, s
 
 // onStarted commits deployment state before readiness or long-lived logs. It
 // runs once, only after the agent confirms that the container has started.
-func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentConnection, stream grpc.ServerStreamingClient[agentpb.RunContainerLayersResponse], appCfg *appconfig.AppConfig, opts runOptions, onStarted func()) error {
+func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentConnection, stream grpc.ServerStreamingClient[agentpb.RunContainerLayersResponse], appCfg *appconfig.AppConfig, opts runOptions, onStarted func()) (retErr error) {
+	var recent recentRunOutput
+	defer func() { retErr = recent.failure(retErr) }()
 	// The attached-mode postStart hook is tied to hookCtx so it is terminated
 	// when the stream ends (matching startAndStreamContainer's runCtx handling).
 	// Cleanup runs in a defer so the hook is killed and reaped on every exit
@@ -3819,7 +3788,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 				stopInterruptedApp(ctx, conn, appCfg)
 				return ErrUserCancelled
 			}
-			return deviceRefusalOr(err, "receiving container output")
+			return diagnoseRunStreamFailure(ctx, conn, appCfg, started, err)
 		}
 		if resp.GetStarted() != nil {
 			if !started {
@@ -3870,6 +3839,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 			continue
 		}
 		if out := resp.GetStdoutOutput(); out != nil {
+			recent.stdout = appendRunTail(recent.stdout, out.GetData())
 			if opts.detach && opts.detachedOutput && jsonOutput {
 				// Keep pre-start application logs out of the JSON result.
 				_, _ = os.Stderr.Write(out.GetData())
@@ -3878,6 +3848,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 			}
 		}
 		if out := resp.GetStderrOutput(); out != nil {
+			recent.stderr = appendRunTail(recent.stderr, out.GetData())
 			_, _ = os.Stderr.Write(out.GetData())
 		}
 	}

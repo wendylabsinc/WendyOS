@@ -63,8 +63,8 @@ Select your device and press Enter. To create a virtual device, press Tab to ope
 **Simulator**, press **c**, and choose **Generic WendyOS**. This VM runs your web
 server; it does not include a simulated robot.
 
-If Wendy skips the picker because you have a saved default, use
-`wendy device unset-default` and run the command again to choose a different target.
+If Wendy skips the picker because `WENDY_DEVICE` is set in this terminal, run
+`unset WENDY_DEVICE` and run the command again to choose a different target.
 
 Wendy builds and deploys the app, then streams its logs. Wait for `App reachable at`
 and open the printed URL if your browser does not open automatically. You should see:
@@ -128,3 +128,6 @@ To work on it again, set `WENDY_TARGET` in your terminal as above, then run
 - [Understand the generated server](/docs/guides/tutorials/typescript/generated-server) to see how the source, Dockerfile, and `wendy.json` work together.
 - Build in another language with the [app tutorials](/docs/guides/tutorials).
 - Give your app a camera, microphone, or GPU with [hardware access](/docs/hardware).
+
+If Wendy helped you build something, [star the repo](https://github.com/wendylabsinc/WendyOS)
+to help other developers find it.
