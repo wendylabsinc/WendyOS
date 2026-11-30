@@ -2683,7 +2683,17 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	}
 	candidates := target.dialCandidates()
 	walk := &mtlsWalk{target: target, tlsDebug: os.Getenv("WENDY_TLS_DEBUG") != ""}
-	if len(allCerts) > 0 && len(candidates) > 0 {
+	tryCloud := len(allCerts) > 0 && len(candidates) > 0
+	if tryCloud && target.Expected == nil && target.PinKey != "" {
+		// An unbound Cloud certificate cannot replace a saved Closed-device
+		// key. Successful enrollment records the exact Cloud identity.
+		store, err := openLocalPinStoreFn()
+		if err != nil {
+			return nil, nil, refuseIdentity("cannot check the device key for %q: %v", target.PinKey, err)
+		}
+		tryCloud = !store.Has(devicepin.LocalPinKey(target.PinKey))
+	}
+	if tryCloud {
 		walk.pins = openPinStore()
 		// Probe the organisation that last authenticated against this host
 		// first. With certs for several orgs loaded, the default order makes
@@ -2737,7 +2747,7 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	// certificate's failure: it is not enrolled, so the local rung's verdict
 	// (ask an owner, the keyless set) wins over clock and login advice.
 	closedSeen := local.keyRefused != "" || local.verifiedProbeErr != nil
-	if len(allCerts) > 0 && len(candidates) > 0 && !closedSeen {
+	if tryCloud && !closedSeen {
 		if walk.primaryRejectedOurCert() {
 			// A genuine cross-org mismatch (device's org is one we hold no cert
 			// for) gets a clear, actionable message. A same-org failure (observed

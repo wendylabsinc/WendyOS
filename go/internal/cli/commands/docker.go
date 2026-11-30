@@ -3009,7 +3009,7 @@ func resolveRegistryForAgent(ctx context.Context, conn *grpcclient.AgentConnecti
 	if err != nil {
 		return "", nil, nil, err
 	}
-	registryDial, err := registryDialerFor(ctx, conn)
+	registryDial, err := registryDialerFor(conn)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -3109,7 +3109,7 @@ func resolveRegistryForSwiftAgent(ctx context.Context, conn *grpcclient.AgentCon
 	if err != nil {
 		return "", false, nil, nil, err
 	}
-	registryDial, err := registryDialerFor(ctx, conn)
+	registryDial, err := registryDialerFor(conn)
 	if err != nil {
 		return "", false, nil, nil, err
 	}

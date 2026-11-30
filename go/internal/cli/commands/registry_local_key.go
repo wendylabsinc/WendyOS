@@ -9,23 +9,15 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/localkey"
-	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 // registryDialerFor is how the CLI reaches the device registry when it is not
 // a plain dial of the device's address: the cloud tunnel, or, on a Closed
 // device reached with this computer's key, TLS with that key. nil means dial
 // the address directly over plain HTTP, as for an Open device.
-func registryDialerFor(ctx context.Context, conn *grpcclient.AgentConnection) (func(context.Context, int) (net.Conn, error), error) {
+func registryDialerFor(conn *grpcclient.AgentConnection) (func(context.Context, int) (net.Conn, error), error) {
 	if !conn.IsLocalOperator {
 		return conn.RegistryDialer, nil
-	}
-	access, err := agentpbv2.NewWendyAccessServiceClient(conn.Conn).GetAccess(ctx, &agentpbv2.GetAccessRequest{})
-	if err != nil {
-		return nil, fmt.Errorf("reading the device's access shape for its registry: %w", err)
-	}
-	if access.GetKeylessApps() {
-		return nil, nil // keyless apps on: the registry is plain HTTP, as on an Open device
 	}
 	cfg, err := localRegistryTLSConfig(conn)
 	if err != nil {

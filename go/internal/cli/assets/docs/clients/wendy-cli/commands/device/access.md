@@ -31,4 +31,4 @@ Run `wendy device access open` from an owner's computer. Without any owner key, 
 
 ## Enrolling and unenrolling
 
-Enrolling a Closed device needs the owner key. Unenrolling returns it to Closed with the same keys.
+Enroll with the owner key. On another computer that pinned the Closed device, verify its new cloud identity before running `wendy device unpin <name>` to reconnect. Unenrolling restores the device's trusted keys.

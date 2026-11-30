@@ -538,3 +538,35 @@ func TestLadderRefusesInvalidLocalPinStore(t *testing.T) {
 		t.Fatalf("expected a pin store refusal, got %v", err)
 	}
 }
+
+func TestLadderUsesSavedLocalKeyBeforeUnboundCloudIdentity(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	forbidPlaintext(t)
+	owner := useLocalKey(t)
+	addr := startLocalOnlyAgent(t, owner)
+	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+
+	stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+		t.Error("attempted an unbound cloud connection to a locally pinned name")
+		return nil, nil
+	})
+	credentials := []config.CertificateInfo{selfSignedCLICert(t, 7)}
+	conn, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if !conn.IsLocalOperator {
+		t.Fatal("saved device key was not used")
+	}
+
+	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", startEnrolledAgent(t)), credentials)
+	if !errors.Is(err, errDeviceIdentityRefused) {
+		t.Fatalf("expected refusal for different enrolled device, got %v", err)
+	}
+}

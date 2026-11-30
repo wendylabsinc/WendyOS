@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
+	"github.com/wendylabsinc/wendy/go/internal/cli/localkey"
+	"go.uber.org/zap"
 )
 
 func TestTrustedKeyMiddleware(t *testing.T) {
@@ -123,5 +127,74 @@ func TestTrustedKeyMiddlewarePassesTheCallerRole(t *testing.T) {
 	}
 	if push(ownerKey); !closed || got != trustedkeys.RoleOwner {
 		t.Errorf("owner push: role=%v closed=%v", got, closed)
+	}
+}
+
+func TestKeylessRegistryRetainsAuthenticatedTransport(t *testing.T) {
+	dir := t.TempDir()
+	owner, err := localkey.LoadOrCreate(filepath.Join(dir, localkey.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := localkey.PublicKeyDER(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := trustedkeys.Open(filepath.Join(dir, trustedkeys.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := keys.Close(pub, "owner", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.SetKeylessApps(true, entry.Fingerprint()); err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, err := mtls.ClosedServerIdentity(dir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := mtls.NewTrustedKeyTLSConfig(certPEM, keyPEM, keys, trustedkeys.RoleOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: trustedKeyMiddleware(keys)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		role, _ := trustedkeys.CallerRole(r.Context())
+		io.WriteString(w, role.String())
+	}))}
+	serveRegistry(srv, ln, cfg, true, zap.NewNop())
+	t.Cleanup(func() {
+		if err := srv.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	serverCert, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientTLS, err := localkey.DeviceTLSConfig(owner, serverCert.Leaf.RawSubjectPublicKeyInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS}, Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	for _, tc := range []struct {
+		scheme string
+		role   trustedkeys.Role
+	}{{"http", trustedkeys.RoleNone}, {"https", trustedkeys.RoleOwner}} {
+		resp, err := client.Post(tc.scheme+"://"+ln.Addr().String()+"/v2/", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || string(body) != tc.role.String() {
+			t.Fatalf("%s: status %d role %q, err %v; want %s", tc.scheme, resp.StatusCode, body, err, tc.role)
+		}
 	}
 }

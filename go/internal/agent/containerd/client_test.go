@@ -14,6 +14,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/board"
 	"github.com/wendylabsinc/wendy/go/internal/agent/dbusproxy"
+	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"go.uber.org/zap"
@@ -1660,7 +1661,10 @@ func TestStartContainerRejectsStartWhileAppStopping(t *testing.T) {
 		}
 	})
 	t.Run("with stdin", func(t *testing.T) {
-		_, err := c.StartContainerWithStdin(context.Background(), "com.example.app", strings.NewReader("input"), "", nil)
+		// A Closed-device attach must enter the same lifecycle guard before
+		// looking up the container or reading its entitlements.
+		ctx := trustedkeys.WithCallerRole(context.Background(), trustedkeys.RoleOperator)
+		_, err := c.StartContainerWithStdin(ctx, "com.example.app", strings.NewReader("input"), "", nil)
 		if !errors.Is(err, errAppStopping) {
 			t.Fatalf("StartContainerWithStdin error = %v; want errAppStopping", err)
 		}
