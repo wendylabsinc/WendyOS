@@ -19,7 +19,9 @@ def rpc_identity(frame):
     fields = {"version":1, "os":3, "cpuArchitecture":4, "binarySha256":20, "hostname":21}
     for name, number in fields.items():
         msg.field.add(name=name, number=number, label=1, type=descriptor_pb2.FieldDescriptorProto.TYPE_STRING)
-    descriptor = descriptor_pool.DescriptorPool().Add(schema).message_types_by_name["Identity"]
+    pool = descriptor_pool.DescriptorPool()
+    pool.Add(schema)
+    descriptor = pool.FindMessageTypeByName("Identity")
     require(len(frame)>5 and frame[0]==0 and int.from_bytes(frame[1:5],"big")==len(frame)-5,
             "incomplete GetAgentVersion response")
     response = message_factory.GetMessageClass(descriptor).FromString(frame[5:])
