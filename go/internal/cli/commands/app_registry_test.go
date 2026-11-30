@@ -1064,7 +1064,7 @@ func TestRotateResignsAtTheCurrentRevisionWithTheNewKey(t *testing.T) {
 func TestRegistryRefusesWithoutCustodianPin(t *testing.T) {
 	for _, cloud := range []string{"cloud.example:443"} {
 		session := tenantOperatorSession(t, cloud)
-		if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || err.Error() != "this version of wendy cannot publish apps to "+cloud+"; update wendy and try again" {
+		if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || err.Error() != "this version of wendy cannot use the app registry on "+cloud+"; update wendy and try again" {
 			t.Fatalf("%s, no custodian pin: %v", cloud, err)
 		}
 	}

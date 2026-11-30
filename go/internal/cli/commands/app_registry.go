@@ -415,7 +415,7 @@ func newRegistryOp(ctx context.Context, conn grpc.ClientConnInterface, auth *con
 	}
 	custodian, custodianID, err := registrycrypto.CustodianKey(auth.CloudGRPC)
 	if errors.Is(err, registrycrypto.ErrNoCustodian) {
-		return nil, fmt.Errorf("this version of wendy cannot publish apps to %s; update wendy and try again", auth.CloudGRPC)
+		return nil, fmt.Errorf("this version of wendy cannot use the app registry on %s; update wendy and try again", auth.CloudGRPC)
 	}
 	if err != nil {
 		return nil, err
