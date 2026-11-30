@@ -92,6 +92,12 @@ WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh --managed-agent --coverage \
   --filter "deploys and diagnoses a running app over MCP"
 ```
 
+To replay the connected Linux compatibility regression on a managed Ubuntu
+Agent, add `WENDY_E2E_KNOWN_MCP_DEFECTS=1` and select
+`--filter "accepts a Linux project on the connected Linux Agent"`. The case
+expects the valid Linux Dockerfile project to pass the device check.
+[WDY-4442 — MCP project_validate rejects Linux projects on Ubuntu Agents](https://linear.app/wendylabsinc/issue/WDY-4442/mcp-project-validate-rejects-linux-projects-on-ubuntu-agents).
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)

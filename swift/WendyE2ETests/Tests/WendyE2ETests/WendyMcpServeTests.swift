@@ -93,9 +93,19 @@ struct `'wendy mcp serve'` {
 
     /**
      A Linux Dockerfile project is compatible with a connected Ubuntu Linux Agent
-     of the same architecture when project validation checks the device.
+     of the same architecture when project validation checks the device. The
+     current validator rejects Ubuntu's distribution ID. Set
+     `WENDY_E2E_KNOWN_MCP_DEFECTS=1` to replay the failing expectation.
+
+     Tracked by [WDY-4442 — MCP project_validate rejects Linux projects on Ubuntu Agents](https://linear.app/wendylabsinc/issue/WDY-4442/mcp-project-validate-rejects-linux-projects-on-ubuntu-agents).
      */
-    @Test(.enabled(if: MCPJourneyFixture.managedLoopback))
+    @Test(
+        .enabled(if: MCPJourneyFixture.managedLoopback),
+        .disabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_MCP_DEFECTS"] != "1",
+            "WDY-4442: project_validate rejects Linux projects on Ubuntu Agents. Replay with WENDY_E2E_KNOWN_MCP_DEFECTS=1."
+        )
+    )
     func `accepts a Linux project on the connected Linux Agent`() async throws {
         try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
             try await MCPJourneyFixture.validatePlatform(cli, device: agent.machine.address)

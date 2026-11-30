@@ -89,10 +89,11 @@ def session(builder=None):
                 raise RuntimeError(f'MCP server exited with status {child.returncode}')
     finally:
         if child.poll() is None:
-            # Let the server cancel a nested deployment before escalating.
+            # run_process.go gives the deployment group 10s after INT and 5s
+            # after TERM. Allow its final KILL, pipe drain and reap to finish.
             child.terminate()
             try:
-                child.wait(timeout=8)
+                child.wait(timeout=20)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
