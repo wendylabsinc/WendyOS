@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,9 @@ root = Path('/run/wendy-e2e-camera-dhcp')
 owner = json.loads((root/'owner.json').read_bytes())
 if os.readlink('/proc/self/ns/net') != owner['net']['camclient'] or os.environ['interface'] != 'client0':
     raise SystemExit("unexpected DHCP client namespace or interface")
+if (set(p.name for p in Path('/sys/class/net').iterdir()) != {'lo','client0'}
+        or int(Path('/sys/class/net/client0/ifindex').read_text()) != socket.if_nametoindex('client0')):
+    raise SystemExit("client sysfs and network namespace disagree")
 if sys.argv[1] == 'bound':
     ip = ipaddress.IPv4Interface(os.environ['ip']+'/'+os.environ['subnet'])
     server = ipaddress.IPv4Address(os.environ['serverid'])

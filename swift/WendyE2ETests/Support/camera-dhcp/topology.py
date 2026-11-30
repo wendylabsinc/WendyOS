@@ -53,6 +53,7 @@ def check():
             routes = ip(ns,family,'route','show','table','all')
             require(all(row.get('dst') != 'default' and not row.get('gateway') for row in routes),
                     ns+' has external routes')
+    peer_ids = {ns:{row['name']:row.get('id') for row in ip(ns,'netns','list')} for ns in NAMES}
     switch = inventory['camswitch']
     require(set(switch) == {'lo','br0','sw1','sw2','sw3'} and
             switch['br0']['linkinfo']['info_kind'] == 'bridge', "unexpected switch")
@@ -64,7 +65,8 @@ def check():
         require(end['linkinfo']['info_kind'] == peer['linkinfo']['info_kind'] == 'veth' and
                 end['address'] in macs and end.get('master') is None and peer['master'] == 'br0' and
                 (end['ifindex'],end['link_index']) == (peer['link_index'],peer['ifindex']) and
-                end['link_netnsid'] == 40 and peer['link_netnsid'] == 40+num and
+                end['link_netnsid'] == peer_ids[ns]['camswitch'] == 40 and
+                peer['link_netnsid'] == peer_ids['camswitch'][ns] == 40+num and
                 'LOWER_UP' in end['flags'], 'unexpected cable '+dev)
     require(set(p.name for p in Path('/sys/class/net').iterdir()) == {'lo',PORT} and
             int((Path('/sys/class/net')/PORT/'ifindex').read_text()) == inventory['camagent'][PORT]['ifindex']

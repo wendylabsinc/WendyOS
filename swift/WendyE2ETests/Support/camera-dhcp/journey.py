@@ -134,13 +134,14 @@ def capture_client(label, mac, *, no_lease=False):
             require(tcp.poll() is None,log.read_text())
             return 'listening on' in log.read_text()
         wait(listening)
-        args = ['nsenter','--net=/run/netns/camclient','--',str(ROOT/'busybox'),'udhcpc','-i','client0',
+        args = [str(ROOT/'bin/ip'),'netns','exec','camclient',str(ROOT/'busybox'),'udhcpc','-i','client0',
                 '-f','-n','-q','-B','-t','3' if no_lease else '42','-T','2','-s',str(HERE/'bound.py')]
         with (ROOT/(label+'.client.log')).open('xb') as out, child(args,stdout=out,stderr=subprocess.STDOUT) as client:
             rc = client.wait(12 if no_lease else 92)
         require(rc == (1 if no_lease else 0),f'udhcpc {label} exited {rc}')
         # Allow the packet socket time to deliver its final buffer before flushing the capture.
         time.sleep(1.2)
+        require(tcp.poll() is None,'capture exited before the observation ended')
         tcp.send_signal(signal.SIGINT)
         require(tcp.wait(4)==0,'tcpdump exit')
     require('0 packets dropped by kernel' in log.read_text().splitlines(),log.read_text())
@@ -172,7 +173,7 @@ def verify_withdrawal():
 @contextlib.contextmanager
 def competing_server(label):
     check()
-    args = ['nsenter','--net=/run/netns/camother','--',str(ROOT/'bin/dnsmasq'),'--keep-in-foreground','--conf-file=/dev/null',
+    args = [str(ROOT/'bin/ip'),'netns','exec','camother',str(ROOT/'bin/dnsmasq'),'--keep-in-foreground','--conf-file=/dev/null',
             '--port=0','--bind-interfaces','--interface=other0','--except-interface=lo','--user=root','--group=root',
             '--dhcp-range=192.0.2.50,192.0.2.149,255.255.255.0,5m','--dhcp-broadcast','--no-ping',
             '--dhcp-option=3','--dhcp-option=6','--dhcp-leasefile='+str(ROOT/(label+'.leases')),
