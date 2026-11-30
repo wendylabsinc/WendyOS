@@ -447,6 +447,19 @@ func TestEIMCommandContext(t *testing.T) {
 	}
 }
 
+func TestEIMScriptCommandContext(t *testing.T) {
+	calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "true")
+	})
+
+	EIMScriptCommandContext(context.Background(), "v6.0.3", "tools/espnow-companion/build.sh", "a", "b c")
+
+	want := [][]string{{"eim", "run", `PATH="$IDF_PATH/tools:$PATH" tools/espnow-companion/build.sh a 'b c'`, "v6.0.3"}}
+	if !reflect.DeepEqual(*calls, want) {
+		t.Errorf("calls = %v, want %v", *calls, want)
+	}
+}
+
 func TestEIMVersion(t *testing.T) {
 	for in, want := range map[string]string{"6.0.3": "v6.0.3", "6.1": "v6.1", "v6.1": "v6.1"} {
 		if got := EIMVersion(in); got != want {

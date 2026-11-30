@@ -347,12 +347,26 @@ func IdfCommandContext(ctx context.Context, args ...string) *exec.Cmd {
 // with 'eim run', in the caller's working directory. Each argument is quoted
 // for the POSIX shell that eim runs the command with.
 func EIMCommandContext(ctx context.Context, version, name string, args ...string) *exec.Cmd {
+	return execCommandContext(ctx, "eim", "run", shellCommand(name, args), version)
+}
+
+// EIMScriptCommandContext is EIMCommandContext for a script that runs idf.py
+// itself. eim's activation defines idf.py as a shell alias, which the script
+// does not get, so the command puts the ESP-IDF tools folder, which holds
+// idf.py, first on PATH, as ESP-IDF's export.sh does.
+func EIMScriptCommandContext(ctx context.Context, version, name string, args ...string) *exec.Cmd {
+	return execCommandContext(ctx, "eim", "run", `PATH="$IDF_PATH/tools:$PATH" `+shellCommand(name, args), version)
+}
+
+// shellCommand returns name and args as a POSIX shell command, each word
+// quoted with shellQuote.
+func shellCommand(name string, args []string) string {
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, shellQuote(name))
 	for _, arg := range args {
 		parts = append(parts, shellQuote(arg))
 	}
-	return execCommandContext(ctx, "eim", "run", strings.Join(parts, " "), version)
+	return strings.Join(parts, " ")
 }
 
 // shellSafePattern matches arguments that need no quoting in a POSIX shell.

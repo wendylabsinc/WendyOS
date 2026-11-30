@@ -12,6 +12,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -642,7 +643,9 @@ var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimV
 	if err := espidftoolchain.EnsureIDFTo(ctx, eimVersion, out); err != nil {
 		return err
 	}
-	if err := runLiteBuildCommand(ctx, out, dir, eimVersion, liteCompanionScript, liteCompanionSource, staging); err != nil {
+	args := []string{liteCompanionSource, staging}
+	cmd := espidftoolchain.EIMScriptCommandContext(ctx, eimVersion, liteCompanionScript, args...)
+	if err := runLiteEIMCommand(out, dir, cmd, eimVersion, liteCompanionScript, args); err != nil {
 		return fmt.Errorf("%s: %w", liteCompanionScript, err)
 	}
 	return nil
@@ -888,7 +891,11 @@ func resetLiteBuildFolder(ctx context.Context, dir string) error {
 // version (an eim name), with its standard output in out and its errors in
 // the terminal.
 func runLiteBuildCommand(ctx context.Context, out io.Writer, dir, version, name string, args ...string) error {
-	cmd := espidftoolchain.EIMCommandContext(ctx, version, name, args...)
+	return runLiteEIMCommand(out, dir, espidftoolchain.EIMCommandContext(ctx, version, name, args...), version, name, args)
+}
+
+// runLiteEIMCommand runs cmd, an eim run command of name and args, in dir.
+func runLiteEIMCommand(out io.Writer, dir string, cmd *exec.Cmd, version, name string, args []string) error {
 	cmd.Dir = dir
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
