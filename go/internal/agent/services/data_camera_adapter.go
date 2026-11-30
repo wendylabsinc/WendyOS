@@ -282,6 +282,13 @@ func (a *cameraDataAdapter) startOne(ctx context.Context, session data.CaptureSe
 			return nil, err
 		}
 	}
+	return a.startSource(ctx, session, source, src, devID)
+}
+
+// startSource records the source a hub key names. devID is the device number
+// its stream requests carry, zero for a source that has none (a produced
+// source, which only its key names).
+func (a *cameraDataAdapter) startSource(ctx context.Context, session data.CaptureSession, source data.Source, src videoSource, devID uint32) (*cameraCapture, error) {
 	mode := "continuous"
 	var notes []string
 	capture := source.Capture

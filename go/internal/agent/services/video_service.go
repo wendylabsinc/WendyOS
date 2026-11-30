@@ -1209,6 +1209,8 @@ const (
 	sourceV4L2 videoSourceKind = iota
 	sourceIP
 	sourceROS2
+	// sourceProduced is a source whose frames are made inside the agent.
+	sourceProduced
 )
 
 // videoSource is what a device ID resolves to. Introducing it removes the
@@ -1302,6 +1304,10 @@ type VideoService struct {
 	// in tests and builds without sensor pairing, which read the node as before.
 	sensorFrames           *SensorFrameFeed
 	sensorCameraIdentities func() map[uint32]string
+	// produced holds the sources whose frames are made inside the agent, by
+	// hub key (see video_produced_source.go).
+	producedMu sync.Mutex
+	produced   map[string]*producedSource
 
 	// runGStreamer is the injection seam for the network capture subprocess.
 	runGStreamer func(ctx context.Context, args []string, onFrame func([]byte)) error
@@ -2555,6 +2561,9 @@ func (s *VideoService) captureSource(ctx context.Context, h *deviceHub, path str
 		h.rawNotOffered(fixedReason("network cameras deliver encoded video only"))
 		h.nativeNotOffered(fixedReason("network cameras are read as an RTSP byte stream, not as whole frames"))
 		return s.runIPProducer(ctx, broadcast, path, req)
+	}
+	if strings.HasPrefix(path, producedHubKeyPrefix) {
+		return s.captureProducedSource(ctx, h, path)
 	}
 	if s.sensorFrames != nil && isSensorLinkCameraPath(path) {
 		err := s.streamSensorLinkCamera(ctx, broadcast, path, req, h)
