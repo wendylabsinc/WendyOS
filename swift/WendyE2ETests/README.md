@@ -321,6 +321,9 @@ The CLI selects `127.0.0.1:50051`; the service responds on its own port at
 Select `watches one Compose service change` to exercise a detached watcher.
 This case uses two HTTP ports and the private runtime's `ctr` to check service
 task PIDs before the edit, after redeployment and after Ctrl-C.
+Select `inspects grouped HTTP services` for JSON and piped plain `device top`
+snapshots across a group stop and restart. This case reads both task PIDs and
+their cgroup v2 counters in the private guest.
 
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
