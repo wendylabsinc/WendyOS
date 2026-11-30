@@ -51,9 +51,13 @@ class ResourceChecks:
             raise RuntimeError("\n".join(self.failures))
 
 
-def check_resources(app, peer, *, cleanup, ports):
+def check_resources(app, peer, *, cleanup, ports, native_layers=False):
     if not re.fullmatch(r"e2e-src-[a-z0-9-]+", app) or peer not in (None, app + "-peer"):
         raise ValueError("expected the source-build fixture app and its peer")
+    if native_layers and (peer is None or len(ports) != 2 or ports[0] == ports[1]):
+        raise ValueError("native-layers requires the fixture peer and two distinct ports")
+    if any(not 1 <= port <= 65535 for port in ports):
+        raise ValueError("expected ports in the range 1 to 65535")
     checks = ResourceChecks(cleanup)
     checks.cache(app)
     apps = {app} if peer is None else {app, peer}
@@ -62,7 +66,11 @@ def check_resources(app, peer, *, cleanup, ports):
     nodes = {"buildx_buildkit_" + name + "0" for name in builders}
     volumes = {name + "_state" for name in nodes}
 
+    native_refs = tags | {"docker.io/library/" + tag for tag in tags}
+
     def owned_image(ref):
+        if native_layers:
+            return ref in native_refs
         return ref.rsplit("/", 1)[-1] in tags
 
     checks.group(
@@ -78,8 +86,10 @@ def check_resources(app, peer, *, cleanup, ports):
         owned_image, ("docker", "image", "rm"),
     )
     checks.group(("ctr", "-n", "default", "containers", "ls", "-q"), apps.__contains__)
-    checks.group(("docker", "ps", "-a", "--format", "{{.Names}}"), nodes.__contains__)
-    checks.group(("docker", "volume", "ls", "-q"), volumes.__contains__)
+    checks.group(("docker", "ps", "-a", "--format", "{{.Names}}"), nodes.__contains__,
+                 ("docker", "container", "rm", "--force") if native_layers else None)
+    checks.group(("docker", "volume", "ls", "-q"), volumes.__contains__,
+                 ("docker", "volume", "rm") if native_layers else None)
     for port in ports:
         try:
             with socket.socket() as listener:
@@ -121,14 +131,21 @@ if __name__ == "__main__":
                 sys.exit(f"unknown resource check mode: {mode}")
             check_stagefile_resources(app, cleanup=mode == "cleanup")
         else:
-            if len(sys.argv) == 3:
-                app, mode = sys.argv[1:]
+            args = sys.argv[1:]
+            native_layers = args[:1] == ["native-layers"]
+            if native_layers:
+                args = args[1:]
+            if len(args) == 2 and not native_layers:
+                app, mode = args
                 peer, ports = None, ()
-            else:
-                app, peer, mode, first_port, second_port = sys.argv[1:]
+            elif len(args) == 5:
+                app, peer, mode, first_port, second_port = args
                 ports = (int(first_port), int(second_port))
+            else:
+                sys.exit("expected app and mode, or app, peer, mode and two ports")
             if mode not in ("preflight", "cleanup"):
                 sys.exit(f"unknown resource check mode: {mode}")
-            check_resources(app, peer, cleanup=mode == "cleanup", ports=ports)
+            check_resources(app, peer, cleanup=mode == "cleanup", ports=ports,
+                            native_layers=native_layers)
     except RuntimeError as error:
         sys.exit(str(error))

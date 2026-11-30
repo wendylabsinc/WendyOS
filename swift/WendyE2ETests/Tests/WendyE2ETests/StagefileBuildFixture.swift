@@ -15,10 +15,9 @@ actor StagefileBuildFixture {
     private var extraSource: String { "print('independent service for \(app)')\n" }
     private var initialTags: [String: String]?
 
-    func prepare(_ cli: WendyE2ESession) async throws {
+    static func requirePrivateDocker(_ cli: WendyE2ESession, root: String) async throws {
         try #require(cli.machine.isLocal && cli.machine.os == .linux)
         try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
-        let root = try #require(Self.dockerRoot)
         try #require(root.hasPrefix("/"))
         let environment = ProcessInfo.processInfo.environment
         for key in [
@@ -39,6 +38,11 @@ actor StagefileBuildFixture {
             test "$(docker info --format '{{.DockerRootDir}}')" = \(LocalCLIAssertions.quote(root))
             """
         )
+    }
+
+    func prepare(_ cli: WendyE2ESession) async throws {
+        let root = try #require(Self.dockerRoot)
+        try await Self.requirePrivateDocker(cli, root: root)
         let before = try await tagInventory(cli)
         try await resources(cli, mode: "preflight")
         try await cli.sh("mkdir \(app)")

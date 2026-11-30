@@ -628,6 +628,47 @@ before Agent startup. The recorder captures the live tasks, addresses, peer
 responses and cleanup. The CNI subprocess environment omits `GOCOVERDIR`, so
 child-only bridge and IPAM execution supplies no native coverage counters.
 
+### Redeploy the Stagefile tutorial after a source edit
+
+Run the following `wendy run` cases with `WENDY_E2E_NATIVE_LAYER_DOCKER_ROOT`
+set to the isolated guest daemon’s exact Docker data root. Use a local Linux
+ARM64 CLI and managed Agent, serial per-test isolation, and the loopback Agent
+at `127.0.0.1:50051`. The controller needs Docker/Buildx and public registry,
+Python package and template access. Start its private containerd process with
+umask 0022 inside the 0700 workspace. The example uses guest port 8000.
+
+Each recipe-rebuild scenario deploys a unique copy of
+`Examples/StagefileGettingStarted`, edits its HTTP message, then adds the
+tutorial’s Stagefile environment setting.
+The first deployment must establish an eligible native OCI layout. A missing
+warm layout is reported as a fixture prerequisite failure. The case verifies
+the native diagnostic, retained dependency layers, changed source and image
+identity, actual HTTP and health responses, and a normal rebuild for the
+recipe edit. An independently deployed peer keeps serving its original
+response. Teardown owns both app names, their project directories and the
+private cache, tags and builders.
+
+The original selector, `redeploys a source edit using the warm Stagefile app layer`,
+also checks that the deployed image preserves the tutorial’s healthcheck and
+that the listening process runs as UID 65532. Both expectations can report on
+the same deployment. The strict case currently fails on the managed Linux Agent.
+[WDY-4447 Native image assembly drops Stagefile healthcheck metadata](https://linear.app/wendylabsinc/issue/WDY-4447/native-image-assembly-drops-stagefile-healthcheck-metadata) ·
+[WDY-4448 Agent ignores image USER and starts the non-root Stagefile example as root](https://linear.app/wendylabsinc/issue/WDY-4448/agent-ignores-image-user-and-starts-the-non-root-stagefile-example-as)
+
+Select `reuses dependency layers for source edits and rebuilds after a Stagefile edit`
+to exercise cache reuse and invalidation independently. This case reads the
+packaged app directly from the deployed image layer, the listener’s filesystem,
+and the HTTP endpoint. It compares the complete observed runtime configuration
+on each side across the source edit. The final deployed configuration may add
+only the declared lesson revision.
+
+Select `serves the edited Stagefile tutorial from a warm source redeployment`
+for the [tutorial’s source-edit workflow](../../Examples/StagefileGettingStarted/README.md).
+It verifies the initial and edited HTTP responses, health, listener identity and
+packaged source. The dependency layers, recipe and lockfile stay fixed while
+the application layer, manifest and serving process change. A second app keeps
+its original process and response through both deployments.
+
 ### Run the HTTP app lifecycle specs
 
 For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct

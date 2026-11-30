@@ -557,6 +557,45 @@ struct `'wendy run'` {
     }
 
     /**
+     A source-only edit to the Stagefile tutorial app rebuilds the app layer
+     natively and serves the new message with the original dependency layers.
+     Changing the recipe environment requires the image builder again.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `redeploys a source edit using the warm Stagefile app layer`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .deployedRuntime)
+        }
+    }
+
+    /**
+     A source edit replaces the packaged and running app while reusing the
+     dependency layers. Editing the Stagefile environment invalidates that cache.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `reuses dependency layers for source edits and rebuilds after a Stagefile edit`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .layerReuse)
+        }
+    }
+
+    /**
+     Editing the tutorial’s HTTP message and redeploying replaces the running app.
+     A warm deployment reuses its dependency layers and leaves the peer serving.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `serves the edited Stagefile tutorial from a warm source redeployment`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseTutorialSourceEdit(cli)
+        }
+    }
+
+    /**
      `--deploy` creates or updates the container on the target device and
      leaves it stopped. The command exits successfully after deployment and
      prints no live log stream.
