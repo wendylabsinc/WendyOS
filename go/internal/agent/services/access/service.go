@@ -1,4 +1,4 @@
-package services
+package access
 
 import (
 	"context"
@@ -16,11 +16,11 @@ import (
 var errEnrolled = status.Error(codes.FailedPrecondition,
 	"this device is enrolled, so Wendy Cloud manages who may use it; unenroll it to manage its local keys")
 
-// AccessService reports and changes the access shape of a device that is not
+// Service reports and changes the access shape of a device that is not
 // enrolled, and manages a Closed device's trusted keys. Who may call what on
 // a Closed device is the role table's decision (interceptor.ClosedAuthorizer);
 // these handlers only check the shape.
-type AccessService struct {
+type Service struct {
 	agentpbv2.UnimplementedWendyAccessServiceServer
 	logger   *zap.Logger
 	keys     *trustedkeys.Store
@@ -32,11 +32,11 @@ type AccessService struct {
 	now     func() time.Time
 }
 
-func NewAccessService(logger *zap.Logger, keys *trustedkeys.Store, enrolled func() bool, restart func()) *AccessService {
-	return &AccessService{logger: logger, keys: keys, enrolled: enrolled, restart: restart, now: time.Now}
+func NewService(logger *zap.Logger, keys *trustedkeys.Store, enrolled func() bool, restart func()) *Service {
+	return &Service{logger: logger, keys: keys, enrolled: enrolled, restart: restart, now: time.Now}
 }
 
-func (s *AccessService) GetAccess(ctx context.Context, _ *agentpbv2.GetAccessRequest) (*agentpbv2.GetAccessResponse, error) {
+func (s *Service) GetAccess(ctx context.Context, _ *agentpbv2.GetAccessRequest) (*agentpbv2.GetAccessResponse, error) {
 	resp := &agentpbv2.GetAccessResponse{Shape: agentpbv2.AccessShape_ACCESS_SHAPE_OPEN}
 	switch {
 	case s.enrolled():
@@ -51,7 +51,7 @@ func (s *AccessService) GetAccess(ctx context.Context, _ *agentpbv2.GetAccessReq
 	return resp, nil
 }
 
-func (s *AccessService) CloseDevice(ctx context.Context, req *agentpbv2.CloseDeviceRequest) (*agentpbv2.CloseDeviceResponse, error) {
+func (s *Service) CloseDevice(ctx context.Context, req *agentpbv2.CloseDeviceRequest) (*agentpbv2.CloseDeviceResponse, error) {
 	if s.enrolled() {
 		return nil, errEnrolled
 	}
@@ -68,7 +68,7 @@ func (s *AccessService) CloseDevice(ctx context.Context, req *agentpbv2.CloseDev
 	return &agentpbv2.CloseDeviceResponse{Owner: keyToProto(owner)}, nil
 }
 
-func (s *AccessService) OpenDevice(ctx context.Context, _ *agentpbv2.OpenDeviceRequest) (*agentpbv2.OpenDeviceResponse, error) {
+func (s *Service) OpenDevice(ctx context.Context, _ *agentpbv2.OpenDeviceRequest) (*agentpbv2.OpenDeviceResponse, error) {
 	if s.enrolled() {
 		return nil, errEnrolled
 	}
@@ -81,7 +81,7 @@ func (s *AccessService) OpenDevice(ctx context.Context, _ *agentpbv2.OpenDeviceR
 	return &agentpbv2.OpenDeviceResponse{}, nil
 }
 
-func (s *AccessService) SetKeylessApps(ctx context.Context, req *agentpbv2.SetKeylessAppsRequest) (*agentpbv2.SetKeylessAppsResponse, error) {
+func (s *Service) SetKeylessApps(ctx context.Context, req *agentpbv2.SetKeylessAppsRequest) (*agentpbv2.SetKeylessAppsResponse, error) {
 	if s.enrolled() {
 		return nil, errEnrolled
 	}
@@ -98,7 +98,7 @@ func (s *AccessService) SetKeylessApps(ctx context.Context, req *agentpbv2.SetKe
 	return &agentpbv2.SetKeylessAppsResponse{}, nil
 }
 
-func (s *AccessService) AddTrustedKey(ctx context.Context, req *agentpbv2.AddTrustedKeyRequest) (*agentpbv2.AddTrustedKeyResponse, error) {
+func (s *Service) AddTrustedKey(ctx context.Context, req *agentpbv2.AddTrustedKeyRequest) (*agentpbv2.AddTrustedKeyResponse, error) {
 	if s.enrolled() {
 		return nil, errEnrolled
 	}
@@ -119,7 +119,7 @@ func (s *AccessService) AddTrustedKey(ctx context.Context, req *agentpbv2.AddTru
 	return &agentpbv2.AddTrustedKeyResponse{Key: keyToProto(added)}, nil
 }
 
-func (s *AccessService) ListTrustedKeys(context.Context, *agentpbv2.ListTrustedKeysRequest) (*agentpbv2.ListTrustedKeysResponse, error) {
+func (s *Service) ListTrustedKeys(context.Context, *agentpbv2.ListTrustedKeysRequest) (*agentpbv2.ListTrustedKeysResponse, error) {
 	if s.enrolled() {
 		return nil, errEnrolled
 	}
@@ -133,7 +133,7 @@ func (s *AccessService) ListTrustedKeys(context.Context, *agentpbv2.ListTrustedK
 	return resp, nil
 }
 
-func (s *AccessService) RemoveTrustedKey(ctx context.Context, req *agentpbv2.RemoveTrustedKeyRequest) (*agentpbv2.RemoveTrustedKeyResponse, error) {
+func (s *Service) RemoveTrustedKey(ctx context.Context, req *agentpbv2.RemoveTrustedKeyRequest) (*agentpbv2.RemoveTrustedKeyResponse, error) {
 	if s.enrolled() {
 		return nil, errEnrolled
 	}
@@ -149,7 +149,7 @@ func (s *AccessService) RemoveTrustedKey(ctx context.Context, req *agentpbv2.Rem
 	return &agentpbv2.RemoveTrustedKeyResponse{}, nil
 }
 
-func (s *AccessService) audit(action, actor, key string) {
+func (s *Service) audit(action, actor, key string) {
 	s.logger.Info("audit: device access changed",
 		zap.String("audit", "access"), zap.String("action", action),
 		zap.String("actor_fingerprint", actor), zap.String("key_fingerprint", key))

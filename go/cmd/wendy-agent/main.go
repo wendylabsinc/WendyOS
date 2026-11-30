@@ -62,6 +62,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/robotarm"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
+	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/agent/udpmessage"
@@ -420,7 +421,7 @@ func main() {
 	// a change of shape restarts into the new listeners.
 	closedAccess := false
 	var restartForAccess func()
-	accessSvc := services.NewAccessService(logger, accessKeys, func() bool {
+	accessSvc := access.NewService(logger, accessKeys, func() bool {
 		_, _, _, enrolled := provisioningSvc.ProvisioningInfo()
 		return enrolled
 	}, func() { restartForAccess() })

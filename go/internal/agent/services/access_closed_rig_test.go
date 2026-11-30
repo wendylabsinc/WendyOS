@@ -10,6 +10,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
+	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -110,7 +111,7 @@ func TestClosedTrustedKeyPassesHandlerIdentityChecks(t *testing.T) {
 func TestRemovingAKeyEndsItsOpenStreams(t *testing.T) {
 	r := newClosedRig(t)
 	restarts := 0
-	agentpbv2.RegisterWendyAccessServiceServer(r.srv, NewAccessService(zap.NewNop(), r.keys, func() bool { return false }, func() { restarts++ }))
+	agentpbv2.RegisterWendyAccessServiceServer(r.srv, access.NewService(zap.NewNop(), r.keys, func() bool { return false }, func() { restarts++ }))
 	r.start()
 	r.trust(t, trustedkeys.RoleOperator)
 	victim := r.keys.List()[1].Fingerprint()
