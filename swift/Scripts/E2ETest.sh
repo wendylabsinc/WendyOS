@@ -415,6 +415,16 @@ TEST_TIMEOUT_SECONDS="$(normalize_timeout_seconds "WENDY_E2E_TEST_TIMEOUT_SECOND
 VERBOSE="$(normalize_bool "WENDY_E2E_VERBOSE" "$VERBOSE")"
 MANAGED_AGENT="$(normalize_bool "WENDY_E2E_MANAGED_AGENT" "$MANAGED_AGENT")"
 
+if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
+  if [[ "$MANAGED_AGENT" != true || "$ISOLATION" != per-test || "$PARALLEL" != false ||
+        "$DEVICE_ADDRESS" != 127.0.0.1:50051 || -n "$CLI_ADDRESS$AGENT_ADDRESS${WENDY_AGENT_SOCKET:-}" ||
+        -n "$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE" || "$LIMITED_AUTH" == true ]]; then
+    echo "ERROR: app network specs require a local, private managed runtime on 127.0.0.1:50051." >&2
+    exit 64
+  fi
+  python3 -BI "$SWIFT_DIR/../.github/ci-tests/http-app-loop/network_runtime.py" preflight
+fi
+
 if [[ "$COVERAGE" == "true" ]]; then
   if [[ "$PARALLEL" == "true" ]]; then
     echo "ERROR: --coverage requires sequential execution without --parallel." >&2

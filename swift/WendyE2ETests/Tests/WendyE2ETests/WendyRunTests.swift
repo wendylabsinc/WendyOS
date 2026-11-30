@@ -7,6 +7,90 @@ struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     A worker reaches its API by service name on the app's private network.
+     Both services restart as new processes and can exchange fresh HTTP bytes
+     again. A separate host app serves requests throughout the lifecycle.
+     */
+    @Test(.enabled(if: NetworkAppFixture.enabled))
+    func `reaches an isolated API by name before and after group restart`() async throws {
+        let fixture = NetworkAppFixture(isolated: true)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            let host = await fixture.host
+            let app = await fixture.app
+            try await fixture.deploy(cli, peer: true)
+            _ = try await fixture.observe(cli, ["host", host])
+            let peer = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try await fixture.deploy(cli)
+
+            func exchange(_ rows: [String: NetworkAppFixture.Service]) async throws -> UUID {
+                let api = try #require(rows["api"])
+                let worker = try #require(rows["worker"])
+                let reply = try await fixture.request(
+                    cli,
+                    from: app + "_worker",
+                    to: "api",
+                    port: 8080,
+                    owner: app
+                )
+                try #require(reply.resolved == api.ip && reply.client == worker.ip)
+                try #require(worker.apiAliases == [api.ip])
+                try await fixture.requireRefused(cli, port: 8080)
+                try await fixture.requireRefused(cli, address: api.gateway, port: 8080)
+                return reply.instance
+            }
+
+            let original = try await fixture.services(cli)
+            let first = try await exchange(original)
+            try await fixture.stop(cli)
+            _ = try await fixture.observe(cli, ["stopped", app])
+            let during = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try #require(during.instance == peer.instance && during.requests > peer.requests)
+            try await fixture.start(cli)
+            let services = try await fixture.services(cli)
+            for service in ["api", "worker"] {
+                try #require(original[service]?.process != services[service]?.process)
+            }
+            let restarted = try await exchange(services)
+            try #require(restarted != first)
+            try await fixture.remove(cli)
+            _ = try await fixture.observe(cli, ["removed", app])
+            let after = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try #require(after.instance == peer.instance && after.requests > during.requests)
+        }
+    }
+
+    /**
+     A single service with explicit offline networking can serve its own
+     loopback client. The host's live HTTP service is unreachable from that
+     app and continues serving the host after the offline app is removed.
+     */
+    @Test(.enabled(if: NetworkAppFixture.enabled))
+    func `keeps an offline service on its own loopback beside a live host service`() async throws {
+        let fixture = NetworkAppFixture(isolated: false)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            let app = await fixture.app
+            let host = await fixture.host
+            try await fixture.deploy(cli, peer: true)
+            _ = try await fixture.observe(cli, ["host", host])
+            let peer = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try await fixture.deploy(cli)
+            _ = try await fixture.observe(cli, ["offline", app])
+            _ = try await fixture.request(cli, from: app, to: "127.0.0.1", port: 8080, owner: app)
+            try await fixture.requireRefused(cli, from: app, port: 18080)
+            try await fixture.requireRefused(cli, port: 8080)
+            try await fixture.remove(cli)
+            let after = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try #require(after.instance == peer.instance && after.requests > peer.requests)
+        }
+    }
+
+    /**
      A named persistent volume keeps the bytes written by the running app.
      Restarting the app and deploying a changed version each start a new
      process that reads the original record without receiving it again.
