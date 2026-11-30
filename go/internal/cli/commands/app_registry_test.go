@@ -1062,13 +1062,17 @@ func TestRotateResignsAtTheCurrentRevisionWithTheNewKey(t *testing.T) {
 // The registry refuses a session whose cloud has no pinned custodian key,
 // rather than publishing without the custodian.
 func TestRegistryRefusesWithoutCustodianPin(t *testing.T) {
-	session := tenantOperatorSession(t, "cloud.example:443")
-	if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || !strings.Contains(err.Error(), "custodian") {
-		t.Fatalf("no custodian pin: %v", err)
+	for _, cloud := range []string{"cloud.example:443", defaultProdCloudGRPC} {
+		session := tenantOperatorSession(t, cloud)
+		if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || err.Error() != "this version of wendy cannot publish apps to "+cloud+"; update wendy and try again" {
+			t.Fatalf("%s, no custodian pin: %v", cloud, err)
+		}
 	}
-	session = tenantOperatorSession(t, defaultDevCloudGRPC)
-	if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || !strings.Contains(err.Error(), "CA chain") {
-		t.Fatalf("no chain: %v", err)
+	for _, cloud := range []string{defaultDevCloudGRPC, "api.dev.wendy.dev:443"} {
+		session := tenantOperatorSession(t, cloud)
+		if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || !strings.Contains(err.Error(), "CA chain") {
+			t.Fatalf("%s, no chain: %v", cloud, err)
+		}
 	}
 }
 

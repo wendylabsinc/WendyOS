@@ -528,21 +528,49 @@ func TestRegistrationRoundTrip(t *testing.T) {
 	}
 }
 
-// The dev custodian pin parses as an MLKEM768X25519 key whose key id is the
-// one cloud-info read from KMS; prod is refused, never defaulted.
+// The custodian key is chosen by the session's cloud: dev (and its API
+// mirror) get the dev pin, whose key id is the one cloud-info read from KMS;
+// prod gets the prod pin, refused while it is the empty placeholder; any other
+// cloud is refused, never defaulted.
 func TestCustodianKey(t *testing.T) {
-	pub, keyID, err := CustodianKey(true)
+	for _, cloud := range []string{"api.dev.wendy.sh:443", "api.dev.wendy.dev:443"} {
+		pub, keyID, err := CustodianKey(cloud)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := KEM.NewPublicKey(pub); err != nil {
+			t.Fatalf("dev custodian pin is not an MLKEM768X25519 key: %v", err)
+		}
+		if sum := sha256.Sum256(pub); keyID != hex.EncodeToString(sum[:]) || keyID != "b98c5d3b9da8d92be5a1c6f2277f05490fa1ea7a5be269e2b30808e22d3dae10" {
+			t.Fatalf("%s custodian key id %s", cloud, keyID)
+		}
+	}
+	for _, cloud := range []string{"api.wendy.dev:443", "cloud.example:443", "api.wendy.dev", ""} {
+		if _, _, err := CustodianKey(cloud); !errors.Is(err, ErrNoCustodian) {
+			t.Fatalf("%q custodian key: %v, want ErrNoCustodian", cloud, err)
+		}
+	}
+
+	// Once the prod key is committed, prod wraps to exactly that key.
+	priv, err := KEM.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := KEM.NewPublicKey(pub); err != nil {
-		t.Fatalf("dev custodian pin is not an MLKEM768X25519 key: %v", err)
+	pinned := custodianKeys["api.wendy.dev:443"]
+	t.Cleanup(func() { custodianKeys["api.wendy.dev:443"] = pinned })
+	custodianKeys["api.wendy.dev:443"] = hex.EncodeToString(priv.PublicKey().Bytes())
+	pub, keyID, err := CustodianKey("api.wendy.dev:443")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if sum := sha256.Sum256(pub); keyID != hex.EncodeToString(sum[:]) || keyID != "b98c5d3b9da8d92be5a1c6f2277f05490fa1ea7a5be269e2b30808e22d3dae10" {
-		t.Fatalf("dev custodian key id %s", keyID)
+	contentKey := NewKey()
+	w := Wrap{OrganizationID: "org", Scope: ScopeRelease, ScopeID: "rel-1", KeyID: KeyID(contentKey), RecipientKind: RecipientCustodian, RecipientKeyID: keyID}
+	enc, ct, err := w.Seal(pub, contentKey)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, _, err := CustodianKey(false); !errors.Is(err, ErrNoCustodian) {
-		t.Fatalf("prod custodian key: %v, want ErrNoCustodian", err)
+	if got, err := w.Open(priv, enc, ct); err != nil || !bytes.Equal(got, contentKey) {
+		t.Fatalf("prod custodian wrap does not open with the prod key: %v", err)
 	}
 }
 
