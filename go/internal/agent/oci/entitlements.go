@@ -1505,7 +1505,7 @@ func applyPersist(spec *Spec, ent appconfig.Entitlement, appID string) {
 		}
 	}
 	dest := path.Clean(ent.Path)
-	hostPath := filepath.Join("/var/lib/wendy/volumes", name)
+	hostPath := filepath.Join(PersistVolumeRoot, name)
 	if err := os.MkdirAll(hostPath, 0o755); err != nil {
 		// Best-effort: the container will fail to start with a clear mount error
 		// if the directory truly cannot be created, so we don't abort here.

@@ -2217,6 +2217,19 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// Hydration must not revive old sibling labels during group replacement.
 	c.appIsolation[appID] = appCfg.Isolation
 
+	// Give the app's persistent volumes to its non-root user (WDY-4448): the
+	// agent creates them as root, and the user an image declares expects to
+	// own its data. Only now that the container exists: a refused deploy must
+	// not change a volume the previous version still uses. A volume with
+	// content takes a while the first time, so c.mu is let go of meanwhile; as
+	// for the camera shares below, the container's lifecycle lock keeps its
+	// start waiting until the volumes are ready.
+	if volumes := localoci.PersistVolumes(spec); spec.Process.User.UID != 0 && len(volumes) > 0 {
+		c.mu.Unlock()
+		c.chownPersistVolumes(containerName, volumes, spec.Process.User)
+		c.mu.Lock()
+	}
+
 	// Make the new container's camera shares. It can take up to the share
 	// manager's 2 s budget, so c.mu is let go of meanwhile; the container's
 	// own lifecycle lock, held since the top, keeps its start (whose cover

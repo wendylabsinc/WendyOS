@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -19,6 +22,7 @@ import (
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -172,6 +176,60 @@ func TestIntegrationImageUserUnknownRefusesDeploy(t *testing.T) {
 				t.Fatalf("container image = %q, want the previous deploy's %q", info.Image, normalizeImageName(good.name))
 			}
 		})
+	}
+}
+
+// A persistent volume follows the app's non-root user once its container is
+// created, with the content an earlier root deploy left in it. Validating a
+// deploy changes nothing, and a root app's volume stays root's.
+func TestIntegrationImageUserOwnsPersistVolume(t *testing.T) {
+	c, ctx := newIntegrationClient(t)
+	oldRoot := localoci.PersistVolumeRoot
+	localoci.PersistVolumeRoot = t.TempDir()
+	t.Cleanup(func() { localoci.PersistVolumeRoot = oldRoot })
+	owner := func(path string) uint32 {
+		t.Helper()
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Sys().(*syscall.Stat_t).Uid
+	}
+	probe := filepath.Join(localoci.PersistVolumeRoot, "probe")
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(probe, 1000, 1000); err != nil {
+		t.Skipf("user 1000 is not available (%v); run as real root or in a user namespace that maps it", err)
+	}
+
+	persist := []appconfig.Entitlement{{Type: appconfig.EntitlementPersist, Name: "data", Path: "/data"}}
+	volume := filepath.Join(localoci.PersistVolumeRoot, "data")
+	state := filepath.Join(volume, "state.db")
+
+	createdUser(t, c, ctx, "root-app", userTestImage(t, c, ctx, "").name, persist)
+	if err := os.WriteFile(state, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing into the root app's volume: %v", err)
+	}
+	if got := owner(volume); got != 0 {
+		t.Fatalf("root app's volume is owned by %d, want root", got)
+	}
+
+	image := userTestImage(t, c, ctx, "app")
+	cfg := &appconfig.AppConfig{AppID: "user-app", Entitlements: persist}
+	req := &agentpb.CreateContainerRequest{AppName: "user-app", ImageName: image.name}
+	if err := c.ValidateContainer(ctx, req, cfg); err != nil {
+		t.Fatalf("ValidateContainer: %v", err)
+	}
+	if got := owner(volume); got != 0 {
+		t.Fatalf("validating a deploy gave the volume to %d", got)
+	}
+
+	createdUser(t, c, ctx, "user-app", image.name, persist)
+	for _, path := range []string{volume, state} {
+		if got := owner(path); got != 1000 {
+			t.Errorf("%s is owned by %d, want the image user 1000", path, got)
+		}
 	}
 }
 
