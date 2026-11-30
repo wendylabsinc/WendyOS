@@ -6,6 +6,7 @@ struct TelemetryEpisodeFixture {
     struct Episode: Decodable {
         let id, name, state: String
         let sources: [String]?
+        let campaign_name, trigger_reason: String?
     }
 
     struct Inventory: Decodable {
@@ -34,6 +35,20 @@ struct TelemetryEpisodeFixture {
         filePath: String = #filePath, function: String = #function, line: Int = #line,
         _ body: @Sendable (WendyE2ESession, Episode) async throws -> Void
     ) async throws {
+        try await withPrivateStore(cleanup: cleanUp, filePath: filePath, function: function, line: line) { cli in
+            let started: Episode = try await json(cli, "record --source telemetry --name \(name)")
+            try #require(started.name == name && started.state == "recording")
+            try Self.requireSafeID(started.id)
+            try await body(cli, started)
+        }
+    }
+
+    func withPrivateStore(
+        checkBaseline: (@Sendable (WendyE2ESession) async throws -> Void)? = nil,
+        cleanup: @escaping @Sendable (WendyE2ESession) async throws -> Void,
+        filePath: String, function: String, line: Int,
+        _ body: @Sendable (WendyE2ESession) async throws -> Void
+    ) async throws {
         let scenario = CLIAndAgentScenario(after: { cli, _ in
             let work = try #require(cli.workingDirectory)
             let workspace = URL(fileURLWithPath: work).appendingPathComponent(name)
@@ -43,7 +58,7 @@ struct TelemetryEpisodeFixture {
                 catch { Issue.record("Could not remove the owned download directory: \(error)") }
             }
             do {
-                try await cleanUp(cli)
+                try await cleanup(cli)
             } catch {
                 Issue.record("Exact telemetry episode cleanup failed for \(name): \(error)")
                 throw error
@@ -65,12 +80,10 @@ struct TelemetryEpisodeFixture {
                 """)
             let baseline: Inventory = try await json(cli, "episodes")
             try #require(baseline.episodes.isEmpty && baseline.in_progress.isEmpty)
-            // An ambiguous Start result can still be recovered by the unique name.
+            try await checkBaseline?(cli)
+            // Creating this directory arms exact-name cleanup before the first mutation.
             try await cli.sh("mkdir \(name)")
-            let started: Episode = try await json(cli, "record --source telemetry --name \(name)")
-            try #require(started.name == name && started.state == "recording")
-            try Self.requireSafeID(started.id)
-            try await body(cli, started)
+            try await body(cli)
         }
     }
 
@@ -107,7 +120,7 @@ struct TelemetryEpisodeFixture {
         return port
     }
 
-    private static func requireSafeID(_ id: String) throws {
+    static func requireSafeID(_ id: String) throws {
         try #require(!id.isEmpty && id.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45
         })
@@ -119,6 +132,10 @@ struct TelemetryEpisodeFixture {
             try await stop(cli, active)
             inventory = try await json(cli, "episodes")
         }
+        try await deleteFinalizedEpisodes(cli, inventory: inventory)
+    }
+
+    func deleteFinalizedEpisodes(_ cli: WendyE2ESession, inventory: Inventory) async throws {
         let owned = inventory.episodes.filter { $0.name == name }
         try #require(owned.count <= 1)
         if let episode = owned.first {
