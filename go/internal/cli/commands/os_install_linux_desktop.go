@@ -37,6 +37,18 @@ const (
 	linuxDesktopNetworkAccessArgs = " -s -- --network-access network"
 )
 
+// desktopMachineLabel returns the machine label of a desktop install target,
+// which prints an agent.sh command instead of installing an image.
+func desktopMachineLabel(target string) (string, bool) {
+	switch target {
+	case linuxDesktopValue:
+		return linuxDesktopMachineLabel, true
+	case headlessMacValue:
+		return headlessMacMachineLabel, true
+	}
+	return "", false
+}
+
 // linuxDesktopCmdStyle renders the copyable install command in bold sky (the
 // same hue tui.Command uses for copyable commands), so it stands out from the
 // surrounding prose as the thing to copy. lipgloss strips styling on non-TTY
