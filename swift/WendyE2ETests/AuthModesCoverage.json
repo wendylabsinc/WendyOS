@@ -257,7 +257,8 @@
       ],
       "implementedIsolatedAgentAssertions": [
         "production Agent refuses a 129-byte label without changing the trusted list",
-        "real owner CLI submits valid P-256 and ML-DSA-44 public keys to production Agent; exact ML-DSA-65 refusal preserves trusted-file bytes and every listed identity/metadata field; setup-only key generation contributes no counters"
+        "real owner CLI submits valid P-256 and ML-DSA-44 public keys to production Agent; exact ML-DSA-65 refusal preserves trusted-file bytes and every listed identity/metadata field; setup-only key generation contributes no counters",
+        "real owner mistypes the received teammate public-export path: exact reading-public-key/missing-file diagnostic preserves file bytes and sorted inventory; immediate retry with the same teammate\u2019s valid CLI export verifies its intended viewer role and metadata"
       ]
     },
     {

@@ -272,6 +272,20 @@ def journey(root, agent, cli_binary):
         require(state.read_bytes() == before, "refused operation changed the only owner")
 
         for computer, role in ((viewer, "viewer"), (operator, "operator"), (other, "owner")):
+            if computer is viewer:
+                missing = computer.public.with_name("pubilc.txt")
+                require(not missing.exists(), "mistyped teammate export path unexpectedly exists")
+                prior = owner.call("device", "keys", "list")
+                unchanged = state.read_bytes()
+                refused = owner.call("device", "keys", "add", str(missing), "--role", role,
+                                     refused="reading public key:")
+                require(json.loads(refused)["error"]["message"]
+                        == f"reading public key: open {missing}: no such file or directory"
+                        and state.read_bytes() == unchanged
+                        and sorted(owner.call("device", "keys", "list")["keys"], key=lambda row: row["fingerprint"])
+                        == sorted(prior["keys"], key=lambda row: row["fingerprint"]),
+                        "mistyped public export changed inventory or lost its exact local-file diagnostic")
+                # Retry the same teammate's actual exported public key below.
             added = owner.call("device", "keys", "add", str(computer.public),
                                "--role", role, "--label", computer.name)
             require(added["fingerprint"] == computer.fingerprint and added["role"] == role

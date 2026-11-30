@@ -741,7 +741,9 @@ unused containerd address. That supported policy limits listeners, discovery
 and USB interface maintenance; it does not isolate outbound traffic. The Agent
 still performs its ordinary Roughtime requests. The journey
 checks real Open/Closed transitions, role management, viewer log replay, keyless
-restarts and Open restoration. Every fixture Agent must exit normally and,
+restarts and Open restoration. A mistyped teammate public-export path must report
+the exact local-file error without changing sorted inventory; retrying its valid
+export must grant the intended role. Every fixture Agent must exit normally and,
 when instrumented, provide native counters matching the runner binary's hash.
 `auth-modes-agent-processes.json`, per-process logs and a cleanup receipt record
 those separate Agent participants and removal of the temporary keys/state;
