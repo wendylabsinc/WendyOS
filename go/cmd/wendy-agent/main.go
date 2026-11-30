@@ -662,6 +662,9 @@ func main() {
 		sensorBridge := ros2sensor.New(logger, discoveryPool, rosGraphs)
 		go sensorBridge.Run(ctx)
 		genericSensorSinks = append(genericSensorSinks, sensorBridge)
+		// A campaign records the bridge's topics from the bridge itself, so
+		// a sensor is recordable with no ROS 2 app running.
+		dataSvc.SetSensorBridge(sensorBridge)
 	}
 	sensorSup.SetGenericSink(mcusource.GenericSinks(genericSensorSinks...))
 	videoSvc.SetSensorCameraIdentities(sensorSup.CameraIdentities)

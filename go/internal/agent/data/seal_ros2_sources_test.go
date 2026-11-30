@@ -165,3 +165,22 @@ func TestSealLeavesUnclaimedFileWithoutASource(t *testing.T) {
 		t.Errorf("events.jsonl source_id %q, want applications", events.SourceID)
 	}
 }
+
+// The sensor bridge's recorder writes its bag under the bridge's own key, the
+// way rosbag2's is written under a domain's. Its files belong to the bridge
+// topic sources the campaign selected.
+func TestSensorBridgeBagIsAttributedToItsTopicSources(t *testing.T) {
+	thermal := ROS2TopicSourceID("sensorlink", 0, "/sensorlink/porch/thermal")
+	other := ROS2TopicSourceID("rmw_cyclonedds_cpp", 42, "/scan")
+	key := safeName(ROS2DomainSourceID("sensorlink", 0))
+	files := []File{{Path: "ros2/" + key + "/" + key + "_0.mcap"}, {Path: "ros2/" + key + "/metadata.yaml"}, {Path: "ros2/" + key + "-clock_samples.jsonl"}}
+	associateFileSources(files, []SourceStats{{Source: Source{ID: other, Kind: "ros2"}}, {Source: Source{ID: thermal, Kind: "ros2"}}})
+	for _, file := range files {
+		if file.SourceID != thermal || len(file.AdditionalSourceIDs) != 0 {
+			t.Fatalf("%s is attributed to %q %v, want %s", file.Path, file.SourceID, file.AdditionalSourceIDs, thermal)
+		}
+	}
+	if format, mediaType := payloadFormat(files[0].Path); format != "mcap" || mediaType != "application/vnd.mcap" {
+		t.Fatalf("bag format = %s (%s)", format, mediaType)
+	}
+}

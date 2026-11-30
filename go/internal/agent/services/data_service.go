@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
@@ -184,6 +185,14 @@ func (s *DataService) SetTelemetryPublisher(publisher TelemetryPublisher) {
 func (s *DataService) SetROS2Service(ros2 *ROS2Service) {
 	if ros2 != nil {
 		s.addAdapter(newROS2DataAdapter(ros2))
+	}
+}
+
+// SetSensorBridge enables recording the SensorLink sensor topics in the agent
+// itself, with or without a ROS 2 app running.
+func (s *DataService) SetSensorBridge(bridge *ros2sensor.Bridge) {
+	if bridge != nil {
+		s.addAdapter(newSensorROS2DataAdapter(bridge))
 	}
 }
 
