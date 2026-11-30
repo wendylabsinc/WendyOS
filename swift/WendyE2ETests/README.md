@@ -313,6 +313,9 @@ record surviving replacement. Run the Bash wrapper serially in the guest's
 private mount namespace with private containerd, writable `/etc`, `/var` and
 `/run`, and a fresh HOME. The fixture checks the wrapper's child process, its
 listening socket and configuration, and the runtime namespace before app operations.
+The wrapper gives the Agent a fresh telemetry store under its private config
+directory. The fixture verifies that the Agent has written to an open log segment
+before exercising stored replay.
 The CLI selects `127.0.0.1:50051`; the service responds on its own port at
 `127.0.0.1`. A URL advertised by the guest is verified against its local interfaces.
 

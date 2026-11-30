@@ -58,6 +58,10 @@ struct `'wendy device logs'` {
                         _ = try await other.requireReplay(cli, containing: noise)
                     }
                     let entries = try await app.logs(cli, tail: 2)
+                    if entries.isEmpty && managedHTTPAppTestsEnabled {
+                        // Record what is still retained before teardown emits more logs.
+                        _ = try? await app.logs(cli, tail: 20)
+                    }
                     try #require(!entries.isEmpty, "Replay must contain actual app output")
                     #expect(
                         entries.contains {

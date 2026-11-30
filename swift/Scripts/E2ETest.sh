@@ -937,6 +937,11 @@ start_managed_agent() {
   else
     mkdir -p "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     chmod 700 "$managed_dir" "$config_dir" "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
+    local telemetry_dir=""
+    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
+      telemetry_dir="$config_dir/state/telemetry"
+      (umask 077; mkdir "$telemetry_dir")
+    fi
     (umask 077; : > "$pid_path")
     env -i \
       HOME="$config_dir/home" \
@@ -947,6 +952,7 @@ start_managed_agent() {
       WENDY_E2E_COVERAGE_SOCKET="$COVERAGE_CONTROL" \
       GOCOVERDIR="${GOCOVERDIR:-}" \
       WENDY_CONFIG_PATH="$config_dir" \
+      WENDY_TELEMETRY_DIR="$telemetry_dir" \
       XDG_CONFIG_HOME="$config_dir/xdg-config" \
       XDG_DATA_HOME="$config_dir/xdg-data" \
       WENDY_AGENT_PORT="$port" \

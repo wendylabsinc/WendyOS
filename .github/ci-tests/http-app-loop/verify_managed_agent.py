@@ -51,6 +51,16 @@ def verify(run, bin_dir):
     require(bool(listeners) and listeners <= owned, "loopback listener ownership mismatch")
 
     require(Path("/proc/self/ns/mnt").samefile(agent / "ns/mnt"), "unexpected Agent namespace")
+    verify_log_store(managed / "config/state/telemetry", owned, pid)
+
+
+def verify_log_store(store, owned, pid):
+    # A previously written file alone cannot prove this Agent has a disk writer.
+    for segment in store.glob("logs-*.bin"):
+        if str(segment) in owned and segment.is_file() and segment.stat().st_size > 0:
+            print(f"Managed Agent {pid} has written {segment.name} in its private telemetry store")
+            return
+    raise SystemExit("Managed HTTP fixture: Agent has no open, nonempty private log segment")
 
 
 def verify_runtime():
