@@ -4,6 +4,7 @@ import http.client
 import json
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import time
 
@@ -22,6 +23,27 @@ def prepare_pair(project, web_port, sibling_port):
         services[name]["environment"] = {"E2E_HTTP_PORT": str(ports[name]), "E2E_HTTP_VERSION": version}
     compose.write_text(json.dumps(config))
     return ports
+
+
+def task_ids(app, roles):
+    lines = subprocess.check_output(
+        ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default", "tasks", "list"],
+        text=True, timeout=5).splitlines()
+    if not lines or lines[0].split() != ["TASK", "PID", "STATUS"]:
+        raise ValueError("missing ctr task table")
+    owned = {}
+    for line in lines[1:]:
+        name, pid, state = line.split()
+        if name == app:
+            raise ValueError(f"unexpected ungrouped task: {name}")
+        if name.startswith(app + "_"):
+            role = name[len(app) + 1:]
+            if state != "RUNNING" or int(pid) <= 1 or role in owned:
+                raise ValueError(f"invalid task: {line}")
+            owned[role] = int(pid)
+    if owned.keys() != set(roles) or len(set(owned.values())) != len(roles):
+        raise ValueError(f"wrong tasks for {app}: {owned}")
+    return owned
 
 
 def read_service(app, port):

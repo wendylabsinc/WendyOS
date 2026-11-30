@@ -20,7 +20,7 @@ def verify_docker_socket():
         raise ValueError("unexpected Docker namespace")
 
 
-def check(app, ports, cleanup, *, single=False):
+def check(app, ports, cleanup, roles=("fast", "slow"), *, single=False):
     if not re.fullmatch(r"e2e-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app):
         raise ValueError(f"unexpected app ID {app}")
     # runDirect verified containerd. The local builder must also belong to
@@ -28,13 +28,20 @@ def check(app, ports, cleanup, *, single=False):
     verify_docker_socket()
     os.environ["DOCKER_HOST"] = "unix:///run/docker.sock"
 
-    names = {app + "_" + role for role in ("fast", "slow")}
-    tags = {app + "-" + role + ":latest" for role in ("fast", "slow")}
+    names = {app + "_" + role for role in roles}
+    tags = {app + "-" + role + ":latest" for role in roles}
     if single:
         names, tags = {app}, {app + ":latest"}
     builders = {app + suffix for suffix in ("", "-oci", "-mtls")}
     nodes = {"buildx_buildkit_" + builder + "0" for builder in builders}
     volumes = {name + "_state" for name in nodes}
+    refs = {prefix + tag for tag in tags for prefix in ("", "localhost:5000/", "docker.io/library/")}
+
+    def owns_image(ref):
+        if roles == ("fast", "slow"):
+            return ref.rsplit("/", 1)[-1] in tags
+        return ref in refs
+
     checks = ResourceChecks(cleanup)
     checks.cache(app)
     checks.group(("docker", "buildx", "ls", "--format", "{{.Name}}"), builders.__contains__,
@@ -49,7 +56,7 @@ def check(app, ports, cleanup, *, single=False):
         (("ctr", "-n", "default", "images", "ls", "-q"), ("ctr", "-n", "default", "images", "rm")),
         (("docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"), ("docker", "image", "rm")),
     ]:
-        checks.group(args, lambda ref: ref.rsplit("/", 1)[-1] in tags, remove)
+        checks.group(args, owns_image, remove)
     checks.group(("docker", "ps", "-a", "--format", "{{.Names}}"), nodes.__contains__,
                  ("docker", "container", "rm", "--force"))
     checks.group(("docker", "volume", "ls", "-q"), volumes.__contains__, ("docker", "volume", "rm"))
@@ -67,6 +74,10 @@ if __name__ == "__main__":
     app, *ports = args[1:] if single else args
     if mode not in ("preflight", "cleanup"):
         raise ValueError(mode)
+    roles = ("fast", "slow")
+    if not single and ports[:1] == ["--compose-arguments"]:
+        roles = ("greeter", "reporter")
+        ports = ports[1:]
     if len(ports) != (1 if single else 2):
-        raise ValueError("expected one single-container port or both hook service ports")
-    check(app, [int(port) for port in ports], mode == "cleanup", single=single)
+        raise ValueError("expected one single-container port or both service ports")
+    check(app, [int(port) for port in ports], mode == "cleanup", roles, single=single)
