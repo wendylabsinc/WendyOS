@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import tempfile
 
 ROOT = Path('/run/wendy-e2e-camera-dhcp')
 PORT = 'camera0'
@@ -22,6 +23,57 @@ def require(ok, detail):
 
 def ip(ns, *args):
     return json.loads(subprocess.check_output(['ip','-n',ns,'-j',*args], timeout=4))
+
+
+def managed_agent_pid():
+    run = Path(os.environ['WENDY_E2E_RUN_DIR'])
+    pid = int((run/'managed-agent/pid').read_text())
+    proc = Path('/proc')/str(pid)
+    require(pid > 1 and (proc/'exe').samefile(Path(os.environ['WENDY_E2E_AGENT_BIN_DIR'])/'wendy-agent')
+            and (proc/'ns/net').samefile('/proc/self/ns/net')
+            and (proc/'cgroup').read_bytes() == Path('/proc/self/cgroup').read_bytes(), 'foreign managed Agent')
+    return pid
+
+
+def check_routing(ns, family, routes, rules):
+    # The private namespaces start with the kernel's ordinary local/main/default rules.
+    expected = ['0: from all lookup local', '32766: from all lookup main']
+    if family == '-4':
+        expected.append('32767: from all lookup default')
+    require(isinstance(routes, list) and routes, f'{ns} {family} missing route inventory')
+    policy_routes = []
+    for row in routes:
+        require(row.get('dst') and not {'gateway','via','nhid','nexthops'}.intersection(row),
+                f'{ns} {family} external or incomplete route: {row}')
+        if row['dst'] in ('default','0.0.0.0/0','::/0') or str(row.get('table')) == '18867':
+            policy_routes.append(row)
+    if policy_routes:
+        # InitMeshUDPTProxy installs one IPv4 host-scope local default on loopback.
+        # Whitelist the complete row so extra next-hop or source selectors fail closed.
+        route = {'type':'local','dst':'default','dev':'lo','table':'18867','scope':'host','flags':[]}
+        require(ns == 'camagent' and family == '-4' and len(policy_routes) == 1
+                and dict(policy_routes[0], table=str(policy_routes[0].get('table'))) in
+                (route, dict(route, protocol='boot')),
+                f'{ns} {family} unexpected policy/default routes: {policy_routes}')
+        managed_agent_pid()
+        expected.insert(1, '18864: from all fwmark 0x40000000/0x40000000 lookup 18867')
+    require(rules == expected, f'{ns} {family} unexpected policy rules: {rules}')
+
+
+def check_namespace_routing(namespaces):
+    # Persist all eight dumps before classifying, including the exact rows on failure.
+    routing = []
+    with tempfile.NamedTemporaryFile(mode='w', dir=ROOT, prefix='routing-', suffix='.log', delete=False) as log:
+        for ns, identity in namespaces.items():
+            for family in ('-4','-6'):
+                routes = ip(ns, family, 'route', 'show', 'table', 'all')
+                output = subprocess.check_output(['ip','-n',ns,family,'rule','show'], text=True, timeout=4)
+                rules = [' '.join(line.split()) for line in output.splitlines()]
+                log.write(json.dumps(dict(namespace=ns, identity=identity, family=family,
+                                          routes=routes, rules=rules)) + '\n')
+                routing.append((ns, family, routes, rules))
+    for observation in routing:
+        check_routing(*observation)
 
 
 def check():
@@ -49,10 +101,10 @@ def check():
         require(not handle.is_symlink() and identity == f'net:[{handle.stat().st_ino}]', 'replaced '+ns)
         rows = ip(ns,'-d','link','show')
         inventory[ns] = {row['ifname']:row for row in rows}
-        for family in ('-4','-6'):
-            routes = ip(ns,family,'route','show','table','all')
-            require(all(row.get('dst') != 'default' and not row.get('gateway') for row in routes),
-                    ns+' has external routes')
+    loopback = inventory['camagent']['lo']
+    require(loopback['ifindex'] == 1 and loopback['link_type'] == 'loopback'
+            and 'LOOPBACK' in loopback['flags'], 'unexpected Agent loopback')
+    check_namespace_routing(owner['net'])
     peer_ids = {ns:{row['name']:row.get('id') for row in ip(ns,'netns','list')} for ns in NAMES}
     switch = inventory['camswitch']
     require(set(switch) == {'lo','br0','sw1','sw2','sw3'} and

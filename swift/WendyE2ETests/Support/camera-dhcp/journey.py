@@ -13,7 +13,7 @@ import time
 # Python isolated mode omits even the script's directory from the import path.
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from topology import AGENT_MAC, CLIENT_MAC, NEXT_MAC, OTHER_MAC, PORT, ROOT, check, ip, require
+from topology import AGENT_MAC, CLIENT_MAC, NEXT_MAC, OTHER_MAC, PORT, ROOT, check, ip, managed_agent_pid, require
 from wire import dora, packets
 
 
@@ -78,11 +78,8 @@ class ManagedAgent:
     def __init__(self):
         env = os.environ
         run = Path(env['WENDY_E2E_RUN_DIR'])
-        self.pid = int((run/'managed-agent/pid').read_text())
+        self.pid = managed_agent_pid()
         proc = Path('/proc')/str(self.pid)
-        require(self.pid > 1 and (proc/'exe').samefile(Path(env['WENDY_E2E_AGENT_BIN_DIR'])/'wendy-agent')
-                and (proc/'ns/net').samefile('/proc/self/ns/net') and (proc/'cgroup').read_bytes() ==
-                Path('/proc/self/cgroup').read_bytes(), 'foreign managed Agent')
         require(env['WENDY_E2E_DEVICE_ADDRESS'] == '127.0.0.1:50051' and not any(env.get(k) for k in
                 ('WENDY_E2E_AGENT_ADDRESS','WENDY_E2E_CLI_ADDRESS','WENDY_AGENT_SOCKET')), 'unexpected target')
         listeners = set()
