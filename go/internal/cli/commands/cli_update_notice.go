@@ -69,8 +69,11 @@ func backgroundCLIUpdatesDisabled() bool {
 
 // notifyCLIUpdate is best effort. The caller must preserve the outcome of the
 // command that finished, even when a separately accepted update fails.
+// Documentation output (`wendy docs`) stays non-blocking so reading docs in a
+// terminal or PTY never opens an interactive modal over the printed text.
 func notifyCLIUpdate(cmd *cobra.Command) (bool, error) {
-	return showCLIUpdateNotice(cmd, true)
+	allowPrompt := cmd == nil || cmd.CommandPath() != "wendy docs"
+	return showCLIUpdateNotice(cmd, allowPrompt)
 }
 
 func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
