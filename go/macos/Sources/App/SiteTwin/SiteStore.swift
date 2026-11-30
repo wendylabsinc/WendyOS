@@ -9,6 +9,9 @@ public struct StoredSite: Sendable, Identifiable {
     public var floorTiles: [SitePoint] = []
     public var revision: UInt64 = 0
     public var id: UUID { site.id }
+    func matches(frame: String) -> Bool {
+        frame.caseInsensitiveCompare("\(id)/\(site.modelRevision)") == .orderedSame
+    }
 }
 
 /// Site data contains no connection credentials. Import never initiates network
@@ -96,34 +99,23 @@ public actor SiteStore {
         return data
     }
 
-    #if os(macOS)
-    func robotRoom(serial: String, among rooms: [StoredSite]) async throws -> (site: Site, aligned: Bool)? {
+    func robotRoom(serial: String, among rooms: [StoredSite]) async throws -> Site? {
         struct Observation: Encodable { var Operation = "observe"; var Serial: String }
         struct Reply: Decodable {
-            struct State: Decodable { var Frame: String; var SuggestedFrame: String?; var Aligned, Disconnected: Bool }
+            struct State: Decodable { var Frame: String; var Aligned, Disconnected: Bool }
             var Snapshot: State
         }
         let body = try JSONEncoder().encode(Observation(Serial: serial))
         do {
             let data = try await request("v1/robot", method: "POST", body: body)
             let state = try JSONDecoder().decode(Reply.self, from: data).Snapshot
-            if !state.Disconnected, let frame = state.Aligned ? state.Frame : state.SuggestedFrame,
-               let room = rooms.first(where: { frame.caseInsensitiveCompare("\($0.id)/\($0.site.modelRevision)") == .orderedSame }) {
-                return (room.site, state.Aligned)
-            }
+            guard state.Aligned, !state.Disconnected else { return nil }
+            return rooms.first { $0.matches(frame: state.Frame) }?.site
         } catch let error as RequestRejected where error.status == 400 &&
             error.detail.trimmingCharacters(in: .whitespacesAndNewlines) == "robot observation is not available" {
-            // No active observer. Use this robot's last mapped room as a hint.
+            return nil
         }
-        let source = "go2:" + serial
-        let latest = rooms.compactMap { room -> (site: Site, sequence: UInt64)? in
-            guard let cached = remoteRooms[room.id], cached.site.modelRevision == room.site.modelRevision,
-                  let sequence = cached.sources?[source], sequence > 0 else { return nil }
-            return (room.site, sequence)
-        }.max { $0.sequence < $1.sequence }
-        return latest.map { ($0.site, false) }
     }
-    #endif
 
     private func remoteList(removed: Bool) async throws -> [StoredSite] {
         let summaries = try JSONDecoder().decode([RemoteRoom].self, from: await request("v1/rooms"))

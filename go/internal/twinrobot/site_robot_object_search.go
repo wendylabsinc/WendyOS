@@ -52,6 +52,10 @@ func (o *LocalizationSearchOwner) searchCameraView(received int64, after time.Ti
 	if err := o.checkLocked(true); err != nil {
 		return nil, err
 	}
+	return r.searchCameraViewLocked(received, after, localizationOnly, o.generation)
+}
+
+func (r *SiteRobot) searchCameraViewLocked(received int64, after time.Time, localizationOnly bool, generation uint64) (*SearchCameraView, error) {
 	now := time.Now()
 	at := time.Unix(0, received).Add(-r.observed.ClockOffset)
 	if !at.After(after) || now.Sub(at) > 3*time.Second || now.Sub(at) < -50*time.Millisecond {
@@ -66,8 +70,8 @@ func (o *LocalizationSearchOwner) searchCameraView(received int64, after time.Ti
 	if math.Abs(pose.Received.Sub(at).Seconds()) > .15 || math.Abs(r.observed.CloudAt.Sub(at).Seconds()) > .75 {
 		return nil, errors.New("search frame has no receipt-time-matched odometry and LiDAR")
 	}
-	view := &SearchCameraView{captured: at, pose: pose, generation: o.generation, epoch: o.epoch, localizationOnly: localizationOnly}
-	if err := o.checkSearchCameraViewLocked(view); err != nil {
+	view := &SearchCameraView{captured: at, pose: pose, generation: generation, epoch: r.poseEpoch, localizationOnly: localizationOnly}
+	if err := r.checkCameraPoseLocked(view, generation); err != nil {
 		return nil, err
 	}
 	if !localizationOnly {
@@ -79,10 +83,13 @@ func (o *LocalizationSearchOwner) checkSearchCameraViewLocked(view *SearchCamera
 	if err := o.checkLocked(true); err != nil {
 		return err
 	}
-	if view == nil || view.generation != o.generation || view.epoch != o.epoch {
+	return o.robot.checkCameraPoseLocked(view, o.generation)
+}
+
+func (r *SiteRobot) checkCameraPoseLocked(view *SearchCameraView, generation uint64) error {
+	if view == nil || view.generation != generation || view.epoch != r.poseEpoch {
 		return errors.New("camera view belongs to another robot search")
 	}
-	r := o.robot
 	ready := r.observed.Ready
 	if view.localizationOnly {
 		ready = r.observed.MeasurementsReady

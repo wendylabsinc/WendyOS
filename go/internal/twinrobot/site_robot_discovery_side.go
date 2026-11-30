@@ -72,7 +72,7 @@ func sidestepClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.Poin
 		cells = &sitenav.ClearanceCells{}
 	}
 	s, c := math.Sincos(pose.Yaw)
-	travel := float64(side) * (pose.Position.Distance(target) + discoveryStoppingDistance(discoveryLateralSpeed))
+	travel := float64(side) * (pose.Position.Distance(target) + grid.StoppingDistance(0, discoveryLateralSpeed))
 	end := sitenav.Point{X: pose.Position.X - s*travel, Y: pose.Position.Y + c*travel}
 	clear, gap := grid.CheckTranslationCells(pose.Position, end, pose.Yaw, discoveryMargin, nil, cells)
 	if clear {

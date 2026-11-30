@@ -77,7 +77,7 @@ func (r *SiteRobot) refineRoomAlignment() {
 	pose, cloud, alignment, sequence := r.observed.Pose, r.observed.Surfaces, r.alignment, r.commandSequence
 	captured := r.observed.CloudAt
 	r.lastTrackingScan = r.observed.CloudReceived
-	input := sitenav.RegistrationInput{Cloud: cloud, Pose: pose, ClearFloor: r.observed.Grid.ObservedClearFloor()}
+	input := sitenav.RegistrationInput{Cloud: cloud, Pose: pose, ClearFloor: r.observed.Grid.ObservedClearFloor(), Obstacles: r.observed.Grid.LocalizationObstacles()}
 	prior := sitenav.PoseCandidate{Position: alignment.ToSite(pose.Position), Rotation: alignment.Rotation}
 	r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(r.ctx, 500*time.Millisecond)

@@ -2,9 +2,9 @@ package twin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -227,6 +227,7 @@ func (s *Server) prepareActiveLocalization(requestContext context.Context, sessi
 }
 
 func (s *Server) runActiveLocalization(ctx context.Context, cancel context.CancelFunc, session *robotSession, q robotCommandRequest, root uint64, input twinrobot.SiteFusionRequest, owner activeSearchOwner, record *localizationDiagnostics) {
+	input.GatewayConfirms = true
 	defer cancel()
 	if source, ok := owner.(interface{ BufferLocalizationVideo() func() }); ok {
 		release := source.BufferLocalizationVideo()
@@ -234,27 +235,7 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 	}
 	var camera func(context.Context, time.Time) (*sitenav.VisualHint, bool)
 	if cameraOwner, ok := owner.(localizationCameraOwner); ok {
-		frames := input.Frames()
-		nextFrame := 0
-		camera = func(attempt context.Context, settledAt time.Time) (*sitenav.VisualHint, bool) {
-			retry := false
-			// One camera check can consume the viewpoint's entire deadline.
-			// Start the next check with the next map in that case.
-			for range frames {
-				frame := frames[nextFrame]
-				nextFrame = (nextFrame + 1) % len(frames)
-				hint, again := s.matchLocalizationCamera(attempt, session, q, frame, cameraOwner, settledAt)
-				retry = retry || again
-				if hint != nil {
-					hint.Frame = frame
-					return hint, true
-				}
-				if attempt.Err() != nil {
-					break
-				}
-			}
-			return nil, retry
-		}
+		camera = s.gatewayCameraSearch(session, q, input.Frames(), cameraOwner)
 	}
 	// Search's cancel-on-completion applies only to its loop. Its separate owner
 	// remains valid long enough to confirm the unique, corroborated candidate.
@@ -288,7 +269,7 @@ func (s *Server) runActiveLocalization(ctx context.Context, cancel context.Cance
 			session.searchMu.Unlock()
 			updateActiveReceipt(session, q, twinrobot.CommandResult{LocalizationCamera: cameraProgress, State: "running", Message: activeLocalizationProgress(ctx, message, turns, moves) + turnSummary, Snapshot: session.robot.Status()})
 		case <-done:
-			result := s.concludeActiveLocalization(ctx, job, input, owner)
+			result := concludeActiveLocalization(ctx, job)
 			owner.Close()
 			result.Message += record.updateTurns(owner.TurnMeasurements())
 			result.Snapshot = session.robot.Status()
@@ -310,7 +291,7 @@ func activeLocalizationProgress(ctx context.Context, message string, turns, move
 	return text
 }
 
-func (s *Server) concludeActiveLocalization(ctx context.Context, job *robotSession, input twinrobot.SiteFusionRequest, owner activeSearchOwner) twinrobot.CommandResult {
+func concludeActiveLocalization(ctx context.Context, job *robotSession) twinrobot.CommandResult {
 	result := func(state, message string) twinrobot.CommandResult {
 		return twinrobot.CommandResult{State: state, Message: message}
 	}
@@ -327,47 +308,22 @@ func (s *Server) concludeActiveLocalization(ctx context.Context, job *robotSessi
 		return result("superseded", err.Error())
 	}
 	job.searchMu.Lock()
-	state, message := job.searchState, job.searchMessage
+	state, message, report := job.searchState, job.searchMessage, job.searchReport
 	job.searchMu.Unlock()
-	if state != "complete" {
+	switch state {
+	case "complete":
+		var confirmation struct {
+			Frame string `json:"confirmedFrame"`
+		}
+		if json.Unmarshal(report, &confirmation) != nil || confirmation.Frame == "" {
+			return result("rejected", "Go2 could not confirm its room.")
+		}
+		return result("completed", message)
+	case "rejected", "canceled", "superseded":
+		return result(state, message)
+	default:
 		return result("failed", message)
 	}
-	job.pendingMu.Lock()
-	report, frame, match := job.pending, job.pendingFrame, job.pendingSequence
-	job.pendingMu.Unlock()
-	if !report.HasUniqueFit() || !input.ContainsFrame(frame) {
-		return result("rejected", "The search did not produce one reliable position. No alignment was confirmed.")
-	}
-	err := s.Store.withFrame(frame, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := owner.Check(); err != nil {
-			return err
-		}
-		return owner.ConfirmLocalization(match+1, match, frame, 0)
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			return result("canceled", ctx.Err().Error())
-		}
-		if errors.Is(err, twinrobot.ErrLocalizationSearchSuperseded) {
-			return result("superseded", err.Error())
-		}
-		return result("rejected", "The candidate could not be confirmed: "+err.Error())
-	}
-	snapshot := job.robot.Status()
-	if !snapshot.Aligned || snapshot.Frame != frame {
-		return result("failed", "The controller did not confirm the selected room alignment.")
-	}
-	message = "Go2's position was confirmed after movement-assisted localization."
-	if len(input.Alternatives) > 0 {
-		message = fmt.Sprintf("I found my position in room %s after checking %d saved maps.", strings.SplitN(frame, "/", 2)[0], len(input.Alternatives)+1)
-	}
-	if err := s.Store.SaveReferences(frame, job.serial, report.Reference); err != nil {
-		message += " The alignment is active, but its reference observations could not be saved: " + err.Error()
-	}
-	return result("completed", message)
 }
 
 func (s *Server) finishActiveLocalization(session *robotSession, q robotCommandRequest, root uint64, result twinrobot.CommandResult) {

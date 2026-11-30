@@ -24,7 +24,7 @@ final class RobotFindMission: ObservableObject {
     @Published private(set) var problem: String?
     @Published private(set) var sighting: CGImage?
     @Published private(set) var started = false
-    private var store: SiteStore?
+    private(set) var store: SiteStore?
     private var missionHandle: UInt64 = 0
     private var frames: [UInt64: CGImage] = [:]
     private var wanted: (view: UInt64, since: Date)?
@@ -211,8 +211,15 @@ private struct RobotFindView: View {
                             robotConfirmation: robots.candidates.isEmpty ? nil : { AnyView(SiteRobotPositionConfirmation(model: robots)) },
                             chase: true, target: target)
                     }
+                    .onChange(of: robots.confirmedRoomFrame) { _, frame in
+                        if let frame, let room = mission.sites.first(where: { $0.matches(frame: frame) }) {
+                            mission.siteID = room.id
+                        }
+                    }
                     .task(id: "\(session)/\(robots.serial)/\(site.id)/\(site.site.modelRevision)/\(scenePhase)/\(robots.reconnectGeneration)") {
-                        await robots.observe(session: session, site: site.site, modelURL: site.modelURL, active: scenePhase == .active)
+                        await robots.observe(session: session, site: site.site, modelURL: site.modelURL, active: scenePhase == .active,
+                            robotRoom: { try await mission.store?.robotRoom(serial: $0, among: mission.sites) },
+                            selectRoom: { mission.siteID = $0 })
                     }
                 } else {
                     Color.black.opacity(0.85)

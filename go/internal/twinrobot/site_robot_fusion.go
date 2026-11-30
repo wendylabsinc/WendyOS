@@ -13,6 +13,7 @@ import (
 )
 
 type SiteFusionRequest struct {
+	GatewayConfirms bool `json:"-"`
 	// PreviewOnly keeps an interrupted desktop search matching without issuing commands.
 	PreviewOnly   bool `json:"-"`
 	preparedModel *sitenav.LayeredRoom
@@ -65,7 +66,8 @@ type LocalizationMatchTiming struct {
 }
 
 type SiteFusionReport struct {
-	RequestConfirmation bool `json:"requestConfirmation,omitempty"`
+	ConfirmedFrame      string `json:"confirmedFrame,omitempty"`
+	RequestConfirmation bool   `json:"requestConfirmation,omitempty"`
 	// Predicted differences between competing poses looking ahead, left, and
 	// right by one nominal search turn. These only guide the current search.
 	LookScores             []float64                `json:"-"`
@@ -192,7 +194,7 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 	}
 	pose, cloud, epoch := r.observed.Pose, r.observed.Surfaces, r.poseEpoch
 	report.ObservationRevision = r.observed.LocalizationRevision()
-	input := sitenav.RegistrationInput{Cloud: cloud, Pose: pose, ClearFloor: r.observed.Grid.ObservedClearFloor(), Reference: request.Reference}
+	input := sitenav.RegistrationInput{Cloud: cloud, Pose: pose, ClearFloor: r.observed.Grid.ObservedClearFloor(), Obstacles: r.observed.Grid.LocalizationObstacles(), Reference: request.Reference}
 	input.Visual = pairedVisualHint(request.Visual, r.poseHistory, pose, time.Now())
 	report.VisualUsed = input.Visual != nil
 

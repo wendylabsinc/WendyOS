@@ -634,16 +634,18 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                 .ignoresSafeArea(.container, edges: .bottom)
                 #endif
             }
+            .onReceive(robots.$confirmedRoomFrame.compactMap { $0 }) { frame in
+                if let room = sites.first(where: { $0.matches(frame: frame) }), room.id != selectedSite {
+                    openRobotRoom(room.id)
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(macOS)
             .overlay(alignment: .bottomLeading) {
                 SiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL,
                     availableHeight: geometry.size.height - 32, robotRoom: { serial in
                         try await store?.robotRoom(serial: serial, among: sites)
-                    }, selectRoom: { id in
-                        selectedSite = id
-                        selectedCamera = nil; placingCamera = nil; pendingCamera = nil
-                    })
+                    }, selectRoom: openRobotRoom)
                     .padding(16)
             }
             .overlay(alignment: .bottomTrailing) {
@@ -657,7 +659,9 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                         Button("Cancel Placement") { placingCamera = nil; pendingCamera = nil }
                     }
                     HStack {
-                        MobileSiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL, isPresented: $showingRobotControls)
+                        MobileSiteRobotPanel(model: robots, session: robotSession, gatewayName: robotGatewayName, site: current.site, modelURL: current.modelURL, robotRoom: { serial in
+                            try await store?.robotRoom(serial: serial, among: sites)
+                        }, selectRoom: openRobotRoom, isPresented: $showingRobotControls)
                         Button("Cameras", systemImage: "video") {
                             robots.stop(); showingRobotControls = false; robots.selected = false
                             camerasExpanded = true
@@ -1024,6 +1028,13 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
                 }
             }
         }
+    }
+
+    private func openRobotRoom(_ id: UUID) {
+        selectedSite = id
+        selectedCamera = nil
+        placingCamera = nil
+        pendingCamera = nil
     }
 
     private func load() async {

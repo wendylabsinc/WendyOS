@@ -56,7 +56,7 @@ func (g routeGait) clearMapLeg(grid sitenav.Grid, start sitenav.Point, yaw float
 	heading := sitenav.Heading(start, goal)
 	bodyYaw := heading - g.offset()
 	forward, lateral := g.axes(sitenav.WalkingSpeed)
-	braking := discoveryStoppingDistance(math.Hypot(forward, lateral))
+	braking := grid.StoppingDistance(forward, lateral)
 	end := sitenav.Point{X: goal.X + braking*math.Cos(heading), Y: goal.Y + braking*math.Sin(heading)}
 	if _, turn := sitenav.Velocity(start, yaw+g.offset(), goal); turn != 0 &&
 		!grid.Turn(start, yaw, yaw+math.Copysign(sitenav.TurnStoppingAngle, turn)) {

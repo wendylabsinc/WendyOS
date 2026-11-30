@@ -10,6 +10,11 @@ import (
 // Keep the original order's destination, departure allowance and deadline.
 // Replanning never creates a new movement order or refreshes a telemetry lease.
 func (r *SiteRobot) replanLocked(grid sitenav.Grid, position sitenav.Point) {
+	if r.capture != nil {
+		defer func() {
+			r.capture.Event(r.serial, "replan", map[string]any{"sequence": r.commandSequence, "goal": r.goal, "route": r.route, "reason": r.message})
+		}()
+	}
 	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
 		r.message = "Could not confirm Stop."
 		r.stopLocked()

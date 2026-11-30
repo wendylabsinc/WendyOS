@@ -60,6 +60,8 @@ class StreamBytes(io.RawIOBase):
         self.condition = threading.Condition()
         self.chunks = deque()
         self.pending = 0
+        self.offset = 0
+        self.samples = deque(maxlen=2048)
         self.stopped = False
 
     def readable(self):
@@ -68,14 +70,27 @@ class StreamBytes(io.RawIOBase):
     def seekable(self):
         return False
 
-    def feed(self, payload):
+    def feed(self, payload, sample=None):
         with self.condition:
             if self.stopped or self.pending + len(payload) > 8 << 20:
                 return False
+            if sample is not None:
+                self.samples.append((self.offset, len(payload), sample))
+            self.offset += len(payload)
             self.chunks.append(payload)
             self.pending += len(payload)
             self.condition.notify()
             return True
+
+    def packet_sample(self, pos, size):
+        if pos is None:
+            return None
+        with self.condition:
+            while self.samples and self.samples[0][0] < pos:
+                self.samples.popleft()
+            if self.samples and self.samples[0][:2] == (pos, size):
+                return self.samples.popleft()[2]
+        return None
 
     def read(self, size=-1):
         if size == 0:
@@ -101,8 +116,9 @@ class StreamBytes(io.RawIOBase):
 
 
 class Decoder:
-    def __init__(self, source_id, generation, encoding, initialization=b""):
+    def __init__(self, source_id, generation, encoding, initialization=b"", *, label_frames=False):
         self.source_id, self.generation, self.encoding = source_id, generation, encoding
+        self.label_frames = label_frames
         self.stream = StreamBytes()
         if initialization:
             self.stream.feed(initialization)
@@ -112,6 +128,20 @@ class Decoder:
         self.thread = threading.Thread(target=self.decode, daemon=True)
         self.thread.start()
 
+    def pictures(self, container):
+        if not self.label_frames or self.encoding != "h264":
+            yield from container.decode(video=0)
+            return
+        # FFmpeg may output B-frames in a different order. A sample is known
+        # only if an entire demuxed packet matches one producer access unit.
+        video = container.streams.video[0]
+        video.codec_context.copy_opaque = True
+        for packet in container.demux(video):
+            sample = self.stream.packet_sample(packet.pos, packet.size)
+            if sample is not None:
+                packet.opaque = sample
+            yield from packet.decode()
+
     def decode(self):
         import av
 
@@ -119,11 +149,13 @@ class Decoder:
             # Probe the actual bytes: VP8 producers deliver a WebM container,
             # while H.264 producers deliver Annex B. No frame-rate guessing.
             with av.open(self.stream, mode="r") as container:
-                for frame in container.decode(video=0):
+                for frame in self.pictures(container):
                     with self.lock:
                         if self.stream.stopped:
                             break
-                        self.latest = (time.monotonic(), frame)
+                        decoded_ns = (time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+                                      if hasattr(time, "CLOCK_BOOTTIME") else None)
+                        self.latest = (time.monotonic(), frame, decoded_ns)
         except Exception as exc:
             if not self.stream.stopped:
                 emit({"type": "source_error", "source_id": self.source_id,
@@ -139,7 +171,7 @@ class Decoder:
             if latest is None or now - latest[0] > 5:
                 return None
             self.last_scored = now
-            return latest[1]
+            return latest[1:]
 
     def stop(self):
         self.stream.stop()
@@ -295,6 +327,49 @@ def classification_predictions(scores, id2label, selected, threshold):
                    for index, score in enumerate(scores)
                    if id2label.get(index) in selected and threshold <= score <= 1],
                   key=lambda item: -item["score"])[:100]
+
+
+def box_mask64(mask, box):
+    """Sample the SAM mask over the detector box at 64 x 64 cell centres."""
+    import numpy as np
+
+    x1, y1, x2, y2 = box
+    centres = (np.arange(64) + 0.5) / 64
+    xs = np.minimum((x1 + centres * (x2 - x1)).astype(int), mask.shape[1] - 1)
+    ys = np.minimum((y1 + centres * (y2 - y1)).astype(int), mask.shape[0] - 1)
+    bits = np.packbits(mask[np.ix_(ys, xs)], bitorder="big")
+    return base64.b64encode(bits.tobytes()).decode("ascii")
+
+
+class GroundedSegmenter:
+    """Go2's RGB detector and box-prompted SAM 2, on sampled camera frames."""
+
+    def __init__(self, config):
+        import accelerator
+        import torch
+        from perception_models import (GroundingDinoDetector, PerceptionModels, SAM2_MODEL, SAM2_REVISION,
+                                       Sam2Segmenter, normalize_labels)
+
+        self.threshold = config["threshold"]
+        self.names = dict(zip(normalize_labels(config["labels"]), config["labels"], strict=True))
+
+        def load_model(factory, name, revision):
+            return load_pinned({"model": name, "revision": revision},
+                               lambda local: factory(f"{name}@{revision}", "cpu", local_files_only=local))
+
+        self.models = PerceptionModels(load_model(GroundingDinoDetector, config["model"], config["revision"]),
+                                       load_model(Sam2Segmenter, SAM2_MODEL, SAM2_REVISION))
+        self.provenance = {"engine": "cpu", "precision": "fp32", "segmenter_revision": SAM2_REVISION}
+        self.accelerator_status = accelerator.plan_status(config.get("accelerator_plan"), f"PyTorch {torch.__version__}")
+
+    def __call__(self, frame):
+        started = time.perf_counter()
+        found = self.models.infer(frame.to_ndarray(format="rgb24"), tuple(self.names),
+                                  threshold=self.threshold, max_detections=8)
+        detections = [{"label": self.names[item.label], "score": item.score, "box": item.box_xyxy,
+                       "mask_64x64": box_mask64(item.mask, item.box_xyxy)} for item in found]
+        self.provenance["infer_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        return detections
 
 
 class YOLODetector:
@@ -535,9 +610,12 @@ def run(config, detector):
                         # producer's cached header before libav can resynchronize.
                         if encoding != "vp8" or payload.startswith(b"\x1a\x45\xdf\xa3"):
                             initialization = b""
-                        decoder = Decoder(source_id, generation, encoding, initialization)
+                        decoder = Decoder(source_id, generation, encoding, initialization,
+                                          label_frames=config.get("task") == "grounded-segmentation")
                         decoders[source_id] = decoder
-                    if not decoder.stream.feed(payload):
+                    sample = ((item["sample_id"], item["sample_boottime_ns"])
+                              if item.get("sample_id") and item.get("sample_boottime_ns") else None)
+                    if not decoder.stream.feed(payload, sample):
                         # Never splice an encoded stream after losing bytes. The next
                         # sample starts a new decoder and waits for a random-access unit.
                         decoder.stop()
@@ -564,9 +642,10 @@ def run(config, detector):
             with lock:
                 current = list(decoders.values())
             for decoder in current:
-                frame = decoder.take(time.monotonic(), 1 / config["rate"])
-                if frame is None:
+                sample = decoder.take(time.monotonic(), 1 / config["rate"])
+                if sample is None:
                     continue
+                frame, decoded_ns = sample
                 started = time.perf_counter()
                 try:
                     detections = detector(frame)
@@ -597,6 +676,11 @@ def run(config, detector):
                               "generation": decoder.generation, "detections": detections,
                               "width": frame.width, "height": frame.height}
                 # Which engine scored this frame, at what precision, how fast.
+                if config.get("task") == "grounded-segmentation":
+                    if decoded_ns is not None:
+                        prediction["frame_decoded_boottime_ns"] = decoded_ns
+                    if frame.opaque is not None:
+                        prediction["sample_id"], prediction["sample_boottime_ns"] = frame.opaque
                 prediction.update(getattr(detector, "provenance", None) or {})
                 emit(prediction)
             stopped.wait(0.02)
@@ -616,7 +700,12 @@ def main():
     protocol = accelerator.claim_stdout()
     config = json.loads(sys.stdin.buffer.readline())
     try:
-        detector = YOLODetector(config) if config.get("backend") == "yolo_onnx" else Detector(config)
+        if config.get("task") == "grounded-segmentation":
+            detector = GroundedSegmenter(config)
+        elif config.get("backend") == "yolo_onnx":
+            detector = YOLODetector(config)
+        else:
+            detector = Detector(config)
     except ModelUnavailable as exc:
         # The agent shows this reason as the campaign's inference error.
         emit({"type": "error", "error": str(exc)})

@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"path/filepath"
+
+	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/world/gateway"
@@ -54,6 +57,8 @@ func (s *Server) ServeWithWorld(ctx context.Context, listener net.Listener, opti
 			options.Ready(world.Address())
 		}
 	}
+	s.capture = twincapture.New(filepath.Join(s.Store.directory, "robot-captures"))
+	defer s.capture.Close()
 	server := &http.Server{Handler: s.Handler(), BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
 	mappingDone := make(chan struct{})
 	go func() { defer close(mappingDone); s.RunMapping() }()

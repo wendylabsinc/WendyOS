@@ -486,15 +486,18 @@ func (s *Store) Frame(frame string) (Room, error) {
 
 // Confirmed references are room state, shared between operators and persisted.
 func (s *Store) SaveReferences(frame, serial string, points []sitenav.Surface) error {
-	r, e := s.Frame(frame)
-	if e != nil {
-		return e
+	parts := strings.Split(frame, "/")
+	if len(parts) != 2 {
+		return errors.New("invalid room frame")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, e = s.read(r.Site.ID)
-	if e != nil {
-		return e
+	r, err := s.read(parts[0])
+	if err != nil {
+		return err
+	}
+	if r.Removed || !strings.EqualFold(r.Site.ModelRevision, parts[1]) {
+		return errRoomFrameChanged
 	}
 	if r.References == nil {
 		r.References = map[string][]sitenav.Surface{}

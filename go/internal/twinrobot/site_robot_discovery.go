@@ -98,7 +98,18 @@ func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
 	return nil
 }
 
-func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, search *localizationMotion, trace *ViewpointDecision, sideOnly bool) error {
+func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, search *localizationMotion, trace *ViewpointDecision, sideOnly bool) (result error) {
+	if r.capture != nil {
+		defer func() {
+			event := map[string]any{"root": root, "sequence": r.commandSequence, "sideOnly": sideOnly}
+			if result != nil {
+				event["reason"] = result.Error()
+			} else if move := r.discoveryMove; move != nil {
+				event["target"], event["sidestep"], event["backtrack"] = move.target, move.sidestep, move.backtrack
+			}
+			r.capture.Event(r.serial, "viewpoint", event)
+		}()
+	}
 	if r.moving || r.stopUnconfirmed {
 		return errors.New("Stop Go2 before gathering another viewpoint.")
 	}
@@ -351,7 +362,7 @@ func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.
 	// Check the target and the stopping horizon from the current pose. Repeat
 	// before every command, as waypoint navigation does; do not add another
 	// full stopping distance beyond a viewpoint we may never need to reach.
-	horizon := discoveryStoppingDistance(speed)
+	horizon := grid.StoppingDistance(speed, 0)
 	distance := math.Copysign(math.Max(start.Distance(target), horizon), speed)
 	end := sitenav.Point{X: start.X + math.Cos(yaw)*distance, Y: start.Y + math.Sin(yaw)*distance}
 	if !start.Valid() || !end.Valid() || math.IsNaN(yaw) || math.IsInf(yaw, 0) {
@@ -417,7 +428,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	overshootLimit := .1
 	settleSide := false
 	if move.sidestep != 0 {
-		overshootLimit = discoveryStoppingDistance(discoveryLateralSpeed)
+		overshootLimit = r.observed.Grid.StoppingDistance(0, discoveryLateralSpeed)
 		// At 0.5 m/s² deceleration the body travels v² metres after braking.
 		brake := distance-progress <= math.Min(.04, distance/4)
 		if move.relativeSpeed == 0 {

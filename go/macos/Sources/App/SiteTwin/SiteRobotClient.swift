@@ -25,6 +25,7 @@ struct Go2LocalMap: Sendable {
 
 struct SiteRobotReading: Sendable {
     var message: String
+    var roomFrame: String = ""
     var controlWarning: String = ""
     var disconnected = false
     var pose, ready, aligned, moving: Bool
@@ -107,6 +108,7 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
         var SearchMoves: Int?
         var SearchPhase: String?
         var Fusion: RobotFusionReport?
+        var GatewayDiscovery: Bool?
         var NeedsGeometry: Bool?
         var CameraDemand: UInt64?
         var CameraMessage: String?
@@ -127,7 +129,7 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
     func supplyCamera(_ handle: UInt64, sequence: UInt64, demand: UInt64, requestedAt: Date, frame: CameraCalibrationFrame?, lens: SiteCameraLens?) async throws {
         struct Sample: Encodable { var AfterDemandMS: Double; var Frame: SiteCameraAlignment.Frame; var MeasuredLens: [Double]? }
         struct Command: Encodable { var Operation = "room-camera-frame"; var MatchSequence, View: UInt64; var CameraSample: Sample? }
-        let values = lens.map { [$0.fx, $0.fy, $0.cx, $0.cy] + ($0.distortion.isEmpty ? Array(repeating: 0, count: 5) : $0.distortion) }
+        let values = lens?.localizationIntrinsics
         let sample = frame.map { Sample(AfterDemandMS: $0.received.timeIntervalSince(requestedAt) * 1000, Frame: SiteCameraAlignment.Frame($0), MeasuredLens: values) }
         let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(Command(MatchSequence: sequence, View: demand, CameraSample: sample)))
     }
@@ -178,7 +180,7 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
             try GoClient.check(p.pointee.status)
             let s = p.pointee
             let route = UnsafeBufferPointer(start: s.route, count: s.route_count).map { SitePoint(x: $0.x, y: $0.y, z: $0.z) }
-            return SiteRobotReading(message: GoClient.string(s.message), controlWarning: GoClient.string(s.control_warning), disconnected: s.disconnected != 0, pose: s.pose != 0, ready: s.ready != 0,
+            return SiteRobotReading(message: GoClient.string(s.message), roomFrame: GoClient.string(s.room_frame), controlWarning: GoClient.string(s.control_warning), disconnected: s.disconnected != 0, pose: s.pose != 0, ready: s.ready != 0,
                 aligned: s.aligned != 0, moving: s.moving != 0,
                 arrivalTiming: s.arrival_timing != 0, usingArrivalTiming: s.using_arrival_timing != 0,
                 timingUnavailable: s.timing_unavailable != 0, scanReady: s.scan_ready != 0, measurementsReady: s.measurements_ready != 0,

@@ -152,6 +152,6 @@ func (r *SiteRobot) LocateInView(u, bottom float64) (x, z float64, err error) {
 func (r *SiteRobot) Bark() error {
 	ctx, cancel := context.WithTimeout(r.ctx, unitree.BarkTimeout+2*time.Second)
 	defer cancel()
-	_, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: pb.UnitreeCommand(unitree.CommandBark)})
+	_, err := r.recordedCommand(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: pb.UnitreeCommand(unitree.CommandBark)})
 	return err
 }

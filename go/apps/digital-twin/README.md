@@ -13,11 +13,14 @@ The `admin` entitlement gives this trusted app access to the agent's local gRPC
 socket through `WENDY_AGENT_SOCKET`. The `persist` entitlement mounts the named
 `dev.wendy.digital-twin` volume at `/data`. Executables stay in the image.
 
+While observing a Go2, the twin records odometry, joints, LiDAR, camera frames, commands and navigation decisions in rolling MCAP files under `/data/robot-captures`. Segments close after 30 seconds or 16 MiB of input. The gateway keeps up to 512 MiB across all robots. List completed files with `GET /v1/robot/captures` and download one with `GET /v1/robot/captures/{name}` through the authenticated twin connection.
+
 ## Deploy
 
 Opening Digital Twin in the macOS or iOS app automatically installs the bundled
 Linux service on the selected device, starts it when stopped, and waits for its
-health endpoint. App updates replace the service version while preserving its
+health endpoint. When the installed version differs, macOS asks whether to
+update or keep the installed version for this connection. Updates preserve the
 named room-data volume. ARM64 and x86-64 bundles ship with the Apple app; no
 separate CLI or registry download is required.
 

@@ -17,10 +17,17 @@ type RoomCameraSample struct {
 	MeasuredLens  []float64
 }
 
+type NativeGo2Lens struct {
+	MeasuredAt float64
+	Values     [9]float64
+}
+
 type Request struct {
+	NativeLens              *NativeGo2Lens    `json:",omitempty"`
 	MapEpoch                *uint64           `json:",omitempty"`
 	PreserveRoomAlignment   bool              `json:"-"`
 	CameraSample            *RoomCameraSample `json:",omitempty"`
+	ConfirmedFrameAvailable bool              `json:",omitempty"`
 	ChairGeometryAvailable  bool              `json:",omitempty"`
 	CameraAvailable         bool              `json:",omitempty"`
 	Explore                 bool              `json:",omitempty"`
@@ -66,21 +73,22 @@ type FindStatus struct {
 	BarkFailure       string
 }
 type Response struct {
-	NeedsGeometry bool   `json:",omitempty"`
-	CameraDemand  uint64 `json:",omitempty"`
-	CameraMessage string `json:",omitempty"`
-	Find          FindStatus
-	SearchState   string
-	SearchMessage string
-	SearchTurns   int
-	SearchMoves   int
-	SearchPhase   string
-	RoomID        string
-	Handle        string
-	Snapshot      SiteRobotSnapshot
-	Candidates    []SiteRobotCandidate
-	Fusion        json.RawMessage
-	Video         []byte
+	GatewayDiscovery bool   `json:",omitempty"`
+	NeedsGeometry    bool   `json:",omitempty"`
+	CameraDemand     uint64 `json:",omitempty"`
+	CameraMessage    string `json:",omitempty"`
+	Find             FindStatus
+	SearchState      string
+	SearchMessage    string
+	SearchTurns      int
+	SearchMoves      int
+	SearchPhase      string
+	RoomID           string
+	Handle           string
+	Snapshot         SiteRobotSnapshot
+	Candidates       []SiteRobotCandidate
+	Fusion           json.RawMessage
+	Video            []byte
 }
 type Remote struct {
 	Client      *http.Client
@@ -93,6 +101,10 @@ func (r *Remote) Call(q Request) (Response, error) {
 	// export capability on HTTP while retaining the typed local bridge field.
 	chairGeometryAvailable := q.ChairGeometryAvailable
 	q.ChairGeometryAvailable = false
+	nativeLens := q.NativeLens
+	q.NativeLens = nil
+	confirmedFrameAvailable := q.ConfirmedFrameAvailable
+	q.ConfirmedFrameAvailable = false
 	var result Response
 	body, err := json.Marshal(q)
 	if err != nil {
@@ -105,6 +117,16 @@ func (r *Remote) Call(q Request) (Response, error) {
 	req.Header.Set("Content-Type", "application/json")
 	if q.PreserveRoomAlignment {
 		req.Header.Set("Wendy-Preserve-Room-Alignment", "true")
+	}
+	if confirmedFrameAvailable {
+		req.Header.Set("Wendy-Localization-Result", "confirmed-frame")
+		if nativeLens != nil {
+			raw, err := json.Marshal(nativeLens)
+			if err != nil {
+				return result, err
+			}
+			req.Header.Set("Wendy-Go2-Native-Lens", string(raw))
+		}
 	}
 	if chairGeometryAvailable {
 		req.Header.Set("Wendy-Room-Geometry", "chairs")

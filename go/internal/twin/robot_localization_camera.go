@@ -20,7 +20,8 @@ import (
 var go2PresetLens = [9]float64{864.39938, 863.73849, 639.19798, 373.28118, -.354630, .102054, -.001614, -.001249, 0}
 
 type localizationCameraOwner interface {
-	activeSearchOwner
+	Status() twinrobot.SiteRobotSnapshot
+	Check() error
 	LocalizationCameraView(int64, time.Time) (*twinrobot.SearchCameraView, error)
 	CheckSearchCameraView(*twinrobot.SearchCameraView) error
 }
@@ -62,18 +63,48 @@ func (s *Server) cameraLocalizationProgress(session *robotSession, job *localiza
 	copy := job.progress
 	job.mu.Unlock()
 	session.searchMu.Lock()
-	if session.localizationCamera == job {
+	if session.localizationCamera == job && job.ctx.Err() == nil {
 		session.searchMessage = message
 		session.searchPhase = "matching"
 	}
 	session.searchMu.Unlock()
+	if job.request.RequestID == "" {
+		return
+	}
 	updateActiveReceipt(session, job.request, twinrobot.CommandResult{State: "running", Message: message, Snapshot: session.robot.Status(), LocalizationCamera: &copy})
+}
+
+// A slow solve may consume the whole viewpoint deadline. Resume with the next
+// room at the following view and keep each verified hint in its own frame.
+func (s *Server) gatewayCameraSearch(session *robotSession, q robotCommandRequest, frames []string, owner localizationCameraOwner) func(context.Context, time.Time) (*sitenav.VisualHint, bool) {
+	next := 0
+	return func(ctx context.Context, after time.Time) (*sitenav.VisualHint, bool) {
+		retry := false
+		for range frames {
+			frame := frames[next]
+			next = (next + 1) % len(frames)
+			hint, again := s.matchLocalizationCamera(ctx, session, q, frame, owner, after)
+			retry = retry || again
+			if hint != nil {
+				hint.Frame = frame
+				return hint, true
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return nil, retry
+	}
 }
 
 // Match fresh camera frames only after registration leaves the position unresolved.
 func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSession, q robotCommandRequest, frame string, cameraOwner localizationCameraOwner, settledAt time.Time) (*sitenav.VisualHint, bool) {
 	job := &localizationCameraJob{ctx: ctx, request: q, owner: cameraOwner, accepted: map[string]bool{}, frames: make(chan localizationCameraFrame, 1)}
 	session.searchMu.Lock()
+	if ctx.Err() != nil {
+		session.searchMu.Unlock()
+		return nil, false
+	}
 	session.localizationCamera = job
 	record := session.diagnostics
 	session.searchMu.Unlock()
@@ -109,15 +140,23 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	if err != nil {
 		return unavailable(err)
 	}
+	if g := room.LocalizationGeometry; g != nil && g.ExcludedLandmarks != nil {
+		landmarks, err = fixedRoomLandmarks(landmarks, *g.ExcludedLandmarks)
+		if err != nil {
+			return unavailable(err)
+		}
+	}
 	// A missing frame at this pose need not disable the camera at later poses.
 	canRetry = true
 	first, err := s.awaitLocalizationCamera(session, job, settledAt, "Waiting for a fresh Go2 view to match the room.")
 	if err != nil {
 		return unavailable(err)
 	}
-	// Same native Go2 community preset as the macOS UI, explicitly estimated.
-	lens := go2PresetLens
-	a, err := s.solveLocalizationCamera(session, job, landmarks, first, lens, 2, false)
+	lens, provenance, err := s.Store.nativeGo2Lens(session.serial, nil)
+	if err != nil {
+		return unavailable(err)
+	}
+	a, err := s.solveLocalizationCamera(session, job, landmarks, first, lens, provenance, false)
 	if err != nil {
 		return unavailable(err)
 	}
@@ -145,7 +184,7 @@ func (s *Server) matchLocalizationCamera(ctx context.Context, session *robotSess
 	if err = cameraOwner.CheckSearchCameraView(first.view); err != nil {
 		return unavailable(err)
 	}
-	provenance := int32(1)
+	provenance = 1
 	if a.FittedLens == 2 {
 		provenance = 2
 	}
@@ -224,24 +263,38 @@ func localizationCameraHint(result twinvision.Result, captured, now time.Time) (
 }
 
 func (s *Server) awaitLocalizationCamera(session *robotSession, job *localizationCameraJob, after time.Time, message string) (localizationCameraFrame, error) {
-	if buffered, ok := job.owner.(interface {
+	buffered, hasBuffer := job.owner.(interface {
 		BufferedLocalizationFrame(time.Time) ([]byte, *twinrobot.SearchCameraView)
-	}); ok {
+	})
+	var lastDecode time.Time
+	tryBuffered := func() (localizationCameraFrame, bool) {
+		if !hasBuffer {
+			return localizationCameraFrame{}, false
+		}
 		data, view := buffered.BufferedLocalizationFrame(after)
-		if view != nil {
+		if view != nil && view.CapturedAt().After(lastDecode) {
+			lastDecode = view.CapturedAt()
 			gray, err := twinvision.DecodeGo2Keyframe(job.ctx, data)
 			if err == nil && job.owner.CheckSearchCameraView(view) == nil {
 				at := view.CapturedAt()
-				return localizationCameraFrame{frame: twinvision.Frame{Width: 1280, Height: 720, Codec: "H.264", Sequence: uint64(at.UnixNano()), Gray: gray}, view: view, captured: at}, nil
+				return localizationCameraFrame{frame: twinvision.Frame{Width: 1280, Height: 720, Codec: "H.264", Sequence: uint64(at.UnixNano()), Gray: gray}, view: view, captured: at}, true
 			}
 		}
+		return localizationCameraFrame{}, false
+	}
+	if frame, ok := tryBuffered(); ok {
+		return frame, nil
 	}
 	job.mu.Lock()
 	job.progress.ViewID = uuid.NewString()
 	job.demandAt = time.Now()
 	job.mu.Unlock()
 	s.cameraLocalizationProgress(session, job, "waiting", message)
-	timer := time.NewTimer(25 * time.Second)
+	timeout := 25 * time.Second
+	if hasBuffer || job.request.RequestID == "" {
+		timeout = 4 * time.Second
+	}
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -250,12 +303,15 @@ func (s *Server) awaitLocalizationCamera(session *robotSession, job *localizatio
 		case <-job.ctx.Done():
 			return localizationCameraFrame{}, job.ctx.Err()
 		case <-timer.C:
-			return localizationCameraFrame{}, errors.New("fresh camera frame did not arrive within 25 seconds")
+			return localizationCameraFrame{}, errors.New("fresh camera frame did not arrive")
 		case <-tick.C:
 			if err := job.owner.Check(); err != nil {
 				return localizationCameraFrame{}, err
 			}
 			job.owner.Status()
+			if frame, ok := tryBuffered(); ok {
+				return frame, nil
+			}
 		case frame := <-job.frames:
 			return frame, nil
 		}
@@ -316,7 +372,7 @@ func (s *Server) localizationCameraView(w http.ResponseWriter, r *http.Request) 
 	session.searchMu.Lock()
 	job := session.localizationCamera
 	session.searchMu.Unlock()
-	if job == nil || job.request.RequestID != q.RequestID || q.ViewID == "" {
+	if job == nil || q.RequestID == "" || job.request.RequestID != q.RequestID || q.ViewID == "" {
 		respond(w, nil, errors.New("camera view does not belong to this localization"))
 		return
 	}

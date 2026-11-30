@@ -181,6 +181,11 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 	stationary := motion == nil
 	defer cancel()
 	sequence := root
+	recordSearch := func(state string, turn, moves int, reason string) {
+		if s.capture != nil {
+			s.capture.Event(session.serial, "localization", map[string]any{"root": root, "sequence": sequence, "state": state, "turn": turn, "moves": moves, "reason": reason})
+		}
+	}
 	direction := 0
 	settledAfter := time.Time{}
 	var lastReport *twinrobot.SiteFusionReport
@@ -201,7 +206,9 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 		}
 		return strings.Join(parts, " ")
 	}
+	moves, turn := 0, 0
 	finish := func(state, message string, report *twinrobot.SiteFusionReport) {
+		recordSearch(state, turn, moves, message)
 		session.searchMu.Lock()
 		defer session.searchMu.Unlock()
 		if session.searchRoot != root {
@@ -243,7 +250,6 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 			session.searchPhase = value
 		}
 	}
-	moves := 0
 	heading := 0
 	var viewpoints searchViewpoints
 	var landmarkAttempts []sitenav.Point
@@ -273,6 +279,7 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 		if retryMove {
 			delete(attempted, turn)
 		}
+		recordSearch("waiting", turn, moves, message)
 		log.Printf("localization waiting turn=%d moves=%d: %s", turn, moves, message)
 		session.searchMu.Lock()
 		defer session.searchMu.Unlock()
@@ -312,7 +319,7 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 		awaitObservations(turn, "Waiting for the map connection and a fresh scan to continue searching.", true)
 	}
 searchLoop:
-	for turn := 0; ; {
+	for {
 		var revision uint64
 		var settledPose sitenav.Pose
 		for {
@@ -452,6 +459,7 @@ searchLoop:
 				}
 			}
 		}
+		recordSearch("matching", turn, moves, details())
 		log.Printf("localization turn=%d candidates=%d accepted=%d rejected=%d reason=%q", turn, len(report.Candidates), report.Accepted, report.Rejected, details())
 		session.searchMu.Lock()
 		if session.searchRoot == root {
@@ -472,6 +480,25 @@ searchLoop:
 			blocked.deadline.IsZero() && finalView.deadline.IsZero()
 		if err == nil && len(report.Candidates) > 0 && !seekWall {
 			report.RequestConfirmation = !input.PreviewOnly && report.HasUniqueFit()
+			if input.GatewayConfirms {
+				if input.PreviewOnly {
+					finish("failed", "Go2 did not confirm Stop. Verify it has stopped with its controller before restarting discovery.", nil)
+					return
+				}
+				if report.Frame == "" && len(input.Alternatives) == 0 {
+					report.Frame = input.Frame
+				}
+				result := s.confirmSearchMatch(ctx, session.robot, session.serial, input, report, sequence)
+				if result.State != "completed" {
+					finish(result.State, result.Message, nil)
+					return
+				}
+				report.ConfirmedFrame, report.RequestConfirmation = report.Frame, false
+				report.Candidates = nil
+				report.Message = result.Message
+				finish("complete", result.Message, &report)
+				return
+			}
 			session.pendingMu.Lock()
 			// A reset or newer request can finish while matching is in flight.
 			// Never publish a candidate from the discarded alignment afterward.
@@ -843,4 +870,46 @@ func searchMotionStopMessage(state twinrobot.SiteRobotSnapshot) string {
 		return state.LastMotionFailure
 	}
 	return state.Message
+}
+
+func (s *Server) confirmSearchMatch(ctx context.Context, robot robotControl, serial string, input twinrobot.SiteFusionRequest, report twinrobot.SiteFusionReport, match uint64) twinrobot.CommandResult {
+	result := func(state, message string) twinrobot.CommandResult {
+		return twinrobot.CommandResult{State: state, Message: message}
+	}
+	frame := report.Frame
+	if !report.HasUniqueFit() || !input.ContainsFrame(frame) {
+		return result("rejected", "The search did not produce one reliable position. No alignment was confirmed.")
+	}
+	err := s.Store.withFrame(frame, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if owner, ok := robot.(interface{ Check() error }); ok {
+			if err := owner.Check(); err != nil {
+				return err
+			}
+		}
+		return robot.ConfirmLocalization(match+1, match, frame, 0)
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return result("canceled", ctx.Err().Error())
+		}
+		if errors.Is(err, twinrobot.ErrLocalizationSearchSuperseded) {
+			return result("superseded", err.Error())
+		}
+		return result("rejected", "The candidate could not be confirmed: "+err.Error())
+	}
+	snapshot := robot.Status()
+	if !snapshot.Aligned || snapshot.Frame != frame {
+		return result("failed", "The controller did not confirm the selected room alignment.")
+	}
+	message := "Go2's position was confirmed."
+	if len(input.Alternatives) > 0 {
+		message = fmt.Sprintf("I found my position in room %s after checking %d saved maps.", strings.SplitN(frame, "/", 2)[0], len(input.Alternatives)+1)
+	}
+	if err := s.Store.SaveReferences(frame, serial, report.Reference); err != nil {
+		message += " The alignment is active, but its reference observations could not be saved: " + err.Error()
+	}
+	return result("completed", message)
 }

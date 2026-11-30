@@ -20,6 +20,7 @@ type RegistrationInput struct {
 	Cloud      SurfaceCloud
 	Pose       Pose
 	ClearFloor []Point
+	Obstacles  []Point
 	Visual     *VisualHint
 	Reference  []Surface
 }
@@ -119,7 +120,7 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 	if len(input.Cloud.Surfaces) < 24 {
 		return nil, errors.New("Waiting for more observed surface structure.")
 	}
-	if len(input.Cloud.Surfaces) > 900 || len(input.Reference) > 3000 {
+	if len(input.Cloud.Surfaces) > 900 || len(input.Reference) > 3000 || len(input.Obstacles) > maxLocalizationObstacles {
 		return nil, errors.New("Localization map exceeds its bounded sample budget.")
 	}
 	if !input.Pose.Position.Valid() || !finite(input.Cloud.Floor) {
@@ -155,6 +156,10 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 			free = append(free, center(k))
 		}
 	}
+	var interior []Point
+	if len(input.Obstacles) >= 24 {
+		interior = clearPatchCenters(free, freeCells, input.Pose.Position)
+	}
 	// Sort all map-derived samples before capping so a packet replay is stable.
 	sortPoints(free)
 	if len(free) > 160 {
@@ -186,6 +191,13 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 	// Many horizontal returns can come from seats and other unmapped objects.
 	// Bound their share of the point residual independently of the trial pose.
 	horizontalWeight := math.Min(.2, .1*float64(max(1, len(scan)-horizontalCount))/float64(max(1, horizontalCount)))
+	obstacles := make([]Point, 0, len(input.Obstacles))
+	for _, p := range input.Obstacles {
+		if !p.Valid() {
+			return nil, errors.New("Invalid localization obstacle.")
+		}
+		obstacles = append(obstacles, Point{p.X - input.Pose.Position.X, p.Y - input.Pose.Position.Y})
+	}
 	patches := furniturePatches(scan, input.Pose, model.Base.FloorY-input.Cloud.Floor)
 	bodyHeight := model.Base.FloorY + input.Pose.Height - input.Cloud.Floor
 	furniture := furnitureSection(model.furnitureMesh, bodyHeight)
@@ -329,6 +341,21 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 			// also separates furniture matches in geometrically identical rooms.
 			cost = cost*(1-.32*first*first-.16*second*second) + .008*(1-first*first)
 		}
+		// Low returns include clutter. Use their overall layout to rank poses
+		// without counting any of them as fitted wall directions.
+		if len(obstacles) >= 24 {
+			var residual float64
+			for i := 0; i < len(obstacles); i += stride {
+				p := obstacles[i]
+				q := Point{c.Position.X + cs*p.X - sn*p.Y, c.Position.Y + sn*p.X + cs*p.Y}
+				d := model.Walls[0].distanceSquared(q)
+				if model.Objects[0].width > 0 {
+					d = math.Min(d, model.Objects[0].distanceSquared(q))
+				}
+				residual += math.Min(d, .25*.25)
+			}
+			cost += .25 * residual / float64((len(obstacles)+stride-1)/stride)
+		}
 		// Keep the entire reference preference below the competing-pose margin.
 		cost -= .001 * referenceWeight / weight
 		out.Pose.cost = cost
@@ -450,6 +477,10 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 	conflictingCost := math.Inf(1)
 	for _, c := range raw {
 		fit := evaluate(c, 1, true)
+		if fit.Plausible && model.Walls[0].crossesClearFloor(c, interior) {
+			fit.Valid, fit.Plausible = false, false
+			fit.Rejection = "This alignment puts a room wall through a measured patch of clear floor."
+		}
 		if (fit.Valid || fit.Plausible) && insideFurniture(furniture, c.Position) {
 			conflictingCost = math.Min(conflictingCost, fit.Cost)
 			fit.Valid, fit.Plausible = false, false

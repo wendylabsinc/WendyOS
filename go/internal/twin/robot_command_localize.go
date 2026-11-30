@@ -56,6 +56,11 @@ func (s *Server) localizationRooms(name string) ([]Room, error) {
 	return nil, errors.New("no saved room has localization geometry; open a saved room's localization view once to upload its architectural geometry")
 }
 
+func (room Room) localizationMap(frame, serial string) twinrobot.SiteFusionRequest {
+	g := room.LocalizationGeometry
+	return twinrobot.SiteFusionRequest{Frame: frame, Architecture: g.Architecture, Furniture: g.Furniture, Chairs: g.Chairs, Reference: room.References[serial]}
+}
+
 func (s *Server) localizationInput(name, serial string) (twinrobot.SiteFusionRequest, error) {
 	var input twinrobot.SiteFusionRequest
 	rooms, err := s.localizationRooms(name)
@@ -76,7 +81,7 @@ func (s *Server) localizationInput(name, serial string) (twinrobot.SiteFusionReq
 		if g == nil || !room.HasLocalizationGeometry || g.Frame != frame {
 			return input, fmt.Errorf("room %q has no localization geometry for its current revision; open its localization view to upload the saved architectural geometry", room.Site.Name)
 		}
-		candidates = append(candidates, twinrobot.SiteFusionRequest{Frame: frame, Architecture: g.Architecture, Furniture: g.Furniture, Chairs: g.Chairs, Reference: room.References[serial]})
+		candidates = append(candidates, room.localizationMap(frame, serial))
 	}
 	if len(candidates) == 0 {
 		return input, errors.New("the matching rooms have no localization geometry")

@@ -32,7 +32,8 @@ WDConnectionResult *WDConnect(char *selector, uint64_t request, int32_t requires
 WDConnectionResult *WDForgetIdentityAndReconnect(char *selector, uint64_t request, int32_t requires_mtls);
 WDStatus *WDDisconnect(void);
 WDAppsResult *WDApps(void);
-WDOpenAppResult *WDOpenTwin(uint64_t session, char *directory);
+typedef enum { WD_TWIN_ASK, WD_TWIN_KEEP, WD_TWIN_UPDATE } WDTwinUpdatePolicy;
+WDOpenAppResult *WDOpenTwin(uint64_t session, char *directory, WDTwinUpdatePolicy policy);
 WDOpenAppResult *WDOpenApp(char *app, uint64_t session);
 void WDOpenAppFree(WDOpenAppResult *value);
 WDStatus *WDStartApp(char *app, uint64_t session);

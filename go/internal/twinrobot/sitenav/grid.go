@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sort"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree/motionlimits"
 )
 
 const CellSize = 0.10
@@ -34,12 +36,13 @@ type Grid struct {
 	Floor, Obstacles map[Cell]bool
 	// Occupied voxels retain their measured footprint within the coarse grid.
 	// A blocked cell without voxel detail is a drop or a full-cell obstacle.
-	voxels        map[Cell][]obstacleVoxel
-	returnHeights map[obstacleVoxel]float64 // highest blocking return above local ground
-	dropHeights   map[Cell]float64          // signed, where a lower surface was measured
-	belowFloor    map[Cell]bool             // lower returns without level floor above them
-	stoppingRoom  bool
-	floorHeight   float64
+	voxels            map[Cell][]obstacleVoxel
+	returnHeights     map[obstacleVoxel]float64 // highest blocking return above local ground
+	dropHeights       map[Cell]float64          // signed, where a lower surface was measured
+	belowFloor        map[Cell]bool             // lower returns without level floor above them
+	shortForwardLease bool
+	stoppingRoom      bool
+	floorHeight       float64
 }
 
 // ObservedClearFloor returns measured cells only. Call on the original scan,
@@ -603,12 +606,23 @@ func (g Grid) planningTurn(p Point, from, to float64) bool {
 	return g.Turn(p, to, to+TurnStoppingAngle) && g.Turn(p, to, to-TurnStoppingAngle)
 }
 
+// StoppingDistance covers the command lease, braking at 0.5 m/s² and 5 cm
+// tracking error. Only pure forward commands can use the shorter gateway lease.
+func (g Grid) StoppingDistance(forward, lateral float64) float64 {
+	lease := motionlimits.MoveLease
+	if g.shortForwardLease && forward > 0 && lateral == 0 {
+		lease = motionlimits.ShortForwardLease
+	}
+	speed := math.Hypot(forward, lateral)
+	return speed*lease.Seconds() + speed*speed + .05
+}
+
 func (g Grid) stoppingEnd(a, b Point) Point {
 	if !g.stoppingRoom {
 		return b
 	}
 	heading := Heading(a, b)
-	distance := WalkingSpeed*.5 + WalkingSpeed*WalkingSpeed + .05
+	distance := g.StoppingDistance(WalkingSpeed, 0)
 	return Point{b.X + math.Cos(heading)*distance, b.Y + math.Sin(heading)*distance}
 }
 

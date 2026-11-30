@@ -12,9 +12,10 @@ import numpy as np
 DETECTOR_MODEL = "IDEA-Research/grounding-dino-tiny"
 SEGMENTER_MODEL = "facebook/sam3"
 SAM2_MODEL = "facebook/sam2.1-hiera-tiny"
+SAM2_REVISION = Path(__file__).with_name("sam2-revision.txt").read_text().strip()
 _REVISIONS = {
     DETECTOR_MODEL: "a2bb814dd30d776dcf7e30523b00659f4f141c71",
-    SAM2_MODEL: Path(__file__).with_name("sam2-revision.txt").read_text().strip(),
+    SAM2_MODEL: SAM2_REVISION,
     SEGMENTER_MODEL: Path(__file__).with_name("sam3-revision.txt").read_text().strip(),
 }
 Box = tuple[float, float, float, float]
@@ -63,7 +64,7 @@ class PerceptionModels:
     def provenance(self):
         return {"detector": self.detector.provenance, "segmenter": self.segmenter.provenance}
 
-    def infer(self, rgb, labels, *, threshold=0.25):
+    def infer(self, rgb, labels, *, threshold=0.25, max_detections=None):
         if (not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3
                 or rgb.shape[2] != 3 or min(rgb.shape[:2]) == 0):
             raise ValueError("expected a nonempty H×W×3 uint8 RGB image")
@@ -73,6 +74,8 @@ class PerceptionModels:
         if not rgb.flags.writeable or not rgb.flags.c_contiguous:
             rgb = rgb.copy(order="C")
         found = self.detector.detect(rgb, names, threshold)
+        if max_detections is not None:
+            found = found[:max_detections]
         if not found:
             return []
         h, w = rgb.shape[:2]
@@ -116,17 +119,17 @@ def _provenance(name, revision):
 class GroundingDinoDetector:
     """Score each requested phrase using its mean token probability per box."""
 
-    def __init__(self, model, device):
+    def __init__(self, model, device, *, local_files_only=False):
         from transformers import GroundingDinoForObjectDetection, GroundingDinoProcessor
 
         self.device = device
         name, revision = _source(model)
         self.model = GroundingDinoForObjectDetection.from_pretrained(
-            name, revision=revision, use_safetensors=True
+            name, revision=revision, use_safetensors=True, local_files_only=local_files_only
         ).to(device).train(False)
         self.provenance = {**_provenance(name, self.model.config._commit_hash), "device": str(device)}
         self.processor = GroundingDinoProcessor.from_pretrained(
-            name, revision=self.model.config._commit_hash, backend="torchvision"
+            name, revision=self.model.config._commit_hash, backend="torchvision", local_files_only=local_files_only
         )
 
     def detect(self, rgb, labels, threshold):
@@ -205,14 +208,16 @@ class Sam3Segmenter(BoxPromptSegmenter):
 
 
 class Sam2Segmenter(BoxPromptSegmenter):
-    def __init__(self, model, device):
+    def __init__(self, model, device, *, local_files_only=False):
         from transformers import Sam2Model, Sam2Processor
 
         self.device = device
         name, revision = _source(model)
-        self.model = Sam2Model.from_pretrained(name, revision=revision, use_safetensors=True).to(device).eval()
+        self.model = Sam2Model.from_pretrained(
+            name, revision=revision, use_safetensors=True, local_files_only=local_files_only
+        ).to(device).eval()
         revision = self.model.config._commit_hash
-        self.processor = Sam2Processor.from_pretrained(name, revision=revision)
+        self.processor = Sam2Processor.from_pretrained(name, revision=revision, local_files_only=local_files_only)
         self.provenance = {**_provenance(name, revision), "device": device}
 
 

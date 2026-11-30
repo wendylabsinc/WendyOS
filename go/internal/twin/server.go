@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	"github.com/wendylabsinc/wendy/go/internal/twinvision"
@@ -80,6 +81,7 @@ func (s *Server) hasLiveOperator(serial string) bool {
 }
 
 type Server struct {
+	capture        *twincapture.Recorder
 	visionPriority visionPriority
 	commandSetups  map[string]map[*commandSetup]struct{}
 
@@ -103,6 +105,9 @@ func (s *Server) Handler() http.Handler {
 	s.cameras = map[string]*cameraAlignment{}
 	s.cameraWorker = make(chan struct{}, 1)
 	mux := http.NewServeMux()
+	if s.capture != nil {
+		s.capture.Register(mux)
+	}
 	mux.HandleFunc("POST /v1/camera-alignment", s.cameraRequest)
 	mux.HandleFunc("GET /v1/robot/localization-diagnostics", s.localizationDiagnostics)
 	mux.HandleFunc("POST /v1/robot/localize-view", s.localizationCameraView)
@@ -195,6 +200,13 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 	var q twinrobot.Request
 	if !decode(w, r, &q, 16<<20) {
 		return
+	}
+	q.ConfirmedFrameAvailable = r.Header.Get("Wendy-Localization-Result") == "confirmed-frame"
+	if lens := r.Header.Get("Wendy-Go2-Native-Lens"); q.ConfirmedFrameAvailable && lens != "" {
+		if err := json.Unmarshal([]byte(lens), &q.NativeLens); err != nil {
+			respond(w, nil, err)
+			return
+		}
 	}
 	q.ChairGeometryAvailable = q.ChairGeometryAvailable || r.Header.Get("Wendy-Room-Geometry") == "chairs"
 	var out twinrobot.Response
@@ -315,7 +327,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var robot *twinrobot.SiteRobot
-		robot, err = twinrobot.Open(s.Context, s.Conn, q.Serial)
+		robot, err = twinrobot.Open(s.Context, s.Conn, q.Serial, s.capture)
 		if err == nil {
 			out.Handle = uuid.NewString()
 			s.mu.Lock()
@@ -410,6 +422,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		respond(w, out, err)
 		return
 	case "match-room", "search-room":
+		out.GatewayDiscovery = q.ConfirmedFrameAvailable
 		out.NeedsGeometry, err = s.startRoomLocalization(session, q)
 		respond(w, out, err)
 		return
@@ -451,6 +464,11 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 			if camera.demand != 0 && camera.requestedAt.IsZero() {
 				camera.requestedAt = time.Now()
 			}
+		}
+		if job := session.localizationCamera; job != nil && job.request.RequestID == "" {
+			job.mu.Lock()
+			out.CameraMessage = job.progress.Message
+			job.mu.Unlock()
 		}
 		if q.MatchSequence != 0 && q.MatchSequence != session.searchRoot {
 			err = errors.New("position request superseded")

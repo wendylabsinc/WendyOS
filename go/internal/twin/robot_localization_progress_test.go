@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 )
 
 func TestActiveLocalizationProgressBoundsStationaryWait(t *testing.T) {
@@ -24,7 +22,7 @@ func TestActiveLocalizationDeadlinePreservesCause(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	job := &robotSession{searchMessage: "Only parallel surfaces match. LiDAR floor coverage is incomplete."}
-	result := (&Server{}).concludeActiveLocalization(ctx, job, twinrobot.SiteFusionRequest{}, nil)
+	result := concludeActiveLocalization(ctx, job)
 	if result.State != "failed" || !strings.Contains(result.Message, "five-minute limit") || !strings.Contains(result.Message, job.searchMessage) {
 		t.Fatalf("deadline hid cause: %+v", result)
 	}

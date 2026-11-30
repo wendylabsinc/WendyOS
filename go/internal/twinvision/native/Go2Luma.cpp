@@ -20,7 +20,14 @@ int main() {
 
     unsigned char* planes[3]{};
     SBufferInfo picture{};
-    const auto status = decoder->DecodeFrameNoDelay(input.data(), static_cast<int>(size), planes, &picture);
+    auto status = decoder->DecodeFrameNoDelay(input.data(), static_cast<int>(size), planes, &picture);
+    // The Go2 stream can buffer the decoded IDR for presentation. This
+    // input is one complete access unit, so drain it before reading luma.
+    if (status == dsErrorFree && picture.iBufferStatus == 0) {
+        int endOfStream = 1;
+        if (decoder->SetOption(DECODER_OPTION_END_OF_STREAM, &endOfStream) != cmResultSuccess) return 1;
+        status = decoder->FlushFrame(planes, &picture);
+    }
     const auto& format = picture.UsrData.sSystemBuffer;
     if (status != dsErrorFree || picture.iBufferStatus != 1 || !planes[0] ||
         format.iWidth != 1280 || format.iHeight != 720 || format.iStride[0] < 1280) return 1;

@@ -89,10 +89,29 @@ func (s *Server) startRoomLocalization(session *robotSession, q twinrobot.Reques
 		}
 	}
 	g := room.LocalizationGeometry
-	if g == nil || !strings.EqualFold(g.Frame, q.Frame) || !hasUpload && (q.ChairGeometryAvailable && g.Chairs == nil || q.CameraAvailable && room.HasVisualMap && g.ExcludedLandmarks == nil) {
+	needsGeometry := g == nil || !strings.EqualFold(g.Frame, q.Frame) || !hasUpload && (q.ChairGeometryAvailable && g.Chairs == nil || q.CameraAvailable && room.HasVisualMap && g.ExcludedLandmarks == nil)
+	if needsGeometry && (!q.ConfirmedFrameAvailable || room.HasModel) {
 		return true, nil
 	}
-	input := twinrobot.SiteFusionRequest{Frame: q.Frame, Architecture: g.Architecture, Furniture: g.Furniture, Chairs: g.Chairs, Reference: room.References[session.serial], Explore: q.Explore}
+	var input twinrobot.SiteFusionRequest
+	if q.ConfirmedFrameAvailable {
+		if q.NativeLens != nil {
+			if _, _, err := s.Store.nativeGo2Lens(session.serial, q.NativeLens); err != nil {
+				return false, err
+			}
+		}
+		input, err = s.localizationInput("", session.serial)
+		if err != nil {
+			return false, err
+		}
+		if err := input.PrepareGeometry(); err != nil {
+			return false, err
+		}
+	} else {
+		input = room.localizationMap(q.Frame, session.serial)
+	}
+	input.Explore = q.Explore
+	input.GatewayConfirms = q.ConfirmedFrameAvailable
 	// Geometry extraction/upload can overlap Stop, reconnect, or another order.
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -112,13 +131,19 @@ func (s *Server) startRoomLocalization(session *robotSession, q twinrobot.Reques
 	session.searchCancel, session.searchRoot = cancel, q.Sequence
 	session.searchState, session.searchPhase, session.searchMessage = "searching", "matching", "Checking robot observations"
 	session.searchTurns, session.searchMoves, session.searchReport = 0, 0, nil
-	session.roomCamera = nil
+	session.roomCamera, session.localizationCamera = nil, nil
 	var match func(context.Context, time.Time) (*sitenav.VisualHint, bool)
-	if q.CameraAvailable && room.HasVisualMap && g.ExcludedLandmarks != nil {
+	if q.ConfirmedFrameAvailable {
+		if source, ok := session.robot.(*twinrobot.SiteRobot); ok {
+			camera, release := source.BeginViewerCamera()
+			context.AfterFunc(ctx, release)
+			match = s.gatewayCameraSearch(session, robotCommandRequest{}, input.Frames(), camera)
+		}
+	} else if q.CameraAvailable && room.HasVisualMap && g.ExcludedLandmarks != nil {
 		camera := &roomCameraAttempt{ctx: ctx, root: q.Sequence}
 		session.roomCamera = camera
 		match = func(ctx context.Context, after time.Time) (*sitenav.VisualHint, bool) {
-			hint, err := s.matchRoomCamera(ctx, session, camera, input.Frame, *g.ExcludedLandmarks, after)
+			hint, err := s.matchRoomCamera(ctx, session, camera, q.Frame, *g.ExcludedLandmarks, after)
 			session.searchMu.Lock()
 			camera.demand = 0
 			camera.samples = nil
@@ -173,21 +198,9 @@ func (s *Server) matchRoomCamera(ctx context.Context, session *robotSession, c *
 	if err != nil {
 		return nil, err
 	}
-	const stride = 131 * 4
-	if len(excluded) > 0 {
-		start := 0
-		filtered := make([]byte, 0, len(landmarks))
-		for _, idx := range excluded {
-			if idx < start || idx >= len(landmarks)/stride {
-				return nil, errors.New("excluded landmark outside room reference map")
-			}
-			filtered = append(filtered, landmarks[start*stride:idx*stride]...)
-			start = idx + 1
-		}
-		landmarks = append(filtered, landmarks[start*stride:]...)
-	}
-	if len(landmarks) < 120*stride {
-		return nil, errors.New("too few fixed room landmarks")
+	landmarks, err = fixedRoomLandmarks(landmarks, excluded)
+	if err != nil {
+		return nil, err
 	}
 	initial := session.robot.Status()
 	check := func() error {
@@ -260,6 +273,26 @@ func (s *Server) matchRoomCamera(ctx context.Context, session *robotSession, c *
 		return nil, err
 	}
 	return localizationCameraHint(verified, second.captured, time.Now())
+}
+
+func fixedRoomLandmarks(landmarks []byte, excluded []int) ([]byte, error) {
+	const stride = 131 * 4
+	if len(excluded) > 0 {
+		start := 0
+		filtered := make([]byte, 0, len(landmarks))
+		for _, idx := range excluded {
+			if idx < start || idx >= len(landmarks)/stride {
+				return nil, errors.New("excluded landmark outside room reference map")
+			}
+			filtered = append(filtered, landmarks[start*stride:idx*stride]...)
+			start = idx + 1
+		}
+		landmarks = append(filtered, landmarks[start*stride:]...)
+	}
+	if len(landmarks) < 120*stride {
+		return nil, errors.New("too few fixed room landmarks")
+	}
+	return landmarks, nil
 }
 
 func roomCameraLens(sample *twinrobot.RoomCameraSample) (lens [9]float64, provenance int32, err error) {

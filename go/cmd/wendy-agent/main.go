@@ -571,8 +571,6 @@ func main() {
 		go timesyncMgr.RunMulticast(ctx)
 	}
 
-	startROS2BatteryMonitor(ctx, logger, configPath, discoveryPool)
-
 	// Calibrated frames are the other thing this device can publish from a
 	// camera: colour plus depth aligned to it, with the scale and intrinsics
 	// that make both measurable. It is a separate service, not a mode of
@@ -691,6 +689,7 @@ func main() {
 	_, _, _, unitreeEnrolled := provisioningSvc.ProvisioningInfo()
 	unitreeSvc := services.NewUnitreeService(ctx, filepath.Join(configPath, "unitree-pairings.json"), unitreePairingOwner(deviceScope(provisioningSvc), unitreeEnrolled))
 	defer unitreeSvc.Close()
+	startRobotTelemetry(ctx, logger, configPath, discoveryPool, unitreeSvc.Battery)
 	unitreeRobotSvc := services.NewUnitreeRobotService(unitreeSvc, logger)
 	videoSvc.SetUnitreeCameras(unitreeRobotSvc)
 	if err := unitreeSvc.Restore(); err != nil {

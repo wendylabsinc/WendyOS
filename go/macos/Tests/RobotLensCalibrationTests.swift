@@ -70,82 +70,6 @@ private func measuredRobotLens() -> SiteCameraLens {
 }
 
 
-@Test func positionSearchOnlyTurnsAfterExplicitStartAndIsBounded() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var search = RobotPositionSearch()
-    let takeTurn = { (date: Date) in search.takeTurn(now: date) }
-    #expect(!takeTurn(now))
-    search.start(now: now)
-    for _ in 0..<6 { #expect(takeTurn(now)) }
-    #expect(!takeTurn(now))
-    #expect(!search.active)
-    search.start(now: now)
-    search.cancel()
-    #expect(!takeTurn(now))
-    search.start(now: now)
-    #expect(!takeTurn(now.addingTimeInterval(301)))
-    search.start(now: now)
-    search.resumeAfterCalibration(now: now.addingTimeInterval(300))
-    #expect(takeTurn(now.addingTimeInterval(301)))
-    search.cancel()
-    search.resumeAfterCalibration(now: now.addingTimeInterval(500))
-    #expect(!takeTurn(now.addingTimeInterval(501)))
-}
-
-@Test func rotationOfferFollowsFailedMatchAndDoesNotRepeat() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var offer = RobotRotationOffer()
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: true, now: now) }())
-    #expect({ offer.shouldPresent(eligible: true, scanReady: true, failedMatch: true, now: now) }())
-    offer.dismiss()
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: true, failedMatch: true, now: now.addingTimeInterval(30)) }())
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: false, now: now.addingTimeInterval(60)) }())
-    // A new observation session can offer again, without reusing old consent.
-    offer = RobotRotationOffer()
-    #expect({ offer.shouldPresent(eligible: true, scanReady: true, failedMatch: true, now: now) }())
-}
-
-@Test func completedRotationSearchDoesNotFallBackIntoEndlessMatching() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var search = RobotPositionSearch()
-    search.start(now: now)
-    for _ in 0..<6 { #expect({ search.takeTurn(now: now) }()) }
-    // The final view still gets matched before declaring failure.
-    #expect({ search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: false,
-                                            rematchAfterLook: true, attempts: 0, now: now) }())
-    #expect({ !search.takeTurn(now: now) }())
-    #expect(search.outcome == .exhausted)
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: false,
-                                             rematchAfterLook: false, attempts: 0, now: now) }())
-    search.start(now: now)
-    #expect(search.outcome == nil)
-    #expect({ search.takeTurn(now: now) }())
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: false,
-                                             rematchAfterLook: false, attempts: 0, now: now.addingTimeInterval(301)) }())
-    #expect(search.outcome == .timedOut)
-}
-
-@Test func rotationOfferWaitsForSparseScansAndResetsWhenIneligible() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var offer = RobotRotationOffer()
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: false, now: now) }())
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: false, now: now.addingTimeInterval(4)) }())
-    // Losing the pose or entering placement/calibration restarts the grace period.
-    #expect({ !offer.shouldPresent(eligible: false, scanReady: false, failedMatch: true, now: now.addingTimeInterval(5)) }())
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: false, now: now.addingTimeInterval(6)) }())
-    #expect({ offer.shouldPresent(eligible: true, scanReady: false, now: now.addingTimeInterval(11)) }())
-}
-
-@Test func rotationOfferAllowsPassiveMatchingBeforePrompting() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var offer = RobotRotationOffer()
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: false, now: now) }())
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: true, now: now.addingTimeInterval(6)) }())
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: false, now: now.addingTimeInterval(7)) }())
-    #expect({ !offer.shouldPresent(eligible: true, scanReady: false, now: now.addingTimeInterval(11)) }())
-    #expect({ offer.shouldPresent(eligible: true, scanReady: false, now: now.addingTimeInterval(12)) }())
-}
-
 @MainActor @Test func rotationSearchRejectsDisconnectedOrStalePrompt() {
     let model = SiteRobotMapModel()
     #expect(!model.canStartRotationSearch)
@@ -222,97 +146,6 @@ private func measuredRobotLens() -> SiteCameraLens {
     #expect(!progress.shouldSolve(after: 100))
 }
 
-@Test func fullCircleSearchKeepsItsChosenDirection() {
-    var search = RobotPositionSearch()
-    search.start(now: .now)
-    search.recordDirection(-1)
-    #expect(search.direction == -1)
-    search.recordDirection(1)
-    #expect(search.direction == -1)
-    search.cancel()
-    #expect(search.direction == 0)
-}
-
-@Test func explicitPositionSearchRetriesSparseViewsWithoutAnotherClick() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var search = RobotPositionSearch()
-    // Passive observation must not start a turn to compensate for sparse scans.
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: false,
-                                          rematchAfterLook: false, attempts: 0, now: now) }())
-    search.start(now: now)
-    // Camera delays may exceed the passive retry count. Keep the explicit
-    // search alive, even if the robot retains an old room alignment.
-    #expect({ search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: true,
-                                         rematchAfterLook: false, attempts: 5, now: now.addingTimeInterval(10)) }())
-    #expect({ search.takeTurn(now: now.addingTimeInterval(11)) }())
-    search.recordDirection(-1)
-    // Completing a turn must lead to matching/reacquisition even while the
-    // new view still lacks enough landmarks for scanReady.
-    #expect({ search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: true,
-                                         rematchAfterLook: true, attempts: 0, now: now.addingTimeInterval(15)) }())
-    #expect({ search.takeTurn(now: now.addingTimeInterval(16)) }())
-    #expect(search.remainingTurns == 4)
-    #expect(search.direction == -1)
-    #expect({ !search.shouldRetryLocalization(pose: false, scanReady: false, measurementsReady: true, aligned: false,
-                                          rematchAfterLook: true, attempts: 0, now: now.addingTimeInterval(17)) }())
-    // Waiting never extends the original deadline or rearms a cancelled search.
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: false,
-                                          rematchAfterLook: true, attempts: 0, now: now.addingTimeInterval(301)) }())
-    #expect({ !search.takeTurn(now: now.addingTimeInterval(302)) }())
-    search.start(now: now)
-    search.cancel()
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: false,
-                                          rematchAfterLook: true, attempts: 0, now: now) }())
-}
-
-@Test func passivePositionMatchingKeepsItsRetryAndAlignmentLimits() {
-    var search = RobotPositionSearch()
-    #expect({ search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: false,
-                                         rematchAfterLook: false, attempts: 2, now: .now) }())
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: false,
-                                          rematchAfterLook: false, attempts: 3, now: .now) }())
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: true,
-                                          rematchAfterLook: false, attempts: 0, now: .now) }())
-    #expect(!search.active)
-}
-
-@Test func calibrationSuspendsSearchRetriesAndDeadline() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var search = RobotPositionSearch()
-    search.start(now: now)
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: false,
-                                          rematchAfterLook: false, attempts: 0,
-                                          now: now.addingTimeInterval(400), calibrating: true) }())
-    #expect(search.active)
-    search.resumeAfterCalibration(now: now.addingTimeInterval(500))
-    #expect({ search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: false,
-                                         rematchAfterLook: true, attempts: 0, now: now.addingTimeInterval(501)) }())
-    #expect({ search.takeTurn(now: now.addingTimeInterval(501)) }())
-}
-
-@Test func positionSearchWaitsForTimingRecoveryWithoutSpendingTurnsOrExtendingDeadline() {
-    let now = Date(timeIntervalSince1970: 1000)
-    var search = RobotPositionSearch()
-    search.start(now: now)
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: false, aligned: false,
-        rematchAfterLook: true, attempts: 5, now: now.addingTimeInterval(20)) }())
-    #expect(search.active)
-    #expect(search.remainingTurns == 6)
-    #expect({ search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: false,
-        rematchAfterLook: true, attempts: 5, now: now.addingTimeInterval(21)) }())
-    #expect({ search.takeTurn(now: now.addingTimeInterval(21)) }())
-    #expect(search.remainingTurns == 5)
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: false, aligned: false,
-        rematchAfterLook: true, attempts: 0, now: now.addingTimeInterval(301)) }())
-    #expect(search.outcome == .timedOut)
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: true, measurementsReady: true, aligned: false,
-        rematchAfterLook: true, attempts: 0, now: now.addingTimeInterval(302)) }())
-    search.start(now: now)
-    search.cancel()
-    #expect({ !search.shouldRetryLocalization(pose: true, scanReady: false, measurementsReady: true, aligned: false,
-        rematchAfterLook: true, attempts: 0, now: now.addingTimeInterval(22)) }())
-}
-
 private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobotSearching {
     var measurements: Bool
     let rejectTurns: Bool
@@ -380,6 +213,8 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
     func look(_ handle: UInt64, sequence: UInt64, direction: Int32) async throws { turns.append(sequence) }
     func stop(_ handle: UInt64, sequence: UInt64) async { stops.append(sequence) }
     private var passiveReports: [UInt64: RobotFusionReport] = [:]
+    var gatewayDiscovery = false
+    func useGatewayDiscovery() { gatewayDiscovery = true }
     var geometryUploads = 0
     var needsGeometry = false
     func requestGeometry() { needsGeometry = true }
@@ -396,7 +231,7 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
             searchRequests.append(request)
             if rejectTurns { throw WendyError(message: "An obstacle or drop overlaps Go2's body during this turn.") }
         }
-        return .init(SearchState: "", SearchMessage: "", SearchTurns: 0)
+        return .init(SearchState: "", SearchMessage: "", SearchTurns: 0, GatewayDiscovery: gatewayDiscovery)
     }
     var suppliedFrames: [UInt64] = []
     func demandCamera() { progress.CameraDemand = 1 }
@@ -422,10 +257,10 @@ private actor RotationTestRobot: SiteRobotObserving, SiteRobotTurning, SiteRobot
         }
         return progress
     }
-    func completeSearch() {
+    func completeSearch(frame: String? = nil) {
         progress.SearchState = "complete"
         progress.SearchMessage = "Position matched"
-        progress.Fusion = RobotFusionReport(message: "Position matched", candidates: [.init(X: 1, Z: 2, Yaw: 0, FloorY: 0, RMS: 0.1, Coverage: 0.8)],
+        progress.Fusion = RobotFusionReport(frame: frame, confirmedFrame: frame, message: "Position matched", candidates: [.init(X: 1, Z: 2, Yaw: 0, FloorY: 0, RMS: 0.1, Coverage: 0.8)],
             tracking: .init(independentViews: 2, novelFraction: 0.5, selected: 0, message: ""), Accepted: 80, Rejected: 0,
             waitingForObservations: false, visualUsed: false, observationRevision: observationRevision, requestConfirmation: true)
     }
@@ -565,9 +400,11 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
     let robot = RotationTestRobot(measurements: true, rejectTurns: false)
     let model = SiteRobotMapModel(observationClient: robot, turningClient: robot, searchClient: robot)
     model.serial = "dog"
-    await model.observe(session: 7, site: Site(name: "First room"), modelURL: URL(fileURLWithPath: "/unused"), active: true) {
-        false
-    }
+    let tracked = Site(name: "Office")
+    var selected: UUID?
+    await model.observe(session: 7, site: Site(name: "First room"), modelURL: URL(fileURLWithPath: "/unused"),
+        active: true, robotRoom: { _ in tracked }, selectRoom: { selected = $0 })
+    #expect(selected == tracked.id)
     #expect(await robot.openedFrames.isEmpty)
     #expect(!model.connecting)
     #expect(!model.showRotationPrompt)
@@ -836,7 +673,7 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
             #expect(model.rotationFeedback == .gatheringSurfaces)
             reading.scanReady = true
             model.accept(reading)
-            #expect(model.rotationFeedback.detail == "Comparing Go2's current view with your room.")
+            #expect(model.rotationFeedback.detail == "Checking Go2’s current view against saved room geometry.")
 
             let reason = "Waiting for fresh LiDAR and odometry. LiDAR needs fresh, timestamped Go2 odometry."
             for _ in 0..<100 {
@@ -1205,6 +1042,60 @@ private func withRotationModel(measurements: Bool = true, rejectTurns: Bool = fa
         #expect(await robot.confirmations.count == 2)
         #expect(await robot.searches.count == 1)
         #expect(await robot.turns.isEmpty)
+    }
+}
+
+@MainActor @Test func discoveryFollowsConfirmedRoom() async throws {
+    try await withRotationModel { model, robot in
+        await robot.useGatewayDiscovery()
+        model.startRotationSearch()
+        for _ in 0..<100 {
+            if await robot.searchRequests.count == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let frame = "\(UUID())/\(UUID())"
+        #expect(await robot.searchRequests.first?.ConfirmedFrameAvailable == true)
+        await robot.completeSearch(frame: frame)
+        for _ in 0..<200 {
+            if model.confirmedRoomFrame != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await robot.confirmations.isEmpty)
+        #expect(model.confirmedRoomFrame == frame)
+        #expect(model.candidates.isEmpty)
+        #expect(model.fusionReport == nil)
+    }
+}
+
+@MainActor @Test func confirmedTelemetryOpensItsRoomBeforeRenderingThePose() async throws {
+    try await withRotationModel { model, _ in
+        var reading = try #require(model.reading)
+        reading.roomFrame = "\(UUID())/\(UUID())"
+        reading.aligned = true
+        model.accept(reading)
+        #expect(model.confirmedRoomFrame == reading.roomFrame)
+        #expect(model.reading?.aligned == false)
+        #expect(model.render.position == nil)
+    }
+}
+
+@MainActor @Test func exhaustedGatewayDiscoveryStaysStopped() async throws {
+    try await withRotationModel { model, robot in
+        await robot.useGatewayDiscovery()
+        model.startRotationSearch()
+        for _ in 0..<100 {
+            if await robot.searches.count == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await robot.failSearch("Several room positions still fit.")
+        for _ in 0..<100 {
+            if model.rotationState.canRetry { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await robot.setObservationRevision(2)
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(model.rotationState == .stopped("Several room positions still fit."))
+        #expect(await robot.fusions.isEmpty)
     }
 }
 

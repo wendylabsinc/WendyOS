@@ -27,6 +27,7 @@ typedef struct {
     uint8_t *local_cells;
     size_t local_count, local_width;
     int32_t local_viewpoint_route;
+    char *room_frame;
 } WDSiteRobotState;
 WDUnitreeConnection *WDSiteRobotOpen(uint64_t session, char *serial, char *frame);
 WDSiteRobotState *WDSiteRobotPoll(uint64_t handle);

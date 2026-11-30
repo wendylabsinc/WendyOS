@@ -113,6 +113,7 @@ func WDSiteRobotPoll(handle C.uint64_t) *C.WDSiteRobotState {
 	}
 	if s.Aligned {
 		p.aligned = 1
+		p.room_frame = C.CString(s.Frame)
 	}
 	if s.Moving {
 		p.moving = 1
@@ -188,6 +189,7 @@ func WDSiteRobotStateFree(p *C.WDSiteRobotState) {
 	free(p.status.message)
 	free(p.message)
 	free(p.control_warning)
+	free(p.room_frame)
 	free(p.route)
 	free(p.joints)
 	free(p.hazards)

@@ -397,7 +397,7 @@ func (s *Server) openCommandRobot(ctx context.Context, serial string) (robotCont
 	if s.Conn == nil {
 		return nil, errors.New("robot gateway is unavailable")
 	}
-	robot, err := twinrobot.Open(ctx, s.Conn, serial)
+	robot, err := twinrobot.Open(ctx, s.Conn, serial, s.capture)
 	if err != nil {
 		// Normalize the concrete nil before converting to robotControl. A typed
 		// nil interface otherwise looks non-nil to failed-open cleanup.

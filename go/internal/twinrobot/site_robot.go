@@ -13,9 +13,11 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -77,9 +79,10 @@ type SiteRobotHazard struct {
 }
 
 // Each handle is bound to one authenticated device session and robot serial.
-// UI polling renews a short lease, not motion itself. The agent independently
-// expires MOVE after 500ms if this process or its transport disappears.
+// UI polling renews the operator lease. The gateway independently stops
+// unrenewed velocity commands if this process or its transport disappears.
 type SiteRobot struct {
+	capture                         *twincapture.Recorder
 	geometryCache                   layeredGeometryCache
 	commandFaultSink                func(siteCommandFault)
 	pendingCommandFaults            []siteCommandFault
@@ -165,7 +168,7 @@ func newSiteRobot(ctx context.Context, cancel context.CancelFunc, client pb.Wend
 }
 
 // Open uses the Linux agent's local, entitlement-protected connection.
-func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string) (*SiteRobot, error) {
+func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string, capture *twincapture.Recorder) (*SiteRobot, error) {
 	if !unitree.ValidSerial(serial) {
 		return nil, errors.New("Invalid robot serial")
 	}
@@ -192,6 +195,7 @@ func Open(ctx context.Context, conn grpc.ClientConnInterface, serial string) (*S
 
 	life, cancel := context.WithCancel(ctx)
 	r := newSiteRobot(life, cancel, pb.NewWendyUnitreeRobotServiceClient(conn), serial)
+	r.capture = capture
 	r.prepareDirectMovement(setup)
 	r.observed.ClockOffset = measureRobotClock(life, pb.NewWendyTimeSyncServiceClient(conn))
 	openStream := func() (siteRobotStream, error) {
@@ -292,6 +296,7 @@ func (r *SiteRobot) receiveObservationBatch(stream siteRobotStream) (bool, error
 			return delivered, err
 		}
 		if t := m.GetTopic(); t != nil {
+			r.capture.Input(r.serial, "input/"+t.Topic, t.ReceivedUnixNanos, t, len(t.Data))
 			if !mailbox.push(t) {
 				return delivered, nil
 			}
@@ -304,13 +309,16 @@ func (r *SiteRobot) receiveObservationBatch(stream siteRobotStream) (bool, error
 func (r *SiteRobot) prepareDirectMovement(ctx context.Context) {
 	// Older gateways cancel their move lease even for an unknown command.
 	// Stop explicitly before probing the new configuration command.
-	if _, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: pb.UnitreeCommand_UNITREE_COMMAND_STOP}); err != nil {
+	var header metadata.MD
+	if _, err := r.recordedCommand(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: pb.UnitreeCommand_UNITREE_COMMAND_STOP}, grpc.Header(&header)); err != nil {
 		log.Printf("Go2 STOP failed during observer setup before configuring obstacle avoidance serial=%s: %v", r.serial, err)
 		r.stopUnconfirmed = true
 		r.motionRecoveryAllowed = false
 		return
 	}
-	if _, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial,
+	supported := header.Get(unitree.ShortForwardCapability)
+	r.observed.ShortForwardLease = len(supported) == 1 && supported[0] == "1"
+	if _, err := r.recordedCommand(ctx, &pb.UnitreeCommandRequest{Serial: r.serial,
 		Command: pb.UnitreeCommand_UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE, ObstacleAvoidanceEnabled: false}); err != nil {
 		r.controlWarning = "Could not disable onboard avoidance. Existing controls remain available. The gateway and robot must support the avoidance switch: " + err.Error()
 	}
@@ -333,6 +341,9 @@ func (r *SiteRobot) receiveObservationLocked(topic string, raw []byte, binary bo
 	previousCapture := r.observed.Pose.Captured
 	wasRamp := r.observed.Grid.HasRamp()
 	err := r.observed.Receive(topic, raw, binary, received, now)
+	if err != nil && r.capture != nil {
+		r.capture.Event(r.serial, "observation-rejected", map[string]any{"topic": topic, "received": received, "reason": err.Error()})
+	}
 	if err == nil && topic == sitenav.PoseTopic {
 		r.observeApproachLocked(previousCapture)
 		r.poseHistory = append(r.poseHistory, r.observed.Pose)
@@ -421,6 +432,8 @@ func (r *SiteRobot) receiveVideo() {
 		if len(frame) == 0 {
 			continue
 		}
+		video := message.GetVideo()
+		r.capture.Input(r.serial, "input/camera", video.ReceivedUnixNanos, video, len(frame))
 		if buffer := r.localizationVideo.Load(); buffer != nil {
 			buffer.capture(message.GetVideo())
 		}
@@ -511,6 +524,7 @@ func (r *SiteRobot) run() {
 			if r.moving {
 				r.stepLocked(now)
 			}
+			r.recordControlState()
 			r.mu.Unlock()
 		}
 	}
@@ -551,7 +565,11 @@ func (r *SiteRobot) commandAxes(command pb.UnitreeCommand, forward, lateral, tur
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	_, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: command, Forward: forward, Lateral: lateral, Yaw: turn})
+	wireCommand := command
+	if r.observed.ShortForwardLease && command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && forward > 0 && lateral == 0 && turn == 0 {
+		wireCommand = pb.UnitreeCommand(unitree.CommandShortForward)
+	}
+	_, err := r.recordedCommand(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: wireCommand, Forward: forward, Lateral: lateral, Yaw: turn})
 	if err == nil && command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && turn != 0 {
 		if m := r.turnMeasurement(); m != nil {
 			m.MoveCommands++
@@ -610,6 +628,9 @@ func (r *SiteRobot) stopLocked() error {
 	defer func() {
 		if lookActive && r.lookState == 3 || discoveryActive && r.discoveryState == 3 {
 			r.motionFailure = r.message
+		}
+		if r.capture != nil {
+			r.capture.Event(r.serial, "stop", map[string]any{"sequence": r.commandSequence, "reason": r.message, "unconfirmed": r.stopUnconfirmed})
 		}
 		r.flushCommandFaults()
 	}()
@@ -738,9 +759,7 @@ func (r *SiteRobot) stepLocked(now time.Time) {
 		}
 	}
 	if speed > 0 {
-		// Cover the 500 ms command lease plus braking at 0.5 m/s² and
-		// 5 cm tracking tolerance. Slow approaches need less forward space.
-		horizon := discoveryStoppingDistance(speed)
+		horizon := grid.StoppingDistance(forward, lateral)
 		look := sitenav.Point{X: p.X + math.Cos(travelYaw)*horizon, Y: p.Y + math.Sin(travelYaw)*horizon}
 		if !grid.Sweep(p, look, r.observed.Pose.Yaw) {
 			r.replanLocked(grid, p)
@@ -866,7 +885,18 @@ func (r *SiteRobot) LocalDestination(sequence, epoch uint64, goal sitenav.Point,
 	return r.planRouteLocked(sitenav.Alignment{}, goal, move, false, nil)
 }
 
-func (r *SiteRobot) planRouteLocked(alignment sitenav.Alignment, p sitenav.Point, move, strict bool, height *float64) error {
+func (r *SiteRobot) planRouteLocked(alignment sitenav.Alignment, p sitenav.Point, move, strict bool, height *float64) (result error) {
+	if r.capture != nil {
+		defer func() {
+			event := map[string]any{"sequence": r.commandSequence, "siteTarget": p, "odometryTarget": alignment.ToRobot(p), "move": move, "frame": r.frame}
+			if result != nil {
+				event["reason"] = result.Error()
+			} else {
+				event["route"] = r.preview
+			}
+			r.capture.Event(r.serial, "route", event)
+		}()
+	}
 	if time.Since(r.heartbeat) > 600*time.Millisecond {
 		return ErrOperatorLease
 	}

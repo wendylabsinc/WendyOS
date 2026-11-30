@@ -52,7 +52,7 @@ func escapeDirection(yaw float64, side int) (sitenav.Point, string) {
 
 func (m *discoveryMove) escapeClear(grid sitenav.Grid, pose sitenav.Pose, cells *sitenav.ClearanceCells) bool {
 	axis, _ := escapeDirection(pose.Yaw, m.sidestep)
-	travel := pose.Position.Distance(m.target) + discoveryStoppingDistance(discoveryMoveSpeed(m))
+	travel := pose.Position.Distance(m.target) + grid.StoppingDistance(0, discoveryMoveSpeed(m))
 	end := sitenav.Point{X: pose.Position.X + axis.X*travel, Y: pose.Position.Y + axis.Y*travel}
 	clear, _ := grid.CheckEscapeTranslation(pose.Position, end, pose.Yaw, discoveryMargin, cells, m.escape)
 	return clear

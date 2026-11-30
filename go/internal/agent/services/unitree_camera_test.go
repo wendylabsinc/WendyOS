@@ -62,7 +62,7 @@ func TestUnitreeCameraListUsesPairingAndRetainsIdentity(t *testing.T) {
 		t.Fatalf("Go2 camera: %v", camera)
 	}
 	link.mu.Lock()
-	subscribed := len(link.subscribed)
+	subscribed := len(link.videoSub.topics)
 	link.mu.Unlock()
 	if subscribed != 0 {
 		t.Fatal("listing started video")
@@ -117,8 +117,8 @@ func TestUnitreeCameraStreamPreservesFramesAndReleasesViewer(t *testing.T) {
 			deadline := time.Now().Add(time.Second)
 			for {
 				link.mu.Lock()
-				released := link.cancelled
-				topics := append([]string(nil), link.subscribed...)
+				released := link.videoSub.cancelled
+				topics := append([]string(nil), link.videoSub.topics...)
 				link.mu.Unlock()
 				if released {
 					if len(topics) != 1 || topics[0] != "video" || !link.Connected() || len(link.log()) != 0 {
@@ -161,7 +161,7 @@ func TestUnitreeCameraAccessChecks(t *testing.T) {
 			}
 			link.mu.Lock()
 			defer link.mu.Unlock()
-			if len(link.subscribed) != 0 {
+			if len(link.videoSub.topics) != 0 {
 				t.Fatal("unauthorized viewer subscribed")
 			}
 		})
@@ -196,7 +196,7 @@ func TestUnitreeCameraRefusesUnavailableModesAndMissingRobots(t *testing.T) {
 		t.Fatalf("controls: %v", err)
 	}
 	link.mu.Lock()
-	subscribed := len(link.subscribed)
+	subscribed := len(link.videoSub.topics)
 	link.mu.Unlock()
 	if subscribed != 0 {
 		t.Fatal("invalid request started video")

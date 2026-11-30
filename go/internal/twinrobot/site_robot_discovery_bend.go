@@ -8,14 +8,10 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
-func discoveryStoppingDistance(speed float64) float64 {
-	return math.Abs(speed)*.5 + speed*speed + .05
-}
-
 // The watchdog checks braking room from each measured pose. During planning,
 // sweep that same area through the end of the leg to avoid predictable stops.
 func discoveryArrivalClear(grid sitenav.Grid, start, target sitenav.Point, yaw float64, evidence *sitenav.ClearanceCells) bool {
-	d := discoveryStoppingDistance(discoverySpeed)
+	d := grid.StoppingDistance(discoverySpeed, 0)
 	end := sitenav.Point{X: target.X + d*math.Cos(yaw), Y: target.Y + d*math.Sin(yaw)}
 	clear, _ := grid.CheckTranslationCells(start, end, yaw, discoveryMargin, forwardFloorRequired(sitenav.Departure{Position: start, Yaw: yaw}), evidence)
 	return clear

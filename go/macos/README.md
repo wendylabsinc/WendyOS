@@ -1001,14 +1001,10 @@ still requires hardware verification.
 
 On macOS or iOS, connect to the Go2's gateway, open **Site Model**, and use the **Go2
 Command** panel. The gateway must have a connected Go2 pairing owned by the
-current account. On Mac, Site Model opens Go2’s confirmed or estimated room, falling
-back to the last room it mapped. It asks to start discovery when its position is unknown.
+current account.
 The panel includes the original Unitree Go2 meshes, also used by the warehouse demo, with the license and upstream revision in `Resources/Go2`.
 
-Once a fresh scan arrives, the app searches the room mesh for matching position
-and heading candidates. It previews a suggestion only when the best fit is
-separated from competing positions and headings. A translucent Go2 and orange
-ring preview the suggestion; use **Confirm position** after checking it.
+Start discovery to check the gateway’s saved room maps. When the Digital Twin confirms Go2’s position and heading, Site Model opens that room.
 The displayed percentage is weighted surface agreement, not probability of correctness.
 A fit that loses independent wall directions when one plane is removed needs a
 verified camera match or corroboration from another viewpoint. Corroboration
@@ -1016,10 +1012,7 @@ requires new architectural samples in two directions; replayed accumulated scans
 and new samples from only one plane do not count. Saved visual and LiDAR
 references in possible door swing regions are excluded from localization because
 the scanned door position can change. Live door obstacles still block navigation.
-Weak fits are labeled and still require operator verification. Suggestions expire
-after 30 seconds or robot motion; confirmation cannot command movement. Passive
-matching continues while the view is open. **Place Manually** remains available for unsupported geometry
-or a poor scan. Select the robot and click a floor destination
+If several positions still fit when discovery ends, choose **Try again** or **Place Manually**. Select the robot and click a floor destination
 to preview the route; **Move here** or a right-click sends the order. **Escape**
 or **Stop** cancels it. A green selection ring, destination rings and route show
 the current order. Live joint telemetry articulates the model. The separate
@@ -1211,10 +1204,9 @@ clear floor, and Unitree's accumulated map can retain old obstacles.
 Attachments beyond the
 standard body dimensions require a larger envelope. The planner
 retains arrival heading at each search node and checks the actual odometry
-heading during movement. Translation and rotation are separate, walking is
-commanded at 0.55 m/s without tapering below the physical walking minimum. The forward stopping check
-covers the command lease, a 0.5 m/s² braking assumption and 5 cm tracking tolerance.
-These assumptions still need physical verification. Destinations are limited to 8 m, routes to
+heading during movement. Go2 walks forward at 0.65 m/s. The stopping check reserves
+64 cm on gateways supporting the 250 ms forward command timeout and 80 cm on older gateways.
+Both estimates assume 0.5 m/s² braking and include 5 cm tracking tolerance. Actual stopping distances need physical verification. Destinations are limited to 8 m, routes to
 12 m, and each order to 30 seconds. A robot must already be upright; this UI
 does not change its posture or motion mode.
 
@@ -1228,8 +1220,7 @@ on a later control tick only after telemetry and UI freshness pass again. The
 original 30-second deadline and floor policy remain in effect. If a passage
 closes, Go2 can wait for one fresh scan and retry before ending the map order.
 The controller also stops on stale observations, lost UI activity and failed
-commands. The agent separately expires MOVE after
-500 ms. Tests cover synthetic closed-loop arrival, obstacle/unknown-floor
+commands. Tests cover synthetic closed-loop arrival, obstacle/unknown-floor
 rejection, source timestamps, command ordering, failed Stop, and lost leases;
 they do not establish physical navigation performance.
 

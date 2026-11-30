@@ -4,7 +4,6 @@ import (
 	"errors"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
 	"net/http"
-	"runtime"
 	"time"
 )
 
@@ -18,7 +17,7 @@ func (b *Backend) OpenSiteRobot(session uint64, serial, frame string) (*SiteRobo
 		return nil, err
 	}
 	r := &twinrobot.Remote{URL: endpoint, Client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}}
-	reply, err := r.Call(twinrobot.Request{Operation: "open", Serial: serial, Frame: frame, PreserveRoomAlignment: runtime.GOOS == "darwin"})
+	reply, err := r.Call(twinrobot.Request{Operation: "open", Serial: serial, Frame: frame, PreserveRoomAlignment: true})
 	if err != nil {
 		return nil, err
 	}

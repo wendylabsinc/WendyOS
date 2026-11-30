@@ -53,6 +53,7 @@ type Observations struct {
 	CloudAt                time.Time
 	CloudCapture           float64
 	CloudReceived          time.Time
+	ShortForwardLease      bool
 	AllowArrivalTime       bool
 	UsingArrivalTime       bool
 	TimingUnavailable      bool
@@ -75,6 +76,7 @@ func (o *Observations) setGrid(g Grid) {
 	if !maps.Equal(o.Grid.Floor, g.Floor) || !maps.Equal(o.Grid.Obstacles, g.Obstacles) {
 		o.gridRevision++
 	}
+	g.shortForwardLease = o.ShortForwardLease
 	o.Grid = g
 	o.roomFloor.observe(g)
 	o.roomGrid = o.roomFloor.planningGrid(g, o.Pose.Position)

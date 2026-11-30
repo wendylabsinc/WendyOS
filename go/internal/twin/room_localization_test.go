@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,93 @@ func TestViewerRoomLocalization(t *testing.T) {
 	}
 }
 
+type viewerRoomRobot struct {
+	*searchRobot
+	winner, confirmed string
+	frames            chan []string
+}
+
+func (r *viewerRoomRobot) ConfirmLocalization(_, _ uint64, frame string, _ int) error {
+	r.confirmed = frame
+	return nil
+}
+
+func (r *viewerRoomRobot) Status() twinrobot.SiteRobotSnapshot {
+	state := r.searchRobot.Status()
+	state.Frame, state.Aligned = r.confirmed, r.confirmed != ""
+	return state
+}
+
+func (r *viewerRoomRobot) FuseLocalization(_ uint64, input twinrobot.SiteFusionRequest) (twinrobot.SiteFusionReport, error) {
+	frames := input.Frames()
+	r.frames <- frames
+	frame := input.Frame
+	if input.ContainsFrame(r.winner) {
+		frame = r.winner
+	}
+	return twinrobot.SiteFusionReport{
+		Frame: frame, Candidates: []twinrobot.SiteRobotCandidate{{X: 2}},
+		Tracking: sitenav.TrackingResult{Fits: []sitenav.RegistrationFit{{Valid: true}}},
+	}, nil
+}
+
+func TestViewerSearchIncludesOtherSavedRoom(t *testing.T) {
+	s, _, frame := cameraTestServer(t)
+	if err := s.Store.SaveLocalizationGeometry(localizationGeometryFixture(frame)); err != nil {
+		t.Fatal(err)
+	}
+	other := saveLocalizeTestRoom(t, s.Store, "Office", true)
+	saveLocalizeTestRoom(t, s.Store, "Unmapped", false)
+	otherFrame := other.Site.ID + "/" + other.Site.ModelRevision
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	robot := &viewerRoomRobot{searchRobot: &searchRobot{ready: true}, frames: make(chan []string, 1), winner: otherFrame}
+	s.robots["operator"] = &robotSession{robot: robot, serial: "test"}
+	client := twinrobot.Remote{Handle: "operator", URL: server.URL + "/", Client: server.Client()}
+	for i, all := range []bool{false, true} {
+		seq := uint64(i + 1)
+		_, err := client.Call(twinrobot.Request{Operation: "search-room", Frame: frame, ConfirmedFrameAvailable: all, Sequence: seq})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{frame}
+		if all {
+			want = append(want, otherFrame)
+		}
+		select {
+		case frames := <-robot.frames:
+			slices.Sort(want)
+			slices.Sort(frames)
+			if !slices.Equal(frames, want) {
+				t.Fatalf("matching %v, want %v", frames, want)
+			}
+		case <-time.After(time.Second * 3):
+			t.Fatal("search did not match")
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			result, err := client.Call(twinrobot.Request{Operation: "search-poll", MatchSequence: seq})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.SearchState == "complete" {
+				var report twinrobot.SiteFusionReport
+				if err := json.Unmarshal(result.Fusion, &report); err != nil {
+					t.Fatal(err)
+				}
+				if all && (report.ConfirmedFrame != otherFrame || report.RequestConfirmation || len(report.Candidates) != 0) || !all && (!report.RequestConfirmation || report.Frame != frame || report.ConfirmedFrame != "") {
+					t.Fatalf("unexpected confirmation for %q", report.Frame)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("search did not finish")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}
+
 func TestRoomCameraLensSelection(t *testing.T) {
 	sample := twinrobot.RoomCameraSample{Frame: twinvision.Frame{Width: 1280, Height: 720, Codec: "H.264"}}
 	lens, provenance, err := roomCameraLens(&sample)
@@ -182,5 +270,29 @@ func TestRoomCameraLensSelection(t *testing.T) {
 	sample.MeasuredLens[0] = -1
 	if _, _, err := roomCameraLens(&sample); err == nil {
 		t.Fatal("invalid measurement replaced with an estimate")
+	}
+}
+
+func TestNativeGo2LensSharedAcrossSearches(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := twinrobot.NativeGo2Lens{MeasuredAt: 2, Values: go2PresetLens}
+	latest.Values[0] = 800
+	stale := twinrobot.NativeGo2Lens{MeasuredAt: 1, Values: go2PresetLens}
+	for _, upload := range []*twinrobot.NativeGo2Lens{&latest, &stale, nil} {
+		lens, source, err := store.nativeGo2Lens("dog", upload)
+		if err != nil || lens != latest.Values || source != 1 {
+			t.Fatalf("measured calibration: %v, %d, %v", lens, source, err)
+		}
+	}
+	lens, source, err := store.nativeGo2Lens("other", nil)
+	if err != nil || source != 2 || lens != go2PresetLens {
+		t.Fatal("preset lost for another robot")
+	}
+	latest.Values[0] = -1
+	if _, _, err := store.nativeGo2Lens("dog", &latest); err == nil {
+		t.Fatal("accepted invalid intrinsics")
 	}
 }

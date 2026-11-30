@@ -498,7 +498,7 @@ private actor CachedRoomServer {
 }
 
 #if os(macOS)
-@Test func robotRoomPrefersLiveFrameThenSuggestionThenLastMappedRoom() async throws {
+@Test func robotRoomFollowsConfirmedFrame() async throws {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: base) }
     let office = Site(name: "Office"), hall = Site(name: "Hall")
@@ -506,12 +506,12 @@ private actor CachedRoomServer {
     let hallServer = CachedRoomServer(site: hall, sources: ["go2:dog": 100])
     let endpoint = URL(string: "http://127.0.0.1/")!
     let frame = "\(office.id)/\(office.modelRevision)".lowercased()
-    for (snapshot, expected, aligned) in [
-        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(frame)"}"#, office.id, true),
-        (#"{"Aligned":false,"Disconnected":false,"Frame":"","SuggestedFrame":"\#(frame)"}"#, office.id, false),
-        (#"{"Aligned":true,"Disconnected":true,"Frame":"\#(frame)"}"#, hall.id, false),
-        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(office.id)/\#(UUID())"}"#, hall.id, false),
-        ("", hall.id, false)
+    for (snapshot, expected) in [
+        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(frame)"}"#, Optional(office.id)),
+        (#"{"Aligned":false,"Disconnected":false,"Frame":"","SuggestedFrame":"\#(frame)"}"#, nil),
+        (#"{"Aligned":true,"Disconnected":true,"Frame":"\#(frame)"}"#, nil),
+        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(office.id)/\#(UUID())"}"#, nil),
+        ("", nil)
     ] {
         let store = SiteStore(directory: base, endpoint: endpoint) { request in
             let url = try #require(request.url)
@@ -526,8 +526,7 @@ private actor CachedRoomServer {
         }
         let rooms = try await [store.load(id: office.id), store.load(id: hall.id)]
         let preference = try await store.robotRoom(serial: "dog", among: rooms)
-        #expect(preference?.site.id == expected)
-        #expect(preference?.aligned == aligned)
+        #expect(preference?.id == expected)
     }
 }
 

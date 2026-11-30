@@ -1,8 +1,11 @@
 package twinrobot
 
 import (
+	"context"
 	"encoding/json"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"google.golang.org/grpc"
 	"math"
 	"os"
 	"path/filepath"
@@ -165,4 +168,36 @@ func (r *SiteRobot) recordNavigationEvidence(now time.Time) {
 	if os.WriteFile(path+".tmp", data, 0600) == nil {
 		_ = os.Rename(path+".tmp", path)
 	}
+}
+
+func (r *SiteRobot) recordedCommand(ctx context.Context, req *pb.UnitreeCommandRequest, opts ...grpc.CallOption) (*pb.UnitreeCommandResponse, error) {
+	start := time.Now()
+	response, err := r.client.Command(ctx, req, opts...)
+	if r.capture != nil {
+		result := "acknowledged"
+		if err != nil {
+			result = err.Error()
+		}
+		r.capture.Event(r.serial, "command", map[string]any{
+			"sentAt": start, "command": req.Command.String(), "commandId": int32(req.Command),
+			"forward": req.Forward, "lateral": req.Lateral, "yaw": req.Yaw,
+			"obstacleAvoidanceEnabled": req.ObstacleAvoidanceEnabled, "result": result,
+		})
+	}
+	return response, err
+}
+
+// Sample after the watchdog step, without polling or renewing an operator lease.
+func (r *SiteRobot) recordControlState() {
+	if r.capture == nil {
+		return
+	}
+	r.capture.Event(r.serial, "state", map[string]any{
+		"position": r.observed.Pose.Position, "yaw": r.observed.Pose.Yaw,
+		"poseCaptured": r.observed.Pose.Captured, "scanReceived": r.observed.CloudReceived,
+		"moving": r.moving, "message": r.message, "sequence": r.commandSequence,
+		"frame": r.frame, "poseEpoch": r.poseEpoch,
+		"lookState": r.lookState, "discoveryState": r.discoveryState,
+		"coalescedClouds": r.coalescedCloudObservations, "coalescedJoints": r.coalescedJointObservations,
+	})
 }

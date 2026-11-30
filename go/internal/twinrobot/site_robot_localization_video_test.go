@@ -44,3 +44,29 @@ func TestBufferedLocalizationWithBlockedFloor(t *testing.T) {
 		t.Fatal("retained a frame or issued a motion command")
 	}
 }
+
+func TestViewerCameraPairsNativeVideoWithoutRenewingControl(t *testing.T) {
+	r, commands := readySiteRobot()
+	camera, release := r.BeginViewerCamera()
+	defer release()
+	lease := r.heartbeat
+	now := time.Now()
+	key := []byte{0, 0, 1, 0x65, 0x80}
+	r.localizationVideo.Load().capture(&pb.UnitreeVideoFrame{Annexb: key, ReceivedUnixNanos: now.UnixNano()})
+	data, view := camera.BufferedLocalizationFrame(now.Add(-time.Second))
+	if !bytes.Equal(data, key) || view == nil || camera.CheckSearchCameraView(view) != nil {
+		t.Fatal("native camera evidence unavailable")
+	}
+	camera.Status()
+	if !r.heartbeat.Equal(lease) || len(commands.commands) != 0 {
+		t.Fatal("camera read changed operator control")
+	}
+	r.commandSequence++
+	if camera.CheckSearchCameraView(view) == nil {
+		t.Fatal("accepted a frame from a superseded command")
+	}
+	r.moving = true
+	if _, view := camera.BufferedLocalizationFrame(now.Add(-time.Second)); view != nil {
+		t.Fatal("paired a frame while moving")
+	}
+}

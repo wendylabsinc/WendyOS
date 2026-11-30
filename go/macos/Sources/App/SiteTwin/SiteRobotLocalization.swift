@@ -24,13 +24,30 @@ struct RobotFusionRequest: Encodable, Sendable {
     var chairs: [RobotChairVolume]
 }
 
+extension SiteCameraLens {
+    var localizationIntrinsics: [Double] {
+        [fx, fy, cx, cy] + (distortion.isEmpty ? Array(repeating: 0, count: 5) : distortion)
+    }
+}
+
+struct RobotNativeLens: Encodable, Sendable {
+    var MeasuredAt: Double
+    var Values: [Double]
+    init(_ profile: RobotLensProfile) {
+        MeasuredAt = profile.measuredAt.timeIntervalSince1970
+        Values = profile.lens.localizationIntrinsics
+    }
+}
+
 struct RobotRoomLocalization: Encodable, Sendable {
     var Operation: String
     var Sequence: UInt64
     var Frame: String
     var Explore: Bool
+    var ConfirmedFrameAvailable = true
     var ChairGeometryAvailable = true
     var CameraAvailable: Bool
+    var NativeLens: RobotNativeLens?
     var Fusion: RobotFusionRequest?
     var ExcludedLandmarks: [Int]?
 }
@@ -49,6 +66,8 @@ struct RobotFusionReport: Decodable, Sendable {
         var selected: Int
         var message: String
     }
+    var frame: String?
+    var confirmedFrame: String?
     var message: String
     var candidates: [Candidate]?
     var tracking: Tracking
@@ -179,28 +198,6 @@ struct RobotLocalizationDiagnostics: View {
     }
 }
 
-// Offer once per observation session. A failed match can offer immediately;
-// sparse scans get time to arrive before suggesting a new viewpoint.
-struct RobotRotationOffer {
-    private(set) var offered = false
-    private var waitingSince: Date?
-
-    mutating func shouldPresent(eligible: Bool, scanReady: Bool, failedMatch: Bool = false, now: Date) -> Bool {
-        guard eligible, !offered else { waitingSince = nil; return false }
-        if failedMatch {
-            offered = true
-            return true
-        }
-        guard !scanReady else { waitingSince = nil; return false }
-        if waitingSince == nil { waitingSince = now }
-        guard let waitingSince, now.timeIntervalSince(waitingSince) >= 5 else { return false }
-        offered = true
-        return true
-    }
-
-    mutating func dismiss() { offered = true; waitingSince = nil }
-}
-
 enum RobotRotationState: Equatable {
     case idle, waitingForMeasurements(String), waitingForClearView(String), observingAfterStop(String)
     case gatheringSurfaces, checking(Int), turning(Int), matching(Int), advancing(Int), settling(Int)
@@ -215,7 +212,7 @@ enum RobotRotationState: Equatable {
         case .gatheringSurfaces: "Gathering LiDAR data"
         case .checking: "Checking space to turn"
         case .turning: "Looking around"
-        case .matching: "Finding Go2 in the room"
+        case .matching: "Finding Go2"
         case .advancing: "Moving to a new viewpoint"
         case .settling: "Gathering fresh observations"
         case .stopped: "Discovery stopped"
@@ -231,8 +228,8 @@ enum RobotRotationState: Equatable {
         case .waitingForClearView(let reason): reason.isEmpty ? "Checking fresh LiDAR and floor coverage." : reason
         case .checking(let turn): "Checking clearance for turn \(turn) of 6."
         case .turning(let turn): "Turn \(turn) of 6. Keep Go2 in sight and its turning area clear."
-        case .matching(0): "Comparing Go2's current view with your room."
-        case .matching(let turn): "Comparing the view after turn \(turn) of 6 with your room."
+        case .matching(0): "Checking Go2’s current view against saved room geometry."
+        case .matching(let turn): "Checking the view after turn \(turn) against saved room geometry."
         case .advancing(let move): "Viewpoint move \(move) of 3. Go2 chooses a clear nearby viewpoint, turning as needed."
         case .settling(let move): "Stopped after viewpoint move \(move) of 3. Waiting for fresh LiDAR before matching."
         case .stopped(let reason): reason
@@ -240,38 +237,4 @@ enum RobotRotationState: Equatable {
     }
 
     var canRetry: Bool { if case .stopped = self { true } else { false } }
-}
-
-// Only accepting the rotation prompt arms movement. Passive observations never do.
-struct RobotPositionSearch {
-    enum Outcome { case exhausted, timedOut }
-    private(set) var outcome: Outcome?
-    private(set) var active = false
-    private(set) var remainingTurns = 0
-    private(set) var direction: Int32 = 0
-    private var deadline = Date.distantPast
-    mutating func start(now: Date) { active = true; outcome = nil; remainingTurns = 6; direction = 0; deadline = now.addingTimeInterval(300) }
-    mutating func resumeAfterCalibration(now: Date) { if active { deadline = now.addingTimeInterval(300) } }
-    mutating func shouldRetryLocalization(pose: Bool, scanReady: Bool, measurementsReady: Bool, aligned: Bool,
-                                         rematchAfterLook: Bool, attempts: Int, now: Date,
-                                         calibrating: Bool = false) -> Bool {
-        guard !calibrating else { return false }
-        if active && now >= deadline { finish(.timedOut) }
-        if outcome != nil || !measurementsReady { return false }
-        // An explicit search must be able to acquire another view when room
-        // landmarks are sparse. The backend still checks sensor freshness and
-        // the entire turning footprint before allowing any motion.
-        if active { return pose }
-        return scanReady && (!aligned || rematchAfterLook) && attempts < 3
-    }
-    mutating func takeTurn(now: Date) -> Bool {
-        guard active else { return false }
-        guard now < deadline else { finish(.timedOut); return false }
-        guard remainingTurns > 0 else { finish(.exhausted); return false }
-        remainingTurns -= 1
-        return true
-    }
-    mutating func recordDirection(_ value: Int32) { if active && direction == 0 && (value == 1 || value == -1) { direction = value } }
-    mutating func cancel() { active = false; outcome = nil; remainingTurns = 0; direction = 0 }
-    private mutating func finish(_ outcome: Outcome) { active = false; self.outcome = outcome }
 }
