@@ -7,9 +7,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
-from pty_driver import Terminal
+from pty_driver import Terminal, group_exists
 
 
 class TerminalControls(unittest.TestCase):
@@ -20,6 +21,8 @@ class TerminalControls(unittest.TestCase):
     def assert_reaped(self, terminal):
         receipt = json.loads(terminal.receipt.read_text())
         self.assertTrue(receipt["reaped"])
+        self.assertTrue(receipt["groupGone"])
+        self.assertFalse(group_exists(terminal.pid))
         with self.assertRaises(ProcessLookupError):
             os.kill(terminal.pid, 0)
         return receipt
@@ -79,6 +82,7 @@ class TerminalControls(unittest.TestCase):
                 self.assertIn(b"PTY driver received signal", error)
                 data = json.loads(receipt.read_text())
                 self.assertTrue(data["reaped"])
+                self.assertTrue(data["groupGone"])
                 self.assertFalse(data["timedOut"])
                 with self.assertRaises(ProcessLookupError):
                     os.kill(data["pid"], 0)
@@ -88,6 +92,105 @@ class TerminalControls(unittest.TestCase):
                 driver.wait(timeout=3)
                 driver.stdout.close()
                 driver.stderr.close()
+
+    def test_success_requires_exit_and_files_without_a_final_banner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = "import pathlib; pathlib.Path('created').write_text('complete')"
+            terminal = self.terminal(directory, source)
+            try:
+                time.sleep(0.1)
+                terminal.finish()
+                self.assertEqual(terminal.exit, 0)
+                self.assertEqual((pathlib.Path(directory) / "created").read_text(), "complete")
+            finally:
+                terminal.close()
+            self.assert_reaped(terminal)
+
+    def test_terminal_queries_receive_immediate_replies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = r"""import os, tty, time
+tty.setraw(0)
+os.write(1, b'\x1b]11;')
+time.sleep(0.01)
+os.write(1, b'?\x07\x1b[6n')
+expected = b'\x1b]11;rgb:0000/0000/0000\x07\x1b[1;1R'
+received = b''
+while len(received) < len(expected): received += os.read(0, 100)
+assert received == expected, repr(received)
+print('queries answered', flush=True)
+"""
+            terminal = self.terminal(directory, source)
+            try:
+                terminal.expect("queries answered", seconds=2)
+                terminal.finish()
+            finally:
+                terminal.close()
+            self.assertEqual(self.assert_reaped(terminal)["exit"], 0)
+
+    def test_descendants_are_removed_after_success_and_cancellation(self):
+        for event in ("success", "cancel"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as directory:
+                source = """import os, pathlib, signal, sys, time
+pid = os.fork()
+if pid == 0:
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pathlib.Path('descendant').write_text(str(os.getpid()))
+    time.sleep(120)
+    os._exit(0)
+while not pathlib.Path('descendant').exists(): time.sleep(0.005)
+print('ready', flush=True)
+if sys.argv[1] == 'cancel': time.sleep(120)
+"""
+                terminal = Terminal([sys.executable, "-u", "-c", source, event], directory,
+                                    pathlib.Path(directory) / "receipt.json")
+                descendant = None
+                try:
+                    terminal.expect("ready")
+                    descendant = int((pathlib.Path(directory) / "descendant").read_text())
+                    if event == "success":
+                        terminal.finish()
+                    terminal.close()
+                    receipt = self.assert_reaped(terminal)
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(descendant, 0)
+                    print(json.dumps({"control": event, "descendantGone": descendant, "receipt": receipt}))
+                finally:
+                    # Keep a broken control from leaving its deliberately stubborn child.
+                    if descendant is not None:
+                        try:
+                            os.kill(descendant, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
+    def test_config_backup_is_private_and_never_printed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = pathlib.Path(directory)
+            work = home / "work"
+            work.mkdir()
+            config = home / ".wendy/config.json"
+            config.parent.mkdir()
+            original = b'{"private_test_value":"synthetic-private-config"}\n'
+            config.write_bytes(original)
+            config.chmod(0o640)
+            driver = pathlib.Path(__file__).with_name("pty_driver.py").resolve()
+            env = {**os.environ, "HOME": str(home)}
+            def call(*args):
+                return subprocess.run([sys.executable, "-I", str(driver), *args],
+                                      cwd=work, env=env, capture_output=True, check=True, timeout=5)
+            try:
+                result = call("prepare", "init")
+                state = (work / "authoring-state.json").read_bytes()
+                self.assertNotIn(b"synthetic-private-config", result.stdout + state)
+                backup = pathlib.Path(json.loads(state)["root"]) / "config.backup"
+                self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(backup.read_bytes(), original)
+            finally:
+                result = call("cleanup")
+                self.assertNotIn(b"synthetic-private-config", result.stdout)
+            self.assertEqual(config.read_bytes(), original)
+            self.assertEqual(config.stat().st_mode & 0o777, 0o640)
+            self.assertFalse((work / "authoring-state.json").exists())
 
 
 if __name__ == "__main__":

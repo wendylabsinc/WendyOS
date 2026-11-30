@@ -11,7 +11,7 @@ struct `'wendy project'` {
      that service, retaining its dependency, the database service, source files,
      and manifest permissions. Fresh inspection and validation see the saved data.
      */
-    @Test(.enabled(if: WendyE2EMachine.cli.os != .windows, "Requires a POSIX PTY"))
+    @Test(.enabled(if: ProjectAuthoringFixture.supported, ProjectAuthoringFixture.prerequisite))
     func `discards then reviews and saves a service capability interactively`() async throws {
         try await ProjectAuthoringFixture.scenario(kind: "services").run(authenticated: false) {
             cli,
@@ -58,12 +58,16 @@ struct `'wendy project'` {
             let saved = try await ProjectAuthoringFixture.observe(cli, root: state.root)
             #expect(saved["manifest"] as? NSDictionary == expected as NSDictionary)
             #expect(saved["mode"] as? Int == 0o640)
-            var filesBefore = try #require(before["files"] as? [String: String])
-            var filesAfter = try #require(saved["files"] as? [String: String])
+            var filesBefore = try #require(before["files"] as? [String: Any])
+            var filesAfter = try #require(saved["files"] as? [String: Any])
             filesBefore.removeValue(forKey: "wendy.json")
             filesAfter.removeValue(forKey: "wendy.json")
-            #expect(filesAfter == filesBefore)
-            #expect(filesAfter.count == 4)
+            #expect(filesAfter as NSDictionary == filesBefore as NSDictionary)
+            #expect(
+                Set(filesAfter.keys) == [
+                    "api", "api/Dockerfile", "api/main.py", "db", "db/Dockerfile", "db/main.py",
+                ]
+            )
             try await ProjectAuthoringFixture.inspectInFreshProcesses(
                 cli,
                 root: state.root,

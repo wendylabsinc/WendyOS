@@ -4,6 +4,13 @@ import WendyE2ETesting
 
 /// Input support for one local user journey; all CLI execution stays in a scenario.
 enum ProjectAuthoringFixture {
+    static var supported: Bool {
+        WendyE2EMachine.cli.isLocal && WendyE2EMachine.cli.os != .windows
+            && WendyE2EEnvironment.isolation == .perTest
+    }
+
+    static let prerequisite: Comment = "Requires a local POSIX CLI and --isolation per-test"
+
     struct Step: Sendable {
         let expected: [String]
         let input: String?
@@ -22,8 +29,8 @@ enum ProjectAuthoringFixture {
     static func scenario(kind: String) -> CLIAndAgentScenario {
         CLIAndAgentScenario(
             before: { cli, _ in
-                try #require(cli.machine.isLocal && cli.machine.os != .windows)
-                try #require(WendyE2EEnvironment.isolation == .perTest)
+                try #require(supported, "\(prerequisite)")
+                if kind == "init" { try await FirstAppFixture.requirePythonScaffoldTools(cli) }
                 try await cli.sh("python3 -I \(LocalCLIAssertions.quote(script)) prepare \(kind)")
             },
             after: { cli, _ in
@@ -65,10 +72,14 @@ enum ProjectAuthoringFixture {
             try await LocalCLIAssertions.read(cli, path: root + "/\(name).process.json")
         )
         #expect(receipt["reaped"] as? Bool == true)
+        #expect(receipt["groupGone"] as? Bool == true)
         #expect(receipt["timedOut"] as? Bool == false)
         #expect(receipt["exit"] as? Int == 0)
         #expect(receipt["steps"] as? Int == steps.filter { $0.input != nil }.count)
-        try #require(result.status.isSuccess, "PTY failed: \(result.stderr)\n\(result.stdout)")
+        try #require(
+            result.status.isSuccess,
+            "PTY driver failed; inspect the recorded terminal output and receipt"
+        )
         return result.stdout
     }
 

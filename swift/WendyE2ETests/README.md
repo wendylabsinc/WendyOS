@@ -69,10 +69,13 @@ bash Scripts/E2ETest.sh --no-managed-agent --output-dir /path/to/evidence \
   --filter "discards then reviews and saves a service capability interactively"
 ```
 
-They use isolated per-test homes and scenario-owned setup/cleanup. The editor
+They require a local POSIX CLI and per-test isolation; other transport/isolation
+modes skip before scenario setup. The wizard also requires Python 3.11+ for
+parsed package metadata and checks it before any fixture writes. They use
+isolated per-test homes and scenario-owned setup/cleanup. The editor
 copies the existing two-service Python fixture and verifies manifest bytes,
-service scope, source files, and permissions in fresh CLI processes. The init
-flow supplies the target explicitly and chooses the remaining options through
+service scope, source bytes, file types, and permissions in fresh CLI processes.
+The init flow supplies the target explicitly and chooses the remaining options through
 the real wizard; it uses the manual scaffold without fetching a template catalog.
 Neither spec requires auth, a device, or a running Agent.
 
@@ -81,7 +84,12 @@ The session's capture-only PTY method has no interactive input callback.
 with a 44-by-140 terminal, eight-second prompt bounds, and a forty-second child
 deadline. It retains the scenario environment (including coverage), records the
 actual exit, and terminates/reaps its own child on failure or cancellation.
-Scenario teardown verifies those receipts and removes its unique project tree.
+It answers the CLI's background-color/cursor queries as they arrive. Completion
+requires the actual exit and generated files, without a final output-banner wait.
+Cleanup terminates the owned process group on every path, escalates to KILL within
+two seconds, and requires both leader reaping and group disappearance. Scenario
+teardown verifies those receipts and removes its unique project tree. Prior sandbox
+config bytes stay in a private backup; recorded state contains only mode/hash metadata.
 Its process controls run independently of product behavior with
 `python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
 

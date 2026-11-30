@@ -14,6 +14,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -23,6 +24,7 @@ import uuid
 
 STATE = pathlib.Path("authoring-state.json")
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+QUERIES = re.compile(rb"\x1b\]11;\?(?:\x07|\x1b\\)|\x1b\[6n")
 
 
 def write_json(path, value):
@@ -39,17 +41,27 @@ def birth(pid):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def group_exists(pid):
+    try:
+        os.killpg(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
 class Terminal:
     def __init__(self, argv, cwd, receipt, timeout=40):
         self.receipt = pathlib.Path(receipt)
         self.deadline = time.monotonic() + timeout
         self.started = time.monotonic()
         self.output = bytearray()
+        self.query_tail = b""
         self.cursor = 0
         self.exit = None
         self.timed_out = False
         self.steps = 0
         self.identity = None
+        self.group_gone = False
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 44, 140, 0, 0))
         try:
@@ -89,6 +101,7 @@ class Terminal:
     def save(self):
         write_json(self.receipt, {"pid": self.pid, "birth": self.identity,
                    "exit": self.exit, "reaped": self.exit is not None,
+                   "groupGone": self.group_gone,
                    "timedOut": self.timed_out, "steps": self.steps,
                    "elapsed": round(time.monotonic() - self.started, 3)})
 
@@ -108,6 +121,18 @@ class Terminal:
                     raise
                 chunk = b""
             self.output.extend(chunk)
+            if not chunk and seconds:
+                time.sleep(min(seconds, 0.01))
+            # Answer only the terminal capabilities the actual CLI requests.
+            # Queries can straddle reads; never wait for a UI timeout to reply.
+            self.query_tail += chunk
+            consumed = 0
+            for query in QUERIES.finditer(self.query_tail):
+                reply = (b"\x1b[1;1R" if query[0] == b"\x1b[6n"
+                         else b"\x1b]11;rgb:0000/0000/0000\x07")
+                os.write(self.master, reply)
+                consumed = query.end()
+            self.query_tail = self.query_tail[consumed:][-32:]
             sys.stdout.buffer.write(chunk)
             sys.stdout.buffer.flush()
             if len(self.output) > 2 * 1024 * 1024:
@@ -125,6 +150,12 @@ class Terminal:
                 self.cursor = len(self.output)
                 return
             if self.poll() is not None:
+                # A leader can exit with readable bytes still in the PTY.
+                self.drain()
+                visible = ANSI.sub(b"", bytes(self.output[self.cursor:])).decode("utf-8", "replace")
+                if all(token in visible for token in tokens):
+                    self.cursor = len(self.output)
+                    return
                 raise RuntimeError(f"CLI exited {self.exit} before prompt {expected!r}")
             if time.monotonic() >= deadline:
                 self.timed_out = True
@@ -141,7 +172,14 @@ class Terminal:
                 self.timed_out = True
                 raise TimeoutError("PTY deadline waiting for actual CLI exit")
             self.read()
-        self.read(0)
+        self.drain()
+
+    def drain(self):
+        while select.select([self.master], [], [], 0)[0]:
+            size = len(self.output)
+            self.read(0)
+            if len(self.output) == size:  # EOF/EIO is permanently readable.
+                break
 
     def close(self):
         def stop(signum):
@@ -152,18 +190,21 @@ class Terminal:
                 if self.poll() is None:
                     os.kill(self.pid, signum)
         try:
-            if self.poll() is None:
+            if self.poll() is None or group_exists(self.pid):
                 stop(signal.SIGTERM)
                 deadline = time.monotonic() + 2
-                while self.poll() is None and time.monotonic() < deadline:
-                    self.read()
-                if self.poll() is None:
+                while (self.poll() is None or group_exists(self.pid)) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if self.poll() is None or group_exists(self.pid):
                     stop(signal.SIGKILL)
                     deadline = time.monotonic() + 2
-                    while self.poll() is None and time.monotonic() < deadline:
-                        self.read()
+                    while (self.poll() is None or group_exists(self.pid)) and time.monotonic() < deadline:
+                        time.sleep(0.02)
             if self.exit is None:
                 raise RuntimeError(f"PTY child {self.pid} could not be reaped")
+            self.group_gone = not group_exists(self.pid)
+            if not self.group_gone:
+                raise RuntimeError(f"PTY process group {self.pid} survived cleanup")
         finally:
             os.close(self.master)
             self.save()
@@ -187,10 +228,15 @@ def drive(plan_path):
         if terminal.exit != 0:
             raise RuntimeError(f"CLI exited {terminal.exit}, expected 0")
     finally:
-        if terminal is not None:
-            terminal.close()
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
+        # A second cancellation must not interrupt bounded process-group cleanup.
+        for signum in previous:
+            signal.signal(signum, signal.SIG_IGN)
+        try:
+            if terminal is not None:
+                terminal.close()
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
     print("\nPTY_RESULT " + terminal.receipt.read_text())
 
 
@@ -198,11 +244,20 @@ def prepare(kind):
     home = pathlib.Path(os.environ["HOME"]).resolve()
     assert pathlib.Path.cwd().resolve() == home / "work", "requires scenario-owned HOME/work"
     assert not STATE.exists(), "stale authoring state needs cleanup"
-    root = pathlib.Path.cwd() / ("project-authoring-" + uuid.uuid4().hex)
-    root.mkdir()
+    assert kind in ("init", "services"), "unknown authoring fixture"
     config = home / ".wendy/config.json"
-    state = {"root": str(root), "appId": root.name,
-             "configBefore": config.read_text() if config.exists() else None}
+    assert not config.is_symlink(), "sandbox config must be a regular file"
+    assert not config.exists() or config.is_file(), "sandbox config must be a regular file"
+    root = pathlib.Path.cwd() / ("project-authoring-" + uuid.uuid4().hex)
+    root.mkdir(mode=0o700)
+    metadata = None
+    if config.exists():
+        metadata = {"mode": stat.S_IMODE(config.stat().st_mode),
+                    "sha256": hashlib.sha256(config.read_bytes()).hexdigest()}
+        backup = root / "config.backup"
+        with os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as writer:
+            writer.write(config.read_bytes())
+    state = {"root": str(root), "appId": root.name, "configBefore": metadata}
     write_json(STATE, state)
     config.parent.mkdir(exist_ok=True)
     config.write_text(json.dumps({"completionPromptDismissed": True, "analytics": {"enabled": False}}))
@@ -226,8 +281,22 @@ def observe(project):
     data = manifest.read_bytes()
     print(json.dumps({"bytes": data.decode(), "manifest": json.loads(data),
           "mode": manifest.stat().st_mode & 0o777,
-          "files": {p.relative_to(project).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                    for p in project.rglob("*") if p.is_file()}}))
+          "files": {p.relative_to(project).as_posix(): file_metadata(p)
+                    for p in project.rglob("*")}}))
+
+
+def file_metadata(path):
+    mode = path.lstat().st_mode
+    value = {"mode": stat.S_IMODE(mode)}
+    if stat.S_ISLNK(mode):
+        value.update(type="symlink", target=os.readlink(path))
+    elif stat.S_ISREG(mode):
+        value.update(type="file", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    elif stat.S_ISDIR(mode):
+        value.update(type="directory")
+    else:
+        raise RuntimeError(f"unexpected file type: {path}")
+    return value
 
 
 def cleanup():
@@ -239,7 +308,7 @@ def cleanup():
     failures = []
     for path in root.glob("*.process.json"):
         receipt = json.loads(path.read_text())
-        if receipt["reaped"]:
+        if receipt["reaped"] and receipt.get("groupGone"):
             continue
         pid = receipt["pid"]
         identity = birth(pid)
@@ -250,17 +319,20 @@ def cleanup():
                 time.sleep(0.05)
             if birth(pid) == identity:
                 os.killpg(pid, signal.SIGKILL)
-        failures.append(f"terminal child {pid} lacked a reaping receipt")
+        failures.append(f"terminal group {pid} lacked a reaping/group-gone receipt")
     config = pathlib.Path(os.environ["HOME"]) / ".wendy/config.json"
     if state["configBefore"] is None:
         config.unlink(missing_ok=True)
     else:
-        config.write_text(state["configBefore"])
+        backup = root / "config.backup"
+        assert hashlib.sha256(backup.read_bytes()).hexdigest() == state["configBefore"]["sha256"]
+        config.write_bytes(backup.read_bytes())
+        os.chmod(config, state["configBefore"]["mode"])
     shutil.rmtree(root)
     STATE.unlink()
     if failures:
         raise RuntimeError("; ".join(failures))
-    print("Authoring fixture removed; all terminal children reaped.")
+    print("Authoring fixture removed; all terminal leaders reaped and process groups gone.")
 
 
 if __name__ == "__main__":

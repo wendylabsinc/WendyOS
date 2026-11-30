@@ -254,8 +254,10 @@ struct `'wendy init'` {
      language and capability choices. Selecting Python, no extra capabilities,
      and no ROS 2 produces a consistent manifest, runnable Python source, and
      container entry point without launching an assistant or contacting a device.
+     Requires a local POSIX CLI, per-test isolation, and Python 3.11+ for parsed
+     package metadata. Unsupported transport/isolation modes skip before setup.
      */
-    @Test(.enabled(if: WendyE2EMachine.cli.os != .windows, "Requires a POSIX PTY"))
+    @Test(.enabled(if: ProjectAuthoringFixture.supported, ProjectAuthoringFixture.prerequisite))
     func `runs the interactive project wizard`() async throws {
         try await ProjectAuthoringFixture.scenario(kind: "init").run(authenticated: false) {
             cli,
@@ -273,7 +275,6 @@ struct `'wendy init'` {
                     .init("What language will you use?", send: "\r", also: ["Python", "Swift"]),
                     .init("What does your app need access to?", send: "\r"),
                     .init("Does your app use ROS 2", send: "n"),
-                    .init("Created pyproject.toml"),
                 ]
             )
             let observed = try await ProjectAuthoringFixture.observe(cli, root: state.root)
@@ -283,6 +284,13 @@ struct `'wendy init'` {
             ]
             #expect(observed["manifest"] as? NSDictionary == expected as NSDictionary)
             let package = state.appID.replacingOccurrences(of: "-", with: "_")
+            let files = try #require(observed["files"] as? [String: Any])
+            #expect(
+                Set(files.keys) == [
+                    "wendy.json", "pyproject.toml", "Dockerfile", "AGENTS.md", "CLAUDE.md",
+                    package, package + "/__init__.py",
+                ]
+            )
             let source = try await LocalCLIAssertions.read(
                 cli,
                 path: state.root + "/project/\(package)/__init__.py"
@@ -295,11 +303,51 @@ struct `'wendy init'` {
                 #expect(result.status.isSuccess)
                 #expect(result.normalizedStdout == "Hello from \(state.appID)!\n")
             }
-            let docker = try await LocalCLIAssertions.read(
+            let parsed = try await FirstAppFixture.python(
                 cli,
-                path: state.root + "/project/Dockerfile"
+                """
+                import json, pathlib, re, sys, tomllib
+                root = pathlib.Path(sys.argv[1])
+                metadata = tomllib.loads((root / 'pyproject.toml').read_text())
+                docker = (root / 'Dockerfile').read_text()
+                instructions = {}
+                for line in docker.splitlines():
+                    match = re.match(r'^\\s*([A-Za-z]+)\\s+(.+)$', line)
+                    if match:
+                        instructions.setdefault(match[1].upper(), []).append(match[2])
+                print(json.dumps({'metadata': metadata, 'docker': instructions}))
+                """,
+                arguments: [state.root + "/project"]
             )
-            #expect(docker.contains("\"--no-sync\", \"\(package)\""))
+            try parsed.requireSuccess()
+            let scaffold = try FirstAppFixture.object(parsed.stdout)
+            let metadata = try #require(scaffold["metadata"] as? [String: Any])
+            let project = try #require(metadata["project"] as? [String: Any])
+            #expect(project["name"] as? String == state.appID)
+            #expect(project["version"] as? String == "0.1.0")
+            #expect(project["requires-python"] as? String == ">=3.11")
+            #expect(project["dependencies"] as? [String] == [])
+            #expect(project["scripts"] as? NSDictionary == [package: package + ":main"])
+            let build = try #require(metadata["build-system"] as? [String: Any])
+            #expect(build["requires"] as? [String] == ["hatchling"])
+            #expect(build["build-backend"] as? String == "hatchling.build")
+            let docker = try #require(scaffold["docker"] as? [String: [String]])
+            let commands = try #require(docker["CMD"])
+            #expect(commands.count == 1)
+            for command in commands {
+                let argv = try JSONSerialization.jsonObject(with: Data(command.utf8)) as? [String]
+                #expect(argv == ["uv", "run", "--no-sync", package])
+            }
+            #expect(docker["ENTRYPOINT"] == nil)
+            #expect(docker["FROM"] == ["ghcr.io/astral-sh/uv:python3.12-bookworm-slim"])
+            #expect(docker["WORKDIR"] == ["/app"])
+            #expect(docker["COPY"] == ["pyproject.toml uv.lock* ./", ". ."])
+            #expect(
+                docker["RUN"] == [
+                    "if [ -f uv.lock ]; then uv sync --frozen --no-install-project; else uv sync --no-install-project; fi",
+                    "if [ -f uv.lock ]; then uv sync --frozen; else uv sync; fi",
+                ]
+            )
             try await ProjectAuthoringFixture.inspectInFreshProcesses(
                 cli,
                 root: state.root,
