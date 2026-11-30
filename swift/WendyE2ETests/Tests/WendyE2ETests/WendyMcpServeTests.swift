@@ -126,6 +126,20 @@ struct `'wendy mcp serve'` {
     }
 
     /**
+     Diagnoses a running app with bounded exec commands. A failed command reports its
+     exit status and separate output streams. A timed-out command ends while the app
+     stays healthy. Starting the target again replaces its HTTP process. Stopping and
+     starting it restores service while a second app keeps serving from the same process.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.runtimeEnabled))
+    func `diagnoses and recovers one app while its peer stays running`() async throws {
+        let fixture = try MCPJourneyFixture(withPeer: true)
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await fixture.recover(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
      Collects the running app's request-specific stdout log with the default collection
      limit. Filtering to error severity returns the same request's stderr log and excludes
      its INFO record. This guarantee remains unverified because populated collections
