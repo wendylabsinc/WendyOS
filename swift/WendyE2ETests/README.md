@@ -326,6 +326,30 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
     --filter "legacy integration tests"
 ```
 
+### Build and redeploy the tutorial's first Python app
+
+Use an exclusive Linux guest with a local Docker daemon, the Buildx plugin,
+containerd (default socket and namespace), runc, Python 3, curl and iproute2.
+The runner and the managed Agent need permission to create containers and
+inspect their processes in the guest. Start with an empty private HOME and use
+the wrapper's synthetic credentials. The guest needs access to the public
+Wendy template catalog, Docker Hub, GHCR and the Python package index.
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh \
+  --output-dir ../Build/e2e --managed-agent --device-address 127.0.0.1:50051 \
+  --isolation per-test --no-parallel --coverage --test-timeout 1200 \
+  --filter "wendy run../.builds, deploys, and starts the current project"
+```
+
+The case initializes `python/simple-api` from the templates repository's
+`main` branch and records the generated source, manifest and Dockerfile hashes.
+It builds and runs two uniquely named apps. Redeploying the primary app after
+editing its source must change the HTTP response and replace its process.
+The peer must keep its original response and process. The fixture removes the
+owned apps, images, Buildx builder and local build cache, and checks the final
+inventory against the original one.
+
 ### Run the HTTP app lifecycle specs
 
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures

@@ -113,8 +113,8 @@ enum FirstAppFixture {
     static func validate(_ cli: WendyE2ESession, path: String = "wendy.json") async throws {
         let result = try await run(cli, ["project", "validate", path, "--json"])
         let summary = try object(result.stdout)
-        #expect(summary["valid"] as? Bool == true)
-        #expect(summary["error"] == nil)
+        try result.requireSuccess()
+        try #require(summary["valid"] as? Bool == true && summary["error"] == nil)
         #expect((summary["path"] as? String)?.hasSuffix("wendy.json") == true)
     }
 
