@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 
@@ -35,6 +36,18 @@ def digest(path, limit=None):
             if limit is not None:
                 limit -= len(chunk)
     return h.hexdigest()
+
+
+def data_needs_recovery(disk):
+    # Partition 5 ("data") in the SHA-pinned GPT image starts at this sector.
+    # Guest growth extends its end. Observe only the primary ext4 superblock.
+    with disk.open("rb") as stream:
+        stream.seek(13_371_392 * 512 + 1024)
+        block = stream.read(1024)
+    assert struct.unpack_from("<H", block, 0x38)[0] == 0xEF53
+    compat, incompat = struct.unpack_from("<II", block, 0x5C)
+    assert compat & 0x4, "expected the release's journaled data filesystem"
+    return bool(incompat & 0x4)  # EXT4_FEATURE_INCOMPAT_RECOVER
 
 
 def ports_free():
@@ -235,12 +248,14 @@ class Simulator:
                     assert owner != first_process and agent == first_agent
                 assert self.emulator_pids() == [pid]
                 assert not select.select([fd], [], [], 0)[0] and self.identity() == saved
+                assert data_needs_recovery(self.disk), "guest data journal was not active"
                 stopped = self.run("vm", "stop", self.name, timeout=315)
                 assert "Stopped VM" in stopped.stdout
                 assert select.select([fd], [], [], 2)[0], "original QEMU still running"
             finally:
                 os.close(fd)
             assert not self.locked() and not self.emulator_pids() and self.identity() == saved
+            assert not data_needs_recovery(self.disk), "guest data journal still needs replay after stop"
             self.receipt.unlink()
             ports_free()
             self.inventory("stopped")
