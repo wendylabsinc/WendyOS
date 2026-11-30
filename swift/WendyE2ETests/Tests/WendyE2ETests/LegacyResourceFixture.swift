@@ -14,6 +14,7 @@ actor LegacyResourceFixture {
         }
         let name: String
         let runningState: String
+        let terminationReason: String?
         let exitCode: Int?
         let services: [Service]?
 
@@ -53,6 +54,9 @@ actor LegacyResourceFixture {
         try #require(
             !output.localizedCaseInsensitiveContains("FAIL")
                 && !output.contains("Traceback (most recent call last)")
+                && !output.contains("Warning: service db stream:")
+                && !output.contains("Warning: service api stream:")
+                && !output.contains("Notice: native application logs unavailable")
         )
         // The Agent may publish the recorded exit just after closing the attached stream.
         // Group inventory exposes each service's state, but no per-service exit code.
@@ -72,6 +76,11 @@ actor LegacyResourceFixture {
             let services = try #require(item.services)
             try #require(services.count == 2 && Set(services.map(\.name)) == ["api", "db"])
             try #require(services.allSatisfy { $0.runningState == "STOPPED" })
+            if managedHTTPAppTestsEnabled {
+                _ = try await helper(cli, agent: agent, action: "service-exits")
+            }
+        } else {
+            try #require(item.exitCode == 0 && item.terminationReason == "exited")
         }
         return run.normalizedStdout.components(separatedBy: "\n")
     }
