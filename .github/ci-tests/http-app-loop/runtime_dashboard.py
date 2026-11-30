@@ -172,7 +172,7 @@ def operate(t, target, peer, expected, key):
     t.send(key)
 
 
-def main(target, peer):
+def main(target, peer, recording):
     require(target.name != peer.name and target.port != peer.port and target.instance != peer.instance,
             "dashboard requires two independent owned apps")
     names = {target.name, peer.name + "_web"}
@@ -185,11 +185,11 @@ def main(target, peer):
                    TERM="xterm-256color", NO_COLOR="1", COLORFGBG="15;0",
                    WENDY_ANALYTICS="false", WENDY_NO_UPDATE_CHECK="1")
         env.pop("CI", None)
-        with terminal(command + ["device", "dashboard", "--app", target.name], env, work) as t:
+        with terminal(command + ["device", "dashboard", "--app", target.name], env, recording / "dashboard.pty") as t:
             dashboard(t, target, peer)
         require(task_pids() == before and all(request(a)["instance"] == a.instance for a in (target, peer)),
                 "dashboard quit changed a serving process")
-        with terminal(command + ["device", "apps", "list"], env, work) as t:
+        with terminal(command + ["device", "apps", "list"], env, recording / "app-list.pty") as t:
             def check_list(lines):
                 require(not any(re.match(r"^\s*(?:Error:|Poll (?:error|notice):)", row) for row in lines),
                         "app list reported a diagnostic")
@@ -217,4 +217,4 @@ def main(target, peer):
 
 
 if __name__ == "__main__":
-    main(App(*sys.argv[1:4]), App(*sys.argv[4:7]))
+    main(App(*sys.argv[1:4]), App(*sys.argv[4:7]), Path(sys.argv[7]))

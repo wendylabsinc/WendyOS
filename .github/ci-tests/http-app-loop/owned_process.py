@@ -1,5 +1,5 @@
 """Bounded supervision of a real CLI process and its private process group."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes
 import os
 import signal
@@ -42,7 +42,7 @@ def drain_group(watcher):
 
 
 @contextmanager
-def owned_process(command, transcript, *, terminal=None, env=None):
+def owned_process(command, transcript=None, *, terminal=None, env=None):
     if sys.platform == "linux":
         # PR_SET_CHILD_SUBREAPER lets us wait for orphans even under a minimal PID 1.
         libc = ctypes.CDLL(None, use_errno=True)
@@ -61,11 +61,11 @@ def owned_process(command, transcript, *, terminal=None, env=None):
     watcher = None
     previous = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
-        with transcript.open("wb") as output:
+        with (transcript.open("wb") if terminal is None else nullcontext(terminal)) as output:
             watcher = subprocess.Popen(
                 command, start_new_session=True, env=env,
                 stdin=subprocess.DEVNULL if terminal is None else terminal,
-                stdout=output if terminal is None else terminal, stderr=subprocess.STDOUT,
+                stdout=output, stderr=subprocess.STDOUT,
             )
             active = True
             if interrupted is not None:
@@ -79,7 +79,7 @@ def owned_process(command, transcript, *, terminal=None, env=None):
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
-            if transcript.exists():
+            if terminal is None and transcript.exists():
                 sys.stderr.write(transcript.read_text(errors="replace"))
     if interrupted is not None:
         raise SystemExit(128 + interrupted)

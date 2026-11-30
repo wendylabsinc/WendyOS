@@ -104,10 +104,11 @@ struct `'wendy device dashboard'` {
                     let other = try await peer.response(cli, retryStartup: false)
                     try #require(first.instance != other.instance)
                     _ = try await peer.requireReplay(cli, containing: other)
+                    let recording = try #require(cli.recorder?.testDirectoryPath)
                     let script = HTTPAppFixture.supportDirectory.appendingPathComponent("runtime_dashboard.py").path
                     try await cli.sh("""
                         \(quote(python)) -I \(quote(script)) \(app.app) \(app.port) \(quote(first.instance)) \\
-                          \(peer.app) \(peer.port) \(quote(other.instance))
+                          \(peer.app) \(peer.port) \(quote(other.instance)) \(quote(recording))
                         """)
                     let restarted = try await app.response(cli, retryStartup: false)
                     let retained = try await peer.response(cli, retryStartup: false)

@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 try:
@@ -92,7 +93,7 @@ sys.exit(3 if sys.argv[1] == 'bad-exit' else 0)
 
 class PTYTests(unittest.TestCase):
     def case(self, path, mode):
-        return terminal([sys.executable, "-c", CHILD, mode], os.environ.copy(), path)
+        return terminal([sys.executable, "-c", CHILD, mode], os.environ.copy(), Path(path) / "dashboard.pty")
 
     def test_live_resize_erasure_and_keyboard_quit(self):
         with tempfile.TemporaryDirectory() as path, self.case(path, "clean") as t:
@@ -103,11 +104,58 @@ class PTYTests(unittest.TestCase):
             t.until("replacement", lambda rows: rows[0].strip() == "overwritten")
             self.assertFalse(any("live 313x29" in line for line in t.screen.display))
 
+    def test_completed_before_first_poll_validates_and_records_exit_bytes(self):
+        startup = b'\x1b[2J\x1b[Hready'
+        for label, final, error in (
+            ("dashboard", b'\r\napp=forbidden-peer\x1b[2J\x1b[Hclean', "peer log token"),
+            ("app-list", b'\x1b[2J\x1b[HError: late failure', "late diagnostic"),
+            ("clean", b'\x1b[2J\x1b[Hclosed', None),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as root:
+                transcript = Path(root) / f"{label}.pty"
+                log = StringIO()
+                child = f"""
+import os,tty,termios
+old = termios.tcgetattr(0)
+tty.setraw(0)
+os.write(1,{startup!r})
+assert os.read(0,1) == b'q'
+os.write(1,{final!r})
+termios.tcsetattr(0,termios.TCSANOW,old)
+"""
+                verdict = self.assertRaisesRegex(ValueError, error) if error else contextlib.nullcontext()
+                with contextlib.ExitStack() as patches, contextlib.redirect_stdout(log), contextlib.redirect_stderr(StringIO()), verdict:
+                    with tempfile.TemporaryDirectory() as private:
+                        with terminal([sys.executable, "-c", child], dict(os.environ, TMPDIR=private), transcript) as t:
+                            def check(lines):
+                                if any("Error: late failure" in line for line in lines):
+                                    raise ValueError("late diagnostic")
+                            t.check = check
+                            t.forbidden = (b"app=forbidden-peer",)
+                            t.until("ready", lambda rows: rows[0].strip() == "ready")
+                            send = t.send
+                            def exit_before_poll(keys):
+                                send(keys)
+                                t.proc.wait(timeout=2)
+                                # Split the real kernel tail across reads, including
+                                # the forbidden token; leave every observed byte intact.
+                                read = os.read
+                                patches.enter_context(patch.object(os, "read", lambda fd, n: read(fd, min(n, 8))))
+                            t.send = exit_before_poll
+                self.assertFalse(Path(private).exists())
+                self.assertEqual(transcript.read_bytes(), startup + final)
+                self.assertEqual(t.proc.returncode, 0)
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(t.proc.pid, 0)
+                self.assertIn(f"{transcript.name} byte {len(startup)}: observed ready", log.getvalue())
+                self.assertIn(f"{transcript.name} byte {len(startup)}: send b'q'", log.getvalue())
+                self.assertIn(f"PTY transcript {transcript.name}: {len(startup + final)} bytes", log.getvalue())
+
     def test_erased_peer_log_still_fails(self):
         with tempfile.TemporaryDirectory() as path, contextlib.redirect_stderr(StringIO()):
             child = "import os;os.write(1,b'app=peer\\x1b[2J\\x1b[Hclean');input()"
             with self.assertRaisesRegex(ValueError, "peer log token"):
-                with terminal([sys.executable, "-c", child], os.environ.copy(), path) as t:
+                with terminal([sys.executable, "-c", child], os.environ.copy(), Path(path) / "dashboard.pty") as t:
                     t.forbidden = (b"app=peer",)
                     t.until("clean visible screen", lambda rows: "clean" in rows[0])
 
