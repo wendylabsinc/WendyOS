@@ -4,10 +4,22 @@ import WendyE2ETesting
 
 actor MCPJourneyFixture {
     private let fixture: HTTPAppFixture
+    private let peer: HTTPAppFixture?
+    private var projects: [HTTPAppFixture] { [fixture] + (peer.map { [$0] } ?? []) }
     private var initialInventory: [HTTPAppFixture.App]?
 
-    init() throws {
-        self.fixture = try HTTPAppFixture(device: "127.0.0.1", mode: .sourceBuild)
+    init(withPeer: Bool = false) throws {
+        let target = try HTTPAppFixture(device: "127.0.0.1", mode: .sourceBuild)
+        self.fixture = target
+        if withPeer {
+            var candidate: HTTPAppFixture
+            repeat {
+                candidate = try HTTPAppFixture(device: target.device, mode: .sourceBuild)
+            } while candidate.port == target.port
+            self.peer = candidate
+        } else {
+            self.peer = nil
+        }
     }
 
     static var managedLoopback: Bool {
@@ -173,27 +185,33 @@ extension MCPJourneyFixture {
             )
         }
         let before = try await fixture.inventory(cli)
-        try #require(!before.contains { $0.name == fixture.app })
-        try await Self.runtimeResources(cli, fixture, clean: false)
+        for project in projects {
+            try #require(!before.contains { $0.name == project.app || $0.httpPort == project.port })
+            try await Self.runtimeResources(cli, project, clean: false)
+        }
         // after also runs when before fails. Only clean resources whose names we checked.
         initialInventory = before
-        try await fixture.prepare(cli)
+        for project in projects { try await project.prepare(cli) }
     }
 
     func cleanUp(_ cli: WendyE2ESession) async throws {
         guard let before = initialInventory else { return }
         var errors: [String] = []
-        do {
-            if try await fixture.inventory(cli).contains(where: { $0.name == fixture.app }) {
-                try await cli.sh(
-                    "\(fixture.command) device apps remove \(fixture.app) --force --cleanup"
+        for project in projects {
+            do {
+                if try await project.inventory(cli).contains(where: { $0.name == project.app }) {
+                    try await cli.sh(
+                        "\(project.command) device apps remove \(project.app) --force --cleanup"
+                    )
+                }
+            } catch { errors.append("Removing \(project.app) failed: \(error)") }
+            do {
+                try await Self.runtimeResources(cli, project, clean: true)
+            } catch {
+                errors.append(
+                    "Cleaning up the builder and images for \(project.app) failed: \(error)"
                 )
             }
-        } catch { errors.append("Removing \(fixture.app) failed: \(error)") }
-        do {
-            try await Self.runtimeResources(cli, fixture, clean: true)
-        } catch {
-            errors.append("Cleaning up the builder and images for \(fixture.app) failed: \(error)")
         }
         do {
             let after = try await fixture.inventory(cli)
@@ -256,6 +274,27 @@ extension MCPJourneyFixture {
                 && checks[0]["port"] as? Int == fixture.port
         )
         #expect(checks[0]["status"] as? String == "passed")
+    }
+
+    nonisolated func recover(_ cli: WendyE2ESession, device: String) async throws {
+        let peer = try #require(self.peer)
+        let (replies, _) = try await observeRunningApp(
+            cli,
+            device: device,
+            observation: """
+                from mcp_app_recovery import diagnose_and_recover
+                def observe(call, app):
+                    return diagnose_and_recover(call, app, \(fixture.port), '\(peer.app)', \(peer.port))
+                """
+        )
+        let original = try #require(replies["payload"] as? [String: Any])
+        let targetInstances = try #require(replies["target_instances"] as? [String])
+        #expect(targetInstances.first == original["instance"] as? String)
+        #expect(targetInstances.count == 3 && Set(targetInstances).count == 3)
+        let peerRequests = try #require(replies["peer_requests"] as? [Int])
+        #expect(
+            peerRequests.count == 5 && zip(peerRequests, peerRequests.dropFirst()).allSatisfy(<)
+        )
     }
 
     nonisolated func collectLogs(_ cli: WendyE2ESession, device: String) async throws {

@@ -92,6 +92,11 @@ WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh --managed-agent --coverage \
   --filter "deploys and diagnoses a running app over MCP"
 ```
 
+On the same fixture, select `--filter "diagnoses and recovers one app while its peer stays running"`
+to exercise two owned HTTP apps. This scenario checks bounded exec output and
+the identity of a timed-out process before restarting the target. It observes
+both HTTP process identities across restart, stop and recovery.
+
 To replay the connected Linux compatibility regression on a managed Ubuntu
 Agent, add `WENDY_E2E_KNOWN_MCP_DEFECTS=1` and select
 `--filter "accepts a Linux project on the connected Linux Agent"`. The case
