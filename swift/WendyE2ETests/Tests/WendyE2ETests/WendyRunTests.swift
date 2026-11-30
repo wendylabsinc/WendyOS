@@ -7,6 +7,48 @@ struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     An attached services-map deployment starts fast even while its dependency
+     slow is running with its readiness port closed. The fast and app-level CLI
+     hooks run exactly once before release. An exec into slow opens its gate,
+     then its own hook receives that service's HTTP identity. Ctrl-C reaps the
+     attached run and its still-running fast hook.
+     */
+    @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
+    func `isolates attached service readiness and app-level postStart hooks`() async throws {
+        let resources = ServiceHookResources()
+        try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
+            try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
+            for key in [
+                "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG", "BUILDX_CONFIG",
+                "BUILDKIT_HOST", "WENDY_BUILDKIT_HOST",
+            ] {
+                try #require((ProcessInfo.processInfo.environment[key] ?? "").isEmpty, "Unexpected \(key)")
+            }
+            try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
+                let slow = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                try await resources.claim(cli, app: app, slow: slow)
+                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("service_hooks.py").path
+                let run = "\(app.command) run --prefix \(app.app) --builder docker --skip-cloud-registration --no-restart"
+                let command = """
+                    env WENDY_BUILDX_BUILDER=\(app.app) DOCKER_HOST=unix:///run/docker.sock \
+                    XDG_CACHE_HOME="$HOME/cache-\(app.app)" python3 -I \(HTTPAppFixture.quote(driver)) \
+                    run \(app.app) \(app.port) \(slow) \(HTTPAppFixture.prebuiltImage) \(run)
+                    """
+                let receipt = try await cli.sh(command) { result in
+                    try result.requireSuccess()
+                    return try JSONDecoder().decode(ServiceHookReceipt.self, from: Data(result.stdout.utf8))
+                }
+                #expect(receipt.fast.app == app.app && receipt.slow.app == app.app)
+                #expect(receipt.fast.version == "fast" && receipt.slow.version == "slow")
+                #expect(receipt.fast.instance != receipt.slow.instance)
+                #expect(receipt.hooks["group"]?.service == "")
+                for name in ["fast", "slow"] { #expect(receipt.hooks[name]?.service == name) }
+                #expect(receipt.hooks["fast"]?.pid == receipt.fastHookPID)
+            }
+        }
+    }
+
+    /**
      A named persistent volume keeps the bytes written by the running app.
      Restarting the app and deploying a changed version each start a new
      process that reads the original record without receiving it again.
