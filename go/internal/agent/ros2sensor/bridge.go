@@ -97,6 +97,10 @@ type Bridge struct {
 	// segments remembers the last clock mapping segment of a source's channel,
 	// so that numbering carries on when the source reconnects.
 	segments map[string]int
+	// taps receive every message built for a channel, with or without a graph
+	// to publish it in. See Tap.
+	taps    map[uint64]func(Message)
+	nextTap uint64
 }
 
 // graphLease is the participant in one graph and its writers per channel.
@@ -395,7 +399,14 @@ func (c *Channel) WriteFrame(f *sensorlink.SensorFrame) bool {
 			writers = append(writers, *w)
 		}
 	}
+	taps := make([]func(Message), 0, len(b.taps))
+	for _, fn := range b.taps {
+		taps = append(taps, fn)
+	}
 	b.mu.Unlock()
+	// Taps come before the writers and do not depend on them: a recording is
+	// made of what was built, not of what a ROS 2 app happened to be sent.
+	c.tap(taps, timingMessage, messages, when, arrival)
 	for _, w := range writers {
 		if w.timing != nil && timingMessage != nil {
 			if werr := w.timing.Write(timingMessage); werr != nil && err == nil {
