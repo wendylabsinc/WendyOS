@@ -78,7 +78,8 @@ def plan(work, name, peer):
     trigger = "peer_unused" if peer else EVENT
     config = dict(version=1,name=name,sources=[{"camera":SOURCE,"capture":{"mode":"continuous"}}],
                   capture=dict(buffer="1s" if peer else "8s",after_trigger="5s" if peer else "10s",
-                               drain="0s",triggers=[{"event":trigger}]),upload={"when":"manual"})
+                               drain="0s",triggers=[{"event":trigger}]),upload={"when":"manual"},
+                  export={"annotation":"none"})
     if not peer:
         config["inference"] = dict(model=MODEL,revision=REV,accelerator="cpu",labels=["person"],threshold=.9,
                                    rate=2,event=EVENT,clear_after="2s",cooldown="4s",enabled=True)
