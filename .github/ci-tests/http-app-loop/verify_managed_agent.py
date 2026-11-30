@@ -54,6 +54,11 @@ def verify_agent_identity(run, bin_dir):
     return managed, pid, owned
 
 
+def verify_identity(run, bin_dir):
+    managed, pid, owned = verify_agent_identity(run, bin_dir)
+    return managed, owned, pid
+
+
 def verify(run, bin_dir):
     managed, pid, owned = verify_agent_identity(run, bin_dir)
     verify_log_store(managed / "config/state/telemetry", owned, pid)
@@ -80,6 +85,7 @@ def verify_runtime():
         peer, _, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     require(namespace.samefile(Path("/proc") / str(peer) / "ns/mnt"),
             "containerd belongs to a different mount namespace")
+    return peer
 
 
 if __name__ == "__main__":

@@ -592,6 +592,22 @@ Docker builder. The scenario verifies that runtime boundary before deployment.
 It checks DDS domain isolation, the talker's clock parameter, actual listener
 receipt and both nodes' departure after removal.
 
+### Run the app network isolation specs
+
+`WENDY_E2E_NETWORK_APP=true` enables two serial `wendy run` cases on a private
+managed Linux ARM64 runtime at `127.0.0.1:50051`. The API/worker case checks
+service-name HTTP delivery before and after restart. The single-service case
+checks loopback connectivity in explicit `none` and `host` modes.
+
+Preload the HTTP fixture's digest-pinned Python image in the private containerd
+store. Launch the wrapper inside a separate PID, mount and network namespace
+with private state and only loopback up. The PID namespace's init process
+retains the guest procfs and mount view for ownership checks. Use per-test
+isolation, `--managed-agent`, and `--no-parallel`. Preflight checks containment
+before Agent startup. The recorder captures the live tasks, addresses, peer
+responses and cleanup. The CNI subprocess environment omits `GOCOVERDIR`, so
+child-only bridge and IPAM execution supplies no native coverage counters.
+
 ### Run the HTTP app lifecycle specs
 
 For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct
