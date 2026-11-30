@@ -305,6 +305,26 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
     --filter "legacy integration tests"
 ```
 
+### Run the generic simulator lifecycle
+
+On an exclusive ARM64 Ubuntu host, stage the released vm-arm64 0.21.0
+`.wic.zst` (SHA-256 `f4237e58fbded13f661d9c053680ef3622fc0525a7f9fb76df13bb9354e3d762`).
+The ordinary test user needs QEMU, 64 MiB AAVMF firmware, 6 GiB available RAM,
+10 GiB free under `/tmp`, and free non-ephemeral loopback ports 25151–25152.
+Image creation reads the public release manifests. QEMU uses user networking
+and may forward the registry on port 5000. The two boots and shutdowns can
+take several minutes each with software emulation.
+
+```sh
+WENDY_E2E_SIMULATOR=true WENDY_E2E_SIMULATOR_IMAGE=/absolute/path/to/image.wic.zst \
+  bash Scripts/E2ETest.sh --no-managed-agent --coverage --no-parallel \
+    --isolation per-test --test-timeout 1320 --filter 'restarts and removes a released generic simulator'
+```
+
+The scenario verifies both booted Agents by name, using a fresh private VM
+store for the case. Coverage comes from the outer CLI. The guest runs the
+Agent shipped in the image.
+
 ### Run the HTTP app lifecycle specs
 
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures
