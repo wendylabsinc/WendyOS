@@ -1,6 +1,7 @@
 package discoverycache
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -258,5 +259,110 @@ func TestUpsertKeepsWiredAddressesUnlessReplaced(t *testing.T) {
 	c.Upsert(Entry{ID: "a", DisplayName: "pi", WiredAddresses: []string{"10.0.0.6"}}, now)
 	if got := c.Fresh(now)[0].WiredAddresses; !slices.Equal(got, []string{"10.0.0.6"}) {
 		t.Fatalf("newer cabling not applied: %v", got)
+	}
+}
+
+// A repeat scan can list a device from here before it hears the device's
+// advertisement, so the access shape must survive the trip to disk and back,
+// and a later sighting without it must clear it.
+func TestAccessShapeSurvivesTheCache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	c, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := modelsLANFixture()
+	dev.IsMTLS = false
+	dev.Access = "closed"
+	now := time.Now()
+	c.Replace(EntryFromDevice(dev), now)
+	if err := c.Flush(now); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := reloaded.Fresh(now)
+	if len(fresh) != 1 || fresh[0].Device().Access != "closed" {
+		t.Fatalf("access shape lost: %+v", fresh)
+	}
+
+	// The device was opened: its next advertisement no longer says closed.
+	dev.Access = ""
+	reloaded.Replace(EntryFromDevice(dev), now)
+	if err := reloaded.Flush(now); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh := opened.Fresh(now); len(fresh) != 1 || fresh[0].Device().Access != "" {
+		t.Fatalf("a sighting without the access shape must clear it: %+v", fresh)
+	}
+}
+
+// A connect-success write knows nothing about the access shape and must not
+// erase it; a fresh advertisement replaces it.
+func TestUpsertKeepsAccessShapeUnlessReplaced(t *testing.T) {
+	c, err := LoadFrom(filepath.Join(t.TempDir(), "devices.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	c.Upsert(EntryFromDevice(models.LANDevice{ID: "a", DisplayName: "pi", IPAddress: "10.0.0.5", Access: "closed"}), now)
+	c.Upsert(Entry{ID: "a", DisplayName: "pi", IP: "192.168.2.9"}, now)
+	if got := c.Fresh(now)[0].Device().Access; got != "closed" {
+		t.Fatalf("upsert without an access shape erased it: %q", got)
+	}
+	c.Upsert(EntryFromDevice(models.LANDevice{ID: "a", DisplayName: "pi", Access: "open"}), now)
+	if got := c.Fresh(now)[0].Device().Access; got != "open" {
+		t.Fatalf("newer access shape not applied: %q", got)
+	}
+}
+
+// The access shape is an optional field of the same file version: a file an
+// older CLI wrote still loads, and the version an older CLI checks is unchanged.
+func TestAccessShapeKeepsTheFileVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "devices.json")
+	now := time.Now()
+	old := `{"version":1,"devices":[{"id":"a","displayName":"pi","hostname":"pi.local","port":50051,"lastSeen":"` +
+		now.Format(time.RFC3339Nano) + `"}]}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh := c.Fresh(now); len(fresh) != 1 || fresh[0].Device().Access != "" {
+		t.Fatalf("a file without the access field must load: %+v", fresh)
+	}
+
+	c.Replace(EntryFromDevice(models.LANDevice{ID: "b", DisplayName: "box", Access: "closed"}), now)
+	if err := c.Flush(now); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written struct {
+		Version int              `json:"version"`
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Version != 1 || len(written.Devices) != 2 {
+		t.Fatalf("file version or entries changed: %s", data)
+	}
+	for _, d := range written.Devices {
+		access, has := d["access"]
+		if want := d["id"] == "b"; has != want || (want && access != "closed") {
+			t.Fatalf("access must be written only for the device that has one: %s", data)
+		}
 	}
 }
