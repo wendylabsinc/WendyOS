@@ -74,20 +74,28 @@ enum LocalCLIAssertions {
         _ args: [String],
         exit: Int,
         monitorNetwork: Bool = false,
-        monitorSavedDefault: Bool = false
+        monitorSavedDefault: Bool = false,
+        brokerOnly: Bool = false
     ) async throws -> WendyE2EShellResult {
         let posixArgs = args.map(quote).joined(separator: " ")
         let powerArgs = args.map(powerQuote).joined(separator: ", ")
         try #require(!monitorSavedDefault || monitorNetwork)
         let monitorFlag = monitorSavedDefault ? "--saved-default " : ""
-        let posixCommand =
-            monitorNetwork ? "python3 -I -c \(quote(networkCounter)) \(monitorFlag)wendy" : "wendy"
+        let posixCommand: String
+        if brokerOnly {
+            try #require(cli.machine.os == .macOS && !monitorNetwork)
+            posixCommand = CloudReferenceFixture.brokerLauncher + #" "$(command -v wendy)""#
+        } else if monitorNetwork {
+            posixCommand = "python3 -I -c \(quote(networkCounter)) \(monitorFlag)wendy"
+        } else {
+            posixCommand = "wendy"
+        }
         let powerCommand =
             monitorNetwork
             ? "python -I -c \(powerQuote(networkCounter)) \(monitorFlag)wendy" : "wendy"
         let result = try await cli.sh(
             posix: """
-                env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" WENDY_CONFIG_DIR="$HOME/.wendy" \
+                env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" GOCOVERDIR="${GOCOVERDIR:-}" WENDY_CONFIG_DIR="$HOME/.wendy" \
                   WENDY_ANALYTICS=false WENDY_NO_UPDATE_CHECK=1 WENDY_SECRET_STORE=file CI=1 NO_COLOR=1 \
                   \(posixCommand) \(posixArgs)
                 code=$?; printf '%s' "$code" > cli-exit; exit "$code"

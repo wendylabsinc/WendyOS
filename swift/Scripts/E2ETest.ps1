@@ -107,7 +107,7 @@ function Test-CLIAuthFixture {
     if (-not $script:AgentAddress) { return }
 
     if ($script:LimitedAuth -and $env:WENDY_AGENT_SOCKET) {
-        throw 'Unset WENDY_AGENT_SOCKET for the read-only device preflight.'
+        throw 'Unset WENDY_AGENT_SOCKET for the device preflight.'
     }
     Write-Output '==> Checking CLI auth fixture'
 
@@ -127,7 +127,7 @@ function Test-CLIAuthFixture {
         $destination = Join-Path $wendyDirectory 'config.json'
         if ($script:LimitedAuth) {
             & python -I $script:LimitedAuthScript $script:CLIAuthConfigPath $destination
-            if ($LASTEXITCODE -ne 0) { throw 'Invalid read-only device auth fixture.' }
+            if ($LASTEXITCODE -ne 0) { throw 'Invalid limited device auth fixture.' }
         } else {
             Copy-Item -LiteralPath $script:CLIAuthConfigPath -Destination $destination -Force
         }
@@ -359,9 +359,9 @@ $script:RunID = $RunID
 $script:CLIUser = $CLIUser
 $script:CLIAddress = $CLIAddress
 $script:CLIAuthConfigPath = if ($CLIAuthConfigPath) { if ($CLIAddress) { ConvertTo-RemotePath $CLIAuthConfigPath } else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CLIAuthConfigPath) } } else { $null }
-$script:LimitedAuth = $env:WENDY_E2E_CLOUD_READ_ONLY -ceq 'true' -or $env:WENDY_E2E_LAN_READ_ONLY -ceq 'true'
+$script:LimitedAuth = $env:WENDY_E2E_CLOUD_READ_ONLY -ceq 'true' -or $env:WENDY_E2E_LAN_READ_ONLY -ceq 'true' -or $env:WENDY_E2E_HTTP_APP -ceq 'true'
 if ($script:LimitedAuth -and -not $script:CLIAuthConfigPath) {
-    [Console]::Error.WriteLine('Read-only hardware specs require an explicit limited --cli-auth-config fixture.')
+    [Console]::Error.WriteLine('Hardware specs require an explicit limited --cli-auth-config fixture.')
     exit 64
 }
 if ($script:LimitedAuth -and -not $script:CLIAddress) {

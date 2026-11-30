@@ -39,7 +39,7 @@ struct `'wendy cloud device info'` {
                 ],
             ] {
                 let result = try await LocalCLIAssertions.run(cli, command, exit: 0)
-                CloudReferenceFixture.deviceInfoRoute(result, target: target)
+                CloudReferenceFixture.deviceRoute(result, target: target)
                 _ = try CloudReferenceFixture.info(result, target: target)
                 try await CloudReferenceFixture.preserved(cli)
             }
@@ -67,13 +67,13 @@ struct `'wendy cloud device info'` {
                 ["cloud", "device", "info", "--read-only"] + target.flags,
                 exit: 0
             )
-            CloudReferenceFixture.deviceInfoRoute(cloud, target: target)
+            CloudReferenceFixture.deviceRoute(cloud, target: target)
             let selected = try await LocalCLIAssertions.run(
                 cli,
                 ["device", "info", "--read-only", "--device", selector, "--json"],
                 exit: 0
             )
-            CloudReferenceFixture.deviceInfoRoute(selected, target: target)
+            CloudReferenceFixture.deviceRoute(selected, target: target)
             let expected = try CloudReferenceFixture.info(cloud, target: target)
             let actual = try CloudReferenceFixture.info(selected, target: target)
             for field in ["version", "os", "osVersion", "cpuArchitecture", "deviceType"] {

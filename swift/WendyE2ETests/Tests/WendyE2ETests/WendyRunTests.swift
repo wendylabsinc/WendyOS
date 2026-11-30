@@ -7,6 +7,33 @@ struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     A named persistent volume keeps the bytes written by the running app.
+     Restarting the app and deploying a changed version each start a new
+     process that reads the original record without receiving it again.
+     */
+    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    func `keeps persisted data across app restart and replacement deployment`() async throws {
+        try await HTTPAppFixture.withPersistedApp { app, cli, _, _ in
+            let first = try await app.response(cli)
+            let bytes = try await app.writeFreshRecord(cli, process: first)
+            try await app.stop(cli, expectedVersion: nil)
+            try await app.start(cli)
+            let restarted = try await app.response(cli)
+            try #require(restarted.version == first.version && restarted.instance != first.instance)
+            try await app.requireRecord(cli, process: restarted, bytes: bytes)
+
+            try await app.setVersion(cli, "2.0.0")
+            try await app.deploy(cli, expectedVersion: "2.0.0")
+            let updated = try await app.response(cli, expectedVersion: "2.0.0")
+            try #require(
+                updated.version == "2.0.0" && updated.instance != first.instance
+                    && updated.instance != restarted.instance
+            )
+            try await app.requireRecord(cli, process: updated, bytes: bytes)
+        }
+    }
+
+    /**
      Redeploying a changed prebuilt Compose service applies its changed runtime
      environment: HTTP reports the new payload version from a new process.
      Exactly one entry remains for that app; an unrelated owned app retains its
@@ -114,7 +141,8 @@ struct `'wendy run'` {
     /**
      A single prebuilt Compose service deploys and starts without a local
      builder. Detached JSON reports unchecked readiness and a usable HTTP
-     endpoint whose response identifies this app and version.
+     endpoint. The endpoint belongs to this app, matches the top-level URL,
+     and serves the requested app and version.
 
      The fixture pins a small public Python image by digest and removes its
      exact app afterward, retaining the shared public image cache.
@@ -123,7 +151,6 @@ struct `'wendy run'` {
     func `deploys a prebuilt HTTP service without a local builder`() async throws {
         try await HTTPAppFixture.scenario().run { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
-                _ = try await app.response(cli)
                 // Companion-version preservation has a separate disabled defect spec.
                 try await app.requireState(cli, "RUNNING", expectedVersion: nil)
             }
