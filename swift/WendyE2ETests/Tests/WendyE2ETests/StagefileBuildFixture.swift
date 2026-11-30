@@ -30,7 +30,12 @@ actor StagefileBuildFixture {
         try await cli.sh(
             """
             set -eu
-            test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"
+            self_ns=$(readlink /proc/self/ns/mnt) || exit 1
+            init_ns=$(readlink /proc/1/ns/mnt) || exit 1
+            for ns in "$self_ns" "$init_ns"; do
+                LC_ALL=C expr "$ns" : 'mnt:\\[[1-9][0-9]*\\]$' >/dev/null || exit 1
+            done
+            test "$self_ns" != "$init_ns" || exit 1
             test "$(docker info --format '{{.DockerRootDir}}')" = \(LocalCLIAssertions.quote(root))
             """
         )
