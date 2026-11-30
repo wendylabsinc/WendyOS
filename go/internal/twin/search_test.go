@@ -482,6 +482,28 @@ func TestDiscoveryUsesRemainingTurnsAfterTranslationLimit(t *testing.T) {
 	}
 }
 
+func TestDiscoveryLooksFromTranslatedPositionAfterEarlierWallViews(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		robot := &searchRobot{ready: true, matchAfter: 6}
+		robot.discoveryHook = func(int) error {
+			if robot.turns == 4 && robot.moves == 0 {
+				return nil
+			}
+			return twinrobot.ErrDiscoveryBlocked
+		}
+		robot.statusHook = func(state twinrobot.SiteRobotSnapshot) twinrobot.SiteRobotSnapshot {
+			state.Odometry.Position.X = .4 * float64(robot.moves)
+			return state
+		}
+		session := &robotSession{robot: robot, searchRoot: 1}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		(&Server{}).search(ctx, cancel, session, 1, twinrobot.SiteFusionRequest{Explore: true})
+		if session.searchState != "complete" || robot.moves != 1 || robot.turns != 6 {
+			t.Fatalf("state=%s moves=%d turns=%d: %s", session.searchState, robot.moves, robot.turns, session.searchMessage)
+		}
+	})
+}
+
 func TestDiscoveryEndsAfterFinalObservationsWithoutWaitingFiveMinutes(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		t.Run(fmt.Sprint(stale), func(t *testing.T) {

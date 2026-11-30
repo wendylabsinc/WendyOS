@@ -103,16 +103,21 @@ func (v *searchViewpoints) observe(pose sitenav.Pose) (index int, added bool) {
 	return len(*v) - 1, true
 }
 
-// A sweep covers the room once the settled bearings leave no gap larger
-// than one nominal look, allowing for odometry and stopping tolerance.
-func (v searchViewpoints) coversRotation() bool {
+// A heading seen before a translation can reveal different geometry from here.
+// Count bearings at this position, allowing for odometry and stopping tolerance.
+func (v searchViewpoints) coversRotation(position sitenav.Point) bool {
 	if len(v) < twinrobot.LocalizationTurnCount {
 		return false
 	}
 	const maxGap = 2*math.Pi/twinrobot.LocalizationTurnCount + 5*math.Pi/180
-	bearings := make([]float64, len(v))
-	for i, pose := range v {
-		bearings[i] = math.Remainder(pose.Yaw, 2*math.Pi)
+	bearings := make([]float64, 0, len(v))
+	for _, pose := range v {
+		if pose.Position.Distance(position) < .20 {
+			bearings = append(bearings, math.Remainder(pose.Yaw, 2*math.Pi))
+		}
+	}
+	if len(bearings) < twinrobot.LocalizationTurnCount {
+		return false
 	}
 	slices.Sort(bearings)
 	previous := bearings[len(bearings)-1] - 2*math.Pi
@@ -499,7 +504,7 @@ searchLoop:
 		finalHeading := turn >= twinrobot.LocalizationTurnCount
 		stalled := turn-lastNewViewTurn >= stalledLookLimit
 		if input.Explore {
-			finalHeading = stalled || viewpoints.coversRotation()
+			finalHeading = stalled || viewpoints.coversRotation(settledPose.Position)
 		}
 		if !input.PreviewOnly && finalHeading && finalView.deadline.IsZero() {
 			reason := "Position search exhausted its available viewpoints without confirming alignment."
@@ -530,9 +535,14 @@ searchLoop:
 		blockedRetry := !blocked.deadline.IsZero() && !retriedBlockedView
 		newView := translatedSinceCamera || newHeadingSinceCamera
 		plausibleView := newView && slices.ContainsFunc(report.Tracking.Fits, func(fit sitenav.RegistrationFit) bool { return fit.Plausible || fit.Valid })
-		earlyRetry := cameraChecksLeft > 1 && (plausibleView || blockedRetry)
 		const laterCameraBearing = 115 * math.Pi / 180 // two nominal looks, with stopping tolerance
 		yawSinceCamera := math.Abs(math.Remainder(settledPose.Yaw-lastCameraYaw, 2*math.Pi))
+		// Even a weak single-wall fit leaves a direction along which camera
+		// landmarks could distinguish positions. Sample widely separated views.
+		parallelWallView := newView && yawSinceCamera >= laterCameraBearing && slices.ContainsFunc(report.Tracking.Fits, func(fit sitenav.RegistrationFit) bool {
+			return fit.WallDirections == 1 && fit.Directions == 1
+		})
+		earlyRetry := cameraChecksLeft > 1 && (plausibleView || parallelWallView || blockedRetry)
 		landmarkRetry := cameraChecksLeft > 0 && newView && landmarkTarget != nil && !sitenav.DistinctViewpoint(settledPose, *landmarkTarget)
 		reservedRetry := cameraChecksLeft == 1 && plausibleView && (translatedSinceCamera || yawSinceCamera >= laterCameraBearing)
 		// An unused camera check at the last distinct viewpoint can resolve
