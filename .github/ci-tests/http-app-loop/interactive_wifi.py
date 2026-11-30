@@ -47,22 +47,40 @@ def validate_fixture():
     require({p.name for p in Path("/sys/class/net").iterdir()} == {"lo", "wqclient"}
             and {p.name for p in Path("/sys/class/ieee80211").iterdir()} == {"wq-client"}, "unexpected client radios")
     for family in ("-4", "-6"):
-        require(not subprocess.check_output(["ip", family, "route", "show", "default"]).strip(), "unexpected default route")
+        require(not subprocess.check_output(["ip", family, "route", "show", "default"], timeout=5).strip(), "unexpected default route")
     tag = (FIXTURE / "tag").read_text()
     require(re.fullmatch(r"[a-f0-9]{8}", tag), "invalid private SSID tag")
     return "WQ-" + tag + "-A", "WQ-" + tag + "-B"
 
 
 def rows(lines, security):
+    # Read the columns from the rendered header. Security can be blank even on
+    # a real network row, so it cannot identify where the table starts or ends.
+    header_pattern = r" (SSID) +(Known) +(Status) +(Security) +(Signal) *"
+    headers = [(i, match) for i, line in enumerate(lines) if (match := re.fullmatch(header_pattern, line))]
+    if len(headers) != 1:
+        return {}
+    first, header = headers[0]
+    content = [line.rstrip() for line in lines[first + 1:] if line.strip()]
+    footers = {"↑/↓ move · enter connect · / filter · r rank · n new · f forget · q quit",
+               "type to filter · ↑/↓ move · enter connect · esc cancel"}
+    if not content or content.pop() not in footers:
+        return {}
+    if content and content[-1] in {f"Connected to {ssid}." for ssid in security}:
+        content.pop()
+    ssid_col, known_col, status_col, security_col, signal_col = (header.start(i) for i in range(1, 6))
     visible = {}
-    for line in lines:
-        cells = re.findall(r"[\w★%-]+", line)
-        if not cells or not any(label in cells for label in ("Open", "WEP", "WPA", "WPA2", "WPA3", "WPA2-Ent")):
-            continue
-        ssid = cells[0]
-        if ssid not in security or security[ssid] not in cells or ssid in visible:
+    for line in content:
+        ssid = line[ssid_col:known_col].strip()
+        known = line[known_col:status_col].strip()
+        status = line[status_col:security_col].strip()
+        label = line[security_col:signal_col].strip()
+        signal = line[signal_col:].strip()
+        if (line[0] not in " >" or ssid not in security or ssid in visible or label != security[ssid]
+                or known not in ("", "★") or status not in ("", "Connected")
+                or (signal and not re.fullmatch(r"(?:[1-9][0-9]?|100)%", signal))):
             return {}
-        visible[ssid] = ("Connected" in cells, "★" in cells)
+        visible[ssid] = (status == "Connected", known == "★")
     return visible
 
 
@@ -113,6 +131,10 @@ def drive(term, secured, peer, secret):
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     secured, peer = validate_fixture()
+    if sys.argv[1:] == ["cleanup"]:
+        cleanup(secured, peer)
+        return
+    require(not sys.argv[1:], "unexpected Wi-Fi driver arguments")
     secret = (FIXTURE / "passphrase").read_bytes()
     require(re.fullmatch(rb"[0-9a-f]{40}", secret), "invalid fixture passphrase format")
     cmd = ["wendy", "--device", "127.0.0.1:50051", "device", "wifi", "--allow-unverified-device"]

@@ -21,8 +21,12 @@ struct `'wendy device wifi'` {
         let python = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"])
         try #require(python.hasPrefix("/"))
         let observer = HTTPAppFixture.supportDirectory.appendingPathComponent("interactive_wifi.py").path
-        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("\(HTTPAppFixture.quote(python)) -I \(HTTPAppFixture.quote(observer))")
+        let command = "\(HTTPAppFixture.quote(python)) -I \(HTTPAppFixture.quote(observer))"
+        let scenario = CLIAndAgentScenario(after: { cli, _ in
+            try await cli.sh("\(command) cleanup")
+        })
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await cli.sh(command)
         }
     }
 }
