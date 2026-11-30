@@ -78,13 +78,24 @@ type Store struct {
 
 // Open loads the pin store from dir/known_devices.json, creating it if absent.
 func Open(dir string) (*Store, error) {
+	return open(dir, false)
+}
+
+// OpenForLocalKeys requires a readable pin history because a Closed device's
+// self-signed certificate has no independent certificate authority.
+func OpenForLocalKeys(dir string) (*Store, error) {
+	return open(dir, true)
+}
+
+func open(dir string, requireValid bool) (*Store, error) {
 	path := filepath.Join(dir, pinFileName)
-	devices, _, err := readPinFile(path)
+	devices, parsed, err := readPinFile(path)
 	if err != nil {
 		return nil, err
 	}
-	// A corrupt file opens as empty (readPinFile's nil map): start fresh
-	// rather than block all connections.
+	if requireValid && !parsed {
+		return nil, fmt.Errorf("invalid device pin store %s", path)
+	}
 	if devices == nil {
 		devices = make(map[string]PinnedDevice)
 	}
@@ -207,23 +218,49 @@ func (s *Store) CheckLocal(names []string, leaf *x509.Certificate) error {
 		return nil
 	}
 	fingerprint := spkiFingerprint(leaf)
-	for _, name := range names {
-		if existing, pinned := s.devices[LocalPinKey(name)]; pinned && existing.SPKIFingerprint != fingerprint {
-			return &PinMismatchError{Key: LocalPinKey(name), DisplayName: name, Want: existing.SPKIFingerprint, Got: fingerprint}
+	check := func(devices map[string]PinnedDevice) error {
+		for _, name := range names {
+			key := LocalPinKey(name)
+			if existing, pinned := devices[key]; pinned && existing.SPKIFingerprint != fingerprint {
+				return &PinMismatchError{Key: key, DisplayName: name, Want: existing.SPKIFingerprint, Got: fingerprint}
+			}
 		}
-	}
-	key := LocalPinKey(names[0])
-	_, pinned := s.devices[key]
-	s.devices[key] = PinnedDevice{
-		SPKIFingerprint: fingerprint,
-		DisplayName:     names[0],
-		LastSeen:        time.Now().UTC().Format(time.RFC3339),
-	}
-	if pinned {
 		return nil
 	}
-	s.dirty[key] = true
-	return s.flush()
+	if err := check(s.devices); err != nil {
+		return err
+	}
+	key := LocalPinKey(names[0])
+	if s.Has(key) {
+		return nil
+	}
+	// Serialize first use across CLI processes. Another client may have
+	// recorded a different key after this one opened the store.
+	release, err := flock.Acquire(s.path+".lock", storeLockTimeout)
+	if err != nil {
+		return fmt.Errorf("locking pin store: %w", err)
+	}
+	defer release()
+	current, err := OpenForLocalKeys(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+	if err := check(current.devices); err != nil {
+		return err
+	}
+	if !current.Has(key) {
+		current.devices[key] = PinnedDevice{
+			SPKIFingerprint: fingerprint,
+			DisplayName:     names[0],
+			LastSeen:        time.Now().UTC().Format(time.RFC3339),
+		}
+		current.dirty[key] = true
+		if err := current.flushLocked(); err != nil {
+			return err
+		}
+	}
+	s.devices[key] = current.devices[key]
+	return nil
 }
 
 // ForgetLocal removes every local pin of the device key spki: a device that
@@ -282,7 +319,10 @@ func (s *Store) flush() error {
 		return fmt.Errorf("locking pin store: %w", err)
 	}
 	defer release()
+	return s.flushLocked()
+}
 
+func (s *Store) flushLocked() error {
 	// A symlinked known_devices.json (a dotfiles repo) is written through to
 	// its target, so the rename below does not replace the link.
 	path, err := atomicfile.ResolveWritePath(s.path)

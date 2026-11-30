@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net"
 	"net/url"
@@ -265,5 +266,18 @@ func TestConnectWithLocalKeyNeverTrustsAReplayedCertificate(t *testing.T) {
 	}
 	if conn.LocalDeviceVerified() || pinned {
 		t.Errorf("verified = %v, pinned = %v; want neither for a peer that did not prove the key", conn.LocalDeviceVerified(), pinned)
+	}
+}
+
+func TestConnectWithLocalKeyRequiresPinPersistence(t *testing.T) {
+	owner := newLocalKey(t)
+	writeErr := errors.New("cannot save pin")
+	conn, err := grpcclient.ConnectWithLocalKey(context.Background(), localDevice(t, owner), owner, func(*x509.Certificate) error { return writeErr })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := probe(conn); err == nil || !errors.Is(conn.LocalPinError(), writeErr) || conn.LocalDeviceVerified() {
+		t.Fatalf("probe returned %v, pin error %v, verified %v", err, conn.LocalPinError(), conn.LocalDeviceVerified())
 	}
 }

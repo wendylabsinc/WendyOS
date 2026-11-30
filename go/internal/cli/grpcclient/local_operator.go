@@ -29,8 +29,7 @@ var ErrNotLocalDevice = errors.New("device is cloud-enrolled; local operator key
 // key (localkey.Certificate), and the device must present a certificate
 // self-signed over its own key that names no tenant. checkServer, when
 // non-nil, decides whether that device key is the expected one (the SPKI pin);
-// a *devicepin.PinMismatchError from it fails the handshake and is readable
-// through PinMismatch, any other error from it is bookkeeping and ignored.
+// any error from it refuses the connection before the first RPC.
 func ConnectWithLocalKey(ctx context.Context, address string, key crypto.Signer, checkServer func(*x509.Certificate) error) (*AgentConnection, error) {
 	cert, err := localkey.Certificate(key, time.Now())
 	if err != nil {
@@ -38,6 +37,7 @@ func ConnectWithLocalKey(ctx context.Context, address string, key crypto.Signer,
 	}
 	notLocal, refused, localDevice := new(atomic.Bool), new(atomic.Bool), new(atomic.Pointer[[]byte])
 	pinMismatch := new(atomic.Pointer[devicepin.PinMismatchError])
+	pinErr := new(atomic.Pointer[error])
 	tlsCfg := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		// The device's certificate is self-signed; it is authenticated by its
@@ -66,10 +66,13 @@ func ConnectWithLocalKey(ctx context.Context, address string, key crypto.Signer,
 	creds := &provenDeviceCreds{TransportCredentials: credentials.NewTLS(tlsCfg), refused: refused, proven: func(cs tls.ConnectionState) error {
 		leaf := cs.PeerCertificates[0]
 		if checkServer != nil {
-			var pm *devicepin.PinMismatchError
-			if err := checkServer(leaf); errors.As(err, &pm) {
-				pinMismatch.Store(pm)
-				return pm
+			if err := checkServer(leaf); err != nil {
+				pinErr.Store(&err)
+				var pm *devicepin.PinMismatchError
+				if errors.As(err, &pm) {
+					pinMismatch.Store(pm)
+				}
+				return err
 			}
 		}
 		spki := leaf.RawSubjectPublicKeyInfo
@@ -99,6 +102,7 @@ func ConnectWithLocalKey(ctx context.Context, address string, key crypto.Signer,
 	ac.IsMTLS = true
 	ac.IsLocalOperator = true
 	ac.pinMismatch = pinMismatch
+	ac.localPinErr = pinErr
 	ac.notLocalDevice = notLocal
 	ac.localDeviceVerified = localDevice
 	ac.deviceRefusedKey = refused
@@ -174,6 +178,16 @@ func (c *readAheadConn) Read(b []byte) (int, error) {
 // computer's local key with a TLS alert.
 func (c *AgentConnection) DeviceRefusedKey() bool {
 	return c != nil && c.deviceRefusedKey != nil && c.deviceRefusedKey.Load()
+}
+
+// LocalPinError reports a failure to check or persist the Closed-device pin.
+func (c *AgentConnection) LocalPinError() error {
+	if c.localPinErr != nil {
+		if err := c.localPinErr.Load(); err != nil {
+			return *err
+		}
+	}
+	return nil
 }
 
 // NotLocalDevice reports whether the device refused the local-operator dial by

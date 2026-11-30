@@ -161,7 +161,7 @@ func TestEnrollSelectionUsesLocalKeyForClosedDevice(t *testing.T) {
 // answers Open and NotProvisioned: selection ends in the ladder's refusal.
 func TestEnrollSelectionRefusesPlaintextForLocallyPinnedName(t *testing.T) {
 	restoreDeviceGlobals(t)
-	setTempConfig(t, &config.Config{})
+	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{{Certificates: []config.CertificateInfo{selfSignedCLICert(t, 2)}}}})
 	setPinCache(t)
 	owner := useLocalKey(t)
 	open := closedtest.Start(t, t.TempDir(), func(s *grpc.Server) {
@@ -173,6 +173,17 @@ func TestEnrollSelectionRefusesPlaintextForLocallyPinnedName(t *testing.T) {
 		t.Fatalf("pinning dial: %v", err)
 	}
 	conn.Close()
+
+	t.Run("wifi with cloud login", func(t *testing.T) {
+		target, handled, err := connectUnboundSetupTarget(withWiFiSetupSelection(ladderCtx(t)), pinKeyForAddr(open.Addr), open.Addr)
+		if target != nil {
+			defer target.Close()
+		}
+		if err != nil || handled || target != nil {
+			t.Fatalf("Wi-Fi setup must defer a pinned name to the authenticated resolver: handled=%v err=%v", handled, err)
+		}
+
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

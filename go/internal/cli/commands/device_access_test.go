@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"net"
 	"net/http"
@@ -215,6 +216,22 @@ func TestRegistryOverLocalKey(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v2/ = %d", resp.StatusCode)
+	}
+
+	registryConfig, err := localRegistryTLSConfig(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPEM, otherKey, err := mtls.ClosedServerIdentity(t.TempDir(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := tls.X509KeyPair([]byte(otherPEM), []byte(otherKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registryConfig.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{other.Leaf}}); err == nil {
+		t.Fatal("registry accepted a different device's certificate")
 	}
 
 	if err := dev.Keys.SetKeylessApps(true, dev.Keys.List()[0].Fingerprint()); err != nil {
