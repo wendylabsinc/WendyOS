@@ -305,6 +305,25 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
     --filter "legacy integration tests"
 ```
 
+### Follow the ROS 2 talker/listener example
+
+In a private Ubuntu ARM64 guest with local Docker/Buildx and containerd, select
+the graph journey with the command below. It builds both locked Humble Stagefiles
+from `Examples/ROS2` and installs their ROS packages. Warm the private Docker
+cache with `moby/buildkit:buildx-stable-1` before the run. Use the private
+mount namespace and managed Agent configuration described below for HTTP apps.
+Allow at least 12 GiB free for the build and the coverage attempt.
+
+```bash
+WENDY_E2E_MANAGED_ROS2=true bash Scripts/E2ETest.sh --output-dir ../Build/e2e --managed-agent \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel --coverage \
+  --filter 'traces chatter from a talker'
+```
+
+The test follows `/chatter` across graph discovery, bounded echo and stored
+service logs. A passive participant in the original domain observes both nodes
+before and after app removal.
+
 ### Run the HTTP app lifecycle specs
 
 For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct
