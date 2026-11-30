@@ -100,21 +100,78 @@ def check_service_exits(app):
         require((code, reason) == ("0", "exited"), f"{container} has no recorded clean exit")
 
 
+def own_windows_job():
+    # Attach this one-shot helper before starting Wendy so all descendants
+    # enter the job at creation. Windows closes its sole handle on helper exit,
+    # including forcible termination by the outer runner.
+    import ctypes
+    from ctypes import wintypes
+    size = ctypes.c_size_t
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [("processTime", ctypes.c_int64), ("jobTime", ctypes.c_int64),
+                    ("flags", wintypes.DWORD), ("minWorkingSet", size), ("maxWorkingSet", size),
+                    ("activeProcesses", wintypes.DWORD), ("affinity", size),
+                    ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [("basic", BasicLimits), ("ioCounters", ctypes.c_uint64 * 6),
+                    ("memoryLimitsAndPeaks", size * 4)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    limits = ExtendedLimits()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    handle = wintypes.HANDLE(job)
+    if not kernel.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.AssignProcessToJobObject(handle, wintypes.HANDLE(-1)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def attached_run(project, device, env, managed):
     args = ["wendy", "run", "--device", device, "--prefix", str(project), "--no-restart", "--skip-cloud-registration"]
     if managed:
         args += ["--builder", "docker"]
     print("Running", args, flush=True)
-    with subprocess.Popen(args, stdin=subprocess.DEVNULL, env=env, start_new_session=os.name == "posix") as child:
-        try:
-            code = child.wait(timeout=240)
-        except subprocess.TimeoutExpired:
-            if os.name == "posix":
-                os.killpg(child.pid, signal.SIGKILL)
-            else:
-                child.kill()
-            raise
+    if os.name == "nt":
+        own_windows_job()
+        subprocess.run(args, stdin=subprocess.DEVNULL, env=env, timeout=240, check=True)
+        return
+
+    child = None
+    interrupted = None
+
+    def interrupt(signum, frame):
+        nonlocal interrupted
+        interrupted = signum
+        if child is not None:
+            raise InterruptedError(f"attached run interrupted by signal {signum}")
+
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    previous = {sig: signal.signal(sig, interrupt) for sig in signals}
+    try:
+        child = subprocess.Popen(args, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        if interrupted is not None:
+            raise InterruptedError(f"attached run interrupted by signal {interrupted}")
+        code = child.wait(timeout=240)
         require(code == 0, f"attached wendy run terminated with status {code}")
+    finally:
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            if child is not None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass  # The CLI and all descendants have already exited.
+                child.wait()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 def main():
