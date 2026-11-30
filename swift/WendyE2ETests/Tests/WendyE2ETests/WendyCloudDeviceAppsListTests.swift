@@ -98,7 +98,11 @@ struct `'wendy cloud device apps list'` {
             try await CloudReferenceFixture.prepare(cli, target: target)
             let rows = try await CloudReferenceFixture.roster(cli, target: target, all: false)
             try CloudReferenceFixture.selected(rows, target: target)
-            let result = try await list(cli, target: target)
+            let result = try await CloudReferenceFixture.readDevice(
+                cli,
+                ["cloud", "device", "apps", "list"],
+                target: target
+            )
             let apps = try #require(
                 try JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [[String: Any]]
             )
@@ -128,22 +132,29 @@ struct `'wendy cloud device apps list'` {
      A prebuilt HTTP app deployed over LAN appears in the selected Cloud
      device's inventory with its running state and declared HTTP port.
      */
-    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    @Test(
+        .enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled),
+        .enabled(
+            if: CloudReferenceFixture.brokerHostSupported,
+            "Broker-only observation requires a local macOS CLI"
+        )
+    )
     func `lists a running HTTP app deployed over LAN`() async throws {
         let lan = try HTTPAppFixture.scenario()
         let target = try CloudReferenceFixture.target()
-        let address = try HTTPAppFixture.requireLANDevice(WendyE2EEnvironment.deviceAddress)
         try await lan.runWithCloudObserver { cli, observer in
-            try await CloudReferenceFixture.prepare(observer, target: target)
-            try await CloudReferenceFixture.requireLANBinding(
+            try await CloudReferenceFixture.prepareLANObserver(
                 observer,
-                address: address,
-                target: target
+                target: target,
+                brokerOnly: CloudReferenceFixture.brokerOnly
             )
-            let rows = try await CloudReferenceFixture.roster(observer, target: target, all: false)
-            try CloudReferenceFixture.selected(rows, target: target)
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
-                let result = try await list(observer, target: target)
+                let result = try await CloudReferenceFixture.readDevice(
+                    observer,
+                    ["cloud", "device", "apps", "list"],
+                    target: target,
+                    brokerOnly: CloudReferenceFixture.brokerOnly
+                )
                 let inventory = try JSONDecoder().decode(
                     [HTTPAppFixture.App].self,
                     from: Data(result.stdout.utf8)
@@ -152,21 +163,6 @@ struct `'wendy cloud device apps list'` {
             }
             try await CloudReferenceFixture.preserved(observer)
         }
-    }
-
-    private func list(
-        _ cli: WendyE2ESession,
-        target: CloudReferenceFixture.Target
-    ) async throws
-        -> WendyE2EShellResult
-    {
-        let result = try await LocalCLIAssertions.run(
-            cli,
-            ["cloud", "device", "apps", "list"] + target.flags,
-            exit: 0
-        )
-        CloudReferenceFixture.deviceRoute(result, target: target)
-        return result
     }
 
     /**
