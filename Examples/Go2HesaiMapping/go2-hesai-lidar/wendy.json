@@ -14,19 +14,20 @@
     { "type": "network", "mode": "host" },
     { "type": "camera" },
     { "type": "persist", "name": "sh.wendy.go2.hesai-lidar", "path": "/data" },
-    { "type": "http", "port": 8899 }
+    { "type": "http", "port": 18115 }
   ],
   "env": {
     "HESAI_IP": "192.168.123.20",
     "HESAI_UDP_PORT": "2368",
+    "HESAI_YAW_OFFSET_DEG": "180.0",
     "HESAI_FRAME_ID": "hesai_lidar",
     "HESAI_MAP_FRAME": "map",
     "HESAI_TOPIC": "/hesai/points",
-    "HTTP_PORT": "8899",
+    "HTTP_PORT": "18115",
     "DATA_DIR": "/data"
   },
   "readiness": {
-    "tcpSocket": { "port": 8899 },
+    "tcpSocket": { "port": 18115 },
     "timeoutSeconds": 60
   }
 }

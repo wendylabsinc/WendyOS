@@ -48,8 +48,11 @@ def main():
                     code = client.StopMove()
                     print(json.dumps({"ok": True, "code": code}), flush=True)
                 elif cmd == "stand":
-                    code = client.RecoveryStand()
-                    print(json.dumps({"ok": code in (0, None), "code": code}), flush=True)
+                    code1 = client.RecoveryStand()
+                    import time as _t
+                    _t.sleep(1.5)
+                    code2 = client.BalanceStand()
+                    print(json.dumps({"ok": code1 in (0, None) and code2 in (0, None), "code": [code1, code2]}), flush=True)
                 else:
                     print(json.dumps({"ok": False, "error": f"unknown cmd {cmd}"}), flush=True)
             except Exception as exc:

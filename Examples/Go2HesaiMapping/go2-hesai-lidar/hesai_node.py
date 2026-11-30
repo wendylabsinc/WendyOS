@@ -15,9 +15,12 @@ import io
 import json
 import math
 import os
+import queue
 import shutil
 import socket
 import struct
+import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -44,6 +47,7 @@ from explorer import FrontierExplorer
 HESAI_IP = os.environ.get("HESAI_IP", "192.168.123.20")
 HESAI_PTC_PORT = int(os.environ.get("HESAI_PTC_PORT", "9347"))
 HESAI_UDP_PORT = int(os.environ.get("HESAI_UDP_PORT", "2368"))
+HESAI_YAW_OFFSET_DEG = float(os.environ.get("HESAI_YAW_OFFSET_DEG", "180.0"))
 HESAI_FRAME_ID = os.environ.get("HESAI_FRAME_ID", "hesai_lidar")
 MAP_FRAME_ID = os.environ.get("HESAI_MAP_FRAME", "map")
 HESAI_TOPIC = os.environ.get("HESAI_TOPIC", "/hesai/points")
@@ -52,11 +56,14 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 TWIN_ENDPOINT_INIT = os.environ.get("TWIN_ENDPOINT", "").strip()
 
 VOXEL_SIZE_M = 0.06
-MAX_MAP_VOXELS = 120_000
+MAX_MAP_VOXELS = 250_000
+COARSE_RES_M = 0.12
+COARSE_HALF_M = 24.0
+COARSE_N = int((2.0 * COARSE_HALF_M) / COARSE_RES_M)  # 400 x 400 (~48m x 48m)
 KEYFRAME_DIST_M = 0.30
 KEYFRAME_YAW_DEG = 15.0
-MAX_SLAM_STEP_M = 0.45       # Reject physically impossible >4.5 m/s single-scan teleport
-MAX_SLAM_STEP_DEG = 40.0     # Reject physically impossible >400 deg/s single-scan spin
+MAX_SLAM_STEP_M = 0.25       # Reject physically impossible >2.5 m/s single-scan teleport
+MAX_SLAM_STEP_DEG = 18.0     # Reject physically impossible >180 deg/s single-scan spin
 STATIONARY_DIST_M = 0.015    # Deadband for stationary jitter
 STATIONARY_YAW_DEG = 1.0
 
@@ -102,6 +109,36 @@ def rot_to_yaw(R: np.ndarray) -> float:
     return math.atan2(float(R[1, 0]), float(R[0, 0]))
 
 
+def wrap_angle(a: float) -> float:
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def make_planar_pose(x: float, y: float, yaw: float) -> np.ndarray:
+    c, s = math.cos(yaw), math.sin(yaw)
+    T = np.eye(4, dtype=np.float64)
+    T[0, 0], T[0, 1] = c, -s
+    T[1, 0], T[1, 1] = s, c
+    T[0, 3], T[1, 3], T[2, 3] = x, y, 0.0
+    return T
+
+
+def level_points_by_imu(xyz: np.ndarray, roll: float, pitch: float) -> np.ndarray:
+    """Gravity-level body-frame points using Go2 IMU roll & pitch (clamped to +/- 20 deg)."""
+    r = max(-0.35, min(0.35, float(roll)))
+    p = max(-0.35, min(0.35, float(pitch)))
+    if abs(r) < 0.005 and abs(p) < 0.005:
+        return xyz
+    cr, sr = math.cos(r), math.sin(r)
+    cp, sp = math.cos(p), math.sin(p)
+    # Body-to-level rotation: R_y(pitch) @ R_x(roll)
+    R = np.array([
+        [cp, sp * sr, sp * cr],
+        [0.0, cr, -sr],
+        [-sp, cp * sr, cp * cr],
+    ], dtype=xyz.dtype)
+    return xyz @ R.T
+
+
 def fetch_xt16_calibration(ip: str, port: int) -> tuple[np.ndarray, np.ndarray, str]:
     try:
         with socket.create_connection((ip, port), timeout=3.0) as s:
@@ -142,54 +179,78 @@ def fetch_xt16_calibration(ip: str, port: int) -> tuple[np.ndarray, np.ndarray, 
 
 
 class UdpSweepCollector:
-    """Dedicated non-blocking UDP thread that assembles complete 360-degree sweeps."""
+    """Dedicated non-blocking UDP thread that captures raw packets at wire speed
+    and batch-decodes each complete 360-degree sweep in one vectorized NumPy pass."""
 
     def __init__(self, port: int, elevs: np.ndarray, azims: np.ndarray):
         self.port = port
         self.cos_el = np.cos(np.deg2rad(elevs)).astype(np.float32)
         self.sin_el = np.sin(np.deg2rad(elevs)).astype(np.float32)
         self.az_off_deg = azims.astype(np.float32)
+        self.yaw_offset_deg = float(HESAI_YAW_OFFSET_DEG)
+        yaw_rad = math.radians(self.yaw_offset_deg)
+        self.cos_yaw = np.float32(math.cos(yaw_rad))
+        self.sin_yaw = np.float32(math.sin(yaw_rad))
 
         self.packets_rx = 0
         self.sweeps_dropped = 0
         self._lock = threading.Lock()
         self._ready = threading.Event()
-        self._latest: tuple[np.ndarray, int, float] | None = None
+        self._latest: tuple[list[bytes], int, float] | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def _decode_packet(self, pkt: bytes) -> tuple[np.ndarray | None, float, float, int]:
-        if len(pkt) < 32 or pkt[0] != 0xEE or pkt[1] != 0xFF:
-            return None, -1.0, -1.0, 0
-        laser_num, block_num, _, dis_unit_mm, _, _ = struct.unpack_from("<BBBBBB", pkt, 6)
+    def set_yaw_offset_deg(self, deg: float) -> float:
+        deg = ((float(deg) + 180.0) % 360.0) - 180.0
+        yaw_rad = math.radians(deg)
+        self.yaw_offset_deg = deg
+        self.cos_yaw = np.float32(math.cos(yaw_rad))
+        self.sin_yaw = np.float32(math.sin(yaw_rad))
+        print(f"[hesai] Updated HESAI_YAW_OFFSET_DEG -> {deg:.1f} deg", flush=True)
+        return deg
+
+    def decode_sweep_packets(self, raw_pkts: list[bytes]) -> np.ndarray | None:
+        if not raw_pkts:
+            return None
+        first = raw_pkts[0]
+        if len(first) < 32 or first[0] != 0xEE or first[1] != 0xFF:
+            return None
+        laser_num, block_num, _, dis_unit_mm, _, _ = struct.unpack_from("<BBBBBB", first, 6)
         if laser_num != 16 or block_num == 0:
-            return None, -1.0, -1.0, 0
+            return None
         block_size = 2 + laser_num * 4
         body_end = 12 + block_num * block_size
-        if len(pkt) < body_end + 13:
-            return None, -1.0, -1.0, 0
-        rpm = struct.unpack_from("<H", pkt, body_end + 11)[0]
+        pkt_len = len(first)
+        if pkt_len < body_end + 13:
+            return None
 
-        raw = np.frombuffer(pkt, dtype=np.uint8, count=block_num * block_size, offset=12).reshape(block_num, block_size)
-        az_u16 = raw[:, 0].astype(np.uint16) | (raw[:, 1].astype(np.uint16) << 8)
-        az_deg = az_u16.astype(np.float32) * 0.01
+        same_len = [p for p in raw_pkts if len(p) == pkt_len]
+        if not same_len:
+            return None
+        buf = np.frombuffer(b"".join(same_len), dtype=np.uint8).reshape(len(same_len), pkt_len)
+        blocks = buf[:, 12:body_end].reshape(len(same_len), block_num, block_size)
 
         # Dual-return XT-16 repeats each azimuth in pairs of blocks (return 1 & return 2);
-        # keep even blocks (strongest/last return) for crisp, non-duplicated geometry.
-        if block_num == 8 and abs(float(az_deg[0]) - float(az_deg[1])) < 0.05:
-            raw = raw[0::2]
-            az_deg = az_deg[0::2]
-            block_num = raw.shape[0]
+        # keep even blocks for crisp, non-duplicated geometry.
+        if block_num == 8:
+            az0 = int(blocks[0, 0, 0]) | (int(blocks[0, 0, 1]) << 8)
+            az1 = int(blocks[0, 1, 0]) | (int(blocks[0, 1, 1]) << 8)
+            if abs(az0 - az1) < 5:
+                blocks = blocks[:, 0::2, :]
+        flat = blocks.reshape(-1, block_size)
+        az_u16 = flat[:, 0].astype(np.uint16) | (flat[:, 1].astype(np.uint16) << 8)
+        az_deg = az_u16.astype(np.float32) * 0.01
 
-        ch = raw[:, 2:].reshape(block_num, laser_num, 4)
+        ch = flat[:, 2:].reshape(-1, laser_num, 4)
         dist_u16 = ch[:, :, 0].astype(np.uint16) | (ch[:, :, 1].astype(np.uint16) << 8)
         refl = ch[:, :, 2].astype(np.float32)
         r = dist_u16.astype(np.float32) * (dis_unit_mm / 1000.0)
 
         valid = (r >= 0.42) & (r <= 40.0)
-        if not np.any(valid):
-            return None, float(az_deg[0]), float(az_deg[-1]), rpm
+        n_valid = int(np.count_nonzero(valid))
+        if n_valid < 64:
+            return None
 
         az_rad = np.deg2rad(az_deg[:, None] + self.az_off_deg[None, :])
         cos_el = self.cos_el[None, :]
@@ -197,23 +258,24 @@ class UdpSweepCollector:
         hx = r * cos_el * np.sin(az_rad)
         hy = r * cos_el * np.cos(az_rad)
         hz = r * sin_el
-        # REP-103: x forward, y left, z up
-        out = np.empty((int(np.count_nonzero(valid)), 4), dtype=np.float32)
-        out[:, 0] = hy[valid]
-        out[:, 1] = -hx[valid]
+        # REP-103 (x forward, y left, z up) + Hesai-to-Go2 mount yaw calibration
+        x0 = hy[valid]
+        y0 = -hx[valid]
+        out = np.empty((n_valid, 4), dtype=np.float32)
+        out[:, 0] = self.cos_yaw * x0 - self.sin_yaw * y0
+        out[:, 1] = self.sin_yaw * x0 + self.cos_yaw * y0
         out[:, 2] = hz[valid]
         out[:, 3] = refl[valid]
-        return out, float(az_deg[0]), float(az_deg[-1]), rpm
+        return out
 
     def _run(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * 1024 * 1024)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024 * 1024)
         sock.bind(("0.0.0.0", self.port))
         sock.settimeout(0.2)
 
-        chunks: list[np.ndarray] = []
-        pkt_in_sweep = 0
+        raw_pkts: list[bytes] = []
         prev_az = -1.0
         last_rpm = 0
 
@@ -223,29 +285,35 @@ class UdpSweepCollector:
                     pkt, _ = sock.recvfrom(4096)
                 except socket.timeout:
                     continue
+                if len(pkt) < 80 or pkt[0] != 0xEE or pkt[1] != 0xFF:
+                    continue
                 self.packets_rx += 1
-                pts, az_first, az_last, rpm = self._decode_packet(pkt)
+                block_num = pkt[7]
+                block_size = 66
+                body_end = 12 + block_num * block_size
+                if len(pkt) < body_end + 13:
+                    continue
+                az_first = (pkt[12] | (pkt[13] << 8)) * 0.01
+                last_off = 12 + (block_num - 1) * block_size
+                az_last = (pkt[last_off] | (pkt[last_off + 1] << 8)) * 0.01
+                rpm = pkt[body_end + 11] | (pkt[body_end + 12] << 8)
                 if rpm > 0:
                     last_rpm = rpm
+
                 wrapped = (prev_az > 300.0 and az_last < 60.0) or (az_first > 300.0 and az_last < 60.0)
                 if wrapped:
-                    if chunks and pkt_in_sweep >= 100:
-                        sweep = np.concatenate(chunks, axis=0)
+                    if len(raw_pkts) >= 80:
+                        batch = list(raw_pkts)
                         with self._lock:
                             if self._latest is not None:
                                 self.sweeps_dropped += 1
-                            self._latest = (sweep, last_rpm, time.monotonic())
+                            self._latest = (batch, last_rpm, time.monotonic())
                         self._ready.set()
-                    chunks.clear()
-                    pkt_in_sweep = 0
-                if pts is not None:
-                    chunks.append(pts)
-                pkt_in_sweep += 1
-                if az_last >= 0.0:
-                    prev_az = az_last
-                if pkt_in_sweep > 1500:
-                    chunks.clear()
-                    pkt_in_sweep = 0
+                    raw_pkts.clear()
+                raw_pkts.append(pkt)
+                prev_az = az_last
+                if len(raw_pkts) > 1500:
+                    raw_pkts.clear()
         finally:
             sock.close()
 
@@ -256,7 +324,13 @@ class UdpSweepCollector:
             item = self._latest
             self._latest = None
             self._ready.clear()
-            return item
+        if item is None:
+            return None
+        batch, rpm, ts = item
+        pts = self.decode_sweep_packets(batch)
+        if pts is None:
+            return None
+        return pts, rpm, ts
 
     def stop(self):
         self._stop.set()
@@ -441,15 +515,117 @@ class TwinBridge:
             }
 
 
-class SlamWorldState:
-    def __init__(self, calib_source: str, elevs: np.ndarray, camera: CameraGrabber, twin: TwinBridge, collector: UdpSweepCollector):
+class ImuOdomClient:
+    """Reads live Go2 IMU + leg odometry from isolated imu_worker.py subprocess."""
+
+    def __init__(self, iface: str = "enP8p1s0"):
+        self.iface = iface
         self.lock = threading.Lock()
+        self._latest: dict | None = None
+        self._last_rx_mono = 0.0
+        self._error = ""
+        self._proc: subprocess.Popen | None = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            try:
+                env = os.environ.copy()
+                env.pop("CYCLONEDDS_URI", None)
+                proc = subprocess.Popen(
+                    [sys.executable, "/app/imu_worker.py", self.iface],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                    env=env,
+                )
+                self._proc = proc
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    if self._stop.is_set():
+                        break
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        msg = json.loads(raw)
+                    except Exception:
+                        continue
+                    if "ready" in msg:
+                        print(f"[imu] Connected Go2 IMU/odometry stream on {self.iface}", flush=True)
+                        continue
+                    if msg.get("ok") is False:
+                        with self.lock:
+                            self._error = str(msg.get("error", "imu_worker error"))
+                        break
+                    with self.lock:
+                        self._latest = msg
+                        self._last_rx_mono = time.monotonic()
+                        self._error = ""
+                err = (proc.stderr.read() if proc.stderr else "").strip()
+                if err:
+                    with self.lock:
+                        self._error = err[-300:]
+            except Exception as exc:
+                with self.lock:
+                    self._error = str(exc)
+            time.sleep(2.0)
+
+    def latest(self) -> dict | None:
+        with self.lock:
+            if self._latest is None:
+                return None
+            out = dict(self._latest)
+            age = time.monotonic() - self._last_rx_mono
+            out["age_s"] = round(age, 3)
+            out["online"] = age < 0.6
+            return out
+
+    def status(self) -> dict:
+        cur = self.latest()
+        if cur is None:
+            with self.lock:
+                return {"online": False, "error": self._error}
+        return {
+            "online": cur["online"],
+            "age_s": cur["age_s"],
+            "roll_deg": round(math.degrees(cur["roll"]), 2),
+            "pitch_deg": round(math.degrees(cur["pitch"]), 2),
+            "yaw_deg": round(math.degrees(cur["yaw"]), 2),
+            "gz_deg_s": round(math.degrees(cur["gz"]), 2),
+            "odom_xy": [round(cur["px"], 3), round(cur["py"], 3)],
+            "vel_xy": [round(cur["vx"], 2), round(cur["vy"], 2)],
+            "mode": cur.get("mode", -1),
+        }
+
+    def stop(self):
+        self._stop.set()
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+            except Exception:
+                pass
+
+
+class SlamWorldState:
+    def __init__(self, calib_source: str, elevs: np.ndarray, camera: CameraGrabber, twin: TwinBridge, collector: UdpSweepCollector, imu: ImuOdomClient):
+        self.lock = threading.Lock()
+        self.map_lock = threading.Lock()
         self.calib_source = calib_source
         self.elevs = [round(float(e), 2) for e in elevs]
         self.camera = camera
         self.twin = twin
         self.collector = collector
-        self.explorer = FrontierExplorer(snap_keyframe_fn=self.snap_keyframe, iface=os.environ.get("GO2_IFACE", "enP8p1s0"))
+        self.imu = imu
+        self.explorer = FrontierExplorer(
+            snap_keyframe_fn=self.snap_keyframe,
+            relocalize_fn=self.relocalize_against_map,
+            set_yaw_offset_fn=self.collector.set_yaw_offset_deg,
+            iface=os.environ.get("GO2_IFACE", "enP8p1s0"),
+        )
 
         self.capture_dir = DATA_DIR / "capture"
         self.images_dir = self.capture_dir / "images"
@@ -457,6 +633,12 @@ class SlamWorldState:
 
         self.scans_published = 0
         self.slam_rejected = 0
+        self.consecutive_rejects = 0
+        self.slam_confidence = 1.0
+        self.last_gyro_err_deg = 0.0
+        self.last_odom_err_m = 0.0
+        self.last_map_overlap = 1.0
+        self.mismatch_reason = ""
         self.last_slam_ms = 0.0
         self.last_scan_time = 0.0
         self.last_rpm = 0
@@ -464,12 +646,19 @@ class SlamWorldState:
         self.last_stats: dict = {}
 
         self.pose = np.eye(4, dtype=np.float64)
+        self.prev_imu_yaw: float | None = None
+        self.prev_imu_xy: tuple[float, float] | None = None
+        self.last_leveled_obs: np.ndarray | None = None
         self.last_map_insert_pose: np.ndarray | None = None
         self.last_map_insert_time = 0.0
         self.distance_traveled = 0.0
         self.trajectory: list[list[float]] = [[0.0, 0.0, 0.0]]
         self.voxels: dict[tuple[int, int, int], tuple[float, float, float, float, int, int, int]] = {}
+        self.coarse_grid = np.zeros((COARSE_N, COARSE_N), dtype=np.uint8)
+        self.coarse_hits = 0
         self.cached_map_preview: list[list] = []
+        self.cached_map_xyzi: np.ndarray = np.empty((0, 4), dtype=np.float32)
+        self._last_preview_build = 0.0
         self.keyframes: list[dict] = []
         self.last_kf_pose: np.ndarray | None = None
         self.last_linear_speed = 0.0
@@ -484,6 +673,27 @@ class SlamWorldState:
         self.chin_servicestate: str = ""
         self.chin_switch_fn = None
 
+        # Dedicated background map builder so 10 Hz SLAM thread never stalls on 250k voxel copies
+        self._map_queue: queue.Queue = queue.Queue(maxsize=2)
+        self._map_stop = threading.Event()
+        self._map_thread = threading.Thread(target=self._map_worker_loop, daemon=True)
+        self._map_thread.start()
+
+    def stop(self):
+        self._map_stop.set()
+
+    def _map_worker_loop(self):
+        while not self._map_stop.is_set():
+            try:
+                item = self._map_queue.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            world_pts, local_pts, intensities, bgr = item
+            try:
+                self._project_colors_and_insert(world_pts, local_pts, intensities, bgr)
+            except Exception as exc:
+                print(f"[map] Background insert error: {exc}", flush=True)
+
     def _make_slam(self) -> KissICP:
         cfg = KISSConfig()
         cfg.data.max_range = 30.0
@@ -496,16 +706,27 @@ class SlamWorldState:
     def reset(self):
         self.explorer.stop("Map reset")
         self.explorer.reset_grid()
+        while not self._map_queue.empty():
+            try:
+                self._map_queue.get_nowait()
+            except queue.Empty:
+                break
         with self.lock:
             self.slam = self._make_slam()
             self.pose = np.eye(4, dtype=np.float64)
+            self.prev_imu_yaw = None
+            self.prev_imu_xy = None
             self.last_map_insert_pose = None
             self.last_map_insert_time = 0.0
             self.distance_traveled = 0.0
             self.slam_rejected = 0
+            self.consecutive_rejects = 0
+            self.slam_confidence = 1.0
+            self.last_gyro_err_deg = 0.0
+            self.last_odom_err_m = 0.0
+            self.last_map_overlap = 1.0
+            self.mismatch_reason = ""
             self.trajectory = [[0.0, 0.0, 0.0]]
-            self.voxels.clear()
-            self.cached_map_preview = []
             self.keyframes.clear()
             self.last_kf_pose = None
             shutil.rmtree(self.images_dir, ignore_errors=True)
@@ -513,10 +734,16 @@ class SlamWorldState:
             tfile = self.capture_dir / "transforms.json"
             if tfile.exists():
                 tfile.unlink()
+        with self.map_lock:
+            self.voxels.clear()
+            self.coarse_grid.fill(0)
+            self.coarse_hits = 0
+            self.cached_map_preview = []
+            self.cached_map_xyzi = np.empty((0, 4), dtype=np.float32)
         print("[slam] Reset map and capture buffer", flush=True)
 
     def _project_colors_and_insert(self, world_pts: np.ndarray, local_pts: np.ndarray, intensities: np.ndarray, bgr: np.ndarray | None):
-        # Stride scan to at most 6,000 points for fast <5 ms voxel map insertion
+        # Runs strictly in background MapBuilder thread so 10 Hz SLAM never stalls
         stride = max(1, world_pts.shape[0] // 6000)
         wpts = world_pts[::stride]
         lpts = local_pts[::stride]
@@ -544,20 +771,127 @@ class SlamWorldState:
         inv = 1.0 / VOXEL_SIZE_M
         keys = np.floor(wpts * inv).astype(np.int32)
         _, uniq_idx = np.unique(keys, axis=0, return_index=True)
-        for idx in uniq_idx:
-            if len(self.voxels) >= MAX_MAP_VOXELS:
-                break
-            k = (int(keys[idx, 0]), int(keys[idx, 1]), int(keys[idx, 2]))
-            px, py, pz = float(wpts[idx, 0]), float(wpts[idx, 1]), float(wpts[idx, 2])
-            inten = float(ints[idx])
-            r_c, g_c, b_c = (-1, -1, -1) if rgb_arr is None else (int(rgb_arr[idx, 0]), int(rgb_arr[idx, 1]), int(rgb_arr[idx, 2]))
-            existing = self.voxels.get(k)
-            if existing is None or (existing[4] < 0 and r_c >= 0):
-                self.voxels[k] = (px, py, pz, inten, r_c, g_c, b_c)
 
-        vals = list(self.voxels.values())
-        pstep = max(1, len(vals) // 16000)
-        self.cached_map_preview = [[round(v[0], 3), round(v[1], 3), round(v[2], 3), v[4], v[5], v[6]] for v in vals[::pstep]]
+        # Build coarse 12 cm 2D obstacle bitmap (pre-dilated 1 cell for fast vectorized overlap & relocalization)
+        obs_mask = (wpts[:, 2] >= -0.22) & (wpts[:, 2] <= 1.50)
+        if np.any(obs_mask):
+            cix = np.floor((wpts[obs_mask, 0] + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
+            ciy = np.floor((wpts[obs_mask, 1] + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
+            inb = (cix >= 1) & (cix < COARSE_N - 1) & (ciy >= 1) & (ciy < COARSE_N - 1)
+            cix, ciy = cix[inb], ciy[inb]
+        else:
+            cix = ciy = np.empty(0, dtype=np.int32)
+
+        now_m = time.monotonic()
+        with self.map_lock:
+            for idx in uniq_idx:
+                if len(self.voxels) >= MAX_MAP_VOXELS:
+                    break
+                k = (int(keys[idx, 0]), int(keys[idx, 1]), int(keys[idx, 2]))
+                px, py, pz = float(wpts[idx, 0]), float(wpts[idx, 1]), float(wpts[idx, 2])
+                inten = float(ints[idx])
+                r_c, g_c, b_c = (-1, -1, -1) if rgb_arr is None else (int(rgb_arr[idx, 0]), int(rgb_arr[idx, 1]), int(rgb_arr[idx, 2]))
+                existing = self.voxels.get(k)
+                if existing is None or (existing[4] < 0 and r_c >= 0):
+                    self.voxels[k] = (px, py, pz, inten, r_c, g_c, b_c)
+            if cix.size > 0:
+                self.coarse_grid[cix, ciy] = 1
+                self.coarse_grid[cix + 1, ciy] = 1
+                self.coarse_grid[cix - 1, ciy] = 1
+                self.coarse_grid[cix, ciy + 1] = 1
+                self.coarse_grid[cix, ciy - 1] = 1
+                self.coarse_hits = int(np.count_nonzero(self.coarse_grid))
+
+            # Rebuild preview / ROS map cache at most once every 1.5 s (never per scan!)
+            if now_m - self._last_preview_build >= 1.5 or not self.cached_map_preview:
+                self._last_preview_build = now_m
+                vals = list(self.voxels.values())
+                pstep = max(1, len(vals) // 16000)
+                self.cached_map_preview = [[round(v[0], 3), round(v[1], 3), round(v[2], 3), v[4], v[5], v[6]] for v in vals[::pstep]]
+                rstep = max(1, len(vals) // 20000)
+                self.cached_map_xyzi = np.array([(v[0], v[1], v[2], v[3]) for v in vals[::rstep]], dtype=np.float32)
+
+    def _compute_map_overlap(self, local_obs_xy: np.ndarray, x: float, y: float, yaw: float, grid: np.ndarray, hits_count: int) -> float:
+        if hits_count < 300 or local_obs_xy.shape[0] < 30:
+            return 1.0
+        c, s = math.cos(yaw), math.sin(yaw)
+        wx = c * local_obs_xy[:, 0] - s * local_obs_xy[:, 1] + x
+        wy = s * local_obs_xy[:, 0] + c * local_obs_xy[:, 1] + y
+        ix = np.floor((wx + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
+        iy = np.floor((wy + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
+        inb = (ix >= 0) & (ix < COARSE_N) & (iy >= 0) & (iy < COARSE_N)
+        if not np.any(inb):
+            return 0.0
+        return float(np.count_nonzero(grid[ix[inb], iy[inb]])) / float(local_obs_xy.shape[0])
+
+    def relocalize_against_map(self, search_xy_m: float = 0.48, search_yaw_deg: float = 24.0) -> dict:
+        """Vectorized 2D (x, y, yaw) scan-to-map relocalization (<5 ms) against known map."""
+        with self.lock:
+            obs = self.last_leveled_obs
+            cur_pose = self.pose.copy()
+        with self.map_lock:
+            grid = self.coarse_grid.copy()
+            hits_count = self.coarse_hits
+        if obs is None or obs.shape[0] < 40 or hits_count < 300:
+            return {"confirmed": True, "overlap": 1.0, "reason": "map_too_small_yet", "dx": 0.0, "dy": 0.0, "dyaw_deg": 0.0}
+
+        x0, y0 = float(cur_pose[0, 3]), float(cur_pose[1, 3])
+        yaw0 = rot_to_yaw(cur_pose[:3, :3])
+        base_ov = self._compute_map_overlap(obs, x0, y0, yaw0, grid, hits_count)
+
+        best_ov = base_ov
+        best = (x0, y0, yaw0)
+
+        # Stage 1: coarse grid over angle and translation
+        for ddeg in range(-int(search_yaw_deg), int(search_yaw_deg) + 1, 4):
+            tyaw = wrap_angle(yaw0 + math.radians(ddeg))
+            for dx in (-search_xy_m, -search_xy_m * 0.5, 0.0, search_xy_m * 0.5, search_xy_m):
+                for dy in (-search_xy_m, -search_xy_m * 0.5, 0.0, search_xy_m * 0.5, search_xy_m):
+                    ov = self._compute_map_overlap(obs, x0 + dx, y0 + dy, tyaw, grid, hits_count)
+                    if ov > best_ov:
+                        best_ov = ov
+                        best = (x0 + dx, y0 + dy, tyaw)
+
+        # Stage 2: fine refinement around best match
+        bx, by, byaw = best
+        for ddeg in (-3, -1.5, 0.0, 1.5, 3):
+            tyaw = wrap_angle(byaw + math.radians(ddeg))
+            for dx in (-0.12, -0.06, 0.0, 0.06, 0.12):
+                for dy in (-0.12, -0.06, 0.0, 0.06, 0.12):
+                    ov = self._compute_map_overlap(obs, bx + dx, by + dy, tyaw, grid, hits_count)
+                    if ov > best_ov:
+                        best_ov = ov
+                        best = (bx + dx, by + dy, tyaw)
+
+        confirmed = best_ov >= 0.58
+        nx, ny, nyaw = best
+        corr_dx, corr_dy = nx - x0, ny - y0
+        corr_dyaw_deg = math.degrees(wrap_angle(nyaw - yaw0))
+        if confirmed and (best_ov > base_ov + 0.04 or base_ov < 0.65):
+            snapped = make_planar_pose(nx, ny, nyaw)
+            with self.lock:
+                self.pose = snapped
+                if hasattr(self.slam, "last_pose"):
+                    self.slam.last_pose = snapped.copy()
+                if hasattr(self.slam, "last_delta"):
+                    self.slam.last_delta = np.eye(4, dtype=np.float64)
+                self.slam_confidence = max(self.slam_confidence, min(1.0, best_ov + 0.15))
+                self.consecutive_rejects = 0
+                self.mismatch_reason = ""
+            print(f"[slam] Relocalized against map: overlap {base_ov:.2f} -> {best_ov:.2f} (dx={corr_dx:.2f}m dy={corr_dy:.2f}m dyaw={corr_dyaw_deg:.1f}deg)", flush=True)
+        elif confirmed:
+            with self.lock:
+                self.slam_confidence = max(self.slam_confidence, min(1.0, best_ov + 0.15))
+                self.consecutive_rejects = 0
+                self.mismatch_reason = ""
+        return {
+            "confirmed": confirmed,
+            "base_overlap": round(base_ov, 3),
+            "overlap": round(best_ov, 3),
+            "dx": round(corr_dx, 3),
+            "dy": round(corr_dy, 3),
+            "dyaw_deg": round(corr_dyaw_deg, 2),
+        }
 
     def _save_keyframe_locked(self, pose: np.ndarray, force: bool = False) -> bool:
         _, jpg, w, h = self.camera.latest()
@@ -614,71 +948,177 @@ class SlamWorldState:
 
     def process_sweep(self, pts_xyzi: np.ndarray, rpm: int) -> tuple[np.ndarray, np.ndarray]:
         t0 = time.monotonic()
-        # Subsample to ~8,000 points for fast, consistent ~10 ms KISS-ICP registration
-        step_sub = max(1, pts_xyzi.shape[0] // 8000)
-        xyz_icp = pts_xyzi[::step_sub, :3].astype(np.float64)
-        ts_icp = np.zeros(xyz_icp.shape[0], dtype=np.float64)
-        xyz_full = pts_xyzi[:, :3].astype(np.float64)
+        imu = self.imu.latest()
+        imu_online = imu is not None and bool(imu.get("online"))
+        xyz_raw = pts_xyzi[:, :3].astype(np.float64)
+        # Gravity-level the sweep with Go2's live IMU roll & pitch so floor stays horizontal
+        if imu_online:
+            xyz_full = level_points_by_imu(xyz_raw, imu["roll"], imu["pitch"])
+        else:
+            xyz_full = xyz_raw
         intensities = pts_xyzi[:, 3]
+        # Subsample to ~4,500 leveled points for crisp <8 ms KISS-ICP registration (0 dropped sweeps)
+        step_sub = max(1, xyz_full.shape[0] // 4500)
+        xyz_icp = xyz_full[::step_sub]
+        ts_icp = np.zeros(xyz_icp.shape[0], dtype=np.float64)
         bgr, _, _, _ = self.camera.latest()
 
+        # Compact 2D obstacle slice (~200 pts) for <0.05 ms vectorized scan-to-map overlap
+        obs_m = (xyz_full[:, 2] >= -0.22) & (xyz_full[:, 2] <= 1.50)
+        obs_all = xyz_full[obs_m, :2]
+        obs_sample = obs_all[::max(1, obs_all.shape[0] // 200)] if obs_all.shape[0] > 0 else np.empty((0, 2), dtype=np.float64)
+        with self.map_lock:
+            coarse_hits = self.coarse_hits
+            voxel_count = len(self.voxels)
+        coarse_grid_ref = self.coarse_grid
+
         with self.lock:
+            self.last_leveled_obs = obs_sample
             prev_pose = self.pose.copy()
+            prev_x, prev_y = float(prev_pose[0, 3]), float(prev_pose[1, 3])
             prev_yaw = rot_to_yaw(prev_pose[:3, :3])
             prev_time = self.last_scan_time
+
             self.slam.register_frame(xyz_icp, ts_icp)
             cand_pose = self.slam.last_pose.copy()
 
             now = time.time()
             dt = max(0.05, now - prev_time) if prev_time > 0 else 0.1
-            step_d = float(np.linalg.norm(cand_pose[:3, 3] - prev_pose[:3, 3]))
+            cand_x, cand_y = float(cand_pose[0, 3]), float(cand_pose[1, 3])
             cand_yaw = rot_to_yaw(cand_pose[:3, :3])
-            dyaw = abs(math.atan2(math.sin(cand_yaw - prev_yaw), math.cos(cand_yaw - prev_yaw)))
-            dyaw_deg = math.degrees(dyaw)
+            step_d = math.hypot(cand_x - prev_x, cand_y - prev_y)
+            icp_dyaw = wrap_angle(cand_yaw - prev_yaw)
+            dyaw_deg = abs(math.degrees(icp_dyaw))
 
-            # Physical motion gate: reject impossible single-frame jumps
-            if self.scans_published > 2 and (step_d > MAX_SLAM_STEP_M or dyaw_deg > MAX_SLAM_STEP_DEG):
+            # Cross-check against Go2 live IMU yaw delta + leg odometry step
+            imu_dyaw = 0.0
+            imu_dyaw_deg = 0.0
+            gyro_err_deg = 0.0
+            odom_step = 0.0
+            odom_err_m = 0.0
+            if imu_online:
+                cur_imu_yaw = float(imu["yaw"])
+                cur_imu_xy = (float(imu["px"]), float(imu["py"]))
+                if self.prev_imu_yaw is not None:
+                    imu_dyaw = wrap_angle(cur_imu_yaw - self.prev_imu_yaw)
+                    imu_dyaw_deg = abs(math.degrees(imu_dyaw))
+                    gyro_err_deg = abs(math.degrees(wrap_angle(icp_dyaw - imu_dyaw)))
+                if self.prev_imu_xy is not None:
+                    odom_step = math.hypot(cur_imu_xy[0] - self.prev_imu_xy[0], cur_imu_xy[1] - self.prev_imu_xy[1])
+                    odom_err_m = abs(step_d - odom_step)
+                self.prev_imu_yaw = cur_imu_yaw
+                self.prev_imu_xy = cur_imu_xy
+
+            map_overlap = self._compute_map_overlap(obs_sample, cand_x, cand_y, cand_yaw, coarse_grid_ref, coarse_hits)
+            self.last_gyro_err_deg = round(gyro_err_deg, 2)
+            self.last_odom_err_m = round(odom_err_m, 3)
+            self.last_map_overlap = round(map_overlap, 3)
+
+            # Input sanity checks: reject jumps or IMU/odometry disagreements
+            reject_reason = ""
+            if self.scans_published > 3:
+                if step_d > MAX_SLAM_STEP_M:
+                    reject_reason = f"icp_jump:{step_d:.2f}m"
+                elif dyaw_deg > MAX_SLAM_STEP_DEG:
+                    reject_reason = f"icp_spin:{dyaw_deg:.1f}deg"
+                elif imu_online and gyro_err_deg > 7.5:
+                    reject_reason = f"gyro_mismatch:{gyro_err_deg:.1f}deg"
+                elif imu_online and odom_err_m > 0.20:
+                    reject_reason = f"odom_mismatch:{odom_err_m:.2f}m"
+
+            if reject_reason:
                 self.slam_rejected += 1
-                pose = prev_pose
-                cur_yaw = prev_yaw
-                self.slam.poses[-1] = prev_pose.copy()
-                self.last_linear_speed = 0.0
-                self.last_angular_speed = 0.0
-            elif step_d < STATIONARY_DIST_M and dyaw_deg < STATIONARY_YAW_DEG:
-                # Stationary deadband: keep pose locked, zero drift accumulation
-                pose = prev_pose
-                cur_yaw = prev_yaw
-                self.last_linear_speed = 0.0
-                self.last_angular_speed = 0.0
-            else:
-                pose = cand_pose
-                cur_yaw = cand_yaw
+                self.consecutive_rejects += 1
+                self.mismatch_reason = reject_reason
+                self.slam_confidence = max(0.10, self.slam_confidence - 0.25)
+                # Fall back cleanly to IMU yaw + planar pose so ICP re-seeds without spinning
+                cur_yaw = wrap_angle(prev_yaw + imu_dyaw) if imu_online else prev_yaw
+                pose = make_planar_pose(prev_x, prev_y, cur_yaw)
                 self.pose = pose
+                if hasattr(self.slam, "last_pose"):
+                    self.slam.last_pose = pose.copy()
+                if hasattr(self.slam, "last_delta"):
+                    self.slam.last_delta = np.eye(4, dtype=np.float64)
+                self.last_linear_speed = 0.0
+                self.last_angular_speed = abs(imu_dyaw) / dt if imu_online else 0.0
+            elif step_d < STATIONARY_DIST_M and dyaw_deg < STATIONARY_YAW_DEG and (not imu_online or (imu_dyaw_deg < 0.8 and odom_step < 0.01)):
+                # Stationary deadband: lock pose and reset KISS-ICP velocity state
+                pose = prev_pose
+                cur_yaw = prev_yaw
+                if hasattr(self.slam, "last_pose"):
+                    self.slam.last_pose = prev_pose.copy()
+                if hasattr(self.slam, "last_delta"):
+                    self.slam.last_delta = np.eye(4, dtype=np.float64)
+                self.last_linear_speed = 0.0
+                self.last_angular_speed = 0.0
+                self.consecutive_rejects = 0
+                if map_overlap >= 0.55:
+                    self.slam_confidence = min(1.0, self.slam_confidence + 0.04)
+                    if self.slam_confidence >= 0.75:
+                        self.mismatch_reason = ""
+            else:
+                # Blend ICP yaw with live Go2 gyro delta (65% ICP + 35% gyro) and enforce planar z=0
+                if imu_online:
+                    gyro_yaw = wrap_angle(prev_yaw + imu_dyaw)
+                    cur_yaw = wrap_angle(cand_yaw + 0.35 * wrap_angle(gyro_yaw - cand_yaw))
+                else:
+                    cur_yaw = cand_yaw
+                pose = make_planar_pose(cand_x, cand_y, cur_yaw)
+                self.pose = pose
+                if hasattr(self.slam, "last_pose"):
+                    self.slam.last_pose = pose.copy()
                 self.last_linear_speed = step_d / dt
-                self.last_angular_speed = dyaw / dt
+                self.last_angular_speed = abs(wrap_angle(cur_yaw - prev_yaw)) / dt
                 self.distance_traveled += step_d
-                self.trajectory.append([round(float(pose[0, 3]), 3), round(float(pose[1, 3]), 3), round(float(pose[2, 3]), 3)])
+                self.consecutive_rejects = 0
+                if map_overlap < 0.30 and coarse_hits > 1000:
+                    self.slam_confidence = max(0.20, self.slam_confidence - 0.10)
+                    self.mismatch_reason = f"low_map_overlap:{map_overlap:.2f}"
+                else:
+                    self.slam_confidence = min(1.0, self.slam_confidence + 0.05)
+                    if self.slam_confidence >= 0.75:
+                        self.mismatch_reason = ""
+                self.trajectory.append([round(cand_x, 3), round(cand_y, 3), 0.0])
                 if len(self.trajectory) > 4000:
                     self.trajectory = self.trajectory[-4000:]
 
             world_pts = (xyz_full @ pose[:3, :3].T) + pose[:3, 3]
 
-            # Update global voxel map on first scan, on motion >= 5 cm / 3 deg, or every 2 s
+            # Queue to background MapBuilder ONLY when SLAM confidence is high (never paint smeared walls)
             need_map_insert = self.last_map_insert_pose is None or (now - self.last_map_insert_time >= 2.0)
             if not need_map_insert and self.last_map_insert_pose is not None:
                 md = float(np.linalg.norm(pose[:3, 3] - self.last_map_insert_pose[:3, 3]))
-                my = abs(math.degrees(cur_yaw - rot_to_yaw(self.last_map_insert_pose[:3, :3])))
-                if md >= 0.05 or my >= 3.0:
+                my = abs(math.degrees(wrap_angle(cur_yaw - rot_to_yaw(self.last_map_insert_pose[:3, :3]))))
+                if md >= 0.06 or my >= 4.0:
                     need_map_insert = True
-            if need_map_insert:
-                self._project_colors_and_insert(world_pts, xyz_full, intensities, bgr)
-                self.last_map_insert_pose = pose.copy()
-                self.last_map_insert_time = now
+            if need_map_insert and self.slam_confidence >= 0.65 and self.consecutive_rejects == 0:
+                if self._map_queue.full():
+                    try:
+                        self._map_queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                try:
+                    self._map_queue.put_nowait((world_pts, xyz_full, intensities, bgr))
+                    self.last_map_insert_pose = pose.copy()
+                    self.last_map_insert_time = now
+                except queue.Full:
+                    pass
 
-            # Blur-free keyframe gating
+            # Blur-free keyframe gating (only save when confident & slow)
             low_blur = self.last_linear_speed < 0.18 and self.last_angular_speed < 0.25
-            if low_blur or len(self.keyframes) == 0:
+            if (low_blur and self.slam_confidence >= 0.70) or len(self.keyframes) == 0:
                 self._save_keyframe_locked(pose, force=(len(self.keyframes) == 0))
+
+            slam_health = {
+                "confidence": round(self.slam_confidence, 3),
+                "gyro_err_deg": self.last_gyro_err_deg,
+                "odom_err_m": self.last_odom_err_m,
+                "map_overlap": self.last_map_overlap,
+                "consecutive_rejects": self.consecutive_rejects,
+                "mismatch_reason": self.mismatch_reason,
+                "imu_online": imu_online,
+                "imu_yaw": float(imu["yaw"]) if imu_online else None,
+            }
 
             self.scans_published += 1
             self.last_scan_time = now
@@ -687,10 +1127,12 @@ class SlamWorldState:
             self.last_slam_ms = round((time.monotonic() - t0) * 1000.0, 1)
             r = np.linalg.norm(xyz_full, axis=1)
             self.last_stats = {
-                "slam_engine": "kiss-icp",
+                "slam_engine": "kiss-icp-imu-planar",
                 "slam_ms": self.last_slam_ms,
                 "slam_rejected": self.slam_rejected,
+                "slam_health": slam_health,
                 "sweeps_dropped": self.collector.sweeps_dropped,
+                "yaw_offset_deg": round(self.collector.yaw_offset_deg, 1),
                 "topic": HESAI_TOPIC,
                 "map_topic": "/hesai/map",
                 "odom_topic": "/hesai/odom",
@@ -704,12 +1146,13 @@ class SlamWorldState:
                 "scans_published": self.scans_published,
                 "rpm": rpm,
                 "points": self.last_points_count,
-                "map_voxels": len(self.voxels),
+                "map_voxels": voxel_count,
                 "distance_traveled_m": round(self.distance_traveled, 3),
                 "keyframes_captured": len(self.keyframes),
                 "camera_online": self.camera.online,
                 "camera_device": self.camera.device,
                 "camera_resolution": [self.camera.width, self.camera.height],
+                "imu": self.imu.status(),
                 "slam_pose": {
                     "x": round(float(pose[0, 3]), 4),
                     "y": round(float(pose[1, 3]), 4),
@@ -728,7 +1171,7 @@ class SlamWorldState:
                 "timestamp_unix": round(now, 3),
             }
 
-        self.explorer.ingest_scan(xyz_full, world_pts, float(pose[0, 3]), float(pose[1, 3]), cur_yaw)
+        self.explorer.ingest_scan(xyz_full, world_pts, float(pose[0, 3]), float(pose[1, 3]), cur_yaw, slam_health)
         self.twin.maybe_push(world_pts)
         return pose, world_pts
 
@@ -747,15 +1190,11 @@ class SlamWorldState:
             return self.chin_lidar_status_locked()
 
     def export_map_xyzi(self) -> np.ndarray:
-        with self.lock:
-            if not self.voxels:
-                return np.empty((0, 4), dtype=np.float32)
-            vals = list(self.voxels.values())
-        step = max(1, len(vals) // 25000)
-        return np.array([(v[0], v[1], v[2], v[3]) for v in vals[::step]], dtype=np.float32)
+        with self.map_lock:
+            return self.cached_map_xyzi.copy()
 
     def export_ply_bytes(self) -> bytes:
-        with self.lock:
+        with self.map_lock:
             vals = list(self.voxels.values())
         buf = io.StringIO()
         buf.write("ply\nformat ascii 1.0\n")
@@ -797,8 +1236,9 @@ class SlamWorldState:
             return base
 
     def snapshot_map_json(self) -> dict:
-        with self.lock:
+        with self.map_lock:
             pts = list(self.cached_map_preview)
+        with self.lock:
             p = self.pose
             pose = [round(float(p[0, 3]), 3), round(float(p[1, 3]), 3), round(float(p[2, 3]), 3), round(rot_to_yaw(p[:3, :3]), 3)]
             traj = self.trajectory[-1000:]
@@ -873,6 +1313,26 @@ def start_http_server(state: SlamWorldState, port: int) -> ThreadingHTTPServer:
             elif path == "/explore/stop":
                 st = state.explorer.stop("Stopped via HTTP API")
                 self._send(200, "application/json", json.dumps(st, indent=2).encode())
+            elif path == "/explore/stand":
+                res = state.explorer.driver.stand_up()
+                self._send(200, "application/json", json.dumps(res, indent=2).encode())
+            elif path == "/explore/nudge":
+                req = json.loads(body.decode() or "{}")
+                res = state.explorer.nudge(
+                    vx=float(req.get("vx", -0.52)),
+                    vy=float(req.get("vy", 0.0)),
+                    wz=float(req.get("wz", 0.0)),
+                    duration_s=float(req.get("duration_s", 1.0)),
+                )
+                self._send(200, "application/json", json.dumps(res, indent=2).encode())
+            elif path == "/calibrate/yaw":
+                req = json.loads(body.decode() or "{}")
+                deg = state.collector.set_yaw_offset_deg(float(req.get("yaw_offset_deg", 0.0)))
+                state.reset()
+                self._send(200, "application/json", json.dumps({"yaw_offset_deg": deg, "reset": True}).encode())
+            elif path == "/slam/relocalize":
+                res = state.relocalize_against_map()
+                self._send(200, "application/json", json.dumps(res, indent=2).encode())
             elif path == "/chin-lidar/enable":
                 req = json.loads(body.decode() or "{}")
                 val = str(req.get("value", "ON"))
@@ -1021,13 +1481,14 @@ def main():
     print(f"[hesai] Calibration loaded ({calib_source}): {[round(float(e), 2) for e in elevs]}", flush=True)
     collector = UdpSweepCollector(HESAI_UDP_PORT, elevs, azims)
     camera = CameraGrabber()
+    imu = ImuOdomClient(iface=os.environ.get("GO2_IFACE", "enP8p1s0"))
     twin = TwinBridge(TWIN_ENDPOINT_INIT)
-    state = SlamWorldState(calib_source, elevs, camera, twin, collector)
+    state = SlamWorldState(calib_source, elevs, camera, twin, collector, imu)
     http_server = start_http_server(state, HTTP_PORT)
 
     rclpy.init()
     node = HesaiSlamNode(state)
-    print(f"[hesai] Dedicated UDP collector + real-time KISS-ICP SLAM active on :{HESAI_UDP_PORT}", flush=True)
+    print(f"[hesai] Dedicated UDP collector + IMU-fused planar KISS-ICP SLAM active on :{HESAI_UDP_PORT}", flush=True)
 
     try:
         while rclpy.ok():
@@ -1039,6 +1500,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        state.stop()
+        imu.stop()
         collector.stop()
         camera.stop()
         http_server.shutdown()

@@ -26,24 +26,27 @@ from typing import Callable
 import numpy as np
 
 GRID_RES_M = 0.10
-GRID_HALF_M = 12.0  # 24m x 24m room window
-GRID_N = int((2.0 * GRID_HALF_M) / GRID_RES_M)  # 240 x 240
+GRID_HALF_M = 16.0  # 32m x 32m multi-room window
+GRID_N = int((2.0 * GRID_HALF_M) / GRID_RES_M)  # 320 x 320
 
 CELL_UNKNOWN = 0
 CELL_FREE = 1
 CELL_OCCUPIED = 2
 
 # Safety & kinematics constants (matching Go2 hardware limits in unitree/README.md)
-SAFE_FORWARD_MPS = 0.55     # Go2 ignores forward velocity below ~0.5 m/s
-MAX_FORWARD_MPS = 0.60
-MAX_YAW_RADPS = 0.60
-SAFETY_FRONT_M = 0.55       # Immediate brake if obstacle closer than 55 cm in front cone
-SAFETY_BODY_M = 0.46        # Immediate brake if obstacle closer than 46 cm anywhere
-SELF_MASK_M = 0.44          # Ignore Go2's own back/frame/cable returns within 44 cm of Hesai
-INFLATION_CELLS = 3         # 0.30 m obstacle clearance for doorway & room frontier planning
-MIN_FRONTIER_DIST_M = 0.55
-WAYPOINT_TOL_M = 0.25
-SCAN_STALE_S = 0.55
+SAFE_FORWARD_MPS = 0.52     # Lowest reliable forward velocity accepted by Go2 SportClient
+MAX_FORWARD_MPS = 0.58
+MAX_YAW_RADPS = 0.42
+SAFETY_CORRIDOR_M = 0.72    # Forward swept-body corridor brake (0.44 m ahead of nose; outside 0.42 m blind spot)
+CORRIDOR_HALF_W_M = 0.25    # Half-width of swept corridor (50 cm total: passes 80 cm doorways cleanly with 15 cm/side)
+SAFETY_FRONT_M = 0.65       # Wide front cone reference
+SAFETY_BODY_M = 0.38        # Minimum hard body side clearance
+SELF_MASK_M = 0.42          # Ignore Go2's own back/frame/cable returns within 42 cm of Hesai
+INFLATION_CELLS = 2         # 0.20 m obstacle inflation so standard 0.80 m open doorways stay navigable
+MIN_FRONTIER_DIST_M = 0.75
+WAYPOINT_TOL_M = 0.30
+SCAN_STALE_S = 1.8
+SCAN_HARD_ABORT_S = 3.5
 
 
 def _wrap_angle(a: float) -> float:
@@ -131,19 +134,39 @@ class FrontierExplorer:
     def __init__(
         self,
         snap_keyframe_fn: Callable[[], bool],
+        relocalize_fn: Callable[..., dict] | None = None,
+        set_yaw_offset_fn: Callable[[float], float] | None = None,
         iface: str = "enP8p1s0",
     ):
         self.snap_keyframe = snap_keyframe_fn
+        self.relocalize_fn = relocalize_fn
+        self.set_yaw_offset_fn = set_yaw_offset_fn
         self.driver = UnitreeSportDriver(iface=iface)
         self.lock = threading.Lock()
 
         self.grid = np.full((GRID_N, GRID_N), CELL_UNKNOWN, dtype=np.uint8)
+        self.occ_score = np.zeros((GRID_N, GRID_N), dtype=np.int16)
         self.pose_x = 0.0
         self.pose_y = 0.0
         self.pose_yaw = 0.0
         self.last_scan_mono = 0.0
+        self.min_corridor_front_dist = 99.0
         self.min_front_dist = 99.0
+        self.min_hemi_dist = 99.0
+        self.min_left_dist = 99.0
+        self.min_right_dist = 99.0
+        self.min_rear_dist = 99.0
         self.min_body_dist = 99.0
+        self.room_solid_ratio = 0.0
+        self.open_boundary_cells = 0
+        self.solid_wall_cells = 0
+        self.slam_health: dict = {"confidence": 1.0, "consecutive_rejects": 0, "mismatch_reason": "", "map_overlap": 1.0, "gyro_err_deg": 0.0}
+        self.anchors: list[tuple[float, float, float]] = []
+        self.verifications_triggered = 0
+        self.verifications_passed = 0
+        self.last_verification: dict | None = None
+        self.heading_verified = False
+        self.failed_goals: list[tuple[float, float, float]] = []  # (x, y, expire_mono)
 
         self.running = False
         self.dry_run = True
@@ -175,17 +198,29 @@ class FrontierExplorer:
     def reset_grid(self):
         with self.lock:
             self.grid.fill(CELL_UNKNOWN)
+            self.occ_score.fill(0)
             self.goal = None
             self.path = []
             self.frontiers = []
+            self.failed_goals = []
+            self.anchors = []
+            self.verifications_triggered = 0
+            self.verifications_passed = 0
+            self.last_verification = None
+            self.heading_verified = False
             self.waypoints_visited = 0
 
-    def ingest_scan(self, local_xyz: np.ndarray, world_xyz: np.ndarray, x: float, y: float, yaw: float):
-        """Update 2D occupancy grid & live safety distances from a 10 Hz Hesai sweep."""
-        # Safety bubble in robot-local frame (Hesai sits ~0.42 m above ground; body obstacles are z in [-0.28, +0.45])
-        h_mask = (local_xyz[:, 2] >= -0.28) & (local_xyz[:, 2] <= 0.45)
+    def ingest_scan(self, local_xyz: np.ndarray, world_xyz: np.ndarray, x: float, y: float, yaw: float, slam_health: dict | None = None):
+        """Update 2D occupancy grid & live swept-body safety distances from a gravity-leveled 10 Hz Hesai sweep."""
+        # Gravity-leveled obstacle band: z in [-0.30, +0.50] catches rolling chair bases while staying above flat floor (-0.42 m)
+        h_mask = (local_xyz[:, 2] >= -0.30) & (local_xyz[:, 2] <= 0.50)
         obs_local = local_xyz[h_mask]
+        min_corridor = 99.0
         min_front = 99.0
+        min_hemi = 99.0
+        min_left = 99.0
+        min_right = 99.0
+        min_rear = 99.0
         min_body = 99.0
         if obs_local.shape[0] > 0:
             r2d = np.hypot(obs_local[:, 0], obs_local[:, 1])
@@ -195,12 +230,33 @@ class FrontierExplorer:
                 x_v = obs_local[valid_r, 0]
                 y_v = obs_local[valid_r, 1]
                 min_body = float(np.min(r_v))
+                # Swept rectangular forward corridor (50 cm wide so 80 cm doorways don't false-brake)
+                corr_mask = (x_v > 0.0) & (np.abs(y_v) <= CORRIDOR_HALF_W_M)
+                if np.any(corr_mask):
+                    min_corridor = float(np.min(x_v[corr_mask]))
                 # +/- 40 deg forward cone
                 front_mask = (x_v > 0.0) & (np.abs(y_v) < x_v * 0.84)
                 if np.any(front_mask):
                     min_front = float(np.min(r_v[front_mask]))
+                # Forward +/- 95 deg hemisphere
+                hemi_mask = x_v > -0.05
+                if np.any(hemi_mask):
+                    min_hemi = float(np.min(r_v[hemi_mask]))
+                # Left and right flank clearances for holonomic doorway centering (vy)
+                flank_x = (x_v >= -0.25) & (x_v <= 0.50)
+                left_mask = flank_x & (y_v > 0.18)
+                if np.any(left_mask):
+                    min_left = float(np.min(y_v[left_mask]))
+                right_mask = flank_x & (y_v < -0.18)
+                if np.any(right_mask):
+                    min_right = float(np.min(-y_v[right_mask]))
+                # Rear corridor (safe reverse check)
+                rear_mask = (x_v < 0.0) & (np.abs(y_v) <= 0.34)
+                if np.any(rear_mask):
+                    min_rear = float(np.min(-x_v[rear_mask]))
 
-        # Update 2D occupancy grid from world points in obstacle band
+        # Update 2D occupancy grid ONLY when SLAM confidence is healthy (don't corrupt occupancy map during slips)
+        confident = True if slam_health is None else (slam_health.get("confidence", 1.0) >= 0.65 and slam_health.get("consecutive_rejects", 0) == 0)
         obs_world = world_xyz[h_mask]
         robot_cell = self._world_to_cell(x, y)
 
@@ -209,10 +265,17 @@ class FrontierExplorer:
             self.pose_y = y
             self.pose_yaw = yaw
             self.last_scan_mono = time.monotonic()
+            self.min_corridor_front_dist = min_corridor
             self.min_front_dist = min_front
+            self.min_hemi_dist = min_hemi
+            self.min_left_dist = min_left
+            self.min_right_dist = min_right
+            self.min_rear_dist = min_rear
             self.min_body_dist = min_body
+            if slam_health is not None:
+                self.slam_health = dict(slam_health)
 
-            if robot_cell is not None and obs_world.shape[0] > 0:
+            if confident and robot_cell is not None and obs_world.shape[0] > 0:
                 rx, ry = robot_cell
                 # Sample up to 360 rays (1 deg angular bins) for fast free-space raycasting
                 dx = obs_world[:, 0] - x
@@ -236,48 +299,62 @@ class FrontierExplorer:
                         if idx < 0:
                             continue
                         ex, ey = float(x + dx_k[idx]), float(y + dy_k[idx])
-                        # Raycast clear cells up to 0.15 m short of hit
+                        # Raycast clear cells up to 0.15 m short of hit (log-odds clears transient/dynamic hits)
                         steps = max(1, int((float(best_d[a]) - 0.15) / GRID_RES_M))
                         for s in range(steps):
                             frac = s / float(steps + 1)
                             c = self._world_to_cell(x + dx_k[idx] * frac, y + dy_k[idx] * frac)
-                            if c is not None and self.grid[c[0], c[1]] != CELL_OCCUPIED:
-                                self.grid[c[0], c[1]] = CELL_FREE
+                            if c is not None:
+                                sc = int(self.occ_score[c[0], c[1]]) - 1
+                                if sc < -6:
+                                    sc = -6
+                                self.occ_score[c[0], c[1]] = sc
+                                if sc < 2:
+                                    self.grid[c[0], c[1]] = CELL_FREE
                         end_c = self._world_to_cell(ex, ey)
                         if end_c is not None:
-                            self.grid[end_c[0], end_c[1]] = CELL_OCCUPIED
+                            sc = int(self.occ_score[end_c[0], end_c[1]]) + 3
+                            if sc > 12:
+                                sc = 12
+                            self.occ_score[end_c[0], end_c[1]] = sc
+                            if sc >= 3:
+                                self.grid[end_c[0], end_c[1]] = CELL_OCCUPIED
                 # Mark robot's immediate standing footprint free
                 for ox in range(-2, 3):
                     for oy in range(-2, 3):
                         nx, ny = rx + ox, ry + oy
-                        if 0 <= nx < GRID_N and 0 <= ny < GRID_N and self.grid[nx, ny] == CELL_UNKNOWN:
+                        if 0 <= nx < GRID_N and 0 <= ny < GRID_N:
+                            self.occ_score[nx, ny] = -4
                             self.grid[nx, ny] = CELL_FREE
 
-    def _inflated_obstacles(self, grid: np.ndarray) -> np.ndarray:
+    def _clearance_field(self, grid: np.ndarray) -> np.ndarray:
+        """Compute cell distance (0..8) to nearest occupied wall for centerline A* routing."""
         occ = grid == CELL_OCCUPIED
-        inflated = occ.copy()
-        for dx in range(-INFLATION_CELLS, INFLATION_CELLS + 1):
-            for dy in range(-INFLATION_CELLS, INFLATION_CELLS + 1):
-                if dx * dx + dy * dy > INFLATION_CELLS * INFLATION_CELLS:
-                    continue
-                if dx == 0 and dy == 0:
-                    continue
-                src_x = slice(max(0, -dx), GRID_N - max(0, dx))
-                dst_x = slice(max(0, dx), GRID_N - max(0, -dx))
-                src_y = slice(max(0, -dy), GRID_N - max(0, dy))
-                dst_y = slice(max(0, dy), GRID_N - max(0, -dy))
-                inflated[dst_x, dst_y] |= occ[src_x, src_y]
-        return inflated
+        clr = np.full(grid.shape, 8, dtype=np.uint8)
+        clr[occ] = 0
+        layer = occ.copy()
+        for dist in range(1, 8):
+            nxt = layer.copy()
+            nxt[1:, :] |= layer[:-1, :]
+            nxt[:-1, :] |= layer[1:, :]
+            nxt[:, 1:] |= layer[:, :-1]
+            nxt[:, :-1] |= layer[:, 1:]
+            ring = nxt & (~layer)
+            clr[ring] = dist
+            layer = nxt
+        return clr
 
     def _find_frontiers_and_path(self) -> tuple[list[list[float]], list[float] | None, list[list[float]]]:
         with self.lock:
             grid = self.grid.copy()
+            occ_score = self.occ_score.copy()
             rx, ry = self.pose_x, self.pose_y
         start = self._world_to_cell(rx, ry)
         if start is None:
             return [], None, []
 
-        inflated = self._inflated_obstacles(grid)
+        clearance = self._clearance_field(grid)
+        inflated = clearance <= INFLATION_CELLS
         # Ensure start cell itself is traversable so robot can depart near a wall
         for ox in range(-2, 3):
             for oy in range(-2, 3):
@@ -285,21 +362,37 @@ class FrontierExplorer:
                 if 0 <= nx < GRID_N and 0 <= ny < GRID_N:
                     inflated[nx, ny] = False
 
-        # Find free cells adjacent to unknown cells and outside inflated obstacles
-        free = (grid == CELL_FREE) & (~inflated)
+        # Compute explicit room solidity: confirmed solid walls (occ_score >= 5) vs open unknown perimeter
+        free_all = grid == CELL_FREE
+        solid_occ = (grid == CELL_OCCUPIED) & (occ_score >= 5)
         unk = grid == CELL_UNKNOWN
-        adj_unk = np.zeros_like(free)
+        adj_unk = np.zeros_like(free_all)
         adj_unk[1:, :] |= unk[:-1, :]
         adj_unk[:-1, :] |= unk[1:, :]
         adj_unk[:, 1:] |= unk[:, :-1]
         adj_unk[:, :-1] |= unk[:, 1:]
+        adj_solid = np.zeros_like(free_all)
+        adj_solid[1:, :] |= solid_occ[:-1, :]
+        adj_solid[:-1, :] |= solid_occ[1:, :]
+        adj_solid[:, 1:] |= solid_occ[:, :-1]
+        adj_solid[:, :-1] |= solid_occ[:, 1:]
+        open_perim = int(np.count_nonzero(free_all & adj_unk))
+        solid_perim = int(np.count_nonzero(free_all & adj_solid))
+        solid_ratio = solid_perim / float(max(1, solid_perim + open_perim))
+        with self.lock:
+            self.solid_wall_cells = solid_perim
+            self.open_boundary_cells = open_perim
+            self.room_solid_ratio = round(solid_ratio, 3)
+
+        # Find free cells adjacent to unknown cells and outside inflated obstacles
+        free = free_all & (~inflated)
         frontier_mask = free & adj_unk
 
         f_cells = np.argwhere(frontier_mask)
         if f_cells.shape[0] == 0:
             return [], None, []
 
-        # Cluster frontier cells via BFS into connected components (drop tiny noise < 4 cells)
+        # Cluster frontier cells via BFS into connected components (drop tiny noise < 5 cells)
         f_set = {(int(c[0]), int(c[1])) for c in f_cells}
         visited = set()
         clusters: list[tuple[float, int, tuple[int, int]]] = []
@@ -317,32 +410,44 @@ class FrontierExplorer:
                         if (nx, ny) in f_set and (nx, ny) not in visited:
                             visited.add((nx, ny))
                             q.append((nx, ny))
-            if len(comp) < 4:
+            if len(comp) < 5:
                 continue
             mx = sum(c[0] for c in comp) / len(comp)
             my = sum(c[1] for c in comp) / len(comp)
-            # Pick cluster member closest to centroid
-            rep = min(comp, key=lambda c: (c[0] - mx) ** 2 + (c[1] - my) ** 2)
+            # Pick cluster member with best clearance near centroid (centers doorway entry!)
+            rep = min(comp, key=lambda c: (c[0] - mx) ** 2 + (c[1] - my) ** 2 - 2.0 * int(clearance[c[0], c[1]]))
             wx, wy = self._cell_to_world(rep[0], rep[1])
             d = math.hypot(wx - rx, wy - ry)
             if d >= MIN_FRONTIER_DIST_M:
                 clusters.append((d, len(comp), rep))
 
-        # Prefer nearby large frontiers
-        clusters.sort(key=lambda item: item[0] - 0.03 * min(item[1], 40))
+        # Prefer large unexplored openings/rooms (skip recently failed taboo goals)
+        now_m = time.monotonic()
+        with self.lock:
+            self.failed_goals = [g for g in self.failed_goals if g[2] > now_m]
+            taboo = list(self.failed_goals)
+        filtered_clusters = []
+        for item in clusters:
+            gx, gy = self._cell_to_world(item[2][0], item[2][1])
+            if any(math.hypot(gx - tx, gy - ty) < 0.85 for tx, ty, _ in taboo):
+                continue
+            filtered_clusters.append(item)
+        if filtered_clusters:
+            clusters = filtered_clusters
+        clusters.sort(key=lambda item: item[0] - 0.06 * min(item[1], 60))
         frontiers_world = [
             [round(self._cell_to_world(rep[0], rep[1])[0], 2), round(self._cell_to_world(rep[0], rep[1])[1], 2)]
             for _, _, rep in clusters[:15]
         ]
 
-        # A* over free & uninflated grid to first reachable frontier
-        for _, _, goal_cell in clusters[:10]:
-            cell_path = self._astar(start, goal_cell, free)
+        # Clearance-weighted centerline A* so robot stays dead-center through doorways and corridors
+        for _, _, goal_cell in clusters[:15]:
+            cell_path = self._astar(start, goal_cell, free, clearance)
             if cell_path:
-                # Simplify path every ~0.35 m
+                # Simplify path every ~0.50 m to reduce unnecessary micro-turns
                 world_path = []
                 for idx, c in enumerate(cell_path):
-                    if idx == 0 or idx == len(cell_path) - 1 or idx % 4 == 0:
+                    if idx == 0 or idx == len(cell_path) - 1 or idx % 5 == 0:
                         wx, wy = self._cell_to_world(c[0], c[1])
                         world_path.append([round(wx, 2), round(wy, 2)])
                 gx, gy = self._cell_to_world(goal_cell[0], goal_cell[1])
@@ -351,7 +456,7 @@ class FrontierExplorer:
         return frontiers_world, None, []
 
     @staticmethod
-    def _astar(start: tuple[int, int], goal: tuple[int, int], traversable: np.ndarray) -> list[tuple[int, int]] | None:
+    def _astar(start: tuple[int, int], goal: tuple[int, int], traversable: np.ndarray, clearance: np.ndarray) -> list[tuple[int, int]] | None:
         if start == goal:
             return [start]
         pq: list[tuple[float, tuple[int, int]]] = [(0.0, start)]
@@ -360,7 +465,7 @@ class FrontierExplorer:
         expansions = 0
         nbrs = [(-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
                 (-1, -1, 1.414), (-1, 1, 1.414), (1, -1, 1.414), (1, 1, 1.414)]
-        while pq and expansions < 15000:
+        while pq and expansions < 18000:
             _, cur = heapq.heappop(pq)
             expansions += 1
             if cur == goal:
@@ -377,7 +482,10 @@ class FrontierExplorer:
                     continue
                 if (nx, ny) != goal and not traversable[nx, ny]:
                     continue
-                ng = cg + cost
+                # Wall-proximity penalty pushes paths down the exact centerline of doorways & hallways
+                clr = int(clearance[nx, ny])
+                wall_pen = max(0.0, (7 - clr) * 0.90)
+                ng = cg + cost + wall_pen
                 if ng < g_score.get((nx, ny), 1e9):
                     g_score[(nx, ny)] = ng
                     came[(nx, ny)] = cur
@@ -425,6 +533,130 @@ class FrontierExplorer:
             self.driver.stop()
         return self.status()
 
+    def nudge(self, vx: float = -0.52, vy: float = 0.0, wz: float = 0.0, duration_s: float = 1.0) -> dict:
+        """Short supervised directional nudge guarded by live Hesai front/rear clearance."""
+        duration_s = max(0.1, min(3.0, float(duration_s)))
+        vx = float(vx)
+        vy = float(vy)
+        wz = float(wz)
+        self.driver.stand_up()
+        t0 = time.monotonic()
+        stopped_reason = "completed"
+        try:
+            while time.monotonic() - t0 < duration_s:
+                with self.lock:
+                    scan_age = time.monotonic() - self.last_scan_mono
+                    corr_d = self.min_corridor_front_dist
+                    rear_d = self.min_rear_dist
+                if scan_age > SCAN_STALE_S:
+                    stopped_reason = "scan_stale"
+                    break
+                if vx > 0.05 and corr_d < SAFETY_CORRIDOR_M:
+                    stopped_reason = f"corridor_blocked:{corr_d:.2f}m"
+                    break
+                if vx < -0.05 and rear_d < 0.70:
+                    stopped_reason = f"rear_blocked:{rear_d:.2f}m"
+                    break
+                self.driver.move(vx, vy, wz)
+                time.sleep(0.1)
+        finally:
+            self.driver.stop()
+        return {"ok": True, "reason": stopped_reason, "status": self.status()}
+
+    def _record_anchor_if_clean(self):
+        with self.lock:
+            conf = float(self.slam_health.get("confidence", 1.0))
+            rej = int(self.slam_health.get("consecutive_rejects", 0))
+            if conf < 0.80 or rej > 0:
+                return
+            rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
+            if not self.anchors or math.hypot(rx - self.anchors[-1][0], ry - self.anchors[-1][1]) >= 0.70:
+                self.anchors.append((rx, ry, ryaw))
+                if len(self.anchors) > 40:
+                    self.anchors = self.anchors[-40:]
+
+    def _needs_verification(self) -> tuple[bool, str]:
+        with self.lock:
+            h = self.slam_health
+            conf = float(h.get("confidence", 1.0))
+            rej = int(h.get("consecutive_rejects", 0))
+            reason = str(h.get("mismatch_reason", ""))
+            ov = float(h.get("map_overlap", 1.0))
+        if rej >= 2:
+            return True, f"consecutive_rejects={rej} ({reason})"
+        if conf < 0.62:
+            return True, f"low_confidence={conf:.2f} ({reason or f'overlap={ov:.2f}'})"
+        return False, ""
+
+    def _backtrack_and_confirm(self, trigger_reason: str) -> bool:
+        """Stop, go back toward last verified anchor if needed, and relocalize against known map."""
+        self._safe_stop_and_settle(0.6)
+        with self.lock:
+            self.verifications_triggered += 1
+            self.state_label = "verifying_backtrack"
+            self.reason = f"Values inconsistent ({trigger_reason}); checking alignment against map"
+            anchor = self.anchors[-1] if self.anchors else (0.0, 0.0, 0.0)
+            rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
+
+        # Step 1: Immediate stationary scan-to-map relocalization check
+        if self.relocalize_fn is not None:
+            res = self.relocalize_fn(search_xy_m=0.50, search_yaw_deg=24.0)
+            with self.lock:
+                self.last_verification = res
+            if res.get("confirmed") and float(res.get("overlap", 0.0)) >= 0.72:
+                with self.lock:
+                    self.verifications_passed += 1
+                    self.reason = f"Pose confirmed in place (overlap={res['overlap']:.2f}); resuming exploration"
+                return True
+
+        # Step 2: Move back toward last verified anchor to re-observe trusted landmarks
+        if not self.dry_run:
+            ax, ay, _ = anchor
+            dist_to_anchor = math.hypot(ax - rx, ay - ry)
+            if dist_to_anchor > 0.35:
+                with self.lock:
+                    self.reason = f"Returning {dist_to_anchor:.2f}m to verified anchor ({ax:.2f}, {ay:.2f}) to confirm pose"
+                bt_t0 = time.monotonic()
+                while not self._stop_evt.is_set() and time.monotonic() - bt_t0 < 10.0:
+                    with self.lock:
+                        rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
+                        corr_d = self.min_corridor_front_dist
+                        rear_d = self.min_rear_dist
+                    dx, dy = ax - rx, ay - ry
+                    d = math.hypot(dx, dy)
+                    if d <= 0.40:
+                        break
+                    desired_yaw = math.atan2(dy, dx)
+                    yaw_err = _wrap_angle(desired_yaw - ryaw)
+                    # If anchor is behind us and rear corridor is clear, back up smoothly instead of spinning in a tight spot
+                    if abs(yaw_err) > 2.3 and rear_d > 0.75 and d < 1.6:
+                        self.driver.move(-SAFE_FORWARD_MPS, 0.0, 0.0)
+                    elif abs(yaw_err) > 0.35:
+                        wz = max(-MAX_YAW_RADPS, min(MAX_YAW_RADPS, 1.3 * yaw_err))
+                        if abs(wz) < 0.28:
+                            wz = math.copysign(0.28, yaw_err)
+                        self.driver.move(0.0, 0.0, wz)
+                    else:
+                        if corr_d < SAFETY_CORRIDOR_M:
+                            break
+                        wz = max(-0.35, min(0.35, 1.0 * yaw_err))
+                        self.driver.move(SAFE_FORWARD_MPS, 0.0, wz)
+                    time.sleep(0.1)
+                self._safe_stop_and_settle(0.8)
+
+        # Step 3: Re-lock pose against the trusted map at/near the anchor
+        if self.relocalize_fn is not None:
+            res = self.relocalize_fn(search_xy_m=0.60, search_yaw_deg=32.0)
+            with self.lock:
+                self.last_verification = res
+                if res.get("confirmed"):
+                    self.verifications_passed += 1
+                    self.reason = f"Backtrack confirmed (overlap={res['overlap']:.2f}, corr={res['dx']:.2f}m/{res['dyaw_deg']:.1f}deg); resuming"
+                    return True
+                self.reason = f"Backtrack overlap still low ({res.get('overlap', 0):.2f}); picking safer frontier"
+            return False
+        return True
+
     def _safe_stop_and_settle(self, settle_s: float = 0.6):
         if not self.dry_run:
             self.driver.stop()
@@ -433,10 +665,14 @@ class FrontierExplorer:
             time.sleep(0.05)
 
     def _do_360_pan_capture(self):
-        """Capture 4 blur-free keyframes around 360 degrees at the reached frontier."""
+        """Capture 4 blur-free keyframes around 360 degrees ONLY when in open floor (never spin next to doors/walls)."""
         self._safe_stop_and_settle(0.6)
         self.snap_keyframe()
         if self.dry_run or not self.pan_360:
+            return
+        with self.lock:
+            open_enough = min(self.min_left_dist, self.min_right_dist) >= 0.65 and self.min_corridor_front_dist >= 0.72
+        if not open_enough:
             return
         for step in range(3):
             if self._stop_evt.is_set():
@@ -446,12 +682,11 @@ class FrontierExplorer:
                 self.state_label = f"panning ({(step + 1) * 90} deg)"
             target_yaw = _wrap_angle(start_yaw + math.pi / 2.0)
             t0 = time.monotonic()
-            while not self._stop_evt.is_set() and time.monotonic() - t0 < 4.0:
+            while not self._stop_evt.is_set() and time.monotonic() - t0 < 4.5:
                 with self.lock:
-                    stale = time.monotonic() - self.last_scan_mono > SCAN_STALE_S
+                    stale = time.monotonic() - self.last_scan_mono > SCAN_HARD_ABORT_S
                     err = _wrap_angle(target_yaw - self.pose_yaw)
-                    body_d = self.min_body_dist
-                if stale or body_d < SAFETY_BODY_M:
+                if stale:
                     self._safe_stop_and_settle(0.3)
                     return
                 if abs(err) < 0.14:
@@ -467,7 +702,13 @@ class FrontierExplorer:
     def _loop(self):
         try:
             if not self.dry_run:
+                with self.lock:
+                    self.state_label = "standing_up"
+                    self.reason = "Standing Go2 into BalanceStand before exploration"
+                self.driver.stand_up()
                 self.driver.stop()
+                time.sleep(0.6)
+                self._record_anchor_if_clean()
             while not self._stop_evt.is_set():
                 if time.monotonic() - self.started_mono > self.max_duration_s:
                     self.stop("Completed: reached time budget")
@@ -478,10 +719,15 @@ class FrontierExplorer:
                         self.state_label = "completed"
                         self.reason = f"Completed: visited {self.waypoints_visited} frontiers"
                         break
-                    stale = time.monotonic() - self.last_scan_mono > SCAN_STALE_S
+                    stale = time.monotonic() - self.last_scan_mono > SCAN_HARD_ABORT_S
                 if stale:
                     self.stop("Aborted: Hesai LiDAR scan is stale")
                     return
+
+                # Active consistency check before planning the next frontier
+                need_v, v_reason = self._needs_verification()
+                if need_v:
+                    self._backtrack_and_confirm(v_reason)
 
                 frontiers, goal, path = self._find_frontiers_and_path()
                 with self.lock:
@@ -505,10 +751,11 @@ class FrontierExplorer:
                     time.sleep(1.0)
                     continue
 
-                # Follow A* path waypoints with live Hesai 360-deg safety shield
+                # Follow A* path waypoints with swept-body safety corridor + live consistency self-check
                 with self.lock:
                     self.state_label = "navigating"
                     self.reason = f"Walking to frontier ({goal[0]:.2f}, {goal[1]:.2f})"
+                    fwd_start_pose: tuple[float, float, float] | None = None
 
                 aborted_leg = False
                 for wp in path[1:]:
@@ -518,50 +765,129 @@ class FrontierExplorer:
                             aborted_leg = True
                             break
                         with self.lock:
-                            stale = time.monotonic() - self.last_scan_mono > SCAN_STALE_S
+                            scan_age = time.monotonic() - self.last_scan_mono
                             rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
-                            front_d = self.min_front_dist
-                            body_d = self.min_body_dist
-                        if stale:
+                            corr_d = self.min_corridor_front_dist
+                            left_d = self.min_left_dist
+                            right_d = self.min_right_dist
+                            rear_d = self.min_rear_dist
+                        if scan_age > SCAN_HARD_ABORT_S:
                             self.stop("Aborted: Hesai LiDAR scan became stale mid-motion")
                             return
-                        if body_d < SAFETY_BODY_M:
-                            self._safe_stop_and_settle(0.4)
-                            with self.lock:
-                                self.reason = f"Obstacle within {body_d:.2f} m; replanning"
+                        if scan_age > SCAN_STALE_S:
+                            self.driver.stop()
+                            time.sleep(0.1)
+                            continue
+
+                        # Mid-walk consistency check: if inputs stop lining up, immediately pause & backtrack-confirm
+                        need_v, v_reason = self._needs_verification()
+                        if need_v:
+                            self._backtrack_and_confirm(v_reason)
                             aborted_leg = True
                             break
 
                         dx, dy = wp[0] - rx, wp[1] - ry
                         dist = math.hypot(dx, dy)
                         if dist <= WAYPOINT_TOL_M:
+                            self._record_anchor_if_clean()
                             break
                         desired_yaw = math.atan2(dy, dx)
                         yaw_err = _wrap_angle(desired_yaw - ryaw)
 
-                        if abs(yaw_err) > 0.35:
-                            wz = max(-MAX_YAW_RADPS, min(MAX_YAW_RADPS, 1.3 * yaw_err))
-                            if abs(wz) < 0.28:
-                                wz = math.copysign(0.28, yaw_err)
-                            self.driver.move(0.0, 0.0, wz)
-                        else:
-                            if front_d < SAFETY_FRONT_M:
-                                self._safe_stop_and_settle(0.4)
+                        # Doorway / narrow passage detection: NEVER spin next to a door jamb or wall!
+                        in_doorway = (left_d < 0.72 and right_d < 0.72) or (min(left_d, right_d) < 0.56)
+
+                        if in_doorway and abs(yaw_err) < 0.85:
+                            # Go STRAIGHT through the doorway using holonomic vy centering between both jambs!
+                            if corr_d < SAFETY_CORRIDOR_M:
+                                self._safe_stop_and_settle(0.35)
+                                if rear_d > 0.75:
+                                    # Back straight out into open floor before turning
+                                    for _ in range(7):
+                                        self.driver.move(-SAFE_FORWARD_MPS, 0.0, 0.0)
+                                        time.sleep(0.1)
+                                    self._safe_stop_and_settle(0.35)
                                 with self.lock:
-                                    self.reason = f"Front obstacle at {front_d:.2f} m; replanning"
+                                    self.failed_goals.append((goal[0], goal[1], time.monotonic() + 45.0))
+                                    self.reason = f"Solid front obstacle in doorway ({corr_d:.2f}m); backed out to open space"
                                 aborted_leg = True
                                 break
-                            wz = max(-0.45, min(0.45, 1.1 * yaw_err))
-                            self.driver.move(SAFE_FORWARD_MPS, 0.0, wz)
+                            # Lateral centering: +vy moves left, -vy moves right -> push away from closer jamb
+                            l_eff = min(left_d, 1.0)
+                            r_eff = min(right_d, 1.0)
+                            vy_center = max(-0.22, min(0.22, 0.45 * (l_eff - r_eff)))
+                            wz_gentle = max(-0.20, min(0.20, 0.65 * yaw_err))
+                            with self.lock:
+                                self.state_label = "passing_doorway"
+                                self.reason = f"Going straight through doorway (L={left_d:.2f}m R={right_d:.2f}m vy={vy_center:+.2f})"
+                            self.driver.move(SAFE_FORWARD_MPS, vy_center, wz_gentle)
+                        elif abs(yaw_err) > 0.35:
+                            fwd_start_pose = None
+                            # If too close to a side wall/doorframe to spin safely, sidestep or back into open floor first
+                            if min(left_d, right_d) < 0.52 and rear_d > 0.75:
+                                self.driver.move(-SAFE_FORWARD_MPS, 0.0, 0.0)
+                            else:
+                                wz = max(-MAX_YAW_RADPS, min(MAX_YAW_RADPS, 1.2 * yaw_err))
+                                if abs(wz) < 0.28:
+                                    wz = math.copysign(0.28, yaw_err)
+                                self.driver.move(0.0, 0.0, wz)
+                        else:
+                            # Open-space forward navigation with swept-body corridor check (never false-triggers on side walls)
+                            if corr_d < SAFETY_CORRIDOR_M:
+                                self._safe_stop_and_settle(0.35)
+                                if rear_d > 0.75:
+                                    for _ in range(5):
+                                        self.driver.move(-SAFE_FORWARD_MPS, 0.0, 0.0)
+                                        time.sleep(0.1)
+                                    self._safe_stop_and_settle(0.35)
+                                with self.lock:
+                                    self.failed_goals.append((goal[0], goal[1], time.monotonic() + 45.0))
+                                    self.reason = f"Solid wall/obstacle ahead ({corr_d:.2f}m); skipping to next open frontier"
+                                aborted_leg = True
+                                break
+
+                            # First-step mount heading self-check: verify forward command matches SLAM +x motion
+                            if not self.heading_verified:
+                                if fwd_start_pose is None:
+                                    fwd_start_pose = (rx, ry, ryaw)
+                                else:
+                                    mdx, mdy = rx - fwd_start_pose[0], ry - fwd_start_pose[1]
+                                    mdist = math.hypot(mdx, mdy)
+                                    if mdist >= 0.32:
+                                        actual_dir = math.atan2(mdy, mdx)
+                                        heading_err_deg = abs(math.degrees(_wrap_angle(actual_dir - fwd_start_pose[2])))
+                                        if heading_err_deg > 40.0:
+                                            self.stop(f"Safety halt: Hesai mount heading off by {heading_err_deg:.0f} deg (commanded forward, SLAM moved {math.degrees(_wrap_angle(actual_dir - fwd_start_pose[2])):.0f} deg)")
+                                            return
+                                        self.heading_verified = True
+
+                            # Subtle wall repulsion even in open rooms so Go2 glides away from side walls
+                            vy_push = 0.0
+                            if left_d < 0.65 and right_d > 0.75:
+                                vy_push = -0.14
+                            elif right_d < 0.65 and left_d > 0.75:
+                                vy_push = 0.14
+                            wz = max(-0.32, min(0.32, 0.9 * yaw_err))
+                            self.driver.move(SAFE_FORWARD_MPS, vy_push, wz)
                         time.sleep(0.1)
                     if aborted_leg or self._stop_evt.is_set():
                         break
 
                 self._safe_stop_and_settle(0.5)
-                if not aborted_leg and not self._stop_evt.is_set():
+                if aborted_leg and not self._stop_evt.is_set():
+                    with self.lock:
+                        self.failed_goals.append((goal[0], goal[1], time.monotonic() + 45.0))
+                elif not aborted_leg and not self._stop_evt.is_set():
                     with self.lock:
                         self.waypoints_visited += 1
+                    self._record_anchor_if_clean()
                     self._do_360_pan_capture()
+                    # Confirm alignment after 360-deg pan before picking next room frontier
+                    if self.relocalize_fn is not None:
+                        res = self.relocalize_fn(search_xy_m=0.35, search_yaw_deg=16.0)
+                        with self.lock:
+                            self.last_verification = res
+                    self._record_anchor_if_clean()
         except Exception as exc:
             self.stop(f"Explorer error: {exc}")
         finally:
@@ -585,7 +911,19 @@ class FrontierExplorer:
                 "frontiers": self.frontiers[:12],
                 "goal": self.goal,
                 "path": self.path,
+                "min_corridor_front_m": round(self.min_corridor_front_dist, 2) if self.min_corridor_front_dist < 50 else None,
+                "min_left_dist_m": round(self.min_left_dist, 2) if self.min_left_dist < 50 else None,
+                "min_right_dist_m": round(self.min_right_dist, 2) if self.min_right_dist < 50 else None,
                 "min_front_dist_m": round(self.min_front_dist, 2) if self.min_front_dist < 50 else None,
+                "min_rear_dist_m": round(self.min_rear_dist, 2) if self.min_rear_dist < 50 else None,
                 "min_body_dist_m": round(self.min_body_dist, 2) if self.min_body_dist < 50 else None,
+                "room_solid_ratio": self.room_solid_ratio,
+                "solid_wall_cells": self.solid_wall_cells,
+                "open_boundary_cells": self.open_boundary_cells,
+                "anchors_count": len(self.anchors),
+                "heading_verified": self.heading_verified,
+                "verifications_triggered": self.verifications_triggered,
+                "verifications_passed": self.verifications_passed,
+                "last_verification": self.last_verification,
                 "driver": self.driver.status(),
             }

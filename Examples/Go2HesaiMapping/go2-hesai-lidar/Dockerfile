@@ -45,6 +45,6 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-COPY hesai_node.py explorer.py sport_worker.py viewer.html /app/
+COPY hesai_node.py explorer.py sport_worker.py imu_worker.py viewer.html /app/
 
 ENTRYPOINT ["/ros_entrypoint.sh", "python3", "/app/hesai_node.py"]
