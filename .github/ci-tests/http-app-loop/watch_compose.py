@@ -1,5 +1,4 @@
 """Drive one detached watch process for the managed Linux HTTP scenario."""
-import copy
 from contextlib import contextmanager
 import ctypes
 import http.client
@@ -7,11 +6,14 @@ import json
 import os
 from pathlib import Path
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
 import time
+
+# The harness uses isolated Python (-I). Import only from the checked-in fixture directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compose_pair import prepare_pair
 
 
 def wait_for_deploy(watcher, transcript, cycle):
@@ -177,19 +179,11 @@ def snapshot(app, ports):
     return observed
 
 
-def run(project, web_port, command):
+def run(project, web_port, sibling_port, command):
+    ports = prepare_pair(project, web_port, sibling_port)
     compose = project / "compose.yml"
     config = json.loads(compose.read_text())
     services = config["services"]
-    # Reserve both addresses while choosing a distinct free port for the sibling.
-    with socket.socket() as web, socket.socket() as sibling:
-        web.bind(("127.0.0.1", web_port))
-        sibling.bind(("127.0.0.1", 0))
-        ports = {"web": web_port, "sibling": sibling.getsockname()[1]}
-    services["sibling"] = copy.deepcopy(services["web"])
-    for name, version in (("web", "1.0.0"), ("sibling", "sibling-v1")):
-        services[name]["environment"] = {"E2E_HTTP_PORT": str(ports[name]), "E2E_HTTP_VERSION": version}
-    compose.write_text(json.dumps(config))
 
     # Keep the replacement source and watcher output outside the fsnotify tree.
     with tempfile.TemporaryDirectory(dir=project.parent) as work:
@@ -220,4 +214,4 @@ def run(project, web_port, command):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])
+    run(Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:])

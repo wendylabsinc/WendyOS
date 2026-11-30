@@ -71,9 +71,10 @@ struct `'wendy run'` {
                 cli: cli, imageMayBeImported: false, mode: .prebuiltCompose
             ) { app in
                 let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("watch_compose.py").path
+                let sibling = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
                 let watch = "\(app.command) run --watch --detach --prefix \(app.app) --skip-cloud-registration --no-restart"
                 let result = try await cli.sh(
-                    "python3 -I \(HTTPAppFixture.quote(driver)) \(app.app) \(app.port) \(watch)"
+                    "python3 -I \(HTTPAppFixture.quote(driver)) \(app.app) \(app.port) \(sibling) \(watch)"
                 ) { result in
                     try result.requireSuccess()
                     return try JSONDecoder().decode(Journey.self, from: Data(result.stdout.utf8))
