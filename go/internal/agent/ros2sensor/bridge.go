@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
-	"strconv"
 	"sync"
 	"time"
 
@@ -70,8 +68,6 @@ type Bridge struct {
 	acquire acquireFunc
 	// now is the device's clock; tests replace it.
 	now func() time.Time
-	// echoPort is the UDP port a source answers clock echoes on.
-	echoPort int
 	// network names the network namespace of a process, and of the agent
 	// itself for pid 0. Apps that share a network have the same name.
 	network func(pid uint32) (string, error)
@@ -130,7 +126,7 @@ func New(logger *zap.Logger, pool *rtps.Pool, graphs ros2camera.GraphSource) *Br
 
 func newBridge(logger *zap.Logger, graphs ros2camera.GraphSource, acquire acquireFunc) *Bridge {
 	return &Bridge{
-		logger: logger, graphs: graphs, acquire: acquire, now: time.Now, network: rtps.NetworkNamespaceID, echoPort: echoPort,
+		logger: logger, graphs: graphs, acquire: acquire, now: time.Now, network: rtps.NetworkNamespaceID,
 		wake:     make(chan struct{}, 1),
 		channels: map[*Channel]struct{}{}, topics: map[string]*Channel{},
 		leases: map[string]*graphLease{}, announced: map[string]string{},
@@ -175,33 +171,24 @@ var _ mcusource.GenericSink = (*Bridge)(nil)
 // it took, a function that publishes one frame of them and a function that
 // stops publishing them all.
 func (b *Bridge) Mount(p mcusource.SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
-	return b.mount(p, descriptors, nil)
+	accepted, publish, release, _ := b.MountClocked(p, descriptors)
+	return accepted, publish, release
 }
 
-var _ mcusource.AddressedGenericSink = (*Bridge)(nil)
+var _ mcusource.ClockedGenericSink = (*Bridge)(nil)
 
-// MountAt is Mount for a source whose connection went to addr. The host of
-// that address is also asked for clock echoes for as long as the channels
-// are mounted, and the frames of a board that answers are placed by them.
-func (b *Bridge) MountAt(p mcusource.SensorPairing, addr string, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil || host == "" {
-		return b.mount(p, descriptors, nil)
-	}
+// MountClocked is Mount for a source whose transport pings it. It also
+// returns a function that takes each ping the source answered; frames are
+// placed by those for as long as they keep coming.
+func (b *Bridge) MountClocked(p mcusource.SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func(), func(sensorlink.ClockBracket)) {
 	echo := newEchoClock(b.now())
-	accepted, publish, release := b.mount(p, descriptors, echo)
-	if len(accepted) == 0 {
-		return accepted, publish, release
+	var answered sync.Once
+	bracketed := func(cb sensorlink.ClockBracket) {
+		echo.add(bracket{sent: cb.Sent.Sub(echo.epoch), received: cb.Received.Sub(echo.epoch), boardRx: cb.PeerRx, boardTx: cb.PeerTx})
+		answered.Do(func() {
+			b.logger.Info("sensor source answers pings; its samples are placed by a two-way clock mapping", zap.String("source", p.Key()))
+		})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	go runEcho(ctx, net.JoinHostPort(host, strconv.Itoa(b.echoPort)), echo, b.now, echoEvery, b.logger)
-	return accepted, publish, func() {
-		cancel()
-		release()
-	}
-}
-
-func (b *Bridge) mount(p mcusource.SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor, echo *echoClock) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
 	channels := make(map[uint32]*Channel, len(descriptors))
 	accepted := make([]uint32, 0, len(descriptors))
 	for _, d := range descriptors {
@@ -215,12 +202,10 @@ func (b *Bridge) mount(p mcusource.SensorPairing, descriptors []*sensorlinkpb.Se
 				zap.String("source", p.Key()), zap.Uint32("channel", id), zap.Error(err))
 			continue
 		}
-		if echo != nil {
-			// The echoes and the arrival of frames count from one instant.
-			c.clockMu.Lock()
-			c.opened, c.clock.twoWay = echo.epoch, echo
-			c.clockMu.Unlock()
-		}
+		// The brackets and the arrival of frames count from one instant.
+		c.clockMu.Lock()
+		c.opened, c.clock.twoWay = echo.epoch, echo
+		c.clockMu.Unlock()
 		channels[id] = c
 		accepted = append(accepted, id)
 	}
@@ -250,7 +235,7 @@ func (b *Bridge) mount(p mcusource.SensorPairing, descriptors []*sensorlinkpb.Se
 			_ = c.Close()
 		}
 	}
-	return accepted, publish, release
+	return accepted, publish, release, bracketed
 }
 
 // Channel is one sensor channel being published. It is safe for concurrent

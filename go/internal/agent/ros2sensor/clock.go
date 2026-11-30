@@ -37,8 +37,10 @@ const (
 // the source took in order are then placed in order, and samples it took a
 // period apart are placed a period apart unless the estimate itself moved.
 //
-// A board that answers clock echoes (twoWay) is placed by those instead for
-// as long as it does: an echo measures the round trip, so the offset it gives
+// A board that answers clock echoes (twoWay), pings on the SensorLink
+// connection that it sends back with its own clock's readings, is placed by
+// those instead for as long as it does: an echo measures the round trip, so
+// the offset it gives
 // is not late by the transit time, and its uncertainty covers what is left.
 // The offset in use follows it in the same small steps, so order and spacing
 // hold when the mapping changes from one to the other. A board that does not

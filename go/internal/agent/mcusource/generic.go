@@ -51,11 +51,13 @@ func GenericSinks(sinks ...GenericSink) GenericSink {
 type genericSinks []GenericSink
 
 func (g genericSinks) Mount(p SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
-	return g.MountAt(p, "", descriptors)
+	accepted, publish, release, _ := g.MountClocked(p, descriptors)
+	return accepted, publish, release
 }
 
-// MountAt passes the source's address on to the sinks that take one.
-func (g genericSinks) MountAt(p SensorPairing, addr string, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
+// MountClocked hands the pings a source answered to the sinks that take them.
+func (g genericSinks) MountClocked(p SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func(), func(sensorlink.ClockBracket)) {
+	var clocked []func(sensorlink.ClockBracket)
 	type mount struct {
 		channels map[uint32]bool
 		publish  func(*sensorlink.SensorFrame) bool
@@ -64,7 +66,10 @@ func (g genericSinks) MountAt(p SensorPairing, addr string, descriptors []*senso
 	mounts := make([]mount, 0, len(g))
 	taken := make(map[uint32]bool)
 	for _, sink := range g {
-		ids, publish, release := mountGeneric(sink, p, addr, descriptors)
+		ids, publish, release, bracketed := mountGeneric(sink, p, descriptors)
+		if bracketed != nil {
+			clocked = append(clocked, bracketed)
+		}
 		channels := make(map[uint32]bool, len(ids))
 		for _, id := range ids {
 			channels[id] = true
@@ -102,5 +107,13 @@ func (g genericSinks) MountAt(p SensorPairing, addr string, descriptors []*senso
 			}
 		})
 	}
-	return accepted, publish, release
+	var bracketed func(sensorlink.ClockBracket)
+	if len(clocked) > 0 {
+		bracketed = func(b sensorlink.ClockBracket) {
+			for _, take := range clocked {
+				take(b)
+			}
+		}
+	}
+	return accepted, publish, release, bracketed
 }

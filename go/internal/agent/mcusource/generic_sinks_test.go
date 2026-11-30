@@ -3,6 +3,7 @@ package mcusource
 import (
 	"context"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
@@ -110,29 +111,53 @@ func TestGenericSinksWithoutAChoiceIsTheSinkItself(t *testing.T) {
 	}
 }
 
-// addressedSink records the address it was mounted at.
-type addressedSink struct {
+// clockedSink also takes the pings its source answered.
+type clockedSink struct {
 	pickySink
-	addr string
+	mu       sync.Mutex
+	brackets []sensorlink.ClockBracket
 }
 
-func (s *addressedSink) MountAt(p SensorPairing, addr string, ds []*sensorpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
-	s.addr = addr
-	return s.Mount(p, ds)
+func (s *clockedSink) MountClocked(p SensorPairing, ds []*sensorpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func(), func(sensorlink.ClockBracket)) {
+	ids, publish, release := s.Mount(p, ds)
+	return ids, publish, release, func(b sensorlink.ClockBracket) {
+		s.mu.Lock()
+		s.brackets = append(s.brackets, b)
+		s.mu.Unlock()
+	}
 }
 
-func TestSupervisorTellsASinkThatAsksWhereItsSourceWasReached(t *testing.T) {
-	tr := &selectionTransport{manifest: &sensorpb.SensorManifest{Sensors: genericDescriptors(1)}}
-	// Alone, and beside a sink that takes no address.
+// pingingTransport records the function it is to hand answered pings to.
+type pingingTransport struct {
+	selectionTransport
+	bracketed func(sensorlink.ClockBracket)
+}
+
+func (tr *pingingTransport) setClockBrackets(f func(sensorlink.ClockBracket)) { tr.bracketed = f }
+
+func TestSupervisorConnectsAPingingTransportToTheSinksThatPlaceByPings(t *testing.T) {
+	// Alone, and beside a sink that takes no brackets.
 	for _, beside := range [][]GenericSink{nil, {&pickySink{}}} {
-		sink := &addressedSink{pickySink: pickySink{accept: map[uint32]bool{1: true}}}
+		tr := &pingingTransport{selectionTransport: selectionTransport{manifest: &sensorpb.SensorManifest{Sensors: genericDescriptors(1)}}}
+		sink := &clockedSink{pickySink: pickySink{accept: map[uint32]bool{1: true}}}
 		s := NewSupervisor(zap.NewNop(), nil, func(SensorPairing, string) (SensorTransport, error) { return tr, nil }, nil, nil)
 		s.SetGenericSink(GenericSinks(append(beside, sink)...))
-		if _, err := s.streamOnce(context.Background(), SensorPairing{SourceAssetID: 1, Transport: "wendycom"}, "192.0.2.7:5800"); err != nil {
+		if _, err := s.streamOnce(context.Background(), SensorPairing{SourceAssetID: 1, Transport: "tcp"}, "source"); err != nil {
 			t.Fatal(err)
 		}
-		if sink.addr != "192.0.2.7:5800" {
-			t.Fatalf("sink beside %d others was mounted at %q, want the address the source was dialled at", len(beside), sink.addr)
+		if tr.bracketed == nil {
+			t.Fatalf("beside %d others: the transport was not told where its answered pings go", len(beside))
 		}
+		tr.bracketed(sensorlink.ClockBracket{PeerRx: 7})
+		if len(sink.brackets) != 1 || sink.brackets[0].PeerRx != 7 {
+			t.Fatalf("beside %d others: the sink has brackets %v", len(beside), sink.brackets)
+		}
+	}
+	// A sink that places nothing by pings leaves the transport silent.
+	tr := &pingingTransport{selectionTransport: selectionTransport{manifest: &sensorpb.SensorManifest{Sensors: genericDescriptors(1)}}}
+	s := NewSupervisor(zap.NewNop(), nil, func(SensorPairing, string) (SensorTransport, error) { return tr, nil }, nil, nil)
+	s.SetGenericSink(&pickySink{accept: map[uint32]bool{1: true}})
+	if _, err := s.streamOnce(context.Background(), SensorPairing{SourceAssetID: 1, Transport: "tcp"}, "source"); err != nil || tr.bracketed != nil {
+		t.Fatalf("err %v, pinging for a sink that takes no brackets: %v", err, tr.bracketed != nil)
 	}
 }

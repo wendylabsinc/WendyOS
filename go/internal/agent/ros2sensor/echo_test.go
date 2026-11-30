@@ -1,9 +1,6 @@
 package ros2sensor
 
 import (
-	"context"
-	"encoding/binary"
-	"net"
 	"strconv"
 	"testing"
 	"time"
@@ -11,7 +8,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/mcusource"
 	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
-	"go.uber.org/zap"
 )
 
 func us(n int) time.Duration { return time.Duration(n) * time.Microsecond }
@@ -126,9 +122,9 @@ func TestMappingThatWentStaleGivesWayToTheOneWayEstimate(t *testing.T) {
 		t.Fatal("a one second old bracket was not used")
 	}
 	// The board stopped answering.
-	now := 101*time.Second + echoFresh + time.Second
+	now := 101*time.Second + echoWindow + time.Second
 	if _, _, ok := echo.offsetAt(board.at(now), now); ok {
-		t.Fatalf("a bracket older than %s still counts as fresh", echoFresh)
+		t.Fatalf("a bracket older than %s still counts", echoWindow)
 	}
 	if c.place(board.at(now), 0, now+ms(3), time.Second); c.viaEcho || c.segment != 1 {
 		t.Fatalf("stale mapping: by echo %v, segment %d", c.viaEcho, c.segment)
@@ -228,109 +224,66 @@ func TestMappingThatPlacesAFrameAfterItsArrivalIsNotUsed(t *testing.T) {
 	}
 }
 
-// echoResponder answers clock echo requests the way the Wendy Lite component
-// does, from a clock that started when it did. Before each answer it sends
-// one that belongs to an earlier request.
-func echoResponder(t *testing.T) (port int, boot time.Time) {
+// frameBy places one frame of the channel b has open, taken by a board whose
+// clock started at boot, and returns how that is reported.
+func frameBy(t *testing.T, b *Bridge, boot, taken time.Time) (timing, map[string]string) {
 	t.Helper()
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { conn.Close() })
-	boot = time.Now()
-	go func() {
-		buf := make([]byte, 64)
-		for {
-			n, from, err := conn.ReadFrom(buf)
-			rx := uint64(time.Since(boot).Microseconds())
-			if err != nil {
-				return
-			}
-			if n != 16 || string(buf[:4]) != "WCE1" {
-				continue
-			}
-			stale := append([]byte(nil), buf[:40]...)
-			binary.LittleEndian.PutUint32(stale[4:], binary.LittleEndian.Uint32(buf[4:])-1)
-			_, _ = conn.WriteTo(stale, from)
-			binary.LittleEndian.PutUint64(buf[16:], rx)
-			binary.LittleEndian.PutUint64(buf[32:], 0x0000a1b2c3d4e5f6)
-			binary.LittleEndian.PutUint64(buf[24:], uint64(time.Since(boot).Microseconds()))
-			_, _ = conn.WriteTo(buf[:40], from)
-		}
-	}()
-	return conn.LocalAddr().(*net.UDPAddr).Port, boot
-}
-
-func TestMountAtPingsTheBoardAndPlacesItsFramesTwoWay(t *testing.T) {
-	port, boot := echoResponder(t)
-	b, _ := testBridge()
-	b.echoPort = port
-	// The SensorLink connection's address: the same host, another port.
-	_, publish, release := b.MountAt(mcusource.SensorPairing{SourceAssetID: 7, Name: "porch"}, "127.0.0.1:5800",
-		[]*sensorlinkpb.SensorDescriptor{temperatureChannel(3, "temperature")})
-	defer release()
-	if publish == nil {
-		t.Fatal("no publisher")
-	}
 	var ch *Channel
 	b.mu.Lock()
 	for c := range b.channels {
 		ch = c
 	}
 	b.mu.Unlock()
-	echo, _ := ch.clock.twoWay.(*echoClock)
-	if echo == nil {
-		t.Fatal("the channel of a source mounted at an address has no echo clock")
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		echo.mu.Lock()
-		n := len(echo.brackets)
-		echo.mu.Unlock()
-		if n >= 3 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d brackets from a board that answers", n)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	// The board stamps a reading now; it arrives 2 ms later.
-	taken := time.Now()
-	stamp := uint64(taken.Sub(boot).Microseconds())
-	got := ch.place(&sensorlink.SensorFrame{Seq: 1, TsUs: stamp, Payload: f32le(20)}, taken.Add(ms(2)))
+	// The reading arrives 2 ms after the board stamped it.
+	got := ch.place(&sensorlink.SensorFrame{Seq: 1, TsUs: uint64(taken.Sub(boot).Microseconds()), Payload: f32le(20)}, taken.Add(ms(2)))
+	return got, decodeTiming(t, got.encode("f", "/t", "asset:7")).values
+}
+
+func TestSourceThatAnswersPingsIsPlacedTwoWay(t *testing.T) {
+	b, _ := testBridge()
+	_, _, release, bracketed := b.MountClocked(mcusource.SensorPairing{SourceAssetID: 7, Name: "porch"},
+		[]*sensorlinkpb.SensorDescriptor{temperatureChannel(3, "temperature")})
+	defer release()
+	// The board booted a minute ago. It had the ping 300 us after it was
+	// sent, held it 100 us, and the answer took 500 us.
+	now := time.Now()
+	boot := now.Add(-time.Minute)
+	bracketed(sensorlink.ClockBracket{Sent: now, Received: now.Add(us(900)),
+		PeerRx: time.Minute + us(300), PeerTx: time.Minute + us(400)})
+
+	taken := now.Add(time.Second)
+	got, values := frameBy(t, b, boot, taken)
 	if !got.placed || !got.twoWay || got.segment != 1 {
 		t.Fatalf("placed %v, two-way %v, segment %d", got.placed, got.twoWay, got.segment)
 	}
-	if off := got.stamp.Sub(taken); abs(off) > got.mapping+us(2) || got.mapping > ms(2) {
+	// Half the 800 us on the way, plus drift over the second since.
+	if off := got.stamp.Sub(taken); abs(off) > got.mapping || got.mapping < us(499) || got.mapping > us(500) {
 		t.Fatalf("placed %s from when the reading was taken, with a bound of %s", off, got.mapping)
 	}
-	values := decodeTiming(t, got.encode("f", "/t", "asset:7")).values
 	if values["mapping_method"] != "two_way_echo" || values["mapping_uncertainty_nanos"] != strconv.FormatInt(int64(got.mapping), 10) {
 		t.Fatalf("timing values %v", values)
 	}
 }
 
-func TestSourceThatDoesNotAnswerIsPlacedOneWay(t *testing.T) {
-	// A port nothing listens on: older firmware has no responder.
-	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := conn.LocalAddr().(*net.UDPAddr).Port
-	conn.Close()
-	echo := newEchoClock(time.Now())
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	runEcho(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), echo, time.Now, 20*time.Millisecond, zap.NewNop())
-	if len(echo.brackets) != 0 {
-		t.Fatalf("%d brackets from a board that does not answer", len(echo.brackets))
-	}
-	c := sourceClock{twoWay: echo}
-	c.place(5*time.Second, 0, 400*time.Millisecond, time.Second)
-	values := decodeTiming(t, timing{placed: true, twoWay: c.viaEcho, segment: c.segment}.encode("f", "/t", "asset:7")).values
-	if c.viaEcho || values["mapping_method"] != "one_way_arrival" {
-		t.Fatalf("by echo %v, timing values %v", c.viaEcho, values)
+func TestSourceThatAnswersNoPingIsPlacedOneWay(t *testing.T) {
+	for _, clocked := range []bool{true, false} {
+		b, _ := testBridge()
+		pairing := mcusource.SensorPairing{SourceAssetID: 7, Name: "porch"}
+		channels := []*sensorlinkpb.SensorDescriptor{temperatureChannel(3, "temperature")}
+		release := func() {}
+		if clocked {
+			// A transport that pings, and firmware that answers none.
+			_, _, release, _ = b.MountClocked(pairing, channels)
+		} else {
+			_, _, release = b.Mount(pairing, channels)
+		}
+		now := time.Now()
+		got, values := frameBy(t, b, now.Add(-time.Minute), now)
+		release()
+		// Placed at its arrival: the first frame is the fastest so far.
+		if !got.placed || got.twoWay || got.stamp.Sub(now) != ms(2) || got.mapping != 0 || values["mapping_method"] != "one_way_arrival" {
+			t.Fatalf("clocked %v: two-way %v, %s after the reading was taken, bound %s, values %v",
+				clocked, got.twoWay, got.stamp.Sub(now), got.mapping, values)
+		}
 	}
 }

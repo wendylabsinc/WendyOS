@@ -104,12 +104,14 @@ spacing the source took them in, however unevenly the link delayed them.
 Readings sent together in one frame are stamped one sample period apart, the
 last of them no later than the frame arrived.
 
-A board whose firmware answers clock echoes (UDP port 5890, the
-`wendy_clock_echo` component of Wendy Lite) is placed more closely. The agent
-sends it a small request every two seconds and measures the round trip, which
-gives the offset between the clocks without the time a frame spends on the
-link. A board that does not answer is placed from its fastest frames, as
-above.
+A source that answers pings is placed more closely. On a transport that
+exchanges SensorLink envelopes (raw TCP), the agent sends the source a ping
+every two seconds on the connection the readings come over. A source whose
+firmware follows the SensorLink contract sends it back with the reading of its
+own clock when the ping arrived and when the answer left. That measures the
+round trip, and so gives the offset between the clocks without the time a
+frame spends on the link. A source that does not answer, and every Wendy Lite
+and agent-hosted source for now, is placed from its fastest frames, as above.
 
 Each channel has a second topic, `/sensorlink/<source>/<channel>/timing`, that
 says how that time is known. It carries one
@@ -125,7 +127,7 @@ has these values, all text:
 | `native_timestamp_nanos` | The time as the source's own clock gave it. |
 | `native_uncertainty_nanos` | How far that time may be from the moment the reading was really taken, as the source measured it, for example half the time its read took. `unreported` when the source does not say. |
 | `mapping_segment` | Changes when the source's clock restarts or jumps, and each time the source reconnects. Times of different segments cannot be compared on the source's clock. |
-| `mapping_method` | `two_way_echo` when the board answered clock echoes, `one_way_arrival` when the offset rests on the frames that arrived fastest. |
+| `mapping_method` | `two_way_echo` when the source answered pings, `one_way_arrival` when the offset rests on the frames that arrived fastest. |
 | `mapping_uncertainty_nanos` | With `two_way_echo`, how far the stamp may be from the truth: half the round trip of the echo it rests on, plus what the clocks may have drifted since. With `one_way_arrival`, how far the stamp may be from the agent's best estimate of the offset between the two clocks. |
 | `timestamp_uncertainty_nanos`, `confidence` | The bound on `header.stamp`: the source's uncertainty plus the mapping's, with confidence `source_reported`. Both are `unbounded` when the source reports none. |
 
