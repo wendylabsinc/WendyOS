@@ -292,7 +292,7 @@ func appleContainerPushScheme(registryImage string) (string, error) {
 }
 
 // The device may have authenticated with a different organization than the
-// active CLI profile. Use the same client identity and CA for its registry.
+// first stored CLI credential. Use the same client identity and CA for its registry.
 func registryCertForConnection(conn *grpcclient.AgentConnection) *config.CertificateInfo {
 	if conn.CertInfo != nil {
 		return conn.CertInfo
