@@ -506,7 +506,10 @@ WENDY_E2E_SIMULATOR=true WENDY_E2E_SIMULATOR_IMAGE=/absolute/path/to/image.wic.z
 
 The scenario verifies both booted Agents by name, using a fresh private VM
 store for the case. Coverage comes from the outer CLI. The guest runs the
-Agent shipped in the image.
+Agent shipped in the image. With `--managed-agent --coverage`, the scenario
+also verifies the wrapper's local Agent process and listener before setup.
+Both device-info calls still select the named simulator. Only the outer CLI
+and the wrapper's private Agent contribute native counters.
 
 ### Run the HTTP app lifecycle specs
 
