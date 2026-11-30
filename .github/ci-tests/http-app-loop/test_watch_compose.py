@@ -96,12 +96,14 @@ fi
 cat tasks
 ''')
             ctr.chmod(0o700)
-            with socket.socket() as free:
+            with socket.socket() as free, socket.socket() as second:
                 free.bind(("127.0.0.1", 0))
+                second.bind(("127.0.0.1", 0))
                 port = free.getsockname()[1]
+                sibling = second.getsockname()[1]
             with (work / "driver.log").open("w") as log:
                 proc = subprocess.Popen(
-                    [sys.executable, "-I", str(HERE / "watch_compose.py"), str(project), str(port),
+                    [sys.executable, "-I", str(HERE / "watch_compose.py"), str(project), str(port), str(sibling),
                      sys.executable, "-I", __file__, "watcher", str(work), mode],
                     stdout=subprocess.PIPE, stderr=log, text=True,
                     env=dict(os.environ, CONTROL_WORK=str(work), PATH=str(work)+":"+os.environ["PATH"]),

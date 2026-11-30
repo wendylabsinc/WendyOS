@@ -17,12 +17,8 @@ struct `'wendy device top'` {
                 cli: cli, imageMayBeImported: false, mode: .prebuiltCompose
             ) { app in
                 let setup = HTTPAppFixture.supportDirectory.appendingPathComponent("compose_pair.py").path
-                let sibling = try await cli.sh(
-                    "python3 -I \(HTTPAppFixture.quote(setup)) \(app.app) \(app.port)"
-                ) { result in
-                    try result.requireSuccess()
-                    return try #require(UInt16(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)))
-                }
+                let sibling = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                try await cli.sh("python3 -I \(HTTPAppFixture.quote(setup)) \(app.app) \(app.port) \(sibling)")
                 let siblingURL = "http://\(app.httpHost):\(sibling)/ready"
                 try await app.deploy(cli)
                 let first = try await runningInstances(cli, app, siblingURL)

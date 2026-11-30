@@ -12,7 +12,7 @@ let directHTTPAppTestsEnabled = httpAppTestsEnabled || managedHTTPAppTestsEnable
 struct HTTPAppFixture: Sendable {
     static let managedSelector = "127.0.0.1:50051"
     let app = "e2e-" + UUID().uuidString.lowercased()
-    let port = Int.random(in: 30_000...49_999)
+    let port: Int
     let device: String
     let httpHost: String
     let volume: VolumeCleanup?
@@ -32,13 +32,15 @@ struct HTTPAppFixture: Sendable {
         device: String,
         mode: ProjectMode,
         persistedData: Bool = false,
-        managed: Bool = false
+        managedPort: Int? = nil
     ) throws {
-        if managed {
+        if let managedPort {
             guard device == Self.managedSelector else { throw InvalidManagedTarget() }
+            port = managedPort
             self.device = device
             httpHost = "127.0.0.1"
         } else {
+            port = Int.random(in: 30_000...49_999)
             self.device = try Self.requireLANDevice(device)
             httpHost = device
         }
@@ -202,6 +204,18 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
+    static func allocateManagedPort(_ cli: WendyE2ESession, excluding: Int? = nil) async throws -> Int {
+        try #require(managedHTTPAppTestsEnabled && WendyE2EEnvironment.deviceAddress == managedSelector)
+        let script = supportDirectory.appendingPathComponent("managed_port.py").path
+        let excluded = excluding.map { " " + String($0) } ?? ""
+        return try await cli.sh("python3 -I \(quote(script))\(excluded)") { result in
+            try result.requireSuccess()
+            let port = try #require(UInt16(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)))
+            try #require(port >= 1024 && Int(port) != excluding)
+            return Int(port)
+        }
+    }
+
     static func withProject(
         cli: WendyE2ESession,
         imageMayBeImported: Bool = true,
@@ -214,11 +228,12 @@ struct HTTPAppFixture: Sendable {
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"
         )
+        let managedPort = managedHTTPAppTestsEnabled ? try await allocateManagedPort(cli) : nil
         let fixture = try HTTPAppFixture(
             device: device,
             mode: mode,
             persistedData: persistedData,
-            managed: managedHTTPAppTestsEnabled
+            managedPort: managedPort
         )
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })

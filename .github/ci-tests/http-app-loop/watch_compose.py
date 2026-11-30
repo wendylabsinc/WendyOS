@@ -179,8 +179,8 @@ def snapshot(app, ports):
     return observed
 
 
-def run(project, web_port, command):
-    ports = prepare_pair(project, web_port)
+def run(project, web_port, sibling_port, command):
+    ports = prepare_pair(project, web_port, sibling_port)
     compose = project / "compose.yml"
     config = json.loads(compose.read_text())
     services = config["services"]
@@ -214,4 +214,4 @@ def run(project, web_port, command):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])
+    run(Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:])

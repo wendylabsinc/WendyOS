@@ -30,14 +30,14 @@ struct `HTTP app fixture guards` {
         let app = try HTTPAppFixture(
             device: "127.0.0.1:50051",
             mode: .prebuiltCompose,
-            managed: true
+            managedPort: 8080
         )
-        #expect(app.device == "127.0.0.1:50051" && app.httpHost == "127.0.0.1")
+        #expect(app.device == "127.0.0.1:50051" && app.httpHost == "127.0.0.1" && app.port == 8080)
         for target in [
             "127.0.0.1", "localhost:50051", "127.0.0.1:50052", "192.0.2.5:50051", "vm:test",
         ] {
             #expect(throws: HTTPAppFixture.InvalidManagedTarget.self) {
-                try HTTPAppFixture(device: target, mode: .prebuiltCompose, managed: true)
+                try HTTPAppFixture(device: target, mode: .prebuiltCompose, managedPort: 8080)
             }
         }
     }
