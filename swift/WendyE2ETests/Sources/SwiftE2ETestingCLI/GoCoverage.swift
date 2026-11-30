@@ -234,10 +234,16 @@ struct GoCoverage {
         try WendyE2ECoverage.agentControl(path, operation: operation, directory: directory)
     }
 
-    func startCapture(control: String?) throws {
+    func startCapture(control: String?, scenarioAgent: Bool = false) throws {
         var source = try CoverageIO.read(coverage.appendingPathComponent("source.json"))
         try Self.validateSource(source)
-        if (source["packages"] as? [String: Any])?["wendy-agent"] != nil && control == nil {
+        if scenarioAgent {
+            guard control == nil, (source["packages"] as? [String: Any])?["wendy-agent"] != nil else {
+                throw ValidationError("Scenario-owned lifetimes require a covered Agent without a suite control")
+            }
+            source["scenarioAgent"] = true
+        }
+        if !scenarioAgent, (source["packages"] as? [String: Any])?["wendy-agent"] != nil && control == nil {
             throw ValidationError(
                 "Instrumented managed Agent requires its private coverage control"
             )
@@ -342,6 +348,13 @@ struct GoCoverage {
                         "Suite exited unsuccessfully without a recorded test failure; remaining tests may be unexecuted"
                     )
                 }
+                if source["scenarioAgent"] as? Bool == true {
+                    guard cases.count == 1, records.count == 1, records[0]["agentLifetimes"] != nil,
+                        records[0]["testExitStatus"] as? Int == 0, records[0]["status"] as? String == "collected",
+                        try cases[0].nodes(forXPath: "skipped").isEmpty, errors.isEmpty,
+                        info["exitStatus"] as? Int == 0
+                    else { throw ValidationError("Scenario-owned Agent lifecycle did not pass completely") }
+                }
                 updatedSource["capture"] = ["status": "completed", "cases": cases.count]
             } catch {
                 let detail = "Suite capture incomplete: \(error)"
@@ -365,6 +378,12 @@ struct GoCoverage {
                     )
                 }
                 let native = try CoverageIO.evidence(directory + "/coverage/go", in: run)
+                if source["scenarioAgent"] as? Bool == true {
+                    guard errors.isEmpty, records[i]["testExitStatus"] as? Int == 0 else {
+                        throw ValidationError("Incomplete Agent lifecycle")
+                    }
+                    try WendyE2ECoverage.validateLifetimes(record: records[i], source: source, native: native)
+                }
                 _ = try Self.checkCLICounters(native)
                 try Self.validateNative([native])
             } catch {
@@ -463,7 +482,11 @@ struct GoCoverage {
             var summary: [String: Any]?
             do {
                 guard compatible else { throw ValidationError("Incompatible coverage source") }
-                if state == "collected",
+                if source["scenarioAgent"] as? Bool == true {
+                    guard state == "collected", record["testExitStatus"] as? Int == 0, errors.isEmpty,
+                        records.count == 1 else { throw ValidationError("Incomplete Agent lifecycle") }
+                    try WendyE2ECoverage.validateLifetimes(record: record, source: source, native: native)
+                } else if state == "collected",
                     (source["packages"] as? [String: Any])?["wendy-agent"] != nil
                 {
                     guard record["agentPID"] is Int, record["agentExported"] as? Bool == true else {
