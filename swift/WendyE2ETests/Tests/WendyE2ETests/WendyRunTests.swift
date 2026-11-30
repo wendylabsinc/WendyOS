@@ -11,9 +11,13 @@ struct `'wendy run'` {
      Restarting the app and deploying a changed version each start a new
      process that reads the original record without receiving it again.
      */
-    @Test(.enabled(if: httpAppTestsEnabled && CloudReferenceFixture.enabled))
+    @Test(
+        .enabled(
+            if: managedHTTPAppTestsEnabled || (httpAppTestsEnabled && CloudReferenceFixture.enabled)
+        )
+    )
     func `keeps persisted data across app restart and replacement deployment`() async throws {
-        try await HTTPAppFixture.withPersistedApp { app, cli, _, _ in
+        @Sendable func checkRecord(_ app: HTTPAppFixture, _ cli: WendyE2ESession) async throws {
             let first = try await app.response(cli)
             let bytes = try await app.writeFreshRecord(cli, process: first)
             try await app.stop(cli, expectedVersion: nil)
@@ -31,6 +35,17 @@ struct `'wendy run'` {
             )
             try await app.requireRecord(cli, process: updated, bytes: bytes)
         }
+        if managedHTTPAppTestsEnabled {
+            try await HTTPAppFixture.runDirect { cli, _ in
+                try await HTTPAppFixture.withPersistedDeployment(cli) {
+                    try await checkRecord($0, cli)
+                }
+            }
+        } else {
+            try await HTTPAppFixture.withPersistedApp { app, cli, _, _ in
+                try await checkRecord(app, cli)
+            }
+        }
     }
 
     /**
@@ -41,9 +56,9 @@ struct `'wendy run'` {
      This checks the served version; the known companion inventory-version
      defect has a separate opt-in spec.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `redeploys changed HTTP content without replacing an unrelated app`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { other in
                 try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                     let before = try await app.response(cli)
@@ -79,9 +94,9 @@ struct `'wendy run'` {
      This is preflight preservation, not a promise of rollback after an image
      has been accepted or a replacement has started and then crashed.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `preserves the working HTTP app after invalid replacement configuration`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let before = try await app.response(cli)
                 let inventory = try await app.inventory(cli)
@@ -147,9 +162,9 @@ struct `'wendy run'` {
      The fixture pins a small public Python image by digest and removes its
      exact app afterward, retaining the shared public image cache.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `deploys a prebuilt HTTP service without a local builder`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 // Companion-version preservation has a separate disabled defect spec.
                 try await app.requireState(cli, "RUNNING", expectedVersion: nil)

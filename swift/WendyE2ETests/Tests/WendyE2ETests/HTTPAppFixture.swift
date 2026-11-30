@@ -5,10 +5,16 @@ import WendyE2ETesting
 /// Explicit opt-in: builds and mutates only a uniquely named app on the selected device.
 let httpAppTestsEnabled = ProcessInfo.processInfo.environment["WENDY_E2E_HTTP_APP"] == "true"
 
+let managedHTTPAppTestsEnabled =
+    ProcessInfo.processInfo.environment["WENDY_E2E_MANAGED_HTTP_APP"] == "true"
+let directHTTPAppTestsEnabled = httpAppTestsEnabled || managedHTTPAppTestsEnabled
+
 struct HTTPAppFixture: Sendable {
+    static let managedSelector = "127.0.0.1:50051"
     let app = "e2e-" + UUID().uuidString.lowercased()
     let port = Int.random(in: 30_000...49_999)
     let device: String
+    let httpHost: String
     let volume: VolumeCleanup?
     let mode: ProjectMode
 
@@ -20,8 +26,22 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    init(device: String, mode: ProjectMode, persistedData: Bool = false) throws {
-        self.device = try Self.requireLANDevice(device)
+    struct InvalidManagedTarget: Error {}
+
+    init(
+        device: String,
+        mode: ProjectMode,
+        persistedData: Bool = false,
+        managed: Bool = false
+    ) throws {
+        if managed {
+            guard device == Self.managedSelector else { throw InvalidManagedTarget() }
+            self.device = device
+            httpHost = "127.0.0.1"
+        } else {
+            self.device = try Self.requireLANDevice(device)
+            httpHost = device
+        }
         self.mode = mode
         volume = persistedData ? VolumeCleanup(name: app + "-data") : nil
     }
@@ -54,7 +74,7 @@ struct HTTPAppFixture: Sendable {
         "env WENDY_RUN_NO_CLOUD_FALLBACK=1 wendy --json --device \(Self.quote(device))"
     }
     var buildHostArgument: String { "--build-host=\(Self.quote(device))" }
-    var url: String { "http://\(device):\(port)/ready" }
+    var url: String { "http://\(httpHost):\(port)/ready" }
 
     struct App: Decodable, Equatable, Sendable {
         let name: String
@@ -126,6 +146,42 @@ struct HTTPAppFixture: Sendable {
         )
     }
 
+    static func runDirect(
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        _ body: @escaping CLIAndAgentScenario.Hook
+    ) async throws {
+        guard managedHTTPAppTestsEnabled else {
+            try await scenario().run(filePath: filePath, function: function, line: line, body)
+            return
+        }
+        try #require(
+            !httpAppTestsEnabled && !CloudReferenceFixture.enabled
+                && !CloudReferenceFixture.lanEnabled
+        )
+        try #require(WendyE2EEnvironment.deviceAddress == managedSelector)
+        try #require(WendyE2EEnvironment.isolation == .perTest)
+        try #require(WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal)
+        try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
+        let run = try #require(WendyE2EEnvironment.runDirectory)
+        let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".github/ci-tests/http-app-loop/verify_managed_agent.py").path
+        let local = CLIAndAgentScenario(before: { cli, _ in
+            try await cli.sh("python3 -I \(quote(script)) \(quote(run)) \(quote(bin))")
+        })
+        try await local.run(
+            authenticated: false,
+            filePath: filePath,
+            function: function,
+            line: line,
+            body
+        )
+    }
+
     static func withApp(
         cli: WendyE2ESession,
         waitReady: Bool = false,
@@ -157,12 +213,17 @@ struct HTTPAppFixture: Sendable {
         persistedData: Bool = false,
         body: @Sendable (HTTPAppFixture) async throws -> Void
     ) async throws {
-        let device = try requireLANDevice(WendyE2EEnvironment.deviceAddress)
+        let device = try #require(WendyE2EEnvironment.deviceAddress)
         try #require(
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"
         )
-        let fixture = try HTTPAppFixture(device: device, mode: mode, persistedData: persistedData)
+        let fixture = try HTTPAppFixture(
+            device: device,
+            mode: mode,
+            persistedData: persistedData,
+            managed: managedHTTPAppTestsEnabled
+        )
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })
         var initialVolumes: [Volume]?
@@ -177,7 +238,7 @@ struct HTTPAppFixture: Sendable {
         }
         // A pre-existing listener must never be mistaken for this service's readiness.
         try await cli.sh(
-            "python3 -c \(quote("import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex((\(String(reflecting: device)), \(fixture.port))) != 0, 'fixture port already in use'"))"
+            "python3 -c \(quote("import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex((\(String(reflecting: fixture.httpHost)), \(fixture.port))) != 0, 'fixture port already in use'"))"
         )
 
         var primaryError: (any Error)?
@@ -460,7 +521,7 @@ struct HTTPAppFixture: Sendable {
                 // Check the declared TCP readiness condition immediately. Retrying here
                 // would conceal a CLI that reports ready before the port accepts connections.
                 try await cli.sh(
-                    "python3 -c \(Self.quote("import socket; s=socket.socket(); s.settimeout(0.2); assert s.connect_ex((\(String(reflecting: device)), \(port))) == 0, 'CLI claimed readiness before declared TCP probe passed'"))"
+                    "python3 -c \(Self.quote("import socket; s=socket.socket(); s.settimeout(0.2); assert s.connect_ex((\(String(reflecting: httpHost)), \(port))) == 0, 'CLI claimed readiness before declared TCP probe passed'"))"
                 )
             }
             let reported = try await response(
@@ -486,6 +547,24 @@ struct HTTPAppFixture: Sendable {
         reportedDevice: String,
         urlHost: String
     ) async throws -> String {
+        if device == Self.managedSelector {
+            try #require(reportedDevice == device || reportedDevice == httpHost)
+            // Host networking can advertise the guest's interface rather than loopback.
+            let result = try await cli.sh("ip -j -4 address show") { result in
+                try result.requireSuccess()
+                return result
+            }
+            struct Interface: Decodable {
+                struct Address: Decodable { let local: String }
+                let addr_info: [Address]
+            }
+            let interfaces = try JSONDecoder().decode(
+                [Interface].self,
+                from: Data(result.stdout.utf8)
+            )
+            try #require(interfaces.flatMap(\.addr_info).contains { $0.local == urlHost })
+            return urlHost
+        }
         // Agent connections report a host or host:port. The entitlement URL may
         // spell the same board as its IPv4 address or its DNS name.
         let authority = reportedDevice.split(separator: ":", omittingEmptySubsequences: false)

@@ -26,6 +26,23 @@ struct `HTTP app fixture guards` {
     }
 
     @Test
+    func `separates the wrapper agent selector from the app HTTP host`() throws {
+        let app = try HTTPAppFixture(
+            device: "127.0.0.1:50051",
+            mode: .prebuiltCompose,
+            managed: true
+        )
+        #expect(app.device == "127.0.0.1:50051" && app.httpHost == "127.0.0.1")
+        for target in [
+            "127.0.0.1", "localhost:50051", "127.0.0.1:50052", "192.0.2.5:50051", "vm:test",
+        ] {
+            #expect(throws: HTTPAppFixture.InvalidManagedTarget.self) {
+                try HTTPAppFixture(device: target, mode: .prebuiltCompose, managed: true)
+            }
+        }
+    }
+
+    @Test
     func `accepts only supported plain LAN hosts`() throws {
         for host in ["wendyos-kb-jetson-orin-nano-004.local", "127.0.0.1", "192.168.50.251"] {
             #expect(try HTTPAppFixture.requireLANDevice(host) == host)
