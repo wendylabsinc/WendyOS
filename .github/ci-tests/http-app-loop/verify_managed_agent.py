@@ -16,7 +16,7 @@ def parent(process):
     return int((process / "stat").read_text().rsplit(")", 1)[1].split()[1])
 
 
-def verify(run, bin_dir):
+def verify_target(run, bin_dir):
     managed = run.resolve(strict=True) / "managed-agent"
     pid = int((managed / "pid").read_text())
     agent = Path("/proc") / str(pid)
@@ -51,7 +51,12 @@ def verify(run, bin_dir):
     require(bool(listeners) and listeners <= owned, "loopback listener ownership mismatch")
 
     require(Path("/proc/self/ns/mnt").samefile(agent / "ns/mnt"), "unexpected Agent namespace")
-    verify_log_store(managed / "config/state/telemetry", owned, pid)
+    return pid, owned
+
+
+def verify(run, bin_dir):
+    pid, owned = verify_target(run, bin_dir)
+    verify_log_store(run.resolve(strict=True) / "managed-agent/config/state/telemetry", owned, pid)
 
 
 def verify_log_store(store, owned, pid):
