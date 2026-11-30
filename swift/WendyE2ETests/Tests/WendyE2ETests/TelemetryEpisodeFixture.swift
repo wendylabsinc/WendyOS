@@ -23,6 +23,11 @@ struct TelemetryEpisodeFixture {
             && managedPID != nil && port != nil
     }
 
+    static func acceptsCompletedDownloadRepeat(_ result: WendyE2EShellResult) -> Bool {
+        result.status.exitCode == 0
+            || (result.status.exitCode == 1 && result.readableStderr.contains("destination already exists"))
+    }
+
     let name = "e2e-telemetry-" + UUID().uuidString.lowercased()
 
     func run(

@@ -62,11 +62,9 @@ struct `'wendy data download'` {
                     """)
             }
             try await download("complete")
-            // The CLI currently diagnoses an already-published destination. Preserve its verified contents.
-            try await cli.sh(enter + fixture.command("download \(episode.id) --output complete")) { result in
-                if result.status.isFailure {
-                    try #require(result.readableStderr.contains("destination already exists"))
-                }
+            // Replace the shell so the session observes the CLI's own exit or signal.
+            try await cli.sh(enter + "exec " + fixture.command("download \(episode.id) --output complete")) { result in
+                try #require(TelemetryEpisodeFixture.acceptsCompletedDownloadRepeat(result))
             }
 
             try await cli.sh("""
