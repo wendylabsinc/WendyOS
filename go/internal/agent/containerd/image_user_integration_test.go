@@ -179,6 +179,33 @@ func TestIntegrationImageUserUnknownRefusesDeploy(t *testing.T) {
 	}
 }
 
+// The bluetooth D-Bus proxy only accepts root clients, so a non-root image
+// with that entitlement is refused before any proxy is started or container
+// created; an image that declares root deploys.
+func TestIntegrationImageUserRefusedWithDBusProxyEntitlement(t *testing.T) {
+	c, ctx := newIntegrationClient(t)
+	proxies := &recordingProxyManager{dir: t.TempDir()}
+	c.proxyManager = proxies
+	bluetooth := []appconfig.Entitlement{{Type: appconfig.EntitlementBluetooth}}
+
+	cfg := &appconfig.AppConfig{AppID: "user-app", Entitlements: bluetooth}
+	req := &agentpb.CreateContainerRequest{AppName: "user-app", ImageName: userTestImage(t, c, ctx, "app").name}
+	err := c.CreateContainer(ctx, req, cfg)
+	if err == nil || !strings.Contains(err.Error(), "bluetooth entitlement only works for an app that runs as root") {
+		t.Fatalf("CreateContainer = %v, want the non-root bluetooth app refused", err)
+	}
+	if len(proxies.started) != 0 {
+		t.Fatalf("a D-Bus proxy was started for a refused deploy: %v", proxies.started)
+	}
+	if _, err := c.client.LoadContainer(ctx, "user-app"); err == nil {
+		t.Fatal("a refused deploy created a container")
+	}
+
+	if uid, _, _ := createdUser(t, c, ctx, "user-app", userTestImage(t, c, ctx, "root").name, bluetooth); uid != 0 {
+		t.Fatalf("root bluetooth app runs as uid %d", uid)
+	}
+}
+
 // A persistent volume follows the app's non-root user once its container is
 // created, with the content an earlier root deploy left in it. Validating a
 // deploy changes nothing, and a root app's volume stays root's.

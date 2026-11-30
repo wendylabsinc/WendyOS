@@ -1630,7 +1630,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// the image's unpacked files, which a WDY-3799 repair only completes after
 	// the swap; that case resolves it there.
 	if !unpackAfterSwap {
-		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User); err != nil {
+		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User, &entCfg); err != nil {
 			return err
 		}
 	}
@@ -1983,7 +1983,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			return fmt.Errorf("unpacking image %q: %w", imageName, err)
 		}
 		unpackDuration += time.Since(phaseStarted)
-		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User); err != nil {
+		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User, &entCfg); err != nil {
 			return err
 		}
 	}
