@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -119,6 +118,7 @@ func dbusProxyManagerOrNil(m *dbusproxy.Manager) dbusProxyManager {
 }
 
 type Client struct {
+	appSecretOpener         services.AppSecretOpener
 	deliverySource          delivery.Source
 	client                  *containerd.Client
 	logger                  *zap.Logger
@@ -488,6 +488,11 @@ func NewClient(logger *zap.Logger, address string, proxyMgr *dbusproxy.Manager) 
 	cl.forceGC = func(ctx context.Context) error {
 		return forceContainerdGC(ctx, cl.client.LeasesService())
 	}
+	secretCtx, secretCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := cl.recoverAppSecretMounts(secretCtx); err != nil {
+		logger.Warn("Could not recover all app secret mounts", zap.Error(err))
+	}
+	secretCancel()
 	return cl, nil
 }
 
@@ -921,6 +926,11 @@ const maxImageConfigBytes = 1 << 20
 const assembleLeaseExpiration = 30 * time.Minute
 
 func (c *Client) AssembleImage(ctx context.Context, imageName string, layers []*agentpb.RunContainerLayerHeader, imageConfig []byte) error {
+	// The release prefix belongs to verified registry releases
+	// (ImportRelease): a direct run may not write an image under it.
+	if strings.HasPrefix(normalizeImageName(imageName), services.ReleaseImagePrefix) || strings.HasPrefix(imageName, services.ReleaseImagePrefix) {
+		return fmt.Errorf("image name %q is reserved for registry releases", imageName)
+	}
 	ctx = c.withNamespace(ctx)
 	cleanupCtx := c.withNamespace(context.Background())
 	cs := c.client.ContentStore()
@@ -1367,7 +1377,22 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	var image containerd.Image
 	phaseStarted := time.Now()
 	report(&agentpb.CreateContainerProgress{Phase: agentpb.CreateContainerProgress_UNPACKING})
-	image, err = c.client.GetImage(ctx, imageName)
+	if strings.HasPrefix(imageName, services.ReleaseImagePrefix) {
+		// A registry release is created only from the image its signed
+		// manifest digest names: the digest is checked on the very image
+		// object the container is made from, so no lookup sits between the
+		// check and the create. It is only ever written by ImportRelease and
+		// never pulled by name.
+		name, signed, refErr := splitReleaseRef(imageName)
+		if refErr != nil {
+			return refErr
+		}
+		if image, err = c.releaseImage(ctx, name, signed); err != nil {
+			return err
+		}
+	} else {
+		image, err = c.client.GetImage(ctx, imageName)
+	}
 	if err != nil {
 		c.logger.Info("Image not in local store, attempting pull from registry",
 			zap.String("image", imageName),
@@ -1457,6 +1482,16 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	}
 	if err := validateUserEnv(req.GetEnv()); err != nil {
 		return fmt.Errorf("invalid env var in request (SOC2-CC6, NIST-SI-10): %w", err)
+	}
+	// A deployed release's configuration may not set what the agent sets in
+	// the container itself (appconfig.AgentEnvPrefixes, AgentEnvNames); the
+	// postbox refuses the statement first, this keeps the rule at the source.
+	if strings.HasPrefix(imageName, services.ReleaseImagePrefix) {
+		for _, kv := range req.GetEnv() {
+			if key, _, _ := strings.Cut(kv, "="); appconfig.IsAgentEnvName(key) {
+				return fmt.Errorf("env key %q is set by the agent and cannot be configured", key)
+			}
+		}
 	}
 	env := mergeContainerEnv(imageSpec.Config.Env, req.GetEnv(), wendyEnv)
 	ros2Env, err := buildROS2Env(appCfg, appID, serviceName)
@@ -1729,6 +1764,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if err := localoci.ValidateMounts(spec); err != nil {
 		return err
 	}
+	secretOption, err := secretCreateOptions(ctx, appID, spec, labels)
+	if err != nil {
+		return err
+	}
 	specDuration = time.Since(phaseStarted)
 	// Before the old version is removed: a refused deploy leaves it running.
 	if err := c.checkHostPorts(ctx, appID, entCfg.Entitlements); err != nil {
@@ -1748,6 +1787,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// task alive and join it.
 	phaseStarted = time.Now()
 	if existing != nil {
+		oldSpec, _ := existing.Spec(ctx)
 		oldNPUTaskRetained := false
 		// From here on the old container loses its network and its task, so
 		// a failure leaves the app without a running version, even when the
@@ -1878,6 +1918,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 		if delErr != nil && !errdefs.IsNotFound(delErr) {
 			return fmt.Errorf("deleting existing container %q during replace: %w", containerName, delErr)
+		}
+		if oldSpec != nil {
+			c.cleanupAppSecretMount(oldSpec.Annotations[secretMountAnnotation])
 		}
 		// The old container's shares go before the new container's are made,
 		// and on this goroutine, so the removal never races the new
@@ -2086,6 +2129,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		containerd.WithSnapshotter(c.snapshotter),
 		snapshotOpt,
 		containerd.WithContainerLabels(labels),
+		secretOption,
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(specJSON),
 		),
@@ -2725,6 +2769,16 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		return nil, fmt.Errorf("cleaning stale task for %q: %w", appName, err)
 	}
 	staleTaskDuration = time.Since(phaseStarted)
+	secretDir, err := c.prepareAppSecrets(ctx, container)
+	if err != nil {
+		return nil, fmt.Errorf("preparing app secrets: %w", err)
+	}
+	secretsStarted := false
+	defer func() {
+		if !secretsStarted {
+			c.cleanupAppSecretMount(secretDir)
+		}
+	}()
 
 	// The task's IO pipeline must live as long as the task, not the RPC that
 	// started it: containerd's fifo package closes the FIFO fds when the
@@ -3142,6 +3196,8 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	outputOwner := c.trackTaskOutput(appName, task.Pid())
 	// Set before streamOutput, its only reader, starts.
 	outputOwner.cameraShared = sharesCamera(containerLabels)
+	outputOwner.secretMount = secretDir
+	secretsStarted = true
 	meshIngressStarted = true
 	nanStartLease.committed = true
 	go c.streamOutput(taskCtx, task, exitStatusCh, outputCh, appName, nanTaskAppID, meshIngressRun, outputOwner, stdoutR, stderrR, stdoutW, stderrW)
@@ -3467,61 +3523,10 @@ func usableHostEnvValue(value string) bool {
 // which could break the OCI env format or enable injection attacks.
 // Mirrors the defence-in-depth checks in buildContainerBaseEnv (SOC2-CC6, NIST-SI-10).
 
-// posixEnvKeyPattern is an allowlist for POSIX-compliant environment variable
-// names. It accepts only ASCII letters, digits, and underscores, with an
-// underscore or letter as the first character. This allowlist prevents leading-
-// whitespace bypass (e.g. " LD_PRELOAD") and eliminates Unicode case-folding
-// ambiguity before the denylist check below (SOC2-CC6, NIST-SI-10).
-var posixEnvKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// blockedEnvPrefixes is the set of key prefixes that user-supplied env vars
-// must not use. These keys affect dynamic linker behavior (LD_*) or are
-// reserved by Wendy (WENDY_*); a compromised or malicious caller could use
-// them to preload arbitrary code or override Wendy internals
-// (SOC2-CC6, ISO27001-A.8, NIST-SI-10).
-var blockedEnvPrefixes = []string{
-	"LD_",    // LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, LD_DEBUG, etc.
-	"DYLD_",  // macOS dynamic linker (defense-in-depth for cross-platform images)
-	"WENDY_", // Wendy-internal variables must not be overrideable by callers
-}
-
-// maxUserEnvEntries is the maximum number of caller-supplied env entries accepted.
-// Prevents OCI spec bloat / DoS via unbounded env injection (SOC2-CC6, NIST-SI-10).
-const maxUserEnvEntries = 512
-
-// maxUserEnvEntryLen is the maximum byte length of a single KEY=VALUE entry.
-// 32 KB covers all practical use cases while bounding spec-JSON size (SOC2-CC6, NIST-SI-10).
-const maxUserEnvEntryLen = 32 * 1024
-
+// validateUserEnv checks caller-supplied env entries (SOC2-CC6,
+// NIST-SI-10): the shared rules, also applied to a deployment's configuration.
 func validateUserEnv(entries []string) error {
-	if len(entries) > maxUserEnvEntries {
-		return fmt.Errorf("too many env entries: %d exceeds limit of %d (SOC2-CC6, NIST-SI-10)", len(entries), maxUserEnvEntries)
-	}
-	for _, kv := range entries {
-		if len(kv) > maxUserEnvEntryLen {
-			return fmt.Errorf("env entry exceeds maximum length of %d bytes (SOC2-CC6, NIST-SI-10)", maxUserEnvEntryLen)
-		}
-		if strings.ContainsAny(kv, "\x00\n\r") {
-			return fmt.Errorf("env entry contains forbidden control character: %q", sanitizeForLog(kv, 80))
-		}
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			return fmt.Errorf("env entry missing '=' separator: %q", sanitizeForLog(kv, 80))
-		}
-		// Reject keys that do not conform to the POSIX env key format. This also
-		// closes the leading-whitespace bypass (" LD_PRELOAD") and the Unicode
-		// case-folding bypass that strings.ToUpper alone cannot prevent.
-		if !posixEnvKeyPattern.MatchString(key) {
-			return fmt.Errorf("env key %q is not a valid POSIX environment variable name (SOC2-CC6, NIST-SI-10)", sanitizeForLog(key, 80))
-		}
-		upper := strings.ToUpper(key) // safe: key is ASCII-only after pattern check
-		for _, prefix := range blockedEnvPrefixes {
-			if strings.HasPrefix(upper, prefix) {
-				return fmt.Errorf("env key %q is reserved and cannot be set by callers (SOC2-CC6, NIST-SI-10)", key)
-			}
-		}
-	}
-	return nil
+	return appconfig.ValidateEnvEntries(entries)
 }
 
 // cycloneDDSInlineConfig is the CycloneDDS configuration passed inline via
@@ -4112,6 +4117,7 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 		containerd.WithSnapshotter(c.snapshotter),
 		containerd.WithNewSnapshot(snapshotKey, image),
 		containerd.WithContainerLabels(info.Labels),
+		copyContainerExtensions(info.Extensions),
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(specJSON),
 		),
@@ -4371,6 +4377,7 @@ func (c *Client) refreshSecondaryNamespaces(ctx context.Context, name string, pr
 		containerd.WithSnapshotter(c.snapshotter),
 		containerd.WithNewSnapshot(snapshotKey, image),
 		containerd.WithContainerLabels(info.Labels),
+		copyContainerExtensions(info.Extensions),
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(newSpecJSON),
 		),
@@ -4449,6 +4456,9 @@ func (c *Client) streamOutput(
 	// would hang this goroutine forever.
 	taskExited := err == nil
 	if taskExited {
+		if outputOwner != nil {
+			c.cleanupAppSecretMount(outputOwner.secretMount)
+		}
 		c.releaseMeshIngressRun(appName, meshIngressRun)
 		if nanAppID != "" {
 			go c.releaseNANAfterTaskExit(context.WithoutCancel(ctx), appName, nanAppID, meshIngressRun)
@@ -4725,7 +4735,7 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 					return errors.Join(clearSandboxErr, err)
 				}
 			}
-			return clearSandboxErr // No task running; exact rules were retired above.
+			return errors.Join(clearSandboxErr, c.cleanupContainerSecrets(ctx, container)) // No task running.
 		}
 		return errors.Join(clearSandboxErr, fmt.Errorf("getting task for %q: %w", containerID, err))
 	}
@@ -4800,6 +4810,7 @@ func (c *Client) stopOne(ctx context.Context, containerID string) error {
 	}
 	_ = c.avahiManager.Stop(containerID)
 
+	clearSandboxErr = errors.Join(clearSandboxErr, c.cleanupContainerSecrets(ctx, container))
 	c.logger.Info("Container stopped", zap.String("container_id", containerID))
 
 	// Recompute camera-loopback nodes/consumers from truth now that this
@@ -5141,6 +5152,9 @@ func (c *Client) deleteOne(ctx context.Context, ctr containerd.Container, wantIm
 			c.removeCameraShares(ctr.ID())
 		}
 		return "", fmt.Errorf("deleting container %q: %w", ctr.ID(), err)
+	}
+	if persistedSpec != nil {
+		c.cleanupAppSecretMount(persistedSpec.Annotations[secretMountAnnotation])
 	}
 	// Every delete removes a sharing container's shares here, without waiting
 	// for its nodes to go; a sync would otherwise keep them for a minute.
