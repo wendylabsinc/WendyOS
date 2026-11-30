@@ -18,7 +18,7 @@ struct HTTPAppFixture: Sendable {
     let volume: VolumeCleanup?
     let mode: ProjectMode
 
-    enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose }
+    enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose, telemetryCompose }
 
     struct InvalidLANDevice: Error, CustomStringConvertible {
         var description: String {
@@ -198,11 +198,12 @@ struct HTTPAppFixture: Sendable {
 
     static func withComposeApp(
         cli: WendyE2ESession,
+        telemetry: Bool = false,
         body: @Sendable (HTTPAppFixture) async throws -> Void
     ) async throws {
         // The immutable public image is shared cache content, not an app-owned
         // image tag. Remove the exact owned app; never delete that shared image.
-        try await withProject(cli: cli, imageMayBeImported: false, mode: .prebuiltCompose) {
+        try await withProject(cli: cli, imageMayBeImported: false, mode: telemetry ? .telemetryCompose : .prebuiltCompose) {
             fixture in
             try await fixture.deploy(cli, waitReady: false)
             try await body(fixture)
@@ -476,12 +477,13 @@ struct HTTPAppFixture: Sendable {
             printf '%s' \(Self.quote(configText)) > \(Self.quote(app))/wendy.json
             """
         )
-        if mode == .prebuiltCompose {
-            let payload = try String(contentsOfFile: source + "/main.py", encoding: .utf8)
+        if mode != .sourceBuild {
+            let file = mode == .telemetryCompose ? "telemetry_app.py" : "main.py"
+            let payload = try String(contentsOfFile: source + "/" + file, encoding: .utf8)
             let compose: [String: Any] = [
                 "services": [
                     "web": [
-                        "image": Self.prebuiltImage,
+                        "image": mode == .telemetryCompose ? "localhost/e2e-telemetry-sdk:1.45.2" : Self.prebuiltImage,
                         "network_mode": "host",
                         "command": ["python3", "-u", "-c", payload],
                         "restart": "no",
@@ -519,7 +521,7 @@ struct HTTPAppFixture: Sendable {
             #expect(output.status == (waitReady ? "ready" : "started"))
             #expect(output.readiness == (waitReady ? "passed" : "not_checked"))
             let endpoint = try #require(output.url)
-            if mode == .prebuiltCompose && !waitReady {
+            if mode != .sourceBuild && !waitReady {
                 try #require(output.endpoints == [.init(app: app, url: endpoint)])
             }
             let components = try #require(URLComponents(string: endpoint))
@@ -544,7 +546,7 @@ struct HTTPAppFixture: Sendable {
                 retryStartup: !waitReady,
                 expectedVersion: expectedVersion
             )
-            if mode == .prebuiltCompose {
+            if mode != .sourceBuild {
                 let direct = try await response(
                     cli,
                     retryStartup: false,
