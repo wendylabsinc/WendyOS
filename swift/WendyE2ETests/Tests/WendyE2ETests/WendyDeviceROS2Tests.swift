@@ -94,7 +94,7 @@ struct `'wendy device ros2'` {
             let graph = try await fixture.output(cli, "\(ros) graph --format dot")
             let edges = graph.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             try #require(edges.contains(#""/talker" -> "/listener" [label="/chatter"];"#))
-            let echo = try await fixture.output(cli, "timeout -k 5s 35s \(ros) echo /chatter --count 2")
+            let echo = try await fixture.output(cli, "timeout -k 5s 35s \(ros) echo /chatter --count 2 --json=false")
             try await fixture.requireLogMatch(cli, try Self.chatter(echo))
             try await fixture.runtime(cli, "device-bus-observe")
             try await fixture.remove(cli)
