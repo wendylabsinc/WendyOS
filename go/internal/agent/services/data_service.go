@@ -192,7 +192,12 @@ func (s *DataService) SetROS2Service(ros2 *ROS2Service) {
 // itself, with or without a ROS 2 app running.
 func (s *DataService) SetSensorBridge(bridge *ros2sensor.Bridge) {
 	if bridge != nil {
-		s.addAdapter(newSensorROS2DataAdapter(bridge))
+		adapter := newSensorROS2DataAdapter(bridge)
+		adapter.(*sensorROS2DataAdapter).pictures.video = func() *VideoService {
+			video, _ := s.video.(*VideoService)
+			return video
+		}
+		s.addAdapter(adapter)
 	}
 }
 

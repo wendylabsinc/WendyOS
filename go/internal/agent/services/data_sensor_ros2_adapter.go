@@ -66,10 +66,15 @@ type sensorTopicBridge interface {
 	Tap(func(ros2sensor.Message)) (remove func())
 }
 
-type sensorROS2DataAdapter struct{ bridge sensorTopicBridge }
+type sensorROS2DataAdapter struct {
+	bridge sensorTopicBridge
+	// pictures records the picture a source asks for beside or instead of
+	// its data (data_sensor_picture.go).
+	pictures *sensorPictures
+}
 
 func newSensorROS2DataAdapter(bridge sensorTopicBridge) dataCaptureAdapter {
-	return &sensorROS2DataAdapter{bridge: bridge}
+	return &sensorROS2DataAdapter{bridge: bridge, pictures: &sensorPictures{bridge: bridge}}
 }
 
 // Discover lists one source per open sensor channel. The channel's timing
@@ -90,18 +95,58 @@ func (a *sensorROS2DataAdapter) Discover(context.Context) []data.Source {
 	return sources
 }
 
-// Start records every selected bridge topic, and the timing topic of each,
-// into one MCAP file for the episode.
+// Start records the selected bridge topics as each source's capture block
+// says: its readings as they are (the default), a picture of them, or both.
+// A source that asks only for a picture that cannot be made here keeps its
+// data instead, and its result says so.
 func (a *sensorROS2DataAdapter) Start(_ context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
-	c := &sensorROS2Capture{session: session, topics: map[string]bool{}, channels: map[string]*sensorROS2Channel{}, schemas: map[string]uint16{}, samplerStop: make(chan struct{}), samplerDone: make(chan struct{})}
+	var kept, pictured []data.Source
+	notes := map[string]string{}
 	for _, source := range selected {
-		if topic, ok := sensorBridgeTopic(source.ID); ok {
-			c.sources = append(c.sources, source)
-			c.topics[topic] = true
+		topic, ok := sensorBridgeTopic(source.ID)
+		if !ok {
+			continue
+		}
+		whyNot := ""
+		if source.Capture.StoresPicture() {
+			if whyNot = a.pictures.whyNotRendered(topic); whyNot == "" {
+				pictured = append(pictured, source)
+			} else {
+				notes[source.ID] = "picture not recorded: " + whyNot
+			}
+		}
+		if source.Capture.StoresData() || whyNot != "" {
+			kept = append(kept, source)
 		}
 	}
-	if len(c.sources) == 0 {
+	if len(kept)+len(pictured) == 0 {
 		return nil, nil
+	}
+	var bag *sensorROS2Capture
+	if len(kept) > 0 {
+		var err error
+		if bag, err = a.startBag(session, kept); err != nil {
+			return nil, err
+		}
+	}
+	if len(pictured) == 0 && len(notes) == 0 {
+		return bag, nil
+	}
+	capture := &sensorPicturedCapture{bag: bag, notes: notes}
+	for _, source := range pictured {
+		topic, _ := sensorBridgeTopic(source.ID)
+		capture.pictures = append(capture.pictures, a.pictures.record(session, source, topic))
+	}
+	return capture, nil
+}
+
+// startBag records every one of sources' topics, and the timing topic of
+// each, into one MCAP file for the episode.
+func (a *sensorROS2DataAdapter) startBag(session data.CaptureSession, sources []data.Source) (*sensorROS2Capture, error) {
+	c := &sensorROS2Capture{session: session, sources: sources, topics: map[string]bool{}, channels: map[string]*sensorROS2Channel{}, schemas: map[string]uint16{}, samplerStop: make(chan struct{}), samplerDone: make(chan struct{})}
+	for _, source := range sources {
+		topic, _ := sensorBridgeTopic(source.ID)
+		c.topics[topic] = true
 	}
 	// The same layout as the rosbag2 recorder, which the seal and the viewer
 	// read back: the bag in ros2/<key>/, its clock samples beside that folder.
