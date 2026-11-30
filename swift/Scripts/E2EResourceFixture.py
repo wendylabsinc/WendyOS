@@ -149,14 +149,14 @@ def attached_run(project, device, env, managed):
         nonlocal interrupted
         interrupted = signum
         if child is not None:
-            raise InterruptedError(f"attached run interrupted by signal {signum}")
+            raise SystemExit(128 + signum)
 
     signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
     previous = {sig: signal.signal(sig, interrupt) for sig in signals}
     try:
         child = subprocess.Popen(args, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         if interrupted is not None:
-            raise InterruptedError(f"attached run interrupted by signal {interrupted}")
+            raise SystemExit(128 + interrupted)
         code = child.wait(timeout=240)
         require(code == 0, f"attached wendy run terminated with status {code}")
     finally:
