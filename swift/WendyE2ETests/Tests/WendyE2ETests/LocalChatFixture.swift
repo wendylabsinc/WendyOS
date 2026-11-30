@@ -185,3 +185,9 @@ struct LocalChatObservation {
         return reported
     }
 }
+
+struct InteractiveChatTurn: Decodable {
+    let partial, answer: String
+    let exit: Int
+    let termios_restored: Bool
+}

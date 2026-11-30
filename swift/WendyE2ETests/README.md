@@ -440,7 +440,9 @@ into that case's standard collector interval.
 The interactive case additionally requires `WENDY_E2E_LOCAL_CHAT_INTERACTIVE=true`
 and the pinned pyte 0.8.2 and wcwidth 0.2.13 wheels beside the CPU archive.
 The test operator uses these wheels to read the isolated terminal screen.
-It submits a prompt with Enter and compares a growing assistant reply and the
+The interactive client starts with `completionPromptDismissed: true` in its
+private `~/.wendy/config.json`, the saved state after declining the optional
+post-command shell-completion installer. The operator submits a prompt with Enter and compares a growing assistant reply and the
 completed reply with the real provider stream. After the UI returns to Ready,
 it types `/quit` and checks normal exit and termios restoration. The scenario
 PTY records the isolated terminal output. The observation directory retains
