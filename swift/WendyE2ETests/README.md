@@ -79,6 +79,25 @@ The spec creates a per-test virtual environment, installs with `--no-index`, and
 runs the installed console script outside the source tree. Without that fixture,
 only this installation spec is skipped; parsed build settings remain covered.
 
+The signed-out MCP quickstart runs with a local managed Linux Agent at a
+loopback address. In a disposable Ubuntu guest, the deployment and diagnosis
+case also uses Docker/Buildx, containerd, and the default Agent port 50051.
+The test owns the HTTP app, image tags and builder it creates. Run both cases
+with the existing source-build fixture enabled:
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh --managed-agent --coverage \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel \
+  --filter "validates a project on a signed-out loopback connection" \
+  --filter "deploys and diagnoses a running app over MCP"
+```
+
+To replay the connected Linux compatibility regression on a managed Ubuntu
+Agent, add `WENDY_E2E_KNOWN_MCP_DEFECTS=1` and select
+`--filter "accepts a Linux project on the connected Linux Agent"`. The case
+expects the valid Linux Dockerfile project to pass the device check.
+[WDY-4442 — MCP project_validate rejects Linux projects on Ubuntu Agents](https://linear.app/wendylabsinc/issue/WDY-4442/mcp-project-validate-rejects-linux-projects-on-ubuntu-agents).
+
 ### Record and download device-local telemetry
 
 The `wendy data record` and `wendy data download` suites run automatically with
