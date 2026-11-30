@@ -148,6 +148,7 @@ struct HTTPAppFixture: Sendable {
     }
 
     static func runDirect(
+        managedAfter: CLIAndAgentScenario.Hook? = nil,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line,
@@ -170,7 +171,7 @@ struct HTTPAppFixture: Sendable {
         let script = supportDirectory.appendingPathComponent("verify_managed_agent.py").path
         let local = CLIAndAgentScenario(before: { cli, _ in
             try await cli.sh("python3 -I \(quote(script)) \(quote(run)) \(quote(bin))")
-        })
+        }, after: managedAfter)
         try await local.run(
             authenticated: false,
             filePath: filePath,

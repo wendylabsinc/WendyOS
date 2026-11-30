@@ -1,9 +1,11 @@
 """Prepare two independently addressable services using the existing HTTP fixture."""
 import copy
+import http.client
 import json
 from pathlib import Path
 import socket
 import sys
+import time
 
 
 def prepare_pair(project, web_port, sibling_port):
@@ -20,6 +22,28 @@ def prepare_pair(project, web_port, sibling_port):
         services[name]["environment"] = {"E2E_HTTP_PORT": str(ports[name]), "E2E_HTTP_VERSION": version}
     compose.write_text(json.dumps(config))
     return ports
+
+
+def read_service(app, port):
+    # A detached cycle acknowledges container start before Python accepts HTTP.
+    deadline = time.monotonic() + 10
+    while True:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            conn.request("GET", "/ready")
+            response = conn.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"HTTP {response.status} on port {port}")
+            data = json.loads(response.read())
+            if data["app"] != app:
+                raise RuntimeError(f"unexpected app on port {port}")
+            return data
+        except ConnectionRefusedError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.2)
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
