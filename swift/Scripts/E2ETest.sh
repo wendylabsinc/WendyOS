@@ -1098,7 +1098,83 @@ normalize_xunit_output() {
 }
 
 run_swift_test_with_timeout() {
-  python3 "$SWIFT_DIR/Scripts/E2ETestTimeout.py" "$@"
+  local timeout_seconds="$1"
+  local timeout_path="$2"
+  shift 2
+
+  python3 - "$timeout_seconds" "$timeout_path" "$@" <<'PY'
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+
+def utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def github_annotation_escape(value):
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+timeout_seconds = int(sys.argv[1])
+timeout_path = sys.argv[2]
+command = sys.argv[3:]
+started_at = time.time()
+process = subprocess.Popen(command, start_new_session=True)
+try:
+    exit_status = process.wait(timeout=None if timeout_seconds == 0 else timeout_seconds)
+except subprocess.TimeoutExpired:
+    elapsed = time.time() - started_at
+    message = (
+        f"Swift E2E test process exceeded {timeout_seconds} seconds and was "
+        "terminated before the GitHub Actions job timeout."
+    )
+    print(f"::error::{github_annotation_escape(message)}", flush=True)
+    print(f"==> {message}", flush=True)
+    try:
+        # start_new_session=True calls setsid(), so the child PID is also its process group ID.
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    killed_with = "SIGTERM"
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        print("==> Swift E2E test process did not exit after SIGTERM; sending SIGKILL", flush=True)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        killed_with = "SIGKILL"
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            print("==> WARNING: Swift E2E test process did not exit after SIGKILL", flush=True)
+
+    os.makedirs(os.path.dirname(timeout_path), exist_ok=True)
+    with open(timeout_path, "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "kind": "wendy-e2e-timeout",
+                "phase": "swift test",
+                "timeoutSeconds": timeout_seconds,
+                "elapsedSeconds": round(elapsed, 3),
+                "terminatedAt": utc_now(),
+                "signal": killed_with,
+                "exitStatus": 124,
+                "message": message,
+            },
+            handle,
+            indent=2,
+            sort_keys=True,
+        )
+        handle.write("\n")
+    exit_status = 124
+sys.exit(exit_status)
+PY
 }
 
 write_attempt_info() {

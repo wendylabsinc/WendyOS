@@ -181,7 +181,6 @@ struct `scenario coverage lifecycle` {
             ]
             let exited: CoverageIO.Output
             if timeout {
-                env["SWIFT_DIR"] = f.product.appendingPathComponent("swift").path
                 exited = try CoverageIO.execute(
                     [
                         "/bin/bash", "-c",
