@@ -515,6 +515,10 @@ With `WENDY_E2E_SOURCE_BUILD=true` as well, select `isolates attached service re
 for a native two-service build. The fast and group CLI hooks run while the slow
 port is closed. A signed-out MCP exec releases the slow process. The journal,
 HTTP responses, task IDs and attached process-group exit are recorded together.
+With the same opt-ins, select `redeploys both Compose services with the last build argument`.
+Two Dockerfile services expose their baked release bytes and a third HTTP app
+stays live through both deployments. The recording includes CLI arguments, input
+hashes, task identities, service responses and containerd image digests.
 
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \

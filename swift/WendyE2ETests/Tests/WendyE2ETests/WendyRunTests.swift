@@ -7,6 +7,42 @@ struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     A Compose deployment builds each service with its own release value.
+     Redeploying the same inputs with repeated build arguments replaces both
+     images and serving processes with the last requested value.
+     */
+    @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
+    func `redeploys both Compose services with the last build argument`() async throws {
+        let resources = ServicePairResources()
+        try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
+            try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
+            try await cli.sh("""
+                test -z "${DOCKER_CONTEXT:-}${DOCKER_HOST:-}${DOCKER_CONFIG:-}" &&
+                test -z "${BUILDX_CONFIG:-}${BUILDX_BUILDER:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}" &&
+                test -z "${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${WENDY_AGENT_SOCKET:-}"
+                """)
+            try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
+                let original = try await peer.response(cli)
+                try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
+                    let port = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                    try await resources.claim(cli, app: app, secondPort: port, project: .composeArguments)
+                    let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("compose_build_args.py").path
+                    let args = [driver, app.app, String(app.port), String(port), peer.app, String(peer.port),
+                                HTTPAppFixture.prebuiltImage].map(HTTPAppFixture.quote).joined(separator: " ")
+                    try await cli.sh("""
+                        env DOCKER_HOST=unix:///run/docker.sock WENDY_BUILDX_BUILDER=\(app.app) \
+                        XDG_CACHE_HOME="$HOME/cache-\(app.app)" python3 -IB \(args) \
+                        \(app.command) run --builder docker --detach --no-restart --skip-cloud-registration
+                        """)
+                }
+                try await resources.clean(cli)
+                let remaining = try await peer.response(cli, retryStartup: false)
+                try #require(remaining.instance == original.instance && remaining.requests > original.requests)
+            }
+        }
+    }
+
+    /**
      An attached services-map deployment starts fast even while its dependency
      slow is running with its readiness port closed. The fast and app-level CLI
      hooks run exactly once before release. An exec into slow opens its gate,
@@ -15,7 +51,7 @@ struct `'wendy run'` {
      */
     @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
     func `isolates attached service readiness and app-level postStart hooks`() async throws {
-        let resources = ServiceHookResources()
+        let resources = ServicePairResources()
         try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
             try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
             for key in [
@@ -26,7 +62,7 @@ struct `'wendy run'` {
             }
             try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
                 let slow = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
-                try await resources.claim(cli, app: app, slow: slow)
+                try await resources.claim(cli, app: app, secondPort: slow, project: .serviceHooks)
                 let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("service_hooks.py").path
                 let run = "\(app.command) run --prefix \(app.app) --builder docker --skip-cloud-registration --no-restart"
                 let command = """
