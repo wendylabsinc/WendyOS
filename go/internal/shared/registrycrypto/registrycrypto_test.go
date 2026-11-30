@@ -529,29 +529,31 @@ func TestRegistrationRoundTrip(t *testing.T) {
 }
 
 // The custodian key is chosen by the session's cloud: dev (and its API
-// mirror) get the dev pin, whose key id is the one cloud-info read from KMS;
-// prod gets the prod pin, refused while it is the empty placeholder; any other
-// cloud is refused, never defaulted.
+// mirror) get the dev pin, prod gets the prod pin, each a 1216-byte
+// MLKEM768X25519 key whose key id is the one read from its KMS key (a
+// mistyped pin fails here); any other cloud is refused, never defaulted.
 func TestCustodianKey(t *testing.T) {
-	for _, cloud := range []string{"api.dev.wendy.sh:443", "api.dev.wendy.dev:443"} {
+	const devKeyID = "b98c5d3b9da8d92be5a1c6f2277f05490fa1ea7a5be269e2b30808e22d3dae10"
+	const prodKeyID = "54ca1aa7016d59e78dfbeb40529728b1e1d57de184a90054e51b1cbc34cd24f7"
+	for cloud, want := range map[string]string{"api.dev.wendy.sh:443": devKeyID, "api.dev.wendy.dev:443": devKeyID, "api.wendy.dev:443": prodKeyID} {
 		pub, keyID, err := CustodianKey(cloud)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := KEM.NewPublicKey(pub); err != nil {
-			t.Fatalf("dev custodian pin is not an MLKEM768X25519 key: %v", err)
+		if _, err := KEM.NewPublicKey(pub); err != nil || len(pub) != 1216 {
+			t.Fatalf("%s custodian pin is not a 1216-byte MLKEM768X25519 key: %v", cloud, err)
 		}
-		if sum := sha256.Sum256(pub); keyID != hex.EncodeToString(sum[:]) || keyID != "b98c5d3b9da8d92be5a1c6f2277f05490fa1ea7a5be269e2b30808e22d3dae10" {
-			t.Fatalf("%s custodian key id %s", cloud, keyID)
+		if sum := sha256.Sum256(pub); keyID != hex.EncodeToString(sum[:]) || keyID != want {
+			t.Fatalf("%s custodian key id %s, want %s", cloud, keyID, want)
 		}
 	}
-	for _, cloud := range []string{"api.wendy.dev:443", "cloud.example:443", "api.wendy.dev", ""} {
+	for _, cloud := range []string{"cloud.example:443", "api.wendy.dev", ""} {
 		if _, _, err := CustodianKey(cloud); !errors.Is(err, ErrNoCustodian) {
 			t.Fatalf("%q custodian key: %v, want ErrNoCustodian", cloud, err)
 		}
 	}
 
-	// Once the prod key is committed, prod wraps to exactly that key.
+	// Prod wraps to exactly the key pinned for it.
 	priv, err := KEM.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
