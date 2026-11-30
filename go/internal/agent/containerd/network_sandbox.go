@@ -464,3 +464,19 @@ func runtimeSpecHasNetworkNamespacePath(spec *runtimespec.Spec) bool {
 	}
 	return false
 }
+
+// runtimeSpecHasNetworkSandboxPath reports whether the spec joins a network
+// namespace bound under cniNetnsBindDir, where reusable sandboxes live. The
+// /proc/<pid>/ns/net path a shared-namespace group secondary joins its
+// primary by is not sandbox state (WDY-4445).
+func runtimeSpecHasNetworkSandboxPath(spec *runtimespec.Spec) bool {
+	if spec == nil || spec.Linux == nil {
+		return false
+	}
+	for _, ns := range spec.Linux.Namespaces {
+		if ns.Type == runtimespec.NetworkNamespace {
+			return filepath.Dir(ns.Path) == cniNetnsBindDir
+		}
+	}
+	return false
+}

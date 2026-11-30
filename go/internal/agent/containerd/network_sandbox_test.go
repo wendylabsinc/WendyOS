@@ -175,6 +175,26 @@ func TestRuntimeSpecDetectsInvalidPersistedNetworkPath(t *testing.T) {
 	}
 }
 
+func TestRuntimeSpecSandboxPathExcludesGroupJoin(t *testing.T) {
+	joins := func(path string) *runtimespec.Spec {
+		return &runtimespec.Spec{Linux: &runtimespec.Linux{Namespaces: []runtimespec.LinuxNamespace{
+			{Type: runtimespec.NetworkNamespace, Path: path},
+		}}}
+	}
+	if !runtimeSpecHasNetworkSandboxPath(joins("/run/wendy/netns/myapp")) {
+		t.Fatal("sandbox bind path was not recognised")
+	}
+	// A private namespace, and a group secondary's join of its primary.
+	for _, path := range []string{"", "/proc/1234/ns/net"} {
+		if runtimeSpecHasNetworkSandboxPath(joins(path)) {
+			t.Fatalf("%q was taken for a sandbox bind path", path)
+		}
+	}
+	if runtimeSpecHasNetworkSandboxPath(&runtimespec.Spec{Linux: &runtimespec.Linux{}}) || runtimeSpecHasNetworkSandboxPath(nil) {
+		t.Fatal("a spec without a network namespace was taken to join a sandbox")
+	}
+}
+
 func TestRegisterNetworkSandboxReleasesReplacedOwner(t *testing.T) {
 	c := &Client{networkSandboxes: make(map[string]*networkSandbox)}
 	closed := 0
