@@ -415,7 +415,8 @@ TEST_TIMEOUT_SECONDS="$(normalize_timeout_seconds "WENDY_E2E_TEST_TIMEOUT_SECOND
 VERBOSE="$(normalize_bool "WENDY_E2E_VERBOSE" "$VERBOSE")"
 MANAGED_AGENT="$(normalize_bool "WENDY_E2E_MANAGED_AGENT" "$MANAGED_AGENT")"
 
-if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ]]; then
+if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ||
+        "${WENDY_E2E_MANAGED_ROS2:-}" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
         -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
         "$LIMITED_AUTH" == true || "$ISOLATION" != per-test || "$PARALLEL" == true ]]; then
@@ -938,7 +939,8 @@ start_managed_agent() {
     mkdir -p "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     chmod 700 "$managed_dir" "$config_dir" "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     local telemetry_dir=""
-    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ]]; then
+    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ||
+        "${WENDY_E2E_MANAGED_ROS2:-}" == true ]]; then
       telemetry_dir="$config_dir/state/telemetry"
       (umask 077; mkdir "$telemetry_dir")
     fi
