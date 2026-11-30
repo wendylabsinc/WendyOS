@@ -335,16 +335,52 @@ public nonisolated struct Wendylite_V1_SensorData: Sendable {
   fileprivate var _tsUncertaintyUs: UInt32? = nil
 }
 
+/// A keep-alive, and the way one end relates the other's clock to its own.
+/// SensorData.ts_us is on the source's clock, and arrival time alone is late by
+/// however long the frame travelled. A ping and its reply bracket that time.
+///
+/// A peer that gets a Ping without rx_us sends it back with ts_us unchanged and
+/// rx_us and tx_us set. It never answers one that has rx_us, and an older peer
+/// answers nothing. The sender of the ping notes on its own clock when it sent
+/// (s) and when the reply arrived (r). The replier's clock is then ahead of its
+/// own by ((rx_us - s) + (tx_us - r)) / 2, known to within
+/// ((r - s) - (tx_us - rx_us)) / 2. A ping is between the two ends of one
+/// connection; a forwarding agent does not relay it.
 public nonisolated struct Wendylite_V1_Ping: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// the sender's choice, usually its send time; a reply returns it
   public var tsUs: UInt64 = 0
+
+  /// Set only on a reply: the replier's clock, the one its ts_us in SensorData
+  /// is on, in microseconds.
+  public var rxUs: UInt64 {
+    get {_rxUs ?? 0}
+    set {_rxUs = newValue}
+  }
+  /// Returns true if `rxUs` has been explicitly set.
+  public var hasRxUs: Bool {self._rxUs != nil}
+  /// Clears the value of `rxUs`. Subsequent reads from it will return its default value.
+  public mutating func clearRxUs() {self._rxUs = nil}
+
+  /// when the reply was sent
+  public var txUs: UInt64 {
+    get {_txUs ?? 0}
+    set {_txUs = newValue}
+  }
+  /// Returns true if `txUs` has been explicitly set.
+  public var hasTxUs: Bool {self._txUs != nil}
+  /// Clears the value of `txUs`. Subsequent reads from it will return its default value.
+  public mutating func clearTxUs() {self._txUs = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _rxUs: UInt64? = nil
+  fileprivate var _txUs: UInt64? = nil
 }
 
 /// Every message on the wire is an Envelope, so framing needs only one type.
@@ -856,7 +892,7 @@ nonisolated extension Wendylite_V1_SensorData: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Wendylite_V1_Ping: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Ping"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ts_us\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ts_us\0\u{3}rx_us\0\u{3}tx_us\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -865,20 +901,34 @@ nonisolated extension Wendylite_V1_Ping: SwiftProtobuf.Message, SwiftProtobuf._M
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularUInt64Field(value: &self.tsUs) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self._rxUs) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self._txUs) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.tsUs != 0 {
       try visitor.visitSingularUInt64Field(value: self.tsUs, fieldNumber: 1)
     }
+    try { if let v = self._rxUs {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._txUs {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Wendylite_V1_Ping, rhs: Wendylite_V1_Ping) -> Bool {
     if lhs.tsUs != rhs.tsUs {return false}
+    if lhs._rxUs != rhs._rxUs {return false}
+    if lhs._txUs != rhs._txUs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

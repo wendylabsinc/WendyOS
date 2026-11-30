@@ -221,6 +221,39 @@ func TestFailedCommandUpdateNoticeNeverPrompts(t *testing.T) {
 	}
 }
 
+func TestDocsCommandUpdateNoticeNeverOpensBlockingModal(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	previous := confirmCLIUpdate
+	t.Cleanup(func() { confirmCLIUpdate = previous })
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) {
+		t.Fatal("wendy docs must not open a blocking CLI update modal")
+		return false, nil
+	}
+
+	root := NewRootCmd()
+	root.SetArgs([]string{"docs"})
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	cmd, err := root.ExecuteC()
+	if err != nil {
+		t.Fatalf("wendy docs failed: %v", err)
+	}
+	FinishInvocation(cmd, err)
+	if !strings.Contains(stdout.String(), "Available doc topics") {
+		t.Fatalf("expected docs output, got %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "wendy update") {
+		t.Fatalf("expected non-blocking update notice on stderr, got %q", stderr.String())
+	}
+	if !completionExemptCmd(cmd) {
+		t.Fatal("expected wendy docs to be exempt from ambient completion prompts")
+	}
+	if !completionExemptCmd(&cobra.Command{Use: cobra.ShellCompRequestCmd}) {
+		t.Fatal("expected __complete to be exempt from ambient completion prompts")
+	}
+}
+
 func TestFinishInvocationSkipsUnexecutedAndReportedFailures(t *testing.T) {
 	setupInteractiveCLIUpdate(t)
 	previous := confirmCLIUpdate

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -644,11 +645,15 @@ var getAgentVersionAtAddress = func(ctx context.Context, address string) (bool, 
 	}
 	defer conn.Close()
 
+	// A local-key connection to a Closed device is TLS but not the cloud
+	// mTLS this flag stands for (a Provisioned row, its mTLS port advertised):
+	// a Closed device advertises its plaintext port.
+	cloudMTLS := conn.IsMTLS && !conn.IsLocalOperator
 	resp, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
 	if err != nil {
-		return conn.IsMTLS, resp, errors.Join(mtlsErr, err)
+		return cloudMTLS, resp, errors.Join(mtlsErr, err)
 	}
-	return conn.IsMTLS, resp, nil
+	return cloudMTLS, resp, nil
 }
 
 var discoverLANDevices = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
@@ -2541,6 +2546,12 @@ func (w *mtlsWalk) dialAddr(ctx context.Context, cand string, isPrimary bool) (*
 				if w.tlsDebug {
 					fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] ConnectWithTLS(%s) error: %v\n", mtlsAddr, tlsErr)
 				}
+				if isPlaintextPortTLSError(tlsErr) {
+					if isPrimary && addrIdx == 1 {
+						w.primaryMTLSPortNonCertFails++
+					}
+					break
+				}
 				continue
 			}
 			// grpc.NewClient is lazy — verify the connection actually works with
@@ -2581,9 +2592,11 @@ func (w *mtlsWalk) dialAddr(ctx context.Context, cand string, isPrimary bool) (*
 			if w.tlsDebug {
 				fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] GetAgentVersion(%s) error: %v\n", mtlsAddr, probeErr)
 			}
-			if conn.TCPDialError() != nil {
-				// The actual dial never reached TCP. Another credential cannot
-				// change that, so try the next port without repeating its wait.
+			if conn.TCPDialError() != nil || isPlaintextPortTLSError(probeErr) {
+				// Either the dial never reached TCP or the peer answered in
+				// plaintext (not TLS). Another client certificate cannot change
+				// either outcome, so advance to the next port without repeating
+				// doomed handshakes.
 				conn.Close()
 				if isPrimary && addrIdx == 1 {
 					w.primaryMTLSPortNonCertFails++
@@ -2709,6 +2722,22 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 		if conn != nil {
 			return conn, nil, nil
 		}
+	}
+	// The local key: the credential of a Closed device. Tried after the cloud
+	// certificates, which an enrolled device requires and which a Closed
+	// device fails fast (its self-signed certificate chains to no CA we hold).
+	localConn, local, localRefusal := dialLocalOperatorFn(ctx, target, candidates)
+	if localConn != nil {
+		return localConn, nil, nil
+	}
+	if localRefusal != nil && !errors.Is(localRefusal, context.Canceled) && !errors.Is(localRefusal, context.DeadlineExceeded) {
+		return nil, walk.lastMTLSErr, localRefusal
+	}
+	// A device that proved itself Closed on the key port explains the cloud
+	// certificate's failure: it is not enrolled, so the local rung's verdict
+	// (ask an owner, the keyless set) wins over clock and login advice.
+	closedSeen := local.keyRefused != "" || local.verifiedProbeErr != nil
+	if len(allCerts) > 0 && len(candidates) > 0 && !closedSeen {
 		if walk.primaryRejectedOurCert() {
 			// A genuine cross-org mismatch (device's org is one we hold no cert
 			// for) gets a clear, actionable message. A same-org failure (observed
@@ -2736,6 +2765,13 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, walk.lastMTLSErr, err
+	}
+	if refusal := localDialRefusal(target, local, len(walk.allCerts) > 0, nil); refusal != nil {
+		return nil, walk.lastMTLSErr, refusal
+	}
+	if local.keyRefused != "" {
+		conn, err := dialClosedKeyless(ctx, target, local.keyRefused)
+		return conn, walk.lastMTLSErr, err
 	}
 	if target.pinned() || target.Expected != nil {
 		// A host we have already reached over mTLS must never be reached
@@ -2767,6 +2803,9 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	// first RPC — walking here would spend dials that cannot report which of them
 	// actually worked. The authenticated walk above is where reachability gets
 	// established; cacheFastPathReachable is what proves a plaintext one.
+	if local.keyErr != nil && !errors.Is(local.keyErr, fs.ErrNotExist) && !jsonOutput {
+		fmt.Fprintf(os.Stderr, "Warning: this computer's local key was not used: %v\n", local.keyErr)
+	}
 	conn, err := plaintextConnectFn(ctx, target.Addr)
 	if err != nil || len(allCerts) == 0 {
 		return conn, walk.lastMTLSErr, err
@@ -2803,6 +2842,9 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 // but does not report itself unenrolled. A real enrolled agent serves only
 // TLS, so nothing is sent to it.
 var errEnrolledWithoutTLS = errors.New("the device answered without TLS but does not report itself as unenrolled, so the CLI will not use that connection. Check that the device name or address is correct, then retry")
+
+// dialLocalOperatorFn is a seam over dialLocalOperator.
+var dialLocalOperatorFn = dialLocalOperator
 
 // dialAgentLadder is dialAgentLadderWithCerts with the CLI's stored certs
 // in config order — the shape every non-fast-path caller wants.
@@ -2882,10 +2924,16 @@ func isCertRejectionError(addr string, err error) bool {
 	// the server simply isn't a TLS endpoint — so it must not suppress the
 	// plaintext fallback. Exclude it explicitly before the broad substring match
 	// below would otherwise catch the "authentication handshake failed" wrapper.
-	if strings.Contains(msg, "first record does not look like a TLS handshake") {
+	if isPlaintextPortTLSError(err) {
 		return false
 	}
 	return strings.Contains(msg, "authentication handshake failed")
+}
+
+// isPlaintextPortTLSError reports whether err came from probing a plaintext
+// gRPC/TCP endpoint with TLS ("first record does not look like a TLS handshake").
+func isPlaintextPortTLSError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "first record does not look like a TLS handshake")
 }
 
 // provisionedAgentAdvertisedMTLS takes a short pre-connection LAN discovery
@@ -3827,7 +3875,7 @@ func ensureAppConfig(cfgPath string, autoAccept bool) (*appconfig.AppConfig, err
 	}
 
 	dir := filepath.Dir(cfgPath)
-	dirName := filepath.Base(dir)
+	dirName := appIDFromName(filepath.Base(dir))
 
 	if !autoAccept {
 		// File doesn't exist. If we're not in an interactive terminal, give a

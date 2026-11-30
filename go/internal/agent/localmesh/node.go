@@ -21,9 +21,11 @@ import (
 	quic "github.com/quic-go/quic-go"
 	"github.com/wendylabsinc/WendyOS/go/babel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 )
 
 type nodePeer struct {
+	haveBatches     bool // Immutable, authenticated carrier capability.
 	babelConfirmed  bool // Actor-owned: this incarnation once had two-way Babel liveness.
 	babelRetiring   bool // Actor-owned: expiry already signalled the existing lifetime owner.
 	retire          chan struct{}
@@ -51,6 +53,9 @@ type nodePeer struct {
 	replies        []ControlMessage
 	replyBytes     int
 	timestamp      *timestampReply
+
+	controlCreditWanted  atomic.Bool // Actor arms only while announcements wait for output capacity.
+	controlCreditPending atomic.Bool // At most one writer-to-actor notification per peer.
 }
 
 type nodeLink interface {
@@ -88,6 +93,7 @@ type nodeEvent struct {
 	controlResult chan error
 	result        chan error
 	timestamp     *timestampReply
+	controlCredit *nodePeer
 }
 
 // Node serializes all Babel/directory mutations. Radio providers only establish
@@ -115,6 +121,7 @@ type Node struct {
 	nextLink         babel.LinkID
 	capacityRetiring babel.LinkID // Actor-owned: one global-capacity retirement pending removal.
 	advertisement    Manifest
+	nameSource       func() string // callback is protected by gate; results are actor-owned
 	publicationDirty bool
 	nextPublication  time.Time
 	view             atomic.Pointer[NodeSnapshot]
@@ -248,6 +255,49 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 
 func (n *Node) ControlHub() *ControlHub { return n.controlHub }
 
+// SetNameSource supplies the current friendly device label. The node reads it
+// at startup and on its existing maintenance tick, so a live rename is signed
+// without restarting carriers. The source must be bounded and nonblocking.
+func (n *Node) SetNameSource(source func() string) {
+	n.gate.Lock()
+	defer n.gate.Unlock()
+	n.nameSource = source
+}
+
+// refreshName runs only in the node's serialized actor. Publication uses the
+// same durable revision and coalescing gate as service and route changes.
+func (n *Node) refreshName() error {
+	n.gate.RLock()
+	source := n.nameSource
+	n.gate.RUnlock()
+	if source == nil {
+		return nil
+	}
+	name := source()
+	if name != "" {
+		var valid bool
+		name, valid = meshname.FriendlyLabel(name)
+		if !valid {
+			return nil
+		}
+	}
+	if name == n.advertisement.Name {
+		return nil
+	}
+	previous := n.advertisement.Name
+	n.advertisement.Name = name
+	// Before the initial Babel checkpoint, the first route publication will
+	// sign the name together with the address claim.
+	if n.state.Babel == nil {
+		return nil
+	}
+	if err := n.publish(); err != nil {
+		n.advertisement.Name = previous
+		return err
+	}
+	return nil
+}
+
 func (n *Node) Snapshot() NodeSnapshot {
 	v := n.view.Load()
 	if v == nil {
@@ -351,6 +401,9 @@ func (n *Node) Run() error {
 		_ = n.kernel.Close()
 		_ = n.cache.Flush(time.Now())
 	}()
+	if err := n.refreshName(); err != nil {
+		return err
+	}
 	// NetworkManager can race dummy creation before its unmanaged-device policy
 	// takes effect. Verify the base state once before originating Babel routes,
 	// then keep repairing it as the agent runs.
@@ -393,6 +446,9 @@ func (n *Node) Run() error {
 			}
 		case <-maintenance.C:
 			n.sweepAnnouncements(time.Now())
+			if err := n.refreshName(); err != nil {
+				return err
+			}
 			n.gate.Lock()
 			err := n.kernel.ReconcileBase()
 			n.gate.Unlock()
@@ -531,6 +587,7 @@ func (n *Node) handle(e nodeEvent) error {
 		// Seed after Babel setup, which can publish a newer local proof.
 		now := time.Now()
 		e.add.sync = NewSynchronizer(n.directory, n.cache, n.controlHub.Announcements())
+		e.add.sync.haveBatches = e.add.haveBatches
 		e.add.sync.seedAnnouncements(n.Credentials.Device.Key(), now)
 		n.flushAnnouncements(e.add, now)
 		if newPeer {
@@ -563,6 +620,26 @@ func (n *Node) handle(e nodeEvent) error {
 			n.capacityHoldUntil = n.routingElapsed() + FailedConnectPenalty
 		}
 		n.refresh()
+		return nil
+	}
+	if e.controlCredit != nil {
+		if e.controlCredit != p {
+			return nil
+		}
+		p.controlCreditPending.Store(false)
+		if p.retiring() {
+			return nil
+		}
+		// Solicited responses and blocked ingress retain priority over new
+		// announcements, just as they do on the maintenance path.
+		n.flushReplies(p)
+		if err := n.continueIngress(p); err != nil {
+			return err
+		}
+		n.pumpTimestamp(p)
+		if p.sync != nil {
+			n.flushAnnouncements(p, time.Now())
+		}
 		return nil
 	}
 	if e.packet != nil {
@@ -674,18 +751,62 @@ func (n *Node) afterDirectoryChanges(p *nodePeer, changed []SignedManifest, prev
 
 func (n *Node) flushAnnouncements(p *nodePeer, now time.Time) {
 	if len(p.sync.pendingAnnouncements) == 0 {
+		p.controlCreditWanted.Store(false)
 		return
 	}
 	n.flushReplies(p)
-	if len(p.replies) == 0 {
+	waitingForCredit := len(p.replies) != 0
+	if !waitingForCredit {
 		// The actor is the sole producer. The writer can only free slots
 		// between measuring this budget and enqueueing the announcements.
-		n.queue(p, p.sync.drainAnnouncements(now, cap(p.control)-len(p.control)))
+		slots := cap(p.control) - len(p.control)
+		messages := p.sync.drainAnnouncements(now, slots)
+		waitingForCredit = len(messages) == slots
+		n.queue(p, messages)
+	}
+	// Remember exhaustion of the measured budget, even when the writer has
+	// already freed more slots. Queued frames can also release credit for a
+	// multi-frame announcement that did not fit the original free prefix.
+	if len(p.sync.pendingAnnouncements) != 0 && (waitingForCredit || len(p.control) != 0) {
+		p.controlCreditWanted.Store(true)
+		// Cover a writer dequeue racing the arm. Identity-only deferrals
+		// with free capacity remain on maintenance and cannot self-wake.
+		if waitingForCredit && len(p.control) < cap(p.control) {
+			n.signalControlCredit(p)
+		}
+	} else {
+		p.controlCreditWanted.Store(false)
+	}
+}
+
+// signalControlCredit never blocks the writer behind the actor. A full event
+// queue leaves the request armed for the next dequeue or maintenance tick.
+func (n *Node) signalControlCredit(p *nodePeer) {
+	if !p.controlCreditWanted.Load() || !p.controlCreditWanted.Swap(false) {
+		return
+	}
+	if !p.controlCreditPending.CompareAndSwap(false, true) {
+		return
+	}
+	select {
+	case n.events <- nodeEvent{id: p.id, controlCredit: p}:
+	default:
+		p.controlCreditPending.Store(false)
+		p.controlCreditWanted.Store(true)
 	}
 }
 
 func (n *Node) writePeerControl(p *nodePeer, m ControlMessage) error {
 	now := time.Now()
+	var keep bool
+	m, keep = n.prepareHaveBatch(p, m, now, func(entry ControlMessage) {
+		p.controlMu.Lock()
+		p.rememberSkippedHave(entry, now)
+		p.controlMu.Unlock()
+	})
+	if !keep {
+		return nil
+	}
 	if !n.controlEligible(p, m, now) {
 		if m.pendingHave {
 			p.controlMu.Lock()
@@ -768,6 +889,15 @@ func (n *Node) queue(p *nodePeer, messages []ControlMessage) {
 	}
 	for _, m := range messages {
 		now := time.Now()
+		var keep bool
+		m, keep = n.prepareHaveBatch(p, m, now, func(entry ControlMessage) {
+			if entry.pendingHave && !entry.Expired(now) {
+				p.sync.retryAnnouncement(entry.origin, entry.canceled, now)
+			}
+		})
+		if !keep {
+			continue
+		}
 		if !n.controlEligible(p, m, now) {
 			if m.pendingHave && !m.Expired(now) {
 				p.sync.retryAnnouncement(m.origin, m.canceled, now)
@@ -907,11 +1037,11 @@ func (n *Node) AttachWithCost(ctx context.Context, peer meshid.Device, conn *qui
 	if err := n.verifyPeerCertificates(peer, conn.ConnectionState().TLS.PeerCertificates); err != nil {
 		return err
 	}
-	stream, maxIP, err := openRouterControl(ctx, conn, n.Credentials.Device, peer, WholeIPDatagramLimit)
+	stream, maxIP, batches, err := openRouterControlFeatures(ctx, conn, n.Credentials.Device, peer, WholeIPDatagramLimit, true)
 	if err != nil {
 		return err
 	}
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "quic")), peer, cost, &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit})
+	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "quic")), peer, cost, &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit}, batches)
 }
 
 // AttachStream admits a mutually authenticated TLS 1.3 byte stream. The
@@ -925,12 +1055,12 @@ func (n *Node) AttachStream(ctx context.Context, peer meshid.Device, conn net.Co
 	if err := n.verifyPeerCertificates(peer, tlsConn.ConnectionState().PeerCertificates); err != nil {
 		return err
 	}
-	boundPeer, err := openStreamHelloPeer(ctx, conn, n.Credentials.Device, peer, StreamALPN)
+	boundPeer, batches, err := openStreamHelloFeatures(ctx, conn, n.Credentials.Device, peer, StreamALPN, true)
 	if err != nil {
 		return err
 	}
 	peer = boundPeer
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, newStreamNodeLink(conn))
+	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, newStreamNodeLink(conn), batches)
 }
 
 func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certificate) error {
@@ -967,6 +1097,7 @@ func (n *Node) writeControls(ctx context.Context, p *nodePeer) error {
 		select {
 		case message := <-p.control:
 			p.controlMu.Unlock()
+			n.signalControlCredit(p)
 			if err := n.writePeerControl(p, message); err != nil {
 				return err
 			}
@@ -995,13 +1126,14 @@ func (p *nodePeer) wakeControl() {
 	}
 }
 
-func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, link nodeLink) error {
+func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, link nodeLink, batches ...bool) error {
 	defer link.Close()
 	if cost == 0 || cost == ^uint16(0) {
 		return errors.New("invalid wendy net link cost")
 	}
 	lease, _ := ctx.Value(connectionLeaseKey{}).(*ConnectionLease)
 	p := &nodePeer{device: peer, cost: cost, transport: carrierName(ctx, "unknown"), link: link, control: make(chan ControlMessage, 128), done: make(chan struct{}), retire: make(chan struct{}), capacityLease: lease}
+	p.haveBatches = len(batches) != 0 && batches[0]
 	if !connectionReadyForCarrier(ctx, peer, cost, func() { _ = link.Close() }) {
 		return nil
 	}

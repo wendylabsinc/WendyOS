@@ -105,6 +105,22 @@ func TestRenderCameraListJSONHidesUnpairedNetworkCameras(t *testing.T) {
 	}
 }
 
+func TestRenderCameraListJSONEmptyAllIsArray(t *testing.T) {
+	previous := jsonOutput
+	t.Cleanup(func() { jsonOutput = previous })
+	jsonOutput = true
+
+	for _, all := range []bool{false, true} {
+		var out bytes.Buffer
+		if err := renderCameraList(&out, nil, all, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(out.String()); got != "[]" {
+			t.Fatalf("all=%v: output = %q, want \"[]\"", all, got)
+		}
+	}
+}
+
 type recordingCameraListService struct {
 	agentpb.UnimplementedWendyVideoServiceServer
 	list, refresh chan bool

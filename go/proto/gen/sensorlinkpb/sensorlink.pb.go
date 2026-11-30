@@ -780,9 +780,24 @@ func (x *SensorData) GetTsUncertaintyUs() uint32 {
 	return 0
 }
 
+// A keep-alive, and the way one end relates the other's clock to its own.
+// SensorData.ts_us is on the source's clock, and arrival time alone is late by
+// however long the frame travelled. A ping and its reply bracket that time.
+//
+// A peer that gets a Ping without rx_us sends it back with ts_us unchanged and
+// rx_us and tx_us set. It never answers one that has rx_us, and an older peer
+// answers nothing. The sender of the ping notes on its own clock when it sent
+// (s) and when the reply arrived (r). The replier's clock is then ahead of its
+// own by ((rx_us - s) + (tx_us - r)) / 2, known to within
+// ((r - s) - (tx_us - rx_us)) / 2. A ping is between the two ends of one
+// connection; a forwarding agent does not relay it.
 type Ping struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TsUs          uint64                 `protobuf:"varint,1,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	TsUs  uint64                 `protobuf:"varint,1,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"` // the sender's choice, usually its send time; a reply returns it
+	// Set only on a reply: the replier's clock, the one its ts_us in SensorData
+	// is on, in microseconds.
+	RxUs          *uint64 `protobuf:"varint,2,opt,name=rx_us,json=rxUs,proto3,oneof" json:"rx_us,omitempty"` // when the ping arrived
+	TxUs          *uint64 `protobuf:"varint,3,opt,name=tx_us,json=txUs,proto3,oneof" json:"tx_us,omitempty"` // when the reply was sent
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -820,6 +835,20 @@ func (*Ping) Descriptor() ([]byte, []int) {
 func (x *Ping) GetTsUs() uint64 {
 	if x != nil {
 		return x.TsUs
+	}
+	return 0
+}
+
+func (x *Ping) GetRxUs() uint64 {
+	if x != nil && x.RxUs != nil {
+		return *x.RxUs
+	}
+	return 0
+}
+
+func (x *Ping) GetTxUs() uint64 {
+	if x != nil && x.TxUs != nil {
+		return *x.TxUs
 	}
 	return 0
 }
@@ -1001,9 +1030,13 @@ const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"\x05flags\x18\x05 \x01(\rR\x05flags\x12\x18\n" +
 	"\apayload\x18\x06 \x01(\fR\apayload\x12/\n" +
 	"\x11ts_uncertainty_us\x18\a \x01(\rH\x00R\x0ftsUncertaintyUs\x88\x01\x01B\x14\n" +
-	"\x12_ts_uncertainty_us\"\x1b\n" +
+	"\x12_ts_uncertainty_us\"c\n" +
 	"\x04Ping\x12\x13\n" +
-	"\x05ts_us\x18\x01 \x01(\x04R\x04tsUs\"\xe0\x01\n" +
+	"\x05ts_us\x18\x01 \x01(\x04R\x04tsUs\x12\x18\n" +
+	"\x05rx_us\x18\x02 \x01(\x04H\x00R\x04rxUs\x88\x01\x01\x12\x18\n" +
+	"\x05tx_us\x18\x03 \x01(\x04H\x01R\x04txUs\x88\x01\x01B\b\n" +
+	"\x06_rx_usB\b\n" +
+	"\x06_tx_us\"\xe0\x01\n" +
 	"\bEnvelope\x12:\n" +
 	"\bmanifest\x18\x01 \x01(\v2\x1c.wendylite.v1.SensorManifestH\x00R\bmanifest\x127\n" +
 	"\tsubscribe\x18\x02 \x01(\v2\x17.wendylite.v1.SubscribeH\x00R\tsubscribe\x12.\n" +
@@ -1071,6 +1104,7 @@ func file_wendylite_v1_sensorlink_proto_init() {
 		(*SensorDescriptor_Sensor)(nil),
 	}
 	file_wendylite_v1_sensorlink_proto_msgTypes[9].OneofWrappers = []any{}
+	file_wendylite_v1_sensorlink_proto_msgTypes[10].OneofWrappers = []any{}
 	file_wendylite_v1_sensorlink_proto_msgTypes[11].OneofWrappers = []any{
 		(*Envelope_Manifest)(nil),
 		(*Envelope_Subscribe)(nil),

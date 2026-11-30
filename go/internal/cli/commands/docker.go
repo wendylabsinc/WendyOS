@@ -2882,7 +2882,10 @@ func resolveRegistryForImageBuilder(ctx context.Context, conn *grpcclient.AgentC
 	switch normalized {
 	case imageBuilderDocker:
 		registryAddr, cleanup, dialErr, err = resolveRegistryForAgent(ctx, conn, port)
-		return registryAddr, cleanup, conn.IsMTLS, dialErr, err
+		// A Closed device reached with this computer's key is pushed to
+		// through a loopback proxy that holds the key, so BuildKit itself
+		// pushes plain HTTP.
+		return registryAddr, cleanup, conn.IsMTLS && !conn.IsLocalOperator, dialErr, err
 	case imageBuilderAppleContainer:
 		return resolveRegistryForAppleContainer(ctx, conn, port)
 	default:
@@ -3006,6 +3009,10 @@ func resolveRegistryForAgent(ctx context.Context, conn *grpcclient.AgentConnecti
 	if err != nil {
 		return "", nil, nil, err
 	}
+	registryDial, err := registryDialerFor(ctx, conn)
+	if err != nil {
+		return "", nil, nil, err
+	}
 	// Hold the lock during cache lookup and proxy creation so concurrent callers
 	// share one proxy. Proxy creation is just a local
 	// net.Listen call, so the lock is held only briefly.
@@ -3021,7 +3028,7 @@ func resolveRegistryForAgent(ctx context.Context, conn *grpcclient.AgentConnecti
 	var addr string
 	var stopProxy func()
 
-	if conn.RegistryDialer == nil {
+	if registryDial == nil {
 		addr, stopProxy, dialErr, err = resolveRegistry(context.Background(), conn.Host, port)
 		if err != nil {
 			dockerRegistryProxyCacheMu.Unlock()
@@ -3030,7 +3037,7 @@ func resolveRegistryForAgent(ctx context.Context, conn *grpcclient.AgentConnecti
 	} else {
 		// Bind loopback only; the Docker VM forwards host.docker.internal to it.
 		proxy, proxyErr := startRegistryProxyWithDialer(context.Background(), registryProxyListenAddr, func(ctx context.Context) (net.Conn, error) {
-			return conn.RegistryDialer(ctx, port)
+			return registryDial(ctx, port)
 		})
 		if proxyErr != nil {
 			dockerRegistryProxyCacheMu.Unlock()
@@ -3102,8 +3109,12 @@ func resolveRegistryForSwiftAgent(ctx context.Context, conn *grpcclient.AgentCon
 	if err != nil {
 		return "", false, nil, nil, err
 	}
-	if conn.RegistryDialer == nil {
-		if conn.IsMTLS {
+	registryDial, err := registryDialerFor(ctx, conn)
+	if err != nil {
+		return "", false, nil, nil, err
+	}
+	if registryDial == nil {
+		if conn.IsMTLS && !conn.IsLocalOperator {
 			// Provisioned LAN device: the registry speaks HTTPS with a cert signed
 			// by the Wendy Cloud Root CA, which is not in the macOS system keychain.
 			// Stand up a local HTTP reverse proxy that terminates TLS with mTLS so
@@ -3138,9 +3149,10 @@ func resolveRegistryForSwiftAgent(ctx context.Context, conn *grpcclient.AgentCon
 	// plugin sent plain HTTP straight into the TLS listener and every
 	// tunnel deploy to an enrolled device hung on GET /v2/ (WDY-1868).
 	dial := func(ctx context.Context) (net.Conn, error) {
-		return conn.RegistryDialer(ctx, port)
+		return registryDial(ctx, port)
 	}
-	if conn.IsMTLS {
+	// This computer's key already wrapped a Closed device's dial in TLS.
+	if conn.IsMTLS && !conn.IsLocalOperator {
 		certInfo := loadCLICert()
 		if certInfo == nil {
 			return "", false, nil, nil, commandErrorf(errRegistryAuth, "mTLS connection but no CLI certificates available")
@@ -3929,32 +3941,6 @@ func swiftBuildConfig(debug bool) string {
 // local build path, and provider-build path). buildConfig is the SwiftPM
 // configuration to compile with — use swiftBuildConfig to derive it from --debug.
 func buildSwiftDockerImage(ctx context.Context, dir, product, arch, buildConfig string, toolchainStdout, toolchainStderr io.Writer) (string, error) {
-	sdk, err := swifttoolchain.FindSwiftSDK(ctx, arch, toolchainStdout, toolchainStderr)
-	if err != nil {
-		return "", fmt.Errorf("finding Swift SDK: %w", err)
-	}
-
-	cliLogln("Cross-compiling %s for linux/%s (%s)...", product, arch, buildConfig)
-	buildCmd := swifttoolchain.SwiftCommandContext(ctx,
-		"build", "-c", buildConfig, "--swift-sdk="+sdk, "--product", product)
-	buildCmd.Dir = dir
-	buildCmd.Stdout = os.Stdout
-	buildCmd.Stderr = os.Stderr
-	if err := buildCmd.Run(); err != nil {
-		return "", commandErrorf(errBuildFailed, "swift build: %w", err)
-	}
-
-	// Determine the binary output path.
-	showBinCmd := swifttoolchain.SwiftCommandContext(ctx,
-		"build", "-c", buildConfig, "--swift-sdk="+sdk, "--show-bin-path")
-	showBinCmd.Dir = dir
-	out, err := showBinCmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("swift build --show-bin-path: %w\n%s", err, string(out))
-	}
-	binDir := strings.TrimSpace(string(out))
-	srcBin := filepath.Join(binDir, product)
-
 	// Create a temp directory with the binary and a minimal Dockerfile.
 	tmpDir, err := os.MkdirTemp("", "wendy-swift-docker-*")
 	if err != nil {
@@ -3962,20 +3948,9 @@ func buildSwiftDockerImage(ctx context.Context, dir, product, arch, buildConfig 
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// Copy the cross-compiled binary to a fixed name to avoid Dockerfile
-	// issues with special characters in Swift product names.
-	dstBin := filepath.Join(tmpDir, "app")
-	if err := copyBinary(srcBin, dstBin); err != nil {
-		return "", fmt.Errorf("copying binary: %w", err)
+	if err := prepareSwiftImageContext(ctx, dir, tmpDir, product, arch, buildConfig, "", toolchainStdout, toolchainStderr); err != nil {
+		return "", err
 	}
-
-	// Write a minimal Dockerfile using the fixed binary name.
-	dockerfile := fmt.Sprintf("FROM swift:%s-slim\nCOPY app /usr/local/bin/app\nCMD [\"app\"]\n",
-		swifttoolchain.DefaultVersion)
-	if err := os.WriteFile(filepath.Join(tmpDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
-		return "", fmt.Errorf("writing Dockerfile: %w", err)
-	}
-
 	// Build the Docker image with a sanitised name.
 	imageName := sanitizeDockerImageName(product) + ":latest"
 	dockerCmd := exec.CommandContext(ctx, "docker", "build", "-t", imageName, ".")
@@ -3987,6 +3962,75 @@ func buildSwiftDockerImage(ctx context.Context, dir, product, arch, buildConfig 
 	}
 
 	return imageName, nil
+}
+
+// prepareSwiftImageContext cross-compiles the product and stages a runtime image.
+func prepareSwiftImageContext(ctx context.Context, dir, imageDir, product, arch, buildConfig, scratch string, stdout, stderr io.Writer) error {
+	sdk, err := swifttoolchain.FindSwiftSDK(ctx, arch, stdout, stderr)
+	if err != nil {
+		return fmt.Errorf("finding Swift SDK: %w", err)
+	}
+
+	cliLogln("Cross-compiling %s for linux/%s (%s)...", product, arch, buildConfig)
+	args := []string{"build", "-c", buildConfig, "--swift-sdk=" + sdk}
+	if scratch != "" {
+		args = append(args, "--scratch-path", scratch)
+	}
+	buildCmd := swifttoolchain.SwiftCommandContext(ctx, append(args, "--product", product)...)
+	buildCmd.Dir = dir
+	buildCmd.Stdout = stdout
+	buildCmd.Stderr = stderr
+	if err := buildCmd.Run(); err != nil {
+		return commandErrorf(errBuildFailed, "swift build: %w", err)
+	}
+
+	// Determine the binary output path.
+	showBinCmd := swifttoolchain.SwiftCommandContext(ctx, append(args, "--show-bin-path")...)
+	showBinCmd.Dir = dir
+	showBinCmd.Stderr = stderr
+	out, err := showBinCmd.Output()
+	if err != nil {
+		return fmt.Errorf("swift build --show-bin-path: %w", err)
+	}
+	binDir := strings.TrimSpace(string(out))
+	srcBin := filepath.Join(binDir, product)
+
+	// Copy the cross-compiled binary to a fixed name to avoid Dockerfile
+	// issues with special characters in Swift product names.
+	payload := filepath.Join(imageDir, "payload")
+	if err := os.MkdirAll(payload, 0o755); err != nil {
+		return err
+	}
+	dstBin := filepath.Join(payload, "app")
+	if err := copyBinary(srcBin, dstBin); err != nil {
+		return fmt.Errorf("copying binary: %w", err)
+	}
+
+	// A private scratch build contains only outputs for the selected product.
+	// SwiftPM looks for resource bundles and linked Swift libraries beside it.
+	if scratch != "" {
+		entries, err := os.ReadDir(binDir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasSuffix(name, ".resources") || strings.HasSuffix(name, ".so") {
+				if err := os.Rename(filepath.Join(binDir, name), filepath.Join(payload, name)); err != nil {
+					return fmt.Errorf("staging Swift runtime file %s: %w", name, err)
+				}
+			}
+		}
+	}
+
+	// Write a minimal Dockerfile using the fixed binary name.
+	dockerfile := fmt.Sprintf("FROM swift:%s-slim\nCOPY payload/ /usr/local/bin/\nCMD [\"app\"]\n",
+		swifttoolchain.DefaultVersion)
+	if err := os.WriteFile(filepath.Join(imageDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
+		return fmt.Errorf("writing Dockerfile: %w", err)
+	}
+
+	return nil
 }
 
 // sanitizeDockerImageName produces a valid Docker image reference component
