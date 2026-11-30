@@ -15,7 +15,8 @@ actor AgentLifecycleFixture {
 
     private func check(_ cli: WendyE2ESession, _ args: [String]) async throws -> String {
         let repo = try #require(WendyE2EEnvironment.cliRepoDirectory)
-        let command = ["python3", "-IB", repo + "/swift/Scripts/Fixtures/agent-lifecycle/check.py"] + args
+        let python = ProcessInfo.processInfo.environment["VIRTUAL_ENV"].map { $0 + "/bin/python3" } ?? "python3"
+        let command = [python, "-IB", repo + "/swift/Scripts/Fixtures/agent-lifecycle/check.py"] + args
         return try await cli.sh(command.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")) {
             try $0.requireSuccess()
             return $0.normalizedStdout.trimmingCharacters(in: .newlines)
