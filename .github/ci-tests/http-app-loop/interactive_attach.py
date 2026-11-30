@@ -75,7 +75,10 @@ def main(app, instance, recording):
     require(before[0].split() == ["PID", "INFO"] and [int(r.split()[0]) for r in before[1:]] == [pid],
             f"unexpected app processes before attach: {before}")
     path = Path(recording) / "device-attach.pty"
-    command = ["wendy", "--device", "127.0.0.1:50051", "device", "attach", app, "--", "/bin/sh", "-i"]
+    # BusyBox ash's line editor can consume typed bytes after a cursor-position
+    # reply. With echo off, ash reads canonical input directly from the real PTY.
+    command = ["wendy", "--device", "127.0.0.1:50051", "device", "attach", app, "--",
+               "/bin/sh", "-c", "stty -echo && exec /bin/sh -i"]
     with attach_environment() as env, terminal(command, env, path, exit_keys=b"\x04") as term:
         result = diagnose(term, app)
     require(term.output.splitlines().count(("CLOSED " + app).encode()) == 1, "missing remote shell exit")
