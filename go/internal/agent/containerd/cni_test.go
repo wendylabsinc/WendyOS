@@ -189,6 +189,22 @@ func TestWriteHostsFile(t *testing.T) {
 	}
 }
 
+// The hosts file is a container's /etc/hosts: a process that has given up root
+// inside the container must still be able to read it.
+func TestWriteHostsFileIsWorldReadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	if err := writeHostsFile(path, map[string]string{"api": "10.89.1.3"}); err != nil {
+		t.Fatalf("writeHostsFile error: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat hosts file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Errorf("hosts file mode = %o, want 644", got)
+	}
+}
+
 // withTempServiceHostsDir points serviceHostsDir at a directory that does not
 // exist yet, as after a boot, and returns it.
 func withTempServiceHostsDir(t *testing.T) string {
