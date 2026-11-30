@@ -79,6 +79,19 @@ The spec creates a per-test virtual environment, installs with `--no-index`, and
 runs the installed console script outside the source tree. Without that fixture,
 only this installation spec is skipped; parsed build settings remain covered.
 
+### Local virtual camera
+
+The camera-view stdout scenario uses the local managed Agent and an exclusively
+owned v4l2loopback 0.15.4 camera on the qualified Ubuntu ARM64 guest. Set
+`WENDY_E2E_V4L2_OWNER` to the absolute path of the fixture owner's mode-0600
+`camera-owner.json` inside its root-owned mode-0700 directory. The fixture
+provides the current boot ID, module digest, unique card label and device number
+for `/dev/video63`, plus GStreamer with OpenH264 and the H.264 parser. The
+scenario verifies the journal, feeds known YUYV frames and observes the same
+producer while raw viewers join, cancel and reopen alongside an encoded viewer.
+Run sequentially with per-test isolation. Without the owner setting the case
+is skipped.
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)
