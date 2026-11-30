@@ -138,10 +138,17 @@ else:
         "--no-memory",
         "--max-tokens",
         "256",
-        "--json",
-        "--prompt",
-        sys.argv[3],
     ]
+    if len(sys.argv) == 3:
+        assert all(os.isatty(fd) for fd in (0, 1, 2))
+        # This operator already declined the optional post-command completion installer.
+        config_dir = Path(env["HOME"]) / ".wendy"
+        config_dir.mkdir(mode=0o700)
+        with (config_dir / "config.json").open("x") as config_file:
+            json.dump({"completionPromptDismissed": True}, config_file)
+        env.update(TERM="xterm-256color", COLORFGBG="15;0")
+    else:
+        args.extend(["--json", "--prompt", sys.argv[3]])
 print(
     "role-preflight "
     + json.dumps(
