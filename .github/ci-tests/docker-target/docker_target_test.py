@@ -136,6 +136,51 @@ class DockerTargetControls(unittest.TestCase):
                     path.unlink()
             finally: os.chdir(previous)
 
+    def test_project_directory_link_refused_before_source_reads_or_edits(self):
+        previous=Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            os.chdir(directory)
+            try:
+                root=Path.cwd()/APP;project=root/'project';project.mkdir(parents=True)
+                for name in ('Dockerfile','wendy.json','unrelated.txt'): (project/name).write_text('keep')
+                (project/'main.py').write_bytes(fixture.source(APP,'first'))
+                state={'id':APP,'root':str(root),'inputs':fixture.inputs({'root':str(root)})}
+                fixture.save(state);saved=fixture.STATE.read_bytes()
+                external=Path.cwd()/'outside-project'
+                project.rename(external);project.symlink_to(external,target_is_directory=True)
+                before={p.name:(p.read_bytes(),p.stat().st_mode) for p in external.iterdir()}
+                for operation in (lambda: fixture.inputs(state),lambda: fixture.edit(APP),
+                                  lambda: fixture.verify(APP,'first')):
+                    with self.assertRaisesRegex(RuntimeError,'unsafe project directory'): operation()
+                    self.assertEqual({p.name:(p.read_bytes(),p.stat().st_mode)
+                                      for p in external.iterdir()},before)
+                    self.assertEqual(fixture.STATE.read_bytes(),saved)
+            finally: os.chdir(previous)
+
+    def test_actual_cli_file_read_preserves_crlf_and_lone_cr_before_validation(self):
+        stdout,stderr=fixture.expected_output(APP,'first')
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            for ending in ('\n','\r\n','\r'):
+                raw=tuple(stream.replace('\n',ending).encode() for stream in (stdout,stderr))
+                for name,data in zip(('stdout','stderr'),raw): (root/('first.'+name)).write_bytes(data)
+                actual=fixture.read_cli_streams(root,'first')
+                self.assertEqual(tuple(s.encode() for s in actual),raw)
+                if ending=='\n': fixture.output_contract(*actual,APP,'first',cli=True)
+                else:
+                    with self.assertRaises(RuntimeError): fixture.output_contract(*actual,APP,'first',cli=True)
+
+    def test_actual_subprocess_log_capture_preserves_crlf_and_lone_cr_before_validation(self):
+        stdout,stderr=fixture.expected_output(APP,'first')
+        for ending in ('\n','\r\n','\r'):
+            raw=tuple(stream.replace('\n',ending).encode() for stream in (stdout,stderr))
+            child='import os; os.write(1,'+repr(raw[0])+'); os.write(2,'+repr(raw[1])+')'
+            actual=fixture.capture_streams([sys.executable,'-c',child],dict(os.environ))
+            self.assertEqual(tuple(s.encode() for s in actual),raw)
+            if ending=='\n': fixture.output_contract(*actual,APP,'first')
+            else:
+                with self.assertRaises(RuntimeError): fixture.output_contract(*actual,APP,'first')
+
     def test_linked_state_and_wrong_identity_refused_before_cleanup_or_writes(self):
         previous=Path.cwd()
         with tempfile.TemporaryDirectory() as directory:

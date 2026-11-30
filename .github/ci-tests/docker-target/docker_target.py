@@ -69,6 +69,22 @@ def output_contract(stdout, stderr, app, revision, cli=False):
     require((stdout, stderr) == expected, 'wrong application stdout/stderr or stream routing')
 
 
+def read_cli_streams(root, revision):
+    # Path.read_text() translates CRLF/lone CR. Decode bytes without that step.
+    return tuple((root/(revision+'.'+stream)).read_bytes().decode('utf-8')
+                 for stream in ('stdout','stderr'))
+
+
+def capture_streams(argv, environment):
+    # Keep subprocess bytes until explicit strict decoding; text=True translates
+    # newlines before an exact-output oracle can inspect them.
+    result = subprocess.run(argv,env=environment,stdin=subprocess.DEVNULL,
+                            capture_output=True,timeout=15)
+    stdout, stderr = result.stdout.decode('utf-8'), result.stderr.decode('utf-8')
+    require(result.returncode == 0, 'cannot read process output: '+stderr)
+    return stdout, stderr
+
+
 def image_contract(image, state, base):
     require(image['Os'] == 'linux' and image['Architecture'] == 'arm64', 'wrong image platform')
     require(image['Config']['Entrypoint'] == ['python3','-u','main.py'] and
@@ -114,10 +130,23 @@ def owned_file(path):
     return info
 
 
+def project_directory(state):
+    root = Path(state['root'])
+    info = root.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and root.resolve() == root,
+            'unsafe fixture directory')
+    project = root/'project'
+    info = project.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and
+            project.resolve() == root/'project', 'unsafe project directory')
+    return project
+
+
 def inputs(state):
+    project = project_directory(state)
     result = {}
     for name in ('Dockerfile', 'wendy.json', 'unrelated.txt'):
-        path = Path(state['root'])/'project'/name
+        path = project/name
         info = owned_file(path)
         result[name] = {'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),
                         'mode':stat.S_IMODE(info.st_mode)}
@@ -190,8 +219,7 @@ def verify(app, revision):
     state = load(app)
     root = Path(state['root'])
     require(inputs(state) == state['inputs'], 'run changed unrelated project inputs')
-    output_contract((root/(revision+'.stdout')).read_text(), (root/(revision+'.stderr')).read_text(),
-                    app, revision, cli=True)
+    output_contract(*read_cli_streams(root,revision), app, revision, cli=True)
     image = inspect(state,'image',app+':latest')
     state['images'].append(image['Id'])
     save(state)  # Retain the exact image even if a later assertion fails.
@@ -205,12 +233,11 @@ def verify(app, revision):
         require(member.isfile(), 'application source in container is not a regular file')
         actual = tar.extractfile(member).read()
     expected = source(app,revision)
-    owned_file(root/'project/main.py')
-    require(actual == expected == (root/'project/main.py').read_bytes(), 'stale or altered container source')
-    logs = subprocess.run(['docker','logs',app],env=shared.environment(state),stdin=subprocess.DEVNULL,
-                          capture_output=True,text=True,timeout=15)
-    require(logs.returncode == 0, 'cannot read container logs: '+logs.stderr)
-    output_contract(logs.stdout,logs.stderr,app,revision)
+    path = project_directory(state)/'main.py'
+    owned_file(path)
+    require(actual == expected == path.read_bytes(), 'stale or altered container source')
+    stdout, stderr = capture_streams(['docker','logs',app],shared.environment(state))
+    output_contract(stdout,stderr,app,revision)
     sentinel_contract(sentinel(state),state['sentinel'])
     if revision == 'second':
         replacement_contract(container,image,state,docker(state,'ps','-aq','--no-trunc').splitlines())
@@ -218,14 +245,14 @@ def verify(app, revision):
         state.update(firstContainer=container['Id'],firstImage=image['Id'])
         save(state)
     print(json.dumps({'revision':revision,'container':container['Id'],'image':image['Id'],
-                      'sourceSHA256':hashlib.sha256(actual).hexdigest(),'stdout':logs.stdout,'stderr':logs.stderr,
+                      'sourceSHA256':hashlib.sha256(actual).hexdigest(),'stdout':stdout,'stderr':stderr,
                       'exit':container['State']['ExitCode'],'sentinel':state['sentinel'],
                       'inputsUnchanged':state['inputs']}))
 
 
 def edit(app):
     state = load(app)
-    path = Path(state['root'])/'project/main.py'
+    path = project_directory(state)/'main.py'
     owned_file(path)
     require(inputs(state) == state['inputs'] and path.read_bytes() == source(app,'first'), 'unexpected source state')
     path.write_bytes(source(app,'second'))
