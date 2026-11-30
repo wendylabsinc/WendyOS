@@ -15,6 +15,7 @@ func TestIsTransientPushError(t *testing.T) {
 		`unexpected EOF`,
 		`error: write tcp 127.0.0.1:50342->127.0.0.1:64880: write: broken pipe ; retrying in 1s`,
 		`write: connection timed out`,
+		`Get "https://127.0.0.1:64224/v2/": http: server gave HTTP response to HTTPS client; GET http://127.0.0.1:64224/v2/: unexpected status code 502 Bad Gateway`,
 		`received unexpected HTTP status: 503 Service Unavailable`,
 		`429 Too Many Requests`,
 	}

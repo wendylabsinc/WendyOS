@@ -116,7 +116,8 @@ run_test() {
         ((PASS_COUNT++))
     else
         echo -e "${RED}FAIL${RESET} (exit $rc)"
-        echo "    Output: $(echo "$output" | tail -10)"
+        # A failed registry fallback can follow an earlier chunk-deploy error.
+        printf '%s\n' "$output"
         ((FAIL_COUNT++))
     fi
     return $rc
