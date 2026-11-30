@@ -2541,6 +2541,12 @@ func (w *mtlsWalk) dialAddr(ctx context.Context, cand string, isPrimary bool) (*
 				if w.tlsDebug {
 					fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] ConnectWithTLS(%s) error: %v\n", mtlsAddr, tlsErr)
 				}
+				if isPlaintextPortTLSError(tlsErr) {
+					if isPrimary && addrIdx == 1 {
+						w.primaryMTLSPortNonCertFails++
+					}
+					break
+				}
 				continue
 			}
 			// grpc.NewClient is lazy — verify the connection actually works with
@@ -2581,9 +2587,11 @@ func (w *mtlsWalk) dialAddr(ctx context.Context, cand string, isPrimary bool) (*
 			if w.tlsDebug {
 				fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] GetAgentVersion(%s) error: %v\n", mtlsAddr, probeErr)
 			}
-			if conn.TCPDialError() != nil {
-				// The actual dial never reached TCP. Another credential cannot
-				// change that, so try the next port without repeating its wait.
+			if conn.TCPDialError() != nil || isPlaintextPortTLSError(probeErr) {
+				// Either the dial never reached TCP or the peer answered in
+				// plaintext (not TLS). Another client certificate cannot change
+				// either outcome, so advance to the next port without repeating
+				// doomed handshakes.
 				conn.Close()
 				if isPrimary && addrIdx == 1 {
 					w.primaryMTLSPortNonCertFails++
@@ -2882,10 +2890,16 @@ func isCertRejectionError(addr string, err error) bool {
 	// the server simply isn't a TLS endpoint — so it must not suppress the
 	// plaintext fallback. Exclude it explicitly before the broad substring match
 	// below would otherwise catch the "authentication handshake failed" wrapper.
-	if strings.Contains(msg, "first record does not look like a TLS handshake") {
+	if isPlaintextPortTLSError(err) {
 		return false
 	}
 	return strings.Contains(msg, "authentication handshake failed")
+}
+
+// isPlaintextPortTLSError reports whether err came from probing a plaintext
+// gRPC/TCP endpoint with TLS ("first record does not look like a TLS handshake").
+func isPlaintextPortTLSError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "first record does not look like a TLS handshake")
 }
 
 // provisionedAgentAdvertisedMTLS takes a short pre-connection LAN discovery
