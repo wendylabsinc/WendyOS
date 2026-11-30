@@ -413,9 +413,12 @@ func newRegistryOp(ctx context.Context, conn grpc.ClientConnInterface, auth *con
 	if len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() == "" {
 		return nil, errors.New("the registry needs an operator session; run 'wendy auth login'")
 	}
-	custodian, custodianID, err := registrycrypto.CustodianKey(auth.CloudGRPC == defaultDevCloudGRPC)
+	custodian, custodianID, err := registrycrypto.CustodianKey(auth.CloudGRPC)
+	if errors.Is(err, registrycrypto.ErrNoCustodian) {
+		return nil, fmt.Errorf("this version of wendy cannot use the app registry on %s; update wendy and try again", auth.CloudGRPC)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%w (%s)", err, auth.CloudGRPC)
+		return nil, err
 	}
 	roots, err := sessionCAs(auth.Certificates[0].PemCertificateChain)
 	if err != nil {
