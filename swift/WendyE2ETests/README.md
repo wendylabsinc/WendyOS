@@ -363,6 +363,13 @@ denominator. The run's `coverage/summary.json` saves totals and scope;
 hooks are excluded by file from derived handwritten-source totals. Native data
 remains lossless. Non-Go and unlinked source are outside the overall build scope.
 
+A CLI-only attempt can contribute to the run-level CLI+Agent total when both
+use the same revision, source identity, atomic counter mode and covered CLI build.
+The reference is an actual passing CLI+Agent profile. Its CLI package, file and
+weighted block subset must match the CLI-only build. Each attempt supplies its
+own validated passing intervals. A failed interval contributes zero to this
+union and its recorded error remains in the report.
+
 Aggregation compacts each input attempt in place: binaries (after recording
 hashes/settings) and reproducible per-test profiles are omitted, while native
 files use standard `coverage/go-native.tar.gz` with hard links for repeated

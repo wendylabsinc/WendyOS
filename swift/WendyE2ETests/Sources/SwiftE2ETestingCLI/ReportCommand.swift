@@ -987,7 +987,17 @@ private func renderReport(
     let goCoverageTotal: ReportCoverageValue
     let goDiffCoverageTotal: ReportCoverageValue
     if let savedCoverage {
-        goCoverageTotal = e2eGoCoverageTotal(savedCoverage)
+        if savedCoverage["status"] as? String == "incomplete",
+            CoverageIO.exists(runURL.appendingPathComponent("coverage/source.json")),
+            let total = savedCoverage["summary"] as? [String: Any],
+            let hits = total["covered"] as? Int, let statements = total["statements"] as? Int
+        {
+            goCoverageTotal = .status(
+                "Incomplete · \(hits)/\(statements) statements from passing intervals"
+            )
+        } else {
+            goCoverageTotal = e2eGoCoverageTotal(savedCoverage)
+        }
         goDiffCoverageTotal = e2eGoDiffCoverageTotal(
             savedCoverage["diff"] as? [String: Any],
             revision: savedCoverage["sourceRevision"] as? String
