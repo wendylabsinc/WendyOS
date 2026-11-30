@@ -305,6 +305,19 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
     --filter "legacy integration tests"
 ```
 
+The two Python resource cases also run on the private managed Linux fixture
+described below. The CLI host needs Python 3. Both cases run attached with restart
+disabled and use the verdicts printed by the copied CI programs. The managed
+route also checks the private Docker socket and the CPU, memory and PID
+controllers, then verifies cleanup of the unique app, images and builder.
+
+```bash
+WENDY_E2E_LEGACY_INTEGRATION=true WENDY_E2E_MANAGED_HTTP_APP=true \
+  bash Scripts/E2ETest.sh --output-dir ../Build/e2e --managed-agent --coverage --no-parallel \
+    --device-address 127.0.0.1:50051 --isolation per-test \
+    --filter 'python-resources' --filter 'python-multiservice-resources'
+```
+
 ### Run the HTTP app lifecycle specs
 
 For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct
