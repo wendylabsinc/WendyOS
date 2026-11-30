@@ -19,7 +19,7 @@ SOURCE = "v4l2:/dev/video63"
 PIXELS_SHA256 = "b0e96f5d25aa27841425d96325a528a448fc9e7313c003914d96d5996acd0782"
 
 
-def indexed_stream(root, manifest, label):
+def indexed_stream(root, manifest, label, *, earliest_offset=0):
     stats, = manifest["sources"]
     camera = stats["source"]
     require((camera["id"], camera["kind"], camera["healthy"]) == (SOURCE, "camera", True)
@@ -53,7 +53,7 @@ def indexed_stream(root, manifest, label):
     payload = b""
     for row in rows:
         t = row["canonical_episode_nanos"]
-        require(0 <= previous_time <= t <= stop and t + origin == row["agent_receipt_boottime_nanos"]
+        require(earliest_offset <= previous_time <= t <= stop and t + origin == row["agent_receipt_boottime_nanos"]
                 and row["canonical_uncertainty_nanos"] >= 0, "inconsistent canonical receipt")
         require(row["native_clock_domain"] == "CLOCK_REALTIME_AGENT_CAPTURE"
                 and row["native_timestamp_nanos"] == row["agent_capture_realtime_nanos"] > 0

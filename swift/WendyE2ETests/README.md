@@ -1052,3 +1052,12 @@ Prefer the wrapper for normal development; use this only when debugging the
 harness itself. Authenticated tests copy `CLI_AUTH_CONFIG_PATH` into sandbox
 directories, so keep the fixture out of version control and remove stale
 sandboxes when they are no longer needed.
+
+The CPU detection campaign uses `WENDY_E2E_INFERENCE_CAMPAIGN=1` in the
+reserved Linux camera fixture. Select `records annotated person detections and
+keeps the peer camera alive across disarm and rearm` with a serial per-test
+managed Agent at `127.0.0.1:50051`. The private qualification packet provides
+the Agent's locked ARM64 dependencies, pinned DETR weights and two annotated
+COCO photographs. The scenario downloads the triggered episodes after removing
+the detector. It checks decoded pictures, person boxes, scored absence and
+cooldown, and records a separate camera episode while the detector is disarmed.
