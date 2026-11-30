@@ -226,6 +226,7 @@ def main():
     parser.add_argument("--owner", required=True)
     parser.add_argument("--managed", action="store_true")
     args = parser.parse_args()
+    require(not os.environ.get("WENDY_AGENT_SOCKET"), "unset the CLI host socket override")
     require(re.fullmatch(r"e2e-res-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", args.app),
             "invalid resource fixture identity")
     require(re.fullmatch(r"[0-9a-f]{32}", args.owner), "invalid acquisition token")

@@ -307,8 +307,11 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
 
 The two Python resource cases also run on the private managed Linux fixture
 described below. The CLI host needs Python 3. Both cases run attached with restart
-disabled and use the verdicts printed by the copied CI programs. The managed
-route also checks the private Docker socket and the CPU, memory and PID
+disabled and use the verdicts printed by the copied CI programs. A physical
+device selector must resolve on the CLI host to external addresses. The single
+app must also report exit code zero and termination reason `exited`. On the
+managed route, both service containers must carry their own clean exit labels.
+The managed fixture also checks the private Docker socket and the CPU, memory and PID
 controllers, then verifies cleanup of the unique app, images and builder.
 
 ```bash
