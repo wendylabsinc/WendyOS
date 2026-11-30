@@ -35,7 +35,7 @@ func newHardwareListCmd() *cobra.Command {
 			}
 			defer target.Close()
 
-			if isLiteCameraTarget(target) {
+			if isLiteTarget(target) {
 				return listLiteHardware(cmd, target, category)
 			}
 
