@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -54,6 +55,7 @@ def tags(state):
 
 def image_contract(image, source, expected, base):
     require(image['Os'] == 'linux' and image['Architecture'] == 'arm64', 'wrong image platform')
+    require(image['Config']['User'] == '65532', 'Stagefile image must retain its non-root default user')
     require(image['Config']['Entrypoint'] == ['python3', 'main.py'], 'wrong image entrypoint')
     require(image['Config'].get('Cmd') in (None, []), 'base command was not cleared')
     layers = base['RootFS']['Layers']
@@ -77,6 +79,8 @@ def project_setup(project, example, app):
     project.mkdir()
     for name in ('build.stagefile.yaml', 'build.stagefile.lock.yaml', 'main.py'):
         shutil.copyfile(example/name, project/name)
+    # The enclosing workspace stays private; this file is baked into a non-root image.
+    (project/'main.py').chmod(0o644)
     require((project/'main.py').read_text().count(MARKER) == 1, 'example response marker changed')
     digest = re.findall(r'^\s+python:3\.11-slim: (sha256:[a-f0-9]{64})$',
                         (project/'build.stagefile.lock.yaml').read_text(), re.M)
@@ -89,6 +93,8 @@ def project_setup(project, example, app):
 
 def unchanged(state):
     project = pathlib.Path(state['root'])/'project'
+    require(stat.S_IMODE((project/'main.py').stat().st_mode) == 0o644,
+            'public application source must remain mode 0644 for the non-root image')
     for name, digest in state['inputs'].items():
         require(hashlib.sha256((project/name).read_bytes()).hexdigest() == digest, 'build changed '+name)
 
@@ -209,7 +215,8 @@ def verify(suffix):
         require(image['Id'] != state['firstImage'], 'rebuild reused stale image')
         payload_contract(http(state,state['id']+'-first'),state['id'],MARKER)
     print(json.dumps({'phase':suffix,'image':image['Id'],'platform':image['Os']+'/'+image['Architecture'],
-                      'entrypoint':image['Config']['Entrypoint'],'cmd':image['Config'].get('Cmd'),
+                      'user':image['Config']['User'],'entrypoint':image['Config']['Entrypoint'],'cmd':image['Config'].get('Cmd'),
+                      'projectSourceMode':oct(stat.S_IMODE((project/'main.py').stat().st_mode)),
                       'sourceSHA256':hashlib.sha256(source).hexdigest(),'baseImage':base['Id'],
                       'lockedBaseLayers':base['RootFS']['Layers'],'imageLayers':image['RootFS']['Layers'],'payload':payload,
                       'sentinel':state['sentinel'],'inputsUnchanged':state['inputs']}))

@@ -14,7 +14,7 @@ from fixture import image_contract, payload_contract, owned, project_setup, unch
 
 class FixtureControls(unittest.TestCase):
     def test_image_oracle_rejects_wrong_platform_command_and_source_bytes(self):
-        good = {'Os':'linux','Architecture':'arm64','Config':{'Entrypoint':['python3','main.py'],'Cmd':None},
+        good = {'Os':'linux','Architecture':'arm64','Config':{'User':'65532','Entrypoint':['python3','main.py'],'Cmd':None},
                 'RootFS':{'Layers':['locked-base','source-layer']}}
         base = {'RootFS':{'Layers':['locked-base']}}
         image_contract(good,b'print(1)\n',b'print(1)\n',base)
@@ -22,7 +22,7 @@ class FixtureControls(unittest.TestCase):
             with self.subTest(field=field):
                 bad=copy.deepcopy(good); bad[field]=value
                 with self.assertRaises(RuntimeError): image_contract(bad,b'print(1)\n',b'print(1)\n',base)
-        for field,value in [('Entrypoint',['python3']),('Cmd',['false'])]:
+        for field,value in [('User','0'),('User','root'),('Entrypoint',['python3']),('Cmd',['false'])]:
             with self.subTest(field=field):
                 bad=copy.deepcopy(good); bad['Config'][field]=value
                 with self.assertRaises(RuntimeError): image_contract(bad,b'print(1)\n',b'print(1)\n',base)
@@ -67,6 +67,28 @@ class FixtureControls(unittest.TestCase):
             with self.assertRaises(RuntimeError): unchanged(state)
         self.assertEqual(before,{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in example.iterdir() if p.is_file()})
 
+
+    def test_real_public_source_mode_survives_private_umask_edit_and_rejects_mode_only_regression(self):
+        example=pathlib.Path(__file__).resolve().parents[3]/'Examples/IsolatedServices/api'
+        before={p.name:(p.read_bytes(),p.stat().st_mode) for p in example.iterdir() if p.is_file()}
+        for mask in (0o077,0o022,0o002):
+            with self.subTest(umask=oct(mask)),tempfile.TemporaryDirectory() as directory:
+                root=pathlib.Path(directory);root.chmod(0o700)
+                previous=os.umask(mask)
+                try:inputs=project_setup(root/'project',example,'e2e-llb-modes')
+                finally:os.umask(previous)
+                path=root/'project/main.py';state={'root':str(root),'inputs':inputs}
+                self.assertEqual(root.stat().st_mode & 0o7777,0o700)
+                self.assertEqual(path.stat().st_mode & 0o7777,0o644)
+                self.assertEqual(path.read_bytes(),(example/'main.py').read_bytes())
+                unchanged(state)
+                path.write_bytes(path.read_bytes().replace(MARKER.encode(),b'changed application payload'))
+                self.assertEqual(path.stat().st_mode & 0o7777,0o644)
+                unchanged(state)
+                content=path.read_bytes();path.chmod(0o600)
+                with self.assertRaisesRegex(RuntimeError,'mode 0644'):unchanged(state)
+                self.assertEqual(path.read_bytes(),content)
+        self.assertEqual(before,{p.name:(p.read_bytes(),p.stat().st_mode) for p in example.iterdir() if p.is_file()})
 
     def test_preexisting_linked_state_is_refused_without_touching_its_target(self):
         driver=pathlib.Path(__file__).with_name('fixture.py').resolve()
