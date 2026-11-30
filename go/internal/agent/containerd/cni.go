@@ -536,13 +536,9 @@ func (lw *limitedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// writeHostsFile atomically replaces path with a hosts-format file containing
-// entries for each service name → IP mapping plus 127.0.0.1 localhost.
-// Entries are written in sorted order for determinism.
-// Atomicity is achieved via a temp-file write + os.Rename, so a container
-// reading /etc/hosts never sees a truncated or zero-byte file during the
-// update (SOC2-CC6, NIST-SC-7, ISO27001-A.8).
-func writeHostsFile(path string, serviceIPs map[string]string) error {
+// hostsFileContent renders a hosts file: 127.0.0.1 localhost, then one line
+// per service name → IP mapping. Entries are in sorted order for determinism.
+func hostsFileContent(serviceIPs map[string]string) []byte {
 	var sb strings.Builder
 	sb.WriteString("127.0.0.1\tlocalhost\n")
 	names := make([]string, 0, len(serviceIPs))
@@ -566,39 +562,85 @@ func writeHostsFile(path string, serviceIPs map[string]string) error {
 		}
 		fmt.Fprintf(&sb, "%s\t%s\n", ip, name)
 	}
+	return []byte(sb.String())
+}
 
-	dir := filepath.Dir(path)
-	// LockOSThread + Umask(0) closes the window between os.CreateTemp and
-	// the subsequent fd-based Chmod (SOC2-CC6, NIST-SI-10).
-	runtime.LockOSThread()
-	oldUmask := syscall.Umask(0)
-	tmp, err := os.CreateTemp(dir, ".hosts-*.tmp")
-	syscall.Umask(oldUmask)
-	runtime.UnlockOSThread()
+// maxHostsFileSize is far above any hosts file the agent writes (an app's /28
+// holds 13 services). A larger file at the path is not the agent's.
+const maxHostsFileSize = 64 << 10
+
+// writeHostsFile makes the hosts file at path list serviceIPs, in place,
+// creating the file only if it is missing. Running containers have the file
+// bind-mounted as /etc/hosts and a mount stays on the file it was given, so
+// the file is never replaced or removed: content renamed over it would only
+// reach containers created afterwards (WDY-4452).
+//
+// A container may read the file at any moment. The content before the first
+// changed byte is not written at all, which always covers the localhost line.
+// The rest goes down in one write, padded with newlines to the old length when
+// the content shrank, and only then is the padding cut off. So the file is
+// never empty and never ends in the remains of an old line. A read that
+// overlaps the write can still get old and new bytes mixed after the first
+// changed byte, in that one read.
+//
+// Since the write goes into the file at path instead of replacing it, that
+// file must be the agent's own: opened without following a symbolic link, a
+// regular file, and with no second name that the write would also change.
+func writeHostsFile(path string, serviceIPs map[string]string) error {
+	content := hostsFileContent(serviceIPs)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
-		return fmt.Errorf("creating temp hosts file: %w", err)
+		return fmt.Errorf("opening hosts file: %w", err)
 	}
-	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(sb.String()); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return fmt.Errorf("writing temp hosts file: %w", err)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("inspecting hosts file: %w", err)
 	}
-	// Chmod via the open fd before Close to eliminate the TOCTOU window between
-	// tmp.Close() and os.Chmod(path) — an attacker cannot swap the file between
-	// the fd-based chmod and the subsequent rename (SOC2-CC6, NIST-SI-10).
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || !info.Mode().IsRegular() || st.Nlink != 1 || info.Size() > maxHostsFileSize {
+		return fmt.Errorf("hosts file %q is not a regular file of the agent's own", path)
+	}
 	// World-readable because this is a container's /etc/hosts: a process that
 	// gave up root inside the container (a database started through gosu, say)
 	// has no capability left to read an owner-only file, and would lose every
 	// name in it, localhost included. On the host the file stays out of reach
 	// in serviceHostsDir, which is created 0700.
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return fmt.Errorf("chmod temp hosts file: %w", err)
+	if info.Mode().Perm() != 0o644 {
+		if err := f.Chmod(0o644); err != nil {
+			return fmt.Errorf("chmod hosts file: %w", err)
+		}
 	}
-	tmp.Close()
-	return os.Rename(tmpName, path)
+	old := make([]byte, info.Size())
+	if _, err := io.ReadFull(f, old); err != nil {
+		return fmt.Errorf("reading hosts file: %w", err)
+	}
+	offset, out := hostsFileEdit(old, content)
+	if len(out) > 0 {
+		if _, err := f.WriteAt(out, int64(offset)); err != nil {
+			return fmt.Errorf("writing hosts file: %w", err)
+		}
+	}
+	if len(old) > len(content) {
+		if err := f.Truncate(int64(len(content))); err != nil {
+			return fmt.Errorf("trimming hosts file: %w", err)
+		}
+	}
+	return nil
+}
+
+// hostsFileEdit returns the one write that turns a file holding old into one
+// holding content: out, to be written at offset. The write starts at the first
+// byte that differs and, where old is longer, runs on to the end of old with
+// newlines, which the caller then cuts off.
+func hostsFileEdit(old, content []byte) (offset int, out []byte) {
+	for offset < len(old) && offset < len(content) && old[offset] == content[offset] {
+		offset++
+	}
+	out = content[offset:]
+	if pad := len(old) - len(content); pad > 0 {
+		out = append(append([]byte(nil), out...), bytes.Repeat([]byte{'\n'}, pad)...)
+	}
+	return offset, out
 }
 
 // serviceHostsDir holds one hosts file per isolated app, named by its appID
@@ -609,9 +651,8 @@ var serviceHostsDir = "/run/wendy/hosts"
 // mountServiceHosts bind-mounts the app's hosts file over /etc/hosts for a
 // service of an isolated app (isIsolatedService), so sibling service names
 // resolve via CNI-assigned IPs. Any other container keeps its image's
-// /etc/hosts. A container sees the file as it was when its task was created:
-// writeHostsFile replaces the file, and the mount stays on the one it
-// replaced. Caller must hold c.mu.
+// /etc/hosts. The file is rewritten in place, so every running service sees
+// a change (writeHostsFile). Caller must hold c.mu.
 func (c *Client) mountServiceHosts(spec *localoci.Spec, appCfg *appconfig.AppConfig, appID, serviceName string) error {
 	if !isIsolatedService(appCfg.Isolation, serviceName) {
 		return nil
@@ -626,7 +667,6 @@ func (c *Client) mountServiceHosts(spec *localoci.Spec, appCfg *appconfig.AppCon
 	// hosts file with IPs already known from previously-started sibling services.
 	// Seeding with existing IPs means containers that start late see a useful
 	// /etc/hosts from the first moment rather than an empty file (SOC2-CC6).
-	// The atomic rename in writeHostsFile prevents truncated reads (NIST-SI-10).
 	if err := os.MkdirAll(serviceHostsDir, 0o700); err != nil {
 		return fmt.Errorf("creating hosts dir: %w", err)
 	}
