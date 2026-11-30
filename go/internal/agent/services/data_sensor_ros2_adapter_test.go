@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -240,5 +241,109 @@ func TestSensorBridgeRecorderStartsOnlyForItsOwnSources(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(episode); len(entries) != 0 {
 		t.Fatalf("an episode with no sensor topic got files: %v", entries)
+	}
+}
+
+// bridgeTopicsRuntime is a ROS 2 graph of an app the sensor bridge publishes
+// into: `ros2 topic list` there shows the bridge's topics beside the app's.
+func bridgeTopicsRuntime() *recordingROS2Runtime {
+	runtime := newRecordingROS2Runtime(testSidecar())
+	runtime.fakeROS2Runtime.execFn = func(ctx context.Context, opts ROS2ExecOptions, stdout, stderr io.Writer) (int, error) {
+		if strings.Join(opts.Args, " ") == "topic list -t" {
+			_, _ = io.WriteString(stdout, testROS2TopicList+testThermalTopic+" [sensor_msgs/msg/Image]\n"+testThermalTopic+"/timing [diagnostic_msgs/msg/DiagnosticArray]\n")
+			return 0, nil
+		}
+		return runtime.exec(ctx, opts, stdout, stderr)
+	}
+	return runtime
+}
+
+// A bridge topic belongs to the bridge recorder. With an app running the
+// rosbag2 recorder sees the same topic on the app's graph; it must neither
+// offer it as a source nor record it into the domain's bag a second time.
+func TestROS2RecorderLeavesBridgeTopicsToTheBridgeRecorder(t *testing.T) {
+	runtime := bridgeTopicsRuntime()
+	adapter := testAdapter(t, runtime)
+	sources := adapter.Discover(context.Background())
+	for _, source := range sources {
+		if _, topic, _ := data.ParseROS2SourceID(source.ID); ros2sensor.IsBridgeTopic(topic) {
+			t.Fatalf("the rosbag2 recorder offers bridge topic %s", source.ID)
+		}
+	}
+	domain, ok := sourceByID(sources, "ros2:rmw_cyclonedds_cpp:domain-42")
+	if !ok || !strings.Contains(domain.Detail, "4 topics") {
+		t.Fatalf("domain source = %+v", domain)
+	}
+	chatter, _ := sourceByID(sources, "ros2:rmw_cyclonedds_cpp:domain-42:/chatter")
+	bridgeSource := data.Source{ID: testThermalSourceID, Kind: "ros2", Healthy: true}
+
+	// The default episode selects everything: the domain, its topics and the
+	// bridge's. The domain's bag leaves the bridge's topics out.
+	results, _ := startROS2Capture(t, adapter, []data.Source{domain, chatter, bridgeSource})
+	recorded := runtime.recorded()
+	if len(recorded) != 1 || strings.Join(recorded[0][4:], " ") != "-a -x ^/sensorlink/.*" {
+		t.Fatalf("recorded %v", recorded)
+	}
+	for _, result := range results {
+		if result.SourceID == testThermalSourceID {
+			t.Fatal("the rosbag2 recorder reported the bridge's source")
+		}
+	}
+
+	// Named topics never include a bridge topic, so nothing is excluded.
+	startROS2Capture(t, adapter, []data.Source{chatter, bridgeSource})
+	if recorded := runtime.recorded(); len(recorded) != 2 || strings.Join(recorded[1][4:], " ") != "/chatter" {
+		t.Fatalf("recorded %v", recorded)
+	}
+
+	// Only a bridge topic selected: no rosbag2 recorder at all.
+	capture, err := adapter.Start(context.Background(), data.CaptureSession{ID: "e", Directory: t.TempDir()}, []data.Source{bridgeSource})
+	if err != nil || capture != nil {
+		t.Fatalf("Start = %v, %v", capture, err)
+	}
+	if recorded := runtime.recorded(); len(recorded) != 2 {
+		t.Fatalf("a bridge topic started a rosbag2 recorder: %v", recorded)
+	}
+}
+
+// A campaign that names a bridge topic gets the bridge recorder's source, and
+// only that one, although a running app's graph carries the same topic.
+func TestCampaignBridgeTopicResolvesToTheBridgeRecorder(t *testing.T) {
+	manager, err := data.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewDataService(manager)
+	service.addAdapter(testAdapter(t, bridgeTopicsRuntime()))
+	bridge, _, _ := porchBridge(t)
+	service.SetSensorBridge(bridge)
+
+	ids, _, _, err := manager.ResolveCampaignSources(data.Campaign{Sources: []data.CampaignSource{{ROS2: testThermalTopic}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every campaign also records its applications; only the ROS 2 sources
+	// are in question here.
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !strings.HasPrefix(id, data.ROS2SourcePrefix) })
+	if len(ids) != 1 || ids[0] != testThermalSourceID {
+		t.Fatalf("resolved %v, want only %s", ids, testThermalSourceID)
+	}
+	var owners int
+	for _, adapter := range service.adapterSnapshot() {
+		capture, err := adapter.Start(context.Background(), data.CaptureSession{ID: "e", Directory: t.TempDir()}, []data.Source{{ID: ids[0], Kind: "ros2"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if capture == nil {
+			continue
+		}
+		owners++
+		if _, ok := capture.(*sensorROS2Capture); !ok {
+			t.Fatalf("%T records the bridge topic", capture)
+		}
+		_, _ = capture.Stop(context.Background())
+	}
+	if owners != 1 {
+		t.Fatalf("%d adapters record the bridge topic, want 1", owners)
 	}
 }
