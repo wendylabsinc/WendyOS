@@ -62,9 +62,12 @@ device deployment; it does not fan deployment out to every fleet member.
   conflicts with an existing parameter-specific consumer remain visible.
 - Camera `store` chooses what the episode stores of that camera's continuous
   recording: `video` (default), `frames` (single frames, each with its frame
-  number and capture time), or `both`. Other values, `store` on a non-camera
-  source, and `store` with `mode: snapshot` (which always stores single
-  frames) are rejected. Use `store: both` rather than listing a camera twice; a repeated
+  number and capture time), or `both`. Other values, `store` on an audio or
+  telemetry source, and `store` with `mode: snapshot` (which always stores
+  single frames) are rejected. A sensor source (`ros2` naming a `/sensorlink/`
+  topic) takes `data` (default, the bag), `picture` (instead, a video rendered
+  from its grid readings under `cameras/<source>/`) or `both`; one that cannot
+  be rendered keeps its data and the deploy warns. Use `store: both` rather than listing a camera twice; a repeated
   camera selector warns at deployment and only its last capture block applies.
   An agent older than the release that added `store` rejects a campaign that
   uses the key as an unknown field, so omit it there to get `video`.
