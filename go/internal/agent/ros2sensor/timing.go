@@ -48,9 +48,14 @@ type timing struct {
 	// segment numbers the mapping between the two clocks: it changes when the
 	// source's clock restarts or jumps.
 	segment int
-	// mapping is how far stamp may be from the agent's best estimate of the
-	// offset between the clocks. It does not cover the fastest transit time of
-	// the link, which is not measured.
+	// twoWay says the mapping rests on clock echoes the source answered, which
+	// measure the round trip. Otherwise it rests on the fastest arrival.
+	twoWay bool
+	// mapping is how far stamp may be from the offset between the clocks. For
+	// a two-way mapping that is the truth: half the round trip of the echo it
+	// rests on, plus drift since. For a one-way mapping it is the distance to
+	// the agent's best estimate, which does not cover the fastest transit
+	// time of the link: that is not measured.
 	mapping time.Duration
 }
 
@@ -72,7 +77,10 @@ func (t timing) encode(frameID, topic, source string) []byte {
 	level, message := uint8(levelWarn), ""
 	bound, confidence := "unbounded", "unbounded"
 	if t.placed {
-		native := "unreported"
+		native, method := "unreported", "one_way_arrival"
+		if t.twoWay {
+			method = "two_way_echo"
+		}
 		message = "the source reports no uncertainty for its sample time"
 		if t.uncertaintyUs != nil {
 			reported := time.Duration(*t.uncertaintyUs) * time.Microsecond
@@ -85,6 +93,7 @@ func (t timing) encode(frameID, topic, source string) []byte {
 			value{"native_timestamp_nanos", sourceNanos},
 			value{"native_uncertainty_nanos", native},
 			value{"mapping_segment", "sensorlink-source-" + strconv.Itoa(t.segment)},
+			value{"mapping_method", method},
 			value{"mapping_uncertainty_nanos", strconv.FormatInt(int64(t.mapping), 10)})
 	} else {
 		message = "the source sent no sample time; stamped on arrival"

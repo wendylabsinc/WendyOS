@@ -58,6 +58,21 @@ type GenericSink interface {
 	Mount(SensorPairing, []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func())
 }
 
+// AddressedGenericSink is a GenericSink that can also make use of the address
+// its source was reached at, for what goes to the source beside the
+// connection itself. The supervisor mounts such a sink with MountAt.
+type AddressedGenericSink interface {
+	GenericSink
+	MountAt(p SensorPairing, addr string, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func())
+}
+
+func mountGeneric(sink GenericSink, p SensorPairing, addr string, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
+	if addressed, ok := sink.(AddressedGenericSink); ok && addr != "" {
+		return addressed.MountAt(p, addr, descriptors)
+	}
+	return sink.Mount(p, descriptors)
+}
+
 // SetGenericSink must be called before starting pairings.
 func (s *Supervisor) SetGenericSink(sink GenericSink) { s.generic = sink }
 
@@ -441,7 +456,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	if len(selectedGeneric) > 0 {
 		var accepted []uint32
 		var release func()
-		accepted, publishGeneric, release = genericSink.Mount(p, selectedGeneric)
+		accepted, publishGeneric, release = mountGeneric(genericSink, p, addr, selectedGeneric)
 		subs = append(subs, accepted...)
 		defer release()
 		genericSamples = make(map[uint32]uint32, len(accepted))

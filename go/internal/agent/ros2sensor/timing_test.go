@@ -77,6 +77,7 @@ func TestTimingOfAFramePlacedFromItsSourcesClock(t *testing.T) {
 		"native_timestamp_nanos":      "6000250000",
 		"native_uncertainty_nanos":    "unreported",
 		"mapping_segment":             "sensorlink-source-2",
+		"mapping_method":              "one_way_arrival",
 		"mapping_uncertainty_nanos":   "1500000",
 		"timestamp_uncertainty_nanos": "unbounded",
 		"confidence":                  "unbounded",

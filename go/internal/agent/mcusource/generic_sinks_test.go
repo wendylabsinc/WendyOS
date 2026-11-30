@@ -1,11 +1,13 @@
 package mcusource
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
 	sensorpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
+	"go.uber.org/zap"
 )
 
 // pickySink takes only some channels and records what it is handed.
@@ -105,5 +107,32 @@ func TestGenericSinksWithoutAChoiceIsTheSinkItself(t *testing.T) {
 	only := &pickySink{}
 	if sink := GenericSinks(nil, only); sink != GenericSink(only) {
 		t.Fatalf("one sink gave %T, want the sink itself", sink)
+	}
+}
+
+// addressedSink records the address it was mounted at.
+type addressedSink struct {
+	pickySink
+	addr string
+}
+
+func (s *addressedSink) MountAt(p SensorPairing, addr string, ds []*sensorpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
+	s.addr = addr
+	return s.Mount(p, ds)
+}
+
+func TestSupervisorTellsASinkThatAsksWhereItsSourceWasReached(t *testing.T) {
+	tr := &selectionTransport{manifest: &sensorpb.SensorManifest{Sensors: genericDescriptors(1)}}
+	// Alone, and beside a sink that takes no address.
+	for _, beside := range [][]GenericSink{nil, {&pickySink{}}} {
+		sink := &addressedSink{pickySink: pickySink{accept: map[uint32]bool{1: true}}}
+		s := NewSupervisor(zap.NewNop(), nil, func(SensorPairing, string) (SensorTransport, error) { return tr, nil }, nil, nil)
+		s.SetGenericSink(GenericSinks(append(beside, sink)...))
+		if _, err := s.streamOnce(context.Background(), SensorPairing{SourceAssetID: 1, Transport: "wendycom"}, "192.0.2.7:5800"); err != nil {
+			t.Fatal(err)
+		}
+		if sink.addr != "192.0.2.7:5800" {
+			t.Fatalf("sink beside %d others was mounted at %q, want the address the source was dialled at", len(beside), sink.addr)
+		}
 	}
 }

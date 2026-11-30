@@ -51,6 +51,11 @@ func GenericSinks(sinks ...GenericSink) GenericSink {
 type genericSinks []GenericSink
 
 func (g genericSinks) Mount(p SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
+	return g.MountAt(p, "", descriptors)
+}
+
+// MountAt passes the source's address on to the sinks that take one.
+func (g genericSinks) MountAt(p SensorPairing, addr string, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func()) {
 	type mount struct {
 		channels map[uint32]bool
 		publish  func(*sensorlink.SensorFrame) bool
@@ -59,7 +64,7 @@ func (g genericSinks) Mount(p SensorPairing, descriptors []*sensorlinkpb.SensorD
 	mounts := make([]mount, 0, len(g))
 	taken := make(map[uint32]bool)
 	for _, sink := range g {
-		ids, publish, release := sink.Mount(p, descriptors)
+		ids, publish, release := mountGeneric(sink, p, addr, descriptors)
 		channels := make(map[uint32]bool, len(ids))
 		for _, id := range ids {
 			channels[id] = true
