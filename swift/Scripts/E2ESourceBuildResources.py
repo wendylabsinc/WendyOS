@@ -10,7 +10,7 @@ import sys
 
 
 def check_resources(app, peer, *, cleanup, ports):
-    if not re.fullmatch(r"e2e-src-[a-z0-9-]+", app) or peer != app + "-peer":
+    if not re.fullmatch(r"e2e-src-[a-z0-9-]+", app) or peer not in (None, app + "-peer"):
         raise ValueError("expected the source-build fixture app and its peer")
     failures = []
     cache = Path.home() / ("cache-" + app)
@@ -42,7 +42,7 @@ def check_resources(app, peer, *, cleanup, ports):
         if remaining:
             failures.append(f"unexpected resources in {' '.join(list_command)}: {', '.join(remaining)}")
 
-    apps = {app, peer}
+    apps = {app} if peer is None else {app, peer}
     tags = {name + ":latest" for name in apps}
     builders = {app + suffix for suffix in ("", "-oci", "-mtls")}
     nodes = {"buildx_buildkit_" + name + "0" for name in builders}
@@ -78,10 +78,15 @@ def check_resources(app, peer, *, cleanup, ports):
 
 
 if __name__ == "__main__":
-    app, peer, mode, first_port, second_port = sys.argv[1:]
+    if len(sys.argv) == 3:
+        app, mode = sys.argv[1:]
+        peer, ports = None, ()
+    else:
+        app, peer, mode, first_port, second_port = sys.argv[1:]
+        ports = (int(first_port), int(second_port))
     if mode not in ("preflight", "cleanup"):
         sys.exit(f"unknown resource check mode: {mode}")
     try:
-        check_resources(app, peer, cleanup=mode == "cleanup", ports=(int(first_port), int(second_port)))
+        check_resources(app, peer, cleanup=mode == "cleanup", ports=ports)
     except RuntimeError as error:
         sys.exit(str(error))

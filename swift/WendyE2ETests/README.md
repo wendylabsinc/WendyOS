@@ -100,6 +100,20 @@ episode, and checks the campaign revision, trigger, health samples and payload
 checksums. Campaign episodes also include the built-in application-record
 source. Select both cases with `--filter "offline telemetry campaign"`.
 
+### Export durable records from an entitled app
+
+In the private Ubuntu container runtime described under the managed HTTP app
+specs, set `WENDY_E2E_APPLICATION_RECORDING=true` and select
+`--filter 'exports and reclaims a durable application recording'` with
+`--managed-agent --device-address 127.0.0.1:50051 --isolation per-test --no-parallel`.
+The guest needs Go, Docker Buildx and containerd. The fixture builds a small app
+from the checkout's generated recording types and the WendyRecording example's
+`samples` entitlement. The app sends synthetic temperature batches through its
+injected stream socket. The operator checks retained IDs, exact retry and
+conflicting-content acknowledgements, CRC32C frames, sample bytes and timing,
+and exports a later record after removing the app. The attempt keeps its
+operator files and sender receipts in `recording-exports/<app-id>/`.
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)
