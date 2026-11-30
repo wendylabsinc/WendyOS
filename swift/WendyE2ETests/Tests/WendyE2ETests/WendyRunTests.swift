@@ -285,18 +285,16 @@ struct `'wendy run'` {
     }
 
     /**
-     Reads the project configuration, builds the application image,
-     deploys it over the selected direct device connection, and starts the
-     container. Success output makes the running app and target device
-     clear.
+     Initializes the Python simple-api template, validates and deploys it with
+     the local Docker builder, then changes the response in app.py and redeploys.
+     The managed Linux Agent serves the edited source at the reported endpoint.
+     An unrelated running app keeps its original process and response.
      */
-    @Test(
-        .disabled(
-            "WDY-1950: end-to-end build/deploy/start needs pinned sample projects, isolated image namespaces, and a disposable managed-agent target."
-        )
-    )
+    @Test(.enabled(if: SourceBuildFixture.enabled))
     func `builds, deploys, and starts the current project`() async throws {
-        // TODO: enable with isolated build and managed-deploy fixtures (WDY-1950).
+        try await self.scenario.run(authenticated: false) { cli, agent in
+            try await SourceBuildFixture().exercise(cli, agent: agent)
+        }
     }
 
     /**
