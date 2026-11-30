@@ -1,10 +1,10 @@
 # `wendy app deploy`, `deployment`, `rotate`
 
 Deploys a release published with [`wendy app publish`](./publish.md) to devices
-through Wendy Cloud. It asks the same questions, in the same order, as the
-dashboard's "Deploy an app": which app, which release, which devices (and the
-deployment's name), what configuration, and whether it should run now. Then
-it shows a review and, once you confirm, sends each device its own instruction
+through Wendy Cloud. Pick an app and release. Tab switches between Devices, Sites,
+and Tags. Type a name to filter the current tab, press → to toggle a match, and
+press Enter to continue with your selections. Name the deployment, choose its
+configuration, then select **Run now** or **Install only**. Once you confirm the review, the CLI sends each device an instruction
 signed with your operator key. Every question has a flag; with all of them
 given nothing is asked. Without a terminal, a missing answer is an error that
 names its flag.
@@ -23,9 +23,9 @@ wendy app deployment resume <app>/<deployment>
 wendy app rotate --deployment <deployment-id> --device <device-uuid> [--device ...]
 ```
 
-- **deploy** verifies each chosen device's registry key against your
-  organization's certificate chain first; if any device has no verified key,
-  nothing is created. A device that already runs the app in another
+- **deploy** needs the release key on this computer. Devices with verified
+  registry keys receive their instructions. If a device lacks a verified key,
+  fix its registration and run `deployment resume` for the pending devices. A device that already runs the app in another
   deployment moves only with `--move` (or your confirmation). Progress shows
   each device as running, installed, downloading, waiting or failed, with the
   reason. In a terminal it follows until every device is done, with no time

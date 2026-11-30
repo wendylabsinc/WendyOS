@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -127,6 +129,9 @@ func missing(what, flag, verb string) error {
 	return usageErrorf("No %s. Add %s, or run in a terminal to %s.", what, flag, verb)
 }
 
+var pickDeployItem = pickFromItems
+var pickDeployTargets = runDeployTargetPicker
+
 func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writer, interactive bool) error {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
 
@@ -140,18 +145,33 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 			return missing("app chosen", "--app <id>", "pick one")
 		}
 		say("1/7  Which app do you want to deploy?")
+		if len(apps) == 0 {
+			return usageErrorf("No apps in this organization. Create one with wendy app create.")
+		}
+		var items []tui.PickerItem
 		for _, app := range apps {
 			rels, err := op.releases(ctx, app.GetId())
 			if err != nil {
 				return err
 			}
+			id, name := app.GetId(), cmp.Or(app.GetName(), app.GetId())
+			details := plural(len(rels), "release")
+			order := "0"
 			if len(rels) == 0 {
-				say("     %s  No release yet. Publish one from the project first.", app.GetId())
-				continue
+				details, order = "No release yet. Publish one from the project first.", "1"
 			}
-			say("     %s  %s", app.GetId(), plural(len(rels), "release"))
+			if name != id {
+				details = id + " · " + details
+			}
+			items = append(items, tui.PickerItem{
+				Name:        tui.StripControl(name),
+				Description: tui.StripControl(details),
+				DedupKey:    id,
+				SortKey:     order + strings.ToLower(name) + id,
+				Value:       id,
+			})
 		}
-		if a.app, err = askText("App", "Type its id. A new app? Create it with wendy app create.", "", nil); err != nil {
+		if a.app, err = pickDeployItem("App", items); err != nil {
 			return err
 		}
 	}
@@ -180,26 +200,41 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 			return missing("release chosen", "--release <version>", "pick one")
 		}
 		say("2/7  Which release of %s?", a.app)
-		for _, r := range rels {
+		var items []tui.PickerItem
+		for i, r := range rels {
 			kind := "Tagged"
 			if strings.Contains(r.GetName(), "@sha256:") {
 				kind = "Untagged"
 			}
-			line := fmt.Sprintf("     %s  Published %s · %s", r.GetName(), r.GetCreatedAt().AsTime().Local().Format("2 Jan"), kind)
+			details := fmt.Sprintf("Published %s · %s", r.GetCreatedAt().AsTime().Local().Format("2 Jan"), kind)
 			if n := countRows(states, func(s *cloudpb.AppDeviceState) bool { return s.GetState().GetReportedReleaseId() == r.GetId() }); n > 0 {
-				line += " · running on " + plural(n, "device")
+				details += " · running on " + plural(n, "device")
 			}
-			say("%s", line)
+			items = append(items, tui.PickerItem{
+				Name:        tui.StripControl(r.GetName()),
+				Description: details,
+				DedupKey:    r.GetId(),
+				SortKey:     fmt.Sprintf("%010d", i),
+				Value:       r.GetId(),
+			})
 		}
-		if a.release, err = askText("Release", "Newest first.", rels[0].GetName(), nil); err != nil {
+		if a.release, err = pickDeployItem("Release", items); err != nil {
 			return err
 		}
 	}
-	ri := slices.IndexFunc(rels, func(r *cloudpb.AppRelease) bool { return r.GetName() == a.release || r.GetId() == a.release })
+	ri := slices.IndexFunc(rels, func(r *cloudpb.AppRelease) bool { return r.GetId() == a.release })
+	if ri < 0 {
+		ri = slices.IndexFunc(rels, func(r *cloudpb.AppRelease) bool { return r.GetName() == a.release })
+	}
 	if ri < 0 {
 		return usageErrorf("%s has no release %s. Publish it first with wendy app publish.", a.app, a.release)
 	}
 	rel := rels[ri]
+	manifest, contentKey, err := op.openRelease(ctx, rel.GetId(), a.digest)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", a.app, cmp.Or(rel.GetName(), a.release), err)
+	}
+	defer clear(contentKey)
 
 	// 3  Which devices?
 	assets, online, err := op.devices(ctx)
@@ -215,31 +250,40 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		if sites, err = op.sites(ctx); err != nil {
 			say("     Sites could not be loaded; choose tags or devices.")
 		}
-		say("     Choose sites, tags, single devices, or any mix.")
+		if len(assets) == 0 {
+			return usageErrorf("No compute devices available for this deployment.")
+		}
+		var items deployTargetLists
+		for _, d := range assets {
+			items[deployDevices] = append(items[deployDevices], tui.ChecklistItem{
+				Label:       tui.StripControl(assetName(d)),
+				Description: tui.StripControl(deviceNote(d, online, states, a.app) + " · " + d.GetId()),
+				Value:       d.GetId(),
+			})
+		}
 		for _, s := range sites {
-			say("     site %s  %s", s.GetName(), plural(len(inSite(assets, s.GetId())), "device"))
+			if count := len(inSite(assets, s.GetId())); count > 0 {
+				items[deploySites] = append(items[deploySites], tui.ChecklistItem{
+					Label:       tui.StripControl(cmp.Or(s.GetName(), s.GetId())),
+					Description: tui.StripControl(s.GetId()) + " · " + plural(count, "device"),
+					Value:       s.GetId(),
+				})
+			}
 		}
 		for _, tag := range allTags(assets) {
-			say("     tag %s  %s", tag, plural(len(withTag(assets, tag)), "device"))
+			items[deployTags] = append(items[deployTags], tui.ChecklistItem{
+				Label:       tui.StripControl(tag),
+				Description: plural(len(withTag(assets, tag)), "device"),
+				Value:       tag,
+			})
 		}
-		for _, d := range assets {
-			say("     %s (%s)  %s", assetName(d), d.GetId(), deviceNote(d, online, states, a.app))
-		}
-		answer, err := askText("Devices", "Device names, site:<site> and tag:<tag>, separated by commas.", "", nil)
+		chosen, err := pickDeployTargets(items)
 		if err != nil {
 			return err
 		}
-		for _, item := range strings.Split(answer, ",") {
-			if item = strings.TrimSpace(item); strings.HasPrefix(item, "tag:") {
-				a.tags = append(a.tags, strings.TrimPrefix(item, "tag:"))
-			} else if strings.HasPrefix(item, "site:") {
-				a.sites = append(a.sites, strings.TrimPrefix(item, "site:"))
-			} else if item != "" {
-				a.devices = append(a.devices, item)
-			}
-		}
+		a.devices, a.sites, a.tags = chosen[deployDevices], chosen[deploySites], chosen[deployTags]
 	}
-	plan := deployPlan{appID: a.app, releaseID: rel.GetId(), digest: a.digest, tags: a.tags}
+	plan := deployPlan{appID: a.app, releaseID: rel.GetId(), tags: a.tags}
 	for _, name := range a.devices {
 		id, err := assetID(assets, name)
 		if err != nil {
@@ -268,6 +312,13 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		plan.siteIDs = append(plan.siteIDs, s.GetId())
 	}
 	plan.devices = resolveSelection(assets, &cloudpb.DeviceSelection{TargetDeviceIds: plan.deviceIDs, TargetTags: plan.tags, TargetSiteIds: plan.siteIDs})
+	keys, err := op.deviceKeys(ctx, plan.devices, assets)
+	if err != nil {
+		return err
+	}
+	if len(keys.verified) == 0 && len(keys.blocked) > 0 {
+		return fmt.Errorf("None of the selected devices can receive this release yet.\n%w", keys.problems())
+	}
 	if plan.moves, err = op.confirmMoves(ctx, a.app, "", plan.devices, assets, a.move, interactive); err != nil {
 		return err
 	}
@@ -302,11 +353,14 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 			return missing("run state chosen", "--run or --install-only", "choose")
 		}
 		say("5/7  Should it run now?")
-		answer, err := askText("Run it now, or install only?", "run: each device starts the app as soon as it is installed. install: it stays stopped until someone starts it.", "run", nil)
+		answer, err := pickDeployItem("Run it now, or install only?", []tui.PickerItem{
+			{Name: "Run now", Description: "Start the app after installation.", SortKey: "0", Value: "run"},
+			{Name: "Install only", Description: "Keep the app stopped until you start it.", SortKey: "1", Value: "install-only"},
+		})
 		if err != nil {
 			return err
 		}
-		a.installOnly = strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), "install")
+		a.installOnly = answer == "install-only"
 	}
 	for a.keepTrying == "" || keepTryingChoices[a.keepTrying] == 0 {
 		if !interactive {
@@ -328,7 +382,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	// 6  Review
 	offline := 0
 	for _, id := range plan.devices {
-		if !online[id] {
+		if !online[id] && keys.verified[certs.DeviceSPIFFEURI(op.org, id)] != nil {
 			offline++
 		}
 	}
@@ -339,6 +393,10 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		say("     %s offline. Offline devices keep trying for %s.", plural(offline, "device is", "devices are"), keepTryingFor(plan.validity))
 	} else {
 		say("     Offline devices keep trying for %s.", keepTryingFor(plan.validity))
+	}
+	if len(keys.blocked) > 0 {
+		say("     Ready to send instructions to %s. %s will need a retry.", plural(len(keys.verified), "device"), plural(len(keys.blocked), "device"))
+		say("     %v", keys.problems())
 	}
 	if len(plan.moves) > 0 {
 		say("     %s from another deployment of %s.", plural(len(plan.moves), "device moves", "devices move"), a.app)
@@ -353,13 +411,17 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		usageErrorf("Not confirmed. Add --yes to deploy without a terminal."), errors.New("nothing was deployed")); err != nil {
 		return err
 	}
-	d, sendErr := op.deploy(ctx, plan)
+	op.sent = make(map[string]int64) // Follow only the instructions sent by this deploy.
+	d, sendErr := op.deploy(ctx, plan, manifest, contentKey, keys)
 	if d == nil {
 		return sendErr
 	}
 	if sendErr != nil {
-		say("Some devices did not get their instruction: %v", sendErr)
+		say("Sent instructions to %d of %s.", len(op.sent), plural(len(plan.devices), "device"))
 		say("Send them later with: wendy app deployment resume %s/%s", a.app, plan.name)
+		if len(op.sent) == 0 {
+			return &deployedError{a.app, plan.name, sendErr}
+		}
 	}
 
 	// 7  Progress
@@ -368,12 +430,12 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	if a.wait {
 		timeout = a.waitTimeout
 	}
-	failed, err := op.progress(ctx, d, rel.GetName(), online, interactive || a.wait, timeout, say)
+	failed, err := op.progress(ctx, d, rel.GetName(), online, op.sent, interactive || a.wait, timeout, say)
 	if err != nil {
-		return &deployedError{a.app, plan.name, err}
+		return &deployedError{a.app, plan.name, errors.Join(err, sendErr)}
 	}
 	if failed > 0 {
-		return &deployedError{a.app, plan.name, fmt.Errorf("%s failed. The reason is next to each device above; fix it, then update the deployment", plural(failed, "device"))}
+		return &deployedError{a.app, plan.name, errors.Join(fmt.Errorf("%s failed. Check the reason shown for each device, then update the deployment", plural(failed, "device")), sendErr)}
 	}
 	say("Follow it later with: wendy app deployment show %s/%s", a.app, plan.name)
 	if sendErr != nil {
@@ -574,7 +636,7 @@ func emptyRequired(config string, required []string) (string, error) {
 // (above 0) has passed, which is an error naming the devices not done.
 // Ctrl-C leaves it: the deployment goes on. It returns how many devices
 // failed; whether that is a command failure is the caller's to say.
-func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
+func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]int64, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
 	shown := map[string]string{}
 	deadline := time.Now().Add(timeout)
 	left := func(err error) (int, error) {
@@ -590,9 +652,18 @@ func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, relea
 			return left(err)
 		}
 		counts := map[string]int{}
+		unreported := maps.Clone(sent)
+		total := 0
 		var notDone []string
 		for _, r := range rows {
-			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], op.sent[certs.DeviceSPIFFEURI(op.org, r.GetAssetId())])
+			uri := certs.DeviceSPIFFEURI(op.org, r.GetAssetId())
+			entry, wasSent := sent[uri]
+			if sent != nil && !wasSent {
+				continue
+			}
+			delete(unreported, uri)
+			total++
+			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], entry)
 			counts[state]++
 			if state != "running" && state != "installed" && state != "failed" {
 				notDone = append(notDone, r.GetAssetName())
@@ -601,6 +672,13 @@ func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, relea
 				shown[r.GetAssetId()] = line
 				say("%s", strings.TrimRight(line, " "))
 			}
+		}
+		// Cloud may list the device after acknowledging its instruction.
+		for _, uri := range slices.Sorted(maps.Keys(unreported)) {
+			id := strings.TrimPrefix(uri, certs.DeviceSPIFFEURI(op.org, ""))
+			notDone = append(notDone, id)
+			counts["waiting"]++
+			total++
 		}
 		done := len(notDone) == 0
 		late := follow && timeout > 0 && !done && !time.Now().Before(deadline)
@@ -611,7 +689,7 @@ func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, relea
 					parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 				}
 			}
-			say("Deployed %s: %s %s to %s. %s.", d.GetName(), d.GetAppId(), release, plural(len(rows), "device"), strings.Join(parts, ", "))
+			say("Deployed %s: %s %s to %s. %s.", d.GetName(), d.GetAppId(), release, plural(total, "device"), strings.Join(parts, ", "))
 			if late {
 				return counts["failed"], fmt.Errorf("stopped waiting after %s; still waiting: %s. The deployment continues: check it with wendy app deployment show %s/%s, or wait longer with --wait-timeout",
 					timeout, strings.Join(notDone, ", "), d.GetAppId(), d.GetName())
@@ -750,7 +828,10 @@ func (op *registryOp) sites(ctx context.Context) ([]*cloudpb.Site, error) {
 
 // findSite is the site with this name or id.
 func findSite(sites []*cloudpb.Site, nameOrID string) (*cloudpb.Site, error) {
-	i := slices.IndexFunc(sites, func(s *cloudpb.Site) bool { return s.GetId() == nameOrID || s.GetName() == nameOrID })
+	i := slices.IndexFunc(sites, func(s *cloudpb.Site) bool { return s.GetId() == nameOrID })
+	if i < 0 {
+		i = slices.IndexFunc(sites, func(s *cloudpb.Site) bool { return s.GetName() == nameOrID })
+	}
 	if i < 0 || nameOrID == "" {
 		return nil, usageErrorf("No site %q in this organization. Use a site's name or id as shown under Sites in the dashboard.", nameOrID)
 	}
@@ -770,10 +851,10 @@ func otherDeployment(states []*cloudpb.AppDeviceState, device, appID string) *cl
 
 func deviceNote(d *cloudpb.Asset, online map[string]bool, states []*cloudpb.AppDeviceState, appID string) string {
 	if otherDeployment(states, d.GetId(), appID) != nil {
-		return "In another deployment of " + appID + ". Choosing it moves it to this one."
+		return "Moves from another deployment"
 	}
 	if !online[d.GetId()] {
-		return "Offline. It installs the app when it comes back online."
+		return "Offline"
 	}
 	return "Online"
 }
@@ -923,6 +1004,6 @@ func (op *registryOp) showDeployment(ctx context.Context, appID, name string, ou
 		return err
 	}
 	// A failed device is information here, not a command failure.
-	_, err = op.progress(ctx, d, release, online, false, 0, say)
+	_, err = op.progress(ctx, d, release, online, nil, false, 0, say)
 	return err
 }

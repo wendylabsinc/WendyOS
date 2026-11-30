@@ -157,7 +157,8 @@ func TestRemoveSignsTerminalRemovals(t *testing.T) {
 func TestResumeSignsOnlyTheCurrentRevision(t *testing.T) {
 	op, fake, _, depID := deployedFixture(t)
 	device := certs.DeviceSPIFFEURI(testOperatorTenant, vectorDevice)
-	fake.pending[depID] = []*cloudpb.PendingDeviceStatement{{Kind: cloudpb.PendingDeviceStatement_KIND_ASSIGN, DeploymentId: depID, Device: device, Revision: 1}}
+	row := &cloudpb.PendingDeviceStatement{Kind: cloudpb.PendingDeviceStatement_KIND_ASSIGN, DeploymentId: depID, Device: device, Revision: 1}
+	fake.pending[depID] = []*cloudpb.PendingDeviceStatement{row}
 	var out bytes.Buffer
 	if err := runResume(context.Background(), op, "sh.wendy.example", "line-3", changeFlags{yes: true}, &out, false); err != nil {
 		t.Fatal(err)
@@ -169,13 +170,15 @@ func TestResumeSignsOnlyTheCurrentRevision(t *testing.T) {
 	// upload failed): resume makes B's key and signs B's digest, never A's.
 	releaseB, mB := publishFixture(t, op)
 	fake.deploys[depID].AppReleaseId = releaseB
+	fake.pending[depID] = []*cloudpb.PendingDeviceStatement{row}
 	if err := runResume(context.Background(), op, "sh.wendy.example", "line-3", changeFlags{yes: true}, io.Discard, false); err != nil || len(fake.assigned) != 3 ||
 		fake.assigned[2].GetManifestDigest() != mB.GetManifestDigest() {
 		t.Fatalf("a key for another release: %v, signed %v", err, fake.assigned)
 	}
 	fake.deploys[depID].AppReleaseId = fake.assigned[0].GetAppReleaseId()
 	before := len(fake.assigned)
-	fake.pending[depID][0].Revision = 7
+	row.Revision = 7
+	fake.pending[depID] = []*cloudpb.PendingDeviceStatement{row}
 	if err := runResume(context.Background(), op, "sh.wendy.example", "line-3", changeFlags{yes: true}, io.Discard, false); err == nil || len(fake.assigned) != before {
 		t.Fatalf("a statement for another revision: %v", err)
 	}
@@ -321,7 +324,7 @@ func TestAFailedKeyUploadIsRepairedByResumeAndUpdate(t *testing.T) {
 	fake.defaults[releaseID] = `{"LOG_LEVEL":"info"}`
 	ctx := context.Background()
 	fake.wrapsErr = errors.New("registry down")
-	d, err := op.deploy(ctx, testPlan(releaseID, m.GetManifestDigest(), "line-3", []string{vectorDevice}))
+	d, err := testDeploy(ctx, op, releaseID, m.GetManifestDigest(), "line-3", []string{vectorDevice})
 	if err == nil || d == nil || len(fake.assigned) != 0 {
 		t.Fatalf("setup: deploy with a failed key upload: %v, assigned %d", err, len(fake.assigned))
 	}
@@ -336,7 +339,7 @@ func TestAFailedKeyUploadIsRepairedByResumeAndUpdate(t *testing.T) {
 	}
 	// The same through a configuration-only update of a second keyless one.
 	fake.wrapsErr = errors.New("registry down")
-	d2, err := op.deploy(ctx, testPlan(releaseID, m.GetManifestDigest(), "line-4", []string{vectorDevice}))
+	d2, err := testDeploy(ctx, op, releaseID, m.GetManifestDigest(), "line-4", []string{vectorDevice})
 	if err == nil || d2 == nil {
 		t.Fatalf("setup: second deploy: %v", err)
 	}

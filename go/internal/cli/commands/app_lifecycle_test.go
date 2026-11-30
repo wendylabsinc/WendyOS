@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -31,6 +33,41 @@ func TestAppCreateLifecycleByFlags(t *testing.T) {
 	}
 	if !strings.Contains(out, "Lifecycle: Own policy · keep 10 tagged") {
 		t.Fatalf("review:\n%s", out)
+	}
+}
+
+func TestAppCreateLifecycleSettingsUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    codes.Code
+		flags   []string
+		wantErr string
+	}{
+		{name: "interactive default", code: codes.Unimplemented},
+		{name: "explicit default", code: codes.Unimplemented, flags: []string{"--org-default"}},
+		{name: "custom retention", code: codes.Unimplemented, flags: []string{"--keep-tagged", "8"}, wantErr: "does not support custom release retention"},
+		{name: "permission denied", code: codes.PermissionDenied, wantErr: "reading your organization's lifecycle settings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fake := appFixture(t)
+			isInteractiveTerminalFn = func() bool { return true }
+			fake.policyErr = status.Error(tc.code, tc.code.String())
+			flags := []string{"--name", "Cam", "--app", "cam", "--details", "", "--no-notifications", "--access", "", "--yes"}
+			out, err := runApp(newAppCreateCmd(), append(flags, tc.flags...)...)
+			writes := fake.signed(cloudpb.AppService_UpsertApp_FullMethodName)
+			if tc.wantErr != "" {
+				if status.Code(err) != tc.code || !strings.Contains(err.Error(), tc.wantErr) || len(writes) != 0 {
+					t.Fatalf("err %v, upserts %d", err, len(writes))
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out, "Lifecycle: Organization default") || len(writes) != 1 {
+				t.Fatalf("err %v, upserts %d, output %q", err, len(writes), out)
+			}
+			if policy := writes[0].payload.(*cloudpb.UpsertAppRequest).GetLifecyclePolicy(); policy != nil {
+				t.Fatalf("sent a lifecycle override: %v", policy)
+			}
+		})
 	}
 }
 

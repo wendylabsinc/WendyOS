@@ -19,7 +19,8 @@ Publish refuses, before uploading anything, what a device would refuse: an
 app with several services, a `wendy.json` with any warning, or an app
 definition over 64 KiB.
 
-Without `--oci-layout` the project's container image is built first. The
+Publish builds from a Stagefile, Dockerfile, or Containerfile when present.
+For a bare Swift package, it cross-compiles the executable for Linux. The
 release key is wrapped to this machine's registry key (see
 [`wendy registry key`](../registry/key.md)) and to the Wendy custodian key.
 The command prints the release id and manifest digest that
@@ -32,7 +33,9 @@ The command prints the release id and manifest digest that
 | `--app` | App id; must match `appId` in `wendy.json` (default) |
 | `--oci-layout` | Publish this OCI image layout directory instead of building |
 | `--platform` | Image platform to build or pick from the layout (default `linux/arm64`) |
-| `--dockerfile` | Dockerfile to build (default: detected) |
+| `--dockerfile` | Dockerfile, Containerfile, or Stagefile to build (default: detected) |
+| `--product` | Swift executable to build from `Package.swift` |
+| `--gpu-arch` | Target GPU architecture for a Stagefile CUDA stage |
 | `--cloud-grpc` | Cloud gRPC endpoint of the session to use |
 
 The registry is available where a custodian key is pinned (the development

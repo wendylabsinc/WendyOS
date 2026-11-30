@@ -163,6 +163,7 @@ current default organization.
 | Key | Action |
 |-----|--------|
 | `tab` / `shift+tab` | Switch between Nearby, Simulator, and Cloud tabs |
+| `/` | Search the active tab by typing part of a device name. Press Esc to clear the search. |
 | `↑` / `↓` | Navigate the active device list |
 | `enter` | Copy the selected device as JSON; when logged out in Cloud, start login |
 | `a` | Copy all devices in the active tab as JSON |
