@@ -120,8 +120,13 @@ struct `'wendy mcp serve'` {
      */
     @Test(.enabled(if: MCPJourneyFixture.runtimeEnabled))
     func `deploys and diagnoses a running app over MCP`() async throws {
-        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
-            try await MCPJourneyFixture.diagnose(cli, device: agent.machine.address)
+        let fixture = try MCPJourneyFixture()
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in try await fixture.prepare(cli, device: agent.machine.address) },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await fixture.diagnose(cli, device: agent.machine.address)
         }
     }
 

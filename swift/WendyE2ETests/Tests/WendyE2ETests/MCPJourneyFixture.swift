@@ -2,7 +2,14 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
-enum MCPJourneyFixture {
+actor MCPJourneyFixture {
+    private let fixture: HTTPAppFixture
+    private var initialInventory: [HTTPAppFixture.App]?
+
+    init() throws {
+        self.fixture = try HTTPAppFixture(device: "127.0.0.1", mode: .sourceBuild)
+    }
+
     static var managedLoopback: Bool {
         guard let run = WendyE2EEnvironment.runDirectory,
             let device = WendyE2EEnvironment.deviceAddress,
@@ -153,10 +160,10 @@ enum MCPJourneyFixture {
 }
 
 extension MCPJourneyFixture {
-    static func diagnose(_ cli: WendyE2ESession, device: String) async throws {
+    func prepare(_ cli: WendyE2ESession, device: String) async throws {
         // The HTTP fixture uses the Agent's default port for app cleanup.
         try #require(device == "127.0.0.1:50051" && !WendyE2EEnvironment.parallel)
-        try await requireManagedListener(cli, device: device)
+        try await Self.requireManagedListener(cli, device: device)
         for key in [
             "WENDY_AGENT_SOCKET", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "BUILDX_CONFIG",
         ] {
@@ -165,41 +172,39 @@ extension MCPJourneyFixture {
                 "Unset \(key) in the isolated guest"
             )
         }
-        let fixture = try HTTPAppFixture(device: "127.0.0.1", mode: .sourceBuild)
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })
-        try await runtimeResources(cli, fixture, clean: false)
-        var failure: (any Error)?
-        do {
-            try await fixture.prepare(cli)
-            try await inspect(cli, fixture: fixture, device: device)
-        } catch { failure = error }
+        try await Self.runtimeResources(cli, fixture, clean: false)
+        // after also runs when before fails. Only clean resources whose names we checked.
+        initialInventory = before
+        try await fixture.prepare(cli)
+    }
+
+    func cleanUp(_ cli: WendyE2ESession) async throws {
+        guard let before = initialInventory else { return }
+        var errors: [String] = []
         do {
             if try await fixture.inventory(cli).contains(where: { $0.name == fixture.app }) {
                 try await cli.sh(
                     "\(fixture.command) device apps remove \(fixture.app) --force --cleanup"
                 )
             }
-        } catch { Issue.record("Removing \(fixture.app) failed: \(error)") }
+        } catch { errors.append("Removing \(fixture.app) failed: \(error)") }
         do {
-            try await runtimeResources(cli, fixture, clean: true)
+            try await Self.runtimeResources(cli, fixture, clean: true)
         } catch {
-            Issue.record("Cleaning up the builder and images for \(fixture.app) failed: \(error)")
+            errors.append("Cleaning up the builder and images for \(fixture.app) failed: \(error)")
         }
         do {
             let after = try await fixture.inventory(cli)
             #expect(after.sorted { $0.name < $1.name } == before.sorted { $0.name < $1.name })
-        } catch { Issue.record("Final inventory after \(fixture.app) failed: \(error)") }
-        if let failure { throw failure }
+        } catch { errors.append("Final inventory after \(fixture.app) failed: \(error)") }
+        try #require(errors.isEmpty, "\(errors.joined(separator: "\n"))")
     }
 
-    private static func inspect(
-        _ cli: WendyE2ESession,
-        fixture: HTTPAppFixture,
-        device: String
-    ) async throws {
+    nonisolated func diagnose(_ cli: WendyE2ESession, device: String) async throws {
         let app = fixture.app
-        let replies = try await exchange(
+        let replies = try await Self.exchange(
             cli,
             """
             import http.client, urllib.parse
