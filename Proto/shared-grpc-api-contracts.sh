@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # One immutable source pin for Go and embedded Swift generation.
-SHARED_GRPC_API_CONTRACTS_REF="bc825956369b7f9b20b0c62e47abb6127ef689bb"
+SHARED_GRPC_API_CONTRACTS_REF="c0ad97bc288b504e91de77778d259af5b8a5384b"
 # Canonical root files are staged under cloud/ to preserve existing descriptors.
 SHARED_GRPC_API_CONTRACTS_CLOUD_V1_PROTOS=(
     "apps.proto"
@@ -49,6 +49,7 @@ SHARED_GRPC_API_CONTRACTS_AGENT_V2_PROTOS=(
     "wendy/agent/services/v2/sensor_service.proto"
     "wendy/agent/services/v2/tunnel_service.proto"
     "wendy/agent/services/v2/data_service.proto"
+    "wendy/agent/services/v2/access_service.proto"
 )
 SHARED_GRPC_API_CONTRACTS_AGENT_PROTOS=(
     "${SHARED_GRPC_API_CONTRACTS_AGENT_V1_PROTOS[@]}"
@@ -69,8 +70,6 @@ SHARED_GRPC_API_CONTRACTS_RELAY_PROTOS=(
 # Exact local sources deferred by the approved migration scope. Each must
 # still match a catalogue source; remove its exception with its source migration.
 SHARED_GRPC_API_CONTRACTS_LOCAL_EXCEPTIONS=(
-    # Retain enrollment fields 13 and 14 until the shared WendyCom schema includes them.
-    "wendy/lite/wendy_com_msg.proto"
     # Retain the deployed OTLP common dependency closure; remove under WDY-4154.
     "opentelemetry/proto/common/v1/common.proto"
     # Retain the deployed OTLP resource dependency closure; remove under WDY-4154.
@@ -137,8 +136,6 @@ check_shared_grpc_api_contracts_sources() {
         catalogue_proto="$exception"
         if [ ! -f "$catalogue_dir/$catalogue_proto" ]; then
             case "$exception" in
-                wendy/lite/wendy_com_msg.proto)
-                    catalogue_proto="wendylite/v1/wendy_com_msg.proto" ;;
                 cloud/*)
                     case "${exception#cloud/}" in
                         */*) ;;

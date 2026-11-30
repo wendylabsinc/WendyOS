@@ -549,6 +549,7 @@ type discoverUpdateDoneMsg struct {
 const bleRetentionPeriod = 30 * time.Second
 
 type discoverModel struct {
+	search             tui.NameSearch
 	ctx                context.Context
 	opts               discovery.DiscoveryOptions
 	collection         *models.DevicesCollection
@@ -734,6 +735,10 @@ func (m discoverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshTable()
 		return m, cmd
 	case tea.KeyMsg:
+		if m.search.HandleKey(msg, false) {
+			m.refreshTable()
+			return m, nil
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			m.quitting = true
@@ -950,7 +955,9 @@ func (m discoverModel) View() string {
 	var sb strings.Builder
 
 	sb.WriteString(m.viewLine(scanStyle.Render("⟳ Scanning for WendyOS devices...")) + "\n")
-	if m.updatingDeviceName != "" {
+	if m.search.Editing() {
+		sb.WriteString(m.viewLine(m.search.Prompt()) + "\n")
+	} else if m.updatingDeviceName != "" {
 		// One keypress covers the channel check and the upload it may not reach,
 		// so the wording has to fit both.
 		sb.WriteString(m.viewLine(dimStyle.Render("  working on "+m.updatingDeviceName+"... (q quit)")) + "\n")
@@ -959,7 +966,7 @@ func (m discoverModel) View() string {
 		if m.canScrollTable() {
 			scrollHint = ", ←/→ scroll"
 		}
-		sb.WriteString(m.viewLine(dimStyle.Render("  ↑/↓ navigate"+scrollHint+", enter copy, a copy all, u update, q quit")) + "\n")
+		sb.WriteString(m.viewLine(dimStyle.Render("  / search, ↑/↓ navigate"+scrollHint+", enter copy, a copy all, u update, q quit")) + "\n")
 	}
 
 	if state := m.collection.MeshDiscovery; state != nil && state.State != "not-connected" {
@@ -979,7 +986,9 @@ func (m discoverModel) View() string {
 		sb.WriteString(m.viewLine(fmt.Sprintf("Error: %v", m.err)) + "\n")
 	}
 
-	if !m.collection.IsEmpty() {
+	if len(m.tableItems) == 0 && m.search.Editing() && m.hasResults {
+		sb.WriteString(m.viewLine(dimStyle.Render("No matches.")) + "\n")
+	} else if !m.collection.IsEmpty() {
 		sb.WriteString(tui.ColorizeProbeGlyphs(m.tableView()) + "\n")
 		sb.WriteString(m.viewLine(dimStyle.Render("  "+tui.DeviceTableLegend(discoverPickerItems(m.tableItems)))) + "\n")
 		if hint != "" {
@@ -1118,7 +1127,7 @@ func (m *discoverModel) refreshTableReplacingLANKey(previousLANKey, newLANKey st
 			}
 		}
 	}
-	m.tableItems = discoverTableItems(m.collection)
+	m.tableItems = tui.FilterByName(discoverTableItems(m.collection), m.search, func(item discoverTableItem) string { return item.picker.Name })
 	// Stamp each LAN row with its probe state (and the current spinner frame
 	// while connecting) so the Agent/OS columns animate / show the error glyph.
 	frame := m.spinner.View()
@@ -1378,15 +1387,18 @@ func humanReadableArch(arch string) string {
 	}
 }
 
-// lanProvisionedDisplay maps a LAN device's advertised mTLS state to the
-// "Provisioned" column value. Non-LAN devices don't advertise this, so nil
-// returns "".
+// lanProvisionedDisplay maps a LAN device's advertised mTLS state and access
+// shape to the "Provisioned" column value. Non-LAN devices don't advertise
+// this, so nil returns "".
 func lanProvisionedDisplay(lan *models.LANDevice) string {
 	if lan == nil {
 		return ""
 	}
 	if lan.IsMTLS {
 		return "Provisioned"
+	}
+	if lan.Access == "closed" {
+		return "Closed"
 	}
 	return "Unprovisioned"
 }

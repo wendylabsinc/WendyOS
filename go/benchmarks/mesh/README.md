@@ -27,10 +27,18 @@ stop the run; incomplete output is never reported as a passing comparison.
 
 The simulation uses production `Directory`, `Synchronizer`, certificate
 exchange, signature verification, shared manifest pools, and `WriteControl` /
-`ReadControl`. There are two small adapters for the announcement APIs before and
-after PR #3115. They reproduce attach, change, queue-full retry, and periodic
+`ReadControl`. Separate adapters cover the announcement APIs before and after
+PR #3115 and the negotiated HAVE-batch implementation. They reproduce attach,
+change, queue-full retry, and periodic
 maintenance calls. A future change to those scheduling rules needs a matching
 adapter review, even if it still compiles.
+
+For revisions supporting HAVE batches, the default models both endpoints opting
+in. Set `WENDY_MESH_HAVE_BATCHES=0` for legacy fallback or
+`WENDY_MESH_HAVE_BATCHES=mixed` to enable the capability only on even-numbered
+nodes. The runner records this setting. The adapters seed each link's own origin
+first, matching production. Inventory checks count origins rather than frames
+so that batching cannot silently omit records.
 
 The network has directed reliable FIFO links, 16 queued control frames per
 direction, and a virtual serialization clock. The matrix includes a four-node
@@ -54,6 +62,11 @@ second, sharing each link's byte budget with control traffic. The report include
 their median, p95 and maximum modeled one-way latency. Convergence is the maximum
 publication-to-admission delay among received revisions in that phase. Superseded
 revisions may be coalesced; the final-revision assertion checks eventual delivery.
+Five additional slow full-mesh reconnect cases inject a probe at 0, 10, 20, 31
+and 40 ms after inventory begins. The 31 ms case captures the worst matched
+arrival offset found in a separate 0–80 ms sweep at 1 ms intervals.
+These cases expose larger-frame serialization delays
+that the regular 100 ms probe cadence can miss.
 
 ## Measurements and boundaries
 
@@ -65,6 +78,7 @@ revisions may be coalesced; the final-revision assertion checks eventual deliver
 | Publication benchmark | One changed origin propagated across a warm four-node diamond, including signing, verification, codecs and simulation bookkeeping |
 | Inventory benchmark | Warm inventory production and serialization for 4, 32 and 128 origins through a 16-frame queue, without simulation event bookkeeping |
 | Carrier benchmark | Production `carrierIPSender.sendIP` for 160-byte, whole 1320-byte and fragmented 1320-byte packets; uses the existing bounded mock of QUIC's owned packet copy |
+| Encoding workloads | Publications and inventories with zero or 32 services per origin; the publication gives chunked transfers five virtual seconds to finish |
 | `allocs/op`, `B/op` | Go allocations and allocated bytes, excluding fixture setup |
 | `cpu-ns/op`, `cpu-ns/B` | Process user plus system CPU from `getrusage`; one Go execution thread; CPU includes GC during the measured interval |
 
@@ -72,6 +86,8 @@ Control-frame counts are **not UDP packet counts**. The model excludes QUIC/TLS
 headers, ACKs, retransmissions, congestion control, Babel Hello/Update traffic,
 kernel/TUN forwarding, radio framing, contention, partitions and packet loss.
 The probe scheduler models shared bandwidth, not QUIC's actual scheduling policy.
+Writer-to-actor capacity notifications are tested separately with the real
+`Node.Run` actor; this virtual scheduler does not measure their host latency.
 The carrier benchmark measures admission and framing, not end-to-end forwarding.
 Publication benchmark allocations include the simulator; use the isolated
 inventory and carrier benchmarks to distinguish those costs.
@@ -84,7 +100,9 @@ virtual results do not substitute for that transport-level measurement.
 
 ## PR #3115 measurements
 
-The pinned revisions above were compared on 2026-11-27 with Go 1.27.4 on an
+These historical measurements used fixture commit `cc858116e`, before the
+additional 32-service encoding workloads. The pinned revisions above were compared
+on 2026-11-27 with Go 1.27.4 on an
 Apple M4 Max, macOS arm64. Seven alternating rounds used 500 ms Go benchmark
 targets and one Go execution thread. All topology and final-state assertions
 passed in every round.
@@ -122,6 +140,9 @@ regression is flagged only when the whole interval exceeds a 10% increase, or a
 10% decrease for throughput. Newly nonzero metrics are flagged separately by
 the same regression column. Use `--threshold` to change the budget and
 `--fail-on-regression` to make flagged measurements return exit code 1.
+Message-kind counters remain diagnostic flags when a protocol change replaces
+singletons with a new batch kind. Inspect total control frames and bytes beside
+those counters; the runner deliberately does not suppress the new kind.
 
 This is an exploratory regression screen, not a guarantee of statistical
 significance across hundreds of metrics. More rounds and a quiet dedicated host

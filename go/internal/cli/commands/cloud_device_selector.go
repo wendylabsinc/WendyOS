@@ -295,6 +295,9 @@ func connectNamedDeviceSelector(ctx context.Context, device string, suppressUpda
 		}
 		return &SelectedDevice{External: &external, Provider: &providers.MicroWendyProvider{}, Selector: device}, true, nil
 	}
+	if selected, matched, err := connectPrivateDeviceAlias(ctx, device, suppressUpdate); matched {
+		return selected, true, err
+	}
 	if external, matched, err := resolveLiteBLESelector(ctx, device); matched {
 		if err != nil {
 			return nil, true, err
