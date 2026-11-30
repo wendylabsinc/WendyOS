@@ -72,6 +72,14 @@ class SourceBuildCleanupTests(unittest.TestCase):
         self.assertEqual(self.state["ctr"], ["unrelated:latest"])
         self.assertEqual(self.state["docker"], [self.app + ":previous"])
 
+    def test_single_app_cleanup_leaves_peer_resources(self):
+        check_resources(self.app, None, cleanup=True, ports=())
+        self.assertIn(self.peer_tag, self.state["ctr"])
+        self.assertIn(self.local_tag, self.state["docker"])
+        self.assertNotIn(self.agent_tag, self.state["ctr"])
+        self.assertNotIn(self.peer_tag, self.removes)
+        self.assertNotIn(self.local_tag, self.removes)
+
     def test_healthy_cleanup_preserves_foreign_resources(self):
         self.check()
         self.assert_images_clean()
