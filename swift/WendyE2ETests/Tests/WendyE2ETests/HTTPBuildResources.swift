@@ -12,13 +12,14 @@ struct ServiceHookReceipt: Decodable {
     let fastHookPID: Int
 }
 
-actor ServiceHookResources {
+actor HTTPBuildResources {
     private var cleanup: String?
 
-    func claim(_ cli: WendyE2ESession, app: HTTPAppFixture, slow: Int) async throws {
+    func claim(_ cli: WendyE2ESession, app: HTTPAppFixture, slow: Int? = nil) async throws {
         let script = HTTPAppFixture.supportDirectory.appendingPathComponent("hook_resources.py").path
         let check = "python3 -I \(HTTPAppFixture.quote(script))"
-        let args = "\(app.app) \(app.port) \(slow)"
+        let shape = slow == nil ? "--single " : ""
+        let args = shape + "\(app.app) \(app.port)" + (slow.map { " " + String($0) } ?? "")
         try await cli.sh("\(check) preflight \(args)")
         cleanup = "\(check) cleanup \(args)"
     }
@@ -27,7 +28,7 @@ actor ServiceHookResources {
         guard let cleanup else { return }
         do { try await cli.sh(cleanup) }
         catch {
-            Issue.record("Service hook resource cleanup failed: \(error)")
+            Issue.record("Managed build resource cleanup failed: \(error)")
             throw error
         }
     }
