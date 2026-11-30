@@ -6,6 +6,32 @@ struct `'wendy build'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     A locked standalone Stagefile builds directly through LLB into the local
+     Docker image store. The ARM64 image retains its Python entrypoint and exact
+     source, and serves the API's real HTTP response. Editing the application
+     and rebuilding changes the image and response while preserving the locked
+     build inputs, existing running revision, and an unrelated HTTP sentinel.
+     Requires a private Linux Docker/Buildx runtime selected by
+     `WENDY_E2E_LLB_DOCKER_ROOT`; no Agent, device or Cloud account is required.
+     */
+    @Test(
+        .enabled(
+            if: StagefileLLBFixture.enabled,
+            "Requires an isolated Linux Docker/Buildx fixture"
+        )
+    )
+    func `builds and rebuilds a locked Stagefile through direct LLB`() async throws {
+        let fixture = StagefileLLBFixture()
+        try await fixture.scenario.run(authenticated: false) { cli, _ in
+            try await fixture.build(cli)
+            try await fixture.assertImageAndHTTP(cli, revision: "first")
+            try await fixture.editSource(cli)
+            try await fixture.build(cli)
+            try await fixture.assertImageAndHTTP(cli, revision: "second")
+        }
+    }
+
+    /**
      Invalid capability settings in a recognized project fail before target
      access or builder invocation. The diagnostic identifies the manifest field
      and leaves the source, recipe, and configuration unchanged.
