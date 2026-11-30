@@ -47,8 +47,16 @@ def child(argv, **kwargs):
 
 
 def addresses(ns, dev):
-    row, = ip(ns,'-4','addr','show','dev',dev)
-    return [f"{a['local']}/{a['prefixlen']}" for a in row['addr_info']]
+    link = check()[ns][dev]
+    # A family-filtered dump can omit an addressless link. Require its row in
+    # the unfiltered dump and correlate it with the verified veth topology.
+    row, = ip(ns, 'addr', 'show', 'dev', dev)
+    require(all(row[k] == link[k] for k in ('ifname', 'ifindex', 'address'))
+            and {'UP', 'LOWER_UP'} <= set(row['flags']), 'address dump lost the owned link')
+    entries = row['addr_info']
+    require(isinstance(entries, list) and all(a['family'] in ('inet', 'inet6') for a in entries),
+            'invalid interface address inventory')
+    return [f"{a['local']}/{a['prefixlen']}" for a in entries if a['family'] == 'inet']
 
 
 def server_sockets():

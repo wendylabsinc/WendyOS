@@ -71,4 +71,4 @@ def check():
     require(set(p.name for p in Path('/sys/class/net').iterdir()) == {'lo',PORT} and
             int((Path('/sys/class/net')/PORT/'ifindex').read_text()) == inventory['camagent'][PORT]['ifindex']
             and (Path('/sys/class/net')/PORT/'carrier').read_text().strip() == '1', "Agent sysfs mismatch")
-    return owner
+    return inventory
