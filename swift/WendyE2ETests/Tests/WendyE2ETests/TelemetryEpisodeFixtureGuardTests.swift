@@ -3,6 +3,18 @@ import WendyE2ETesting
 
 @Suite
 struct `telemetry episode fixture guards` {
+    @Test
+    func `checks the configured drain against capture stop and seal timestamps`() {
+        let capture: Int64 = 10_200_000_000
+        for (duration, accepted): (Int64, Bool) in [
+            (-1, false), (14_999_999_999, false), (15_000_000_000, true),
+            (17_000_000_000, true), (17_000_000_001, false), (30_000_000_000, false),
+        ] {
+            #expect(TelemetryEpisodeFixture.acceptsDrain(captureStop: capture, sealed: capture + duration,
+                                                        configuredSeconds: 15) == accepted)
+        }
+    }
+
     /**
      The ten-second campaign capture can finish up to two seconds late.
      The longer deadline for observing a sealed episode is independent.

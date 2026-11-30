@@ -13,8 +13,16 @@ extension TelemetryEpisodeFixture {
         return window.contains(.nanoseconds(episodeNanos))
     }
 
+    static func acceptsDrain(captureStop: Int64, sealed: Int64, configuredSeconds: Int) -> Bool {
+        guard captureStop > 0, sealed >= captureStop else { return false }
+        // The manifest stamps its endpoint after the timer wakes and sealing begins.
+        let requested = Duration.seconds(configuredSeconds)
+        return (requested...(requested + .seconds(2))).contains(.nanoseconds(sealed - captureStop))
+    }
+
     struct CampaignPlan: Decodable, Equatable {
         struct Capture: Decodable, Equatable {
+            let drain: String?
             let buffer, after_trigger: String
             let triggers: [[String: String]]
         }
@@ -45,12 +53,7 @@ extension TelemetryEpisodeFixture {
         _ body: @Sendable (WendyE2ESession, CampaignPlan) async throws -> Void
     ) async throws {
         try await withPrivateStore(
-            checkBaseline: { cli in
-                let plans = try await listedCampaigns(cli)
-                try #require(plans.isEmpty)
-                let policy = try removedPolicyURL()
-                try #require(!FileManager.default.fileExists(atPath: policy.path))
-            },
+            checkBaseline: checkCampaignBaseline,
             cleanup: cleanUpCampaign, filePath: filePath, function: function, line: line
         ) { cli in
             let original = try await deploy(cli, event: "machine_fault", state: "armed")
@@ -69,14 +72,34 @@ extension TelemetryEpisodeFixture {
         return listing.campaigns ?? []
     }
 
+    private func campaignInventory(_ cli: WendyE2ESession) async throws -> Inventory {
+        try await cli.sh("timeout --kill-after=1s 5s " + command("episodes")) { result in
+            try result.requireSuccess()
+            return try JSONDecoder().decode(Inventory.self, from: Data(result.stdout.utf8))
+        }
+    }
+
+    func waitForDrain(_ cli: WendyE2ESession, episode: Episode) async throws {
+        let deadline = ContinuousClock.now + .seconds(25)
+        repeat {
+            let state = try await campaignInventory(cli)
+            let active = try #require(state.in_progress.first)
+            try #require(state.episodes.isEmpty && state.in_progress.count == 1 && active.id == episode.id)
+            try #require(active.campaign_name == name && active.name == name)
+            if active.state == "draining" { return }
+            try #require(active.state == "recording")
+            try await Task.sleep(for: .seconds(1))
+        } while ContinuousClock.now < deadline
+        throw NSError(domain: "TelemetryEpisodeFixture", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "Episode \(episode.id) never reported draining."
+        ])
+    }
+
     func waitForSealedCampaignEpisode(_ cli: WendyE2ESession, episode: Episode) async throws {
         let deadline = ContinuousClock.now + .seconds(45)
         repeat {
             // Bound each real CLI call as well as the polling interval.
-            let inventory = try await cli.sh("timeout --kill-after=1s 5s " + command("episodes")) { result in
-                try result.requireSuccess()
-                return try JSONDecoder().decode(Inventory.self, from: Data(result.stdout.utf8))
-            }
+            let inventory = try await campaignInventory(cli)
             if let sealed = inventory.episodes.first(where: { $0.id == episode.id }) {
                 try #require(sealed.name == name && sealed.state == "complete")
                 try #require(inventory.in_progress.isEmpty && inventory.episodes.count == 1)
@@ -93,7 +116,16 @@ extension TelemetryEpisodeFixture {
         ])
     }
 
-    private func deploy(_ cli: WendyE2ESession, event: String, state: String) async throws -> CampaignPlan {
+    func checkCampaignBaseline(_ cli: WendyE2ESession) async throws {
+        let plans = try await listedCampaigns(cli)
+        try #require(plans.isEmpty)
+        let policy = try removedPolicyURL()
+        try #require(!FileManager.default.fileExists(atPath: policy.path))
+    }
+
+    func deploy(
+        _ cli: WendyE2ESession, event: String, state: String, buffer: String = "0s", drain: String? = nil
+    ) async throws -> CampaignPlan {
         let path = "\(name)/campaign.yaml"
         let work = URL(fileURLWithPath: try #require(cli.workingDirectory))
         let yaml = """
@@ -102,7 +134,7 @@ extension TelemetryEpisodeFixture {
             sources:
               - telemetry: true
             capture:
-              buffer: 0s
+              buffer: \(buffer)\(drain.map { "\n  drain: \($0)" } ?? "")
               after_trigger: \(Self.campaignCaptureSeconds)s
               triggers:
                 - event: \(event)
@@ -115,7 +147,8 @@ extension TelemetryEpisodeFixture {
         let plan: CampaignPlan = try await json(cli, "campaign deploy \(path) --skip-cloud-registration")
         try #require(plan.name == name && plan.state == state && !plan.revision.isEmpty)
         try #require(plan.version == 1 && plan.sources == [["telemetry": true]])
-        try #require(plan.capture.buffer == "0s" && plan.capture.after_trigger == "\(Self.campaignCaptureSeconds)s")
+        try #require(plan.capture.buffer == buffer && plan.capture.after_trigger == "\(Self.campaignCaptureSeconds)s")
+        if let drain { try #require(plan.capture.drain == drain) }
         try #require(plan.capture.triggers == [["event": event]])
         try #require(plan.upload == ["when": "manual"] && plan.export == ["annotation": "none"])
         let inspected: CampaignPlan = try await json(cli, "campaign inspect \(name)")
@@ -123,7 +156,7 @@ extension TelemetryEpisodeFixture {
         return plan
     }
 
-    private func cleanUpCampaign(_ cli: WendyE2ESession) async throws {
+    func cleanUpCampaign(_ cli: WendyE2ESession) async throws {
         var removalError: (any Error)?
         do {
             let plans = try await listedCampaigns(cli)
@@ -144,7 +177,19 @@ extension TelemetryEpisodeFixture {
             Issue.record("Cleanup of exact campaign \(name) failed: \(error)")
             removalError = error
         }
-        let inventory: Inventory = try await json(cli, "episodes")
+        var inventory = try await campaignInventory(cli)
+        // Removal can finish while an episode is already draining or sealing.
+        if let owned = inventory.in_progress.first {
+            try #require(inventory.in_progress.count == 1 && owned.name == name && owned.campaign_name == name)
+            let deadline = ContinuousClock.now + .seconds(45)
+            while let pending = inventory.in_progress.first {
+                try #require(inventory.in_progress.count == 1 && pending.id == owned.id && pending.name == name)
+                try #require(pending.state == "draining" || pending.state == "sealing")
+                try #require(ContinuousClock.now < deadline, "Owned episode did not finalize during cleanup")
+                try await Task.sleep(for: .seconds(1))
+                inventory = try await campaignInventory(cli)
+            }
+        }
         try await deleteFinalizedEpisodes(cli, inventory: inventory)
         if let removalError { throw removalError }
 

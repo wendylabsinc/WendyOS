@@ -3,7 +3,15 @@ import Testing
 import WendyE2ETesting
 
 actor ApplicationRecordingFixture {
-    private let app = "e2e-src-" + UUID().uuidString.lowercased()
+    let app: String
+    let episode: TelemetryEpisodeFixture?
+    private var verifiedEpisode = false
+
+    init(capturesEpisode: Bool = false) {
+        let name = "e2e-src-" + UUID().uuidString.lowercased()
+        app = name
+        episode = capturesEpisode ? TelemetryEpisodeFixture(name: name) : nil
+    }
     private let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -33,6 +41,7 @@ actor ApplicationRecordingFixture {
         try #require(!before.contains { $0.name == app })
         let episodes: TelemetryEpisodeFixture.Inventory = try await TelemetryEpisodeFixture().json(cli, "episodes")
         try #require(episodes.episodes.isEmpty && episodes.in_progress.isEmpty)
+        try await episode?.checkCampaignBaseline(cli)
         try await resources(cli, phase: "preflight")
         // mkdir is exclusive. Only a successful preflight arms the after hook.
         try await cli.sh("mkdir \(app)")
@@ -98,6 +107,11 @@ actor ApplicationRecordingFixture {
         if final { finishedExports = true }
     }
 
+    func verifyEpisode(_ cli: WendyE2ESession, buffer: String) async throws {
+        try await cli.sh("\(app)/verify episode \(app) \(app) \(LocalCLIAssertions.quote(buffer))")
+        verifiedEpisode = true
+    }
+
     func removeApp(_ cli: WendyE2ESession) async throws {
         try await cli.sh("\(command) device apps remove \(app) --force --cleanup")
         let remaining = try await inventory(cli)
@@ -110,14 +124,25 @@ actor ApplicationRecordingFixture {
         var failures: [String] = []
         var outputsSaved = false
         do {
-            try await store(cli, phase: finishedExports ? "save-complete" : "save")
+            if episode != nil {
+                try await store(cli, phase: verifiedEpisode ? "save-episode-complete" : "save-episode")
+            } else {
+                try await store(cli, phase: finishedExports ? "save-complete" : "save")
+            }
             outputsSaved = true
         } catch { failures.append("Preserving operator files: \(error)") }
+        if let episode {
+            do { try await episode.cleanUpCampaign(cli) }
+            catch { failures.append("Exact campaign and episode cleanup: \(error)") }
+        }
         do {
             if try await inventory(cli).contains(where: { $0.name == app }) { try await removeApp(cli) }
             let remaining = try await inventory(cli)
             try #require(remaining == before)
-            if outputsSaved { try await store(cli, phase: finishedExports ? "drained" : "preserve") }
+            if outputsSaved {
+                let journal = verifiedEpisode ? "retained" : (finishedExports ? "drained" : "preserve")
+                try await store(cli, phase: journal)
+            }
         } catch { failures.append("App, socket or journal cleanup: \(error)") }
         do { try await resources(cli, phase: "cleanup") }
         catch { failures.append("Builder/image cleanup: \(error)") }

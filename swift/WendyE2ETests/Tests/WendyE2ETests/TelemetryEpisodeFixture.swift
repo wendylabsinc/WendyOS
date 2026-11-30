@@ -29,7 +29,11 @@ struct TelemetryEpisodeFixture {
             || (result.status.exitCode == 1 && result.readableStderr.contains("destination already exists"))
     }
 
-    let name = "e2e-telemetry-" + UUID().uuidString.lowercased()
+    let name: String
+
+    init(name: String = "e2e-telemetry-" + UUID().uuidString.lowercased()) {
+        self.name = name
+    }
 
     func run(
         filePath: String = #filePath, function: String = #function, line: Int = #line,

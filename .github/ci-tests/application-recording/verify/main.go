@@ -10,22 +10,46 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
+	"time"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/recordingpb"
 	"google.golang.org/protobuf/proto"
 )
 
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "episode" {
+		if err := verifyEpisode(os.Args[2], os.Args[3], os.Args[4]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 5 {
 		log.Fatal("expected export file, sender receipt, app and record ID")
 	}
-	if err := verify(os.Args[1], os.Args[2], os.Args[3], os.Args[4]); err != nil {
+	f, err := os.Open(os.Args[1])
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+	var stored pb.StoredRecord
+	if err := verifyFrame(f, &stored, os.Args[2], os.Args[3], os.Args[4]); err != nil {
+		log.Fatal(err)
+	}
+	if err := requireEnd(f); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func verify(path, receiptPath, app, id string) error {
+func requireEnd(f io.Reader) error {
+	if n, err := f.Read(make([]byte, 1)); err != io.EOF || n != 0 {
+		return fmt.Errorf("unexpected trailing frame or bytes")
+	}
+	return nil
+}
+
+func verifyFrame(f io.Reader, stored *pb.StoredRecord, receiptPath, app, id string) error {
 	var receipt struct {
 		App, Id  string
 		Envelope []byte
@@ -44,11 +68,6 @@ func verify(path, receiptPath, app, id string) error {
 	if receipt.App != app || receipt.Id != id || sent.Id != id {
 		return fmt.Errorf("sender identity mismatch")
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	var header [2]uint32
 	if err := binary.Read(f, binary.BigEndian, &header); err != nil {
 		return err
@@ -63,11 +82,7 @@ func verify(path, receiptPath, app, id string) error {
 	if crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli)) != header[1] {
 		return fmt.Errorf("frame CRC32C mismatch")
 	}
-	if n, err := f.Read(make([]byte, 1)); err != io.EOF || n != 0 {
-		return fmt.Errorf("unexpected trailing frame or bytes")
-	}
-	var stored pb.StoredRecord
-	if err := proto.Unmarshal(body, &stored); err != nil {
+	if err := proto.Unmarshal(body, stored); err != nil {
 		return err
 	}
 	if stored.AppId != app || stored.Service != "" || stored.Stream != "samples" || !proto.Equal(stored.Record, &sent) {
@@ -99,4 +114,84 @@ func verify(path, receiptPath, app, id string) error {
 	}
 	fmt.Printf("Verified one CRC32C frame for %s/samples %s, three samples starting at %d, Agent receipt %d\n", app, id, t.GetStartNanos(), stored.ReceiptBoottimeNanos)
 	return nil
+}
+
+// Match each checksummed frame to the sealed episode clock.
+func verifyEpisode(work, app, buffer string) error {
+	window, err := time.ParseDuration(buffer)
+	if err != nil || window <= 0 {
+		return fmt.Errorf("invalid campaign buffer %q", buffer)
+	}
+	var manifest struct {
+		Boot        string `json:"boot_id"`
+		Clock       string `json:"canonical_clock"`
+		Origin      int64  `json:"request_boottime_nanos"`
+		CaptureStop int64  `json:"capture_stopped_episode_nanos"`
+		Stop        int64  `json:"stopped_episode_nanos"`
+		ModelIO     struct {
+			Log string `json:"binary_outcome_log"`
+		} `json:"model_io"`
+		Sources []struct {
+			Source struct {
+				ID string `json:"id"`
+			} `json:"source"`
+			Count     int   `json:"count"`
+			Actual    int64 `json:"actual_offset_nanos"`
+			Requested int64 `json:"requested_offset_nanos"`
+		} `json:"sources"`
+	}
+	dir := filepath.Join(work, "complete")
+	b, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		return err
+	}
+	if manifest.ModelIO.Log != "records.wdr" || manifest.Clock != "CLOCK_BOOTTIME" || manifest.Boot == "" ||
+		manifest.Origin <= 0 || manifest.CaptureStop <= 0 || manifest.Stop <= manifest.CaptureStop {
+		return fmt.Errorf("invalid outcome log or episode clock boundaries")
+	}
+	f, err := os.Open(filepath.Join(dir, manifest.ModelIO.Log))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	for _, phase := range []string{"first", "newest"} {
+		var frame pb.StoredRecord
+		if err := verifyFrame(f, &frame, filepath.Join(work, phase+".json"), app, app+"-"+phase); err != nil {
+			return err
+		}
+		arrival := frame.ReceiptBoottimeNanos - manifest.Origin
+		if !frame.ClientTimestampAccepted || frame.ReceiptBootId != manifest.Boot ||
+			frame.EpisodeNanos != frame.Record.GetClientBoottimeNanos()-manifest.Origin {
+			return fmt.Errorf("%s: record is not aligned to the episode boot clock", phase)
+		}
+		switch phase {
+		case "first":
+			if !frame.Preroll || frame.EpisodeNanos >= 0 || arrival >= 0 {
+				return fmt.Errorf("first record is not pre-trigger")
+			}
+			matched := 0
+			for _, source := range manifest.Sources {
+				if source.Source.ID != "applications" {
+					continue
+				}
+				matched++
+				if source.Count != 2 || source.Actual != frame.EpisodeNanos || source.Requested != -window.Nanoseconds() ||
+					frame.EpisodeNanos < source.Requested {
+					return fmt.Errorf("wrong application count or pre-roll offset")
+				}
+			}
+			if matched != 1 {
+				return fmt.Errorf("expected one applications source")
+			}
+		case "newest":
+			if frame.Preroll || frame.EpisodeNanos <= manifest.CaptureStop || arrival >= manifest.Stop {
+				return fmt.Errorf("newest record did not arrive within the post-capture drain")
+			}
+		}
+		fmt.Printf("%s episode_nanos=%d arrival_nanos=%d capture_stop=%d sealed=%d\n", phase, frame.EpisodeNanos, arrival, manifest.CaptureStop, manifest.Stop)
+	}
+	return requireEnd(f)
 }

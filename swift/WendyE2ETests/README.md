@@ -114,6 +114,14 @@ conflicting-content acknowledgements, CRC32C frames, sample bytes and timing,
 and exports a later record after removing the app. The attempt keeps its
 operator files and sender receipts in `recording-exports/<app-id>/`.
 
+With the same runtime and opt-in, select
+`--filter 'correlates application records before the trigger and during the episode drain'`.
+The app sends a batch before a manual campaign trigger and a second after the
+episode reports `draining`. The operator downloads the sealed episode and checks
+both batches against their sender receipts, the application source count, and
+the manifest’s pre-trigger and post-capture timestamps. The attempt retains the
+download and the synthetic journal segments alongside the receipts.
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)
