@@ -331,6 +331,24 @@ inventory against the original one.
 
 ### Run the HTTP app lifecycle specs
 
+For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct
+prebuilt app scenarios, including log replay, stop/start snapshots and a volume
+record surviving replacement. Run the Bash wrapper serially in the guest's
+private mount namespace with private containerd, writable `/etc`, `/var` and
+`/run`, and a fresh HOME. The fixture checks the wrapper's child process, its
+listening socket and configuration, and the runtime namespace before app operations.
+The wrapper gives the Agent a fresh telemetry store under its private config
+directory. The fixture verifies that the Agent has written to an open log segment
+before exercising stored replay.
+The CLI selects `127.0.0.1:50051`; the service responds on its own port at
+`127.0.0.1`. A URL advertised by the guest is verified against its local interfaces.
+
+```bash
+WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel --coverage \
+  --filter 'restarts a prebuilt HTTP app' --filter 'keeps persisted data across app restart'
+```
+
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures
 from `.github/ci-tests/http-app-loop`. Select an explicit WendyOS device and
 per-test isolation. Supply a dedicated single-account auth fixture without refresh
