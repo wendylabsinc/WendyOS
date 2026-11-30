@@ -60,6 +60,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global REQUESTS
+        if self.path.startswith("/challenge/"):
+            nonce = self.path.removeprefix("/challenge/")
+            # A bounded, canonical UUID prevents arbitrary reflection/log injection.
+            try:
+                valid = str(uuid.UUID(nonce)) == nonce
+            except ValueError:
+                valid = False
+            if not valid:
+                self.send_error(400)
+                return
+            REQUESTS += 1
+            self.json_response({
+                "app": os.environ["WENDY_APP_ID"], "instance": INSTANCE,
+                "version": VERSION, "requests": REQUESTS, "nonce": nonce,
+                "source": "http-app-loop/challenge-v1",
+            })
+            return
         if self.path == "/record":
             self.record()
             return
