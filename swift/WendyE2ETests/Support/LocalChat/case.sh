@@ -52,7 +52,10 @@ prepare)
     types=$(findmnt -rn -o FSTYPE)
     [[ -n "$types" ]]
     while IFS= read -r fs; do case "$fs" in virtiofs|9p) exit 1;; esac; done <<< "$types"
-    [[ "$(realpath -e -- "$(command -v wendy)")" == "$(realpath -e -- "$bin")" ]]
+    managed=$(command -v wendy)
+    selected=$(realpath -e -- "$managed")
+    expected=$(realpath -e -- "$bin")
+    [[ -n "$selected" && "$selected" == "$expected" ]]
     mkdir -m 700 -- "$roles"
     cp -- "$support/jail.py" "$roles/jail.py"
     timeout 120 python3 -IB "$support/prepare.py" "$roles" "$packet" "$bin" > "$state/libraries.txt"
@@ -117,7 +120,8 @@ PY
     [[ -z "$listeners" ]]
     ps -eo pid,ppid,comm > "$state/processes.after"
     awk 'NR>1 {if (!(($1==1 && $3=="bash") || ($2==1 && $3=="ps"))) bad=1; n++} END {exit (bad || n!=2)}' "$state/processes.after"
-    test -z "$(ls -A "$roles/client/project")"
+    project_entries=$(ls -A -- "$roles/client/project")
+    [[ -z "$project_entries" ]]
     exit "$rc"
     ;;
 finish)
