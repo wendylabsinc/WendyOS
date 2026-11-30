@@ -16,7 +16,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
-	"github.com/wendylabsinc/wendy/go/internal/agent/services"
+	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -68,7 +68,7 @@ func (d *Device) start(t testing.TB, addr string) {
 		t.Fatal(err)
 	}
 	d.Keys = keys
-	access := services.NewAccessService(zap.NewNop(), keys, func() bool { return false }, func() { d.Restarts.Add(1) })
+	accessSvc := access.NewService(zap.NewNop(), keys, func() bool { return false }, func() { d.Restarts.Add(1) })
 
 	plainLn, keyLn := listenPair(t, addr)
 	d.Addr = plainLn.Addr().String()
@@ -83,11 +83,11 @@ func (d *Device) start(t testing.TB, addr string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d.serve(t, keyLn, access, append(authz(keys, interceptor.ClosedKeyListener), grpc.Creds(credentials.NewTLS(tlsCfg)))...)
+		d.serve(t, keyLn, accessSvc, append(authz(keys, interceptor.ClosedKeyListener), grpc.Creds(credentials.NewTLS(tlsCfg)))...)
 	} else {
 		keyLn.Close() //nolint:errcheck // an Open device has no key port
 	}
-	d.serve(t, plainLn, access, plainOpts...)
+	d.serve(t, plainLn, accessSvc, plainOpts...)
 }
 
 func authz(keys *trustedkeys.Store, l interceptor.ClosedListener) []grpc.ServerOption {
@@ -95,11 +95,11 @@ func authz(keys *trustedkeys.Store, l interceptor.ClosedListener) []grpc.ServerO
 	return []grpc.ServerOption{grpc.ChainUnaryInterceptor(a.Unary()), grpc.ChainStreamInterceptor(a.Stream())}
 }
 
-func (d *Device) serve(t testing.TB, ln net.Listener, access *services.AccessService, opts ...grpc.ServerOption) {
+func (d *Device) serve(t testing.TB, ln net.Listener, accessSvc *access.Service, opts ...grpc.ServerOption) {
 	srv := grpc.NewServer(opts...)
 	d.servers = append(d.servers, srv)
 	agentpb.RegisterWendyAgentServiceServer(srv, versionService{})
-	agentpbv2.RegisterWendyAccessServiceServer(srv, access)
+	agentpbv2.RegisterWendyAccessServiceServer(srv, accessSvc)
 	for _, add := range d.register {
 		add(srv)
 	}

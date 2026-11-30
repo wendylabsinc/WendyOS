@@ -11,6 +11,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
@@ -111,6 +112,17 @@ func connectUnboundSetupTarget(ctx context.Context, pinKey, addr string, extraCa
 	if _, _, pinned := lookupPin(cfg, pinKey); pinned {
 		return nil, false, nil
 	}
+	// A device key pinned locally (Closed when last reached) is a saved
+	// identity too; the ladder refuses to reach it in the clear.
+	if pinKey != "" {
+		store, err := openLocalPinStoreFn()
+		if err != nil {
+			return nil, true, refuseIdentity("cannot check the device key for %q: %v", pinKey, err)
+		}
+		if store.Has(devicepin.LocalPinKey(pinKey)) {
+			return nil, false, nil
+		}
+	}
 	if wifi && !hasStoredCLICerts(cfg) {
 		// The ordinary ladder already dials plaintext without certificates.
 		return nil, false, nil
@@ -136,14 +148,19 @@ func connectUnboundSetupTarget(ctx context.Context, pinKey, addr string, extraCa
 		}
 		return nil, true, err
 	}
-	if !wifi {
-		// A Closed device with keyless apps on answers here too; enrolling it
-		// needs the owner key.
-		access, err := agentpbv2.NewWendyAccessServiceClient(conn.Conn).GetAccess(probeCtx, &agentpbv2.GetAccessRequest{})
-		if err == nil && access.GetShape() == agentpbv2.AccessShape_ACCESS_SHAPE_CLOSED {
-			conn.Close()
+	// A Closed device with keyless apps can answer the plaintext probe.
+	// Management commands must use the ordinary authenticated resolver.
+	access, err := agentpbv2.NewWendyAccessServiceClient(conn.Conn).GetAccess(probeCtx, &agentpbv2.GetAccessRequest{})
+	if err != nil && status.Code(err) != codes.Unimplemented {
+		conn.Close()
+		if wifi && ctx.Err() == nil {
 			return nil, false, nil
 		}
+		return nil, true, err
+	}
+	if err == nil && access.GetShape() != agentpbv2.AccessShape_ACCESS_SHAPE_OPEN {
+		conn.Close()
+		return nil, false, nil
 	}
 	conn.DevicePinKey = pinKey
 	return &SelectedDevice{Agent: conn, unverifiedSetup: true}, true, nil

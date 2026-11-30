@@ -45,7 +45,7 @@ var openLocalPinStoreFn = func() (*devicepin.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return devicepin.Open(dir)
+	return devicepin.OpenForLocalKeys(dir)
 }
 
 // localDialResult is what the local rung learned when it produced no
@@ -104,12 +104,12 @@ func dialLocalOperator(ctx context.Context, target dialTarget, candidates []stri
 		names = []string{target.PinKey}
 	}
 	if len(names) > 0 {
-		if store, err := openLocalPinStoreFn(); err == nil {
-			pins = store
-			for _, name := range names {
-				res.pinned = res.pinned || store.Has(devicepin.LocalPinKey(name))
-			}
+		store, err := openLocalPinStoreFn()
+		if err != nil {
+			return nil, res, refuseIdentity("cannot check the device key for %q: %v", target.PinKey, err)
 		}
+		pins = store
+		res.pinned = pins.Has(devicepin.LocalPinKey(target.PinKey))
 	}
 	var addrs []string
 	for _, cand := range candidates {
@@ -193,6 +193,9 @@ func dialLocalOperator(ctx context.Context, target dialTarget, candidates []stri
 			refusal = refuseIdentity(
 				"device %q presented a different device key than the one pinned for %q when this computer first reached it (pinned %s, now %s); refusing to connect — if the device was reinstalled, run 'wendy device unpin %s'",
 				target.PinKey, pm.DisplayName, pm.Want, pm.Got, strings.TrimPrefix(pm.Key, "local:"))
+		}
+		if err := conn.LocalPinError(); err != nil && refusal == nil {
+			refusal = refuseIdentity("cannot verify or save the device key for %q: %v", target.PinKey, err)
 		}
 		if conn.NotLocalDevice() {
 			res.enrolledSeen = true

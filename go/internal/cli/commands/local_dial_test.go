@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -515,5 +516,25 @@ func TestDiscoverRowOfClosedDeviceReachedWithLocalKey(t *testing.T) {
 	}
 	if got := lanAgentPort(row); got != port {
 		t.Errorf("row dials port %d, want the advertised %d", got, port)
+	}
+}
+
+func TestLadderRefusesInvalidLocalPinStore(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	forbidPlaintext(t)
+	dir, err := config.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "known_devices.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", closedLoopbackAddr(t)), nil)
+	if conn != nil {
+		defer conn.Close()
+	}
+	if !errors.Is(err, errDeviceIdentityRefused) {
+		t.Fatalf("expected a pin store refusal, got %v", err)
 	}
 }

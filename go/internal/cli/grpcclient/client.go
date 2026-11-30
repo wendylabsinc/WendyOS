@@ -176,6 +176,7 @@ type AgentConnection struct {
 	// notLocalDevice is set when a local-key dial met a cloud-enrolled
 	// device (see NotLocalDevice). nil for every other connection.
 	notLocalDevice *atomic.Bool
+	localPinErr    *atomic.Pointer[error]
 	// localDeviceVerified holds the device key a local-key dial verified
 	// (see LocalDeviceKey).
 	localDeviceVerified *atomic.Pointer[[]byte]

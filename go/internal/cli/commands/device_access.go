@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -318,9 +319,8 @@ func trustedKeyRoleName(r agentpbv2.TrustedKeyRole) string {
 }
 
 // readPublicKeyArg reads a public key file (or stdin for "-") and returns its
-// SubjectPublicKeyInfo DER. The first PEM "PUBLIC KEY" block counts, so the
-// full output of `wendy auth local-key show` works as is. A private key is
-// refused rather than sent anywhere.
+// SubjectPublicKeyInfo DER. Both text and JSON output from local-key show
+// carry the same PEM public key.
 func readPublicKeyArg(arg string, stdin io.Reader) ([]byte, error) {
 	var data []byte
 	var err error
@@ -331,6 +331,15 @@ func readPublicKeyArg(arg string, stdin io.Reader) ([]byte, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading public key: %w", err)
+	}
+	if json.Valid(data) {
+		var exported struct {
+			PublicKey string `json:"publicKey"`
+		}
+		if err := json.Unmarshal(data, &exported); err != nil || exported.PublicKey == "" {
+			return nil, errors.New("expected a publicKey field from 'wendy auth local-key show'")
+		}
+		data = []byte(exported.PublicKey)
 	}
 	for rest := data; ; {
 		var block *pem.Block

@@ -17,6 +17,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
+	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -36,8 +37,8 @@ type accessDevice struct {
 	restarts int
 }
 
-func (d *accessDevice) svc() *AccessService {
-	return NewAccessService(zap.NewNop(), d.keys, func() bool { return d.enrolled }, func() { d.restarts++ })
+func (d *accessDevice) svc() *access.Service {
+	return access.NewService(zap.NewNop(), d.keys, func() bool { return d.enrolled }, func() { d.restarts++ })
 }
 
 func serve(t *testing.T, opts ...grpc.ServerOption) (*grpc.Server, *bufconn.Listener) {

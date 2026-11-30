@@ -77,9 +77,16 @@ func NewTrustedKeyTLSConfig(certPEM, keyPEM string, keys *trustedkeys.Store, min
 		minRole = trustedkeys.RoleViewer
 	}
 	return &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.RequireAnyClientCert,
-		MinVersion:   tls.VersionTLS13,
+		// During the restart after Reopen, the listener is still reachable.
+		// Stop presenting the Closed identity before a client can pin it again.
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if !keys.Closed() {
+				return nil, errors.New("device has reopened")
+			}
+			return &cert, nil
+		},
+		ClientAuth: tls.RequireAnyClientCert,
+		MinVersion: tls.VersionTLS13,
 		// A resumed session skips VerifyPeerCertificate; without tickets every
 		// connection re-checks the key against the current list.
 		SessionTicketsDisabled: true,

@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"sync"
@@ -29,6 +31,7 @@ type tunnelGeneration struct {
 	entries       map[[32]byte]*tunnelAuthorization
 	devices       grpcclient.ConnectionPool
 	deviceAliases map[string]string
+	tcpFeatures   map[string]*cloudTCPFeatures
 }
 type tunnelContextKey struct{}
 type tunnelAuthorization struct {
@@ -53,6 +56,7 @@ func (s *TunnelSession) SetActive(active bool) {
 			entry.conn.Close()
 		}
 		g.entries = nil
+		g.tcpFeatures = nil
 		g.mu.Unlock()
 		g.devices.Close()
 		s.current = nil
@@ -71,6 +75,9 @@ func (s *TunnelSession) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tunnelContextKey{}, g)
 }
 func carryTunnelSession(ctx, source context.Context) context.Context {
+	if pin, ok := source.Value(appTunnelIdentityKey{}).(appTunnelIdentity); ok {
+		ctx = context.WithValue(ctx, appTunnelIdentityKey{}, pin)
+	}
 	if g, ok := source.Value(tunnelContextKey{}).(*tunnelGeneration); ok {
 		return context.WithValue(ctx, tunnelContextKey{}, g)
 	}
@@ -144,7 +151,13 @@ func tunnelAuthorizationFor(ctx context.Context, auth *config.AuthConfig) (*tunn
 	return entry, func() { entry.conn.Close() }, nil
 }
 
-func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID, service string) (net.Conn, error) {
+func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID, service string, halfClose bool) (net.Conn, error) {
+	// Held connections and forwards redial with the login they captured. Sign
+	// with the login on disk now, renewed where possible, never an expired one.
+	auth, err := currentCloudLogin(ctx, auth)
+	if err != nil {
+		return nil, err
+	}
 	entry, release, err := tunnelAuthorizationFor(ctx, auth)
 	if err != nil {
 		return nil, err
@@ -155,5 +168,34 @@ func openAuthorizedTunnel(ctx context.Context, auth *config.AuthConfig, assetID,
 	if err != nil {
 		return nil, err
 	}
-	return cloudrelay.OpenTCP(ctx, cloudCtx, entry.conn, entry.verifier, assetID, service, entry.sign)
+	open := cloudrelay.OpenTCP
+	if halfClose {
+		open = cloudrelay.OpenTCPWithHalfClose
+	}
+	return open(ctx, cloudCtx, entry.conn, entry.verifier, assetID, service, entry.sign)
 }
+
+// currentCloudLogin returns held as it is on disk now, renewed where possible.
+// Any failure that leaves an expired leaf reads as one sentence, one step.
+func currentCloudLogin(ctx context.Context, held *config.AuthConfig) (*config.AuthConfig, error) {
+	current := *held
+	if err := prepareDefaultCloudCertificate(ctx, &current); err != nil {
+		if errors.Is(err, errCertExpired) || leafExpired(current.Certificates) {
+			return nil, fmt.Errorf("%w; run 'wendy auth login' to sign in again", errCertExpired)
+		}
+		return nil, err
+	}
+	return &current, nil
+}
+
+func leafExpired(certificates []config.CertificateInfo) bool {
+	if len(certificates) == 0 {
+		return false
+	}
+	notAfter, err := leafNotAfterFn(certificates[0].PemCertificate)
+	return err == nil && timeNowFn().After(notAfter)
+}
+
+// errHeldSignInExpired stops a held connection's redial: its device mTLS
+// presents the leaf captured at connect time, which the device refuses.
+var errHeldSignInExpired = errors.New("this connection's sign-in expired; reconnect")

@@ -19,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"google.golang.org/grpc/status"
@@ -85,7 +86,7 @@ type Server = mcpServer
 
 // SetStartupConnect configures the optional device connection attempted after
 // the MCP stdio server starts accepting requests. Keeping this work off the
-// protocol startup path prevents an offline default device from delaying the
+// protocol startup path prevents an offline startup device from delaying the
 // initialize handshake until the MCP host times out.
 func (s *mcpServer) SetStartupConnect(fn func(context.Context)) {
 	s.mu.Lock()
@@ -151,6 +152,13 @@ func directCommandTarget(conn *grpcclient.AgentConnection, address string) comma
 			return commandTarget{}
 		}
 		return commandTarget{Device: address, Selector: address, Transport: "cloud", CloudGRPC: u.Host, BrokerURL: os.Getenv("WENDY_BROKER_URL")}
+	}
+	if strings.HasPrefix(conn.DevicePinKey, "private-alias/") &&
+		(address == "" || meshname.IsShortHostname(address) || address == conn.DevicePinKey) {
+		return commandTarget{Device: conn.DevicePinKey, Transport: "direct"}
+	}
+	if meshname.IsShortHostname(address) {
+		return commandTarget{Device: address, Transport: "direct"}
 	}
 	if conn.SimulatorName != "" {
 		// The named alias retains the VM's identity when its forwarded port changes.
@@ -254,7 +262,7 @@ func (s *mcpServer) ConnectTo(ctx context.Context, address string) error {
 // ConnectToOnStartup connects only if no explicit connection change occurred
 // while the attempt was in flight. Once stdio is serving, a device_connect,
 // cloud_connect, or device_disconnect request must take precedence over the
-// automatic default-device connection.
+// automatic startup connection.
 func (s *mcpServer) ConnectToOnStartup(ctx context.Context, address string) error {
 	if s.connectFn == nil {
 		return fmt.Errorf("no connect function configured")

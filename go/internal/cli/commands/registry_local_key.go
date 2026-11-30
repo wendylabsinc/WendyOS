@@ -1,18 +1,14 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
-	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/localkey"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -55,29 +51,7 @@ func localRegistryTLSConfig(conn *grpcclient.AgentConnection) (*tls.Config, erro
 	if err != nil {
 		return nil, commandErrorf(errRegistryAuth, "loading this computer's local key: %v", err)
 	}
-	cert, err := localkey.Certificate(key, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	return &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		// Authenticated by the device key in VerifyConnection, not a chain.
-		InsecureSkipVerify: true, //nolint:gosec
-		MinVersion:         tls.VersionTLS13,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			if len(cs.PeerCertificates) == 0 {
-				return errors.New("device registry presented no certificate")
-			}
-			leaf := cs.PeerCertificates[0]
-			if _, found, err := certs.IdentityFromCert(leaf); found || err != nil {
-				return errors.New("device registry presented a cloud-enrolled certificate to a Closed-device connection")
-			}
-			if !bytes.Equal(leaf.RawSubjectPublicKeyInfo, deviceKey) {
-				return errors.New("device registry presented a different key than the device")
-			}
-			return leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature)
-		},
-	}, nil
+	return localkey.DeviceTLSConfig(key, deviceKey)
 }
 
 // tlsDialerWith wraps dial so every connection is upgraded to TLS with cfg
