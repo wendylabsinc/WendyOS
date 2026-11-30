@@ -48,7 +48,7 @@ func decodeTemperature(t *testing.T, payload []byte) decodedTemperature {
 }
 
 func TestTemperatureChannelBecomesTemperatureMessages(t *testing.T) {
-	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4, RateHz: 1}, "sensorlink/porch")
+	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4, RateHz: 1}, "sensorlink/porch", "/t")
 	if enc.ddsType != "sensor_msgs::msg::dds_::Temperature_" || enc.rosType != "sensor_msgs/msg/Temperature" {
 		t.Fatalf("type = %q (%q)", enc.ddsType, enc.rosType)
 	}
@@ -68,26 +68,26 @@ func TestTemperatureChannelBecomesTemperatureMessages(t *testing.T) {
 	}
 	want = binary.LittleEndian.AppendUint64(want, math.Float64bits(21.5))
 	want = binary.LittleEndian.AppendUint64(want, 0) // variance unknown
-	if !bytes.Equal(messages[0], want) {
-		t.Fatalf("message = % x\nwant      % x", messages[0], want)
+	if !bytes.Equal(messages[0].data, want) {
+		t.Fatalf("message = % x\nwant      % x", messages[0].data, want)
 	}
 }
 
 func TestOneFrameWithSeveralTemperatureSamplesIsPublishedInOrder(t *testing.T) {
-	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4}, "f")
+	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4}, "f", "/t")
 	messages, err := enc.encode(time.Unix(5, 0), 0, f32le(20, -3.25, 40))
 	if err != nil || len(messages) != 3 {
 		t.Fatalf("encode: %d messages, %v", len(messages), err)
 	}
 	for i, want := range []float64{20, -3.25, 40} {
-		if got := decodeTemperature(t, messages[i]); got.celsius != want || got.frameID != "f" || got.sec != 5 {
+		if got := decodeTemperature(t, messages[i].data); got.celsius != want || got.frameID != "f" || got.sec != 5 {
 			t.Fatalf("message %d = %+v, want %v °C", i, got, want)
 		}
 	}
 }
 
 func TestReadingsBatchedInOneFrameAreStampedOnePeriodApart(t *testing.T) {
-	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4, RateHz: 50}, "f")
+	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4, RateHz: 50}, "f", "/t")
 	// The frame's time is that of its first reading. The board took the others
 	// one period later each, and a bad reading still takes up its period.
 	first := time.Unix(5, 990_000_000)
@@ -96,7 +96,7 @@ func TestReadingsBatchedInOneFrameAreStampedOnePeriodApart(t *testing.T) {
 		t.Fatalf("%d messages, want the two good readings", len(messages))
 	}
 	for i, want := range []time.Time{first, first.Add(40 * time.Millisecond)} {
-		got := decodeTemperature(t, messages[i])
+		got := decodeTemperature(t, messages[i].data)
 		if stamp := time.Unix(int64(got.sec), int64(got.nanosec)); !stamp.Equal(want) {
 			t.Fatalf("reading %d is stamped %s, want %s", i, stamp.UTC().Format(time.RFC3339Nano), want.UTC().Format(time.RFC3339Nano))
 		}
@@ -104,7 +104,7 @@ func TestReadingsBatchedInOneFrameAreStampedOnePeriodApart(t *testing.T) {
 }
 
 func TestMalformedTemperatureFramesAreRejected(t *testing.T) {
-	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4}, "f")
+	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 4}, "f", "/t")
 	for name, payload := range map[string][]byte{
 		"empty":             nil,
 		"not whole samples": {1, 2, 3, 4, 5},
@@ -128,7 +128,7 @@ func TestOtherSensorChannelsBecomeRawByteMessages(t *testing.T) {
 		"temperature in an unexpected width":   {Schema: "wendy.temperature.celsius.f32le.v1", SampleBytes: 8},
 		"no schema declared":                   {},
 	} {
-		enc := encodingFor(format, "f")
+		enc := encodingFor(format, "f", "/t")
 		if enc.ddsType != "std_msgs::msg::dds_::UInt8MultiArray_" || enc.rosType != "std_msgs/msg/UInt8MultiArray" {
 			t.Fatalf("%s: type = %q (%q)", name, enc.ddsType, enc.rosType)
 		}
@@ -137,7 +137,7 @@ func TestOtherSensorChannelsBecomeRawByteMessages(t *testing.T) {
 			t.Fatalf("%s: %d messages, %v", name, len(messages), err)
 		}
 		// layout.dim[0] {label, size, stride}, layout.data_offset, data.
-		d, err := cdr.NewDecoder(messages[0])
+		d, err := cdr.NewDecoder(messages[0].data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,5 +188,86 @@ func TestTopicNamesStayShortEnoughForROS2(t *testing.T) {
 	}
 	if strings.HasSuffix(topic, "_") || strings.Contains(topic, "__") || strings.Contains(topic, "_/") {
 		t.Fatalf("shortening left an invalid name: %s", topic)
+	}
+}
+
+// A thermal grid is a picture: 24 rows of 32 signed 16-bit readings. It is
+// published as an Image holding the bytes the sensor sent, so a subscriber
+// reads degrees Celsius times 50 straight out of the pixels.
+func TestThermalGridBecomesAnImageOfTheSameBytes(t *testing.T) {
+	payload := make([]byte, 1536)
+	for i := range payload {
+		payload[i] = byte(i * 7)
+	}
+	sent := bytes.Clone(payload)
+	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "dev.wendy.mlx90642.celsius-times50.v1", SampleBytes: 2}, "sensorlink/porch", "/sensorlink/porch/thermal_0x66")
+	if enc.ddsType != "sensor_msgs::msg::dds_::Image_" || enc.rosType != "sensor_msgs/msg/Image" {
+		t.Fatalf("type = %q (%q)", enc.ddsType, enc.rosType)
+	}
+	taken := time.Unix(1_700_000_000, 123_456_789)
+	messages, err := enc.encode(taken, 0, payload)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("%d messages, %v", len(messages), err)
+	}
+	if !messages[0].taken.Equal(taken) {
+		t.Fatalf("taken = %v, want %v", messages[0].taken, taken)
+	}
+	d, err := cdr.NewDecoder(messages[0].data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := d.Int32()
+	nanosec, _ := d.Uint32()
+	frameID, _ := d.String()
+	height, _ := d.Uint32()
+	width, _ := d.Uint32()
+	pixels, _ := d.String()
+	bigEndian, _ := d.Uint8()
+	step, _ := d.Uint32()
+	data, err := d.Bytes()
+	if err != nil || d.Remaining() != 0 {
+		t.Fatalf("not one Image: %v, %d bytes left", err, d.Remaining())
+	}
+	if sec != 1_700_000_000 || nanosec != 123_456_789 || frameID != "sensorlink/porch/thermal_0x66" {
+		t.Fatalf("header = %d.%09d %q", sec, nanosec, frameID)
+	}
+	if height != 24 || width != 32 || pixels != "16SC1" || bigEndian != 0 || step != 64 {
+		t.Fatalf("height=%d width=%d encoding=%q is_bigendian=%d step=%d", height, width, pixels, bigEndian, step)
+	}
+	if !bytes.Equal(data, sent) {
+		t.Fatal("the image does not hold the bytes the sensor sent")
+	}
+}
+
+func TestAThermalGridOfTheWrongSizeIsRejected(t *testing.T) {
+	enc := encodingFor(&sensorlinkpb.SensorFormat{Schema: "dev.wendy.mlx90642.celsius-times50.v1", SampleBytes: 2}, "f", "/t")
+	for _, size := range []int{0, 1535, 1537, 3072} {
+		if messages, err := enc.encode(time.Now(), 0, make([]byte, size)); err == nil || len(messages) != 0 {
+			t.Fatalf("%d bytes: %d messages, %v", size, len(messages), err)
+		}
+	}
+}
+
+// Every message type a channel can be published as has its definition text,
+// so a recording of it can be read back without a ROS 2 installation.
+func TestEveryPublishedTypeHasItsDefinition(t *testing.T) {
+	types := []string{rawBytes.rosType, timingROSType}
+	for _, row := range typedSchemas {
+		types = append(types, row.rosType)
+	}
+	for _, rosType := range types {
+		text, ok := MessageDefinition(rosType)
+		if !ok || text == "" {
+			t.Fatalf("%s has no definition", rosType)
+		}
+	}
+	image, _ := MessageDefinition("sensor_msgs/msg/Image")
+	for _, want := range []string{"uint8[] data", "MSG: std_msgs/Header", "MSG: builtin_interfaces/Time", "uint32 nanosec"} {
+		if !strings.Contains(image, want) {
+			t.Fatalf("Image definition lacks %q:\n%s", want, image)
+		}
+	}
+	if _, ok := MessageDefinition("nav_msgs/msg/Odometry"); ok {
+		t.Fatal("a type this agent does not publish has a definition")
 	}
 }

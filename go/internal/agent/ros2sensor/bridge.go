@@ -291,7 +291,7 @@ func (b *Bridge) OpenChannel(sourceKey, sourceName string, d *sensorlinkpb.Senso
 	source := sourceToken(sourceName, sourceKey)
 	base := topicFor(sourceName, sourceKey, d.GetName(), d.GetChannelId())
 	frameID := "sensorlink/" + source
-	c := &Channel{b: b, enc: encodingFor(d.GetSensor(), frameID), source: sourceKey, frameID: frameID,
+	c := &Channel{b: b, source: sourceKey, frameID: frameID,
 		sampleBytes: int(d.GetSensor().GetSampleBytes()), opened: b.now()}
 	if rate := d.GetSensor().GetRateHz(); rate > 0 {
 		c.period = time.Second / time.Duration(rate)
@@ -310,6 +310,8 @@ func (b *Bridge) OpenChannel(sourceKey, sourceName string, d *sensorlinkpb.Senso
 		}
 		c.topic = fmt.Sprintf("%s_%d", base, n)
 	}
+	// The message is chosen once the topic is: a header may name it.
+	c.enc = encodingFor(d.GetSensor(), frameID, c.topic)
 	b.reserved[c.topic] = c.id
 	b.topics[c.topic] = c
 	b.channels[c] = struct{}{}
@@ -370,8 +372,8 @@ func (c *Channel) WriteFrame(f *sensorlink.SensorFrame) bool {
 	// every writer, so it is dropped here, before its timing goes out.
 	fits := messages[:0]
 	for _, message := range messages {
-		if len(message) > rtps.MaxPayload {
-			err = fmt.Errorf("a message of %d bytes is larger than the %d bytes this agent can publish at once", len(message), rtps.MaxPayload)
+		if len(message.data) > rtps.MaxPayload {
+			err = fmt.Errorf("a message of %d bytes is larger than the %d bytes this agent can publish at once", len(message.data), rtps.MaxPayload)
 			continue
 		}
 		fits = append(fits, message)
@@ -404,7 +406,7 @@ func (c *Channel) WriteFrame(f *sensorlink.SensorFrame) bool {
 			continue
 		}
 		for _, message := range messages {
-			if werr := w.readings.Write(message); werr != nil && err == nil {
+			if werr := w.readings.Write(message.data); werr != nil && err == nil {
 				err = werr
 			}
 		}
