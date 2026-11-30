@@ -488,9 +488,11 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	}
 	conf := confirmed{d: d, appID: appID, revision: revision, remove: remove, moves: moves}
 	if len(gets) > 0 {
-		if conf.assign, err = op.deviceKeys(ctx, gets); err != nil {
+		if conf.assign, err = op.deviceKeys(ctx, gets, assets); err != nil {
 			return err
 		}
+	}
+	if len(conf.assign.verified) > 0 {
 		if conf.kd, err = op.current(ctx, d.GetId(), true); err != nil {
 			return err
 		}
@@ -569,14 +571,14 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 	var contentKey []byte
 	var err error
 	if len(get) > 0 {
-		if conf.assign, err = op.deviceKeys(ctx, get); err != nil {
+		if conf.assign, err = op.deviceKeys(ctx, get, nil); err != nil {
 			return err
 		}
+		if len(conf.assign.verified) == 0 && len(drop) == 0 {
+			return conf.assign.problems()
+		}
 		if newRel != nil {
-			if m, err = op.artifact(ctx, newRel.GetId(), ""); err != nil {
-				return err
-			}
-			if contentKey, err = op.contentKey(ctx, newRel.GetId(), m); err != nil {
+			if m, contentKey, err = op.openRelease(ctx, newRel.GetId(), ""); err != nil {
 				return err
 			}
 			defer clear(contentKey)

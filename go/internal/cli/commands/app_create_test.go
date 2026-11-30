@@ -319,12 +319,19 @@ func TestPublishCreatesAnUnknownApp(t *testing.T) {
 		t.Fatalf("unknown app: %v", err)
 	}
 	isInteractiveTerminalFn = func() bool { return true }
+	previous := pickAppAccess
+	t.Cleanup(func() { pickAppAccess = previous })
+	picked := false
+	pickAppAccess = func(context.Context, grpc.ClientConnInterface, string, string, map[string]string) ([]appGrant, error) {
+		picked = true
+		return nil, nil
+	}
 	askText = func(_, _, def string, _ tui.ValidateFunc) (string, error) { return def, nil }
 	askConfirm = func(q string) (bool, error) { return q == "Create app?", nil }
 	if _, err := runApp(newAppPublishCmd(), "--tag", "1", "--oci-layout", dir); err != nil {
 		t.Fatal(err)
 	}
-	if a := fake.apps["sh.wendy.example"]; a == nil || a.GetName() != "sh.wendy.example" {
+	if a := fake.apps["sh.wendy.example"]; !picked || a == nil || a.GetName() != "sh.wendy.example" {
 		t.Fatalf("app %v", a)
 	}
 	published(t, op, fake)

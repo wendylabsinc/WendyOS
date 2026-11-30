@@ -87,6 +87,7 @@ SHARED_GRPC_API_CONTRACTS_CLOUD_PROTOS=(
     "wendycloud/v2/postbox.proto"
     "wendycloud/v2/registry.proto"
     "wendycloud/v2/organizations.proto"
+    "wendycloud/v2/org_realm_group_roles.proto"
     "wendycloud/v2/notifications.proto"
     "wendycloud/v2/device_enrollment.proto"
     "wendycloud/v2/pki_admin.proto"

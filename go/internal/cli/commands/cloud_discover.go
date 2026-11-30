@@ -76,6 +76,8 @@ type cloudScanMsg struct {
 }
 
 type cloudDiscoverModel struct {
+	search         tui.NameSearch
+	visible        []cloudDiscoveryDevice
 	purpose        devicePickerPurpose
 	ctx            context.Context
 	auth           *config.AuthConfig
@@ -172,21 +174,25 @@ func (m cloudDiscoverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, delayThen(cloudDiscoverRefreshInterval, m.scanCmd())
 
 	case tea.KeyMsg:
+		if m.search.HandleKey(msg, false) {
+			m.refreshTable()
+			return m, nil
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			m.quitting = true
 			return m, tea.Quit
 		case "enter":
 			cursor := m.table.Cursor()
-			if len(m.devices) == 0 || cursor < 0 || cursor >= len(m.devices) {
+			if cursor < 0 || cursor >= len(m.visible) {
 				return m, nil
 			}
 			if m.pickerMode {
-				m.selected = m.devices[cursor].legacy
-				m.selectedV2 = m.devices[cursor].v2
+				m.selected = m.visible[cursor].legacy
+				m.selectedV2 = m.visible[cursor].v2
 				return m, tea.Quit
 			}
-			info := m.devices[cursor].info(m.versions[m.devices[cursor].key])
+			info := m.visible[cursor].info(m.versions[m.visible[cursor].key])
 			m.flashMessage, m.flashIsError = copyDeviceJSON(info)
 			return m, clearFlashAfter(5 * time.Second)
 		case "a":
@@ -207,10 +213,10 @@ func (m cloudDiscoverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			cursor := m.table.Cursor()
-			if len(m.devices) == 0 || cursor < 0 || cursor >= len(m.devices) {
+			if cursor < 0 || cursor >= len(m.visible) {
 				return m, nil
 			}
-			asset := m.devices[cursor]
+			asset := m.visible[cursor]
 			m.updatingName = asset.GetName()
 			m.flashMessage = "Checking " + asset.GetName() + "..."
 			m.flashIsError = false
@@ -254,25 +260,24 @@ func (m cloudDiscoverModel) View() string {
 
 	var sb strings.Builder
 
+	action := "enter copy, a copy all"
 	if m.pickerMode {
 		sb.WriteString(m.purpose.fittedHeader(m.windowWidth, m.terminalHeight, 0))
 		sb.WriteString(m.viewLine(scanStyle.Render("⟳ Fetching cloud devices...")) + "\n")
-		hint := "  ↑/↓ navigate, enter select, u update, q quit"
-		if m.table.CanScroll() {
-			hint = "  ↑/↓ navigate, ←/→ scroll, enter select, u update, q quit"
-		}
-		sb.WriteString(m.viewLine(dimStyle.Render(hint)) + "\n")
+		action = "enter select"
 	} else {
 		sb.WriteString(m.viewLine(scanStyle.Render("⟳ Scanning for cloud devices...")) + "\n")
-		if m.updatingName != "" {
-			sb.WriteString(m.viewLine(dimStyle.Render("  working on "+m.updatingName+"... (q quit)")) + "\n")
-		} else {
-			hint := "  ↑/↓ navigate, enter copy, a copy all, u update, q quit"
-			if m.table.CanScroll() {
-				hint = "  ↑/↓ navigate, ←/→ scroll, enter copy, a copy all, u update, q quit"
-			}
-			sb.WriteString(m.viewLine(dimStyle.Render(hint)) + "\n")
+	}
+	if m.search.Editing() {
+		sb.WriteString(m.viewLine(m.search.Prompt()) + "\n")
+	} else if !m.pickerMode && m.updatingName != "" {
+		sb.WriteString(m.viewLine(dimStyle.Render("  working on "+m.updatingName+"... (q quit)")) + "\n")
+	} else {
+		hint := "  / search, ↑/↓ navigate"
+		if m.table.CanScroll() {
+			hint += ", ←/→ scroll"
 		}
+		sb.WriteString(m.viewLine(dimStyle.Render(hint+", "+action+", u update, q quit")) + "\n")
 	}
 
 	sb.WriteString("\n")
@@ -286,11 +291,13 @@ func (m cloudDiscoverModel) View() string {
 	if m.err != nil {
 		sb.WriteString(m.viewLine(fmt.Sprintf("Error: %v", m.err)) + "\n")
 	}
-	if len(m.devices) > 0 {
+	if len(m.visible) > 0 {
 		sb.WriteString(m.table.View() + "\n")
-		if legend := tui.DeviceWarningLegend(cloudDiscoveryLegendItems(m.devices, m.versions)); legend != "" {
+		if legend := tui.DeviceWarningLegend(cloudDiscoveryLegendItems(m.visible, m.versions)); legend != "" {
 			sb.WriteString(m.viewLine(dimStyle.Render("  "+legend)) + "\n")
 		}
+	} else if m.search.Editing() && m.hasResults && len(m.devices) > 0 {
+		sb.WriteString(m.viewLine(dimStyle.Render("No matches.")) + "\n")
 	} else if m.err == nil && !m.certExpired {
 		if m.hasResults {
 			if m.all {
@@ -317,11 +324,24 @@ func (m cloudDiscoverModel) View() string {
 }
 
 func (m *cloudDiscoverModel) refreshTable() {
-	rows := cloudDiscoveryTableRows(m.devices, m.versions)
+	cursor := m.table.Cursor()
+	var selectedKey string
+	if cursor >= 0 && cursor < len(m.visible) {
+		selectedKey = m.visible[cursor].key
+	}
+	m.visible = tui.FilterByName(m.devices, m.search, cloudDiscoveryDevice.GetName)
+	rows := cloudDiscoveryTableRows(m.visible, m.versions)
 	m.table.SetColumns(discoverTableColumns(rows))
 	m.table.SetRows(rows)
-	if len(rows) > 0 && m.table.Cursor() < 0 {
-		m.table.SetCursor(0)
+	if len(rows) > 0 {
+		cursor = min(max(0, cursor), len(rows)-1)
+		for i, device := range m.visible {
+			if device.key == selectedKey {
+				cursor = i
+				break
+			}
+		}
+		m.table.SetCursor(cursor)
 	}
 	m.table.SetWidth(discoverTableWidth(m.table.Columns()))
 	m.table.SetHeight(discoverTableHeight(len(rows), m.windowHeight, true))

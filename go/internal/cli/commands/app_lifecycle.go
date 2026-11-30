@@ -202,12 +202,28 @@ func askPolicy(s *cloudpb.LifecycleSettings) (*cloudpb.LifecyclePolicy, error) {
 	return p, nil
 }
 
-func lifecycleSettings(ctx context.Context, conn grpc.ClientConnInterface, org string) (*cloudpb.LifecycleSettings, error) {
+func createLifecyclePolicy(ctx context.Context, conn grpc.ClientConnInterface, org string, requested *cloudpb.LifecyclePolicy) (*cloudpb.LifecyclePolicy, error) {
+	if requested == nil && !isInteractiveTerminal() {
+		return nil, nil
+	}
 	s, err := cloudpb.NewOrganizationServiceClient(conn).GetLifecycleSettings(ctx, &cloudpb.GetLifecycleSettingsRequest{OrganizationId: org})
+	if status.Code(err) == codes.Unimplemented {
+		// Omitting the override lets an older server apply its own retention defaults.
+		if requested == nil || proto.Equal(requested, &cloudpb.LifecyclePolicy{}) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("this server does not support custom release retention: %w", err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading your organization's lifecycle settings: %w", err)
 	}
-	return s, nil
+	if requested == nil {
+		requested, err = askPolicy(s)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return requested, checkPolicy(requested, createLimit(s))
 }
 
 func newAppLifecycleCmd() *cobra.Command {

@@ -3941,32 +3941,6 @@ func swiftBuildConfig(debug bool) string {
 // local build path, and provider-build path). buildConfig is the SwiftPM
 // configuration to compile with — use swiftBuildConfig to derive it from --debug.
 func buildSwiftDockerImage(ctx context.Context, dir, product, arch, buildConfig string, toolchainStdout, toolchainStderr io.Writer) (string, error) {
-	sdk, err := swifttoolchain.FindSwiftSDK(ctx, arch, toolchainStdout, toolchainStderr)
-	if err != nil {
-		return "", fmt.Errorf("finding Swift SDK: %w", err)
-	}
-
-	cliLogln("Cross-compiling %s for linux/%s (%s)...", product, arch, buildConfig)
-	buildCmd := swifttoolchain.SwiftCommandContext(ctx,
-		"build", "-c", buildConfig, "--swift-sdk="+sdk, "--product", product)
-	buildCmd.Dir = dir
-	buildCmd.Stdout = os.Stdout
-	buildCmd.Stderr = os.Stderr
-	if err := buildCmd.Run(); err != nil {
-		return "", commandErrorf(errBuildFailed, "swift build: %w", err)
-	}
-
-	// Determine the binary output path.
-	showBinCmd := swifttoolchain.SwiftCommandContext(ctx,
-		"build", "-c", buildConfig, "--swift-sdk="+sdk, "--show-bin-path")
-	showBinCmd.Dir = dir
-	out, err := showBinCmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("swift build --show-bin-path: %w\n%s", err, string(out))
-	}
-	binDir := strings.TrimSpace(string(out))
-	srcBin := filepath.Join(binDir, product)
-
 	// Create a temp directory with the binary and a minimal Dockerfile.
 	tmpDir, err := os.MkdirTemp("", "wendy-swift-docker-*")
 	if err != nil {
@@ -3974,20 +3948,9 @@ func buildSwiftDockerImage(ctx context.Context, dir, product, arch, buildConfig 
 	}
 	defer os.RemoveAll(tmpDir)
 
-	// Copy the cross-compiled binary to a fixed name to avoid Dockerfile
-	// issues with special characters in Swift product names.
-	dstBin := filepath.Join(tmpDir, "app")
-	if err := copyBinary(srcBin, dstBin); err != nil {
-		return "", fmt.Errorf("copying binary: %w", err)
+	if err := prepareSwiftImageContext(ctx, dir, tmpDir, product, arch, buildConfig, "", toolchainStdout, toolchainStderr); err != nil {
+		return "", err
 	}
-
-	// Write a minimal Dockerfile using the fixed binary name.
-	dockerfile := fmt.Sprintf("FROM swift:%s-slim\nCOPY app /usr/local/bin/app\nCMD [\"app\"]\n",
-		swifttoolchain.DefaultVersion)
-	if err := os.WriteFile(filepath.Join(tmpDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
-		return "", fmt.Errorf("writing Dockerfile: %w", err)
-	}
-
 	// Build the Docker image with a sanitised name.
 	imageName := sanitizeDockerImageName(product) + ":latest"
 	dockerCmd := exec.CommandContext(ctx, "docker", "build", "-t", imageName, ".")
@@ -3999,6 +3962,75 @@ func buildSwiftDockerImage(ctx context.Context, dir, product, arch, buildConfig 
 	}
 
 	return imageName, nil
+}
+
+// prepareSwiftImageContext cross-compiles the product and stages a runtime image.
+func prepareSwiftImageContext(ctx context.Context, dir, imageDir, product, arch, buildConfig, scratch string, stdout, stderr io.Writer) error {
+	sdk, err := swifttoolchain.FindSwiftSDK(ctx, arch, stdout, stderr)
+	if err != nil {
+		return fmt.Errorf("finding Swift SDK: %w", err)
+	}
+
+	cliLogln("Cross-compiling %s for linux/%s (%s)...", product, arch, buildConfig)
+	args := []string{"build", "-c", buildConfig, "--swift-sdk=" + sdk}
+	if scratch != "" {
+		args = append(args, "--scratch-path", scratch)
+	}
+	buildCmd := swifttoolchain.SwiftCommandContext(ctx, append(args, "--product", product)...)
+	buildCmd.Dir = dir
+	buildCmd.Stdout = stdout
+	buildCmd.Stderr = stderr
+	if err := buildCmd.Run(); err != nil {
+		return commandErrorf(errBuildFailed, "swift build: %w", err)
+	}
+
+	// Determine the binary output path.
+	showBinCmd := swifttoolchain.SwiftCommandContext(ctx, append(args, "--show-bin-path")...)
+	showBinCmd.Dir = dir
+	showBinCmd.Stderr = stderr
+	out, err := showBinCmd.Output()
+	if err != nil {
+		return fmt.Errorf("swift build --show-bin-path: %w", err)
+	}
+	binDir := strings.TrimSpace(string(out))
+	srcBin := filepath.Join(binDir, product)
+
+	// Copy the cross-compiled binary to a fixed name to avoid Dockerfile
+	// issues with special characters in Swift product names.
+	payload := filepath.Join(imageDir, "payload")
+	if err := os.MkdirAll(payload, 0o755); err != nil {
+		return err
+	}
+	dstBin := filepath.Join(payload, "app")
+	if err := copyBinary(srcBin, dstBin); err != nil {
+		return fmt.Errorf("copying binary: %w", err)
+	}
+
+	// A private scratch build contains only outputs for the selected product.
+	// SwiftPM looks for resource bundles and linked Swift libraries beside it.
+	if scratch != "" {
+		entries, err := os.ReadDir(binDir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasSuffix(name, ".resources") || strings.HasSuffix(name, ".so") {
+				if err := os.Rename(filepath.Join(binDir, name), filepath.Join(payload, name)); err != nil {
+					return fmt.Errorf("staging Swift runtime file %s: %w", name, err)
+				}
+			}
+		}
+	}
+
+	// Write a minimal Dockerfile using the fixed binary name.
+	dockerfile := fmt.Sprintf("FROM swift:%s-slim\nCOPY payload/ /usr/local/bin/\nCMD [\"app\"]\n",
+		swifttoolchain.DefaultVersion)
+	if err := os.WriteFile(filepath.Join(imageDir, "Dockerfile"), []byte(dockerfile), 0o644); err != nil {
+		return fmt.Errorf("writing Dockerfile: %w", err)
+	}
+
+	return nil
 }
 
 // sanitizeDockerImageName produces a valid Docker image reference component
