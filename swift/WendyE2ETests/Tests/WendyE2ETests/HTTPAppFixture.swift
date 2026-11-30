@@ -148,6 +148,7 @@ struct HTTPAppFixture: Sendable {
     }
 
     static func runDirect(
+        managedAfter: CLIAndAgentScenario.Hook? = nil,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line,
@@ -157,7 +158,7 @@ struct HTTPAppFixture: Sendable {
             try await scenario().run(filePath: filePath, function: function, line: line, body)
             return
         }
-        let local = try CLIAndAgentScenario(before: managedAgentVerification())
+        let local = try CLIAndAgentScenario(before: managedAgentVerification(), after: managedAfter)
         try await local.run(
             authenticated: false,
             filePath: filePath,

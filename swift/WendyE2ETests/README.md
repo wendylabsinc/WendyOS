@@ -498,6 +498,10 @@ task PIDs before the edit, after redeployment and after Ctrl-C.
 Select `inspects grouped HTTP services` for JSON and piped plain `device top`
 snapshots across a group stop and restart. This case reads both task PIDs and
 their cgroup v2 counters in the private guest.
+With `WENDY_E2E_SOURCE_BUILD=true` as well, select `isolates attached service readiness`
+for a native two-service build. The fast and group CLI hooks run while the slow
+port is closed. A signed-out MCP exec releases the slow process. The journal,
+HTTP responses, task IDs and attached process-group exit are recorded together.
 
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
