@@ -1625,6 +1625,15 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if err := localoci.ApplyEntitlements(spec, &entCfg, opts); err != nil {
 		return fmt.Errorf("applying entitlements: %w", err)
 	}
+	// The image's USER is resolved here, before the swap, so an image whose
+	// user is not defined leaves the previous version running. It is read from
+	// the image's unpacked files, which a WDY-3799 repair only completes after
+	// the swap; that case resolves it there.
+	if !unpackAfterSwap {
+		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User); err != nil {
+			return err
+		}
+	}
 
 	// DEPRECATION (specs/2026-07-05-network-bridge-default-design.md): warn,
 	// but do not change behavior, when a network entitlement omits "mode" — it
@@ -1974,6 +1983,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			return fmt.Errorf("unpacking image %q: %w", imageName, err)
 		}
 		unpackDuration += time.Since(phaseStarted)
+		if err := c.applyImageUser(ctx, spec, image, imageSpec.Config.User); err != nil {
+			return err
+		}
 	}
 
 	// Start D-Bus proxy if bluetooth entitlement is present. The returned
