@@ -212,6 +212,17 @@ when it has `inference`. Without inference, `store: frames` keeps the own
 frames of a webcam captured as JPEG without encoding; a camera that hands on
 no frames of its own is recorded as video whatever `store` says.
 
+A sensor source (a `ros2` source naming a sensor topic the device publishes
+itself, under `/sensorlink/`) records its readings as they are, in the ROS 2
+bag. Its `capture` block can set `store` too: `data` (the default), `picture`
+or `both`. A picture is a video rendered from the readings, made only where a
+source asks for it: each reading of a grid of temperatures is coloured,
+scaled up and recorded under `cameras/<source>/` like a camera, one frame per
+reading with the reading's time and number in `index.jsonl`. `picture` stores
+it instead of the bag and `both` beside it. A source whose readings are not a
+grid cannot be rendered: `wendy data campaign deploy` warns, and the episode
+keeps its data and says so. `video` and `frames` remain camera values.
+
 A camera source that stores video can also set `preset`, how fast the
 software H.264 encoder works: `ultrafast`, `superfast`, `veryfast`, `faster`,
 `fast` or `medium`, fastest first. A slower preset spends more CPU on each
