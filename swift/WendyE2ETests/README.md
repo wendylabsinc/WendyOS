@@ -59,6 +59,47 @@ bash Scripts/E2ETest.sh \
 
 Repeat `--filter` to pass multiple test filters.
 
+The project-authoring journey has two local POSIX terminal specs: manual
+WendyOS initialization and service-scoped capability editing with discard,
+declined save, and confirmed save. Run just those with:
+
+```bash
+bash Scripts/E2ETest.sh --no-managed-agent --output-dir /path/to/evidence \
+  --filter "runs the interactive project wizard" \
+  --filter "discards then reviews and saves a service capability interactively"
+```
+
+They require a local POSIX CLI and per-test isolation; other transport/isolation
+modes skip before scenario setup. The wizard also requires Python 3.11+ for
+parsed package metadata and checks it before any fixture writes. They use
+isolated per-test homes and scenario-owned setup/cleanup. The editor
+copies the existing two-service Python fixture and verifies manifest bytes,
+service scope, source bytes, file types, and permissions in fresh CLI processes.
+The init flow supplies the target explicitly and chooses the remaining options through
+the real wizard; it uses the manual scaffold without fetching a template catalog.
+Neither spec requires auth, a device, or a running Agent.
+
+The session's capture-only PTY method has no interactive input callback.
+`.github/ci-tests/project-authoring/pty_driver.py` supplies prompt-driven input
+with a 44-by-140 terminal, eight-second prompt bounds, and a forty-second child
+deadline. It retains the scenario environment (including coverage), records the
+actual exit, and terminates/reaps its own child on failure or cancellation.
+It answers the CLI's background-color/cursor queries as they arrive. Completion
+requires the actual exit and generated files, without a final output-banner wait.
+Cleanup terminates the owned process group on every path, escalates to KILL within
+two seconds, and requires both leader reaping and group disappearance. Scenario
+teardown verifies those receipts and removes its unique project tree. Prior sandbox
+config bytes stay in a private backup; recorded state contains only mode/hash metadata.
+Before fixture writes, setup rejects redirected, multiply linked, foreign-owned,
+or shared-writable config paths. Saved manifests must remain regular owned files;
+only their content digest is exempted from the full type/owner/link/mode comparison.
+Manifest observation checks the opened file's type, owner and single link before
+reading any bytes. A rejected path stops the scenario before fresh CLI inspection.
+New fixture config directories/files use 0700/0600, including with a 0002 umask;
+accepted pre-existing config modes are preserved.
+Its process controls run independently of product behavior with
+`python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
+
 The first-app Python scaffold checks (default parsed build settings and optional
 installation) require Python 3.11+ on the CLI machine. They check this prerequisite
 before scaffolding and report how to select a supported `python3` on `PATH`.
@@ -78,6 +119,90 @@ WENDY_E2E_PYTHON_WHEELHOUSE=/path/to/isolated/wheelhouse \
 The spec creates a per-test virtual environment, installs with `--no-index`, and
 runs the installed console script outside the source tree. Without that fixture,
 only this installation spec is skipped; parsed build settings remain covered.
+
+The signed-out MCP quickstart runs with a local managed Linux Agent at a
+loopback address. In a disposable Ubuntu guest, the deployment and diagnosis
+case also uses Docker/Buildx, containerd, and the default Agent port 50051.
+The test owns the HTTP app, image tags and builder it creates. Run both cases
+with the existing source-build fixture enabled:
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh --managed-agent --coverage \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel \
+  --filter "validates a project on a signed-out loopback connection" \
+  --filter "deploys and diagnoses a running app over MCP"
+```
+
+On the same fixture, select `--filter "diagnoses and recovers one app while its peer stays running"`
+to exercise two owned HTTP apps. This scenario checks bounded exec output and
+the identity of a timed-out process before restarting the target. It observes
+both HTTP process identities across restart, stop and recovery.
+
+To replay the connected Linux compatibility regression on a managed Ubuntu
+Agent, add `WENDY_E2E_KNOWN_MCP_DEFECTS=1` and select
+`--filter "accepts a Linux project on the connected Linux Agent"`. The case
+expects the valid Linux Dockerfile project to pass the device check.
+[WDY-4442 — MCP project_validate rejects Linux projects on Ubuntu Agents](https://linear.app/wendylabsinc/issue/WDY-4442/mcp-project-validate-rejects-linux-projects-on-ubuntu-agents).
+
+The default deployment case verifies HTTP readiness, inventory, command output,
+exit status and app inspection. Log collection has a separate known-defect case.
+On a healthy app with retained records, the default ten-second collection can
+return `TIMEOUT`. Reliable collection and severity filtering remain unverified.
+To replay both original log expectations in one scenario, run:
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true WENDY_E2E_KNOWN_MCP_DEFECTS=1 \
+  bash Scripts/E2ETest.sh --managed-agent --coverage \
+    --device-address 127.0.0.1:50051 --isolation per-test --no-parallel \
+    --filter "collects and filters logs from a running app over MCP"
+```
+
+The replay expects the fresh INFO stdout marker in the default result and the
+matching ERROR stderr marker in the error-filtered result. A tool error fails
+the scenario on that call. [WDY-4443 — MCP log collection intermittently fails at its ten-second limit](https://linear.app/wendylabsinc/issue/WDY-4443/mcp-log-collection-intermittently-fails-at-its-ten-second-limit).
+
+### Record and download device-local telemetry
+
+The `wendy data record` and `wendy data download` suites run automatically with
+a sequential, per-test local Linux CLI and a wrapper-managed Linux Agent at
+an explicit IPv4 loopback address. The wrapper gives the Agent a private
+episode store beneath the attempt directory. The tests require an empty
+inventory, record only the built-in telemetry source, and delete their own
+episode ID. The download spec checks the sealed manifest, payload sizes and
+SHA-256, preserves a completed copy and resumes a staged telemetry prefix.
+Use `--managed-agent --device-address 127.0.0.1:50051 --filter "a telemetry episode"`
+with `E2ETest.sh` to select both cases on the Ubuntu runner.
+
+The two `offline telemetry campaign` cases use the same managed store. They
+deploy a telemetry plan with manual upload and `--skip-cloud-registration`,
+disarm it, and redeploy an edited trigger. One verifies that the plan stays off.
+The other arms the revised plan, triggers it manually and waits for the Agent
+to seal its ten-second recording. It removes the plan, downloads the preserved
+episode, and checks the campaign revision, trigger, health samples and payload
+checksums. Campaign episodes also include the built-in application-record
+source. Select both cases with `--filter "offline telemetry campaign"`.
+
+### Export durable records from an entitled app
+
+In the private Ubuntu container runtime described under the managed HTTP app
+specs, set `WENDY_E2E_APPLICATION_RECORDING=true` and select
+`--filter 'exports and reclaims a durable application recording'` with
+`--managed-agent --device-address 127.0.0.1:50051 --isolation per-test --no-parallel`.
+The guest needs Go, Docker Buildx and containerd. The fixture builds a small app
+from the checkout's generated recording types and the WendyRecording example's
+`samples` entitlement. The app sends synthetic temperature batches through its
+injected stream socket. The operator checks retained IDs, exact retry and
+conflicting-content acknowledgements, CRC32C frames, sample bytes and timing,
+and exports a later record after removing the app. The attempt keeps its
+operator files and sender receipts in `recording-exports/<app-id>/`.
+
+With the same runtime and opt-in, select
+`--filter 'correlates application records before the trigger and during the episode drain'`.
+The app sends a batch before a manual campaign trigger and a second after the
+episode reports `draining`. The operator downloads the sealed episode and checks
+both batches against their sender receipts, the application source count, and
+the manifest’s pre-trigger and post-capture timestamps. The attempt retains the
+download and the synthetic journal segments alongside the receipts.
 
 ### Collect Go source coverage
 
@@ -321,6 +446,48 @@ WENDY_E2E_LEGACY_INTEGRATION=true WENDY_E2E_MANAGED_HTTP_APP=true \
     --filter 'python-resources' --filter 'python-multiservice-resources'
 ```
 
+### Build and redeploy the tutorial's first Python app
+
+Use an exclusive Linux guest with a local Docker daemon, the Buildx plugin,
+containerd (default socket and namespace), runc, Python 3, curl and iproute2.
+The runner and the managed Agent need permission to create containers and
+inspect their processes in the guest. Start with an empty private HOME and use
+the wrapper's synthetic credentials. The guest needs access to the public
+Wendy template catalog, Docker Hub, GHCR and the Python package index.
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh \
+  --output-dir ../Build/e2e --managed-agent --device-address 127.0.0.1:50051 \
+  --isolation per-test --no-parallel --coverage --test-timeout 1200 \
+  --filter "wendy run../.builds, deploys, and starts the current project"
+```
+
+The case initializes `python/simple-api` from the templates repository's
+`main` branch and records the generated source, manifest and Dockerfile hashes.
+It builds and runs two uniquely named apps. Redeploying the primary app after
+editing its source must change the HTTP response and replace its process.
+The peer must keep its original response and process. The fixture removes the
+owned apps, images, Buildx builder and local build cache, and checks the final
+inventory against the original one.
+
+### Build a selected Stagefile service
+
+Use the isolated Linux Docker runtime described above. Set
+`WENDY_E2E_STAGEFILE_DOCKER_ROOT` to that daemon’s expected absolute
+`--data-root` path. Run the wrapper serially with per-test isolation and filter
+`wendy build../.builds the project in the current directory`. The check requires
+a private mount namespace and verifies the Docker root before acquiring any
+fixture resources. The comparable Ubuntu coverage run uses the managed Agent
+on loopback port 50051.
+
+The case copies the locked `Examples/IsolatedServices` project, adds one
+independent service and builds with its own Docker Buildx builder. Selecting
+`worker` produces the worker and API tags. Building the full project also
+produces the independent tag. Each inspection reads the actual image
+entrypoint and packaged source. The scenario after hook removes its own tags,
+inspection containers, builder, cache volume and temporary project and verifies
+that pre-existing image tags still point to the original image IDs.
+
 ### Run the HTTP app lifecycle specs
 
 For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct
@@ -334,6 +501,20 @@ directory. The fixture verifies that the Agent has written to an open log segmen
 before exercising stored replay.
 The CLI selects `127.0.0.1:50051`; the service responds on its own port at
 `127.0.0.1`. A URL advertised by the guest is verified against its local interfaces.
+Before writing an app manifest, the managed fixture selects an unprivileged
+port outside the guest's `ip_local_port_range` and probes wildcard TCP
+bindability. The recording includes the selected port and observed kernel
+range. The same selection applies to the second service in paired projects.
+Select `watches one Compose service change` to exercise a detached watcher.
+This case uses two HTTP ports and the private runtime's `ctr` to check service
+task PIDs before the edit, after redeployment and after Ctrl-C.
+Select `inspects grouped HTTP services` for JSON and piped plain `device top`
+snapshots across a group stop and restart. This case reads both task PIDs and
+their cgroup v2 counters in the private guest.
+With `WENDY_E2E_SOURCE_BUILD=true` as well, select `isolates attached service readiness`
+for a native two-service build. The fast and group CLI hooks run while the slow
+port is closed. A signed-out MCP exec releases the slow process. The journal,
+HTTP responses, task IDs and attached process-group exit are recorded together.
 
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
