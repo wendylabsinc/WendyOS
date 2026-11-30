@@ -416,6 +416,27 @@ locally built CLI and run `test_lan_no_cloud.py` with Python's unittest runner.
 It uses only synthetic credentials, an unreachable loopback Agent, and a local
 Cloud contact counter, including an unset-guard positive control.
 
+### Headless chat with local Ollama
+
+The two `wendy chat` cases exercise separate real CPU generations. One compares
+streamed text and usage to the model's HTTP/SSE response. The other sends SIGINT
+to the running Wendy process after its first nonblank text and checks partial
+usage, connection closure and the terminal cancellation event.
+
+For a focused run in the isolated Ubuntu ARM64 coverage guest, set
+`WENDY_E2E_LOCAL_CHAT=true` and `WENDY_E2E_LOCAL_CHAT_PAYLOAD` to the absolute
+path of the reviewed CPU archive (SHA-256
+`b939da40455b5a12d33edb899fc964e287fe7bf655bd85867af7a16c192ea0f1`). It
+contains Ollama 0.40.13 and Qwen2.5:0.5b. The local root-operated test supervisor
+needs systemd, unshare, tcpdump with immediate delivery, iproute2, Python 3.12
+and the managed CLI on PATH. Run the two cases sequentially with per-test
+isolation. Each service has four CPUs, an 8 GiB memory cap and a 540-second
+lifetime. Each CLI turn has 180 seconds. The unprivileged model and CLI have
+separate PID/mount namespaces and chroots, and share only the private loopback
+network. The harness retains raw PCAP, NDJSON, process exits and signals in each
+case's recording directory. Coverage mode exports the CLI's actual native files
+into that case's standard collector interval.
+
 ## Test environment
 
 `Scripts/E2ETest.sh` is the preferred runner. It:
