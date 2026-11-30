@@ -12,9 +12,9 @@ struct `'wendy device apps start'` {
      process instance while retaining the same app identity and payload version.
      Resource snapshots show the same app running, stopped, and running again.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `restarts a prebuilt HTTP app as a new responding process`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let original = try await app.response(cli)
                 try await requireSnapshot(cli, app: app, state: "running")
@@ -54,9 +54,9 @@ struct `'wendy device apps start'` {
      without inventing success or changing the inventory of deployed apps.
      The diagnostic identifies the requested app so the caller can correct it.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `rejects a missing application and preserves deployed app state`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
                 try await cli.sh("\(app.command) device apps start \(app.app) --detach") { result in
                     #expect(result.status.isFailure)

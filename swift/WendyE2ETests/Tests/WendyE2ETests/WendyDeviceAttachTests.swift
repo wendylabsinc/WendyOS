@@ -9,10 +9,10 @@ struct `'wendy device attach'` {
      A per-run override changes just its key. Deploying the same manifest again
      without the flag restores the default in both the command and the service.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `inspects effective app settings across a per-run override and its removal`() async throws
     {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withProject(
                 cli: cli,
                 imageMayBeImported: false,
@@ -44,9 +44,9 @@ struct `'wendy device attach'` {
      A failing command prints its output and reports its remote exit code.
      The HTTP service in the same app continues to answer from the same process.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `reports a failed attached command while the original app keeps serving`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let before = try await app.response(cli, retryStartup: false)
                 let marker = "diagnostic-" + UUID().uuidString.lowercased()

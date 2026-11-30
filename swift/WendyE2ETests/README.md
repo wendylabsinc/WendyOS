@@ -47,6 +47,37 @@ swift test --filter WendyE2ETests
 
 ## Common workflows
 
+The direct Stagefile LLB journey is opt-in through
+`WENDY_E2E_LLB_DOCKER_ROOT=/absolute/private/docker-root`. It requires a local
+Linux CLI, per-test isolation, serial execution and a separate mount namespace
+with a private Docker daemon at its standard socket. The fixture verifies the
+daemon root before resource mutation and uses private Docker/Buildx configuration.
+Preload the exact Python base from `Examples/IsolatedServices/api/build.stagefile.lock.yaml`
+and the BuildKit digest in `.github/ci-tests/stagefile-llb/fixture.py`.
+Select only `builds and rebuilds a locked Stagefile through direct LLB`.
+It builds a standalone copy, checks the loaded ARM64 image and exact source,
+serves its real HTTP API, edits/rebuilds, and checks the new payload while the
+first image and an independent sentinel keep serving. Stagefile, lock and manifest stay
+unchanged; teardown removes only its containers, tags, builder and volume.
+Container HTTP probes use loopback inside `--network none`; no host ports,
+auth or target Agent are required. A managed instrumented Agent may still be
+started by the normal runner to retain the canonical coverage scope.
+Without the opt-in or on another platform these specs skip before setup.
+Offline fixture controls: `python3 ../.github/ci-tests/stagefile-llb/fixture_test.py`
+from `swift/`. Runtime packet preparation and actual Linux execution are separate.
+
+The local Docker-target journey reuses that same private daemon opt-in and
+pinned Python base (no additional supervisor or BuildKit container is created).
+Select only `runs and replaces a finite app on the local Docker target`.
+It executes `wendy run --device docker` twice, checking exact application output
+on each stream, clean finite exit, built image/source and container identities,
+replacement, unchanged project inputs and an unrelated live HTTP sentinel.
+Only natural completion is asserted; provider Ctrl-C/SIGTERM can leave apps running.
+The normal scenario after hook removes only the fixture's containers, images,
+project and private configuration. Offline controls:
+`python3 ../.github/ci-tests/docker-target/docker_target_test.py` from `swift/`.
+Compose remains a separate prerequisite-dependent case; this spec needs no plugin.
+
 ### Run a single test or suite
 
 From `swift/`:
@@ -58,6 +89,47 @@ bash Scripts/E2ETest.sh \
 ```
 
 Repeat `--filter` to pass multiple test filters.
+
+The project-authoring journey has two local POSIX terminal specs: manual
+WendyOS initialization and service-scoped capability editing with discard,
+declined save, and confirmed save. Run just those with:
+
+```bash
+bash Scripts/E2ETest.sh --no-managed-agent --output-dir /path/to/evidence \
+  --filter "runs the interactive project wizard" \
+  --filter "discards then reviews and saves a service capability interactively"
+```
+
+They require a local POSIX CLI and per-test isolation; other transport/isolation
+modes skip before scenario setup. The wizard also requires Python 3.11+ for
+parsed package metadata and checks it before any fixture writes. They use
+isolated per-test homes and scenario-owned setup/cleanup. The editor
+copies the existing two-service Python fixture and verifies manifest bytes,
+service scope, source bytes, file types, and permissions in fresh CLI processes.
+The init flow supplies the target explicitly and chooses the remaining options through
+the real wizard; it uses the manual scaffold without fetching a template catalog.
+Neither spec requires auth, a device, or a running Agent.
+
+The session's capture-only PTY method has no interactive input callback.
+`.github/ci-tests/project-authoring/pty_driver.py` supplies prompt-driven input
+with a 44-by-140 terminal, eight-second prompt bounds, and a forty-second child
+deadline. It retains the scenario environment (including coverage), records the
+actual exit, and terminates/reaps its own child on failure or cancellation.
+It answers the CLI's background-color/cursor queries as they arrive. Completion
+requires the actual exit and generated files, without a final output-banner wait.
+Cleanup terminates the owned process group on every path, escalates to KILL within
+two seconds, and requires both leader reaping and group disappearance. Scenario
+teardown verifies those receipts and removes its unique project tree. Prior sandbox
+config bytes stay in a private backup; recorded state contains only mode/hash metadata.
+Before fixture writes, setup rejects redirected, multiply linked, foreign-owned,
+or shared-writable config paths. Saved manifests must remain regular owned files;
+only their content digest is exempted from the full type/owner/link/mode comparison.
+Manifest observation checks the opened file's type, owner and single link before
+reading any bytes. A rejected path stops the scenario before fresh CLI inspection.
+New fixture config directories/files use 0700/0600, including with a 0002 umask;
+accepted pre-existing config modes are preserved.
+Its process controls run independently of product behavior with
+`python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
 
 The first-app Python scaffold checks (default parsed build settings and optional
 installation) require Python 3.11+ on the CLI machine. They check this prerequisite
@@ -78,6 +150,113 @@ WENDY_E2E_PYTHON_WHEELHOUSE=/path/to/isolated/wheelhouse \
 The spec creates a per-test virtual environment, installs with `--no-index`, and
 runs the installed console script outside the source tree. Without that fixture,
 only this installation spec is skipped; parsed build settings remain covered.
+
+The signed-out MCP quickstart runs with a local managed Linux Agent at a
+loopback address. In a disposable Ubuntu guest, the deployment and diagnosis
+case also uses Docker/Buildx, containerd, and the default Agent port 50051.
+The test owns the HTTP app, image tags and builder it creates. Run both cases
+with the existing source-build fixture enabled:
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh --managed-agent --coverage \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel \
+  --filter "validates a project on a signed-out loopback connection" \
+  --filter "deploys and diagnoses a running app over MCP"
+```
+
+On the same fixture, select `--filter "diagnoses and recovers one app while its peer stays running"`
+to exercise two owned HTTP apps. This scenario checks bounded exec output and
+the identity of a timed-out process before restarting the target. It observes
+both HTTP process identities across restart, stop and recovery.
+
+To replay the connected Linux compatibility regression on a managed Ubuntu
+Agent, add `WENDY_E2E_KNOWN_MCP_DEFECTS=1` and select
+`--filter "accepts a Linux project on the connected Linux Agent"`. The case
+expects the valid Linux Dockerfile project to pass the device check.
+[WDY-4442 — MCP project_validate rejects Linux projects on Ubuntu Agents](https://linear.app/wendylabsinc/issue/WDY-4442/mcp-project-validate-rejects-linux-projects-on-ubuntu-agents).
+
+The default deployment case verifies HTTP readiness, inventory, command output,
+exit status and app inspection. Log collection has a separate known-defect case.
+On a healthy app with retained records, the default ten-second collection can
+return `TIMEOUT`. Reliable collection and severity filtering remain unverified.
+To replay both original log expectations in one scenario, run:
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true WENDY_E2E_KNOWN_MCP_DEFECTS=1 \
+  bash Scripts/E2ETest.sh --managed-agent --coverage \
+    --device-address 127.0.0.1:50051 --isolation per-test --no-parallel \
+    --filter "collects and filters logs from a running app over MCP"
+```
+
+The replay expects the fresh INFO stdout marker in the default result and the
+matching ERROR stderr marker in the error-filtered result. A tool error fails
+the scenario on that call. [WDY-4443 — MCP log collection intermittently fails at its ten-second limit](https://linear.app/wendylabsinc/issue/WDY-4443/mcp-log-collection-intermittently-fails-at-its-ten-second-limit).
+
+### Record and download device-local telemetry
+
+The `wendy data record` and `wendy data download` suites run automatically with
+a sequential, per-test local Linux CLI and a wrapper-managed Linux Agent at
+an explicit IPv4 loopback address. The wrapper gives the Agent a private
+episode store beneath the attempt directory. The tests require an empty
+inventory, record only the built-in telemetry source, and delete their own
+episode ID. The download spec checks the sealed manifest, payload sizes and
+SHA-256, preserves a completed copy and resumes a staged telemetry prefix.
+Use `--managed-agent --device-address 127.0.0.1:50051 --filter "a telemetry episode"`
+with `E2ETest.sh` to select both cases on the Ubuntu runner.
+
+The two `offline telemetry campaign` cases use the same managed store. They
+deploy a telemetry plan with manual upload and `--skip-cloud-registration`,
+disarm it, and redeploy an edited trigger. One verifies that the plan stays off.
+The other arms the revised plan, triggers it manually and waits for the Agent
+to seal its ten-second recording. It removes the plan, downloads the preserved
+episode, and checks the campaign revision, trigger, health samples and payload
+checksums. Campaign episodes also include the built-in application-record
+source. Select both cases with `--filter "offline telemetry campaign"`.
+
+### Record and reopen the virtual camera
+
+On the qualified Ubuntu media guest, select `records and reopens a camera with distinct verified episode frames`
+with `WENDY_E2E_CAMERA_EPISODES=1`, sequential per-test isolation, a managed Agent and
+`--device-address 127.0.0.1:50051`. The camera owner provisions and restores the
+loopback module. The scenario uses the pinned phase feeder, observes raw pixels
+between captures, then decodes both episode downloads. The attempt's
+`e2e-camera-<UUID>/` directory retains command exits, holder identities, raw
+frame hashes, downloads, verification results and the cleanup receipt.
+
+### Export durable records from an entitled app
+
+In the private Ubuntu container runtime described under the managed HTTP app
+specs, set `WENDY_E2E_APPLICATION_RECORDING=true` and select
+`--filter 'exports and reclaims a durable application recording'` with
+`--managed-agent --device-address 127.0.0.1:50051 --isolation per-test --no-parallel`.
+The guest needs Go, Docker Buildx and containerd. The fixture builds a small app
+from the checkout's generated recording types and the WendyRecording example's
+`samples` entitlement. The app sends synthetic temperature batches through its
+injected stream socket. The operator checks retained IDs, exact retry and
+conflicting-content acknowledgements, CRC32C frames, sample bytes and timing,
+and exports a later record after removing the app. The attempt keeps its
+operator files and sender receipts in `recording-exports/<app-id>/`.
+
+With the same runtime and opt-in, select
+`--filter 'correlates application records before the trigger and during the episode drain'`.
+The app sends a batch before a manual campaign trigger and a second after the
+episode reports `draining`. The operator downloads the sealed episode and checks
+both batches against their sender receipts, the application source count, and
+the manifest’s pre-trigger and post-capture timestamps. The attempt retains the
+download and the synthetic journal segments alongside the receipts.
+
+### Local virtual camera
+
+The camera-view stdout scenario uses the local managed Agent and an exclusively
+owned v4l2loopback 0.15.4 camera on the qualified Ubuntu ARM64 guest. Set
+`WENDY_E2E_V4L2_OWNER` to the absolute path of the fixture owner's mode-0600
+`camera-owner.json` inside its root-owned mode-0700 directory. The fixture
+provides the current boot ID, module digest, unique card label and device number
+for `/dev/video63`, plus GStreamer with OpenH264 and the H.264 parser. The
+scenario verifies the journal, feeds known YUYV frames and observes the same
+producer while raw viewers join, cancel and reopen alongside an encoded viewer.
+Run sequentially with per-test isolation. Without the owner setting the case
+is skipped.
 
 ### Collect Go source coverage
 
@@ -119,6 +298,15 @@ the remaining suite; the durable active receipt permits best-effort Agent export
 but interrupted/unexecuted work is explicitly incomplete, never inferred passed.
 Suite capture completeness is retained in the existing `coverage/source.json`;
 no separate runner or test-list/XML assembly is used.
+
+The focused Ubuntu Agent restart spec sets `WENDY_E2E_AGENT_LIFECYCLE=true`.
+With its exact filter and the normal sequential covered managed build, the test
+starts two Agents in succession against its private store and loopback endpoint.
+The scenario registers each child before exec and keeps its normal-exit counters
+in the test directory. Both process receipts include the observed executable hash,
+PID, start ticks and reaped exit. Collection and aggregation require the passing
+case and reconcile both lifetimes with all CLI starts and native counters. A
+failed or interrupted restart contributes no lifecycle profile.
 
 Native files use `observations/<suite>/<test>/coverage/go/`. CI packages these
 paths, plus startup native evidence, losslessly in `coverage/go-native.tar.gz`.
@@ -174,6 +362,16 @@ denominator. The run's `coverage/summary.json` saves totals and scope;
 `coverage/coverage.out` is its one overall profile. Generated Go files and test-only
 hooks are excluded by file from derived handwritten-source totals. Native data
 remains lossless. Non-Go and unlinked source are outside the overall build scope.
+
+A CLI-only attempt can contribute to the run-level CLI+Agent total when both
+use the same revision, source identity, atomic counter mode and Go build information
+for the covered CLI. Each attempt records the SHA-256 of its own executable.
+Separate checkout paths can change those bytes in an untrimmed build. The build
+comparison ignores only the local executable path printed by `go version -m`.
+The reference is an actual passing CLI+Agent profile. Its CLI package, file and
+weighted block subset must match the CLI-only build. Each attempt supplies its
+own validated passing intervals. A failed interval contributes zero to this
+union and its recorded error remains in the report.
 
 Aggregation compacts each input attempt in place: binaries (after recording
 hashes/settings) and reproducible per-test profiles are omitted, while native
@@ -305,7 +503,226 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
     --filter "legacy integration tests"
 ```
 
+The two Python resource cases also run on the private managed Linux fixture
+described below. The CLI host needs Python 3. Both cases run attached with restart
+disabled and use the verdicts printed by the copied CI programs. A physical
+device selector must resolve on the CLI host to external addresses. The single
+app must also report exit code zero and termination reason `exited`. On the
+managed route, both service containers must carry their own clean exit labels.
+The managed fixture also checks the private Docker socket and the CPU, memory and PID
+controllers, then verifies cleanup of the unique app, images and builder.
+
+```bash
+WENDY_E2E_LEGACY_INTEGRATION=true WENDY_E2E_MANAGED_HTTP_APP=true \
+  bash Scripts/E2ETest.sh --output-dir ../Build/e2e --managed-agent --coverage --no-parallel \
+    --device-address 127.0.0.1:50051 --isolation per-test \
+    --filter 'python-resources' --filter 'python-multiservice-resources'
+```
+
+### Build and redeploy the tutorial's first Python app
+
+Use an exclusive Linux guest with a local Docker daemon, the Buildx plugin,
+containerd (default socket and namespace), runc, Python 3, curl and iproute2.
+The runner and the managed Agent need permission to create containers and
+inspect their processes in the guest. Start with an empty private HOME and use
+the wrapper's synthetic credentials. The guest needs access to the public
+Wendy template catalog, Docker Hub, GHCR and the Python package index.
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh \
+  --output-dir ../Build/e2e --managed-agent --device-address 127.0.0.1:50051 \
+  --isolation per-test --no-parallel --coverage --test-timeout 1200 \
+  --filter "wendy run../.builds, deploys, and starts the current project"
+```
+
+The case initializes `python/simple-api` from the templates repository's
+`main` branch and records the generated source, manifest and Dockerfile hashes.
+It builds and runs two uniquely named apps. Redeploying the primary app after
+editing its source must change the HTTP response and replace its process.
+The peer must keep its original response and process. The fixture removes the
+owned apps, images, Buildx builder and local build cache, and checks the final
+inventory against the original one.
+
+### Build a selected Stagefile service
+
+Use the isolated Linux Docker runtime described above. Set
+`WENDY_E2E_STAGEFILE_DOCKER_ROOT` to that daemon’s expected absolute
+`--data-root` path. Run the wrapper serially with per-test isolation and filter
+`wendy build../.builds the project in the current directory`. The check requires
+a private mount namespace and verifies the Docker root before acquiring any
+fixture resources. The comparable Ubuntu coverage run uses the managed Agent
+on loopback port 50051.
+
+The case copies the locked `Examples/IsolatedServices` project, adds one
+independent service and builds with its own Docker Buildx builder. Selecting
+`worker` produces the worker and API tags. Building the full project also
+produces the independent tag. Each inspection reads the actual image
+entrypoint and packaged source. The scenario after hook removes its own tags,
+inspection containers, builder, cache volume and temporary project and verifies
+that pre-existing image tags still point to the original image IDs.
+
+### Run the generic simulator lifecycle
+
+On an exclusive ARM64 Ubuntu host, stage the released vm-arm64 0.21.0
+`.wic.zst` (SHA-256 `f4237e58fbded13f661d9c053680ef3622fc0525a7f9fb76df13bb9354e3d762`).
+The ordinary test user needs QEMU, 64 MiB AAVMF firmware, 6 GiB available RAM,
+10 GiB free under `/tmp`, and free non-ephemeral loopback ports 25151–25152.
+Image creation reads the public release manifests. QEMU uses user networking
+and may forward the registry on port 5000. The two boots and shutdowns can
+take several minutes each with software emulation.
+
+```sh
+WENDY_E2E_SIMULATOR=true WENDY_E2E_SIMULATOR_IMAGE=/absolute/path/to/image.wic.zst \
+  bash Scripts/E2ETest.sh --no-managed-agent --coverage --no-parallel \
+    --isolation per-test --test-timeout 1320 --filter 'restarts and removes a released generic simulator'
+```
+
+The scenario verifies both booted Agents by name, using a fresh private VM
+store for the case. Coverage comes from the outer CLI. The guest runs the
+Agent shipped in the image. With `--managed-agent --coverage`, the scenario
+also verifies the wrapper's local Agent process and listener before setup.
+Both device-info calls still select the named simulator. Only the outer CLI
+and the wrapper's private Agent contribute native counters.
+
+### Follow the ROS 2 talker/listener example
+
+In a private Ubuntu ARM64 guest with local Docker/Buildx and containerd, select
+the graph journey with the command below. It builds both locked Humble Stagefiles
+from `Examples/ROS2` and installs their ROS packages. Warm the private Docker
+cache with `moby/buildkit:buildx-stable-1` before the run. Use the private
+mount namespace and managed Agent configuration described below for HTTP apps.
+Allow at least 12 GiB free for the build and the coverage attempt.
+
+```bash
+WENDY_E2E_MANAGED_ROS2=true bash Scripts/E2ETest.sh --output-dir ../Build/e2e --managed-agent \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel --coverage \
+  --filter 'traces chatter from a talker'
+```
+
+The test follows `/chatter` across graph discovery, bounded echo and stored
+service logs. A passive participant in the original domain observes both nodes
+before and after app removal.
+
+For the separate device-scoped bus journey, also set `WENDY_E2E_ROS2_DEVICE_BUS=true`
+and select `--filter 'follows host-network chatter'`. It uses a separate two-service
+manifest with an explicit host entitlement and the example's locked Stagefiles.
+Run the test, managed Agent and private containerd in one new guest network
+namespace with only loopback up. Supply the build dependencies through the owned
+Docker builder. The scenario verifies that runtime boundary before deployment.
+It checks DDS domain isolation, the talker's clock parameter, actual listener
+receipt and both nodes' departure after removal.
+
+### Run the app network isolation specs
+
+`WENDY_E2E_NETWORK_APP=true` enables two serial `wendy run` cases on a private
+managed Linux ARM64 runtime at `127.0.0.1:50051`. The API/worker case checks
+service-name HTTP delivery before and after restart. The single-service case
+checks loopback connectivity in explicit `none` and `host` modes.
+
+Preload the HTTP fixture's digest-pinned Python image in the private containerd
+store. Launch the wrapper inside a separate PID, mount and network namespace
+with private state and only loopback up. The PID namespace's init process
+retains the guest procfs and mount view for ownership checks. Use per-test
+isolation, `--managed-agent`, and `--no-parallel`. Preflight checks containment
+before Agent startup. The recorder captures the live tasks, addresses, peer
+responses and cleanup. The CNI subprocess environment omits `GOCOVERDIR`, so
+child-only bridge and IPAM execution supplies no native coverage counters.
+
+### Redeploy the Stagefile tutorial after a source edit
+
+Run the following `wendy run` cases with `WENDY_E2E_NATIVE_LAYER_DOCKER_ROOT`
+set to the isolated guest daemon’s exact Docker data root. Use a local Linux
+ARM64 CLI and managed Agent, serial per-test isolation, and the loopback Agent
+at `127.0.0.1:50051`. The controller needs Docker/Buildx and public registry,
+Python package and template access. Start its private containerd process with
+umask 0022 inside the 0700 workspace. The example uses guest port 8000.
+
+Each recipe-rebuild scenario deploys a unique copy of
+`Examples/StagefileGettingStarted`, edits its HTTP message, then adds the
+tutorial’s Stagefile environment setting.
+The first deployment must establish an eligible native OCI layout. A missing
+warm layout is reported as a fixture prerequisite failure. The case verifies
+the native diagnostic, retained dependency layers, changed source and image
+identity, actual HTTP and health responses, and a normal rebuild for the
+recipe edit. An independently deployed peer keeps serving its original
+response. Teardown owns both app names, their project directories and the
+private cache, tags and builders.
+
+The original selector, `redeploys a source edit using the warm Stagefile app layer`,
+also checks that the deployed image preserves the tutorial’s healthcheck and
+that the listening process runs as UID 65532. Both expectations can report on
+the same deployment. The strict case currently fails on the managed Linux Agent.
+[WDY-4447 Native image assembly drops Stagefile healthcheck metadata](https://linear.app/wendylabsinc/issue/WDY-4447/native-image-assembly-drops-stagefile-healthcheck-metadata) ·
+[WDY-4448 Agent ignores image USER and starts the non-root Stagefile example as root](https://linear.app/wendylabsinc/issue/WDY-4448/agent-ignores-image-user-and-starts-the-non-root-stagefile-example-as)
+
+Select `reuses dependency layers for source edits and rebuilds after a Stagefile edit`
+to exercise cache reuse and invalidation independently. This case reads the
+packaged app directly from the deployed image layer, the listener’s filesystem,
+and the HTTP endpoint. It compares the complete observed runtime configuration
+on each side across the source edit. The final deployed configuration may add
+only the declared lesson revision.
+
+Select `serves the edited Stagefile tutorial from a warm source redeployment`
+for the [tutorial’s source-edit workflow](../../Examples/StagefileGettingStarted/README.md).
+It verifies the initial and edited HTTP responses, health, listener identity and
+packaged source. The dependency layers, recipe and lockfile stay fixed while
+the application layer, manifest and serving process change. A second app keeps
+its original process and response through both deployments.
+
 ### Run the HTTP app lifecycle specs
+
+For a private Linux guest, `WENDY_E2E_MANAGED_HTTP_APP=true` enables the direct
+prebuilt app scenarios, including log replay, stop/start snapshots and a volume
+record surviving replacement. Run the Bash wrapper serially in the guest's
+private mount namespace with private containerd, writable `/etc`, `/var` and
+`/run`, and a fresh HOME. The fixture checks the wrapper's child process, its
+listening socket and configuration, and the runtime namespace before app operations.
+The wrapper gives the Agent a fresh telemetry store under its private config
+directory. The fixture verifies that the Agent has written to an open log segment
+before exercising stored replay.
+The CLI selects `127.0.0.1:50051`; the service responds on its own port at
+`127.0.0.1`. A URL advertised by the guest is verified against its local interfaces.
+Before writing an app manifest, the managed fixture selects an unprivileged
+port outside the guest's `ip_local_port_range` and probes wildcard TCP
+bindability. The recording includes the selected port and observed kernel
+range. The same selection applies to the second service in paired projects.
+Select `watches one Compose service change` to exercise a detached watcher.
+This case uses two HTTP ports and the private runtime's `ctr` to check service
+task PIDs before the edit, after redeployment and after Ctrl-C.
+Select `inspects grouped HTTP services` for JSON and piped plain `device top`
+snapshots across a group stop and restart. This case reads both task PIDs and
+their cgroup v2 counters in the private guest.
+With `WENDY_E2E_SOURCE_BUILD=true` as well, select `isolates attached service readiness`
+for a native two-service build. The fast and group CLI hooks run while the slow
+port is closed. A signed-out MCP exec releases the slow process. The journal,
+HTTP responses, task IDs and attached process-group exit are recorded together.
+With the same opt-ins, select `redeploys both Compose services with the last build argument`.
+Two Dockerfile services expose their baked release bytes and a third HTTP app
+stays live through both deployments. The recording includes CLI arguments, input
+hashes, task identities, service responses and containerd image digests.
+
+With the same managed HTTP and source-build flags, select `diagnoses a serving project`
+in the `wendy doctor` suite. It checks a prebuilt Compose project against the
+private Docker socket and the explicitly selected Agent. The case exercises
+manifest repair, a disconnected Docker socket, a held unreachable endpoint and
+a diagnostic deadline, then checks that the original app still serves.
+
+For the local device dashboard journey, also set `WENDY_E2E_DASHBOARD_PYTHON`
+to the absolute Python executable in a guest virtual environment with
+`pyte==0.8.2` and `wcwidth==0.2.13`. Select the local dashboard suite's
+`shows a live device dashboard` case. It uses a real PTY, a single-container
+HTTP app for the Agent's CPU and memory sampler, and a second prebuilt HTTP
+app. Both CLI processes inherit the scenario's normal coverage environment.
+
+The same Python and managed HTTP opt-ins enable `diagnoses and restarts a service group in interactive top`.
+It uses the prebuilt two-service project and a peer. The PTY transcript records
+the host refresh, selected ports and logs, and the service-row stop and restart.
+
+```bash
+WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel --coverage \
+  --filter 'restarts a prebuilt HTTP app' --filter 'keeps persisted data across app restart'
+```
 
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures
 from `.github/ci-tests/http-app-loop`. Select an explicit WendyOS device and
@@ -415,6 +832,38 @@ For the offline no-Cloud contact control, point `WENDY_E2E_CONTROL_CLI` at a
 locally built CLI and run `test_lan_no_cloud.py` with Python's unittest runner.
 It uses only synthetic credentials, an unreachable loopback Agent, and a local
 Cloud contact counter, including an unset-guard positive control.
+
+### Chat with local Ollama
+
+The two headless `wendy chat` cases exercise separate real CPU generations. One compares
+streamed text and usage to the model's HTTP/SSE response. The other sends SIGINT
+to the running Wendy process after its first nonblank text and checks partial
+usage, connection closure and the terminal cancellation event.
+
+For a focused run in the isolated Ubuntu ARM64 coverage guest, set
+`WENDY_E2E_LOCAL_CHAT=true` and `WENDY_E2E_LOCAL_CHAT_PAYLOAD` to the absolute
+path of the reviewed CPU archive (SHA-256
+`b939da40455b5a12d33edb899fc964e287fe7bf655bd85867af7a16c192ea0f1`). It
+contains Ollama 0.40.13 and Qwen2.5:0.5b. The local root-operated test supervisor
+needs systemd, unshare, tcpdump with immediate delivery, iproute2, Python 3.12
+and the managed CLI on PATH. Run the two cases sequentially with per-test
+isolation. Each service has four CPUs, an 8 GiB memory cap and a 540-second
+lifetime. Each CLI turn has 180 seconds. The unprivileged model and CLI have
+separate PID/mount namespaces and chroots, and share only the private loopback
+network. The harness retains raw PCAP, NDJSON, process exits and signals in each
+case's recording directory. Coverage mode exports the CLI's actual native files
+into that case's standard collector interval.
+
+The interactive case additionally requires `WENDY_E2E_LOCAL_CHAT_INTERACTIVE=true`
+and the pinned pyte 0.8.2 and wcwidth 0.2.13 wheels beside the CPU archive.
+The test operator uses these wheels to read the isolated terminal screen.
+The interactive client starts with `completionPromptDismissed: true` in its
+private `~/.wendy/config.json`, the saved state after declining the optional
+post-command shell-completion installer. The operator submits a prompt with Enter and compares a growing assistant reply and the
+completed reply with the real provider stream. After the UI returns to Ready,
+it types `/quit` and checks normal exit and termios restoration. The scenario
+PTY records the isolated terminal output. The observation directory retains
+the original terminal bytes, input timeline, three screen snapshots and PCAP.
 
 ## Test environment
 
@@ -957,3 +1406,16 @@ Prefer the wrapper for normal development; use this only when debugging the
 harness itself. Authenticated tests copy `CLI_AUTH_CONFIG_PATH` into sandbox
 directories, so keep the fixture out of version control and remove stale
 sandboxes when they are no longer needed.
+
+The CPU detection campaign uses `WENDY_E2E_INFERENCE_CAMPAIGN=1` in the
+reserved Linux camera fixture. Select `records detections and preserves peer capture
+across disarm and rearm` with a serial per-test
+managed Agent at `127.0.0.1:50051`. The private qualification packet provides
+the Agent's locked ARM64 dependencies, pinned DETR weights and two annotated
+COCO photographs. The scenario downloads the triggered episodes after removing
+the detector. It checks decoded pictures, person boxes, scored absence and
+cooldown, and records a separate camera episode while the detector is disarmed.
+
+The positive photograph is “Han” by Nick J Webb (COCO val2017 image 785,
+person annotation 442619). The fixture resizes the full photograph to 320×240
+and converts it to limited-range YUYV422. [Original photograph](https://www.flickr.com/photos/nickwebb/6795644157/) · [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)
