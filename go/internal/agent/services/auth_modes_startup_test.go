@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"go.uber.org/zap"
@@ -17,7 +18,7 @@ import (
 func TestAuthModesA29EnrolledPrecedence(t *testing.T) {
 	keys := trustedkeys.Unusable(filepath.Join(t.TempDir(), trustedkeys.FileName))
 	restarts := 0
-	s := NewAccessService(zap.NewNop(), keys, func() bool { return true }, func() { restarts++ })
+	s := access.NewService(zap.NewNop(), keys, func() bool { return true }, func() { restarts++ })
 	ctx := context.Background()
 	state, err := s.GetAccess(ctx, &pb.GetAccessRequest{})
 	if err != nil || state.GetShape() != pb.AccessShape_ACCESS_SHAPE_ENROLLED || state.GetCallerRole() != pb.TrustedKeyRole_TRUSTED_KEY_ROLE_UNSPECIFIED {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
+	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -42,7 +43,7 @@ func TestAuthModesA09RemovedStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := make(chan struct{}, 1)
-	pb.RegisterWendyAccessServiceServer(r.srv, NewAccessService(zap.NewNop(), r.keys, func() bool { return false }, func() { restart <- struct{}{} }))
+	pb.RegisterWendyAccessServiceServer(r.srv, access.NewService(zap.NewNop(), r.keys, func() bool { return false }, func() { restart <- struct{}{} }))
 	agentpb.RegisterWendyTelemetryServiceServer(r.srv, authModesLogPeer{})
 	r.start()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -84,7 +85,7 @@ func TestAuthModesA09RemovedStream(t *testing.T) {
 	}
 	a := interceptor.ClosedAuthorizer{Logger: zap.NewNop(), Listener: interceptor.ClosedKeyListener, Keys: r.keys}
 	r.srv, r.lis = serve(t, grpc.Creds(credentials.NewTLS(cfg)), grpc.UnaryInterceptor(a.Unary()), grpc.StreamInterceptor(a.Stream()))
-	pb.RegisterWendyAccessServiceServer(r.srv, NewAccessService(zap.NewNop(), r.keys, func() bool { return false }, func() {}))
+	pb.RegisterWendyAccessServiceServer(r.srv, access.NewService(zap.NewNop(), r.keys, func() bool { return false }, func() {}))
 	r.start()
 	deniedCtx, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
