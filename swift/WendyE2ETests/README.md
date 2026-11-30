@@ -673,6 +673,10 @@ to the absolute Python executable in a guest virtual environment with
 HTTP app for the Agent's CPU and memory sampler, and a second prebuilt HTTP
 app. Both CLI processes inherit the scenario's normal coverage environment.
 
+The same Python and managed HTTP opt-ins enable `diagnoses and restarts a service group in interactive top`.
+It uses the prebuilt two-service project and a peer. The PTY transcript records
+the host refresh, selected ports and logs, and the service-row stop and restart.
+
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
   --device-address 127.0.0.1:50051 --isolation per-test --no-parallel --coverage \
