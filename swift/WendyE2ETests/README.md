@@ -1054,8 +1054,8 @@ directories, so keep the fixture out of version control and remove stale
 sandboxes when they are no longer needed.
 
 The CPU detection campaign uses `WENDY_E2E_INFERENCE_CAMPAIGN=1` in the
-reserved Linux camera fixture. Select `records annotated person detections and
-keeps the peer camera alive across disarm and rearm` with a serial per-test
+reserved Linux camera fixture. Select `records detections and preserves peer capture
+across disarm and rearm` with a serial per-test
 managed Agent at `127.0.0.1:50051`. The private qualification packet provides
 the Agent's locked ARM64 dependencies, pinned DETR weights and two annotated
 COCO photographs. The scenario downloads the triggered episodes after removing

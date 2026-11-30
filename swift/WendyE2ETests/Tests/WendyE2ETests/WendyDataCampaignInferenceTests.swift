@@ -16,8 +16,7 @@ struct `'wendy data campaign inference'` {
             "Requires the reserved camera, frozen CPU runtime and private Linux Agent"
         )
     )
-    func
-        `records annotated person detections and keeps the peer camera alive across disarm and rearm`()
+    func `records detections and preserves peer capture across disarm and rearm`()
         async throws
     {
         actor Preflight {
