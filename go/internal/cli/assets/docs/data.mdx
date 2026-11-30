@@ -157,6 +157,13 @@ starts; a missing ROS 2 topic is reported in the manifest while other sources
 record. `camera: "*"` selects all healthy agent cameras, including cameras added
 later, and needs at least one camera when recording starts.
 
+A paired SensorLink sensor is a ROS 2 topic too: `/sensorlink/<source>/<channel>`,
+listed by `sources` with its message type. The agent records these topics
+itself, so `ros2: /sensorlink/porch/thermal` works whether or not a ROS 2 app
+is running. The episode holds them as one MCAP bag with a `metadata.yaml`, which
+`ros2 bag info` and `ros2 bag play` open like any other bag, and each channel's
+`/timing` topic is recorded with it.
+
 Add `model.uncertainty: "> 0.65"` as another trigger to capture uncertain
 predictions. The app must supply the prediction's uncertainty. Any matching
 trigger starts an episode; manual triggering remains available.
