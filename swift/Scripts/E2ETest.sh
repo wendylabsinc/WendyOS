@@ -415,6 +415,17 @@ TEST_TIMEOUT_SECONDS="$(normalize_timeout_seconds "WENDY_E2E_TEST_TIMEOUT_SECOND
 VERBOSE="$(normalize_bool "WENDY_E2E_VERBOSE" "$VERBOSE")"
 MANAGED_AGENT="$(normalize_bool "WENDY_E2E_MANAGED_AGENT" "$MANAGED_AGENT")"
 
+SCENARIO_AGENT="${WENDY_E2E_AGENT_LIFECYCLE:-false}"
+if [[ "$SCENARIO_AGENT" == true ]]; then
+  if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$COVERAGE" != true ||
+        "$ISOLATION" != per-test || "$PARALLEL" == true || "$LIMITED_AUTH" == true ||
+        "$DEVICE_ADDRESS" != 127.0.0.1:50051 || -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
+        "${#TEST_FILTERS[@]}" != 1 || "${TEST_FILTERS[0]}" != "preserves a disarmed campaign across a graceful restart" ]]; then
+    echo "ERROR: scenario-owned Agent requires the isolated, covered Linux restart case on explicit loopback." >&2
+    exit 64
+  fi
+fi
+
 if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ||
         "${WENDY_E2E_MANAGED_ROS2:-}" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
@@ -580,7 +591,7 @@ if [[ "$COVERAGE" == "true" ]]; then
   # caller supplies --cli-bin-dir or --agent-bin-dir.
   CLI_BIN_DIR="$RUN_DIR/coverage/bin"
   AGENT_BIN_DIR="$RUN_DIR/coverage/bin"
-  if [[ "$MANAGED_AGENT" == "true" ]]; then
+  if [[ "$MANAGED_AGENT" == "true" && "$SCENARIO_AGENT" != true ]]; then
     # AF_UNIX paths are short even when the attempt directory is deeply nested.
     COVERAGE_CONTROL="$(mktemp -d /tmp/wendy-cover.XXXXXXXX)/agent.sock"
   fi
@@ -1342,7 +1353,7 @@ fi
 build_cli
 if [[ "$MANAGED_AGENT" == "true" ]]; then
   build_managed_agent
-  start_managed_agent
+  if [[ "$SCENARIO_AGENT" != true ]]; then start_managed_agent; fi
 fi
 preflight_cli_auth_fixture
 
@@ -1407,6 +1418,7 @@ set +e
   export "${SWIFT_TEST_ENV[@]}"
   if [[ "$COVERAGE" == "true" ]]; then
     capture_start_args=()
+    [[ "$SCENARIO_AGENT" != true ]] || capture_start_args+=(--scenario-agent)
     [[ -z "$COVERAGE_CONTROL" ]] || capture_start_args+=(--control "$COVERAGE_CONTROL")
     "$COVERAGE_TOOL" _capture --phase start --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${capture_start_args[@]+"${capture_start_args[@]}"} || exit $?
     export WENDY_E2E_COVERAGE_CONTROL="$COVERAGE_CONTROL"

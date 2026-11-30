@@ -289,6 +289,15 @@ but interrupted/unexecuted work is explicitly incomplete, never inferred passed.
 Suite capture completeness is retained in the existing `coverage/source.json`;
 no separate runner or test-list/XML assembly is used.
 
+The focused Ubuntu Agent restart spec sets `WENDY_E2E_AGENT_LIFECYCLE=true`.
+With its exact filter and the normal sequential covered managed build, the test
+starts two Agents in succession against its private store and loopback endpoint.
+The scenario registers each child before exec and keeps its normal-exit counters
+in the test directory. Both process receipts include the observed executable hash,
+PID, start ticks and reaped exit. Collection and aggregation require the passing
+case and reconcile both lifetimes with all CLI starts and native counters. A
+failed or interrupted restart contributes no lifecycle profile.
+
 Native files use `observations/<suite>/<test>/coverage/go/`. CI packages these
 paths, plus startup native evidence, losslessly in `coverage/go-native.tar.gz`.
 Ordinary tar hard links store byte-identical metadata once while restoring every

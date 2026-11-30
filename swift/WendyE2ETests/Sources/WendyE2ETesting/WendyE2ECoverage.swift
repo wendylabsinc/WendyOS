@@ -4,15 +4,18 @@ package import Foundation
 package struct WendyE2ECoverage: Sendable {
     private let run: URL
     private let directory: String
+    private let ownsAgentLifecycle: Bool
     private let control: String?
     private var coverage: URL { run.appendingPathComponent("coverage") }
 
     package static func begin(
         recorder: WendyE2ERecorder,
+        ownsAgentLifecycle: Bool = false,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> Self? {
         let enabled = ["1", "true", "yes", "on", "enabled"]
         guard enabled.contains(environment["WENDY_E2E_COVERAGE"]?.lowercased() ?? "") else {
+            guard !ownsAgentLifecycle else { throw failure("Agent lifecycle requires covered binaries") }
             return nil
         }
         guard !enabled.contains(environment["WENDY_E2E_PARALLEL"]?.lowercased() ?? ""),
@@ -28,11 +31,15 @@ package struct WendyE2ECoverage: Sendable {
         let capture = Self(
             run: run,
             directory: String(test.path.dropFirst(run.path.count + 1)),
+            ownsAgentLifecycle: ownsAgentLifecycle,
             control: environment["WENDY_E2E_COVERAGE_CONTROL"].flatMap { $0.isEmpty ? nil : $0 }
         )
         let source = try read(capture.coverage.appendingPathComponent("source.json"))
         guard let identity = source["sourceID"] as? String else {
             throw failure("Missing coverage build provenance")
+        }
+        guard ownsAgentLifecycle == (source["scenarioAgent"] as? Bool == true) else {
+            throw failure("Scenario and prepared Agent ownership differ")
         }
         // Exclusive creation refuses overlapping/nested scopes even if the caller
         // forgot --no-parallel. The durable receipt also survives a suite crash.
@@ -54,7 +61,7 @@ package struct WendyE2ECoverage: Sendable {
             records.append(record)
             try write(records, to: capture.coverage.appendingPathComponent("tests.json"))
             do {
-                if (source["packages"] as? [String: Any])?["wendy-agent"] != nil {
+                if !ownsAgentLifecycle, (source["packages"] as? [String: Any])?["wendy-agent"] != nil {
                     guard let control = capture.control else {
                         throw failure(
                             "Instrumented managed Agent requires its private coverage control"
@@ -78,7 +85,7 @@ package struct WendyE2ECoverage: Sendable {
     }
 
     /// Called after all test-owned cleanup, also when scenario setup/body throws.
-    package func finish() throws {
+    package func finish(succeeded: Bool = true) throws {
         var records = try records()
         guard let index = records.firstIndex(where: { $0["directory"] as? String == directory })
         else {
@@ -92,6 +99,15 @@ package struct WendyE2ECoverage: Sendable {
             )
         }
         do {
+            if ownsAgentLifecycle {
+                guard succeeded else { throw Self.failure("Agent lifecycle scenario failed") }
+                let source = try Self.read(coverage.appendingPathComponent("source.json"))
+                let receipts = try (1...2).map { ordinal in
+                    try Self.read(native.deletingLastPathComponent().appendingPathComponent("agent-\(ordinal).json"))
+                }
+                record["agentLifetimes"] = receipts
+                try Self.validateLifetimes(record: record, source: source, native: native)
+            }
             if let control {
                 guard
                     try Self.agentControl(control, operation: "export", directory: native.path)
