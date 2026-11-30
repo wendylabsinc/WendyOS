@@ -2269,7 +2269,10 @@ func associateFileSources(files []File, sources []SourceStats) {
 		if files[i].SourceID != "" {
 			continue
 		}
-		path := strings.TrimPrefix(files[i].Path, "cameras/")
+		// A camera-style recording is one source's, whatever kind the source
+		// is, so it is keyed by the whole identifier: a picture recorded of
+		// one ROS 2 topic is that topic's and not its domain's.
+		path, cameraStyle := strings.CutPrefix(files[i].Path, "cameras/")
 		path = strings.TrimPrefix(path, "ros2/")
 		path = strings.TrimPrefix(path, "audio/")
 		var matched []string
@@ -2277,7 +2280,11 @@ func associateFileSources(files []File, sources []SourceStats) {
 		primary := -1
 		for _, stats := range sources {
 			id := stats.Source.ID
-			if !fileHasSourceKey(path, fileSourceKey(id)) {
+			key := fileSourceKey(id)
+			if cameraStyle {
+				key = safeName(id)
+			}
+			if !fileHasSourceKey(path, key) {
 				continue
 			}
 			if _, topic, isROS2 := ParseROS2SourceID(id); isROS2 && topic == "" && primary < 0 {
