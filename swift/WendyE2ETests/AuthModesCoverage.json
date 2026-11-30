@@ -45,7 +45,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A02 reports Open and refuses key management without creating access state"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Linux Agent reports Open with no trusted file; refuses key listing and nonterminal close without creating state"
       ]
     },
     {
@@ -61,7 +68,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A03 makes the closing computer its sole owner across fixture restart"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent commits the closing key as owner, restarts normally and retains mode 0600; duplicate close preserves state"
       ]
     },
     {
@@ -79,7 +93,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A04 requires nonterminal consent from each valid starting state"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent remains Open after nonterminal close without --yes"
       ]
     },
     {
@@ -96,7 +117,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A05 refuses an untrusted key even with a stored Cloud certificate"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "normal CLI refuses an untrusted local key again after keyless is switched off"
       ]
     },
     {
@@ -114,7 +142,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A06 gives each trusted key its role and refuses nonowner key management"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "four real local identities reconnect with assigned roles; each JSON inventory row matches its fingerprint, role, expected label, AddedBy and current-key marker, including the closing owner; nonowner management refusals preserve file bytes"
       ]
     },
     {
@@ -132,7 +167,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A07 changes a role by removing and adding the same public key"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent preserves state on duplicate key, unknown removal and overlong label; removing and re-adding the same public key changes its returned role"
       ]
     },
     {
@@ -147,7 +189,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A08 retains a usable owner after refusing removal of the last owner"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent refuses final-owner removal, permits another owner to remove the first, refuses the removed computer and preserves the remaining owner"
       ]
     },
     {
@@ -187,7 +236,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A10 refuses unsupported algorithms and malformed input without adding keys"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent refuses a 129-byte label without changing the trusted list"
       ]
     },
     {
@@ -223,7 +279,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesDeviceTests.swift",
           "name": "A12 A13 viewer reads and operator manages a real HTTP app"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "viewer replays an actual key-add action containing its fresh fingerprint from this production Agent\u2019s private telemetry store"
       ]
     },
     {
@@ -241,7 +304,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesDeviceTests.swift",
           "name": "A12 A13 viewer reads and operator manages a real HTTP app"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "deploys and updates an ordinary image through the authenticated registry"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "normal CLI owner deploy and operator update of a stopped scratch-image app via authenticated registry; independent owned-backend exports verify v1/v2 marker bytes and changed manifest digest; exact app removal preserves pre-existing image refs"
       ]
     },
     {
@@ -326,9 +396,7 @@
       "implementedLiveAssertions": [
         "real keyless prebuilt deploy/logs/stop/start/remove and independent HTTP"
       ],
-      "noExecutableAssertion": [
-        "actual plain-HTTP registry image upload"
-      ],
+      "noExecutableAssertion": [],
       "testDeclarations": [
         {
           "file": "Tests/WendyE2ETests/AuthModesDeviceTests.swift",
@@ -341,7 +409,19 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A18 A19 retries only transient read-only app failures"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "deploys and updates an ordinary image through the authenticated registry"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent restarts into keyless on; all four trusted roles persist and an untrusted CLI reports no role through public GetAccess",
+        "normal CLI fresh no-role keyless caller deploys a distinct stopped app through plain-HTTP registry; owned-backend export verifies exact image marker; control image and trusted keys remain unchanged"
       ]
     },
     {
@@ -369,7 +449,19 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A18 A19 retries only transient read-only app failures"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "deploys and updates an ordinary image through the authenticated registry"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent restarts into keyless off; all four trusted roles persist and the untrusted CLI is refused",
+        "owner removes the keyless app and switches keyless off through a real Agent restart; fresh keyless caller is refused while the owner remains usable; Open is restored"
       ]
     },
     {
@@ -455,7 +547,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A23 reconnects Open after polling during restart WDY-4393"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "restores Open after trusted roles and actual keyless restarts"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "production Agent reopens with no access file, recloses with a fresh sole owner without reviving keys, and restores Open again"
       ]
     },
     {
@@ -586,7 +685,8 @@
         "isolated drive/Lite rejection, Open/old Agent/wrong-owner/unreachable first boots, prompt pin-mismatch failure",
         "seed 0600 serialization",
         "seed-write failure cannot report success",
-        "Linux desktop and headless Mac reject before config load, token minting or installer instructions"
+        "Linux desktop and headless Mac reject before config load, token minting or installer instructions",
+        "normal executable announces the existing owner fingerprint before an unsupported-storage refusal, preserving the same 0600 local key without model, manifest or disk selection"
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [],
@@ -594,6 +694,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A28 verifies seed writing and protective first boot refusal paths"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
+          "name": "A28 keeps the announced owner through a non-flash installer refusal"
         }
       ]
     },
@@ -653,5 +757,6 @@
   ],
   "liveExecution": "Not run by the implementation helper. Worker observations and future opt-in runs are separate evidence; skipped cases are not passes.",
   "hardwareMethodRowsObservedByImplementationHelper": [],
-  "hardwareMethodAttribution": "Worker normal-entry recordings establish the operations observed, not complete wire-method attribution. The implementation helper used no hardware."
+  "hardwareMethodAttribution": "Worker normal-entry recordings establish the operations observed, not complete wire-method attribution. The implementation helper used no hardware.",
+  "isolatedAgentExecution": "Opt-in disposable local Linux guest via WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true. The public CLI controls fixture-owned production Agent processes using the runner binary, private paths/ports and a local listener/discovery policy (not outbound isolation; ordinary Roughtime remains). Per-process native counter receipts are distinct from the unchanged-PID runner managed Agent; Go fixture unit assertions are not Agent coverage. Physical and Cloud evidence remain separate. The optional registry case uses explicitly provisioned disposable Docker and containerd sockets; it preserves pre-existing image refs and verifies the fixture Agent owns loopback port 5000. App creation is checked stopped; no running-app or physical proof is inferred."
 }

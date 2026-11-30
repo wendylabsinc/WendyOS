@@ -230,6 +230,29 @@ struct `'Auth Modes isolated acceptance'` {
         )
     }
 
+    /** The installer announces this computer's existing owner key before an
+     unsupported storage choice is refused, without fetching a model or selecting a disk. */
+    @Test
+    func `A28 keeps the announced owner through a non-flash installer refusal`() async throws {
+        let artifacts = try WendyE2ERecorder(
+            filePath: #filePath,
+            function: #function,
+            line: #line
+        ).testDirectoryPath
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let script = AuthModesFixture.root + "/.github/ci-tests/auth-modes/agent_journey.py"
+            try await cli.sh(
+                "python3 \(AuthModesFixture.quote(script)) --installer-validation --artifacts \(AuthModesFixture.quote(artifacts)) --cli \"$(command -v wendy)\""
+            ) { result in
+                #expect(result.status.isSuccess)
+                #expect(result.stderr.isEmpty)
+                #expect(
+                    result.stdout.contains("Installer refusal retained the same owner identity")
+                )
+            }
+        }
+    }
+
     @Test
     func `A29 fails closed for unusable access files`() async throws {
         try await AuthModesFixture.isolated(

@@ -724,6 +724,62 @@ Remote CLI and Windows tiers are explicitly skipped. Isolated Go compilation
 uses a checkout-owned cache under `Build/auth-modes-go-cache`; `GOMODCACHE`
 may select an existing module cache.
 
+The production Agent lifecycle is separately opt-in on a **disposable Ubuntu
+guest**. A local binary and an isolated HOME alone do not isolate host services:
+
+```bash
+WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true \
+  bash Scripts/E2ETest.sh --managed-agent \
+  --filter 'Auth Modes production Agent journey'
+```
+
+With the current main runner, add `--coverage` for native Go counters. The
+scenario runs the same production Agent binary with private config, telemetry
+and data directories and loopback ports, with `network-access=local`, host
+admin/sensor sockets disabled, kernel log collection disabled and a private
+unused containerd address. That supported policy limits listeners, discovery
+and USB interface maintenance; it does not isolate outbound traffic. The Agent
+still performs its ordinary Roughtime requests. The journey
+checks real Open/Closed transitions, role management, viewer log replay, keyless
+restarts and Open restoration. Every fixture Agent must exit normally and,
+when instrumented, provide native counters matching the runner binary's hash.
+`auth-modes-agent-processes.json`, per-process logs and a cleanup receipt record
+those separate Agent participants and removal of the temporary keys/state;
+the runner's managed Agent keeps its original reset/export PID. Go fixture unit
+coverage never contributes. The A28 non-flash storage-validation spec runs in
+the ordinary isolated tier and does not start an Agent.
+
+The optional registry case additionally requires
+`WENDY_E2E_AUTH_MODES_REGISTRY=true` and
+`WENDY_E2E_AUTH_MODES_REGISTRY_FIXTURE=/private/registry-fixture.json`:
+
+```json
+{
+  "disposable": true,
+  "containerdAddress": "/run/e2e-target-store/containerd.sock",
+  "ctrBinary": "/opt/e2e/bin/ctr",
+  "dockerBinDirectory": "/opt/e2e/docker/bin",
+  "dockerConfigDirectory": "/private/e2e-docker-config",
+  "dockerHost": "unix:///run/e2e-builder/docker.sock"
+}
+```
+
+Provision the private builder and target store outside the test; no test uses
+sudo or a host runtime. The requested fixture must exist and Docker config must
+contain no registry credentials. Missing prerequisites fail an opted-in local
+run. Registry port `127.0.0.1:5000` must be free, and the fixture verifies its
+production Agent owns that listener before deploying. Normal `wendy run
+--chunking off --builder docker --deploy` builds tiny `FROM scratch` images:
+owner deploys v1, an added operator updates to v2, and both remain stopped.
+Independent OCI exports from the owned backend verify each manifest digest and
+marker payload, rather than relying only on version labels. Exact app removal
+and cleanup preserve pre-existing image refs. The owner then enables keyless;
+a fresh signed-out computer deploys a distinct stopped app with verified image
+bytes, leaving the control image and trusted list unchanged. Owner cleanup and
+switching keyless off precede Open restoration. The provisioner owns builder/store
+shutdown. Per-test artifact paths prevent receipt collisions even with per-run
+CLI isolation; no registry crypto client or custom proxy is introduced.
+
 [AuthModesCoverage.json](AuthModesCoverage.json) maps all 31 approved scenarios to
 implemented assertions and explicitly unfinished/external sub-assertions. It is
 not a results file. The 207-row frozen matrix is independent of the runtime
@@ -810,7 +866,9 @@ private keys are never printed. Run with the same runner entry point and filter
 `AuthModesLiveAcceptance`; Cloud and reboot cases remain skipped unless their
 additional switches are set.
 
-USB proof is externally provisioned. Select exactly one
+The three USB first-boot cases remain **assisted and deferred** pending discussion
+with the E2E area lane. Their external-provisioning interface is retained for a
+future authorized assisted run. Select exactly one
 `WENDY_E2E_AUTH_MODES_USB_ROUTE` (`orin`, `thor`, `dragonwing`), provide
 `--agent-address` for that board, and set `WENDY_E2E_AUTH_MODES_USB_RECEIPT` to a
 private JSON receipt with `route`, `device`, `imageSHA256`,
