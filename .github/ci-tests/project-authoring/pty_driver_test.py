@@ -238,6 +238,52 @@ if sys.argv[1] == 'cancel': time.sleep(120)
                     self.assertEqual(snapshot(), before)
                     self.assertEqual(list(work.iterdir()), [])
 
+    def test_manifest_links_are_rejected_without_recording_private_bytes(self):
+        driver = pathlib.Path(__file__).with_name("pty_driver.py").resolve()
+        for arrangement in ("symlink", "hardlink"):
+            with self.subTest(arrangement=arrangement), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                project = root / "project"
+                project.mkdir()
+                secret = b'{"private_test_value":"synthetic-observer-private-value"}\n'
+                backup = root / "config.backup"
+                backup.write_bytes(secret)
+                backup.chmod(0o600)
+                manifest = project / "wendy.json"
+                if arrangement == "symlink":
+                    manifest.symlink_to(backup)
+                else:
+                    os.link(backup, manifest)
+                result = subprocess.run([sys.executable, "-I", str(driver), "observe", str(project)],
+                                        capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+                self.assertNotIn(b"synthetic-observer-private-value", result.stdout + result.stderr)
+                self.assertEqual(backup.read_bytes(), secret)
+
+    def test_new_config_modes_and_cleanup_under_shared_umask(self):
+        driver = pathlib.Path(__file__).with_name("pty_driver.py").resolve()
+        for mask in (0o022, 0o002):
+            for kind in ("init", "services"):
+                with self.subTest(mask=oct(mask), kind=kind), tempfile.TemporaryDirectory() as directory:
+                    home = pathlib.Path(directory)
+                    work = home / "work"
+                    work.mkdir()
+                    env = {**os.environ, "HOME": str(home)}
+                    def call(*args):
+                        return subprocess.run([sys.executable, "-I", str(driver), *args],
+                                              cwd=work, env=env, umask=mask,
+                                              capture_output=True, check=True, timeout=5)
+                    try:
+                        call("prepare", kind)
+                        config = home / ".wendy/config.json"
+                        self.assertEqual(config.parent.stat().st_mode & 0o7777, 0o700)
+                        self.assertEqual(config.stat().st_mode & 0o7777, 0o600)
+                    finally:
+                        call("cleanup")
+                    self.assertFalse(config.exists())
+                    self.assertEqual(list(work.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

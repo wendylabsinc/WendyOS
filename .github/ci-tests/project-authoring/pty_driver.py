@@ -275,8 +275,12 @@ def prepare(kind):
             writer.write(config.read_bytes())
     state = {"root": str(root), "appId": root.name, "configBefore": metadata}
     write_json(STATE, state)
-    config.parent.mkdir(exist_ok=True)
-    config.write_text(json.dumps({"completionPromptDismissed": True, "analytics": {"enabled": False}}))
+    config.parent.mkdir(mode=0o700, exist_ok=True)
+    flags = os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW
+    if metadata is None:
+        flags |= os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(config, flags, 0o600), "w") as writer:
+        json.dump({"completionPromptDismissed": True, "analytics": {"enabled": False}}, writer)
     project = root / "project"
     if kind == "services":
         shutil.copytree(pathlib.Path(__file__).resolve().parent.parent / "python-multiservice", project)
@@ -294,11 +298,22 @@ def prepare(kind):
 def observe(project):
     project = pathlib.Path(project)
     manifest = project / "wendy.json"
-    data = manifest.read_bytes()
+    # Inspect the opened inode before reading any content. NOFOLLOW rejects
+    # symlinks; NONBLOCK prevents a substituted FIFO from blocking observation.
+    with os.fdopen(os.open(manifest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as reader:
+        metadata = os.fstat(reader.fileno())
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                or metadata.st_nlink != 1):
+            raise RuntimeError("Refusing manifest observation: requires an owned single-link regular file")
+        data = reader.read()
+    files = {p.relative_to(project).as_posix(): file_metadata(p)
+             for p in project.rglob("*") if p != manifest}
+    # Reuse the checked descriptor's contents/metadata instead of reopening it.
+    files["wendy.json"] = {"mode": stat.S_IMODE(metadata.st_mode), "uid": metadata.st_uid,
+                           "type": "file", "links": metadata.st_nlink,
+                           "sha256": hashlib.sha256(data).hexdigest()}
     print(json.dumps({"bytes": data.decode(), "manifest": json.loads(data),
-          "mode": stat.S_IMODE(manifest.lstat().st_mode),
-          "files": {p.relative_to(project).as_posix(): file_metadata(p)
-                    for p in project.rglob("*")}}))
+          "mode": stat.S_IMODE(metadata.st_mode), "files": files}))
 
 
 def file_metadata(path):

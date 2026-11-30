@@ -58,21 +58,21 @@ struct `'wendy project'` {
             expected["services"] = services
             let saved = try await ProjectAuthoringFixture.observe(cli, root: state.root)
             #expect(saved["manifest"] as? NSDictionary == expected as NSDictionary)
-            #expect(saved["mode"] as? Int == 0o640)
+            try #require(saved["mode"] as? Int == 0o640)
             var filesBefore = try #require(before["files"] as? [String: Any])
             var filesAfter = try #require(saved["files"] as? [String: Any])
             var manifestBefore = try #require(filesBefore["wendy.json"] as? [String: Any])
             var manifestAfter = try #require(filesAfter["wendy.json"] as? [String: Any])
-            #expect(manifestBefore["type"] as? String == "file")
-            #expect(manifestAfter["type"] as? String == "file")
-            #expect(manifestAfter["links"] as? Int == 1)
+            try #require(manifestBefore["type"] as? String == "file")
+            try #require(manifestAfter["type"] as? String == "file")
+            try #require(manifestAfter["links"] as? Int == 1)
             // Only the saved content may change; retain path type, owner,
             // link count, and all permission bits in the tree comparison.
             manifestBefore.removeValue(forKey: "sha256")
             manifestAfter.removeValue(forKey: "sha256")
             filesBefore["wendy.json"] = manifestBefore
             filesAfter["wendy.json"] = manifestAfter
-            #expect(filesAfter as NSDictionary == filesBefore as NSDictionary)
+            try #require(filesAfter as NSDictionary == filesBefore as NSDictionary)
             #expect(
                 Set(filesAfter.keys) == [
                     "wendy.json", "api", "api/Dockerfile", "api/main.py", "db", "db/Dockerfile",

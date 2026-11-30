@@ -93,6 +93,10 @@ config bytes stay in a private backup; recorded state contains only mode/hash me
 Before fixture writes, setup rejects redirected, multiply linked, foreign-owned,
 or shared-writable config paths. Saved manifests must remain regular owned files;
 only their content digest is exempted from the full type/owner/link/mode comparison.
+Manifest observation checks the opened file's type, owner and single link before
+reading any bytes. A rejected path stops the scenario before fresh CLI inspection.
+New fixture config directories/files use 0700/0600, including with a 0002 umask;
+accepted pre-existing config modes are preserved.
 Its process controls run independently of product behavior with
 `python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
 
