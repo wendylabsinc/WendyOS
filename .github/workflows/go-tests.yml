@@ -452,7 +452,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: containerd-regressions-2
+          cache-name: linux-fixtures
       # The driver VM needs this step's QEMU and e2fsprogs packages.
       - name: Extract both runtimes without replacing the runner daemon
         id: runtimes
@@ -680,7 +680,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: network-regressions-2
+          cache-name: linux-fixtures
       - name: Install network fixture dependencies
         run: |
           sudo apt-get update --error-on=any
