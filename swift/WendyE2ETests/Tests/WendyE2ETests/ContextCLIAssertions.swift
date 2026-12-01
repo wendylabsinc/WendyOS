@@ -4,7 +4,8 @@ import WendyE2ETesting
 // Test-owned offline fixture and observer. The existing argv-only network counter
 // cannot observe endpoints loaded from configuration. Python 3 is required on the CLI host.
 enum ContextCLIAssertions {
-    static func run(_ cli: WendyE2ESession, body: String) async throws {
+    @discardableResult
+    static func run(_ cli: WendyE2ESession, body: String) async throws -> String {
         let home = try #require(cli.env["HOME"])
         try #require(
             cli.workingDirectory == home + (cli.machine.os == .windows ? "\\work" : "/work")
@@ -14,10 +15,13 @@ enum ContextCLIAssertions {
             fixture + "\n"
             + body.split(separator: "\n", omittingEmptySubsequences: false)
             .map { "    " + $0 }.joined(separator: "\n") + "\n"
-        try await cli.sh(
+        return try await cli.sh(
             posix: "python3 -c " + LocalCLIAssertions.quote(program),
             power: "python -c " + LocalCLIAssertions.powerQuote(program)
-        )
+        ) { result in
+            try result.requireSuccess()
+            return result.stdout
+        }
     }
 
     private static let fixture = #"""

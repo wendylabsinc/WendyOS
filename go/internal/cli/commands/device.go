@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -88,6 +89,8 @@ func newDeviceCmd() *cobra.Command {
 		newDeviceShellCmd(),
 		newDeprecatedDeviceVersionCmd(),
 		newDeviceUnpinCmd(),
+		newDeviceAccessCmd(),
+		newDeviceKeysCmd(),
 		newDeviceBuildHostCmd(),
 		newRemovedDeviceDefaultCmd("set-default"),
 		newRemovedDeviceDefaultCmd("get-default"),
@@ -274,6 +277,9 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 			defer target.Close()
 
 			var agentVersion, osName, osVersion, cpuArch, deviceType, storageMedium, gpuVendor, jetpackVersion, cudaVersion, gpuArch, npuVendor string
+			// Empty on agents predating the fields, on images without a build
+			// stamp, and on the BLE/provider paths.
+			var build osBuild
 			var diskUsedBytes, diskTotalBytes *int64
 			var memTotalBytes int64
 			var cpuCount uint32
@@ -317,6 +323,7 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 				agentVersion = resp.GetVersion()
 				osName = resp.GetOs()
 				osVersion = resp.GetOsVersion()
+				build = osBuildOf(resp)
 				cpuArch = resp.GetCpuArchitecture()
 				deviceType = resp.GetDeviceType()
 				storageMedium = resp.GetStorageMedium()
@@ -377,6 +384,13 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 					"deviceType":      deviceType,
 					"cliVersion":      version.Version,
 					"hasGpu":          hasGPU,
+				}
+				// As the device reports them; absent rather than empty.
+				if build.label != "" {
+					out["osBuild"] = build.label
+				}
+				if build.commit != "" {
+					out["osCommit"] = build.commit
 				}
 				if organization != nil {
 					out["organization"] = nil
@@ -493,7 +507,7 @@ func newDeviceInfoLikeCmd(use string, deprecated bool) *cobra.Command {
 			if organization != nil {
 				fmt.Printf("%s %s\n", tui.Dim("Organization:"), tui.Value(organization.label()))
 			}
-			fmt.Printf("%s %s\n", tui.Dim("OS:"), tui.Value(osName+" "+osVersion))
+			fmt.Printf("%s %s\n", tui.Dim("OS:"), tui.Value(osName+" "+osVersionWithBuild(osVersion, build)))
 			fmt.Printf("%s %s\n", tui.Dim("Architecture:"), tui.Value(cpuArch))
 			if cpuCount > 0 {
 				fmt.Printf("%s %s\n", tui.Dim("CPU Cores:"), tui.Value(fmt.Sprintf("%d", cpuCount)))
@@ -908,6 +922,15 @@ func runEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, auth
 	return err
 }
 
+// requireClosedDeviceOwner is cloudenroll.RequireClosedDeviceOwner on this
+// connection.
+func requireClosedDeviceOwner(ctx context.Context, conn *grpcclient.AgentConnection) error {
+	if conn == nil || conn.Conn == nil {
+		return nil
+	}
+	return cloudenroll.RequireClosedDeviceOwner(ctx, conn.Conn)
+}
+
 func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnection, auth *config.AuthConfig, name string, orgOverride int32, acmeDirectoryURLs ...string) (*certs.WendyIdentity, string, error) {
 	if auth == nil || len(auth.Certificates) == 0 {
 		return nil, "", validateEnrollmentCertificate(auth)
@@ -920,6 +943,9 @@ func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnecti
 		return nil, "", fmt.Errorf("--acme-directory-url requires an OIDC login session")
 	}
 	if err := validateEnrollmentCertificate(auth); err != nil {
+		return nil, "", err
+	}
+	if err := requireClosedDeviceOwner(ctx, conn); err != nil {
 		return nil, "", err
 	}
 	// Only the new login flow uses direct PKI enrollment. Imported certificates
@@ -2277,6 +2303,8 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	preUpdateOSVersion := preUpdateVersion.GetOsVersion()
 
 	var otaURL string
+	// The build label of a --pr image, checked once the device is back.
+	var wantBuild string
 	if artifactURLOverride != "" {
 		// Explicit artifact: apply it as-is, no manifest lookup or version
 		// comparison (mirrors `os update --artifact-url`). Still refuse a
@@ -2382,6 +2410,11 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			}
 		}
 		otaURL = u
+		if prNumber > 0 {
+			// The PR manifest names its image by the label the image is
+			// stamped with ("pr-<N>").
+			wantBuild = latestVer
+		}
 	}
 
 	if osUpdateThroughCloud(ctx, conn) {
@@ -2393,6 +2426,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	}
 	baseline := readOSUpdateBaseline(ctx, conn)
 	baseline.preVersion = preUpdateOSVersion
+	baseline.wantBuild = wantBuild
 	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
 	baseline.recordCleared = recordCleared
 	if err != nil {

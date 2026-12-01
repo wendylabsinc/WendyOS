@@ -6,6 +6,174 @@ import WendyE2ETesting
 struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
+
+
+    @Test(.enabled(if: BridgeAppFixture.selectedMode == .egress, "Requires a disconnected private bridge fixture"))
+    func `downloads a file through app bridge egress without publishing its listener`() async throws {
+        let fixture = BridgeAppFixture(.egress)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            try await fixture.checkEndpoint(cli)
+            let network = try await fixture.deploy(cli)
+            try await fixture.transfer(cli, network: network)
+            try await fixture.cleanup(cli)
+            try await fixture.checkEndpoint(cli)
+        }
+    }
+
+    @Test(.enabled(if: BridgeAppFixture.selectedMode == .avahi, "Requires the private Avahi runtime and pinned client image"))
+    func `discovers a private Avahi file service and withdraws its registration`() async throws {
+        let fixture = BridgeAppFixture(.avahi)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            let network = try await fixture.deploy(cli)
+            try await fixture.transfer(cli, network: network)
+        }
+    }
+
+    /**
+     A worker reaches its API by service name on the app's private network.
+     Both services restart as new processes and can exchange fresh HTTP bytes
+     again. A separate host app serves requests throughout the lifecycle.
+     */
+    @Test(.enabled(if: NetworkAppFixture.enabled))
+    func `reaches an isolated API by name before and after group restart`() async throws {
+        let fixture = NetworkAppFixture(isolated: true)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            let host = await fixture.host
+            let app = await fixture.app
+            try await fixture.deploy(cli, peer: true)
+            _ = try await fixture.observe(cli, ["host", host])
+            let peer = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try await fixture.deploy(cli)
+
+            func exchange(_ rows: [String: NetworkAppFixture.Service]) async throws -> UUID {
+                let api = try #require(rows["api"])
+                let worker = try #require(rows["worker"])
+                let reply = try await fixture.request(
+                    cli,
+                    from: app + "_worker",
+                    to: "api",
+                    port: 8080,
+                    owner: app
+                )
+                try #require(reply.resolved == api.ip && reply.client == worker.ip)
+                try #require(worker.apiAliases == [api.ip])
+                try await fixture.requireRefused(cli, port: 8080)
+                try await fixture.requireRefused(cli, address: api.gateway, port: 8080)
+                return reply.instance
+            }
+
+            let original = try await fixture.services(cli)
+            let first = try await exchange(original)
+            try await fixture.stop(cli)
+            _ = try await fixture.observe(cli, ["stopped", app])
+            let during = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try #require(during.instance == peer.instance && during.requests > peer.requests)
+            try await fixture.start(cli)
+            let services = try await fixture.services(cli)
+            for service in ["api", "worker"] {
+                try #require(original[service]?.process != services[service]?.process)
+            }
+            let restarted = try await exchange(services)
+            try #require(restarted != first)
+            try await fixture.remove(cli)
+            _ = try await fixture.observe(cli, ["removed", app])
+            let after = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try #require(after.instance == peer.instance && after.requests > during.requests)
+        }
+    }
+
+    /**
+     A single service with explicit offline networking can serve its own
+     loopback client. The host's live HTTP service is unreachable from that
+     app and continues serving the host after the offline app is removed.
+     */
+    @Test(.enabled(if: NetworkAppFixture.enabled))
+    func `keeps an offline service on its own loopback beside a live host service`() async throws {
+        let fixture = NetworkAppFixture(isolated: false)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            let app = await fixture.app
+            let host = await fixture.host
+            try await fixture.deploy(cli, peer: true)
+            _ = try await fixture.observe(cli, ["host", host])
+            let peer = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try await fixture.deploy(cli)
+            _ = try await fixture.observe(cli, ["offline", app])
+            _ = try await fixture.request(cli, from: app, to: "127.0.0.1", port: 8080, owner: app)
+            try await fixture.requireRefused(cli, from: app, port: 18080)
+            try await fixture.requireRefused(cli, port: 8080)
+            try await fixture.remove(cli)
+            let after = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
+            try #require(after.instance == peer.instance && after.requests > peer.requests)
+        }
+    }
+    /**
+     Runs a finite Dockerfile application attached to the local Docker target.
+     Its stdout and stderr retain their exact application lines and stream routing;
+     the inspected Wendy-managed container exits cleanly from the built ARM64 image.
+     Editing source and running again produces new output, image and container,
+     removes the previous owned container, and preserves the manifest, Dockerfile,
+     unrelated project content and a live HTTP sentinel's identity and process.
+     Requires the same private Linux daemon fixture as the direct LLB journey.
+     Natural completion is tested; provider cancellation has no cleanup guarantee.
+     */
+    @Test(.enabled(if: DockerTargetFixture.enabled, "Requires an isolated Linux Docker fixture"))
+    func `runs and replaces a finite app on the local Docker target`() async throws {
+        let fixture = DockerTargetFixture()
+        try await fixture.scenario.run(authenticated: false) { cli, _ in
+            try await fixture.run(cli, revision: "first")
+            try await fixture.editSource(cli)
+            try await fixture.run(cli, revision: "second")
+        }
+    }
+
+    /**
+     A Compose deployment builds each service with its own release value.
+     Redeploying the same inputs with repeated build arguments replaces both
+     images and serving processes with the last requested value.
+     */
+    @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
+    func `redeploys both Compose services with the last build argument`() async throws {
+        let resources = HTTPBuildResources()
+        try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
+            try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
+            try await cli.sh("""
+                test -z "${DOCKER_CONTEXT:-}${DOCKER_HOST:-}${DOCKER_CONFIG:-}" &&
+                test -z "${BUILDX_CONFIG:-}${BUILDX_BUILDER:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}" &&
+                test -z "${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${WENDY_AGENT_SOCKET:-}"
+                """)
+            try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
+                let original = try await peer.response(cli)
+                try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
+                    let port = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                    try await resources.claim(cli, app: app, project: .composeArguments(port))
+                    let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("compose_build_args.py").path
+                    let args = [driver, app.app, String(app.port), String(port), peer.app, String(peer.port),
+                                HTTPAppFixture.prebuiltImage].map(HTTPAppFixture.quote).joined(separator: " ")
+                    try await cli.sh("""
+                        env DOCKER_HOST=unix:///run/docker.sock WENDY_BUILDX_BUILDER=\(app.app) \
+                        XDG_CACHE_HOME="$HOME/cache-\(app.app)" python3 -IB \(args) \
+                        \(app.command) run --builder docker --detach --no-restart --skip-cloud-registration
+                        """)
+                }
+                try await resources.clean(cli)
+                let remaining = try await peer.response(cli, retryStartup: false)
+                try #require(remaining.instance == original.instance && remaining.requests > original.requests)
+            }
+        }
+    }
+
     /**
      An attached services-map deployment starts fast even while its dependency
      slow is running with its readiness port closed. The fast and app-level CLI
@@ -15,7 +183,7 @@ struct `'wendy run'` {
      */
     @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
     func `isolates attached service readiness and app-level postStart hooks`() async throws {
-        let resources = ServiceHookResources()
+        let resources = HTTPBuildResources()
         try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
             try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
             for key in [
@@ -26,7 +194,7 @@ struct `'wendy run'` {
             }
             try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
                 let slow = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
-                try await resources.claim(cli, app: app, slow: slow)
+                try await resources.claim(cli, app: app, project: .serviceHooks(slow))
                 let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("service_hooks.py").path
                 let run = "\(app.command) run --prefix \(app.app) --builder docker --skip-cloud-registration --no-restart"
                 let command = """
@@ -413,6 +581,76 @@ struct `'wendy run'` {
         )
         try await scenario.run(authenticated: false) { cli, _ in
             try await fixture.exercise(cli)
+        }
+    }
+
+    /**
+     A source-only edit to the Stagefile tutorial app rebuilds the app layer
+     natively and serves the new message with the original dependency layers.
+     Changing the recipe environment requires the image builder again.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `redeploys a source edit using the warm Stagefile app layer`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .deployedRuntime)
+        }
+    }
+
+    /**
+     A source edit replaces the packaged and running app while reusing the
+     dependency layers. Editing the Stagefile environment invalidates that cache.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `reuses dependency layers for source edits and rebuilds after a Stagefile edit`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .layerReuse)
+        }
+    }
+
+    /**
+     Editing the tutorial’s HTTP message and redeploying replaces the running app.
+     A warm deployment reuses its dependency layers and leaves the peer serving.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `serves the edited Stagefile tutorial from a warm source redeployment`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseTutorialSourceEdit(cli)
+        }
+    }
+
+    /**
+     A failing Dockerfile step reports the build error while the installed release
+     keeps serving. Repairing the input replaces that app and leaves its peer running.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `preserves the serving app after a Dockerfile build fails and deploys the repaired release`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .dockerfileRecovery)
+        let scenario = try fixture.managedBuildScenario()
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseBuildRecovery(cli)
+        }
+    }
+
+    /**
+     A detached `--keep-going` run starts the independent API when the backend build
+     fails. Wendy skips the dependent worker. Repairing the backend input and
+     running the same command starts the complete group while its peer keeps serving.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `deploys healthy services with keep-going and completes the group after a build repair`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .serviceRecovery)
+        let scenario = try fixture.managedBuildScenario()
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseServiceRecovery(cli)
         }
     }
 

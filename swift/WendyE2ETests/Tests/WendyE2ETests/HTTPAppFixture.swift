@@ -16,9 +16,12 @@ struct HTTPAppFixture: Sendable {
     let device: String
     let httpHost: String
     let volume: VolumeCleanup?
+    let mountPath: String
     let mode: ProjectMode
+    let configDirectory: String?
+    let allowKeylessInventoryWarning: Bool
 
-    enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose }
+    enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose, telemetryCompose }
 
     struct InvalidLANDevice: Error, CustomStringConvertible {
         var description: String {
@@ -32,7 +35,10 @@ struct HTTPAppFixture: Sendable {
         device: String,
         mode: ProjectMode,
         persistedData: Bool = false,
-        managedPort: Int? = nil
+        sharedVolume: VolumeCleanup? = nil,
+        managedPort: Int? = nil,
+        configDirectory: String? = nil,
+        allowKeylessInventoryWarning: Bool = false
     ) throws {
         if let managedPort {
             guard device == Self.managedSelector else { throw InvalidManagedTarget() }
@@ -45,7 +51,10 @@ struct HTTPAppFixture: Sendable {
             httpHost = device
         }
         self.mode = mode
-        volume = persistedData ? VolumeCleanup(name: app + "-data") : nil
+        volume = sharedVolume ?? (persistedData ? VolumeCleanup(name: app + "-data") : nil)
+        mountPath = sharedVolume == nil ? "/data" : "/mnt/shared"
+        self.configDirectory = configDirectory
+        self.allowKeylessInventoryWarning = allowKeylessInventoryWarning
     }
 
     static func requireLANDevice(_ device: String?) throws -> String {
@@ -75,7 +84,9 @@ struct HTTPAppFixture: Sendable {
     var command: String { command(json: true) }
 
     func command(json: Bool) -> String {
-        "env WENDY_RUN_NO_CLOUD_FALLBACK=1 wendy \(json ? "--json" : "--json=false") --device \(Self.quote(device))"
+        let config = configDirectory.map { " WENDY_CONFIG_DIR=\(Self.quote($0))" } ?? ""
+        return
+            "env WENDY_RUN_NO_CLOUD_FALLBACK=1\(config) wendy \(json ? "--json" : "--json=false") --device \(Self.quote(device))"
     }
     var buildHostArgument: String { "--build-host=\(Self.quote(device))" }
     var url: String { "http://\(httpHost):\(port)/ready" }
@@ -198,11 +209,22 @@ struct HTTPAppFixture: Sendable {
 
     static func withComposeApp(
         cli: WendyE2ESession,
+        telemetry: Bool = false,
+        configDirectory: String? = nil,
+        allowKeylessInventoryWarning: Bool = false,
+        recordApp: (@Sendable (String) async throws -> Void)? = nil,
         body: @Sendable (HTTPAppFixture) async throws -> Void
     ) async throws {
         // The immutable public image is shared cache content, not an app-owned
         // image tag. Remove the exact owned app; never delete that shared image.
-        try await withProject(cli: cli, imageMayBeImported: false, mode: .prebuiltCompose) {
+        try await withProject(
+            cli: cli,
+            imageMayBeImported: false,
+            mode: telemetry ? .telemetryCompose : .prebuiltCompose,
+            configDirectory: configDirectory,
+            allowKeylessInventoryWarning: allowKeylessInventoryWarning,
+            recordApp: recordApp
+        ) {
             fixture in
             try await fixture.deploy(cli, waitReady: false)
             try await body(fixture)
@@ -221,29 +243,53 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    static func withProject(
+    static func withProject<Output: Sendable>(
         cli: WendyE2ESession,
         imageMayBeImported: Bool = true,
         mode: ProjectMode = .sourceBuild,
         persistedData: Bool = false,
-        body: @Sendable (HTTPAppFixture) async throws -> Void
-    ) async throws {
+        sharingWith owner: HTTPAppFixture? = nil,
+        deferredCleanup: DeferredVolumeCleanup? = nil,
+        configDirectory: String? = nil,
+        allowKeylessInventoryWarning: Bool = false,
+        recordApp: (@Sendable (String) async throws -> Void)? = nil,
+        body: @Sendable (HTTPAppFixture) async throws -> Output
+    ) async throws -> Output {
         let device = try #require(WendyE2EEnvironment.deviceAddress)
         try #require(
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"
         )
+        let sharedVolume: VolumeCleanup?
+        if let owner {
+            sharedVolume = try #require(owner.volume)
+            try #require(owner.device == device && !persistedData && mode == .prebuiltCompose)
+        } else {
+            sharedVolume = nil
+        }
         let managedPort = managedHTTPAppTestsEnabled ? try await allocateManagedPort(cli) : nil
         let fixture = try HTTPAppFixture(
             device: device,
             mode: mode,
             persistedData: persistedData,
-            managedPort: managedPort
+            sharedVolume: sharedVolume,
+            managedPort: managedPort,
+            configDirectory: configDirectory,
+            allowKeylessInventoryWarning: allowKeylessInventoryWarning
         )
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })
         var initialVolumes: [Volume]?
-        if let name = fixture.volume?.name {
+        if let owner {
+            try #require(
+                before.contains {
+                    $0.name == owner.app && $0.httpPort == owner.port
+                        && $0.runningState == "RUNNING"
+                }
+            )
+            try await owner.requireVolumeOwners(cli, owners: [owner.app])
+            try #require(!before.contains { $0.httpPort == fixture.port })
+        } else if let name = fixture.volume?.name {
             let volumes = try await fixture.volumes(cli)
             try #require(
                 !volumes.contains { $0.name == name },
@@ -252,17 +298,42 @@ struct HTTPAppFixture: Sendable {
             try #require(!before.contains { $0.httpPort == fixture.port })
             initialVolumes = volumes
         }
+        if let recordApp { try await recordApp(fixture.app) }
         // A pre-existing listener must never be mistaken for this service's readiness.
         try await cli.sh(
             "python3 -c \(quote("import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex((\(String(reflecting: fixture.httpHost)), \(fixture.port))) != 0, 'fixture port already in use'"))"
         )
 
-        var primaryError: (any Error)?
+        let cleanVolume: (@Sendable (WendyE2ESession) async throws -> Void)?
+        if let volume = fixture.volume, let initialVolumes {
+            cleanVolume = { cli in
+                do {
+                    try await fixture.cleanVolume(
+                        cli,
+                        volume: volume,
+                        initialApps: before,
+                        initialVolumes: initialVolumes
+                    )
+                } catch {
+                    Issue.record(
+                        "Verify residual volume \(volume.name) for \(fixture.app) on \(device): \(error)"
+                    )
+                    throw error
+                }
+            }
+        } else {
+            cleanVolume = nil
+        }
+        if let deferredCleanup {
+            try await deferredCleanup.register(try #require(cleanVolume))
+        }
+        let result: Result<Output, any Error>
+        var cleanupError: (any Error)?
         do {
             try await fixture.prepare(cli)
-            try await body(fixture)
+            result = .success(try await body(fixture))
         } catch {
-            primaryError = error
+            result = .failure(error)
         }
         do {
             let remaining = try await fixture.inventory(cli)
@@ -283,49 +354,54 @@ struct HTTPAppFixture: Sendable {
             #expect(cleaned.sorted { $0.name < $1.name } == before.sorted { $0.name < $1.name })
         } catch {
             Issue.record("HTTP fixture cleanup failed for \(fixture.app): \(error)")
-            primaryError = primaryError ?? error
+            cleanupError = cleanupError ?? error
         }
-        if let volume = fixture.volume, let initialVolumes {
+        if deferredCleanup == nil {
             do {
-                try await fixture.cleanVolume(
-                    cli,
-                    volume: volume,
-                    initialApps: before,
-                    initialVolumes: initialVolumes
-                )
+                try await cleanVolume?(cli)
             } catch {
-                Issue.record(
-                    "Verify residual volume \(volume.name) for \(fixture.app) on \(device): \(error)"
-                )
-                primaryError = primaryError ?? error
+                cleanupError = cleanupError ?? error
             }
         }
-        if let primaryError { throw primaryError }
+        let output = try result.get()
+        if let cleanupError { throw cleanupError }
+        return output
     }
 
     func inventory(_ cli: WendyE2ESession) async throws -> [App] {
         let result = try await cli.sh("\(command) device apps list") { result in
             try result.requireSuccess()
-            #expect(result.stderr.isEmpty)
+            #expect(inventoryDiagnosticIsAllowed(result.stderr))
             return result
         }
         return try JSONDecoder().decode([App].self, from: Data(result.stdout.utf8))
     }
 
+    func inventoryDiagnosticIsAllowed(_ stderr: String) -> Bool {
+        if stderr.isEmpty { return true }
+        guard allowKeylessInventoryWarning else { return false }
+        let notice =
+            "\(device) is not enrolled: its identity was not verified against a saved device binding, and this connection is not encrypted.\n"
+        return stderr == notice
+    }
+
+    @discardableResult
     func requireState(
         _ cli: WendyE2ESession,
         _ state: String,
         expectedVersion: String? = "1.0.0"
-    ) async throws {
+    ) async throws -> App {
         try requireState(try await inventory(cli), state, expectedVersion: expectedVersion)
     }
 
-    func requireState(_ inventory: [App], _ state: String, expectedVersion: String?) throws {
+    @discardableResult
+    func requireState(_ inventory: [App], _ state: String, expectedVersion: String?) throws -> App {
         let apps = inventory.filter { $0.name == app }
         try #require(apps.count == 1, "Exactly one owned app must be listed")
         #expect(apps[0].runningState == state)
         if let expectedVersion { #expect(apps[0].version == expectedVersion) }
         #expect(apps[0].httpPort == port)
+        return apps[0]
     }
 
     func response(
@@ -458,7 +534,7 @@ struct HTTPAppFixture: Sendable {
             ["type": "network", "mode": "host"], ["type": "http", "port": port],
         ]
         if let volumeName = volume?.name {
-            entitlements.append(["type": "persist", "name": volumeName, "path": "/data"])
+            entitlements.append(["type": "persist", "name": volumeName, "path": mountPath])
         }
         let config: [String: Any] = [
             "appId": app, "version": "1.0.0", "language": "python",
@@ -476,12 +552,13 @@ struct HTTPAppFixture: Sendable {
             printf '%s' \(Self.quote(configText)) > \(Self.quote(app))/wendy.json
             """
         )
-        if mode == .prebuiltCompose {
-            let payload = try String(contentsOfFile: source + "/main.py", encoding: .utf8)
+        if mode != .sourceBuild {
+            let file = mode == .telemetryCompose ? "telemetry_app.py" : "main.py"
+            let payload = try String(contentsOfFile: source + "/" + file, encoding: .utf8)
             let compose: [String: Any] = [
                 "services": [
                     "web": [
-                        "image": Self.prebuiltImage,
+                        "image": mode == .telemetryCompose ? "localhost/e2e-telemetry-sdk:1.45.2" : Self.prebuiltImage,
                         "network_mode": "host",
                         "command": ["python3", "-u", "-c", payload],
                         "restart": "no",
@@ -519,7 +596,7 @@ struct HTTPAppFixture: Sendable {
             #expect(output.status == (waitReady ? "ready" : "started"))
             #expect(output.readiness == (waitReady ? "passed" : "not_checked"))
             let endpoint = try #require(output.url)
-            if mode == .prebuiltCompose && !waitReady {
+            if mode != .sourceBuild && !waitReady {
                 try #require(output.endpoints == [.init(app: app, url: endpoint)])
             }
             let components = try #require(URLComponents(string: endpoint))
@@ -544,7 +621,7 @@ struct HTTPAppFixture: Sendable {
                 retryStartup: !waitReady,
                 expectedVersion: expectedVersion
             )
-            if mode == .prebuiltCompose {
+            if mode != .sourceBuild {
                 let direct = try await response(
                     cli,
                     retryStartup: false,

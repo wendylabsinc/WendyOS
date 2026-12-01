@@ -16,7 +16,7 @@ def parent(process):
     return int((process / "stat").read_text().rsplit(")", 1)[1].split()[1])
 
 
-def verify(run, bin_dir):
+def verify_agent_identity(run, bin_dir):
     managed = run.resolve(strict=True) / "managed-agent"
     pid = int((managed / "pid").read_text())
     agent = Path("/proc") / str(pid)
@@ -51,6 +51,21 @@ def verify(run, bin_dir):
     require(bool(listeners) and listeners <= owned, "loopback listener ownership mismatch")
 
     require(Path("/proc/self/ns/mnt").samefile(agent / "ns/mnt"), "unexpected Agent namespace")
+    return managed, pid, owned
+
+
+def verify_target(run, bin_dir):
+    _, pid, owned = verify_agent_identity(run, bin_dir)
+    return pid, owned
+
+
+def verify_identity(run, bin_dir):
+    managed, pid, owned = verify_agent_identity(run, bin_dir)
+    return managed, owned, pid
+
+
+def verify(run, bin_dir):
+    managed, pid, owned = verify_agent_identity(run, bin_dir)
     verify_log_store(managed / "config/state/telemetry", owned, pid)
 
 
@@ -75,9 +90,16 @@ def verify_runtime():
         peer, _, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     require(namespace.samefile(Path("/proc") / str(peer) / "ns/mnt"),
             "containerd belongs to a different mount namespace")
+    return peer
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--simulator-agent":
+        run = Path(sys.argv[2])
+        _, pid, _ = verify_agent_identity(run, run / "coverage/bin")
+        require(str(pid) == sys.argv[3], "wrong wrapper Agent PID")
+        print(f"Verified simulator wrapper Agent {pid} at 127.0.0.1:50051")
+        sys.exit(0)
     verify_runtime()
     if sys.argv[1:] == ["--preflight"]:
         # Catch an occupied Agent port before starting the wrapper's Agent.

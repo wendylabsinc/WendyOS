@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from managed_port import probe
 from owned_process import owned_process
-from compose_pair import read_service
+from compose_pair import read_service, task_ids
 
 SENTINEL = "/tmp/e2e-hook-release"
 STARTED = "/tmp/e2e-hook-started"
@@ -28,22 +28,6 @@ SERVICES = ("fast", "slow")
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
-
-
-def task_ids(app):
-    lines = subprocess.check_output(
-        ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default", "tasks", "list"],
-        text=True, timeout=5).splitlines()
-    require(lines and lines[0].split() == ["TASK", "PID", "STATUS"], "missing ctr task table")
-    owned = {}
-    for line in lines[1:]:
-        name, pid, state = line.split()
-        if name.startswith(app + "_"):
-            role = name[len(app) + 1:]
-            require(state == "RUNNING" and int(pid) > 0 and role not in owned, line)
-            owned[role] = int(pid)
-    require(owned.keys() == set(SERVICES) and len(set(owned.values())) == 2, f"wrong tasks: {owned}")
-    return owned
 
 
 def append(journal, record):
@@ -68,7 +52,7 @@ def hook(journal, label, app, service, port):
     append(journal, dict(entry, phase="entry"))
     # Record the first attempt. Retrying here could conceal an early hook.
     if label == "group":
-        tasks = task_ids(app)
+        tasks = task_ids(app, SERVICES)
         born = {role: int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
                 for role, pid in tasks.items()}
         require(0 < born["slow"] <= born["fast"] <= tick, f"task start order at group entry: {born}, {tick}")
@@ -215,7 +199,7 @@ def run(project, fast, slow, image, command):
     try:
         with owned_process(command, work / "attached.log") as proc:
             early = wait_hooks(proc, project.name, journal, {"fast", "group"}, 240)
-            pids = task_ids(project.name)
+            pids = task_ids(project.name, SERVICES)
             require(early["group"]["tasks"] == pids, "group hook did not observe both original tasks")
             fast_http = read_service(project.name, fast)
             match_http("fast", project.name, early["fast"], fast_http)
@@ -230,7 +214,7 @@ def run(project, fast, slow, image, command):
             ready = wait_hooks(proc, project.name, journal, all_labels, 30)
             slow_http = read_service(project.name, slow)
             match_http("slow", project.name, ready["slow"], slow_http)
-            require(task_ids(project.name) == pids and fast_http["instance"] != slow_http["instance"],
+            require(task_ids(project.name, SERVICES) == pids and fast_http["instance"] != slow_http["instance"],
                     "service identities changed or were shared")
             check_release(ready, receipt)
             fast_pid = ready["fast"]["pid"]

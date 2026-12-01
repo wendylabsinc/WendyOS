@@ -19,8 +19,10 @@ extension HTTPAppFixture {
         }
 
         func confirmFreshWrite(_ count: Int) {
-            ownedBytes = Int64(count)
+            ownedBytes += Int64(count)
         }
+
+        func confirmedRemoval() { ownedBytes = 0 }
 
         func checkInventory(_ rows: [Volume], owner: String, route: String, minimumSize: Int) {
             let matches = rows.filter { $0.name == name }
@@ -42,6 +44,20 @@ extension HTTPAppFixture {
                         "Residual \(name) contains \(size) bytes, but the fixture confirmed \(ownedBytes)"
                 )
             }
+        }
+    }
+
+    /// The scenario's after hook removes the outer private volume after every app scope has unwound.
+    actor DeferredVolumeCleanup {
+        private var cleanup: (@Sendable (WendyE2ESession) async throws -> Void)?
+
+        func register(_ action: @escaping @Sendable (WendyE2ESession) async throws -> Void) throws {
+            try #require(cleanup == nil)
+            cleanup = action
+        }
+
+        func run(_ cli: WendyE2ESession) async throws {
+            try await cleanup?(cli)
         }
     }
 
@@ -70,6 +86,23 @@ extension HTTPAppFixture {
         return try JSONDecoder().decode([Volume].self, from: Data(result.stdout.utf8))
     }
 
+    func requireVolumeOwners(_ cli: WendyE2ESession, owners: [String]) async throws {
+        let volume = try #require(volume)
+        do {
+            let rows = try await volumes(cli).filter { $0.name == volume.name }
+            try #require(rows.count == 1 && rows[0].usedBy.sorted() == owners.sorted())
+            try await volume.requireOwnedContents(size: rows[0].sizeBytes)
+        } catch {
+            await volume.retain("Volume ownership or contents unverified: \(error)")
+            throw error
+        }
+    }
+
+    func requireRestoredApps(_ cli: WendyE2ESession, _ baseline: [App]) async throws {
+        let apps = try await inventory(cli)
+        try #require(apps.sorted { $0.name < $1.name } == baseline.sorted { $0.name < $1.name })
+    }
+
     func cleanVolume(
         _ cli: WendyE2ESession,
         volume: VolumeCleanup,
@@ -80,10 +113,7 @@ extension HTTPAppFixture {
         let remaining = try await volumes(cli)
         let matches = remaining.filter { $0.name == name }
         if !matches.isEmpty {
-            let apps = try await inventory(cli)
-            try #require(
-                apps.sorted { $0.name < $1.name } == initialApps.sorted { $0.name < $1.name }
-            )
+            try await requireRestoredApps(cli, initialApps)
             try #require(
                 matches.count == 1 && matches[0].usedBy.isEmpty,
                 "Residual volume has ambiguous ownership: \(name)"
@@ -135,18 +165,22 @@ extension HTTPAppFixture {
 
     static func withPersistedDeployment(
         _ cli: WendyE2ESession,
+        deferredCleanup: DeferredVolumeCleanup? = nil,
         _ body: @Sendable (HTTPAppFixture) async throws -> Void
     ) async throws {
         try await withProject(
             cli: cli,
             imageMayBeImported: false,
             mode: .prebuiltCompose,
-            persistedData: true
+            persistedData: true,
+            deferredCleanup: deferredCleanup
         ) { fixture in
             try await fixture.deploy(cli)
             try await body(fixture)
         }
     }
+
+    enum RecordSlot: String { case record, reply }
 
     private struct Record: Decodable {
         let app: String
@@ -159,6 +193,7 @@ extension HTTPAppFixture {
     private func record(
         _ cli: WendyE2ESession,
         process: Response,
+        slot: RecordSlot,
         writing value: String? = nil
     ) async throws -> Data? {
         try #require(process.app == app && UUID(uuidString: process.instance) != nil)
@@ -168,8 +203,9 @@ extension HTTPAppFixture {
             try #require(UUID(uuidString: value)?.uuidString == value)
             put = "-X PUT -H 'If-Match: \(process.instance)' --data-binary '\(value)'"
         }
+        let prefix = mountPath == "/mnt/shared" ? "/shared" : ""
         let result = try await cli.sh(
-            "curl --noproxy '*' --fail --silent --show-error --max-time 4 \(put) 'http://\(httpHost):\(port)/record'"
+            "curl --noproxy '*' --fail --silent --show-error --max-time 4 \(put) 'http://\(httpHost):\(port)\(prefix)/\(slot.rawValue)'"
         ) { result in
             try result.requireSuccess()
             return result
@@ -183,17 +219,20 @@ extension HTTPAppFixture {
         return record.bytes
     }
 
-    func writeFreshRecord(_ cli: WendyE2ESession, process: Response) async throws -> Data {
+    func writeFreshRecord(
+        _ cli: WendyE2ESession,
+        process: Response,
+        slot: RecordSlot = .record
+    ) async throws -> Data {
         try #require(process.version == "1.0.0")
         let volume = try #require(volume)
         do {
-            let prior = try await record(cli, process: process)
-            try #require(prior == nil, "Fresh mount for \(app) already contains a record")
+            try await requireRecord(cli, process: process, bytes: nil, slot: slot)
             let value = UUID().uuidString
             let bytes = Data(value.utf8)
-            let written = try await record(cli, process: process, writing: value)
+            let written = try await record(cli, process: process, slot: slot, writing: value)
             try #require(written == bytes)
-            try await requireRecord(cli, process: process, bytes: bytes)
+            try await requireRecord(cli, process: process, bytes: bytes, slot: slot)
             await volume.confirmFreshWrite(bytes.count)
             return bytes
         } catch {
@@ -202,9 +241,14 @@ extension HTTPAppFixture {
         }
     }
 
-    func requireRecord(_ cli: WendyE2ESession, process: Response, bytes: Data) async throws {
+    func requireRecord(
+        _ cli: WendyE2ESession,
+        process: Response,
+        bytes: Data?,
+        slot: RecordSlot = .record
+    ) async throws {
         do {
-            let stored = try await record(cli, process: process)
+            let stored = try await record(cli, process: process, slot: slot)
             try #require(stored == bytes)
         } catch {
             await volume?.retain("Stored record unverified: \(error)")

@@ -61,6 +61,11 @@ final class GoCoverageFixture {
         _ = try commit()
         if build { try buildBinaries(managed: managed) }
     }
+    init(cloning original: GoCoverageFixture) throws {
+        repo = try CoverageIO.temporaryDirectory()
+        _ = try CoverageIO.command(["git", "clone", "--quiet", original.repo.path, repo.path])
+    }
+
     deinit { try? FileManager.default.removeItem(at: repo) }
     static let branch = """
         package sample

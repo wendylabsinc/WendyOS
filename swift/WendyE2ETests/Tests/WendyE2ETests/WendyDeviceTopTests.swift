@@ -37,6 +37,51 @@ struct `'wendy device top'` {
         }
     }
 
+    /**
+     In a terminal, top refreshes host metrics and groups both HTTP services under
+     their app. Selecting that app shows its listeners and live request logs.
+     Stop from a service row closes both endpoints. Start brings both back from
+     new processes while the peer keeps serving. Quit restores the terminal.
+     */
+    @Test(
+        .enabled(
+            if: managedHTTPAppTestsEnabled
+                && ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"] != nil
+        )
+    )
+    func `diagnoses and restarts a service group in interactive top`() async throws {
+        let python = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"])
+        try #require(python.hasPrefix("/") && !WendyE2EEnvironment.parallel)
+        try #require(WendyE2EMachine.cli.os == .linux && WendyE2EMachine.agent.os == .linux)
+        let quote = HTTPAppFixture.quote
+        let support = HTTPAppFixture.supportDirectory
+        try await HTTPAppFixture.runDirect { cli, _ in
+            let observer = quote(support.appendingPathComponent("interactive_top.py").path)
+            try await cli.sh("\(quote(python)) -I \(observer) --check")
+            let recording = try #require(cli.recorder?.testDirectoryPath)
+            try await HTTPAppFixture.withProject(
+                cli: cli,
+                imageMayBeImported: false,
+                mode: .prebuiltCompose
+            ) { app in
+                let setup = quote(support.appendingPathComponent("compose_pair.py").path)
+                let sibling = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                try await cli.sh("python3 -I \(setup) \(app.app) \(app.port) \(sibling)")
+                try await app.deploy(cli)
+                _ = try await runningInstances(cli, app, "http://127.0.0.1:\(sibling)/ready")
+                try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
+                    _ = try await peer.response(cli)
+                    try await cli.sh(
+                        """
+                        \(quote(python)) -I \(observer) \(app.app) \(app.port) \(sibling) \
+                          \(peer.app) \(peer.port) \(quote(recording))
+                        """
+                    )
+                }
+            }
+        }
+    }
+
     private func runningInstances(
         _ cli: WendyE2ESession, _ app: HTTPAppFixture, _ siblingURL: String
     ) async throws -> Set<UUID> {

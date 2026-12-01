@@ -73,6 +73,38 @@ struct `'wendy device attach'` {
         }
     }
 
+    /**
+     An interactive shell receives keyboard input and observes terminal resizes.
+     Sending EOF returns the user to the original terminal while the same HTTP
+     app process continues serving requests.
+     */
+    @Test(
+        .enabled(
+            if: managedHTTPAppTestsEnabled
+                && ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"] != nil
+        )
+    )
+    func `uses an interactive terminal in the serving app`() async throws {
+        try await HTTPAppFixture.runDirect { cli, _ in
+            let python = try #require(
+                ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"]
+            )
+            try #require(python.hasPrefix("/") && !WendyE2EEnvironment.parallel)
+            try await HTTPAppFixture.withComposeApp(cli: cli) { app in
+                let before = try await app.response(cli, retryStartup: false)
+                let recording = try #require(cli.recorder?.testDirectoryPath)
+                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent(
+                    "interactive_attach.py"
+                ).path
+                let args = [python, "-I", driver, app.app, before.instance, recording]
+                try await cli.sh(args.map(HTTPAppFixture.quote).joined(separator: " "))
+                let after = try await app.response(cli, retryStartup: false)
+                #expect(after.instance == before.instance)
+                #expect(after.requests > before.requests)
+            }
+        }
+    }
+
     private struct AttachResult: Decodable {
         let exitCode: Int
         let stdout: String

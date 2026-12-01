@@ -50,11 +50,13 @@ enum ProjectAuthoringFixture {
         _ cli: WendyE2ESession,
         root: String,
         name: String,
+        workingDirectory: String? = nil,
+        launcher: [String] = [],
         arguments: [String],
         steps: [Step]
     ) async throws -> String {
         let plan: [String: Any] = [
-            "argv": ["wendy"] + arguments, "cwd": root + "/project",
+            "argv": launcher + ["wendy"] + arguments, "cwd": workingDirectory ?? root + "/project",
             "receipt": root + "/\(name).process.json",
             "steps": steps.map { step -> [String: Any] in
                 var value: [String: Any] = ["expect": step.expected]

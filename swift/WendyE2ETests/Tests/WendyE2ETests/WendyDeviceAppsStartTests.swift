@@ -156,16 +156,85 @@ struct `'wendy device apps start'` {
     func `reports unreachable devices without partial success`() async throws {}
 
     /**
-     Starts the named deployed application and streams container output until
-     the app exits or the user cancels. Startup failure is reported as command
-     failure.
+     A newly deployed, stopped service prints its app identity on stdout and
+     stderr, then exits 23. An attached JSON start succeeds and puts both lines
+     on stderr. Its single result names the app and reports the crash and exit
+     code observed in containerd and the fresh app listing. A separate HTTP
+     app keeps serving from the same process.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: startup and streamed output need seeded managed-agent application/container state plus process control."
-        )
-    )
-    func `starts an application and streams output`() async throws {}
+    @Test(.enabled(if: managedHTTPAppTestsEnabled))
+    func `starts an application and streams output`() async throws {
+        try #require(WendyE2EMachine.cli.os == .linux && !WendyE2EEnvironment.parallel)
+        try await HTTPAppFixture.runDirect { cli, _ in
+            try await cli.sh("command -v ctr >/dev/null")
+            try await HTTPAppFixture.withComposeApp(cli: cli, allowKeylessInventoryWarning: true) {
+                peer in
+                let before = try await peer.response(cli)
+                try await HTTPAppFixture.withProject(
+                    cli: cli,
+                    imageMayBeImported: false,
+                    mode: .prebuiltCompose,
+                    allowKeylessInventoryWarning: true
+                ) { app in
+                    let script = HTTPAppFixture.supportDirectory.appendingPathComponent(
+                        "finite_start.py"
+                    ).path
+                    try await cli.sh(
+                        "python3 -I \(HTTPAppFixture.quote(script)) \(app.app) \(app.command)"
+                    ) { result in
+                        try result.requireSuccess()
+                        let observation = try JSONDecoder().decode(
+                            StartObservation.self,
+                            from: Data(result.stdout.utf8)
+                        )
+                        try observation.check(app)
+                    }
+                }
+                let after = try await peer.response(cli, retryStartup: false)
+                #expect(after.instance == before.instance)
+                #expect(after.requests > before.requests)
+            }
+        }
+    }
+
+    private struct StartObservation: Decodable {
+        struct Result: Decodable {
+            let app, action, status, terminationReason: String
+            let exitCode: Int
+            let detached: Bool?
+        }
+        struct App: Decodable {
+            let name, runningState, terminationReason: String
+            let exitCode: Int
+        }
+        let cliExit, taskExit, pid: Int
+        let stdout, stderr: String
+        let inventory: App
+
+        func check(_ fixture: HTTPAppFixture) throws {
+            let app = fixture.app
+            try #require(cliExit == 0)
+            try #require(taskExit == 23 && pid > 1)
+            let result = try JSONDecoder().decode(Result.self, from: Data(stdout.utf8))
+            #expect(result.app == app && result.action == "start" && result.status == "stopped")
+            #expect(
+                result.detached != true && result.exitCode == taskExit
+                    && result.terminationReason == "crashed"
+            )
+            #expect(inventory.name == app && inventory.runningState == "STOPPED")
+            #expect(
+                inventory.exitCode == taskExit
+                    && inventory.terminationReason == result.terminationReason
+            )
+
+            var lines = stderr.components(separatedBy: "\n")
+            for marker in ["stdout " + app, "stderr " + app] {
+                let index = try #require(lines.firstIndex(of: marker))
+                lines.remove(at: index)
+            }
+            #expect(fixture.inventoryDiagnosticIsAllowed(lines.joined(separator: "\n")))
+        }
+    }
 
     /**
      `--detach` starts the app and returns after start-up status is known

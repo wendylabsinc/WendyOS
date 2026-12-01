@@ -56,6 +56,7 @@ func newSimulatorPickerModel(ctx context.Context) simulatorPickerModel {
 		ctx:    ctx,
 		picker: tui.NewPickerWithTitleAndColumns("Select a simulator", simulatorPickerColumns()),
 	}
+	m.picker.Searchable = true
 	m.picker.RemoveHint = "remove"
 	m.picker.OnStopItem = func(item tui.PickerItem) (string, bool) { return stopSimulatorRow(ctx, item) }
 	m.picker.OnRemoveItem = removeSimulatorRow

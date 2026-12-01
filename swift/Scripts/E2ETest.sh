@@ -426,7 +426,8 @@ if [[ "$SCENARIO_AGENT" == true ]]; then
   fi
 fi
 
-if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ]]; then
+if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ||
+        "${WENDY_E2E_MANAGED_ROS2:-}" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
         -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
         "$LIMITED_AUTH" == true || "$ISOLATION" != per-test || "$PARALLEL" == true ]]; then
@@ -436,6 +437,27 @@ if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECO
   python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/verify_managed_agent.py" --preflight
 fi
 
+
+# The Agent injects the configured gRPC port into host-networked apps.
+managed_otel_port=0
+if [[ -n "${WENDY_E2E_TELEMETRY_SDK_ARCHIVE:-}" ]]; then
+  if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" != true ]]; then
+    echo "ERROR: the telemetry SDK fixture requires managed HTTP isolation." >&2
+    exit 64
+  fi
+  managed_otel_port=$(python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/managed_port.py" 50051)
+  export WENDY_E2E_TELEMETRY_GRPC_PORT="$managed_otel_port"
+fi
+
+if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
+  if [[ "$MANAGED_AGENT" != true || "$ISOLATION" != per-test || "$PARALLEL" != false ||
+        "$DEVICE_ADDRESS" != 127.0.0.1:50051 || -n "$CLI_ADDRESS$AGENT_ADDRESS${WENDY_AGENT_SOCKET:-}" ||
+        -n "$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE" || "$LIMITED_AUTH" == true ]]; then
+    echo "ERROR: app network specs require a local, private managed runtime on 127.0.0.1:50051." >&2
+    exit 64
+  fi
+  python3 -BI "$SWIFT_DIR/../.github/ci-tests/http-app-loop/network_runtime.py" preflight
+fi
 if [[ "$COVERAGE" == "true" ]]; then
   if [[ "$PARALLEL" == "true" ]]; then
     echo "ERROR: --coverage requires sequential execution without --parallel." >&2
@@ -949,7 +971,8 @@ start_managed_agent() {
     mkdir -p "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     chmod 700 "$managed_dir" "$config_dir" "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     local telemetry_dir=""
-    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ]]; then
+    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ||
+        "${WENDY_E2E_MANAGED_ROS2:-}" == true ]]; then
       telemetry_dir="$config_dir/state/telemetry"
       (umask 077; mkdir "$telemetry_dir")
     fi
@@ -968,7 +991,7 @@ start_managed_agent() {
       XDG_CONFIG_HOME="$config_dir/xdg-config" \
       XDG_DATA_HOME="$config_dir/xdg-data" \
       WENDY_AGENT_PORT="$port" \
-      WENDY_OTEL_PORT=0 \
+      WENDY_OTEL_PORT="$managed_otel_port" \
       WENDY_OTEL_HTTP_PORT=0 \
       WENDY_REGISTRY_ADDR=127.0.0.1:0 \
       "$agent_path" >"$stdout_path" 2>"$stderr_path" &
@@ -1217,6 +1240,7 @@ write_attempt_info() {
     printf '  "attemptID": '; json_string "$RUN_ID"; echo ","
     printf '  "createdAt": '; json_string "$created_at"; echo ","
     printf '  "exitStatus": %s,\n' "$status"
+    printf '  "nativeIssuesRequested": true,\n'
     printf '  "coverageRequested": '; json_bool "$COVERAGE"; echo ","
     echo '  "git": {'
     printf '    "commit": '; json_string_or_null "$git_commit"; echo ","
@@ -1286,6 +1310,7 @@ finalize_attempt() {
   local status=$?
   trap - EXIT
   set +e
+  if [[ -n "${ISSUE_STREAM:-}" ]]; then rm -f "$ISSUE_STREAM"; fi
   if [[ "$ATTEMPT_INFO_WRITTEN" != "true" ]]; then
     write_attempt_info "$status"
   fi
@@ -1310,6 +1335,7 @@ finalize_attempt() {
 # can diagnose setup, preflight, and test-launch failures that happen before
 # Swift Testing writes per-test recordings.
 exec > >(tee "$ATTEMPT_LOG_PATH") 2>&1
+ISSUE_STREAM=""
 trap finalize_attempt EXIT
 
 echo "==> Capturing Swift E2E attempt log: $ATTEMPT_LOG_PATH"
@@ -1408,6 +1434,7 @@ echo "    Agent OS: ${AGENT_OS:-<current>}"
 echo "    Transport: ${TRANSPORT:-<none>}"
 echo "    Managed agent: $MANAGED_AGENT"
 
+ISSUE_STREAM="$(mktemp)"
 set +e
 (
   cd "$PACKAGE_DIR"
@@ -1421,7 +1448,7 @@ set +e
     "$COVERAGE_TOOL" _capture --phase start --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${capture_start_args[@]+"${capture_start_args[@]}"} || exit $?
     export WENDY_E2E_COVERAGE_CONTROL="$COVERAGE_CONTROL"
   fi
-  test_command=(swift "${SWIFT_TEST_ARGS[@]}" --xunit-output "$TEST_RESULTS_OUTPUT_PATH")
+  test_command=(swift "${SWIFT_TEST_ARGS[@]}" --xunit-output "$TEST_RESULTS_OUTPUT_PATH" --event-stream-version=0 --event-stream-output-path "$ISSUE_STREAM")
   run_swift_test_with_timeout \
     "$TEST_TIMEOUT_SECONDS" \
     "$RUN_DIR/timeout.json" \
@@ -1430,6 +1457,12 @@ set +e
 TEST_STATUS=$?
 set -e
 
+if swift run --package-path "$PACKAGE_DIR" --skip-build swift-e2e-testing _issues "$ISSUE_STREAM" "$RUN_DIR"; then
+  rm -f "$ISSUE_STREAM"
+else
+  issue_status=$?
+  if [[ "$TEST_STATUS" == 0 ]]; then TEST_STATUS=$issue_status; fi
+fi
 normalize_xunit_output
 bash "$SCRIPT_DIR/E2ESanitizeXUnit.sh" --run-dir "$RUN_DIR"
 
