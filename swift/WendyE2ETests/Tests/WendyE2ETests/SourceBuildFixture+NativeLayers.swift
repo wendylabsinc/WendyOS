@@ -19,7 +19,7 @@ extension SourceBuildFixture {
         )
     }
 
-    private func prepareNativeLayers(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
+    func preparePrivateBuild(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
         let root = try #require(Self.nativeDockerRoot)
         try await StagefileBuildFixture.requirePrivateDocker(cli, root: root)
         for key in ["WENDY_NATIVE_LAYERS", "WENDY_CHUNK_EXPORT", "WENDY_BUILDX_BUILDER"] {
@@ -27,6 +27,10 @@ extension SourceBuildFixture {
         }
         try await prepare(cli, agent: agent)
         try await createProjectDirectories(cli)
+    }
+
+    private func prepareNativeLayers(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
+        try await preparePrivateBuild(cli, agent: agent)
         let example = Self.repository.appendingPathComponent("Examples/StagefileGettingStarted")
         let copy = try await FirstAppFixture.python(
             cli,
@@ -157,13 +161,14 @@ extension SourceBuildFixture {
         let effectiveUID: Int
     }
 
-    static func recordBuildFailureLog(_ cli: WendyE2ESession, stderr: String) async {
+    @discardableResult
+    static func recordBuildFailureLog(_ cli: WendyE2ESession, stderr: String) async -> String? {
         let prefix = "  Build log: "
         let references = stderr.split(separator: "\n").filter { $0.hasPrefix(prefix) }
-        guard !references.isEmpty else { return }  // The CLI can emit the log directly.
+        guard !references.isEmpty else { return nil }  // The CLI can emit the log directly.
         guard references.count == 1, let reference = references.first else {
             Issue.record("Multiple build log paths in the failed deployment's stderr")
-            return
+            return nil
         }
         do {
             let result = try await FirstAppFixture.python(
@@ -185,8 +190,10 @@ extension SourceBuildFixture {
                 arguments: [String(reference.dropFirst(prefix.count))]
             )
             try result.requireSuccess()
+            return result.stdout
         } catch {
             Issue.record(error, "Could not record the CLI-referenced Buildx log")
+            return nil
         }
     }
 

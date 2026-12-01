@@ -124,6 +124,7 @@ struct `'wendy run'` {
                 test -z "${DOCKER_CONTEXT:-}${DOCKER_HOST:-}${DOCKER_CONFIG:-}" &&
                 test -z "${BUILDX_CONFIG:-}${BUILDX_BUILDER:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}" &&
                 test -z "${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${WENDY_AGENT_SOCKET:-}"
+                )
                 """)
             try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
                 let original = try await peer.response(cli)
@@ -592,6 +593,29 @@ struct `'wendy run'` {
         let fixture = SourceBuildFixture(project: .stagefileTutorial)
         try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
             try await fixture.exerciseTutorialSourceEdit(cli)
+        }
+    }
+
+    /**
+     A failing Dockerfile step reports the build error while the installed release
+     keeps serving. Repairing the input replaces that app and leaves its peer running.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `preserves the serving app after a Dockerfile build fails and deploys the repaired release`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .dockerfileRecovery)
+        let verifyAgent = try HTTPAppFixture.managedAgentVerification()
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in
+                try await cli.sh("test -z \"${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}\"")
+                try await verifyAgent(cli, agent)
+                try await fixture.preparePrivateBuild(cli, agent: agent)
+            },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseBuildRecovery(cli)
         }
     }
 

@@ -543,6 +543,18 @@ The peer must keep its original response and process. The fixture removes the
 owned apps, images, Buildx builder and local build cache, and checks the final
 inventory against the original one.
 
+### Recover a serving app after a Dockerfile build fails
+
+Select `preserves the serving app after a Dockerfile build fails and deploys the repaired release`
+in the `wendy run` suite. Use the private native-layer guest configuration below
+with a local Linux ARM64 CLI, managed Agent and available port 8000. The Dockerfile
+validates a release file at build time. An invalid replacement must identify the
+failed step and its cause in the CLI result and scoped build log. The installed
+app must keep its image digest, listener, release bytes and HTTP instance. After
+repair, the new image serves the updated bytes while a peer keeps its original
+process. Both app names, their resources and their project directories belong to
+the scenario after-hook.
+
 ### Build a selected Stagefile service
 
 Use the isolated Linux Docker runtime described above. Set
