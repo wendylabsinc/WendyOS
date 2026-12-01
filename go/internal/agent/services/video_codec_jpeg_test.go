@@ -10,6 +10,12 @@ func TestVideoCodecMJPEGIsNotAWireEnumValue(t *testing.T) {
 	if name, defined := agentpb.VideoCodec_name[int32(videoCodecMJPEG)]; defined {
 		t.Fatalf("videoCodecMJPEG (%d) collides with wire enum value %q", int32(videoCodecMJPEG), name)
 	}
+	if number, defined := agentpb.VideoCodec_value[codecIndexName(videoCodecMJPEG)]; defined {
+		t.Fatalf("the contract now names %s (%d): JPEG frames take that value and this agent-only one goes", codecIndexName(videoCodecMJPEG), number)
+	}
+	if codecIsOnTheWire(videoCodecMJPEG) {
+		t.Fatal("JPEG frames would leave the agent under a contract codec")
+	}
 }
 
 func TestCodecIndexName(t *testing.T) {

@@ -193,7 +193,9 @@ sources:
 With `frames`, a camera that has whole frames of its own stores them. A
 webcam's JPEG frames go in `segment-NNNNNN.mjpeg` files, a new file every 10
 seconds, and `index.jsonl` gives each frame's sample ID, capture time, file,
-byte offset, and size under codec `VIDEO_CODEC_MJPEG`. A webcam has frames of
+byte offset, and size under codec `VIDEO_CODEC_MJPEG`. That name belongs to the
+episode format: it is not a value of the agent API's `VideoCodec`, which has no
+JPEG, and JPEG frames are never sent to a viewer. A webcam has frames of
 its own only when the agent captures it natively: at a size up to 1920x1080,
 on a device with the GStreamer elements that turn its JPEG into pictures and
 H.264. Any other camera, such as a network camera, records video instead, for
