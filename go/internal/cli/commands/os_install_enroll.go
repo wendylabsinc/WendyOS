@@ -21,7 +21,62 @@ type preEnrollOptions struct {
 	cloudGRPC string // --cloud-grpc: auth session to enroll with when several exist
 	// ownerKeys (--close) is the access file the config partition carries:
 	// the device starts Closed with this computer's local key as its owner.
-	ownerKeys []byte
+	ownerKeys        []byte
+	closedDeviceName string // name to verify after a private install
+}
+
+const (
+	accessCloud   = "Cloud Enrolled"
+	accessPrivate = "Privately Owned"
+	accessOpen    = "Unsecured / Open"
+)
+
+func installAccessItems(privateSupported bool) []tui.PickerItem {
+	items := []tui.PickerItem{{Name: accessCloud, Value: accessCloud, Description: "Your Wendy Cloud organization manages access."}}
+	if privateSupported {
+		items = append(items, tui.PickerItem{Name: accessPrivate, Value: accessPrivate, Description: "This computer owns the device and can add trusted keys."})
+	}
+	return append(items, tui.PickerItem{Name: accessOpen, Value: accessOpen, Description: "Anyone who can reach the device can use it."})
+}
+
+var promptInstallAccess = func(privateSupported bool) (string, error) {
+	title := "Choose device access"
+	if !privateSupported {
+		title += " (Privately Owned requires a supported USB flash)"
+	}
+	return pickFromItems(title, installAccessItems(privateSupported))
+}
+
+func (opts *preEnrollOptions) chooseAccess(interactive, privateSupported bool) error {
+	if opts.mode != preEnrollAuto || !interactive {
+		return nil
+	}
+	choice, err := promptInstallAccess(privateSupported)
+	if err != nil {
+		return err
+	}
+	switch choice {
+	case accessCloud:
+		opts.mode = preEnrollChosen
+	case accessPrivate:
+		if !privateSupported {
+			return errors.New("private ownership is unavailable for this install")
+		}
+		seed, err := buildOwnerKeysSeed(alsoOnPromptTerminal(os.Stdout))
+		if err != nil {
+			return err
+		}
+		opts.ownerKeys = seed
+		opts.mode = preEnrollSkip
+	case accessOpen:
+		opts.mode = preEnrollSkip
+	default:
+		return fmt.Errorf("unknown device access choice %q", choice)
+	}
+	if choice != accessCloud {
+		printAnswer(alsoOnPromptTerminal(os.Stdout), "Device access", choice, false)
+	}
+	return nil
 }
 
 // skipEnrollmentValue is the picker value for the explicit skip option.
@@ -43,11 +98,8 @@ var (
 	promptEnrollmentSession = func(items []tui.PickerItem) (string, error) {
 		return pickFromItems("Select the Wendy Cloud session to use for enrollment", items)
 	}
-	confirmPreEnroll = func() (bool, error) {
-		return mapConfirmCancel(tui.ConfirmDefaultYes("Pre-enroll this device with Wendy Cloud?"))
-	}
 	confirmContinueUnenrolled = func() (bool, error) {
-		return mapConfirmCancel(tui.Confirm("Continue installing without enrollment?"))
+		return mapConfirmCancel(tui.Confirm("Continue installing with Unsecured / Open access?"))
 	}
 	// confirmInstallLogin asks a person whose CLI holds no Wendy Cloud login
 	// whether to log in now, so the install can enroll the device.
@@ -92,7 +144,7 @@ func selectEnrollmentAuth(cfg *config.Config, cloudGRPC string, interactive bool
 		items = append(items, tui.PickerItem{Name: name, Description: desc, Value: strconv.Itoa(i)})
 	}
 	items = append(items, tui.PickerItem{
-		Name:        "Skip enrollment",
+		Name:        "Use " + accessOpen,
 		Description: "continue installing without enrolling this device",
 		Value:       skipEnrollmentValue,
 	})
@@ -127,20 +179,14 @@ func authEntryWithCerts(a *config.AuthConfig) (*config.AuthConfig, error) {
 // acknowledged failure). The install must not proceed past a failed
 // enrollment without explicit user acknowledgement (WDY-1476).
 func resolvePreEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool, deviceName string) (*PreProvisionedState, error) {
-	switch opts.mode {
-	case preEnrollSkip:
+	if opts.mode == preEnrollAuto && len(cfg.Auth) == 0 {
 		return nil, nil
-	case preEnrollAuto:
-		if !interactive || len(cfg.Auth) == 0 {
-			return nil, nil
-		}
-		ok, err := confirmPreEnroll()
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, nil
-		}
+	}
+	if err := opts.chooseAccess(interactive, false); err != nil {
+		return nil, err
+	}
+	if opts.mode == preEnrollAuto || opts.mode == preEnrollSkip {
+		return nil, nil
 	}
 
 	auth, err := selectEnrollmentAuth(cfg, opts.cloudGRPC, interactive)
@@ -188,73 +234,54 @@ func resolvePreEnrollment(ctx context.Context, cfg *config.Config, opts preEnrol
 // without enrolling the device by the person's choice.
 const skippingInstallEnrollmentMessage = "Skipping enrollment. The device will boot unenrolled; run 'wendy device enroll' after first boot."
 
-// prepareInstallEnrollmentAuth checks the selected session's certificate when
-// enrollment is chosen, before anything is downloaded, built or written, as
-// 'wendy device enroll' does: a valid certificate may be renewed, and an
-// expired one may be replaced by signing in again. When the person declines
-// to sign in again, the install goes on without enrollment: it returns nil,
-// nil. Any other failure is returned for the caller to report.
+// A declined sign-in can only lead to an Open install with the user's agreement.
 func prepareInstallEnrollmentAuth(ctx context.Context, auth *config.AuthConfig) (*config.AuthConfig, error) {
 	fresh, err := prepareEnrollmentAuth(ctx, auth)
 	if errors.As(err, new(enrollmentSignInDeclinedError)) {
-		fmt.Println(skippingInstallEnrollmentMessage)
-		return nil, nil
+		return nil, ackContinueUnenrolled()
 	}
 	return fresh, err
 }
 
-// chooseInstallEnrollment settles whether an install enrolls the device. It
-// returns the config to pick the session from, or nil when the install goes on
-// without enrollment. A person whose CLI holds a login is asked whether to
-// enroll, unless --pre-enroll already said so; one whose CLI holds none is
-// offered the login instead (see loginForInstallEnrollment).
+func printCloudAccessAnswer(auth *config.AuthConfig) {
+	answer := accessCloud
+	if org := strings.TrimSpace(tui.StripControl(cachedCloudOrganizationName(auth))); org != "" {
+		answer += " (" + org + ")"
+	}
+	printAnswer(alsoOnPromptTerminal(os.Stdout), "Device access", answer, false)
+}
+
+// Recovery installs have already chosen access so they can seed the owner key.
 func chooseInstallEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool) (*config.Config, error) {
-	switch {
-	case opts.mode == preEnrollSkip, opts.mode == preEnrollAuto && !interactive:
+	if err := opts.chooseAccess(interactive, false); err != nil {
+		return nil, err
+	}
+	if opts.mode == preEnrollSkip || opts.mode == preEnrollAuto {
 		return nil, nil
-	case len(cfg.Auth) == 0:
+	}
+	if len(cfg.Auth) == 0 {
 		return loginForInstallEnrollment(ctx, cfg, opts, interactive)
-	case opts.mode == preEnrollAuto:
-		ok, err := confirmPreEnroll()
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			printPreEnrollAnswer(nil)
-			return nil, nil
-		}
 	}
 	return cfg, nil
 }
 
-// loginForInstallEnrollment settles an install on a CLI that holds no Wendy
-// Cloud login. With a terminal it offers the login itself, as 'wendy device
-// enroll' does, before anything is downloaded, built or written, and returns
-// the config holding the new login. Declining returns nil: the install goes on
-// without enrollment and asks nothing more. A login that fails is reported, and
-// the person chooses whether to go on unenrolled.
-//
-// Nothing is asked without a terminal, or with --cloud-grpc, which names a
-// session that a login to the production Cloud would not add. --pre-enroll
-// then goes on to report the missing login, and an install that did not ask
-// for enrollment skips it, as before.
+// The Cloud picker choice requests login. An explicit --pre-enroll flag
+// still offers to log in before starting the browser flow.
 func loginForInstallEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool) (*config.Config, error) {
 	if !interactive || opts.cloudGRPC != "" {
-		if opts.mode == preEnrollForced {
-			return cfg, nil
+		return cfg, nil
+	}
+	fmt.Println("Log in to Wendy Cloud to enroll this device.")
+	if opts.mode != preEnrollChosen {
+		ok, err := confirmInstallLogin()
+		if err != nil {
+			return nil, err
 		}
-		return nil, nil
+		if !ok {
+			return nil, ackContinueUnenrolled()
+		}
 	}
-	fmt.Println("You are not logged in to Wendy Cloud, so the install cannot enroll this device.")
-	ok, err := confirmInstallLogin()
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		fmt.Println(skippingInstallEnrollmentMessage)
-		return nil, nil
-	}
-	err = relogin(ctx, nil)
+	err := relogin(ctx, nil)
 	if ctx.Err() != nil {
 		// Ctrl+C during the login stops the install, not just the enrollment.
 		return nil, ErrUserCancelled
@@ -311,19 +338,6 @@ func resolveACMEPreEnrollment(ctx context.Context, cfg *config.Config, opts preE
 	return plan.mint(ctx, deviceName)
 }
 
-// printPreEnrollAnswer leaves the answered pre-enroll question on screen; a nil
-// auth means the person said no.
-func printPreEnrollAnswer(auth *config.AuthConfig) {
-	answer := "no"
-	if auth != nil {
-		answer = "yes"
-		if org := strings.TrimSpace(tui.StripControl(cachedCloudOrganizationName(auth))); org != "" {
-			answer += " (" + org + ")"
-		}
-	}
-	printAnswer(alsoOnPromptTerminal(os.Stdout), "Pre-enroll with Wendy Cloud", answer, false)
-}
-
 // acmePreEnrollPlan is a settled choice to pre-enroll with auth; nothing has
 // been reserved in Cloud yet.
 type acmePreEnrollPlan struct {
@@ -347,9 +361,6 @@ func planACMEPreEnrollment(ctx context.Context, cfg *config.Config, opts preEnro
 			return nil, nil
 		}
 	}
-	if err == nil && auth != nil && opts.mode == preEnrollAuto {
-		printPreEnrollAnswer(auth)
-	}
 	if err != nil {
 		if errors.Is(err, ErrUserCancelled) {
 			return nil, err
@@ -363,6 +374,9 @@ func planACMEPreEnrollment(ctx context.Context, cfg *config.Config, opts preEnro
 	if auth == nil {
 		fmt.Println(skippingInstallEnrollmentMessage)
 		return nil, nil
+	}
+	if opts.mode != preEnrollForced {
+		printCloudAccessAnswer(auth)
 	}
 	return &acmePreEnrollPlan{auth: auth, interactive: interactive}, nil
 }
