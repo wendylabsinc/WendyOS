@@ -224,5 +224,117 @@ class Controls(unittest.TestCase):
         with self.assertRaises(AssertionError):f.call(['device','enroll'])
         self.assertFalse((self.root/'dev-cloud-cli-calls.json').exists())
 
+    def retirement_fixture(self, exit_status=0):
+        self.config()
+        f=self.command_fixture();f.config=self.path
+        parent=self.path.parent.stat();f.config_parent_identity=(parent.st_dev,parent.st_ino)
+        f.config_view=lambda:j.cli_config(self.path)
+        f.root=self.root/'private-agent';f.root.mkdir()
+        f.root_identity=(f.root.stat().st_dev,f.root.stat().st_ino)
+        config=f.root/'config';config.mkdir();(config/'provisioning.json').write_text('{"enrolled":false}')
+        f.agent.config=config;f.agent.process=types.SimpleNamespace(wait=lambda timeout:0)
+        f.state.update(assetId=ASSET,principal=IDENTITY,leaf=LEAF,cloudMayExist=True,
+                       verifiedRetired=False,privateStateRemoved=False)
+        f.roster=lambda:[]
+        f.reap_agent=lambda restarting=False:setattr(f.agent,'process',None)
+        f.spawn=lambda:None
+        log=self.root/'actual-dispatches'
+        f.cli.write_text('#!/usr/bin/env python3\nimport sys,json,pathlib\n'
+            'retirement="unenroll" in sys.argv\n'
+            'with pathlib.Path('+repr(str(log))+').open("a") as s:s.write("retire\\n" if retirement else "observe\\n")\n'
+            'print(json.dumps('+repr(self.retired)+' if retirement else {"shape":"open"}))\n'
+            'sys.exit('+repr(exit_status)+' if retirement else 0)\n')
+        return f,log
+
+    def test_initial2160_advance61_still_dispatches_one_retirement(self):
+        real=dt.datetime;start=real.now(dt.timezone.utc)
+        class Clock(real):
+            current=start
+            @classmethod
+            def now(cls,tz=None):return cls.current
+        self.cfg['auth'][0]['oauthExpiresAt']=(start+dt.timedelta(seconds=2160)).isoformat()
+        self.leaf['expires']=start+dt.timedelta(hours=2)
+        with patch.object(j.dt,'datetime',Clock),patch.object(j,'certificate',lambda unused:self.leaf):
+            f,log=self.retirement_fixture()
+            Clock.current=start+dt.timedelta(seconds=61)
+            f.retire()
+        self.assertEqual(f.state['retirementInvocations'],1)
+        self.assertEqual(f.state['retirementAttempts'],1)
+        self.assertTrue(f.state['verifiedRetired'])
+        self.assertEqual(log.read_text().splitlines().count('retire'),1)
+        self.assertTrue(all(row['pid']>1 for row in f.calls))
+
+    def test_followup_margin_preserves_renewal_plus_command_drain(self):
+        real=dt.datetime;start=real.now(dt.timezone.utc)
+        class Clock(real):
+            @classmethod
+            def now(cls,tz=None):return start
+        self.cfg['auth'][0]['oauthExpiresAt']=(start+dt.timedelta(hours=2)).isoformat()
+        self.leaf['expires']=start+dt.timedelta(seconds=1025)
+        with patch.object(j.dt,'datetime',Clock):
+            with self.assertRaises(AssertionError):self.config(initial=False)
+            self.leaf['expires']=start+dt.timedelta(seconds=1026)
+            self.config(initial=False)
+            with self.assertRaises(AssertionError):self.config(initial=True)
+        text=(j.REPO/'go/internal/cli/commands/certrenew.go').read_text()
+        self.assertIn('renewLeadTime = 15 * time.Minute',text)
+        text=(j.REPO/'go/internal/cli/commands/auth_oidc_login.go').read_text()
+        self.assertIn('oauthAccessTokenFreshFor(auth, 90*time.Second)',text)
+
+    def test_local_refusal_keeps_one_actual_cleanup_dispatch_available(self):
+        with patch.object(j,'certificate',lambda unused:self.leaf):
+            f,log=self.retirement_fixture(exit_status=7)
+            original=f.config_view;calls=0
+            def transient_local_refusal():
+                nonlocal calls
+                calls+=1
+                if calls==1:raise AssertionError('synthetic pre-dispatch local refusal')
+                return original()
+            f.config_view=transient_local_refusal
+            with self.assertRaises(AssertionError):f.retire()
+            self.assertEqual(f.state['retirementInvocations'],0);self.assertFalse(log.exists())
+            with self.assertRaises(AssertionError):f.clean()
+        self.assertEqual(f.state['retirementAttempts'],2)
+        self.assertEqual(f.state['retirementInvocations'],1)
+        self.assertEqual(log.read_text().splitlines(),['retire'])
+        self.assertEqual(f.calls[0]['exit'],7)
+        self.assertFalse(f.config.exists())
+
+    def test_actual_retirement_dispatch_is_never_repeated_by_cleanup(self):
+        with patch.object(j,'certificate',lambda unused:self.leaf):
+            f,log=self.retirement_fixture(exit_status=7)
+            with self.assertRaises(AssertionError):f.retire()
+            with self.assertRaises(AssertionError):f.clean()
+        self.assertEqual(f.state['retirementAttempts'],1)
+        self.assertEqual(f.state['retirementInvocations'],1)
+        self.assertEqual(log.read_text().splitlines(),['retire'])
+
+    def test_popen_local_failure_leaves_cleanup_dispatch_available(self):
+        with patch.object(j,'certificate',lambda unused:self.leaf):
+            f,log=self.retirement_fixture(exit_status=7)
+            executable=f.cli;f.cli=self.root/'missing-local-program'
+            with self.assertRaises(FileNotFoundError):f.retire()
+            self.assertEqual(f.state['retirementInvocations'],0)
+            f.cli=executable
+            with self.assertRaises(AssertionError):f.clean()
+        self.assertEqual(f.state['retirementInvocations'],1)
+        self.assertEqual(log.read_text().splitlines(),['retire'])
+
+    def test_post_dispatch_receipt_failure_never_repeats_retirement(self):
+        with patch.object(j,'certificate',lambda unused:self.leaf):
+            f,log=self.retirement_fixture(exit_status=7)
+            original=f.save;saves=0
+            def failing_receipt():
+                nonlocal saves
+                saves+=1
+                if saves==2:raise OSError('synthetic receipt-write failure after returned PID')
+                original()
+            f.save=failing_receipt
+            with self.assertRaises(AssertionError):f.retire()
+            self.assertEqual(f.state['retirementInvocations'],1)
+            self.assertEqual(len(f.calls),1);self.assertGreater(f.calls[0]['pid'],1)
+            with self.assertRaises(AssertionError):f.clean()
+        self.assertEqual(f.state['retirementInvocations'],1);self.assertEqual(len(f.calls),1)
+
 
 if __name__ == '__main__': unittest.main(verbosity=2)

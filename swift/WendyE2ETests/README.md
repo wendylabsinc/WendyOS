@@ -957,7 +957,10 @@ auth-copy path as the read-only fixtures. Its single Dev context contains fresh
 access/certificate/proof-key fields, no refresh/registry authority or secret-store
 references, and **empty initial device pins**. Only the original dedicated owner
 may refresh/reissue; the test never signs in or maintains a copied session.
-Access and certificate must remain valid for more than35minutes at each command.
+Initial admission requires more than35minutes of access/certificate validity.
+Subsequent bounded commands require more than1,025seconds: the product's maximum
+15-minute certificate-renewal window plus the120-second command and5-second drain
+bounds (also exceeding the90-second access-refresh threshold). Copies never refresh.
 
 The case starts its own fresh production Agent using the runner's exact binary
 and native capture. That Agent receives no operator credentials. One unique name
@@ -968,7 +971,9 @@ separate observations. This is not a cryptographic implementation audit.
 No existing physical target, arbitrary CA, copied device identity or second
 automatic enrollment is allowed. `dev-cloud-enrollment.json` records ownership
 before enrollment and retains the exact asset, leaf, command exits and private
-recovery path as they become known. Failed/uncertain retirement keeps private
+recovery path as they become known. A local pre-dispatch refusal leaves the one
+cleanup dispatch available; an actual retirement dispatch is never repeated.
+Failed/uncertain retirement keeps private
 Agent state for reconciliation and earns no coverage. Do not retire the outer
 allocation or export private inputs while its `cloudMayExist` is true. Operator
 copies are removed independently of other cleanup. Local guard controls run with

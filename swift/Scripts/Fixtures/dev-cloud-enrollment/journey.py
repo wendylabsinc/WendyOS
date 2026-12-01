@@ -36,6 +36,12 @@ AUTH_FIELDS = set(ROUTES) | {'name', 'apiKey', 'oauthExpiresAt', 'dpopPrivateKey
 CERT_FIELDS = {'pemCertificate', 'pemCertificateChain', 'pemPrivateKey', 'organizationId',
                'userId', 'assetId', 'principalUri'}
 SUCCESS = 'Disposable Dev Agent identity, signed retirement and Open reset verified'
+INITIAL_WINDOW_SECONDS = 35 * 60
+# certrenew.go:renewLeadTime caps certificate auto-renewal at15minutes;
+# auth_oidc_login.go:ensureOAuthAccessToken refreshes inside90seconds.
+COMMAND_SECONDS = 120
+DRAIN_SECONDS = 5
+FOLLOWUP_WINDOW_SECONDS = max(15 * 60, 90) + COMMAND_SECONDS + DRAIN_SECONDS
 ENROLLMENT_KEYS = ('device-key.pem', 'device-key.pem.next', 'acme-account-key.pem',
                    'acme-account-key.pem.d', 'acme-enrollment.json', 'device-encryption-key.json',
                    'device.pem', 'ca.pem', '.provisioned')
@@ -145,9 +151,10 @@ def cli_config(path, initial=False):
     require(cert['pemPrivateKey'] == auth['dpopPrivateKey'], 'One-key CLI identity required')
     expiry = dt.datetime.fromisoformat(auth['oauthExpiresAt'].replace('Z', '+00:00'))
     current = dt.datetime.now(dt.timezone.utc)
-    require(expiry.tzinfo is not None and (expiry-current).total_seconds() > 2100
-            and (facts['expires']-current).total_seconds() > 2100,
-            'Access and certificate must exceed35minutes; only original owner may maintain the session')
+    margin = INITIAL_WINDOW_SECONDS if initial else FOLLOWUP_WINDOW_SECONDS
+    require(expiry.tzinfo is not None and (expiry-current).total_seconds() > margin
+            and (facts['expires']-current).total_seconds() > margin,
+            'Insufficient bounded command window; only original owner may maintain the session')
     if initial:
         require(cfg.get('devicePins') == {}, 'Fresh disposable Agent starts with no device bindings')
     for pin in cfg['devicePins'].values():
@@ -265,23 +272,25 @@ class Journey:
             require(self.state['enrollmentAttempts'] == 1 and self.state['enrollmentInvocations'] == 0,
                     'Only one normal enrollment dispatch is authorized')
         if retirement:
-            require(self.state['retirementAttempts'] == 1 and self.state['retirementInvocations'] == 0,
+            require(self.state['retirementAttempts'] >= 1 and self.state['retirementInvocations'] == 0,
                     'Only one normal retirement dispatch; uncertain outcomes require disposition')
         argv = [str(self.cli), '--json'] + (['--device', self.agent.address] if device else []) + args
         child = subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True)
+        # A returned PID consumes the one dispatch even if receipt writing fails.
+        # Preflight or Popen failure has not dispatched the retirement command.
+        if enrollment:
+            self.state['enrollmentInvocations'] += 1
+        if retirement:
+            self.state['retirementInvocations'] += 1
         record = dict(command=args, directDevice=self.agent.address if device else None,
                       pid=child.pid, exit=None, dispatchedAtNs=time.time_ns())
         timed_out, interrupted = False, False
         try:
             self.calls.append(record)
-            if enrollment:
-                self.state['enrollmentInvocations'] += 1
-            if retirement:
-                self.state['retirementInvocations'] += 1
             self.save()
             atomic(self.artifacts/'dev-cloud-cli-calls.json', self.calls)
-            stdout, stderr = child.communicate(timeout=120)
+            stdout, stderr = child.communicate(timeout=COMMAND_SECONDS)
         except subprocess.TimeoutExpired:
             timed_out = True
         except BaseException:
@@ -294,7 +303,7 @@ class Journey:
                     os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-            stdout, stderr = child.communicate(timeout=5)
+            stdout, stderr = child.communicate(timeout=DRAIN_SECONDS)
             record.update(exit=child.returncode, timedOut=timed_out, interrupted=interrupted,
                           reapedAtNs=time.time_ns())
             atomic(self.artifacts/'dev-cloud-cli-calls.json', self.calls)
@@ -361,9 +370,9 @@ class Journey:
         return facts
 
     def retire(self):
-        require(self.state['retirementAttempts'] == 0 and self.state.get('assetId')
+        require(self.state['retirementInvocations'] == 0 and self.state['retirementAttempts'] < 2 and self.state.get('assetId')
                 and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
-        self.state['retirementAttempts'] = 1; self.save()
+        self.state['retirementAttempts'] += 1; self.save()
         result = self.call(['device', 'unenroll', '--asset-id', self.state['assetId'],
                             '--cloud-grpc', ENDPOINT, '--yes'])
         out = load(result.stdout)
@@ -431,7 +440,8 @@ class Journey:
         failures = []
         # One retirement attempt may clean a failed assertion after successful issuance.
         # A failed/uncertain retirement is never automatically repeated.
-        if self.state and self.agent and self.state.get('assetId') and self.state.get('leaf') and not self.state['retirementAttempts']:
+        if (self.state and self.agent and self.state.get('assetId') and self.state.get('leaf')
+                and not self.state['retirementInvocations'] and self.state['retirementAttempts'] < 2):
             try:
                 self.retire()
             except BaseException:
