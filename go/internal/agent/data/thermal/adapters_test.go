@@ -85,9 +85,48 @@ func TestThermalPlaneRejectsMalformedAndUnknownContracts(t *testing.T) {
 			t.Fatalf("accepted malformed descriptor %v", l)
 		}
 	}
-	for _, adapter := range []string{TOPDONTC001, TOPDONTC001HIK, PureThermal, "unknown"} {
+	for _, adapter := range []string{TOPDONTC001, TOPDONTC001HIK, TOPDONTC001Max, PureThermal, "unknown"} {
 		if _, err := Plane(adapter, &pb.RawFormat{Width: 512, Height: 384, Fourcc: "YUYV", BytesPerLine: 1024}); err == nil {
 			t.Fatal("accepted preview-only mode")
+		}
+	}
+}
+
+func TestTC001MaxNativeTemperaturePlane(t *testing.T) {
+	layout := &pb.RawFormat{Width: 256, Height: 384, Fourcc: "YUYV", BytesPerLine: 512}
+	var err error
+	layout.ThermalPlane, err = Plane(TOPDONTC001Max, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 256*384*2)
+	// Preview pixels deliberately decode hotter than the sensor samples.
+	for i := 0; i < 256*192*2; i += 2 {
+		binary.LittleEndian.PutUint16(payload[i:], 60000)
+	}
+	for i := 256 * 192 * 2; i < len(payload); i += 2 {
+		binary.LittleEndian.PutUint16(payload[i:], 19200)
+	}
+	binary.LittleEndian.PutUint16(payload[256*192*2:], 0)
+	binary.LittleEndian.PutUint16(payload[256*192*2+2:], 65535)
+	binary.LittleEndian.PutUint16(payload[len(payload)-2:], 32000)
+	f, err := Decode(payload, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Width != 256 || f.Height != 192 || f.Valid[0] || f.Valid[1] ||
+		f.Coldest != (Point{2, 0, 19200}) || f.Hottest != (Point{255, 191, 32000}) {
+		t.Fatalf("Max sensor plane includes preview or sentinels: %+v, %+v", f.Coldest, f.Hottest)
+	}
+	if f.Temperature == nil || f.Temperature.KelvinPerCount != 1.0/64 || f.Temperature.KelvinOffset != 0 || f.Temperature.Provenance == "" {
+		t.Fatalf("missing or incorrect Max conversion: %+v", f.Temperature)
+	}
+	if math.Abs(float64(f.Hottest.Raw)*f.Temperature.KelvinPerCount-273.15-226.85) > 1e-9 {
+		t.Fatal("incorrect high-temperature conversion")
+	}
+	for _, dimensions := range [][3]uint32{{256, 386, 512}, {256, 392, 512}, {96, 200, 192}, {256, 384, 511}} {
+		if _, err := Plane(TOPDONTC001Max, &pb.RawFormat{Width: dimensions[0], Height: dimensions[1], Fourcc: "YUYV", BytesPerLine: dimensions[2]}); err == nil {
+			t.Fatalf("guessed Max layout for %v", dimensions)
 		}
 	}
 }

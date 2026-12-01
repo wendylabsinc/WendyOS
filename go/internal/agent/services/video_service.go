@@ -1005,6 +1005,7 @@ const (
 	sourceV4L2 videoSourceKind = iota
 	sourceIP
 	sourceROS2
+	sourceUSBThermal // a userspace USB thermal camera; see video_usbthermal.go
 )
 
 // videoSource is what a device ID resolves to. Introducing it removes the
@@ -1098,6 +1099,9 @@ type VideoService struct {
 	// in tests and builds without sensor pairing, which read the node as before.
 	sensorFrames           *SensorFrameFeed
 	sensorCameraIdentities func() map[uint32]string
+	// usbThermal drives USB thermal cameras that have no kernel driver (the
+	// TOPDON TC001 Max). Nil-safe; see video_usbthermal.go.
+	usbThermal usbThermalDriver
 
 	// twoPlaneState holds the two-plane camera data path's nodes and pumps.
 	twoPlaneState
@@ -1312,6 +1316,7 @@ func NewVideoService(ctx context.Context, logger *zap.Logger, pool *rtps.Pool, r
 		}
 	}
 	svc.ros2Cameras = ros2camera.NewManager(svcCtx, logger, svc.loopback, ros2CameraRegistryPath, graphs, pool)
+	svc.usbThermal = newUSBThermalDriver(svcCtx, logger)
 	return svc
 }
 
@@ -1430,6 +1435,9 @@ func (s *VideoService) Shutdown() {
 	}
 	s.cancel()
 	s.wg.Wait()
+	if s.usbThermal != nil {
+		s.usbThermal.Close() // waits until each camera is idle and released
+	}
 	// The replug watch has stopped: the share namespaces can go.
 	s.closeCameraShareNamespaces()
 }
@@ -1619,12 +1627,16 @@ func (s *VideoService) ListVideoDevices(ctx context.Context, req *agentpb.ListVi
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to enumerate video devices: %v", err)
 	}
+	devices = append(devices, s.usbThermalDevices()...)
 	return &agentpb.ListVideoDevicesResponse{Devices: devices}, nil
 }
 
 // resolveSource maps a device ID onto the thing it names. IDs in the network
 // camera band resolve through the registry; everything else is a V4L2 node.
 func (s *VideoService) resolveSource(devID uint32) (videoSource, error) {
+	if src, ok := s.resolveUSBThermal(devID); ok {
+		return src, nil
+	}
 	if devID >= ros2camera.IDBandStart && devID <= ros2camera.IDBandEnd {
 		if s.ros2Cameras == nil {
 			return videoSource{}, status.Errorf(codes.NotFound, "camera %d not found", devID)
@@ -1802,6 +1814,7 @@ func (s *VideoService) RefreshCameras(ctx context.Context, _ *agentpb.RefreshCam
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "listing cameras: %v", err)
 	}
+	devices = append(devices, s.usbThermalDevices()...)
 	return &agentpb.RefreshCamerasResponse{Devices: devices}, nil
 }
 
@@ -2346,6 +2359,8 @@ func (s *VideoService) runProducer(ctx context.Context, h *deviceHub, path strin
 		// holding a decoded frame, so there is nothing raw to offer.
 		h.rawNotOffered(fixedReason("network cameras deliver encoded video only"))
 		err = s.runIPProducer(ctx, broadcast, path, req)
+	} else if strings.HasPrefix(path, usbThermalHubKeyPrefix) {
+		err = s.runUSBThermalProducer(ctx, h, strings.TrimPrefix(path, usbThermalHubKeyPrefix))
 	} else if s.sensorFrames != nil && isSensorLinkCameraPath(path) {
 		err = s.streamSensorLinkCamera(ctx, broadcast, path, req, h)
 		if errors.Is(err, errSensorFeedNotJPEG) {
@@ -2698,6 +2713,10 @@ func (s *VideoService) streamDeviceID(req *agentpb.StreamVideoRequest) (uint32, 
 	if stableID == "" {
 		return req.GetDeviceId(), nil
 	}
+	// A USB thermal camera has no /dev/v4l entry; its stable id is the driver's.
+	if devID, ok := s.resolveUSBThermalStableID(stableID); ok {
+		return devID, nil
+	}
 	if strings.HasPrefix(stableID, "ros2:") {
 		if s.ros2Cameras == nil {
 			return 0, status.Error(codes.Unimplemented, "ROS 2 camera identities are unavailable on this agent")
@@ -2749,9 +2768,10 @@ func (s *VideoService) streamDeviceID(req *agentpb.StreamVideoRequest) (uint32, 
 		if err := sharedByIDRefusal(names, stableID); err != nil {
 			return 0, err
 		}
+		known := append(knownStableIDs(names), s.usbThermalStableIDs()...)
 		return 0, status.Errorf(codes.NotFound,
 			"no camera with stable id %q; ListVideoDevices reports %v",
-			stableID, knownStableIDs(names))
+			stableID, known)
 	}
 	return devID, nil
 }
@@ -2774,18 +2794,14 @@ func knownStableIDs(names map[string]stableNames) []string {
 // Multiple concurrent callers for the same device share one producer via a deviceHub.
 func (s *VideoService) StreamVideo(req *agentpb.StreamVideoRequest, stream grpc.ServerStreamingServer[agentpb.VideoFrame]) error {
 	ctx := stream.Context()
-	devID, err := s.streamDeviceID(req)
-	if err != nil {
-		return err
-	}
-	if devID > maxVideoDeviceID {
-		return status.Errorf(codes.InvalidArgument, "device ID out of range")
-	}
-	src, err := s.resolveSource(devID)
+	devID, src, err := s.resolveStreamSource(req)
 	if err != nil {
 		return err
 	}
 
+	if src.kind == sourceUSBThermal {
+		return s.streamUSBThermal(stream, src, req)
+	}
 	if src.kind == sourceIP {
 		if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
 			// Refused before a hub exists: the producer would only say the same
