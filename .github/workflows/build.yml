@@ -59,18 +59,24 @@ permissions:
 jobs:
   validate-go:
     name: Go validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/go-tests.yml
     permissions:
       contents: read
 
   validate-swift:
     name: Swift validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/swift-tests.yml
     permissions:
       contents: read
 
   validate-e2e:
     name: E2E validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/swift-e2e-tests.yml
     permissions:
       contents: read
@@ -83,19 +89,55 @@ jobs:
 
   validate-sbom:
     name: SBOM validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/sbom.yml
     permissions:
       contents: read
 
   validate-simulator:
     name: SO-101 simulator validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
     uses: ./.github/workflows/so101-simulator.yml
     permissions:
       contents: read
 
+  # A stable release of a commit whose push build on main already passed
+  # reuses that result: the validation suites are skipped, while the build,
+  # signing, template tests, device integration tests and publishing still run.
+  # The passed run is looked up through the GitHub API with this run's token:
+  # same workflow file, event push, branch main, conclusion success and head
+  # SHA equal to this commit. Pushes run only main's workflow, so that run's
+  # Pre-release checks gated this exact commit. No match: every suite runs.
+  main-validation:
+    name: Find passed validation on main
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+    steps:
+      - name: Find a passed push build of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS_URL: repos/${{ github.repository }}/actions/workflows/build.yml/runs?event=push&branch=main&status=success&head_sha=${{ github.sha }}&per_page=1
+        run: |
+          set -euo pipefail
+          run_id=$(gh api "$RUNS_URL" --jq '.workflow_runs[] | select(.head_sha == env.GITHUB_SHA and .event == "push" and .head_branch == "main" and .conclusion == "success" and .path == ".github/workflows/build.yml") | .id')
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          if [[ -n "$run_id" ]]; then
+            echo "Validation of $GITHUB_SHA passed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id; the suites are not run again." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No passed push build of $GITHUB_SHA on main; every suite runs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   pre-release-checks:
     name: Pre-release checks
-    needs: [validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, test-templates]
+    needs: [main-validation, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, test-templates]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -103,8 +145,49 @@ jobs:
       - name: Require every validation suite to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
+        # A validate-* suite may be skipped only when main-validation found a
+        # passed push build of this commit.
         run: |
-          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+          jq -e '.["main-validation"] as $found | ($found.outputs.run_id // "") as $reused
+            | ($found.result == "success" or $found.result == "skipped") and
+              (del(.["main-validation"]) | to_entries
+               | all(.[]; .value.result == "success" or
+                   ($reused != "" and (.key | startswith("validate-")) and .value.result == "skipped")))' <<< "$RESULTS"
+
+  # Push builds only: a failed validation job fails Pre-release checks, so the
+  # run can no longer publish; cancel it instead of letting it run on for ~33
+  # min. E2E failures are left alone because their analysis job needs the run.
+  # Stable dispatches are left alone so a rerun keeps the device tests that
+  # passed. For every failure of a commit, dispatch this workflow with
+  # publish: false (or re-run all jobs).
+  stop-at-first-failure:
+    name: Stop at first validation failure
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the run when a validation job fails
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS_URL: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          validation='^(Go validation|Swift validation|SBOM validation|SO-101 simulator validation|Template Tests) / '
+          while :; do
+            jobs=$(gh api --paginate "$JOBS_URL" --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')
+            failed=$(awk -F '\t' -v re="$validation" '$1 ~ re && $3 == "failure" { print $1; exit }' <<< "$jobs")
+            if [[ -n "$failed" ]]; then
+              echo "::error title=Run stopped at first failure::$failed failed. Dispatch this workflow with publish: false to see every failure."
+              gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+              exit 1
+            fi
+            # Finished when nothing but this job is still running.
+            awk -F '\t' '$2 != "completed" && $1 != "Stop at first validation failure"' <<< "$jobs" | grep -q . || exit 0
+            sleep 30
+          done
 
   determine-version:
     permissions:
