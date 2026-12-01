@@ -52,6 +52,31 @@ def task_pids():
     return tasks
 
 
+ROS_HELPER = "wendy-ros2-system-cli"
+ROS_INSPECTOR_VERSION = "sha256:eed8ef1cd1cad7e70b0481859e72fa8d21f5c0da420b77d0c21e642e54ab557c"
+
+
+def dashboard_tasks(app_tasks):
+    tasks = task_pids()
+    require(tasks.keys() - {ROS_HELPER} == app_tasks and len(set(tasks.values())) == len(tasks),
+            f"unexpected dashboard task inventory {tasks}")
+    if ROS_HELPER not in tasks:
+        return tasks, None
+
+    # Campaign source discovery can leave the Agent's system inspector running.
+    # It has no app owner. Bind the container identity as well as its running PID.
+    info = json.loads("\n".join(ctr("containers", "info", ROS_HELPER)))
+    created = info["CreatedAt"]
+    labels = {key: value for key, value in info["Labels"].items() if key.startswith("sh.wendy/")}
+    require(info["ID"] == info["SnapshotKey"] == ROS_HELPER and info["Snapshotter"] == "overlayfs"
+            and info["Image"] == "ghcr.io/wendylabsinc/wendy-ros2-inspector@" + ROS_INSPECTOR_VERSION
+            and info["Spec"]["process"]["args"] == ["sleep", "infinity"] and isinstance(created, str) and created
+            and labels == {"sh.wendy/ros2.system-cli": "humble", "sh.wendy/ros2.rmw": "rmw_fastrtps_cpp",
+                           "sh.wendy/ros2.inspector.version": ROS_INSPECTOR_VERSION},
+            "unexpected ROS system inspector identity")
+    return tasks, created
+
+
 def panes(lines):
     return [tuple(line.split("│", 1)) for line in lines if "│" in line]
 
@@ -137,13 +162,16 @@ def row_states(lines, target, peer):
         r"^\s*2 apps\s+● ([0-2]) running\s+○ ([0-2]) stopped\b", line))]
     rows = []
     for line in lines:
-        match = re.match(r"^\s*(>?)\s*([●○])\s+(e2e-[a-f0-9-]+)(?:…|\.{3})?\s", line)
-        if match:
-            prefix = match[3]
-            matches = [name for name in (target, peer) if len(prefix) >= 16 and name.startswith(prefix)]
+        row = re.match(r"^\s*(>?)\s*([●○↻])\s+(\S+)", line)
+        if row and row[3] != "↳":
+            name = re.fullmatch(r"(e2e-[a-f0-9-]+)(?:…|\.{3})?", row[3])
+            if not name or row.end() == len(line) or row[2] == "↻":
+                return []
+            prefix = name[1]
+            matches = [app for app in (target, peer) if len(prefix) >= 16 and app.startswith(prefix)]
             if len(matches) != 1:
                 return []
-            rows.append((matches[0], match[1] == ">", match[2]))
+            rows.append((matches[0], row[1] == ">", row[2]))
     if len(rows) != 2 or {r[0] for r in rows} != {target, peer} or sum(r[1] for r in rows) != 1:
         return []
     running = sum(row[2] == "●" for row in rows)
@@ -176,9 +204,11 @@ def main(target, peer, recording):
 
     require(target.name != peer.name and target.port != peer.port and target.instance != peer.instance,
             "dashboard requires two independent owned apps")
-    names = {target.name, peer.name + "_web"}
-    before = task_pids()
-    require(before.keys() == names and len(set(before.values())) == 2, f"unexpected task inventory {before}")
+    peer_key = peer.name + "_web"
+    names = {target.name, peer_key}
+    before, inspector = dashboard_tasks(names)
+    unaffected = before.copy()
+    del unaffected[target.name]
     command = ["wendy", "--device", "127.0.0.1:50051"]
     with TemporaryDirectory() as work:
         Path(work, "config.json").write_text('{"completionPromptDismissed":true}')
@@ -188,7 +218,8 @@ def main(target, peer, recording):
         env.pop("CI", None)
         with terminal(command + ["device", "dashboard", "--app", target.name], env, recording / "dashboard.pty") as t:
             dashboard(t, target, peer)
-        require(task_pids() == before and all(request(a)["instance"] == a.instance for a in (target, peer)),
+        require(dashboard_tasks(names) == (before, inspector)
+                and all(request(a)["instance"] == a.instance for a in (target, peer)),
                 "dashboard quit changed a serving process")
         with terminal(command + ["device", "apps", "list"], env, recording / "app-list.pty") as t:
             def check_list(lines):
@@ -204,15 +235,16 @@ def main(target, peer, recording):
             with socket.socket() as probe:
                 probe.settimeout(2)
                 require(probe.connect_ex(("127.0.0.1", target.port)) == errno.ECONNREFUSED, "target port still open")
-            peer_key = peer.name + "_web"
-            require(task_pids() == {peer_key: before[peer_key]} and request(peer)["instance"] == peer.instance,
+            require(dashboard_tasks({peer_key}) == (unaffected, inspector)
+                    and request(peer)["instance"] == peer.instance,
                     "wrong task or peer changed after stop")
             operate(t, target, peer, "○", b"s")
             t.until("both rows running after start", lambda lines:
                     [r[2] for r in row_states(lines, target.name, peer.name)] == ["●", "●"])
-        after = task_pids()
+        after, final_inspector = dashboard_tasks(names)
         new = target.validate(read_service(target.name, target.port))
-        require(after.keys() == names and after[peer_key] == before[peer_key] and after[target.name] != before[target.name]
+        require(after == {**unaffected, target.name: after[target.name]} and final_inspector == inspector
+                and after[target.name] != before[target.name]
                 and new["instance"] != target.instance and request(peer)["instance"] == peer.instance,
                 "start did not replace only the selected process")
         print("Task PIDs before and after:", before, after, "new HTTP instance:", new["instance"])

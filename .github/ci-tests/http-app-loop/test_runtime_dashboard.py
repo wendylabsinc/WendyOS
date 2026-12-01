@@ -1,5 +1,7 @@
 """Offline controls for the dashboard observer; no Agent or product app is run."""
 import contextlib
+import errno
+import json
 from io import StringIO
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("dashboard terminal controls require pyte")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtime_dashboard as observer
 from dashboard_terminal import terminal
 from runtime_dashboard import App, exclude_peer, metrics, operate, row_states
 
@@ -47,7 +50,8 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(row_states(rows + [summary], a, b), [(a, True, "●"), (b, False, "○")])
         for bad in (rows, [rows[0], summary], [rows[0], rows[0], summary],
                     [rows[0], "> " + rows[1], summary], rows + [summary.replace("2 apps", "3 apps")],
-                    rows + [summary.replace("1 running", "2 running")]):
+                    rows + [summary.replace("1 running", "2 running")],
+                    rows + ["  ● wendy-ros2-system-cli  1.0", summary]):
             self.assertFalse(row_states(bad, a, b))
         self.assertFalse(row_states(rows + [summary], a, a[:30] + "1234"))
 
@@ -69,6 +73,78 @@ class ScreenTests(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, "full selected ID"):
             operate(frames, a, b, "●", b"x")
         self.assertEqual(frames.keys, [b"r"])
+
+
+class TaskTests(unittest.TestCase):
+    def test_only_the_system_inspector_can_accompany_the_apps(self):
+        helper = observer.ROS_HELPER
+        version = observer.ROS_INSPECTOR_VERSION
+        apps = {"target": 10, "peer_web": 20}
+        info = {"ID": helper, "SnapshotKey": helper, "Snapshotter": "overlayfs", "CreatedAt": "creation",
+                "Image": "ghcr.io/wendylabsinc/wendy-ros2-inspector@" + version,
+                "Spec": {"process": {"args": ["sleep", "infinity"]}},
+                "Labels": {"sh.wendy/ros2.system-cli": "humble", "sh.wendy/ros2.rmw": "rmw_fastrtps_cpp",
+                           "sh.wendy/ros2.inspector.version": version}}
+
+        def observe(tasks, data):
+            with patch.object(observer, "task_pids", return_value=tasks), patch.object(
+                    observer, "ctr", return_value=json.dumps(data, indent=2).splitlines()) as ctr:
+                result = observer.dashboard_tasks(apps.keys())
+                if helper in tasks:
+                    ctr.assert_called_once_with("containers", "info", helper)
+                else:
+                    ctr.assert_not_called()
+                return result
+
+        owned = {**apps, helper: 30}
+        self.assertEqual(observe(apps, None), (apps, None))
+        self.assertEqual(observe(owned, info), (owned, "creation"))
+        for tasks in ({**apps, "foreign": 30}, {**owned, "foreign": 40}, {**apps, helper: 20}, {helper: 30}):
+            with self.subTest(tasks=tasks), self.assertRaisesRegex(ValueError, "inventory"):
+                observe(tasks, info)
+        for key, value in (("ID", "other"), ("Image", "unqualified"), ("SnapshotKey", "other"),
+                           ("Snapshotter", "other"), ("CreatedAt", ""), ("Spec", {"process": {"args": []}}),
+                           ("Labels", {**info["Labels"], "sh.wendy/app.id": "other"}),
+                           ("Labels", {**info["Labels"], "sh.wendy/ros2.rmw": "other"}),
+                           ("Labels", {**info["Labels"], "sh.wendy/ros2.inspector.version": "other"}),
+                           ("Labels", {**info["Labels"], "sh.wendy/ros2.system-cli": "other"})):
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "identity"):
+                observe(owned, {**info, key: value})
+
+    def test_quit_stop_and_start_preserve_helper_and_peer(self):
+        target, peer = app(), app()
+        peer.port += 1
+        helper = observer.ROS_HELPER
+        peer_task = peer.name + "_web"
+        initial = {target.name: 10, peer_task: 20, helper: 30}
+        stopped = {peer_task: 20, helper: 30}
+        baseline = [(initial, "creation"), (initial, "creation"), (stopped, "creation"),
+                    ({**stopped, target.name: 40}, "creation")]
+        restarted = dict(app=target.name, version="1.0.0", requests=1, instance=str(uuid.uuid4()))
+
+        def run(snapshots):
+            with contextlib.ExitStack() as stack:
+                for name in ("dashboard_terminal.terminal", "runtime_dashboard.dashboard",
+                             "runtime_dashboard.operate"):
+                    stack.enter_context(patch(name))
+                sock = stack.enter_context(patch("runtime_dashboard.socket.socket"))
+                sock.return_value.__enter__.return_value.connect_ex.return_value = errno.ECONNREFUSED
+                stack.enter_context(patch.object(observer, "request", side_effect=lambda a: {"instance": a.instance}))
+                stack.enter_context(patch.object(observer, "read_service", return_value=restarted))
+                stack.enter_context(patch.object(observer, "dashboard_tasks", side_effect=snapshots))
+                observer.main(target, peer, Path("."))
+
+        run(baseline)
+        for i, phase in ((1, "quit"), (2, "stop"), (3, "start")):
+            for changed in (helper, peer_task, "creation"):
+                snapshots = baseline.copy()
+                tasks, created = snapshots[i]
+                if changed == "creation":
+                    snapshots[i] = tasks, "new creation"
+                else:
+                    snapshots[i] = {**tasks, changed: 99}, created
+                with self.subTest(phase=phase, changed=changed), self.assertRaisesRegex(ValueError, phase):
+                    run(snapshots)
 
 
 CHILD = r"""
