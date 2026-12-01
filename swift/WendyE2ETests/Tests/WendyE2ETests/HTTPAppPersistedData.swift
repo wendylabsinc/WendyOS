@@ -126,16 +126,25 @@ extension HTTPAppFixture {
                 target: target,
                 brokerOnly: brokerOnly
             )
-            try await withProject(
-                cli: cli,
-                imageMayBeImported: false,
-                mode: .prebuiltCompose,
-                persistedData: true
-            ) { fixture in
-                try await fixture.deploy(cli)
+            try await withPersistedDeployment(cli) { fixture in
                 try await body(fixture, cli, observer, target)
             }
             try await CloudReferenceFixture.preserved(observer)
+        }
+    }
+
+    static func withPersistedDeployment(
+        _ cli: WendyE2ESession,
+        _ body: @Sendable (HTTPAppFixture) async throws -> Void
+    ) async throws {
+        try await withProject(
+            cli: cli,
+            imageMayBeImported: false,
+            mode: .prebuiltCompose,
+            persistedData: true
+        ) { fixture in
+            try await fixture.deploy(cli)
+            try await body(fixture)
         }
     }
 
@@ -160,7 +169,7 @@ extension HTTPAppFixture {
             put = "-X PUT -H 'If-Match: \(process.instance)' --data-binary '\(value)'"
         }
         let result = try await cli.sh(
-            "curl --noproxy '*' --fail --silent --show-error --max-time 4 \(put) 'http://\(device):\(port)/record'"
+            "curl --noproxy '*' --fail --silent --show-error --max-time 4 \(put) 'http://\(httpHost):\(port)/record'"
         ) { result in
             try result.requireSuccess()
             return result

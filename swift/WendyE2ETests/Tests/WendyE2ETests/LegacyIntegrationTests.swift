@@ -188,7 +188,9 @@ struct `legacy integration tests` {
      */
     @Test
     func `python-resources`() async throws {
-        try await self.runFixture("python-resources")
+        try await runResourceFixture("python-resources") { lines in
+            try #require(lines.contains("PASS: app-level resource limits enforced via cgroups"))
+        }
     }
 
     /**
@@ -243,36 +245,21 @@ struct `legacy integration tests` {
     }
 
     /**
-     Deploys the legacy multi-service resource-limit fixture. The `db` service
-     inherits the app-level memory limit while `api` overrides it; each service
-     asserts its own cgroup limits and logs `<svc>: PASS`. The test reads the
-     device logs for both PASS lines, mirroring `go/scripts/test-ci.sh`, and
-     removes the app afterwards.
+     Runs two services with app-level defaults. The database inherits 256 MiB of
+     memory. The API overrides memory to 128 MiB and inherits the 256-PID limit.
+     Each service reads its effective limits from inside its own container.
      */
     @Test
     func `python-multiservice-resources`() async throws {
-        try await self.scenario.run(authenticated: false) { cli, agent in
-            let device = agent.machine.address
-            let fixture = try Self.fixturePath("python-multiservice-resources")
-            let appID = "sh.wendy.ci.python-multiservice-resources"
-
-            try await Self.assertWendyRunSucceeds(
-                on: cli,
-                device: device,
-                fixture: fixture,
-                extraArguments: ["--deploy"]
+        try await runResourceFixture("python-multiservice-resources") { lines in
+            try #require(
+                lines.contains("[db] db: PASS memory.max=268435456 (inherited app-level 256Mi)")
             )
-
-            let logs = try Self.deviceLogsCommand(device: device, appID: appID)
-            try await cli.sh(posix: logs.posix, power: logs.power) { result in
-                let output = result.normalizedStdout
-
-                #expect(!output.localizedCaseInsensitiveContains("FAIL"))
-                #expect(output.contains("db: PASS"))
-                #expect(output.contains("api: PASS"))
-            }
-
-            try await Self.removeApp(on: cli, device: device, appID: appID)
+            try #require(
+                lines.contains(
+                    "[api] api: PASS memory.max=134217728 (override 128Mi), pids.max=256 (inherited 256)"
+                )
+            )
         }
     }
 
@@ -373,6 +360,32 @@ struct `legacy integration tests` {
 
     // MARK: - Private
 
+    private func runResourceFixture(
+        _ name: String,
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        verdict: @Sendable ([String]) throws -> Void
+    ) async throws {
+        let root = try Self.validatedRepositoryRoot(Self.repositoryRootPathOnCLIMachine)
+        let fixture = LegacyResourceFixture(
+            name: name,
+            script: Self.path(root, "swift", "Scripts", "E2EResourceFixture.py")
+        )
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in try await fixture.prepare(cli, agent: agent) },
+            after: { cli, agent in try await fixture.cleanUp(cli, agent: agent) }
+        )
+        try await scenario.run(
+            authenticated: false,
+            filePath: filePath,
+            function: function,
+            line: line
+        ) { cli, agent in
+            try await verdict(fixture.runAttached(cli, agent: agent))
+        }
+    }
+
     private func runFixture(
         _ name: String,
         extraArguments: [String] = [],
@@ -458,39 +471,6 @@ struct `legacy integration tests` {
 
             return json["hasGpu"] as? Bool ?? false
         }
-    }
-
-    /**
-     Reads recent device logs for an app with a bounded wall-clock wait,
-     because `wendy device logs` streams and never exits on its own. This
-     mirrors the background-reader pattern in `go/scripts/test-ci.sh`.
-     */
-    private static func deviceLogsCommand(device: String, appID: String) throws -> ShellCommand {
-        let logs = try Self.wendyCommand([
-            "device", "logs",
-            "--device", Self.validatedHost(device),
-            "--app", appID,
-            "--tail", "50",
-        ])
-        return ShellCommand(
-            posix: """
-                logfile=$(mktemp)
-                \(logs.posix) >"$logfile" 2>&1 &
-                logs_pid=$!
-                sleep 8
-                kill "$logs_pid" 2>/dev/null || true
-                wait "$logs_pid" 2>/dev/null || true
-                cat "$logfile"
-                rm -f "$logfile"
-                """,
-            power: """
-                $job = Start-Job -ScriptBlock { \(logs.power) 2>&1 | Out-String }
-                $null = Wait-Job -Job $job -Timeout 8
-                Stop-Job -Job $job
-                Receive-Job -Job $job
-                Remove-Job -Job $job -Force
-                """
-        )
     }
 
     private static func removeApp(
