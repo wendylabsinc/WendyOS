@@ -238,6 +238,8 @@ extension AppsDeploymentFixture {
         release: Release,
         blobCount: Int
     ) throws {
+        #expect(listing.artifacts.count == 1, "This fresh app has exactly one published artifact")
+        #expect(listing.artifacts.allSatisfy { $0.appId == app })
         let stored = try #require(listing.artifacts.first { $0.appReleaseId == release.id })
         #expect(stored.appId == app)
         #expect(stored.complete)

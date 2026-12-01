@@ -39,3 +39,37 @@ paths through `WENDY_E2E_APPS_LAYOUT_A`, `_B` and `_FAIL`. Keep the old large-im
 inputs and results unchanged. No test assertion is relaxed for the small fixture.
 In particular, a successful terminal receipt is not a workload response, and
 the publication metadata case still requires the full ListArtifacts result.
+
+## Sustained encrypted upload
+
+For the registry timeout regression, create a separate large **single-layer**
+layout from verified A. This preserves the real HTTP filesystem and baked
+version while adding incompressible file data; it does not deploy anything.
+
+```sh
+python3 .github/ci-tests/apps-deployments-small/large-layout.py \
+  --base-layout /absolute/verified/A \
+  --output /absolute/new/large-layout --padding-mib 48
+export WENDY_E2E_APPS_LAYOUT_LARGE=/absolute/new/large-layout
+```
+
+The output must not exist. The script verifies base descriptors and builds in
+an owned staging directory, exposing the new layout only after completion.
+The scratch base must contain no whiteouts. Its files, modes and final contents
+are preserved when the base layers are combined with padding into one layer.
+Descriptor sizes/digests, rootfs diff IDs and history are updated together.
+
+The normal Swift declaration uses `observe-publish.py` to run the real CLI and
+record **only its PID's** nettop TCP counters. The observer changes no transport,
+speed, authentication or product response. Nettop's original sample timestamps
+establish duration; buffered line-arrival times do not. The spec requires bulk
+progress beyond 30 seconds, a successful receipt and matching fetched manifest,
+and one large image layer. Too-fast or unobserved transfers cannot pass as this
+regression. macOS/nettop and the large layout are explicit fixture capabilities;
+a Linux CLI runner skips this observer-dependent declaration. Other publication
+and listing declarations remain portable within their normal fixture contract.
+
+The long publish has a finite 300-second guard. Select a size suitable for the
+ordinary uplink (32–256 MiB padding is supported); a successful short upload
+alone does not establish the timeout regression. Keep all original fixtures
+and historical upload evidence separate.

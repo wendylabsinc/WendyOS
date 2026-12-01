@@ -8,7 +8,7 @@ device authorization; opt-in flags alone do not provide it.
 
 ## Coverage and counts
 
-There are **93 Swift test declarations in 16 command/Console suites**. All have
+There are **94 Swift test declarations in 16 command/Console suites**. All have
 actual logic and explicit opt-in gates. There are no disabled or empty stubs.
 The two excluded scenarios are interactive publish/registration prompts and the
 interactive deploy review. Their scripted counterparts remain covered.
@@ -16,7 +16,7 @@ interactive deploy review. Their scripted counterparts remain covered.
 | Tier | Declarations | What the bodies exercise |
 | --- | ---: | --- |
 | Local CLI validation | 11 | Missing input/confirmation, invalid project/required names/services, exact deployment syntax and rotate identifiers |
-| Cloud/CLI/device | 71 | Public operations, actual catalog/registry/history/report reads, authenticated uncached promotion, scripted first builds and independent HTTP responses; includes additional dedicated fleet, service-control, reboot, second-operator and natural-sweep opt-ins |
+| Cloud/CLI/device | 72 | Public operations, actual catalog/registry/history/report reads, authenticated uncached promotion, scripted first builds and independent HTTP responses; includes additional dedicated fleet, service-control, reboot, second-operator and natural-sweep opt-ins |
 | Real browser DOM | 7 | Rendered catalog/access/settings/releases, rollout and history, waiting/failed states, removal/deletion/detach and pending device work |
 | Isolated protocol/signing | 4 | Real Agent/CLI logic with synthetic in-process peers and deterministic test-only barriers; **not live Cloud/containerd coverage** |
 
@@ -27,7 +27,7 @@ hiding later arguments. These are source counts, not passing results. Four Go
 top-level isolation cases underlie the four Swift wrappers and are counted
 once, not added again; the bad-data wrapper retains all six existing subcases.
 
-Eighteen declarations use Cloud-only acceptance fixtures, including nine new
+Nineteen declarations use Cloud-only acceptance fixtures, including nine new
 operator cases for status/history, install/start/stop intent, confirmation, rollback range, release reuse,
 assigned-app deletion and actual retention limits. Existing terminal device
 response, removal, rotation and independent HTTP assertions remain intact.
@@ -46,12 +46,13 @@ an unexpected pass that requires removing its marker. Setup, real commands,
 timeout guards, response decoding, independent observations and cleanup stay
 outside every marker.
 
-- [WDY-4383 — Dev registry cannot list an app’s published artifacts](https://linear.app/wendylabsinc/issue/WDY-4383/dev-registry-cannot-list-an-apps-published-artifacts):
-  publication metadata binds only the real `ListArtifacts` `Unimplemented`
-  response at adapter stage `list_artifacts`. A successful list still validates
-  the published row, app, completeness and blob count. Other RPC failures remain
-  failures. The issue is now Done in the tracker; the last lane run observed
-  the refusal, so a fixed live response must surface as an unexpected pass.
+[WDY-4383 — Dev registry cannot list an app’s published artifacts](https://linear.app/wendylabsinc/issue/WDY-4383/dev-registry-cannot-list-an-apps-published-artifacts)
+is resolved in the live registry. On December 1 the strict marker produced an
+unexpected pass; it was removed and the ordinary spec passed with two freshly
+published owned apps. Both app-scoped lists must contain exactly the expected
+release, complete upload and matching blob count, and exclude the other app.
+Timeouts, failed RPCs, invalid JSON and incorrect metadata remain real failures.
+
 - [WDY-4384 — CLI requires --move to redeploy to a device after its old deployment was removed](https://linear.app/wendylabsinc/issue/WDY-4384/cli-requires-move-to-redeploy-to-a-device-after-its-old-deployment-was):
   Cloud-only release reuse binds only command success after the exact stale
   assignment refusal for the owned target/app/removed deployment is verified.
@@ -120,6 +121,44 @@ Use the normal serial harness with `--no-managed-agent --no-parallel
 No fleet, second identity, browser, SSH, reboot or builder opt-in is needed.
 The ordinary fixture restores the selector and deletes only its owned app;
 cleanup failures stay visible outside the marker.
+
+## Sustained registry upload fixture
+
+The long-upload declaration uses only the pure catalog fixture and
+`WENDY_E2E_APPS_LAYOUT_LARGE`; it creates no deployment or device workload.
+Build a new layout from the verified small A image without changing A or any
+old large-image regression evidence:
+
+```sh
+python3 .github/ci-tests/apps-deployments-small/large-layout.py \
+  --base-layout /absolute/verified/A \
+  --output /absolute/new/large-layout --padding-mib 48
+export WENDY_E2E_APPS_LAYOUT_LARGE=/absolute/new/large-layout
+```
+
+The builder preserves the actual ARM64 HTTP executable and baked version,
+combines the scratch filesystem and incompressible padding into **one** OCI
+layer, and updates all content hashes, sizes and config diff IDs. A staged
+layout is renamed into the new output only after successful construction.
+The ordinary CLI encrypts and publishes it; no product behavior is modified.
+
+The in-tree `observe-publish.py` runs that normal CLI unchanged and observes
+only its owned PID's TCP byte counters with macOS `nettop`. It never intercepts
+TLS, copies credentials, changes upload speed or invents a reply. The spec
+requires more than 30 seconds of bulk progress on one connection, at least
+32 MiB in at least 20 bulk samples, a successful matching publish receipt,
+the fetched/hashed manifest and exactly one large image layer. It does not
+infer a long transfer from total command time. Native nettop sample timestamps
+are used because piped output can be block-buffered.
+
+This observer is a genuine macOS capability requirement. A Linux CLI runner
+skips this declaration even if the large layout is configured; it does not
+throw a platform error inside the body. The missing layout also gives a fixture
+skip. Supplied invalid images, missing observations, timeouts, publish failures
+and incorrect digests remain red. The large publish alone has a bounded
+300-second command guard; all other command guards remain 180 seconds.
+No device, browser, fleet or Docker builder opt-in is needed to run it after
+the layout has been prepared.
 
 ## Cloud-only fixture inputs
 
@@ -378,6 +417,7 @@ override for that one command.
 | `WENDY_E2E_APPS_DEVICES_PATH` | Public approved asset/host/architecture/device-type resource file |
 | `WENDY_E2E_CLI_AUTH_CONFIG_PATH` | Independently supplied single-session fixture in legacy fixture mode |
 | `WENDY_E2E_APPS_LAYOUT_A`, `_B`, `_FAIL` | Extracted OCI layout paths on the local CLI host |
+| `WENDY_E2E_APPS_LAYOUT_LARGE` | Genuine single-layer upload-duration image; also requires the macOS nettop observer |
 | `WENDY_E2E_APPS_LAYOUT_FAIL` (nonempty) | Real failing-start layout prerequisite for four examples; absence gives a fixture skip, supplied invalid input fails setup |
 | `WENDY_E2E_APPS_ACCESS=true` | Grant an existing dedicated member; also supply `WENDY_E2E_APPS_MEMBER_EMAIL` and `_MEMBER_ID` |
 | `WENDY_E2E_APPS_CATALOG_FIXTURES=true` | Create/delete an owned never-enrolled compute declaration to exercise missing-key refusal |
@@ -398,7 +438,7 @@ override for that one command.
 Use the normal runner with `--no-managed-agent --no-parallel --isolation per-test`
 and explicit `--device-address`. Python 3 and curl are required on the local
 POSIX CLI host, which must directly reach the app's chosen free port. Commands
-have a 180-second bound; ordinary rollout polling uses a 120-second window.
+have a 180-second bound (300 seconds for the declared large upload); ordinary rollout polling uses a 120-second window.
 Set the runner's process timeout high enough for the selected tier, especially
 the natural sweep; a timeout is a failure, never sweep evidence.
 

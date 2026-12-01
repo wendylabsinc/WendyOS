@@ -208,8 +208,10 @@ struct `'wendy app publish'` {
      Publish --tag 1.0.0 --oci-layout A --platform linux/arm64; read the release,
      GetArtifact and app-filtered ListArtifacts, following all pages. The receipt's
      digest matches the returned OCI manifest with embedded app definition,
-     encrypted descriptors and complete upload. Defaults and required names
-     match wendy.json. No deployment exists. Allowed pulls need no audit row.
+     encrypted descriptors and complete upload. A separately published owned
+     control app is absent from this list and its own list excludes this app.
+     Defaults and required names match wendy.json. Neither app is deployed.
+     Allowed pulls need no audit row.
      */
     @Test(.enabled(if: appsDeploymentTestsEnabled))
     func `records the encrypted artifact and release metadata`() async throws {
@@ -217,10 +219,13 @@ struct `'wendy app publish'` {
             try await app.create(cli)
             let release = try await app.publish(cli)
             let artifact = try await app.requireArtifact(cli, release: release)
-            let listing = try await app.command(cli, app.observerCommand("artifacts"))
-            try #require(!listing.status.description.contains("124"))
-            try #require(!listing.stderr.contains("E2E command timed out"))
-            if listing.status.isSuccess {
+            try await app.withRelatedCloudApp(cli) { control in
+                let other = try await control.publish(cli)
+                let otherArtifact = try await control.requireArtifact(cli, release: other)
+                let listing = try await app.command(cli, app.observerCommand("artifacts"))
+                try #require(!listing.status.description.contains("124"))
+                try #require(!listing.stderr.contains("E2E command timed out"))
+                try #require(listing.status.isSuccess, "App-scoped ListArtifacts must succeed")
                 let decoded = try JSONDecoder().decode(
                     AppsArtifactListing.self,
                     from: Data(listing.stdout.utf8)
@@ -230,29 +235,97 @@ struct `'wendy app publish'` {
                     release: release,
                     blobCount: artifact.manifest.blobs.count
                 )
-            } else {
-                // Only the evidenced RPC/stage is bound. Auth, transport,
-                // malformed responses and all other failures remain red.
-                struct ListingFailure: Decodable {
-                    let code: String
-                    let operation: String
-                    let stage: String
-                }
-                let failure = try JSONDecoder().decode(
-                    ListingFailure.self,
-                    from: Data(listing.stdout.utf8)
+                #expect(!decoded.artifacts.contains { $0.appReleaseId == other.id })
+                let controlListing = try await control.observe(
+                    cli,
+                    "artifacts",
+                    as: AppsArtifactListing.self
                 )
-                try #require(failure.code == "Unimplemented")
-                try #require(failure.operation == "artifacts")
-                try #require(failure.stage == "list_artifacts")
+                try control.requireArtifactListing(
+                    controlListing,
+                    release: other,
+                    blobCount: otherArtifact.manifest.blobs.count
+                )
+                #expect(!controlListing.artifacts.contains { $0.appReleaseId == release.id })
+                let controlCatalog = try await control.catalog(cli)
+                #expect(controlCatalog.deployments?.isEmpty == true)
             }
-            // Strict by default: a fixed listing is an unexpected pass, after
-            // its actual metadata has passed every independent assertion.
-            withKnownIssue(
-                "[WDY-4383 — Dev registry cannot list an app’s published artifacts](https://linear.app/wendylabsinc/issue/WDY-4383/dev-registry-cannot-list-an-apps-published-artifacts)"
-            ) {
-                #expect(listing.status.isSuccess)
+            let catalog = try await app.catalog(cli)
+            #expect(catalog.deployments?.isEmpty == true)
+        }
+    }
+
+    /**
+     A genuine encrypted layer keeps making upload progress beyond 30 seconds
+     and still publishes successfully. The ordinary CLI is unchanged; macOS
+     nettop observes only that owned CLI PID's TCP byte counters. Require bulk
+     progress on one connection over 30 seconds, not just total command time.
+     Read back and hash the actual encrypted manifest, check its large layer
+     descriptors and receipt digest, and prove no deployment was created.
+     This is a declared large-layout/observer fixture, not device coverage.
+     */
+    @Test(
+        .enabled(
+            if: appsDeploymentTestsEnabled && WendyE2EMachine.cli.os == .macOS
+                && !(ProcessInfo.processInfo.environment["WENDY_E2E_APPS_LAYOUT_LARGE"] ?? "")
+                    .isEmpty,
+            "Requires the genuine large OCI layout and macOS nettop upload observer"
+        )
+    )
+    func `publishes an encrypted layer while bytes keep flowing beyond thirty seconds`()
+        async throws
+    {
+        try await AppsDeploymentFixture.withCloudApp { cli, app in
+            try await app.create(cli)
+            let release = try await app.publish(
+                cli,
+                layoutKey: "WENDY_E2E_APPS_LAYOUT_LARGE",
+                observeUpload: true
+            )
+            struct Timeline: Decodable {
+                struct Transfer: Decodable {
+                    let activeSeconds: Double
+                    let bulkBytes: UInt64
+                    let bulkSamples: Int
+                }
+                let cliExit: Int
+                let observerErrors: [String]
+                let transfers: [Transfer]
             }
+            let recorded = try await app.succeed(cli, "cat publish-network.json")
+            let timeline = try JSONDecoder().decode(Timeline.self, from: Data(recorded.stdout.utf8))
+            try #require(timeline.cliExit == 0)
+            try #require(timeline.observerErrors.isEmpty)
+            try #require(
+                timeline.transfers.contains {
+                    $0.activeSeconds > 30 && $0.bulkBytes >= 32 * 1024 * 1024
+                        && $0.bulkSamples >= 20
+                },
+                "Require actual sustained bulk upload after 30 seconds; elapsed publish time is insufficient"
+            )
+            let artifact = try await app.requireArtifact(cli, release: release)
+            #expect(artifact.computedDigest == release.digest)
+            struct ImageManifest: Decodable {
+                struct Layer: Decodable {
+                    let digest: String
+                    let size: UInt64
+                }
+                let layers: [Layer]
+            }
+            let raw = try #require(Data(base64Encoded: artifact.manifest.ociManifest))
+            let image = try JSONDecoder().decode(ImageManifest.self, from: raw)
+            try #require(
+                image.layers.count == 1,
+                "Bulk progress must represent one layer, not a series of short uploads"
+            )
+            try #require(image.layers[0].size >= 32 * 1024 * 1024)
+            let layer = try #require(
+                artifact.manifest.blobs.first {
+                    $0.plaintextDigest == image.layers[0].digest
+                }
+            )
+            #expect(UInt64(layer.plaintextSize) == image.layers[0].size)
+            #expect((UInt64(layer.ciphertextSize) ?? 0) > image.layers[0].size)
             let catalog = try await app.catalog(cli)
             #expect(catalog.deployments?.isEmpty == true)
         }

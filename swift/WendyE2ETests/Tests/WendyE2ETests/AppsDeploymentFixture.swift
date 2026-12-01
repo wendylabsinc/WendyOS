@@ -268,25 +268,34 @@ struct AppsDeploymentFixture: Sendable {
         // normal deploy/rotate CLI verifies the actual recipient key itself.
     }
 
-    func command(_ cli: WendyE2ESession, _ command: String) async throws -> WendyE2EShellResult {
+    func command(
+        _ cli: WendyE2ESession,
+        _ command: String,
+        timeoutSeconds: Int = 180
+    ) async throws -> WendyE2EShellResult {
+        try #require((1...600).contains(timeoutSeconds))
         // Bound each CLI call, including --wait. Kill only this command's group.
         let wrapper = """
             import os, signal, subprocess, sys
             p = subprocess.Popen(['/bin/sh', '-c', sys.argv[1]], start_new_session=True)
             try:
-                sys.exit(p.wait(timeout=180))
+                sys.exit(p.wait(timeout=\(timeoutSeconds)))
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
-                print('E2E command timed out after 180 seconds', file=sys.stderr)
+                print('E2E command timed out after \(timeoutSeconds) seconds', file=sys.stderr)
                 sys.exit(124)
             """
         return try await cli.sh("python3 -c \(Self.quote(wrapper)) \(Self.quote(command))") { $0 }
     }
 
     @discardableResult
-    func succeed(_ cli: WendyE2ESession, _ text: String) async throws -> WendyE2EShellResult {
-        let result = try await command(cli, text)
+    func succeed(
+        _ cli: WendyE2ESession,
+        _ text: String,
+        timeoutSeconds: Int = 180
+    ) async throws -> WendyE2EShellResult {
+        let result = try await command(cli, text, timeoutSeconds: timeoutSeconds)
         try #require(result.status.isSuccess, "Command failed: \(result.readableStderr)")
         return result
     }
@@ -329,13 +338,23 @@ struct AppsDeploymentFixture: Sendable {
     func publish(
         _ cli: WendyE2ESession,
         version: String = "1.0.0",
-        layoutKey: String = "WENDY_E2E_APPS_LAYOUT_A"
+        layoutKey: String = "WENDY_E2E_APPS_LAYOUT_A",
+        observeUpload: Bool = false
     ) async throws -> Release {
         let layout = try Self.setting(layoutKey)
         try await writeProject(cli, version: version)
+        let operation =
+            "wendy app publish --tag \(version) --oci-layout \(Self.quote(layout)) --platform linux/arm64 \(cloudFlag)"
+        let observer = URL(fileURLWithPath: Self.observerPath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent(
+                ".github/ci-tests/apps-deployments-small/observe-publish.py"
+            ).path
         let result = try await succeed(
             cli,
-            "wendy app publish --tag \(version) --oci-layout \(Self.quote(layout)) --platform linux/arm64 \(cloudFlag)"
+            observeUpload
+                ? "python3 \(Self.quote(observer)) --timeline publish-network.json -- \(operation)"
+                : operation,
+            timeoutSeconds: observeUpload ? 300 : 180
         )
         // publish currently emits a human receipt rather than structured JSON.
         let text = result.stdout + "\n" + result.readableStderr
