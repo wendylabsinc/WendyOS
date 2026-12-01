@@ -51,11 +51,17 @@ class ResourceChecks:
             raise RuntimeError("\n".join(self.failures))
 
 
-def check_resources(app, peer, *, cleanup, ports, native_layers=False):
+def check_resources(app, peer, *, cleanup, ports, native_layers=False, service_recovery=False):
     if not re.fullmatch(r"e2e-src-[a-z0-9-]+", app) or peer not in (None, app + "-peer"):
         raise ValueError("expected the source-build fixture app and its peer")
-    if native_layers and (peer is None or len(ports) != 2 or ports[0] == ports[1]):
-        raise ValueError("native-layers requires the fixture peer and two distinct ports")
+    if (native_layers or service_recovery) and (peer is None or len(ports) != 2 or ports[0] == ports[1]):
+        raise ValueError("expected the fixture peer and two distinct ports")
+    if service_recovery:
+        if not re.fullmatch(r"e2e-src-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app):
+            raise ValueError("expected a UUID-scoped service group")
+        ports = (*ports, ports[0] + 1, ports[0] + 2)
+        if len(set(ports)) != 4:
+            raise ValueError("expected three distinct service ports and a peer port")
     if any(not 1 <= port <= 65535 for port in ports):
         raise ValueError("expected ports in the range 1 to 65535")
     checks = ResourceChecks(cleanup)
@@ -68,8 +74,18 @@ def check_resources(app, peer, *, cleanup, ports, native_layers=False):
 
     native_refs = tags | {"docker.io/library/" + tag for tag in tags}
 
+    if service_recovery:
+        for role in ("api", "backend", "worker"):
+            apps.add(app + "_" + role)
+            tag = f"{app}-{role}:latest"
+            native_refs.update({tag, "docker.io/library/" + tag, "localhost:5000/" + tag})
+        checks.group(("ctr", "-n", "default", "tasks", "ls", "-q"), apps.__contains__,
+                     ("ctr", "-n", "default", "tasks", "rm", "--force"))
+        checks.group(("ctr", "-n", "default", "containers", "ls", "-q"), apps.__contains__,
+                     ("ctr", "-n", "default", "containers", "rm"))
+
     def owned_image(ref):
-        if native_layers:
+        if native_layers or service_recovery:
             return ref in native_refs
         return ref.rsplit("/", 1)[-1] in tags
 
@@ -85,11 +101,12 @@ def check_resources(app, peer, *, cleanup, ports, native_layers=False):
         ("docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"),
         owned_image, ("docker", "image", "rm"),
     )
-    checks.group(("ctr", "-n", "default", "containers", "ls", "-q"), apps.__contains__)
+    if not service_recovery:
+        checks.group(("ctr", "-n", "default", "containers", "ls", "-q"), apps.__contains__)
     checks.group(("docker", "ps", "-a", "--format", "{{.Names}}"), nodes.__contains__,
-                 ("docker", "container", "rm", "--force") if native_layers else None)
+                 ("docker", "container", "rm", "--force") if native_layers or service_recovery else None)
     checks.group(("docker", "volume", "ls", "-q"), volumes.__contains__,
-                 ("docker", "volume", "rm") if native_layers else None)
+                 ("docker", "volume", "rm") if native_layers or service_recovery else None)
     for port in ports:
         try:
             with socket.socket() as listener:
@@ -133,9 +150,10 @@ if __name__ == "__main__":
         else:
             args = sys.argv[1:]
             native_layers = args[:1] == ["native-layers"]
-            if native_layers:
+            service_recovery = args[:1] == ["service-recovery"]
+            if native_layers or service_recovery:
                 args = args[1:]
-            if len(args) == 2 and not native_layers:
+            if len(args) == 2 and not (native_layers or service_recovery):
                 app, mode = args
                 peer, ports = None, ()
             elif len(args) == 5:
@@ -146,6 +164,6 @@ if __name__ == "__main__":
             if mode not in ("preflight", "cleanup"):
                 sys.exit(f"unknown resource check mode: {mode}")
             check_resources(app, peer, cleanup=mode == "cleanup", ports=ports,
-                            native_layers=native_layers)
+                            native_layers=native_layers, service_recovery=service_recovery)
     except RuntimeError as error:
         sys.exit(str(error))

@@ -3,6 +3,18 @@ import Testing
 import WendyE2ETesting
 
 extension SourceBuildFixture {
+    nonisolated func managedBuildScenario() throws -> CLIAndAgentScenario {
+        let verifyAgent = try HTTPAppFixture.managedAgentVerification()
+        return CLIAndAgentScenario(
+            before: { cli, agent in
+                try await cli.sh("test -z \"${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}\"")
+                try await verifyAgent(cli, agent)
+                try await self.preparePrivateBuild(cli, agent: agent)
+            },
+            after: { cli, _ in try await self.cleanUp(cli) }
+        )
+    }
+
     func exerciseBuildRecovery(_ cli: WendyE2ESession) async throws {
         let peer = try await startPeer(cli)
         try await prepareReleaseProject(cli)
@@ -83,7 +95,7 @@ extension SourceBuildFixture {
         let status, app, device, readiness, message: String
     }
 
-    private struct FailureEnvelope: Decodable {
+    struct FailureEnvelope: Decodable {
         struct Detail: Decodable {
             let code, message: String
             let exit: Int
