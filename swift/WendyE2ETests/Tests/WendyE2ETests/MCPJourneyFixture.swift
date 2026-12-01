@@ -4,11 +4,24 @@ import WendyE2ETesting
 
 actor MCPJourneyFixture {
     private let fixture: HTTPAppFixture
+    private let companionWheels: String?
     private let peer: HTTPAppFixture?
     private var projects: [HTTPAppFixture] { [fixture] + (peer.map { [$0] } ?? []) }
     private var initialInventory: [HTTPAppFixture.App]?
 
-    init(withPeer: Bool = false) throws {
+    init(withPeer: Bool = false, companionWheels: String? = nil) throws {
+        self.companionWheels = companionWheels
+        if companionWheels != nil {
+            self.fixture = try HTTPAppFixture(
+                device: HTTPAppFixture.managedSelector, mode: .sourceBuild,
+                managedPort: Int.random(in: 30_000...49_999), allowKeylessInventoryWarning: true
+            )
+            self.peer = try HTTPAppFixture(
+                device: HTTPAppFixture.managedSelector, mode: .sourceBuild,
+                managedPort: 8091, allowKeylessInventoryWarning: true
+            )
+            return
+        }
         let target = try HTTPAppFixture(device: "127.0.0.1", mode: .sourceBuild)
         self.fixture = target
         if withPeer {
@@ -191,7 +204,16 @@ extension MCPJourneyFixture {
         }
         // after also runs when before fails. Only clean resources whose names we checked.
         initialInventory = before
-        for project in projects { try await project.prepare(cli) }
+        for project in projects {
+            if let companionWheels, project.app == peer?.app {
+                _ = try await Self.exchange(
+                    cli, "from mcp_companion import prepare\nprepare(*sys.argv[1:])\nprint('{}')",
+                    arguments: [project.app, companionWheels]
+                )
+            } else {
+                try await project.prepare(cli)
+            }
+        }
     }
 
     func cleanUp(_ cli: WendyE2ESession) async throws {
@@ -226,6 +248,33 @@ extension MCPJourneyFixture {
             before: { cli, agent in try await self.prepare(cli, device: agent.machine.address) },
             after: { cli, _ in try await self.cleanUp(cli) }
         )
+    }
+
+    nonisolated func discoverAppTools(_ cli: WendyE2ESession, device: String) async throws {
+        let companion = try #require(peer)
+        let directory = try #require(cli.recorder?.testDirectoryPath)
+        let observed = try await FirstAppFixture.run(cli, ["--json", "--device", device, "device", "info"])
+        try observed.requireSuccess()
+        let expected = try FirstAppFixture.object(observed.stdout)
+        let replies = try await Self.exchange(
+            cli, "from mcp_companion import journey\nprint(json.dumps(journey(*sys.argv[1:])))",
+            arguments: [device, fixture.app, String(fixture.port), companion.app, directory + "/app-tools.jsonl"]
+        )
+        for connection in ["first", "second"] {
+            let info = try #require(replies[connection] as? [String: Any])
+            for (key, cliKey) in [("version", "version"), ("os", "os"), ("cpu_architecture", "cpuArchitecture")] {
+                let value = try #require(expected[cliKey] as? String)
+                try #require(!value.isEmpty)
+                #expect(info[key] as? String == value)
+            }
+        }
+        let nonce = try #require(replies["nonce"] as? String)
+        for phase in ["direct", "disconnected", "after"] {
+            let state = try #require(replies[phase] as? [String: Any])
+            #expect(state["message"] as? String == nonce)
+        }
+        let peers = try #require(replies["peers"] as? [[String: Any]])
+        #expect(peers.count == 4 && peers.allSatisfy { $0["app"] as? String == fixture.app })
     }
 
     nonisolated func diagnose(_ cli: WendyE2ESession, device: String) async throws {

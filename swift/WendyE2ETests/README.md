@@ -164,6 +164,30 @@ WENDY_E2E_SOURCE_BUILD=true bash Scripts/E2ETest.sh --managed-agent --coverage \
   --filter "deploys and diagnoses a running app over MCP"
 ```
 
+To exercise discovery of app-provided tools on Linux ARM64, stage the 29 wheels from
+`Support/RobotCompanion/requirements.lock` in a dedicated directory. With CPython
+3.12 on Linux ARM64, run the following from `swift/WendyE2ETests`:
+
+```bash
+python -m pip download --only-binary=:all: --require-hashes \
+  -r Support/RobotCompanion/requirements.lock -d /absolute/path/to/wheels
+```
+
+The builder also needs the digest-pinned image in `Support/RobotCompanion/Dockerfile`.
+Port 8091 must be free. The before hook stages the shipped RobotCompanion under a
+unique app ID alongside a separate HTTP peer. One stdio session follows the app's
+tool catalog through deployment, disconnect, reconnect and removal. A direct SDK
+client reads its display message while disconnected, and the peer's HTTP response
+identifies its process throughout. The recorder keeps the protocol and independent
+observations in `app-tools.jsonl`. Run the case from `swift/`.
+
+```bash
+WENDY_E2E_SOURCE_BUILD=true WENDY_E2E_MCP_COMPANION_WHEELS=/absolute/path/to/wheels \
+  bash Scripts/E2ETest.sh --managed-agent --coverage --device-address 127.0.0.1:50051 \
+  --isolation per-test --no-parallel --test-timeout 900 \
+  --filter "discovers app tools and preserves their state across a device reconnect until app removal"
+```
+
 On the same fixture, select `--filter "diagnoses and recovers one app while its peer stays running"`
 to exercise two owned HTTP apps. This scenario checks bounded exec output and
 the identity of a timed-out process before restarting the target. It observes

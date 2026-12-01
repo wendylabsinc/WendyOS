@@ -140,6 +140,22 @@ struct `'wendy mcp serve'` {
     }
 
     /**
+     Discovers the shipped RobotCompanion's tools on a live stdio session and changes its display
+     message. Disconnecting withdraws the tools while the app still serves that message directly.
+     Reconnecting restores the descriptors and message. Removing the app withdraws its tools
+     and listener while a peer keeps serving from the same process.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.runtimeEnabled
+        && ProcessInfo.processInfo.environment["WENDY_E2E_MCP_COMPANION_WHEELS"] != nil))
+    func `discovers app tools and preserves their state across a device reconnect until app removal`() async throws {
+        let wheels = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_MCP_COMPANION_WHEELS"])
+        let fixture = try MCPJourneyFixture(companionWheels: wheels)
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await fixture.discoverAppTools(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
      Collects the running app's request-specific stdout log with the default collection
      limit. Filtering to error severity returns the same request's stderr log and excludes
      its INFO record. This guarantee remains unverified because populated collections
