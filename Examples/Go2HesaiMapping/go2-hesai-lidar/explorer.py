@@ -146,6 +146,7 @@ class FrontierExplorer:
 
         self.grid = np.full((GRID_N, GRID_N), CELL_UNKNOWN, dtype=np.uint8)
         self.occ_score = np.zeros((GRID_N, GRID_N), dtype=np.int16)
+        self.visited_grid = np.zeros((GRID_N, GRID_N), dtype=np.uint8)
         self.pose_x = 0.0
         self.pose_y = 0.0
         self.pose_yaw = 0.0
@@ -199,6 +200,7 @@ class FrontierExplorer:
         with self.lock:
             self.grid.fill(CELL_UNKNOWN)
             self.occ_score.fill(0)
+            self.visited_grid.fill(0)
             self.goal = None
             self.path = []
             self.frontiers = []
@@ -319,13 +321,16 @@ class FrontierExplorer:
                             self.occ_score[end_c[0], end_c[1]] = sc
                             if sc >= 3:
                                 self.grid[end_c[0], end_c[1]] = CELL_OCCUPIED
-                # Mark robot's immediate standing footprint free
+                # Mark robot's immediate standing footprint free & visited (0.7 m radius)
                 for ox in range(-2, 3):
                     for oy in range(-2, 3):
                         nx, ny = rx + ox, ry + oy
                         if 0 <= nx < GRID_N and 0 <= ny < GRID_N:
                             self.occ_score[nx, ny] = -4
                             self.grid[nx, ny] = CELL_FREE
+                v_lo_x, v_hi_x = max(0, rx - 7), min(GRID_N, rx + 8)
+                v_lo_y, v_hi_y = max(0, ry - 7), min(GRID_N, ry + 8)
+                self.visited_grid[v_lo_x:v_hi_x, v_lo_y:v_hi_y] = 1
 
     def _clearance_field(self, grid: np.ndarray) -> np.ndarray:
         """Compute cell distance (0..8) to nearest occupied wall for centerline A* routing."""
@@ -348,7 +353,8 @@ class FrontierExplorer:
         with self.lock:
             grid = self.grid.copy()
             occ_score = self.occ_score.copy()
-            rx, ry = self.pose_x, self.pose_y
+            visited_grid = self.visited_grid.copy()
+            rx, ry, ryaw = self.pose_x, self.pose_y, self.pose_yaw
         start = self._world_to_cell(rx, ry)
         if start is None:
             return [], None, []
@@ -419,9 +425,25 @@ class FrontierExplorer:
             wx, wy = self._cell_to_world(rep[0], rep[1])
             d = math.hypot(wx - rx, wy - ry)
             if d >= MIN_FRONTIER_DIST_M:
-                clusters.append((d, len(comp), rep))
+                # 1. Information gain: count unknown cells in 2.5 m radius around frontier
+                #    (open doorways into unmapped rooms have 300-600+ unknown cells; tiny chair shadows have <40)
+                ux0, ux1 = max(0, rep[0] - 25), min(GRID_N, rep[0] + 26)
+                uy0, uy1 = max(0, rep[1] - 25), min(GRID_N, rep[1] + 26)
+                unknown_gain = int(np.count_nonzero(unk[ux0:ux1, uy0:uy1]))
+                # 2. Doorway opening bonus: clearance 3..5 cells (30-50 cm from jambs) with huge unknown room beyond
+                rep_clr = int(clearance[rep[0], rep[1]])
+                is_doorway = (3 <= rep_clr <= 5) and (unknown_gain >= 180)
+                door_bonus = 2.2 if is_doorway else 0.0
+                # 3. Forward-momentum bias: prefer frontiers ahead of current heading (stops 180-deg ping-pong!)
+                ang_err = abs(_wrap_angle(math.atan2(wy - ry, wx - rx) - ryaw))
+                heading_pen = 0.95 * ang_err
+                # 4. Visited-area repulsion: push into genuinely new unvisited rooms
+                vis_pen = 1.8 if visited_grid[rep[0], rep[1]] > 0 else 0.0
+                # Combined cost (lower = chosen first)
+                score = d + heading_pen + vis_pen - 0.012 * min(unknown_gain, 500) - 0.04 * min(len(comp), 50) - door_bonus
+                clusters.append((score, len(comp), rep))
 
-        # Prefer large unexplored openings/rooms (skip recently failed taboo goals)
+        # Prefer high-gain doorway / forward frontiers (skip recently failed taboo goals)
         now_m = time.monotonic()
         with self.lock:
             self.failed_goals = [g for g in self.failed_goals if g[2] > now_m]
@@ -434,7 +456,7 @@ class FrontierExplorer:
             filtered_clusters.append(item)
         if filtered_clusters:
             clusters = filtered_clusters
-        clusters.sort(key=lambda item: item[0] - 0.06 * min(item[1], 60))
+        clusters.sort(key=lambda item: item[0])
         frontiers_world = [
             [round(self._cell_to_world(rep[0], rep[1])[0], 2), round(self._cell_to_world(rep[0], rep[1])[1], 2)]
             for _, _, rep in clusters[:15]
@@ -452,6 +474,27 @@ class FrontierExplorer:
                         world_path.append([round(wx, 2), round(wy, 2)])
                 gx, gy = self._cell_to_world(goal_cell[0], goal_cell[1])
                 return frontiers_world, [round(gx, 2), round(gy, 2)], world_path
+
+        # Narrow-doorway fallback (INFLATION_CELLS=1 -> 10 cm margin; Go2 is 31 cm wide)
+        # Uses identical centerline wall_pen so partially-open ~65 cm doorways stay passable down the middle
+        if clusters:
+            inflated_narrow = clearance <= 1
+            for ox in range(-2, 3):
+                for oy in range(-2, 3):
+                    nx, ny = start[0] + ox, start[1] + oy
+                    if 0 <= nx < GRID_N and 0 <= ny < GRID_N:
+                        inflated_narrow[nx, ny] = False
+            free_narrow = free_all & (~inflated_narrow)
+            for _, _, goal_cell in clusters[:15]:
+                cell_path = self._astar(start, goal_cell, free_narrow, clearance)
+                if cell_path:
+                    world_path = []
+                    for idx, c in enumerate(cell_path):
+                        if idx == 0 or idx == len(cell_path) - 1 or idx % 5 == 0:
+                            wx, wy = self._cell_to_world(c[0], c[1])
+                            world_path.append([round(wx, 2), round(wy, 2)])
+                    gx, gy = self._cell_to_world(goal_cell[0], goal_cell[1])
+                    return frontiers_world, [round(gx, 2), round(gy, 2)], world_path
 
         return frontiers_world, None, []
 
@@ -582,10 +625,11 @@ class FrontierExplorer:
             rej = int(h.get("consecutive_rejects", 0))
             reason = str(h.get("mismatch_reason", ""))
             ov = float(h.get("map_overlap", 1.0))
-        if rej >= 2:
+        # Only trigger backtrack verification on GENUINE divergence (never on minor transient jitter!)
+        if rej >= 4:
             return True, f"consecutive_rejects={rej} ({reason})"
-        if conf < 0.62:
-            return True, f"low_confidence={conf:.2f} ({reason or f'overlap={ov:.2f}'})"
+        if conf < 0.40 and ov < 0.35:
+            return True, f"diverged conf={conf:.2f} ov={ov:.2f} ({reason})"
         return False, ""
 
     def _backtrack_and_confirm(self, trigger_reason: str) -> bool:
@@ -709,6 +753,7 @@ class FrontierExplorer:
                 self.driver.stop()
                 time.sleep(0.6)
                 self._record_anchor_if_clean()
+            no_goal_retries = 0
             while not self._stop_evt.is_set():
                 if time.monotonic() - self.started_mono > self.max_duration_s:
                     self.stop("Completed: reached time budget")
@@ -736,6 +781,13 @@ class FrontierExplorer:
                     self.path = path
 
                 if goal is None or len(path) < 2:
+                    if not self.dry_run and no_goal_retries < 2:
+                        no_goal_retries += 1
+                        with self.lock:
+                            self.state_label = "clearing_doorways"
+                            self.reason = f"Pausing 2.5 s to let LiDAR raycasts clear open doorways (retry {no_goal_retries}/2)"
+                        self._safe_stop_and_settle(2.5)
+                        continue
                     with self.lock:
                         self.running = False
                         self.state_label = "completed"
@@ -743,6 +795,7 @@ class FrontierExplorer:
                     if not self.dry_run:
                         self.driver.stop()
                     return
+                no_goal_retries = 0
 
                 if self.dry_run:
                     with self.lock:
@@ -835,14 +888,14 @@ class FrontierExplorer:
                             # Open-space forward navigation with swept-body corridor check (never false-triggers on side walls)
                             if corr_d < SAFETY_CORRIDOR_M:
                                 self._safe_stop_and_settle(0.35)
-                                if rear_d > 0.75:
-                                    for _ in range(5):
+                                if corr_d < 0.56 and rear_d > 0.75:
+                                    for _ in range(3):
                                         self.driver.move(-SAFE_FORWARD_MPS, 0.0, 0.0)
                                         time.sleep(0.1)
-                                    self._safe_stop_and_settle(0.35)
+                                    self._safe_stop_and_settle(0.3)
                                 with self.lock:
                                     self.failed_goals.append((goal[0], goal[1], time.monotonic() + 45.0))
-                                    self.reason = f"Solid wall/obstacle ahead ({corr_d:.2f}m); skipping to next open frontier"
+                                    self.reason = f"Solid wall/obstacle ahead ({corr_d:.2f}m); replanning toward open frontier"
                                 aborted_leg = True
                                 break
 

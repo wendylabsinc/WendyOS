@@ -125,14 +125,21 @@ function draw() {
     ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(d[0], d[1]); ctx.stroke();
   }
 
-  // Points
+  // Points (depth-sorted far-to-near so near walls occlude far walls cleanly)
   const pts = mapData.points || [];
+  const proj = [];
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
-    const [sx, sy] = project(p[0], p[1], p[2], w, h);
-    if (sx < 0 || sx > w || sy < 0 || sy > h) continue;
+    if (p[2] < -0.6 || p[2] > 2.6) continue;
+    const pr = project(p[0], p[1], p[2], w, h);
+    if (pr[0] < 0 || pr[0] > w || pr[1] < 0 || pr[1] > h) continue;
+    proj.push([pr[2], pr[0], pr[1], p]);
+  }
+  proj.sort((a, b) => a[0] - b[0]);
+  for (let i = 0; i < proj.length; i++) {
+    const [, sx, sy, p] = proj[i];
     ctx.fillStyle = p.length >= 6 && p[3] >= 0 ? `rgb(${p[3]},${p[4]},${p[5]})` : heightColor(p[2]);
-    ctx.fillRect(sx, sy, 2, 2);
+    ctx.fillRect(sx, sy, 2.2, 2.2);
   }
 
   // Planned A* frontier path + frontier candidates

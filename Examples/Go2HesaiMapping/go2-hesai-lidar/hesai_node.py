@@ -57,9 +57,10 @@ TWIN_ENDPOINT_INIT = os.environ.get("TWIN_ENDPOINT", "").strip()
 
 VOXEL_SIZE_M = 0.06
 MAX_MAP_VOXELS = 250_000
-COARSE_RES_M = 0.12
-COARSE_HALF_M = 24.0
-COARSE_N = int((2.0 * COARSE_HALF_M) / COARSE_RES_M)  # 400 x 400 (~48m x 48m)
+MAX_MAP_RANGE_M = 12.0       # Exclude stray >12 m glass/window reflections from indoor 3D room map
+COARSE_RES_M = 0.08          # Undilated 8 cm wall grid so relocalization never slides along walls
+COARSE_HALF_M = 20.0
+COARSE_N = int((2.0 * COARSE_HALF_M) / COARSE_RES_M)  # 500 x 500 (~40m x 40m)
 KEYFRAME_DIST_M = 0.30
 KEYFRAME_YAW_DEG = 15.0
 MAX_SLAM_STEP_M = 0.25       # Reject physically impossible >2.5 m/s single-scan teleport
@@ -396,14 +397,18 @@ class CameraGrabber:
                     self.online = False
                 time.sleep(1.0)
                 continue
-            ok_jpg, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            if img.shape[1] > 640:
+                scale = 640.0 / float(img.shape[1])
+                img = cv2.resize(img, (640, max(1, int(round(img.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
+            ok_jpg, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
             if ok_jpg:
                 with self.lock:
                     self.frame_bgr = img
                     self.frame_jpeg = buf.tobytes()
                     self.frame_time = time.time()
                     self.height, self.width = img.shape[:2]
-            time.sleep(0.05)
+            # Throttle to ~3 Hz so software H.264/JPEG work never starves 10 Hz KISS-ICP
+            time.sleep(0.30)
 
     def latest(self) -> tuple[np.ndarray | None, bytes | None, int, int]:
         with self.lock:
@@ -647,6 +652,7 @@ class SlamWorldState:
 
         self.pose = np.eye(4, dtype=np.float64)
         self.prev_imu_yaw: float | None = None
+        self.imu_yaw_origin: float | None = None
         self.prev_imu_xy: tuple[float, float] | None = None
         self.last_leveled_obs: np.ndarray | None = None
         self.last_map_insert_pose: np.ndarray | None = None
@@ -715,6 +721,7 @@ class SlamWorldState:
             self.slam = self._make_slam()
             self.pose = np.eye(4, dtype=np.float64)
             self.prev_imu_yaw = None
+            self.imu_yaw_origin = None
             self.prev_imu_xy = None
             self.last_map_insert_pose = None
             self.last_map_insert_time = 0.0
@@ -744,13 +751,29 @@ class SlamWorldState:
 
     def _project_colors_and_insert(self, world_pts: np.ndarray, local_pts: np.ndarray, intensities: np.ndarray, bgr: np.ndarray | None):
         # Runs strictly in background MapBuilder thread so 10 Hz SLAM never stalls
-        stride = max(1, world_pts.shape[0] // 6000)
-        wpts = world_pts[::stride]
-        lpts = local_pts[::stride]
-        ints = intensities[::stride]
+        # Filter indoor range (<= 12 m) so glass/window reflections outside the room never pollute the map
+        r_local = np.linalg.norm(local_pts, axis=1)
+        in_range = (r_local >= 0.45) & (r_local <= MAX_MAP_RANGE_M)
+        if not np.any(in_range):
+            return
+        w_in = world_pts[in_range]
+        l_in = local_pts[in_range]
+        i_in = intensities[in_range]
 
+        stride = max(1, w_in.shape[0] // 6000)
+        wpts = w_in[::stride]
+        lpts = l_in[::stride]
+        ints = i_in[::stride]
+
+        # Guard against H.264 macroblock-corrupted frames (high grey/green blockiness)
         rgb_arr = None
+        cam_ok = False
         if bgr is not None and bgr.size > 0:
+            small = bgr[::8, ::8].astype(np.float32)
+            # Corrupted H.264 P-frames show huge high-frequency blocky chroma/luma discontinuities
+            dx_std = float(np.std(np.diff(small, axis=1)))
+            cam_ok = 2.0 < dx_std < 38.0
+        if cam_ok and bgr is not None:
             h, w = bgr.shape[:2]
             fx = fy = 0.55 * w
             cx, cy = w * 0.5, h * 0.5
@@ -772,12 +795,12 @@ class SlamWorldState:
         keys = np.floor(wpts * inv).astype(np.int32)
         _, uniq_idx = np.unique(keys, axis=0, return_index=True)
 
-        # Build coarse 12 cm 2D obstacle bitmap (pre-dilated 1 cell for fast vectorized overlap & relocalization)
-        obs_mask = (wpts[:, 2] >= -0.22) & (wpts[:, 2] <= 1.50)
+        # Build SHARP undilated 8 cm 2D wall bitmap (z in [0.05, 1.6] m = walls/furniture only, no floor!)
+        obs_mask = (wpts[:, 2] >= 0.05) & (wpts[:, 2] <= 1.60)
         if np.any(obs_mask):
             cix = np.floor((wpts[obs_mask, 0] + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
             ciy = np.floor((wpts[obs_mask, 1] + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
-            inb = (cix >= 1) & (cix < COARSE_N - 1) & (ciy >= 1) & (ciy < COARSE_N - 1)
+            inb = (cix >= 0) & (cix < COARSE_N) & (ciy >= 0) & (ciy < COARSE_N)
             cix, ciy = cix[inb], ciy[inb]
         else:
             cix = ciy = np.empty(0, dtype=np.int32)
@@ -796,78 +819,84 @@ class SlamWorldState:
                     self.voxels[k] = (px, py, pz, inten, r_c, g_c, b_c)
             if cix.size > 0:
                 self.coarse_grid[cix, ciy] = 1
-                self.coarse_grid[cix + 1, ciy] = 1
-                self.coarse_grid[cix - 1, ciy] = 1
-                self.coarse_grid[cix, ciy + 1] = 1
-                self.coarse_grid[cix, ciy - 1] = 1
                 self.coarse_hits = int(np.count_nonzero(self.coarse_grid))
 
             # Rebuild preview / ROS map cache at most once every 1.5 s (never per scan!)
             if now_m - self._last_preview_build >= 1.5 or not self.cached_map_preview:
                 self._last_preview_build = now_m
                 vals = list(self.voxels.values())
-                pstep = max(1, len(vals) // 16000)
+                pstep = max(1, len(vals) // 24000)
                 self.cached_map_preview = [[round(v[0], 3), round(v[1], 3), round(v[2], 3), v[4], v[5], v[6]] for v in vals[::pstep]]
                 rstep = max(1, len(vals) // 20000)
                 self.cached_map_xyzi = np.array([(v[0], v[1], v[2], v[3]) for v in vals[::rstep]], dtype=np.float32)
 
     def _compute_map_overlap(self, local_obs_xy: np.ndarray, x: float, y: float, yaw: float, grid: np.ndarray, hits_count: int) -> float:
-        if hits_count < 300 or local_obs_xy.shape[0] < 30:
+        if hits_count < 250 or local_obs_xy.shape[0] < 30:
             return 1.0
         c, s = math.cos(yaw), math.sin(yaw)
         wx = c * local_obs_xy[:, 0] - s * local_obs_xy[:, 1] + x
         wy = s * local_obs_xy[:, 0] + c * local_obs_xy[:, 1] + y
         ix = np.floor((wx + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
         iy = np.floor((wy + COARSE_HALF_M) / COARSE_RES_M).astype(np.int32)
-        inb = (ix >= 0) & (ix < COARSE_N) & (iy >= 0) & (iy < COARSE_N)
+        inb = (ix >= 1) & (ix < COARSE_N - 1) & (iy >= 1) & (iy < COARSE_N - 1)
         if not np.any(inb):
             return 0.0
-        return float(np.count_nonzero(grid[ix[inb], iy[inb]])) / float(local_obs_xy.shape[0])
+        ix_v, iy_v = ix[inb], iy[inb]
+        # Exact 8 cm hit (weight 1.0) or 1-cell neighbor (weight 0.35) -> sharp peak, never slides along walls!
+        exact = grid[ix_v, iy_v] > 0
+        nbr = (grid[ix_v + 1, iy_v] | grid[ix_v - 1, iy_v] | grid[ix_v, iy_v + 1] | grid[ix_v, iy_v - 1]) > 0
+        score = float(np.count_nonzero(exact)) + 0.35 * float(np.count_nonzero(nbr & (~exact)))
+        return score / float(local_obs_xy.shape[0])
 
-    def relocalize_against_map(self, search_xy_m: float = 0.48, search_yaw_deg: float = 24.0) -> dict:
-        """Vectorized 2D (x, y, yaw) scan-to-map relocalization (<5 ms) against known map."""
+    def relocalize_against_map(self, search_xy_m: float = 0.32, search_yaw_deg: float = 16.0) -> dict:
+        """Auto-calibrate pose against the undilated 8 cm wall map when walls diverge from before.
+        NEVER slides along straight walls when already aligned (base_ov >= 0.42);
+        requires >= +0.15 overlap gain and >= 0.50 final overlap to snap."""
         with self.lock:
             obs = self.last_leveled_obs
             cur_pose = self.pose.copy()
+            imu_origin = self.imu_yaw_origin
+        imu = self.imu.latest()
+        imu_online = imu is not None and bool(imu.get("online"))
         with self.map_lock:
             grid = self.coarse_grid.copy()
             hits_count = self.coarse_hits
-        if obs is None or obs.shape[0] < 40 or hits_count < 300:
+        if obs is None or obs.shape[0] < 40 or hits_count < 250:
             return {"confirmed": True, "overlap": 1.0, "reason": "map_too_small_yet", "dx": 0.0, "dy": 0.0, "dyaw_deg": 0.0}
 
         x0, y0 = float(cur_pose[0, 3]), float(cur_pose[1, 3])
         yaw0 = rot_to_yaw(cur_pose[:3, :3])
+        # Seed angle search around Go2's absolute gyro heading if available (eliminates cumulative yaw drift!)
+        seed_yaw = wrap_angle(float(imu["yaw"]) - imu_origin) if (imu_online and imu_origin is not None) else yaw0
         base_ov = self._compute_map_overlap(obs, x0, y0, yaw0, grid, hits_count)
 
+        if base_ov >= 0.42 and abs(math.degrees(wrap_angle(seed_yaw - yaw0))) < 6.0:
+            with self.lock:
+                self.slam_confidence = max(self.slam_confidence, min(1.0, base_ov + 0.35))
+                self.consecutive_rejects = 0
+                self.mismatch_reason = ""
+            return {"confirmed": True, "base_overlap": round(base_ov, 3), "overlap": round(base_ov, 3), "dx": 0.0, "dy": 0.0, "dyaw_deg": 0.0}
+
+        best_score = base_ov
         best_ov = base_ov
         best = (x0, y0, yaw0)
-
-        # Stage 1: coarse grid over angle and translation
-        for ddeg in range(-int(search_yaw_deg), int(search_yaw_deg) + 1, 4):
-            tyaw = wrap_angle(yaw0 + math.radians(ddeg))
-            for dx in (-search_xy_m, -search_xy_m * 0.5, 0.0, search_xy_m * 0.5, search_xy_m):
-                for dy in (-search_xy_m, -search_xy_m * 0.5, 0.0, search_xy_m * 0.5, search_xy_m):
+        # Stage 1: coarse search (+/- 32 cm, +/- 16 deg around gyro-anchored yaw) with distance regularizer
+        for ddeg in range(-int(search_yaw_deg), int(search_yaw_deg) + 1, 2):
+            tyaw = wrap_angle(seed_yaw + math.radians(ddeg))
+            for dx in (-0.32, -0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24, 0.32):
+                for dy in (-0.32, -0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24, 0.32):
                     ov = self._compute_map_overlap(obs, x0 + dx, y0 + dy, tyaw, grid, hits_count)
-                    if ov > best_ov:
+                    reg = 0.06 * math.hypot(dx, dy) + 0.003 * abs(ddeg)
+                    if ov - reg > best_score:
+                        best_score = ov - reg
                         best_ov = ov
                         best = (x0 + dx, y0 + dy, tyaw)
 
-        # Stage 2: fine refinement around best match
-        bx, by, byaw = best
-        for ddeg in (-3, -1.5, 0.0, 1.5, 3):
-            tyaw = wrap_angle(byaw + math.radians(ddeg))
-            for dx in (-0.12, -0.06, 0.0, 0.06, 0.12):
-                for dy in (-0.12, -0.06, 0.0, 0.06, 0.12):
-                    ov = self._compute_map_overlap(obs, bx + dx, by + dy, tyaw, grid, hits_count)
-                    if ov > best_ov:
-                        best_ov = ov
-                        best = (bx + dx, by + dy, tyaw)
-
-        confirmed = best_ov >= 0.58
+        confirmed = best_ov >= 0.52
         nx, ny, nyaw = best
         corr_dx, corr_dy = nx - x0, ny - y0
         corr_dyaw_deg = math.degrees(wrap_angle(nyaw - yaw0))
-        if confirmed and (best_ov > base_ov + 0.04 or base_ov < 0.65):
+        if confirmed and (best_ov >= base_ov + 0.15 or abs(corr_dyaw_deg) >= 6.0):
             snapped = make_planar_pose(nx, ny, nyaw)
             with self.lock:
                 self.pose = snapped
@@ -875,13 +904,13 @@ class SlamWorldState:
                     self.slam.last_pose = snapped.copy()
                 if hasattr(self.slam, "last_delta"):
                     self.slam.last_delta = np.eye(4, dtype=np.float64)
-                self.slam_confidence = max(self.slam_confidence, min(1.0, best_ov + 0.15))
+                self.slam_confidence = max(self.slam_confidence, min(1.0, best_ov + 0.30))
                 self.consecutive_rejects = 0
                 self.mismatch_reason = ""
-            print(f"[slam] Relocalized against map: overlap {base_ov:.2f} -> {best_ov:.2f} (dx={corr_dx:.2f}m dy={corr_dy:.2f}m dyaw={corr_dyaw_deg:.1f}deg)", flush=True)
+            print(f"[slam] Auto-calibrated against walls: overlap {base_ov:.2f} -> {best_ov:.2f} (dx={corr_dx:.2f}m dy={corr_dy:.2f}m dyaw={corr_dyaw_deg:.1f}deg)", flush=True)
         elif confirmed:
             with self.lock:
-                self.slam_confidence = max(self.slam_confidence, min(1.0, best_ov + 0.15))
+                self.slam_confidence = max(self.slam_confidence, min(1.0, best_ov + 0.30))
                 self.consecutive_rejects = 0
                 self.mismatch_reason = ""
         return {
@@ -963,8 +992,8 @@ class SlamWorldState:
         ts_icp = np.zeros(xyz_icp.shape[0], dtype=np.float64)
         bgr, _, _, _ = self.camera.latest()
 
-        # Compact 2D obstacle slice (~200 pts) for <0.05 ms vectorized scan-to-map overlap
-        obs_m = (xyz_full[:, 2] >= -0.22) & (xyz_full[:, 2] <= 1.50)
+        # Compact 2D wall slice (z in [0.05, 1.6] m, <= 12 m) for sharp overlap checks
+        obs_m = (xyz_full[:, 2] >= 0.05) & (xyz_full[:, 2] <= 1.60) & (np.hypot(xyz_full[:, 0], xyz_full[:, 1]) <= MAX_MAP_RANGE_M)
         obs_all = xyz_full[obs_m, :2]
         obs_sample = obs_all[::max(1, obs_all.shape[0] // 200)] if obs_all.shape[0] > 0 else np.empty((0, 2), dtype=np.float64)
         with self.map_lock:
@@ -999,6 +1028,8 @@ class SlamWorldState:
             if imu_online:
                 cur_imu_yaw = float(imu["yaw"])
                 cur_imu_xy = (float(imu["px"]), float(imu["py"]))
+                if self.imu_yaw_origin is None:
+                    self.imu_yaw_origin = wrap_angle(cur_imu_yaw - prev_yaw)
                 if self.prev_imu_yaw is not None:
                     imu_dyaw = wrap_angle(cur_imu_yaw - self.prev_imu_yaw)
                     imu_dyaw_deg = abs(math.degrees(imu_dyaw))
@@ -1014,17 +1045,18 @@ class SlamWorldState:
             self.last_odom_err_m = round(odom_err_m, 3)
             self.last_map_overlap = round(map_overlap, 3)
 
-            # Input sanity checks: reject jumps or IMU/odometry disagreements
+            # Velocity-scaled sanity bounds: tolerate occasional dt > 0.1 s without freezing pose
+            max_step_m = max(MAX_SLAM_STEP_M, min(0.85, 2.0 * dt))
+            max_dyaw_deg = max(MAX_SLAM_STEP_DEG, min(60.0, 140.0 * dt))
+            max_gyro_err_deg = max(10.0, min(35.0, 45.0 * dt))
             reject_reason = ""
             if self.scans_published > 3:
-                if step_d > MAX_SLAM_STEP_M:
+                if step_d > max_step_m:
                     reject_reason = f"icp_jump:{step_d:.2f}m"
-                elif dyaw_deg > MAX_SLAM_STEP_DEG:
+                elif dyaw_deg > max_dyaw_deg:
                     reject_reason = f"icp_spin:{dyaw_deg:.1f}deg"
-                elif imu_online and gyro_err_deg > 7.5:
+                elif imu_online and gyro_err_deg > max_gyro_err_deg:
                     reject_reason = f"gyro_mismatch:{gyro_err_deg:.1f}deg"
-                elif imu_online and odom_err_m > 0.20:
-                    reject_reason = f"odom_mismatch:{odom_err_m:.2f}m"
 
             if reject_reason:
                 self.slam_rejected += 1
@@ -1057,10 +1089,10 @@ class SlamWorldState:
                     if self.slam_confidence >= 0.75:
                         self.mismatch_reason = ""
             else:
-                # Blend ICP yaw with live Go2 gyro delta (65% ICP + 35% gyro) and enforce planar z=0
-                if imu_online:
-                    gyro_yaw = wrap_angle(prev_yaw + imu_dyaw)
-                    cur_yaw = wrap_angle(cand_yaw + 0.35 * wrap_angle(gyro_yaw - cand_yaw))
+                # Anchor yaw softly to Go2's absolute gyro heading (never accumulates rotational wall drift!)
+                if imu_online and self.imu_yaw_origin is not None:
+                    abs_gyro_yaw = wrap_angle(float(imu["yaw"]) - self.imu_yaw_origin)
+                    cur_yaw = wrap_angle(cand_yaw + 0.45 * wrap_angle(abs_gyro_yaw - cand_yaw))
                 else:
                     cur_yaw = cand_yaw
                 pose = make_planar_pose(cand_x, cand_y, cur_yaw)
@@ -1071,10 +1103,10 @@ class SlamWorldState:
                 self.last_angular_speed = abs(wrap_angle(cur_yaw - prev_yaw)) / dt
                 self.distance_traveled += step_d
                 self.consecutive_rejects = 0
-                if map_overlap < 0.30 and coarse_hits > 1000:
+                if map_overlap < 0.34 and coarse_hits > 600:
                     self.slam_confidence = max(0.20, self.slam_confidence - 0.10)
                     self.mismatch_reason = f"low_map_overlap:{map_overlap:.2f}"
-                else:
+                elif coarse_hits <= 600 or map_overlap >= 0.42:
                     self.slam_confidence = min(1.0, self.slam_confidence + 0.05)
                     if self.slam_confidence >= 0.75:
                         self.mismatch_reason = ""
@@ -1084,14 +1116,15 @@ class SlamWorldState:
 
             world_pts = (xyz_full @ pose[:3, :3].T) + pose[:3, 3]
 
-            # Queue to background MapBuilder ONLY when SLAM confidence is high (never paint smeared walls)
+            # Queue to background MapBuilder ONLY when SLAM confidence & wall overlap are crisp (never paint doubled walls)
             need_map_insert = self.last_map_insert_pose is None or (now - self.last_map_insert_time >= 2.0)
             if not need_map_insert and self.last_map_insert_pose is not None:
                 md = float(np.linalg.norm(pose[:3, 3] - self.last_map_insert_pose[:3, 3]))
                 my = abs(math.degrees(wrap_angle(cur_yaw - rot_to_yaw(self.last_map_insert_pose[:3, :3]))))
                 if md >= 0.06 or my >= 4.0:
                     need_map_insert = True
-            if need_map_insert and self.slam_confidence >= 0.65 and self.consecutive_rejects == 0:
+            overlap_ok = (coarse_hits < 400) or (map_overlap >= 0.38)
+            if need_map_insert and self.slam_confidence >= 0.72 and self.consecutive_rejects == 0 and overlap_ok:
                 if self._map_queue.full():
                     try:
                         self._map_queue.get_nowait()
@@ -1209,15 +1242,16 @@ class SlamWorldState:
             buf.write(f"{x:.4f} {y:.4f} {z:.4f} {r_c} {g_c} {b_c}\n")
         return buf.getvalue().encode("ascii")
 
-    def export_capture_tar_gz(self) -> bytes:
+    def export_capture_tar_gz(self) -> Path:
+        """Write capture tar.gz cleanly to disk (never buffers 20+ MB in RAM)."""
         ply_bytes = self.export_ply_bytes()
         (self.capture_dir / "points3d.ply").write_bytes(ply_bytes)
-        out = io.BytesIO()
-        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        tmp_tar = DATA_DIR / "go2_3dgs_capture.tar.gz"
+        with tarfile.open(tmp_tar, mode="w:gz", compresslevel=3) as tar:
             for item in sorted(self.capture_dir.rglob("*")):
                 if item.is_file():
                     tar.add(item, arcname=str(item.relative_to(self.capture_dir)))
-        return out.getvalue()
+        return tmp_tar
 
     def snapshot_status(self) -> dict:
         with self.lock:
@@ -1274,8 +1308,15 @@ def start_http_server(state: SlamWorldState, port: int) -> ThreadingHTTPServer:
                 self._send(200, "application/octet-stream", state.export_ply_bytes(),
                            {"Content-Disposition": 'attachment; filename="go2_room_map.ply"'})
             elif path == "/capture.tar.gz":
-                self._send(200, "application/gzip", state.export_capture_tar_gz(),
-                           {"Content-Disposition": 'attachment; filename="go2_3dgs_capture.tar.gz"'})
+                tar_path = state.export_capture_tar_gz()
+                size = tar_path.stat().st_size
+                self.send_response(200)
+                self.send_header("Content-Type", "application/gzip")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", 'attachment; filename="go2_3dgs_capture.tar.gz"')
+                self.end_headers()
+                with tar_path.open("rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile, length=65536)
             elif path == "/camera.jpg":
                 _, jpg, _, _ = state.camera.latest()
                 if jpg is None:
