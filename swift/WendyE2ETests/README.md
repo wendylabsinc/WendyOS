@@ -341,6 +341,19 @@ PID, start ticks and reaped exit. Collection and aggregation require the passing
 case and reconcile both lifetimes with all CLI starts and native counters. A
 failed or interrupted restart contributes no lifecycle profile.
 
+The local binary upload case uses the same lifetime receipts. In the private
+Linux container runtime, set `WENDY_E2E_AGENT_BINARY_UPDATE=true` and
+`WENDY_E2E_MANAGED_HTTP_APP=true`, and pass the filter
+`wendy device update../.uploads a local binary when requested`
+with sequential per-test isolation, coverage, a managed build and device
+`127.0.0.1:50051`. Build both Agents from the checkout with the same coverage
+flags. The replacement carries a distinct Go linker build ID. The scenario runs
+a private installed copy, reaps its update-triggered exit, and starts the installed
+path once while the CLI reconnects. It checks both the running executable and
+the serving Agent's digest, the two still-running app tasks, and persisted bytes
+after an ordinary app stop/start. The disposable namespace needs the lifecycle
+identity probe and the managed HTTP fixture's containerd socket and cached image.
+
 Native files use `observations/<suite>/<test>/coverage/go/`. CI packages these
 paths, plus startup native evidence, losslessly in `coverage/go-native.tar.gz`.
 Ordinary tar hard links store byte-identical metadata once while restoring every
