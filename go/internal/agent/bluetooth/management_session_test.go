@@ -14,8 +14,11 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
@@ -154,7 +157,7 @@ func TestManagementStreamRequiresOperatorBeforeDispatch(t *testing.T) {
 					if err != nil {
 						return
 					}
-					serveManagementStream(ctx, raw, zap.NewNop(), NewDispatcher(nil, containers, nil, nil), serverConfig, &managementHandshakes{limit: 1, firstFlight: 5 * time.Second, timeout: 5 * time.Second})
+					serveManagementStream(ctx, raw, "", zap.NewNop(), NewDispatcher(nil, containers, nil, nil), serverConfig, &managementHandshakes{limit: 1, idle: 5 * time.Second, timeout: 5 * time.Second})
 				}()
 				defer func() { cancel(); listener.Close(); <-done }()
 				raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
@@ -187,50 +190,84 @@ func TestManagementStreamRequiresOperatorBeforeDispatch(t *testing.T) {
 	}
 }
 
-// serveManagementPipe runs the listener's loop on one end of a pipe and returns
-// the peer's end. done closes when the loop returns.
-func serveManagementPipe(t *testing.T, serverConfig *tls.Config, handshakes *managementHandshakes) (peer net.Conn, done <-chan struct{}) {
+// managementRecordStart begins a TLS record. The listener keeps waiting for
+// the rest, so the handshake has started and stays pending.
+var managementRecordStart = []byte{0x16}
+
+// serveManagementPipe runs the listener's loop for peer on one end of a pipe
+// and returns the other end. done closes when the loop returns.
+func serveManagementPipe(t *testing.T, serverConfig *tls.Config, handshakes *managementHandshakes, peer string) (channel net.Conn, done <-chan struct{}) {
 	t.Helper()
-	server, peer := net.Pipe()
+	server, channel := net.Pipe()
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		serveManagementStream(context.Background(), server, zap.NewNop(), NewDispatcher(nil, nil, nil, nil), serverConfig, handshakes)
+		serveManagementStream(context.Background(), server, peer, zap.NewNop(), NewDispatcher(nil, nil, nil, nil), serverConfig, handshakes)
 	}()
-	t.Cleanup(func() { peer.Close(); <-returned })
-	return peer, returned
+	t.Cleanup(func() { channel.Close(); <-returned })
+	return channel, returned
+}
+
+// deliverToManagement sends bytes on a pending channel, which must be open.
+func deliverToManagement(t *testing.T, channel net.Conn, b []byte) {
+	t.Helper()
+	_ = channel.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := channel.Write(b); err != nil {
+		t.Fatalf("pending channel is closed: %v", err)
+	}
 }
 
 // expectManagementChannelClosed fails unless the listener closes the channel.
-func expectManagementChannelClosed(t *testing.T, peer net.Conn, done <-chan struct{}) {
+func expectManagementChannelClosed(t *testing.T, channel net.Conn, done <-chan struct{}) {
 	t.Helper()
-	_ = peer.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+	_ = channel.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := channel.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("channel read = %v, want EOF", err)
 	}
 	<-done
 }
 
-// waitForPendingHandshakes waits until want channels are still authenticating.
-func waitForPendingHandshakes(t *testing.T, handshakes *managementHandshakes, want int) {
+// waitForPendingHandshakes waits until the pending handshakes are, oldest
+// first, those of the given peers. "+" marks one whose peer has delivered bytes.
+func waitForPendingHandshakes(t *testing.T, handshakes *managementHandshakes, want ...string) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		handshakes.mu.Lock()
-		got := len(handshakes.pending)
+		got := make([]string, 0, len(handshakes.pending))
+		for _, p := range handshakes.pending {
+			peer := p.peer
+			if p.delivered.Load() {
+				peer += "+"
+			}
+			got = append(got, peer)
+		}
 		handshakes.mu.Unlock()
-		if got == want {
+		if slices.Equal(got, want) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d pending handshakes, want %d", got, want)
+			t.Fatalf("pending handshakes = %q, want %q", got, want)
 		}
 	}
 }
 
-// managementOperator connects an operator to the listener's loop over TCP
-// loopback, which buffers the handshake flights, and returns a function that
-// sends one command and waits for its answer.
-func managementOperator(t *testing.T, serverConfig, clientConfig *tls.Config, handshakes *managementHandshakes, containers *managementContainers) (stop func() error) {
+// heldConn leaves its peer's bytes unread until released, which keeps a
+// handshake in progress.
+type heldConn struct {
+	net.Conn
+	released <-chan struct{}
+}
+
+func (c heldConn) Read(b []byte) (int, error) {
+	<-c.released
+	return c.Conn.Read(b)
+}
+
+// managementOperator connects an operator, arriving as peer, to the listener's
+// loop over TCP loopback, which buffers the handshake flights. It returns a
+// function that sends one command and waits for its answer. A non-nil hold
+// keeps the operator's handshake in progress until it is closed.
+func managementOperator(t *testing.T, serverConfig, clientConfig *tls.Config, handshakes *managementHandshakes, peer string, containers *managementContainers, hold <-chan struct{}) (stop func() error) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -244,7 +281,7 @@ func managementOperator(t *testing.T, serverConfig, clientConfig *tls.Config, ha
 		if err != nil {
 			return
 		}
-		serveManagementStream(ctx, raw, zap.NewNop(), NewDispatcher(nil, containers, nil, nil), serverConfig, handshakes)
+		serveManagementStream(ctx, raw, peer, zap.NewNop(), NewDispatcher(nil, containers, nil, nil), serverConfig, handshakes)
 	}()
 	t.Cleanup(func() { cancel(); listener.Close(); <-done })
 	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
@@ -252,8 +289,12 @@ func managementOperator(t *testing.T, serverConfig, clientConfig *tls.Config, ha
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
-	conn := tls.Client(raw, clientConfig)
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+	transport := raw
+	if hold != nil {
+		transport = heldConn{Conn: raw, released: hold}
+	}
+	conn := tls.Client(transport, clientConfig)
 	payload, err := proto.Marshal(&agentpb.BluetoothCommand{Command: &agentpb.BluetoothCommand_AppsStop{AppsStop: &agentpb.AppsStopCommand{AppName: "test-app"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -267,57 +308,198 @@ func managementOperator(t *testing.T, serverConfig, clientConfig *tls.Config, ha
 	}
 }
 
-// A channel that has not authenticated is closed when its peer has delivered
-// nothing by the first-flight deadline, or has not finished by the handshake
-// deadline. Each case leaves the other bound out of reach.
+// A pending channel is closed once no bytes have moved for the no-progress
+// deadline, and at the handshake deadline while bytes keep moving. The
+// durations run on the test bubble's clock.
 func TestManagementStreamClosesChannelsThatDoNotAuthenticate(t *testing.T) {
-	const bound = 50 * time.Millisecond
+	const idle, timeout = 5 * time.Second, 30 * time.Second
 	serverConfigFor, _ := managementTestConfigs(t)
 	serverConfig := serverConfigFor(interceptor.OrgModeStrict)
-	for name, handshakes := range map[string]*managementHandshakes{
-		"silent at the first-flight deadline":  {limit: 1, firstFlight: bound, timeout: time.Hour},
-		"unfinished at the handshake deadline": {limit: 1, firstFlight: time.Hour, timeout: bound},
+	// A record header that announces more bytes than any case delivers.
+	record := []byte{0x16, 0x03, 0x01, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	for _, tc := range []struct {
+		name      string
+		delivered int           // bytes before the peer stalls
+		every     time.Duration // between them
+		closed    time.Duration // when the listener closes the channel
+	}{
+		{"silent", 0, 0, idle},
+		{"stalls after delivering bytes", 2, 2 * time.Second, 2*time.Second + idle},
+		{"keeps delivering bytes", len(record), idle / 2, timeout},
 	} {
-		t.Run(name, func(t *testing.T) {
-			peer, done := serveManagementPipe(t, serverConfig, handshakes)
-			expectManagementChannelClosed(t, peer, done)
-			waitForPendingHandshakes(t, handshakes, 0)
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				handshakes := &managementHandshakes{limit: 1, idle: idle, timeout: timeout}
+				start := time.Now()
+				channel, done := serveManagementPipe(t, serverConfig, handshakes, "")
+				// The reader notes when the listener closes the channel. It has
+				// returned by then, so nothing sleeps past the end of the bubble.
+				var open time.Duration
+				closed := make(chan error, 1)
+				go func() {
+					_ = channel.SetReadDeadline(start.Add(2 * timeout))
+					_, err := channel.Read(make([]byte, 1))
+					open = time.Since(start)
+					closed <- err
+				}()
+				for _, b := range record[:tc.delivered] {
+					if _, err := channel.Write([]byte{b}); err != nil {
+						break
+					}
+					time.Sleep(tc.every)
+				}
+				if err := <-closed; !errors.Is(err, io.EOF) {
+					t.Fatalf("channel read = %v, want EOF", err)
+				}
+				<-done
+				if open != tc.closed {
+					t.Fatalf("channel closed after %v, want %v", open, tc.closed)
+				}
+				waitForPendingHandshakes(t, handshakes)
+			})
 		})
 	}
+}
 
-	t.Run("started handshake outlives the first-flight deadline", func(t *testing.T) {
-		peer, _ := serveManagementPipe(t, serverConfig, &managementHandshakes{limit: 1, firstFlight: bound, timeout: time.Hour})
-		_ = peer.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		// The start of a TLS record: the listener keeps waiting for the rest.
-		if _, err := peer.Write([]byte{0x16}); err != nil {
-			t.Fatal(err)
+// slowReader receives at most `most` bytes every `every`.
+type slowReader struct {
+	net.Conn
+	every time.Duration
+	most  int
+}
+
+func (c slowReader) Read(b []byte) (int, error) {
+	time.Sleep(c.every)
+	return c.Conn.Read(b[:min(len(b), c.most)])
+}
+
+// A flight the listener is still sending counts as progress: an operator that
+// needs longer than the no-progress deadline to receive it is not closed.
+func TestManagementStreamCountsFlightBeingSentAsProgress(t *testing.T) {
+	const idle = 5 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		// Minted here so the certificates are valid on the bubble's clock.
+		serverConfigFor, clientConfigFor := managementTestConfigs(t)
+		handshakes := &managementHandshakes{limit: 1, idle: idle, timeout: time.Hour}
+		channel, _ := serveManagementPipe(t, serverConfigFor(interceptor.OrgModeStrict), handshakes, "operator")
+		// The operator's handshake returns once it has received and verified
+		// the listener's whole flight.
+		operator := tls.Client(slowReader{Conn: channel, every: idle / 5, most: handshakeWritePiece / 4}, clientConfigFor(managementTestOperator, "operator"))
+		start := time.Now()
+		if err := operator.Handshake(); err != nil {
+			t.Fatalf("channel closed while the flight was being sent: %v", err)
 		}
-		time.Sleep(3 * bound)
-		if _, err := peer.Write([]byte{0x03}); err != nil {
-			t.Fatalf("started handshake closed at the first-flight deadline: %v", err)
+		if took := time.Since(start); took <= idle {
+			t.Fatalf("flight took %v, which does not exceed the %v no-progress deadline", took, idle)
 		}
 	})
 }
 
-// With every pending slot held by silent peers, an operator's channel ends the
-// oldest of them, completes its handshake and gets a command answered.
-func TestManagementStreamAdmitsOperatorWhilePendingSlotsAreHeld(t *testing.T) {
+// With every pending slot held by silent peers, an operator's channel replaces
+// the oldest of them, completes its handshake and gets a command answered.
+func TestManagementStreamAdmitsOperatorWhileSilentPeersHoldEverySlot(t *testing.T) {
 	serverConfigFor, clientConfigFor := managementTestConfigs(t)
 	serverConfig := serverConfigFor(interceptor.OrgModeStrict)
-	// Both deadlines are out of reach, so only a newer channel ends a pending one.
-	handshakes := &managementHandshakes{limit: 2, firstFlight: time.Hour, timeout: time.Hour}
-	oldest, oldestDone := serveManagementPipe(t, serverConfig, handshakes)
-	waitForPendingHandshakes(t, handshakes, 1)
-	serveManagementPipe(t, serverConfig, handshakes)
-	waitForPendingHandshakes(t, handshakes, 2)
+	// Both deadlines are out of reach, so only another channel ends a pending one.
+	handshakes := &managementHandshakes{limit: 2, idle: time.Hour, timeout: time.Hour}
+	oldest, oldestDone := serveManagementPipe(t, serverConfig, handshakes, "a")
+	waitForPendingHandshakes(t, handshakes, "a")
+	serveManagementPipe(t, serverConfig, handshakes, "b")
+	waitForPendingHandshakes(t, handshakes, "a", "b")
 
-	stop := managementOperator(t, serverConfig, clientConfigFor(managementTestOperator, "operator"), handshakes, &managementContainers{})
+	stop := managementOperator(t, serverConfig, clientConfigFor(managementTestOperator, "operator"), handshakes, "operator", &managementContainers{}, nil)
 	if err := stop(); err != nil {
-		t.Fatalf("operator not served while pending slots were held: %v", err)
+		t.Fatalf("operator not served while silent peers held every slot: %v", err)
 	}
 	expectManagementChannelClosed(t, oldest, oldestDone)
 	// The newer silent peer keeps its slot; the operator's session holds none.
-	waitForPendingHandshakes(t, handshakes, 1)
+	waitForPendingHandshakes(t, handshakes, "b")
+}
+
+// With every pending slot held by handshakes that have started, a newcomer is
+// refused and none of them is closed.
+func TestManagementStreamRefusesNewcomerWhileStartedHandshakesHoldEverySlot(t *testing.T) {
+	serverConfigFor, _ := managementTestConfigs(t)
+	serverConfig := serverConfigFor(interceptor.OrgModeStrict)
+	handshakes := &managementHandshakes{limit: 2, idle: time.Hour, timeout: time.Hour}
+	first, _ := serveManagementPipe(t, serverConfig, handshakes, "a")
+	deliverToManagement(t, first, managementRecordStart)
+	waitForPendingHandshakes(t, handshakes, "a+")
+	second, _ := serveManagementPipe(t, serverConfig, handshakes, "b")
+	deliverToManagement(t, second, managementRecordStart)
+	waitForPendingHandshakes(t, handshakes, "a+", "b+")
+
+	newcomer, newcomerDone := serveManagementPipe(t, serverConfig, handshakes, "c")
+	expectManagementChannelClosed(t, newcomer, newcomerDone)
+	waitForPendingHandshakes(t, handshakes, "a+", "b+")
+	deliverToManagement(t, first, []byte{0x03})
+	deliverToManagement(t, second, []byte{0x03})
+}
+
+// An operator handshake that is in progress is not closed when silent
+// newcomers arrive: they replace each other, and the operator then completes.
+func TestManagementStreamKeepsStartedOperatorHandshakeWhenSilentNewcomersArrive(t *testing.T) {
+	serverConfigFor, clientConfigFor := managementTestConfigs(t)
+	serverConfig := serverConfigFor(interceptor.OrgModeStrict)
+	handshakes := &managementHandshakes{limit: 2, idle: time.Hour, timeout: time.Hour}
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
+	stop := managementOperator(t, serverConfig, clientConfigFor(managementTestOperator, "operator"), handshakes, "operator", &managementContainers{}, hold)
+	answered := make(chan error, 1)
+	go func() { answered <- stop() }()
+	waitForPendingHandshakes(t, handshakes, "operator+")
+
+	silent, silentDone := serveManagementPipe(t, serverConfig, handshakes, "a")
+	waitForPendingHandshakes(t, handshakes, "operator+", "a")
+	serveManagementPipe(t, serverConfig, handshakes, "b")
+	expectManagementChannelClosed(t, silent, silentDone)
+	waitForPendingHandshakes(t, handshakes, "operator+", "b")
+
+	release()
+	if err := <-answered; err != nil {
+		t.Fatalf("started operator handshake did not complete: %v", err)
+	}
+}
+
+// A peer has one pending handshake, and only its own is replaced by its next
+// channel. Channels whose peer is unknown share no key.
+func TestManagementStreamLimitsPendingHandshakesPerPeer(t *testing.T) {
+	serverConfigFor, _ := managementTestConfigs(t)
+	serverConfig := serverConfigFor(interceptor.OrgModeStrict)
+	pending := func() *managementHandshakes {
+		return &managementHandshakes{limit: 4, idle: time.Hour, timeout: time.Hour}
+	}
+
+	t.Run("a peer's next channel replaces its own pending one only", func(t *testing.T) {
+		handshakes := pending()
+		first, firstDone := serveManagementPipe(t, serverConfig, handshakes, "a")
+		deliverToManagement(t, first, managementRecordStart)
+		waitForPendingHandshakes(t, handshakes, "a+")
+		other, _ := serveManagementPipe(t, serverConfig, handshakes, "b")
+		waitForPendingHandshakes(t, handshakes, "a+", "b")
+
+		serveManagementPipe(t, serverConfig, handshakes, "a")
+		expectManagementChannelClosed(t, first, firstDone)
+		waitForPendingHandshakes(t, handshakes, "b", "a")
+		deliverToManagement(t, other, managementRecordStart)
+	})
+
+	for name, peers := range map[string][2]string{
+		"different peers each hold a pending handshake":    {"a", "b"},
+		"channels with unknown peers do not share a limit": {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handshakes := pending()
+			first, _ := serveManagementPipe(t, serverConfig, handshakes, peers[0])
+			waitForPendingHandshakes(t, handshakes, peers[0])
+			second, _ := serveManagementPipe(t, serverConfig, handshakes, peers[1])
+			waitForPendingHandshakes(t, handshakes, peers[0], peers[1])
+			deliverToManagement(t, first, managementRecordStart)
+			deliverToManagement(t, second, managementRecordStart)
+			waitForPendingHandshakes(t, handshakes, peers[0]+"+", peers[1]+"+")
+		})
+	}
 }
 
 // An authenticated session is no longer pending and is not ended by the
@@ -326,14 +508,14 @@ func TestManagementStreamSessionOutlivesHandshakeBounds(t *testing.T) {
 	const bound = 500 * time.Millisecond
 	serverConfigFor, clientConfigFor := managementTestConfigs(t)
 	containers := &managementContainers{}
-	handshakes := &managementHandshakes{limit: 1, firstFlight: bound, timeout: bound}
-	stop := managementOperator(t, serverConfigFor(interceptor.OrgModeStrict), clientConfigFor(managementTestOperator, "operator"), handshakes, containers)
+	handshakes := &managementHandshakes{limit: 1, idle: bound, timeout: bound}
+	stop := managementOperator(t, serverConfigFor(interceptor.OrgModeStrict), clientConfigFor(managementTestOperator, "operator"), handshakes, "operator", containers, nil)
 
 	// An answer proves the listener has finished the handshake.
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
-	waitForPendingHandshakes(t, handshakes, 0)
+	waitForPendingHandshakes(t, handshakes)
 	time.Sleep(bound + bound/2)
 	if err := stop(); err != nil {
 		t.Fatalf("session ended with its handshake bounds: %v", err)

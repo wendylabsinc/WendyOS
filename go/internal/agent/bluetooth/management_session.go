@@ -17,79 +17,127 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const maxFrameSize = 65536
+const (
+	maxFrameSize = 65536
+	// A pending handshake is written a piece at a time, so a certificate flight
+	// that is still being sent keeps counting as progress.
+	handshakeWritePiece = 1024
+)
 
 // managementHandshakes bounds the channels that have not authenticated yet. An
 // authenticated session is no longer in it.
 type managementHandshakes struct {
-	limit       int           // pending handshakes; a newer channel ends the oldest
-	firstFlight time.Duration // for the peer's first bytes to arrive
-	timeout     time.Duration // for a handshake that is progressing
+	limit   int           // pending handshakes across all peers
+	idle    time.Duration // without bytes moving in either direction
+	timeout time.Duration // for the whole handshake
 
 	mu      sync.Mutex
-	pending []*context.CancelFunc // oldest first
+	pending []*pendingHandshake // oldest first
 }
 
-// admit registers a pending handshake and returns its removal. At the limit it
-// ends the oldest one, so channels that stall cannot keep a newer one out.
-func (h *managementHandshakes) admit(end context.CancelFunc) (remove func()) {
-	entry := &end
+// admit registers a pending handshake, or reports that the channel is refused.
+//
+// A peer has one pending handshake: its new channel replaces its own older one.
+// Across peers, at the limit, a new channel replaces the oldest pending one
+// whose peer has delivered nothing. A handshake that has started is never
+// replaced by another peer, so without a silent one the newcomer is refused.
+func (h *managementHandshakes) admit(p *pendingHandshake) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if n := len(h.pending); n > 0 && n >= h.limit {
-		(*h.pending[0])()
-		h.pending = slices.Delete(h.pending, 0, 1)
-	}
-	h.pending = append(h.pending, entry)
-	return func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if i := slices.Index(h.pending, entry); i >= 0 {
-			h.pending = slices.Delete(h.pending, i, i+1)
+	replaced := slices.IndexFunc(h.pending, func(q *pendingHandshake) bool { return p.peer != "" && q.peer == p.peer })
+	if replaced < 0 && len(h.pending) >= h.limit {
+		replaced = slices.IndexFunc(h.pending, func(q *pendingHandshake) bool { return !q.delivered.Load() })
+		if replaced < 0 {
+			return false
 		}
 	}
+	if replaced >= 0 {
+		h.pending[replaced].end()
+		h.pending = slices.Delete(h.pending, replaced, replaced+1)
+	}
+	h.pending = append(h.pending, p)
+	return true
 }
 
-// firstFlightConn records whether the peer has delivered any bytes.
-type firstFlightConn struct {
+func (h *managementHandshakes) remove(p *pendingHandshake) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if i := slices.Index(h.pending, p); i >= 0 {
+		h.pending = slices.Delete(h.pending, i, i+1)
+	}
+}
+
+// pendingHandshake is a channel's connection while it authenticates. It records
+// whether the peer has delivered anything and restarts the no-progress timer
+// whenever bytes move in either direction.
+type pendingHandshake struct {
 	net.Conn
-	arrived atomic.Bool
+	peer      string             // the link it arrived on; empty matches no other channel
+	end       context.CancelFunc // closes the connection under the handshake
+	idle      time.Duration
+	quiet     *time.Timer // ends the handshake once nothing has moved for idle
+	delivered atomic.Bool // the peer has sent bytes
+	settled   atomic.Bool // the handshake is over: only pass bytes through
 }
 
-func (c *firstFlightConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	if n > 0 {
-		c.arrived.Store(true)
+func (p *pendingHandshake) Read(b []byte) (int, error) {
+	n, err := p.Conn.Read(b)
+	if n > 0 && !p.settled.Load() {
+		p.delivered.Store(true)
+		p.quiet.Reset(p.idle)
 	}
 	return n, err
 }
 
+func (p *pendingHandshake) Write(b []byte) (int, error) {
+	if p.settled.Load() {
+		return p.Conn.Write(b)
+	}
+	written := 0
+	for written < len(b) {
+		n, err := p.Conn.Write(b[written:min(written+handshakeWritePiece, len(b))])
+		written += n
+		if n > 0 {
+			p.quiet.Reset(p.idle)
+		} else if err == nil {
+			err = io.ErrNoProgress
+		}
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
 // serveManagementStream is the production command loop, independent of the
 // radio socket adapter so its TLS admission and framing can be tested directly.
-func serveManagementStream(ctx context.Context, rawConn net.Conn, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes *managementHandshakes) {
-	conn := &firstFlightConn{Conn: rawConn}
+// peer identifies the link the channel arrived on, or is empty when unknown.
+func serveManagementStream(ctx context.Context, rawConn net.Conn, peer string, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes *managementHandshakes) {
+	// Ending handshakeCtx closes the connection under a handshake in flight and
+	// does nothing once it has completed, so the deadlines and a replacing
+	// channel can only end a peer that has not authenticated.
+	handshakeCtx, endHandshake := context.WithTimeout(ctx, handshakes.timeout)
+	conn := &pendingHandshake{Conn: rawConn, peer: peer, end: endHandshake, idle: handshakes.idle}
+	if !handshakes.admit(conn) {
+		endHandshake()
+		logger.Debug("BLE management channel refused: every pending handshake is in progress")
+		_ = rawConn.Close()
+		return
+	}
+	conn.quiet = time.AfterFunc(handshakes.idle, endHandshake)
 	tlsConn := tls.Server(conn, tlsConfig)
 	defer tlsConn.Close()
 
-	// Ending handshakeCtx closes the connection under a handshake in flight and
-	// does nothing once it has completed, so the deadline, the first-flight
-	// timer and a newer channel can only end a peer that has not authenticated.
-	handshakeCtx, endHandshake := context.WithTimeout(ctx, handshakes.timeout)
-	remove := handshakes.admit(endHandshake)
-	silent := time.AfterFunc(handshakes.firstFlight, func() {
-		if !conn.arrived.Load() {
-			endHandshake()
-		}
-	})
 	err := tlsConn.HandshakeContext(handshakeCtx)
-	silent.Stop()
-	remove()
+	conn.settled.Store(true)
+	conn.quiet.Stop()
+	handshakes.remove(conn)
 	ended := handshakeCtx.Err() != nil
 	endHandshake()
 	if err != nil {
 		if ended {
 			// Debug, so channels that never authenticate cannot fill the journal.
-			logger.Debug("BLE management channel closed before authenticating", zap.Error(err), zap.Bool("received_data", conn.arrived.Load()))
+			logger.Debug("BLE management channel closed before authenticating", zap.Error(err), zap.Bool("received_data", conn.delivered.Load()))
 		} else {
 			logger.Warn("BLE mTLS handshake failed", zap.Error(err))
 		}
