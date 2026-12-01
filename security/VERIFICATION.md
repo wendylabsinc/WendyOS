@@ -69,7 +69,8 @@ ECDSA signature (OpenSSL 3 or later; use `-purpose any` if yours does not
 know `codesign`):
 
     openssl cms -verify -binary -inform DER -in <file>.ecdsa.p7s -content <file> \
-      -CAfile ecdsa-ca.pem -partial_chain -purpose codesign -no_check_time -out /dev/null
+      -CAfile ecdsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+      -signer ecdsa-signer.pem -out /dev/null
 
 ML-DSA signature: the ML-DSA key signs the file's SHA-384 digest, not the file,
 so check it against the digest. This needs OpenSSL 4.0 or later. OpenSSL 3.5
@@ -78,9 +79,23 @@ LibreSSL (the macOS default) has no ML-DSA.
 
     openssl dgst -sha384 -binary <file> > <file>.sha384
     openssl cms -verify -binary -inform DER -in <file>.mldsa.p7s -content <file>.sha384 \
-      -CAfile mldsa-ca.pem -partial_chain -purpose codesign -no_check_time -out /dev/null
+      -CAfile mldsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+      -signer mldsa-signer.pem -out /dev/null
 
-Each prints `CMS Verification successful`. Signing certificates are valid for
-30 days and each signature embeds a timestamp of when it was made, but
-`openssl cms` does not check that timestamp. `-no_check_time` therefore skips
-the time check so older releases still verify.
+Each prints `CMS Verification successful`.
+
+Then check who signed. Every Wendy repository's signatures chain to the same
+CAs, so a valid chain alone does not show that this repository's release
+build made the signature. The signing certificate's name must be
+`wendyos-build` for the ML-DSA signature and `wendyos-build-ec` for the ECDSA
+one:
+
+    openssl x509 -in mldsa-signer.pem -noout -subject   # subject=CN=wendyos-build
+    openssl x509 -in ecdsa-signer.pem -noout -subject   # subject=CN=wendyos-build-ec
+
+Signing certificates are valid for 30 days. Each signature embeds a timestamp
+of when it was made, but `openssl cms` does not check it. `-no_check_time`
+turns off the validity-date check for every certificate in the chain, so an
+expired signing certificate is still accepted. What still protects you is the
+chain to the CA certificate you downloaded and the signer name check above.
+These commands check neither expiry nor revocation.
