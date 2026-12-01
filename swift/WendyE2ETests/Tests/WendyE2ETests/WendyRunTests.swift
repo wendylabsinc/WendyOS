@@ -7,6 +7,34 @@ struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
 
+
+    @Test(.enabled(if: BridgeAppFixture.selectedMode == .egress, "Requires a disconnected private bridge fixture"))
+    func `downloads a file through app bridge egress without publishing its listener`() async throws {
+        let fixture = BridgeAppFixture(.egress)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            try await fixture.checkEndpoint(cli)
+            let network = try await fixture.deploy(cli)
+            try await fixture.transfer(cli, network: network)
+            try await fixture.cleanup(cli)
+            try await fixture.checkEndpoint(cli)
+        }
+    }
+
+    @Test(.enabled(if: BridgeAppFixture.selectedMode == .avahi, "Requires the private Avahi runtime and pinned client image"))
+    func `discovers a private Avahi file service and withdraws its registration`() async throws {
+        let fixture = BridgeAppFixture(.avahi)
+        try await CLIAndAgentScenario(
+            before: { try await fixture.prepare($0, $1) },
+            after: { cli, _ in try await fixture.cleanup(cli) }
+        ).run(authenticated: false) { cli, _ in
+            let network = try await fixture.deploy(cli)
+            try await fixture.transfer(cli, network: network)
+        }
+    }
+
     /**
      A worker reaches its API by service name on the app's private network.
      Both services restart as new processes and can exchange fresh HTTP bytes

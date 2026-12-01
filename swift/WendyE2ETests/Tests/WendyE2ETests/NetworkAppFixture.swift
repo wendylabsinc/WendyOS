@@ -8,7 +8,7 @@ actor NetworkAppFixture {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent(".github/ci-tests/http-app-loop/network_runtime.py").path
-    private static let command =
+    static let command =
         "env WENDY_RUN_NO_CLOUD_FALLBACK=1 wendy --json --device 127.0.0.1:50051"
     private let project = "network-" + UUID().uuidString.lowercased()
     var host: String { project + "-host-web" }
@@ -29,7 +29,7 @@ actor NetworkAppFixture {
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
         _ = try await observe(cli, ["before", run, bin, HTTPAppFixture.prebuiltImage])
-        try #require(try await inventory(cli).isEmpty)
+        try #require(try await Self.inventory(cli).isEmpty)
         ownsProjects = true
         try await writeProject(cli, path: project + "-host", mode: "host", port: 18080)
         try await writeProject(cli, path: project, mode: isolated ? nil : "none", port: 8080)
@@ -107,11 +107,11 @@ actor NetworkAppFixture {
         try await cli.sh(
             "\(Self.command) run --prefix \(path) --skip-cloud-registration --detach --no-restart </dev/null"
         )
-        let names = try await inventory(cli)
+        let names = try await Self.inventory(cli)
         try #require(names.sorted() == (peer ? [host] : [host, app].sorted()))
     }
 
-    private func inventory(_ cli: WendyE2ESession) async throws -> [String] {
+    static func inventory(_ cli: WendyE2ESession) async throws -> [String] {
         try await cli.sh("\(Self.command) device apps list") { result in
             try result.requireSuccess()
             return try JSONDecoder().decode(
@@ -131,7 +131,7 @@ actor NetworkAppFixture {
 
     func remove(_ cli: WendyE2ESession) async throws {
         try await cli.sh("\(Self.command) device apps remove \(app) --force")
-        try #require(try await inventory(cli) == [host])
+        try #require(try await Self.inventory(cli) == [host])
     }
 
     func observe(_ cli: WendyE2ESession, _ arguments: [String]) async throws -> Data {
@@ -239,7 +239,7 @@ actor NetworkAppFixture {
         // removal even when the earlier removal or verification failed.
         for peer in [false, true] {
             do {
-                if try await inventory(cli).contains(peer ? host : app) {
+                if try await Self.inventory(cli).contains(peer ? host : app) {
                     try await cli.sh(
                         "\(Self.command) device apps remove \(peer ? host : app) --force"
                     )
@@ -252,6 +252,6 @@ actor NetworkAppFixture {
             }
         }
         _ = try await observe(cli, ["empty"])
-        try #require(try await inventory(cli).isEmpty)
+        try #require(try await Self.inventory(cli).isEmpty)
     }
 }
