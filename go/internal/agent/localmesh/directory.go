@@ -88,6 +88,11 @@ type SignedManifest struct {
 var ErrExpiredManifest = errors.New("expired wendy net manifest")
 var ErrStaleManifest = errors.New("stale wendy net manifest")
 
+// ErrConflictingManifest reports a validly signed body that differs from the
+// one already admitted at the same revision. The first body stays; callers drop
+// the second like a stale one, without failing the carrier that relayed it.
+var ErrConflictingManifest = errors.New("conflicting manifest revision")
+
 // ErrInvalidManifestSignature distinguishes a failed signature from malformed
 // or unauthorized manifests; certificate renewal may need an in-flight leaf.
 var ErrInvalidManifestSignature = errors.New("invalid manifest signature")
@@ -403,7 +408,7 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 		}
 		if m.Revision == receipt.Revision {
 			if hash != receipt.Hash {
-				return false, errors.New("conflicting manifest revision")
+				return false, ErrConflictingManifest
 			}
 			// Compact history survives payload expiry and reconnect. An
 			// already-expunged body cannot establish another local lease.
@@ -418,7 +423,7 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 		}
 		if m.Revision == old.manifest.Revision {
 			if hash != old.hash {
-				return false, errors.New("conflicting manifest revision")
+				return false, ErrConflictingManifest
 			}
 			// An identical body can be re-signed by a renewed key. Replace only
 			// an old signature that no longer verifies with the current leaf;
