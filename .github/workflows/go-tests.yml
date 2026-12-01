@@ -269,7 +269,7 @@ jobs:
     if: ${{ !inputs.media_only }}
     permissions:
       contents: read
-    name: Containerd lifecycle, DNS and resource regressions
+    name: Containerd lifecycle, DNS and resource regressions (1/2)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -423,6 +423,45 @@ jobs:
       - name: Require real ROS 2 nodes to receive samples the agent publishes
         timeout-minutes: 15
         run: bash .github/scripts/test-rtps-publisher-ros2.sh
+
+  containerd-regressions-2:
+    if: ${{ !inputs.media_only }}
+    permissions:
+      contents: read
+    name: Containerd lifecycle, DNS and resource regressions (2/2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-ci
+        with:
+          cache-name: linux-fixtures
+      # The driver VM needs this step's QEMU and e2fsprogs packages.
+      - name: Extract both runtimes without replacing the runner daemon
+        id: runtimes
+        run: |
+          sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update --error-on=any
+          sudo apt-get install -y systemd-resolved dbus iproute2 util-linux libusb-1.0-0-dev libasound2-dev pkg-config qemu-system-x86 qemu-utils e2fsprogs
+          root="$RUNNER_TEMP/wendy-runtime"
+          mkdir -p "$root/common"
+          (
+            cd "$root/common"
+            apt-get download runc busybox-static
+            for package in ./*.deb; do dpkg-deb --extract "$package" root; done
+          )
+          for runtime_version in 1.7 current; do
+            package=containerd
+            if [[ "$runtime_version" == 1.7 ]]; then package=containerd=1.7.12-0ubuntu4; fi
+            mkdir -p "$root/$runtime_version"
+            (
+              cd "$root/$runtime_version"
+              apt-get download "$package"
+              for archive in ./*.deb; do dpkg-deb --extract "$archive" root; done
+            )
+          done
       - name: Require real kernel driver install, replacement, rollback and reboot
         if: ${{ !cancelled() && steps.runtimes.outcome == 'success' }}
         timeout-minutes: 30
@@ -539,7 +578,7 @@ jobs:
 
   network-regressions:
     if: ${{ !inputs.media_only }}
-    name: Linux network regressions
+    name: Linux network regressions (1/2)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -569,31 +608,6 @@ jobs:
           retention-days: 7
       - name: Require native Linux SO-101 reader regressions
         run: python3 .github/scripts/run-so101-reader-regressions.py
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          # Main immediately before #2579. Compile its real ownership and
-          # cleanup paths unchanged to prove warm rollback compatibility.
-          ref: ceef5cfa15f6739b04559a365a617e1dd287ae47
-          path: .ci/operator-baseline
-          persist-credentials: false
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          # Original rollback baseline documented with the kernel fixture.
-          ref: 581bff3a8aeb368680f346a9785934eef14848d7
-          path: .ci/operator-original-baseline
-          persist-credentials: false
-      - name: Compile current and pre-operator agent paths
-        run: |
-          test "$(git -C .ci/operator-baseline rev-parse HEAD)" = ceef5cfa15f6739b04559a365a617e1dd287ae47
-          test "$(git -C .ci/operator-original-baseline rev-parse HEAD)" = 581bff3a8aeb368680f346a9785934eef14848d7
-          go test -c -o "$RUNNER_TEMP/operator-current.test" ./go/internal/agent/localmesh
-          for baseline in operator-baseline operator-original-baseline; do
-            (
-              cd ".ci/$baseline"
-              go test -c -o "$RUNNER_TEMP/$baseline.test" ./go/internal/agent/localmesh
-              test -z "$(git status --porcelain)"
-            )
-          done
       - name: Require live registry and management connection lifetimes
         run: bash .github/scripts/test-management-lifetime.sh "$RUNNER_TEMP/management-lifetime"
       - name: Require Cloud notification identity, retry and redaction contracts
@@ -626,6 +640,63 @@ jobs:
           path: ${{ runner.temp }}/publication-loss-packets
           if-no-files-found: ignore
           retention-days: 7
+      - name: Preserve stale bond and USB dependency evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stale-bond-usb-dependencies
+          path: |
+            ${{ runner.temp }}/stale-bond-dbus/*.log
+            ${{ runner.temp }}/usb-profile-dependencies/*.log
+            ${{ runner.temp }}/usb-profile-dependencies/*.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  network-regressions-2:
+    if: ${{ !inputs.media_only }}
+    permissions:
+      contents: read
+    name: Linux network regressions (2/2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-ci
+        with:
+          cache-name: linux-fixtures
+      - name: Install network fixture dependencies
+        run: |
+          sudo apt-get update --error-on=any
+          sudo apt-get install -y avahi-daemon iproute2 iptables dnsmasq-base iputils-ping util-linux libasound2-dev libusb-1.0-0-dev pkg-config lsof
+      - name: Install USB profile dependencies with isolated service policy
+        run: sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" python3 .github/scripts/install-usb-profile-dependencies.py "$RUNNER_TEMP/usb-profile-dependencies"
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          # Main immediately before #2579. Compile its real ownership and
+          # cleanup paths unchanged to prove warm rollback compatibility.
+          ref: ceef5cfa15f6739b04559a365a617e1dd287ae47
+          path: .ci/operator-baseline
+          persist-credentials: false
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          # Original rollback baseline documented with the kernel fixture.
+          ref: 581bff3a8aeb368680f346a9785934eef14848d7
+          path: .ci/operator-original-baseline
+          persist-credentials: false
+      - name: Compile current and pre-operator agent paths
+        run: |
+          test "$(git -C .ci/operator-baseline rev-parse HEAD)" = ceef5cfa15f6739b04559a365a617e1dd287ae47
+          test "$(git -C .ci/operator-original-baseline rev-parse HEAD)" = 581bff3a8aeb368680f346a9785934eef14848d7
+          go test -c -o "$RUNNER_TEMP/operator-current.test" ./go/internal/agent/localmesh
+          for baseline in operator-baseline operator-original-baseline; do
+            (
+              cd ".ci/$baseline"
+              go test -c -o "$RUNNER_TEMP/$baseline.test" ./go/internal/agent/localmesh
+              test -z "$(git status --porcelain)"
+            )
+          done
       - name: Require full-duration chunk stall recovery over TCP and disk
         run: bash .github/scripts/test-chunk-stall-transport.sh "$RUNNER_TEMP/chunk-stall-transport"
       - name: Require elevated cache and session broker ownership boundaries
@@ -1764,7 +1835,7 @@ jobs:
       contents: read
     name: Test
     if: ${{ always() && !inputs.media_only }}
-    needs: [shared-grpc-api-contracts, babel, unit-tests, transport-regressions, windows, windows-telemetry, wasm, vet, agent-startup, inference-worker, containerd-regressions, media-regressions, camera-node-regression, gstreamer-regressions, simulator-python310, native-app-regressions, automation-regressions, dependency-security, linux-install-host, darwin-install-host, network-regressions, packet-backends, multicast-interfaces, operator-policy, hostname-restart, plugin-launcher, workflow-security, analytics-queries]
+    needs: [shared-grpc-api-contracts, babel, unit-tests, transport-regressions, windows, windows-telemetry, wasm, vet, agent-startup, inference-worker, containerd-regressions, containerd-regressions-2, media-regressions, camera-node-regression, gstreamer-regressions, simulator-python310, native-app-regressions, automation-regressions, dependency-security, linux-install-host, darwin-install-host, network-regressions, network-regressions-2, packet-backends, multicast-interfaces, operator-policy, hostname-restart, plugin-launcher, workflow-security, analytics-queries]
     runs-on: ubuntu-latest
     steps:
       - name: Check test results
@@ -1786,6 +1857,7 @@ jobs:
           AUTOMATION_RESULT: ${{ needs.automation-regressions.result }}
           DEPENDENCY_SECURITY_RESULT: ${{ needs.dependency-security.result }}
           NETWORK_RESULT: ${{ needs.network-regressions.result }}
+          NETWORK_2_RESULT: ${{ needs.network-regressions-2.result }}
           PACKET_BACKENDS_RESULT: ${{ needs.packet-backends.result }}
           MULTICAST_INTERFACES_RESULT: ${{ needs.multicast-interfaces.result }}
           OPERATOR_POLICY_RESULT: ${{ needs.operator-policy.result }}
@@ -1794,6 +1866,7 @@ jobs:
           DARWIN_INSTALL_RESULT: ${{ needs.darwin-install-host.result }}
           PLUGIN_LAUNCHER_RESULT: ${{ needs.plugin-launcher.result }}
           CONTAINERD_RESULT: ${{ needs.containerd-regressions.result }}
+          CONTAINERD_2_RESULT: ${{ needs.containerd-regressions-2.result }}
           INFERENCE_WORKER_RESULT: ${{ needs.inference-worker.result }}
           ANALYTICS_QUERIES_RESULT: ${{ needs.analytics-queries.result }}
           WORKFLOW_SECURITY_RESULT: ${{ needs.workflow-security.result }}
@@ -1809,6 +1882,7 @@ jobs:
           test "$STARTUP_RESULT" = success
           test "$INFERENCE_WORKER_RESULT" = success
           test "$CONTAINERD_RESULT" = success
+          test "$CONTAINERD_2_RESULT" = success
           test "$MEDIA_RESULT" = success
           test "$CAMERA_NODE_RESULT" = success
           test "$GSTREAMER_RESULT" = success
@@ -1817,6 +1891,7 @@ jobs:
           test "$AUTOMATION_RESULT" = success
           test "$DEPENDENCY_SECURITY_RESULT" = success
           test "$NETWORK_RESULT" = success
+          test "$NETWORK_2_RESULT" = success
           test "$PACKET_BACKENDS_RESULT" = success
           test "$MULTICAST_INTERFACES_RESULT" = success
           test "$OPERATOR_POLICY_RESULT" = success
