@@ -598,6 +598,24 @@ def namespace_cleanup(fixture, pids):
     return namespace_files(fixture, cleanup)
 
 
+def warm_discovery_marker(table, service, address):
+    name = re.compile(r"(?<![\w.-])" + re.escape(service) + r"(?![\w.-])")
+    ip = re.compile(r"(?<![\d.])" + re.escape(address) + r"(?![\d.])")
+    rows = [line for line in table.splitlines() if name.search(line) and ip.search(line)]
+    require(len(rows) == 1, "warm discovery omitted or duplicated the exact target")
+    require(not re.search(r"warning|error|failed|timed out|panic:", table, re.IGNORECASE),
+            "warm discovery contains an unrelated diagnostic")
+    legends = [line.strip() for line in table.splitlines() if line.strip().startswith("● provisioned")]
+    if ("◐" in rows[0] and "○" not in rows[0] and "●" not in rows[0]
+            and legends == ["● provisioned  ○ unprovisioned  ◐ closed (trusted keys only)"]):
+        return "WARM_DISCOVERY_CLOSED_CONTRACT_PASSED"
+    require("○" in rows[0] and "◐" not in rows[0] and "●" not in rows[0]
+            and "◐ closed (trusted keys only)" not in table
+            and legends == ["● provisioned  ○ unprovisioned"],
+            "warm discovery failed differently from WDY-4450")
+    return "AUTH_MODES_WARM_DISCOVERY_LOST_CLOSED"
+
+
 def namespace_journey(root, agent, cli_binary, fixture):
     observed = namespace_files(fixture, "import pathlib,json; paths=['/var/lib/wendy/agent-control/agent.sock','/var/lib/wendy/sensor-read/sensors.sock','/run/wendy-agent/remote-seen.lan'];print(json.dumps({p:pathlib.Path(p).exists() for p in paths}))")
     require(not any(observed.values()), "private namespace already has a socket or remote marker")
@@ -685,17 +703,7 @@ finally:z.unregister_service(s);z.close()
         access(browser, "closed", "viewer")
         require((agent.config / "trusted-keys.json").read_bytes() == unchanged
                 and namespace_avahi(fixture) == xml, "rediscovery changed the authoritative Closed state")
-        warm_rows = [row for row in warm.splitlines() if service in row and fixture["agentIP"] in row]
-        require(len(warm_rows) == 1, "warm discovery omitted or duplicated the exact target")
-        if "◐" in warm_rows[0] and "◐ closed (trusted keys only)" in warm:
-            print("WARM_DISCOVERY_CLOSED_CONTRACT_PASSED", flush=True)
-        else:
-            require("○" in warm_rows[0] and "◐" not in warm_rows[0]
-                    and "◐ closed (trusted keys only)" not in warm
-                    and [line.strip() for line in warm.splitlines()
-                         if line.strip().startswith("● provisioned")] == ["● provisioned  ○ unprovisioned"],
-                    "warm discovery failed differently from WDY-4450")
-            print("AUTH_MODES_WARM_DISCOVERY_LOST_CLOSED", flush=True)
+        print(warm_discovery_marker(warm, service, fixture["agentIP"]), flush=True)
         print(json.dumps({"declaredAdvertisement":service,"AgentPID":agent.pid,"markerPID":int(marker),
                           "AgentAuthoredAccessTXT":xml["txt"]["access"],"AgentAuthoredPort":xml["port"],
                           "publicationInstanceDeclared":True,"authenticatedViewer":viewer.fingerprint}), flush=True)
@@ -1246,16 +1254,19 @@ def desktop_close_validation(root, cli_binary):
         require(key.read_bytes() == before, "desktop route changed the local identity")
         print(json.dumps({"desktopRoute": model, "exit": result.returncode,
                           "stdout": result.stdout, "stderr": result.stderr}), flush=True)
-        correct = (result.returncode != 0 and ("--close is not supported for " + label + " installs") in result.stderr
-                   and "Fetching available devices" not in result.stdout + result.stderr)
-        expected_output = ("The device will start Closed; its owner is this computer's local key "
-                           + computer.fingerprint + ".\nFetching available devices...\n")
+        seed_output = ("The device will start Closed; its owner is this computer's local key "
+                       + computer.fingerprint + ".\n")
+        refusal = ("✗ --close is not supported for " + label + " installs: they write no config partition; "
+                   "install without --close, then run 'wendy device access close'\n")
+        correct = result.returncode == 2 and result.stdout in ("", seed_output) and result.stderr == refusal
+        expected_output = seed_output + "Fetching available devices...\n"
         known = (result.returncode == 1 and result.stdout == expected_output
                  and result.stderr.startswith('✗ device type "' + model + '" not found in manifest; available: ')
                  and len(result.stderr.splitlines()) == 1
                  and "warning" not in result.stderr.lower() and "could not fetch" not in result.stderr.lower())
         require(correct or known, "unexpected desktop setup/tool/functional failure")
         wrong_routes.append(not correct)
+    require(all(wrong_routes) or not any(wrong_routes), "desktop aliases have mixed correct and known outcomes")
     print("AUTH_MODES_DESKTOP_MANIFEST_ROUTE" if any(wrong_routes) else "DESKTOP_CLOSE_CONTRACT_PASSED", flush=True)
 
 

@@ -1014,8 +1014,9 @@ The valid backup restores the original roles and owner Open transition.
 
 WDY-4446's explicit desktop-alias early-refusal assertion runs by default. Only
 the exact alias-not-found route after an otherwise successful manifest lookup is
-a known issue; catalog warnings, setup/tool errors and changed identity stay red.
-`WENDY_E2E_AUTH_MODES_STRICT_DESKTOP=true` reruns that assertion strictly.
+a known issue through unconditional strict `withKnownIssue`; a fixed result is an
+unexpected pass. Mixed alias outcomes, catalog warnings, setup/tool errors and
+changed identity stay red.
 Agent-only Linux Desktop/Unitree installation previews remain no-write checks.
 
 An additional `WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE=/private/namespaces.json`
@@ -1035,9 +1036,9 @@ fresh-computer PTY discovery must show the name, address and ◐ in one row and
 the literal `◐ closed (trusted keys only)` legend; ordinary pipe JSON independently
 checks target identity/access. The owner trusts the fresh browser as viewer
 before its first scan. The same viewer then re-discovers unchanged Closed state.
-Only WDY-4450’s exact successful-command/missing-marker result is known; setup,
-transport and different functional failures stay red. Set
-`WENDY_E2E_AUTH_MODES_STRICT_DISCOVERY=true` for the positive strict assertion.
+Only WDY-4450’s exact successful-command/missing-marker result is known through
+unconditional strict `withKnownIssue`; a fixed result is an unexpected pass.
+Setup, transport, cleanup and mixed or different functional failures stay red.
 Publisher cleanup bounds shutdown, reaps launchers and verifies no
 process-group members remain, with its own cleanup receipt. There is no Avahi daemon
 or physical advertising claim. Only the owned template is removed in cleanup.
@@ -1111,9 +1112,9 @@ and effects observed; they do not claim wire attribution for all 207 rows.
 
 [WDY-4393 — Owner CLI can keep treating a reopened device as Closed after polling
 during restart](https://linear.app/wendylabsinc/issue/WDY-4393/owner-cli-can-keep-treating-a-reopened-device-as-closed-after-polling)
-runs by default on supported local platforms. Only the reproduced stale-pin
-assertion is recorded as a known issue. A tool/setup failure or different failure
-stays red. `WENDY_E2E_AUTH_MODES_STRICT=true` makes that functional failure red too.
+runs as an ordinary positive regression on supported local platforms after
+[WendyOS #3165 — Fix Closed-device reopening and redirected key imports](https://github.com/wendylabsinc/WendyOS/pull/3165)
+fixed polling during restart. It has no known-issue scope.
 The normal-entry enrollment test protects the fix in
 [WendyOS #3071 — feat(cli): use, manage and install Closed devices](https://github.com/wendylabsinc/WendyOS/pull/3071)
 for [WDY-4392 — CLI refuses to enroll a Closed device with its verified owner key](https://linear.app/wendylabsinc/issue/WDY-4392/cli-refuses-to-enroll-a-closed-device-with-its-verified-owner-key).

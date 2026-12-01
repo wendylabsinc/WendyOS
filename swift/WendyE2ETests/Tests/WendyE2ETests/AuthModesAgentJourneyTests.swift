@@ -240,24 +240,11 @@ struct `'Auth Modes production Agent journey'` {
                 #expect(result.stderr.isEmpty)
                 #expect(result.stdout.contains(expected))
                 if checksWarmDiscovery {
-                    let known =
-                        result.status.isSuccess && result.stderr.isEmpty
-                        && result.stdout.split(separator: "\n").contains(
-                            "AUTH_MODES_WARM_DISCOVERY_LOST_CLOSED"
-                        )
-                    if known
-                        && ProcessInfo.processInfo.environment[
-                            "WENDY_E2E_AUTH_MODES_STRICT_DISCOVERY"
-                        ] != "true"
-                    {
-                        withKnownIssue(
-                            "WDY-4450: repeated LAN discovery drops the Closed marker for a trusted device"
-                        ) {
-                            #expect(result.stdout.contains("WARM_DISCOVERY_CLOSED_CONTRACT_PASSED"))
-                        }
-                    } else {
-                        #expect(result.stdout.contains("WARM_DISCOVERY_CLOSED_CONTRACT_PASSED"))
-                    }
+                    try AuthModesKnownIssues.warmDiscovery(
+                        commandSucceeded: result.status.isSuccess,
+                        stdout: result.stdout,
+                        stderr: result.stderr
+                    )
                 }
             }
         }

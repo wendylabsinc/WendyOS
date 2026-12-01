@@ -535,7 +535,7 @@
           "url": "https://linear.app/wendylabsinc/issue/WDY-4450/repeated-lan-discovery-drops-the-closed-marker-for-a-trusted-device",
           "assertion": "the same trusted viewer re-discovers the unchanged Closed target with the same \u25d0 row and literal Closed legend",
           "matching": "successful PTY command with the exact target name/address in one \u25cb row and the exact full normalized provisioned/unprovisioned legend line (extra warnings remain red), after positive fresh discovery; signed viewer access, persisted state and Agent XML remain unchanged",
-          "strictEnvironment": "WENDY_E2E_AUTH_MODES_STRICT_DISCOVERY=true"
+          "reporting": "unconditional strict withKnownIssue; correct behavior is an unexpected pass; command/setup/cleanup failures and mixed markers remain ordinary failures"
         }
       ]
     },
@@ -577,7 +577,7 @@
       "id": "A23",
       "implementedLocalAssertions": [
         "normal open, deliberate stale-other-config cleanup, new sole owner without restored keys",
-        "default normal-entry WDY-4393 assertion; only exact reproduced failure is a known issue; strict mode available"
+        "ordinary positive normal-entry WDY-4393 regression after merged WendyOS #3165 (Fix Closed-device reopening and redirected key imports); no known-issue scope"
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
@@ -736,7 +736,7 @@
         "isolated drive/Lite rejection, Open/old Agent/wrong-owner/unreachable first boots, prompt pin-mismatch failure",
         "seed 0600 serialization",
         "seed-write failure cannot report success",
-        "isolated desktop handler refuses before config/token work; public explicit desktop aliases execute the positive early-refusal assertion by default, with only the exact WDY-4446 manifest-route failure known and strict rerun available",
+        "isolated desktop handler refuses before config/token work; public explicit desktop aliases execute the positive early-refusal assertion by default, with only both exact WDY-4446 manifest-route failures known through unconditional strict withKnownIssue; fixed or mixed outcomes remain red",
         "normal executable announces the existing owner fingerprint before an unsupported-storage refusal, preserving the same 0600 local key without model, manifest or disk selection",
         "public no-write agent-only previews for Linux Desktop and Unitree G1 state their method, requirements and absence of image command/artifact; identity remains unchanged"
       ],
@@ -768,8 +768,8 @@
         {
           "id": "WDY-4446",
           "assertion": "desktop --close must refuse before observable image-manifest fetching",
-          "matching": "exact successful manifest lookup followed by alias-not-found; catalog warnings, tool/setup errors and identity changes stay red",
-          "strictEnvironment": "WENDY_E2E_AUTH_MODES_STRICT_DESKTOP=true"
+          "matching": "both aliases have exact successful manifest lookup followed by alias-not-found; mixed results, catalog warnings, tool/setup errors and identity changes stay red",
+          "reporting": "unconditional strict withKnownIssue; both correct aliases are an unexpected pass; mixed aliases, command/setup/cleanup failures and unrelated stderr remain ordinary failures"
         }
       ],
       "implementedIsolatedAgentAssertions": [

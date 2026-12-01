@@ -239,25 +239,11 @@ struct `'Auth Modes isolated acceptance'` {
             try await cli.sh(
                 "python3 \(AuthModesFixture.quote(script)) --desktop-close-validation --artifacts \(AuthModesFixture.quote(artifacts)) --cli \"$(command -v wendy)\""
             ) { result in
-                #expect(result.status.isSuccess)
-                #expect(result.stderr.isEmpty)
-                let known =
-                    result.status.isSuccess && result.stderr.isEmpty
-                    && result.stdout.split(separator: "\n").contains(
-                        "AUTH_MODES_DESKTOP_MANIFEST_ROUTE"
-                    )
-                if known
-                    && ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_STRICT_DESKTOP"]
-                        != "true"
-                {
-                    withKnownIssue(
-                        "WDY-4446: desktop aliases reach image-manifest lookup before the required --close refusal"
-                    ) {
-                        #expect(result.stdout.contains("DESKTOP_CLOSE_CONTRACT_PASSED"))
-                    }
-                } else {
-                    #expect(result.stdout.contains("DESKTOP_CLOSE_CONTRACT_PASSED"))
-                }
+                try AuthModesKnownIssues.desktopClose(
+                    commandSucceeded: result.status.isSuccess,
+                    stdout: result.stdout,
+                    stderr: result.stderr
+                )
             }
         }
     }
@@ -364,8 +350,7 @@ struct `'Auth Modes isolated acceptance'` {
     func `A23 reconnects Open after polling during restart WDY-4393`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/cli/commands",
-            ["TestAuthModesA23ReopenDuringRestart"],
-            knownReopen: true
+            ["TestAuthModesA23ReopenDuringRestart"]
         )
     }
 }
