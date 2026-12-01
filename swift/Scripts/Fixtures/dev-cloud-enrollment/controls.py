@@ -142,7 +142,7 @@ class Controls(unittest.TestCase):
             records=[]
             def reap(self,restarting=False):
                 if agent_error:raise AssertionError('synthetic native receipt failure')
-        fixture.agent=Agent()
+        fixture.agent=Agent();fixture.runtime=None
         return fixture
 
     def test_complete_private_state_retirement(self):
@@ -193,6 +193,31 @@ class Controls(unittest.TestCase):
         finally:os.chdir(previous)
         self.assertFalse(config.exists());self.assertIsNone(f.agent)
 
+    def test_missing_runtime_prevents_any_agent_or_cli_dispatch(self):
+        home=self.root.resolve()/'home';(home/'.wendy').mkdir(parents=True,mode=0o700);(home/'work').mkdir()
+        config=home/'.wendy/config.json';config.write_text(json.dumps(self.cfg));config.chmod(0o600)
+        f=j.Journey.__new__(j.Journey);previous=Path.cwd()
+        try:
+            os.chdir(home/'work')
+            with patch.dict(os.environ,{'HOME':str(home),'WENDY_E2E_DEV_ENROLLMENT':'true','GOCOVERDIR':'/synthetic-unused-native'}),\
+                 patch.object(j.platform,'system',lambda:'Linux'),patch.object(j.platform,'machine',lambda:'aarch64'),\
+                 patch.object(j.platform,'node',lambda:'lima-e2e-coverage-runtime'),\
+                 patch.object(j,'certificate',lambda unused:self.leaf),patch.object(j.shutil,'which',lambda unused:None),\
+                 patch.object(j.subprocess,'Popen') as dispatch:
+                with self.assertRaisesRegex(AssertionError,'requires genuine containerd'):f.__init__(Path('/unused-cli'),Path('/unused-agent'),self.root)
+                f.clean();dispatch.assert_not_called()
+        finally:os.chdir(previous)
+        self.assertEqual(f.state['enrollmentInvocations'],0);self.assertFalse(config.exists())
+        self.assertFalse(f.root.exists());self.assertIsNone(f.agent)
+
+    def test_runtime_cleanup_failure_preserves_state_and_removes_operator_copy(self):
+        f=self.cleanup_fixture();runtime=self.root/'runtime';runtime.mkdir()
+        def refuse():raise AssertionError('synthetic runtime inventory failure')
+        f.runtime=types.SimpleNamespace(root=runtime,process=None,stop=refuse)
+        with self.assertRaises(AssertionError):f.clean()
+        self.assertFalse(f.config.exists());self.assertTrue(f.root.exists());self.assertTrue(runtime.exists())
+        self.assertIn('containerd-inventory-or-drain-failed',json.loads(f.journal.read_text())['cleanupFailures'])
+
     def test_operator_secret_in_agent_state_refused(self):
         f=j.Journey.__new__(j.Journey);f.root=self.root/'agent';f.root.mkdir();f.before=self.cfg
         (f.root/'leak').write_text(self.cfg['auth'][0]['apiKey'])
@@ -207,7 +232,7 @@ class Controls(unittest.TestCase):
         f=j.Journey.__new__(j.Journey);f.artifacts=self.root;f.journal=self.root/'journal.json'
         f.before=self.cfg;f.config_view=lambda:self.cfg;f.calls=[]
         f.state=dict(enrollmentAttempts=1,enrollmentInvocations=0,retirementAttempts=0,retirementInvocations=0)
-        f.agent=types.SimpleNamespace(address='127.0.0.1:12345')
+        f.agent=types.SimpleNamespace(address='127.0.0.1:12345');f.runtime=None
         f.cli=self.root/'synthetic-program';f.cli.write_text('#!/usr/bin/env python3\nimport sys\nprint("{}")\nsys.exit(7)\n');f.cli.chmod(0o700)
         f.env={'PATH':'/usr/bin:/bin'}
         return f
@@ -218,6 +243,59 @@ class Controls(unittest.TestCase):
         row=json.loads((self.root/'dev-cloud-cli-calls.json').read_text())[0]
         self.assertEqual(row['exit'],7);self.assertGreater(row['pid'],1)
         self.assertGreaterEqual(row['reapedAtNs'],row['dispatchedAtNs'])
+
+    def test_nonzero_cli_retains_checked_diagnostic_before_asserting(self):
+        f=self.command_fixture()
+        message='checking provisioning status: reset resource cleanup incomplete; listing containers'
+        f.cli.write_text('#!/usr/bin/env python3\nimport sys\nprint('+repr(message)+',file=sys.stderr)\nsys.exit(9)\n')
+        with self.assertRaises(AssertionError):f.call(['device','unenroll','--check'])
+        row,=json.loads((self.root/'dev-cloud-cli-diagnostics.json').read_text())
+        self.assertEqual(row['exit'],9);self.assertEqual(row['stderr'],message+'\n')
+        self.assertFalse(row['withheldForPrivacy'])
+
+    def test_diagnostics_withhold_credentials_pem_and_compact_grants(self):
+        for value in [self.cfg['auth'][0]['apiKey'], self.cfg['auth'][0]['dpopPrivateKey'],
+                      '-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----',
+                      'eyJabcdefghijk.abcdefghijk.abcdefghijk']:
+            with self.subTest(valueType='synthetic-secret'):
+                result=subprocess.CompletedProcess([],1,'',value)
+                row=j.checked_diagnostics(result,self.cfg)
+                self.assertTrue(row['withheldForPrivacy'])
+                self.assertNotIn('stderr',row);self.assertNotIn('stdout',row)
+                self.assertNotIn(value,json.dumps(row))
+
+    def test_diagnostics_scan_tail_before_retaining_bounded_prefix(self):
+        result=subprocess.CompletedProcess([],1,'','x'*20000+self.cfg['auth'][0]['apiKey'])
+        self.assertTrue(j.checked_diagnostics(result,self.cfg)['withheldForPrivacy'])
+        result.stderr='ordinary failure '*2000
+        row=j.checked_diagnostics(result,self.cfg)
+        self.assertEqual(len(row['stderr'].encode()),8192);self.assertTrue(row['stderrTruncated'])
+
+    def test_diagnostics_withhold_secret_split_across_output_streams(self):
+        value=self.cfg['auth'][0]['apiKey']
+        result=subprocess.CompletedProcess([],1,value[:8],value[8:])
+        self.assertTrue(j.checked_diagnostics(result,self.cfg)['withheldForPrivacy'])
+
+    def test_nonzero_process_cannot_persist_projected_access(self):
+        f=self.command_fixture();secret=self.cfg['auth'][0]['apiKey']
+        f.cli.write_text('#!/usr/bin/env python3\nimport sys\nprint('+repr(secret)+',file=sys.stderr)\nsys.exit(7)\n')
+        with self.assertRaises(AssertionError):f.call(['device','access'])
+        text=(self.root/'dev-cloud-cli-diagnostics.json').read_text()
+        row,=json.loads(text);self.assertTrue(row['withheldForPrivacy']);self.assertNotIn(secret,text)
+        self.assertNotIn('stderr',row);self.assertEqual(row['exit'],7)
+
+    def test_diagnostic_write_failure_does_not_repeat_actual_retirement(self):
+        with patch.object(j,'certificate',lambda unused:self.leaf):
+            f,log=self.retirement_fixture(exit_status=7)
+            original=j.atomic
+            def refuse_diagnostic(path,value):
+                if path.name=='dev-cloud-cli-diagnostics.json':raise OSError('synthetic diagnostic write failure')
+                original(path,value)
+            with patch.object(j,'atomic',refuse_diagnostic):
+                with self.assertRaises(OSError):f.retire()
+            with self.assertRaises(AssertionError):f.clean()
+        self.assertEqual(log.read_text().splitlines(),['retire'])
+        self.assertEqual(f.calls[0]['exit'],7);self.assertEqual(f.state['retirementInvocations'],1)
 
     def test_second_enrollment_dispatch_refused_before_process(self):
         f=self.command_fixture();f.state['enrollmentInvocations']=1
@@ -335,6 +413,93 @@ class Controls(unittest.TestCase):
             self.assertEqual(len(f.calls),1);self.assertGreater(f.calls[0]['pid'],1)
             with self.assertRaises(AssertionError):f.clean()
         self.assertEqual(f.state['retirementInvocations'],1);self.assertEqual(len(f.calls),1)
+
+
+class RuntimeControls(unittest.TestCase):
+    """Controlled local processes/socket only, never the real container runtime."""
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='ctr-control-');self.root=Path(self.tmp.name)
+        self.daemon=self.root/'controlled-containerd';self.ctr=self.root/'controlled-ctr'
+        self.fail=self.root/'fail-inspection';self.images=self.root/'unexpected-image'
+        self.daemon.write_text('''#!/usr/bin/env python3
+import signal,socket,sys,time
+address=sys.argv[sys.argv.index('--address')+1]
+s=socket.socket(socket.AF_UNIX);s.bind(address);s.listen()
+signal.signal(signal.SIGTERM,lambda unused,frame:sys.exit(0))
+while True:time.sleep(.02)
+''')
+        self.ctr.write_text('''#!/usr/bin/env python3
+import pathlib,sys
+args=sys.argv[1:];address=pathlib.Path(args[args.index('--address')+1])
+if not address.is_socket():sys.exit(1)
+if pathlib.Path(FAIL).exists():sys.exit(7)
+if 'namespaces' in args:print('fixture')
+if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
+'''.replace('FAIL',repr(str(self.fail))).replace('IMAGES',repr(str(self.images))))
+        self.daemon.chmod(0o700);self.ctr.chmod(0o700)
+        self.lookup=patch.object(j.shutil,'which',lambda name:str(self.daemon if name=='containerd' else self.ctr));self.lookup.start()
+        self.runtime=j.PrivateContainerd(self.root/'runtime.json')
+
+    def tearDown(self):
+        try:
+            if self.runtime.process is not None:
+                try:self.runtime.stop()
+                except AssertionError:pass
+            if self.runtime.root is not None and self.runtime.root.exists():self.runtime.remove()
+        finally:self.lookup.stop();self.tmp.cleanup()
+
+    def test_empty_runtime_socket_and_normal_reap(self):
+        self.runtime.start();pid=self.runtime.process.pid
+        self.assertLess(len(os.fsencode(self.runtime.socket)),100)
+        self.assertEqual(self.runtime.inventory()['fixture']['containers'],0)
+        self.runtime.stop();self.assertIsNone(self.runtime.process)
+        row=json.loads(self.runtime.receipt.read_text())
+        self.assertEqual(row['pid'],pid);self.assertEqual(row['exit'],0)
+        self.assertFalse(row['forcedCleanup']);self.assertFalse(row['nativeCapture'])
+        self.runtime.remove();self.assertFalse(self.runtime.root.exists())
+
+    def test_missing_runtime_refuses_without_process_or_enrollment(self):
+        with patch.object(j.shutil,'which',lambda name:None):
+            with self.assertRaisesRegex(AssertionError,'requires genuine containerd'):self.runtime.start()
+        self.assertIsNone(self.runtime.process);self.assertIsNone(self.runtime.root)
+        self.assertEqual(json.loads(self.runtime.receipt.read_text())['missingTools'],['containerd','ctr'])
+
+    def test_long_scenario_home_does_not_become_unix_socket_path(self):
+        with patch.dict(os.environ,{'HOME':'/synthetic/'+'x'*300}):self.runtime.start()
+        self.assertLess(len(os.fsencode(self.runtime.socket)),100)
+        self.assertNotIn('synthetic',str(self.runtime.socket))
+
+    def test_runtime_environment_contains_no_cli_auth_or_native_capture(self):
+        with patch.dict(os.environ,{'WENDY_CONFIG_DIR':'/synthetic/operator','GOCOVERDIR':'/synthetic/native'}):self.runtime.start()
+        self.assertEqual(set(self.runtime.env),{'PATH','HOME'})
+        self.assertEqual(self.runtime.env['HOME'],str(self.runtime.root/'home'))
+
+    def test_nonempty_inventory_refuses_and_still_stops_daemon(self):
+        self.images.touch()
+        with self.assertRaisesRegex(AssertionError,'no apps, images'):self.runtime.start()
+        with self.assertRaisesRegex(AssertionError,'inventory/drain'):self.runtime.stop()
+        self.assertIsNone(self.runtime.process)
+        self.assertTrue(json.loads(self.runtime.receipt.read_text())['inspectionFailed'])
+
+    def test_inspection_failure_cannot_prevent_independent_reap(self):
+        self.runtime.start();self.fail.touch()
+        with self.assertRaises(AssertionError):self.runtime.stop()
+        self.assertIsNone(self.runtime.process)
+        row=json.loads(self.runtime.receipt.read_text());self.assertEqual(row['exit'],0)
+        self.assertTrue(row['inspectionFailed'])
+
+    def test_process_creation_failure_closes_private_logs(self):
+        with patch.object(j.subprocess,'Popen',side_effect=OSError('synthetic local exec failure')):
+            with self.assertRaises(OSError):self.runtime.start()
+        self.runtime.stop();self.assertTrue(all(stream.closed for stream in self.runtime.streams))
+
+    def test_replaced_private_runtime_is_not_removed(self):
+        self.runtime.start();self.runtime.stop()
+        original=self.runtime.root;held=original.with_name(original.name+'-original');original.rename(held);original.mkdir(mode=0o700)
+        try:
+            with self.assertRaises(AssertionError):self.runtime.remove()
+            self.assertTrue(original.exists());self.assertTrue(held.exists())
+        finally:original.rmdir();held.rename(original)
 
 
 if __name__ == '__main__': unittest.main(verbosity=2)

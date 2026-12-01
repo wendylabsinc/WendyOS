@@ -963,18 +963,21 @@ Subsequent bounded commands require more than1,025seconds: the product's maximum
 bounds (also exceeding the90-second access-refresh threshold). Copies never refresh.
 
 The case starts its own fresh production Agent using the runner's exact binary
-and native capture. That Agent receives no operator credentials. One unique name
-and normal CLI-issued UUID bind the actual Cloud row, installed public leaf and
-direct authenticated retirement. Revocation is required in the normal CLI result
+and native capture. It requires genuine `containerd` and `ctr` on PATH and starts
+an empty private runtime on a short owned socket before enrollment; reset cleanup
+must be able to inspect that runtime. Neither process receives operator credentials.
+One unique name and normal CLI-issued UUID bind the actual Cloud row, installed
+public leaf and direct authenticated retirement. Revocation is required in the normal CLI result
 for that exact leaf; Cloud absence and restarted Open state/key removal are
 separate observations. This is not a cryptographic implementation audit.
 No existing physical target, arbitrary CA, copied device identity or second
 automatic enrollment is allowed. `dev-cloud-enrollment.json` records ownership
 before enrollment and retains the exact asset, leaf, command exits and private
-recovery path as they become known. A local pre-dispatch refusal leaves the one
-cleanup dispatch available; an actual retirement dispatch is never repeated.
-Failed/uncertain retirement keeps private
-Agent state for reconciliation and earns no coverage. Do not retire the outer
+Agent/runtime recovery paths as they become known. Nonzero CLI diagnostics are
+bounded and checked for credential material before retention. A local pre-dispatch
+refusal leaves the one cleanup dispatch available; an actual retirement dispatch
+is never repeated. Failed/uncertain retirement keeps private Agent/runtime state
+for reconciliation and earns no coverage. Do not retire the outer
 allocation or export private inputs while its `cloudMayExist` is true. Operator
 copies are removed independently of other cleanup. Local guard controls run with
 `python3 -BI Scripts/Fixtures/dev-cloud-enrollment/controls.py` from `swift/`.

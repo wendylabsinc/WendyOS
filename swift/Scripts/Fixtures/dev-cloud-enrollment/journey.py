@@ -211,10 +211,156 @@ def atomic(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def checked_diagnostics(result, config, limit=8192):
+    """Check immutable output before retaining bounded failure diagnostics."""
+    auth, = config['auth']
+    cert, = auth['certificates']
+    values = set()
+    for value in (auth['apiKey'], auth['dpopPrivateKey'], cert['pemPrivateKey'],
+                  cert['pemCertificate'], cert['pemCertificateChain']):
+        values.update((value.encode(), json.dumps(value)[1:-1].encode()))
+        values.update(line.encode() for line in value.splitlines() if len(line) >= 32)
+    output = [(result.stdout or '').encode(), (result.stderr or '').encode()]
+    checked = output + [b''.join(output)]
+    withheld = any(value in data for data in checked for value in values if value)
+    withheld |= any(re.search(rb'-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|CERTIFICATE)-----', data)
+                    or re.search(rb'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}', data)
+                    for data in checked)
+    record = dict(exit=result.returncode, stdoutBytes=len(output[0]), stderrBytes=len(output[1]),
+                  withheldForPrivacy=bool(withheld))
+    if not withheld:
+        for name, data in zip(('stdout', 'stderr'), output):
+            record[name] = data[:limit].decode('utf-8', errors='ignore')
+            record[name + 'Truncated'] = len(data) > limit
+    return record
+
+
+class PrivateContainerd:
+    """One genuine empty runtime for this fixture's normal reset cleanup."""
+    def __init__(self, receipt):
+        self.receipt, self.root, self.identity = receipt, None, None
+        self.process, self.streams, self.removed = None, [], False
+        self.facts = dict(nativeCapture=False, role='fixture-containerd')
+        self.env = dict(PATH=os.environ['PATH'])
+
+    def record(self):
+        atomic(self.receipt, self.facts)
+
+    def inspect(self, *args, timeout=5):
+        result = subprocess.run([str(self.ctr), '--address', str(self.socket), *args],
+                                env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=timeout)
+        self.facts['lastInspectionExit'] = result.returncode
+        require(result.returncode == 0, 'Private containerd inspection failed')
+        return result.stdout.splitlines()
+
+    def inventory(self):
+        rows = {}
+        for namespace in self.inspect('namespaces', 'list', '-q'):
+            rows[namespace] = {kind: len(self.inspect('--namespace', namespace, kind, 'list', '-q'))
+                               for kind in ('containers', 'images', 'tasks', 'leases')}
+        require(not any(count for row in rows.values() for count in row.values()),
+                'The fixture-owned containerd must have no apps, images, tasks or leases')
+        return rows
+
+    def start(self):
+        tools = {name: shutil.which(name) for name in ('containerd', 'ctr')}
+        self.facts['missingTools'] = [name for name, path in tools.items() if not path]
+        self.record()
+        require(not self.facts['missingTools'], 'Dev enrollment requires genuine containerd and ctr on PATH before enrollment')
+        self.ctr = Path(tools['ctr']).resolve()
+        # A scenario HOME can exceed sockaddr_un's path bound. This fresh owned
+        # directory deliberately stays short; it contains no operator authority.
+        self.root = Path(tempfile.mkdtemp(prefix='wdy-ctr-', dir=Path('/tmp').resolve()))
+        info = self.root.lstat(); self.identity = (info.st_dev, info.st_ino, info.st_uid)
+        self.socket = self.root/'c.sock'
+        require(len(os.fsencode(self.socket)) < 100 and stat.S_IMODE(info.st_mode) == 0o700,
+                'Short private containerd socket required')
+        self.facts['privateState'] = str(self.root)
+        self.record()
+        for name in ('root', 'state', 'home'):
+            (self.root/name).mkdir(mode=0o700)
+        self.env['HOME'] = str(self.root/'home')
+        config = self.root/'containerd.toml'
+        config.write_text('version = 2\ndisabled_plugins = ["io.containerd.grpc.v1.cri"]\n')
+        config.chmod(0o600)
+        for name in ('stdout', 'stderr'):
+            fd = os.open(self.root/name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            self.streams.append(os.fdopen(fd, 'wb'))
+        binary = Path(tools['containerd']).resolve()
+        self.facts['binarySHA256'] = {name: hashlib.sha256(Path(path).read_bytes()).hexdigest()
+                                    for name, path in tools.items()}
+        self.process = subprocess.Popen([str(binary), '--config', str(config), '--address', str(self.socket),
+                                         '--root', str(self.root/'root'), '--state', str(self.root/'state')],
+                                        env=self.env, stdin=subprocess.DEVNULL,
+                                        stdout=self.streams[0], stderr=self.streams[1], start_new_session=True)
+        self.facts['pid'] = self.process.pid
+        proc = Path(f'/proc/{self.process.pid}/stat')
+        if proc.exists():
+            self.facts['startTicks'] = int(proc.read_text().rsplit(')', 1)[1].split()[19])
+        self.record()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            require(self.process.poll() is None, 'Private containerd exited before readiness')
+            try:
+                self.inspect('version', timeout=2)
+                break
+            except (AssertionError, subprocess.TimeoutExpired):
+                time.sleep(.05)
+        else:
+            raise AssertionError('Private containerd readiness timed out')
+        info = self.socket.lstat()
+        require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid(), 'Expected fixture-owned Unix socket')
+        self.facts['socketIdentity'] = dict(dev=info.st_dev, ino=info.st_ino, uid=info.st_uid)
+        self.facts['emptyBefore'] = self.inventory()
+        self.record()
+
+    def stop(self):
+        if self.process is None:
+            for stream in self.streams:
+                stream.close()
+            return
+        inspection_failed, forced = False, False
+        try:
+            self.facts['emptyAfter'] = self.inventory()
+        except BaseException:
+            inspection_failed = True
+        finally:
+            if self.process.poll() is None:
+                self.process.send_signal(signal.SIGTERM)
+            try:
+                code = self.process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                forced = True
+                os.killpg(self.process.pid, signal.SIGKILL)
+                code = self.process.wait(timeout=DRAIN_SECONDS)
+            self.process = None
+            for stream in self.streams:
+                stream.close()
+            self.facts.update(exit=code, forcedCleanup=forced, inspectionFailed=inspection_failed,
+                              reapedAtNs=time.time_ns())
+            self.record()
+        require(not inspection_failed and not forced and code == 0, 'Private containerd inventory/drain failed')
+
+    def remove(self):
+        if self.root is None or self.removed:
+            return
+        info = self.root.lstat()
+        require(self.process is None and (info.st_dev, info.st_ino, info.st_uid) == self.identity
+                and stat.S_ISDIR(info.st_mode) and not self.root.is_symlink(), 'Private runtime identity changed')
+        mounts = Path('/proc/self/mountinfo')
+        if mounts.exists():
+            require(not any(Path(line.split()[4]) == self.root or self.root in Path(line.split()[4]).parents
+                            for line in mounts.read_text().splitlines()), 'Private runtime mount remains')
+        shutil.rmtree(self.root); self.removed = True
+        self.facts['privateStateRemoved'] = True
+        self.record()
+
+
 class Journey:
     def __init__(self, cli, agent_binary, artifacts):
         self.config = self.config_parent_identity = self.before = None
-        self.agent = self.root = self.state = None
+        self.agent = self.runtime = self.root = self.state = None
         require(platform.system() == 'Linux' and platform.machine() == 'aarch64'
                 and platform.node() == 'lima-e2e-coverage-runtime', 'Disposable Ubuntu ARM64 guest required')
         require(os.environ.get('WENDY_E2E_DEV_ENROLLMENT') == 'true', 'Explicit Dev enrollment opt-in required')
@@ -245,7 +391,12 @@ class Journey:
         spec = importlib.util.spec_from_file_location('enrollment_auth_modes_lifecycle', script)
         module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         require(os.environ.get('GOCOVERDIR'), 'Original native capture is required for this fixture')
+        self.runtime = PrivateContainerd(artifacts/'dev-cloud-containerd.json')
+        self.runtime.start()
+        self.state.update(privateRuntimeState=str(self.runtime.root), privateRuntimeStateRemoved=False)
+        self.save()
         self.agent = module.Agent(self.root, agent_binary.resolve(), artifacts/'dev-cloud-agent-processes.json')
+        self.agent.environment['WENDY_CONTAINERD_ADDR'] = str(self.runtime.socket)
         self.env = {k:os.environ[k] for k in ('PATH', 'GOCOVERDIR')}
         self.env.update(HOME=str(home), WENDY_CONFIG_DIR=str(self.config.parent), WENDY_SECRET_STORE='file',
                         WENDY_ANALYTICS='false', WENDY_NO_UPDATE_CHECK='1', CI='1', WENDY_RUN_NO_CLOUD_FALLBACK='1')
@@ -314,6 +465,11 @@ class Journey:
             else:
                 raise AssertionError('CLI process group did not drain')
         result = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+        if result.returncode or timed_out or interrupted:
+            diagnostics = getattr(self, 'diagnostics', [])
+            diagnostics.append(dict(command=args, **checked_diagnostics(result, self.before)))
+            self.diagnostics = diagnostics
+            atomic(self.artifacts/'dev-cloud-cli-diagnostics.json', diagnostics)
         require(not timed_out and not interrupted, 'CLI timed out/interrupted; exact journal retained')
         require('PRIVATE KEY' not in result.stdout+result.stderr, 'Private material in CLI output')
         if success:
@@ -451,6 +607,11 @@ class Journey:
                 self.reap_agent()
             except BaseException:
                 failures.append('agent-reap-or-native-receipt-failed')
+        if self.runtime:
+            try:
+                self.runtime.stop()
+            except BaseException:
+                failures.append('containerd-inventory-or-drain-failed')
         if self.before:
             try:
                 after = self.config_view()
@@ -465,6 +626,9 @@ class Journey:
                 failures.append('projected-auth-or-agent-isolation-failed')
         try:
             if self.state and not self.state['cloudMayExist'] and not failures:
+                if self.runtime:
+                    self.runtime.remove()
+                    self.state['privateRuntimeStateRemoved'] = True
                 info = self.root.lstat()
                 require((info.st_dev, info.st_ino) == self.root_identity and stat.S_ISDIR(info.st_mode), 'Private state identity changed')
                 shutil.rmtree(self.root); self.state['privateStateRemoved'] = True
@@ -483,6 +647,9 @@ class Journey:
         except BaseException:
             failures.append('limited-config-removal-failed')
         if self.state:
+            if self.runtime:
+                self.state.update(privateRuntimeState=str(self.runtime.root) if self.runtime.root else None,
+                                  allRuntimeProcessesReaped=self.runtime.process is None)
             self.state.update(cleanupFailures=failures, allAgentProcessesReaped=not self.agent or self.agent.process is None)
             self.save()
         require(not failures and (not self.state or (not self.state['cloudMayExist'] and self.state['privateStateRemoved'])),
