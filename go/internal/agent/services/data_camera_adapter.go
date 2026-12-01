@@ -32,8 +32,9 @@ type cameraDataAdapter struct {
 	// armed holds the standby pre-roll rings a campaign armed for its camera
 	// sources, keyed by campaign concurrency key then by source ID. It is
 	// populated by Arm and consumed by Start when the campaign triggers.
-	armedMu sync.Mutex
-	armed   map[string]map[string]*armedCameraSource
+	armedMu        sync.Mutex
+	armed          map[string]map[string]*armedCameraSource
+	thermalPreRoll map[string]bool // unsupported measurement pre-roll requests, guarded by armedMu
 }
 
 func newCameraDataAdapter(video *VideoService) dataCaptureAdapter {
@@ -50,6 +51,10 @@ func (a *cameraDataAdapter) Discover(ctx context.Context) []data.Source {
 	}
 	out := make([]data.Source, 0, len(devices))
 	for _, dev := range devices {
+		if dev.GetDriver() == "usbfs" {
+			out = append(out, data.Source{ID: usbThermalHubKeyPrefix + dev.GetStableId(), Kind: "camera", ClockDomain: "USB/AGENT_RECEIPT", Healthy: dev.GetOnline(), Detail: dev.GetName(), Name: dev.GetName()})
+			continue
+		}
 		if dev.GetTransport() == agentpb.VideoTransport_VIDEO_TRANSPORT_IP {
 			// listCameras lists only paired network cameras, which have a
 			// stored login, so being offline is the one reason left to report.
@@ -116,11 +121,24 @@ func cameraDeviceID(sourceID string) (uint32, bool) {
 func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
 	group := &cameraCaptureGroup{}
 	armed := a.takeArmed(session.CampaignKey)
+	a.armedMu.Lock()
+	unsupportedThermalPreRoll := a.thermalPreRoll[session.CampaignKey]
+	a.armedMu.Unlock()
+	if unsupportedThermalPreRoll {
+		for _, source := range selected {
+			if strings.HasPrefix(source.ID, usbThermalHubKeyPrefix) && source.Capture.EffectiveMode() != captureModeSnapshot {
+				a.disarmAll(armed)
+				return nil, fmt.Errorf("%s: thermal measurement pre-roll is not supported; set capture.buffer to zero to record exact samples from the trigger", source.ID)
+			}
+		}
+	}
 	for _, source := range selected {
-		devID, ok := cameraDeviceID(source.ID)
-		if !ok {
+		devID, ok := a.video.cameraSourceDeviceID(source.ID)
+		if !ok && !strings.HasPrefix(source.ID, usbThermalHubKeyPrefix) {
 			continue
 		}
+		// A named USB camera stays selected even if it just disconnected:
+		// startOne must report that failure rather than omit its measurements.
 		// A campaign that armed this camera for pre-roll flushes its standby ring
 		// into the opening frames and continues live on the same subscription.
 		if pre := armed[source.ID]; pre != nil {
@@ -144,6 +162,12 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 				a.disarmAll(armed)
 				return nil, fmt.Errorf("%s: %w", source.ID, err)
 			}
+			if err := a.attachThermalCapture(ctx, session, source, capture); err != nil {
+				_, _ = capture.Stop(context.Background())
+				_, _ = group.Stop(context.Background())
+				a.disarmAll(armed)
+				return nil, err
+			}
 			group.captures = append(group.captures, capture)
 			continue
 		}
@@ -166,6 +190,12 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 		if err != nil {
 			_, _ = group.Stop(context.Background())
 			return nil, fmt.Errorf("%s: %w", source.ID, err)
+		}
+		if err := a.attachThermalCapture(ctx, session, source, capture); err != nil {
+			_, _ = capture.Stop(context.Background())
+			_, _ = group.Stop(context.Background())
+			a.disarmAll(armed)
+			return nil, err
 		}
 		group.captures = append(group.captures, capture)
 	}
@@ -191,14 +221,19 @@ func (a *cameraDataAdapter) Arm(campaignKey string, buffer time.Duration, select
 		return
 	}
 	for _, source := range selected {
-		devID, ok := cameraDeviceID(source.ID)
-		if !ok {
-			continue
-		}
 		if source.Capture != nil && source.Capture.EffectiveMode() == captureModeSnapshot {
 			continue
 		}
-		src, err := a.video.resolveSource(devID)
+		if strings.HasPrefix(source.ID, usbThermalHubKeyPrefix) {
+			a.armedMu.Lock()
+			if a.thermalPreRoll == nil {
+				a.thermalPreRoll = make(map[string]bool)
+			}
+			a.thermalPreRoll[campaignKey] = true
+			a.armedMu.Unlock()
+			continue
+		}
+		devID, src, err := a.video.resolveCameraSource(source.ID)
 		if err != nil {
 			continue
 		}
@@ -210,13 +245,17 @@ func (a *cameraDataAdapter) Arm(campaignKey string, buffer time.Duration, select
 		// A parameter-less request: arming must never take a running stream from
 		// a viewer, and must never register an explicit holder that would let it
 		// force the parameter-precedence takeover.
-		hub, subID, frames, err := a.video.joinHub(context.Background(), src.key, &agentpb.StreamVideoRequest{DeviceId: devID})
+		key, err := a.video.cameraConsumerKey(src, devID)
+		if err != nil {
+			continue
+		}
+		hub, subID, frames, err := a.video.joinHub(context.Background(), key, &agentpb.StreamVideoRequest{DeviceId: devID})
 		if err != nil {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		as := &armedCameraSource{
-			video: a.video, source: source, key: src.key, devID: devID, buffer: buffer,
+			video: a.video, source: source, key: key, devID: devID, buffer: buffer,
 			hub: hub, subID: subID, frames: frames, alive: true,
 			ring:   &cameraPreRollRing{buffer: buffer, limitBytes: preRollCameraLimitBytes},
 			cancel: cancel, done: make(chan struct{}),
@@ -228,6 +267,9 @@ func (a *cameraDataAdapter) Arm(campaignKey string, buffer time.Duration, select
 
 // Disarm stops and releases every armed source for a campaign key.
 func (a *cameraDataAdapter) Disarm(campaignKey string) {
+	a.armedMu.Lock()
+	delete(a.thermalPreRoll, campaignKey)
+	a.armedMu.Unlock()
 	a.disarmAll(a.takeArmed(campaignKey))
 }
 
@@ -268,7 +310,7 @@ func (a *cameraDataAdapter) disarmAll(sources map[string]*armedCameraSource) {
 }
 
 func (a *cameraDataAdapter) startOne(ctx context.Context, session data.CaptureSession, source data.Source, devID uint32) (*cameraCapture, error) {
-	src, err := a.video.resolveSource(devID)
+	devID, src, err := a.video.resolveCameraSource(source.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -293,6 +335,10 @@ func (a *cameraDataAdapter) startOne(ctx context.Context, session data.CaptureSe
 	if capture != nil && capture.Rate > 0 {
 		rateCap = capture.Rate
 	}
+	key, err := a.video.cameraConsumerKey(src, devID)
+	if err != nil {
+		return nil, err
+	}
 	req, requestNotes := buildStreamRequest(devID, src, capture)
 	notes = append(notes, requestNotes...)
 	dir := filepath.Join(session.Directory, "cameras", safeCaptureName(source.ID))
@@ -307,7 +353,7 @@ func (a *cameraDataAdapter) startOne(ctx context.Context, session data.CaptureSe
 	if err != nil {
 		return nil, errors.Join(err, index.Close())
 	}
-	hub, subID, frames, achievedW, achievedH, achievedFPS, restarted, err := a.subscribeHub(ctx, src.key, req)
+	hub, subID, frames, achievedW, achievedH, achievedFPS, restarted, err := a.subscribeHub(ctx, key, req)
 	if err != nil {
 		return nil, errors.Join(err, index.Close(), mappings.Close())
 	}
@@ -322,7 +368,7 @@ func (a *cameraDataAdapter) startOne(ctx context.Context, session data.CaptureSe
 	}
 	captureCtx, cancel := context.WithCancel(context.Background())
 	rejoin := func(ctx context.Context) (*deviceHub, int, chan *videoFrame, error) {
-		return a.video.joinHub(ctx, src.key, &agentpb.StreamVideoRequest{DeviceId: devID})
+		return a.video.joinHub(ctx, key, &agentpb.StreamVideoRequest{DeviceId: devID})
 	}
 	c := &cameraCapture{source: source, session: session, dir: dir, hub: hub, subID: subID, frames: frames, rejoin: rejoin, logger: a.video.logger, index: index, mappingFile: mappings, ctx: captureCtx, cancel: cancel, done: make(chan struct{}), ready: make(chan error, 1), mode: mode, interval: interval.Nanoseconds(), rateCap: rateCap, notes: notes, lastSnapshotIdx: -1}
 	go c.run()
@@ -358,6 +404,8 @@ func buildStreamRequest(devID uint32, src videoSource, capture *data.SourceCaptu
 	if w, h, ok := capture.MaxResolutionPixels(); ok {
 		if src.kind == sourceV4L2 {
 			req.Width, req.Height = w, h
+		} else if src.kind == sourceUSBThermal {
+			notes = append(notes, fmt.Sprintf("max_resolution %s does not resize thermal measurements; recording the fixed sensor layout and configured preview", capture.MaxResolution))
 		} else {
 			// On network cameras, width selects which pre-configured stream to
 			// open rather than sizing frames, so the cap is not requestable.
@@ -436,12 +484,13 @@ func (g *cameraCaptureGroup) Stop(ctx context.Context) ([]data.CaptureResult, er
 }
 
 type cameraCapture struct {
-	source  data.Source
-	session data.CaptureSession
-	dir     string
-	hub     *deviceHub
-	subID   int
-	frames  chan *videoFrame
+	measurements *thermalDataCapture
+	source       data.Source
+	session      data.CaptureSession
+	dir          string
+	hub          *deviceHub
+	subID        int
+	frames       chan *videoFrame
 	// rejoin resubscribes to the device's hub, asserting no parameters. A
 	// capture that itself asserted none is a parameter-less subscriber, so
 	// when a concurrent episode's explicit campaign parameters restart the
@@ -1441,7 +1490,15 @@ func (c *cameraCapture) finishMapping(_ uint64) {
 }
 
 func (c *cameraCapture) Stop(context.Context) ([]data.CaptureResult, error) {
-	c.stopOnce.Do(func() { c.cancel(); <-c.done })
+	c.stopOnce.Do(func() {
+		c.cancel()
+		<-c.done
+		if c.measurements != nil {
+			note, err := c.measurements.stop()
+			c.runErr = errors.Join(c.runErr, err)
+			c.result.SourceDetail = strings.TrimSpace(c.result.SourceDetail + " " + note)
+		}
+	})
 	return []data.CaptureResult{c.result}, c.runErr
 }
 

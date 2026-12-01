@@ -226,17 +226,21 @@ func TestListVideoDevicesIncludesUSBThermalCamera(t *testing.T) {
 	if p := thermal.GetThermal(); p.GetAdapter() != thermaldata.TOPDONTC001Max || p.GetCaptureWidth() != 256 || p.GetCaptureHeight() != 384 {
 		t.Fatalf("missing explicit Max thermal capability: %v", p)
 	}
-	// The internal listing feeds episode capture and the two-plane path, which
-	// address cameras by /dev/video node: the thermal camera must stay out.
+	// Wendy Data discovers the same physical camera, using its stable USB key.
 	internal, err := svc.listCameras(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
+	count := 0
 	for _, d := range internal {
-		if d.GetId() == usbthermal.IDBandStart {
-			t.Fatal("the TC001 Max leaked into listCameras")
+		if d.GetDriver() == "usbfs" {
+			count++
 		}
 	}
+	if count != 1 {
+		t.Fatalf("thermal cameras in internal listing: %d", count)
+	}
+
 }
 
 // TestStreamVideoServesUSBThermalRawFrames: a raw request gets the camera's

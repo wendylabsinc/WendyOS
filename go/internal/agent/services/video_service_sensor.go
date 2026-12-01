@@ -23,6 +23,9 @@ import (
 // fact capturing it. It is also an entitlement question: an allowlist naming
 // "ipcamera:0" must not silently grant /dev/video0.
 func canonicalCameraSourceID(src videoSource, devID uint32) string {
+	if src.kind == sourceUSBThermal {
+		return src.key
+	}
 	if src.kind == sourceIP {
 		return fmt.Sprintf("ipcamera:%d", devID)
 	}
@@ -32,11 +35,7 @@ func canonicalCameraSourceID(src videoSource, devID uint32) string {
 // resolveSensorSource resolves a sensor source identifier to its camera,
 // refusing any spelling that is not the canonical identifier for that camera.
 func (s *VideoService) resolveSensorSource(sourceID string) (videoSource, error) {
-	devID, ok := cameraDeviceID(sourceID)
-	if !ok {
-		return videoSource{}, status.Errorf(codes.NotFound, "source %q is not a camera", sourceID)
-	}
-	src, err := s.resolveSource(devID)
+	devID, src, err := s.resolveCameraSource(sourceID)
 	if err != nil {
 		return videoSource{}, err
 	}
@@ -72,7 +71,7 @@ func (s *VideoService) SubscribeSensor(ctx context.Context, sourceID string) (se
 	if err != nil {
 		return nil, err
 	}
-	devID, _ := cameraDeviceID(sourceID)
+	devID, _ := s.cameraSourceDeviceID(sourceID)
 	if src.kind == sourceIP {
 		if err := s.preflightIPCamera(src.camera); err != nil {
 			return nil, err
@@ -82,11 +81,15 @@ func (s *VideoService) SubscribeSensor(ctx context.Context, sourceID string) (se
 	// running stream away from a viewer or from episode capture. An empty
 	// request also matches the parameters episode capture uses by default, so
 	// the common case joins one hub rather than creating a second.
-	hub, subID, frames, err := s.joinHub(ctx, src.key, &agentpb.StreamVideoRequest{DeviceId: devID})
+	key, err := s.cameraConsumerKey(src, devID)
 	if err != nil {
 		return nil, err
 	}
-	return &cameraSensorSubscription{video: s, key: src.key, devID: devID, hub: hub, subID: subID, frames: frames}, nil
+	hub, subID, frames, err := s.joinHub(ctx, key, &agentpb.StreamVideoRequest{DeviceId: devID})
+	if err != nil {
+		return nil, err
+	}
+	return &cameraSensorSubscription{video: s, key: key, devID: devID, hub: hub, subID: subID, frames: frames}, nil
 }
 
 // cameraSensorSubscription adapts one hub subscription to the sensor contract.

@@ -187,6 +187,10 @@ func (s *VideoService) CreateCameraShares(ctx context.Context, containerID, appI
 
 	var cams []*agentpb.VideoDevice
 	for _, dev := range listed.devices {
+		// Vendor USB cameras already expose an agent-owned shared preview.
+		if dev.GetDriver() == "usbfs" {
+			continue
+		}
 		switch dev.GetTransport() {
 		case agentpb.VideoTransport_VIDEO_TRANSPORT_ROS2, agentpb.VideoTransport_VIDEO_TRANSPORT_IP:
 			continue
@@ -1641,6 +1645,9 @@ func (s *VideoService) stopShareRemovals() {
 // a record shares: a node whose record never got written, say because the
 // agent stopped between making it and saving the state file.
 func (s *VideoService) IsShareNode(path string) bool {
+	if s.isUSBThermalNativeNode(path) {
+		return true
+	}
 	nr, ok := videoNodeNumber(filepath.Base(path))
 	if !ok {
 		return false
