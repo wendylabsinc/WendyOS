@@ -875,6 +875,18 @@ it types `/quit` and checks normal exit and termios restoration. The scenario
 PTY records the isolated terminal output. The observation directory retains
 the original terminal bytes, input timeline, three screen snapshots and PCAP.
 
+### Durable agent tasks with local Ollama
+
+Set the same local-chat opt-in and CPU archive, plus `WENDY_E2E_AGENT_SERVICE=true`.
+Select `retains a completed task and its request ID across a service restart`
+with the serial per-test runner and `--no-managed-agent`. The covered CLI hosts
+its own `wendy agent serve` on a kernel-assigned private loopback port. The case
+reuses that port and state directory after shutdown. It starts with a fresh
+token, no device, no memory and an empty mutation allowlist. Only model traffic
+is captured. The command receipts include real exits, task artifacts and the
+conflicting replay; the model reply is compared with the completed task output.
+The same model and service-unit bounds as local chat apply.
+
 ## Test environment
 
 `Scripts/E2ETest.sh` is the preferred runner. It:
