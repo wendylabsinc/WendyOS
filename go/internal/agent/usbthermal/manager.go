@@ -13,9 +13,9 @@ import (
 // number in 0..255 (StreamVideoRequest.device_id), and the numbers above 95
 // are taken by the v4l2loopback bands (ipcam/registry.go: MCU 96-127, ROS 2
 // 128-199, network cameras 200-255). These cameras have no /dev/videoN, so they
-// take the top of the physical range, which kernel enumeration does not reach
-// in practice. A number in the band that a real /dev/videoN already holds is
-// never handed out (Options.IDTaken).
+// take the top of the physical range. A number in the band that a real
+// /dev/videoN holds is never handed out, including when that node appears
+// after the thermal camera was first listed (Options.IDTaken).
 const (
 	IDBandStart = 88
 	IDBandEnd   = 95
@@ -57,7 +57,7 @@ type Manager struct {
 
 	mu      sync.Mutex
 	cameras map[string]*Camera // by stable id; kept across an unplug so a replug resumes
-	ids     map[string]uint32  // stable id -> device id, for the agent's lifetime
+	ids     map[string]uint32  // stable id -> device id, unless claimed by a V4L2 node
 	warned  map[string]bool    // stable ids already logged as unlistable
 }
 
@@ -95,10 +95,10 @@ func NewManager(ctx context.Context, opts Options) *Manager {
 
 // List returns the supported cameras attached now, each with its device id.
 //
-// A device id is stable for the agent's lifetime: a camera keeps its number
-// across an unplug and replug. Across an agent restart the first camera is
-// IDBandStart again, which is the common case of one camera; StableID is the
-// name that survives a restart on the same physical USB port.
+// A camera keeps its device id across an unplug and replug unless a real
+// /dev/videoN claims that number or an exhausted band reuses it. StableID
+// identifies the same physical port while the host USB topology stays stable;
+// moving ports or renumbering USB controllers changes that identity.
 func (m *Manager) List() []Listing {
 	cams := scanSysfs(m.opts.SysfsRoot)
 	present := make(map[string]bool, len(cams))
@@ -139,14 +139,22 @@ func (m *Manager) List() []Listing {
 // one in the band. A number belonging to a camera that is not attached is
 // reused only when the band has no other free number.
 func (m *Manager) idLocked(stableID string, present map[string]bool) (uint32, bool) {
+	taken := func(id uint32) bool { return m.opts.IDTaken != nil && m.opts.IDTaken(id) }
 	if id, ok := m.ids[stableID]; ok {
-		return id, true
+		if !taken(id) {
+			return id, true
+		}
+		// Kernel camera numbers are not reserved by userspace. A newly
+		// attached V4L2 camera must keep its number; the port-based thermal
+		// identity and any active subscription remain unchanged.
+		delete(m.ids, stableID)
+		m.opts.Logger.Warn("USB thermal camera device id is now held by a V4L2 node; reallocating",
+			zap.String("camera", stableID), zap.Uint32("previous_id", id))
 	}
 	owner := make(map[uint32]string, len(m.ids))
 	for sid, id := range m.ids {
 		owner[id] = sid
 	}
-	taken := func(id uint32) bool { return m.opts.IDTaken != nil && m.opts.IDTaken(id) }
 	for id := uint32(IDBandStart); id <= IDBandEnd; id++ {
 		if _, used := owner[id]; !used && !taken(id) {
 			m.ids[stableID] = id

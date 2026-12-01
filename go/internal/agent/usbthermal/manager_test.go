@@ -213,3 +213,63 @@ func TestDeviceIDs(t *testing.T) {
 		t.Fatalf("the ninth camera got %+v, want the id the unplugged one freed (%d)", newcomer, IDBandStart)
 	}
 }
+
+func TestDeviceIDMovesWhenV4L2NodeAppearsLater(t *testing.T) {
+	b := newFakeBus(t)
+	b.plugTC001Max("1-2.3", 15)
+	b.plugTC001Max("1-2.4", 16)
+	taken := map[uint32]bool{}
+	m := newTestManager(t, b, func(id uint32) bool { return taken[id] })
+	before := m.List()
+	camera, err := m.Camera(exxonStableID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The kernel is free to create this node after the first listing. Its
+	// number must no longer route to the Max, even though the Max stayed put.
+	taken[IDBandStart] = true
+	if _, ok := m.Lookup(IDBandStart); ok {
+		t.Fatal("late V4L2 camera id still resolves to a thermal camera")
+	}
+	after := m.List()
+	if len(after) != 2 || after[0].ID != IDBandStart+2 || after[1].ID != before[1].ID ||
+		after[0].StableID != before[0].StableID || after[1].StableID != before[1].StableID {
+		t.Fatalf("collision changed identities or reused an occupied id: before %+v, after %+v", before, after)
+	}
+	if got, err := m.Camera(exxonStableID); err != nil || got != camera {
+		t.Fatalf("id reassignment replaced the active camera: %p, %v", got, err)
+	}
+	b.unplug("1-2.3")
+	m.List()
+	b.plugTC001Max("1-2.3", 22)
+	if id, ok := m.ResolveStableID(exxonStableID); !ok || id != after[0].ID {
+		t.Fatalf("replug resolved to %d, %v instead of reassigned id %d", id, ok, after[0].ID)
+	}
+	delete(taken, IDBandStart)
+	if id, ok := m.ResolveStableID(exxonStableID); !ok || id != after[0].ID {
+		t.Fatalf("removing the V4L2 node unnecessarily renumbered the Max: %d, %v", id, ok)
+	}
+}
+
+func TestLateDeviceIDCollisionExhaustionAndRecovery(t *testing.T) {
+	b := newFakeBus(t)
+	b.plugTC001Max("1-2.3", 15)
+	taken := map[uint32]bool{}
+	m := newTestManager(t, b, func(id uint32) bool { return taken[id] })
+	if got := m.List(); len(got) != 1 || got[0].ID != IDBandStart {
+		t.Fatalf("initial listing: %+v", got)
+	}
+	for id := uint32(IDBandStart); id <= IDBandEnd; id++ {
+		taken[id] = true
+	}
+	if got := m.List(); len(got) != 0 {
+		t.Fatalf("exhausted band lists a conflicting camera: %+v", got)
+	}
+	if _, ok := m.ResolveStableID(exxonStableID); ok {
+		t.Fatal("exhausted band resolves to a V4L2 camera's number")
+	}
+	delete(taken, IDBandEnd)
+	if id, ok := m.ResolveStableID(exxonStableID); !ok || id != IDBandEnd {
+		t.Fatalf("camera did not recover when a number became free: %d, %v", id, ok)
+	}
+}
