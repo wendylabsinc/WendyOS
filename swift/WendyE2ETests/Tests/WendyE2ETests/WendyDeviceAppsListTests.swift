@@ -28,7 +28,7 @@ struct `'wendy device apps list'` {
      This currently fails: Compose inventory reports `latest` instead of the
      declared `1.0.0`.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: httpAppTestsEnabled, "Requires the HTTP app fixture on a disposable device"))
     func `preserves the companion version of a prebuilt HTTP app`() async throws {
         try await HTTPAppFixture.scenario().run { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in

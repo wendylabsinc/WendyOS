@@ -1385,9 +1385,10 @@ private func renderReport(
     )
     let testCards = renderCards(files: files)
 
+    let nativeIssues = try renderNativeIssues(run: runURL)
     template.replaceSubrange(
         start.lowerBound..<footerStart.lowerBound,
-        with: try renderNativeIssues(run: runURL) + reviewHTML + testCards + "\n\n"
+        with: nativeIssues.html + reviewHTML + testCards + "\n\n"
     )
 
     let replacements: [String: String] = [
@@ -1448,6 +1449,7 @@ private func renderReport(
     print(outputURL.path)
     print(
         "tests=\(total) passed=\(passed) flaked=\(flaked) skipped=\(skipped) failed=\(failed) unknown=\(unknown) commands=\(commandCount)"
+            + " knownIssueTests=\(runCounts.knownIssue) knownAssertions=\(nativeIssues.known) unexpectedPassAssertions=\(nativeIssues.unexpected)"
     )
 }
 
@@ -1764,9 +1766,9 @@ private func renderTargetOverview(
         """
 }
 
-private func renderNativeIssues(run: URL) throws -> String {
+private func renderNativeIssues(run: URL) throws -> (html: String, known: Int, unexpected: Int) {
     let attempts = try NativeIssueAttempt.load(run: run)
-    guard !attempts.isEmpty else { return "" }
+    guard !attempts.isEmpty else { return ("", 0, 0) }
     let cases = attempts.flatMap(\.cases)
     let known = cases.reduce(0) { $0 + $1.knownIssues }
     let unexpected = cases.reduce(0) { $0 + $1.unexpectedPasses }
@@ -1779,8 +1781,9 @@ private func renderNativeIssues(run: URL) throws -> String {
                 "<li>\(escapeHTML(identity)) — \(row.knownIssues) known, \(row.unexpectedPasses) unexpected passes, \(row.otherFailures) other failures</li>"
         }
     }.joined()
-    return
+    let html =
         "<details><summary>Swift Testing assertions · \(known) known issues · \(unexpected) unexpected passes</summary><ul>\(items)</ul></details>"
+    return (html, known, unexpected)
 }
 
 private func renderTargetOutcomeBadges(_ counts: ReportTargetOutcomeCounts) -> String {
