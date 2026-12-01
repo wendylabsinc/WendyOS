@@ -93,6 +93,25 @@ struct `'wendy device update'` {
     func `uploads a local binary when requested`() async throws {}
 
     /**
+     Run `wendy device update --binary <path>` against a pinned OTA manifest
+     and an OS artifact whose bundled Agent has a different digest from the
+     requested binary. After reboot, have the target report an OS build that
+     differs from the expected build so the CLI's build check fails.
+
+     Once the command finishes, independently inspect the running Agent on the
+     reconnected target. Its executable digest must match the requested binary.
+     [WDY-4460 — `wendy device update --binary` leaves the device on the bundled agent when the OS build check fails](https://linear.app/wendylabsinc/issue/WDY-4460)
+     */
+    @Test(
+        .disabled(
+            "WDY-1944: needs protected hosted OTA with a pinned manifest and artifact, a controlled build mismatch, reboot/reconnect and independent running Agent identification."
+        )
+    )
+    func `'--binary' leaves the requested Agent running after an OS build mismatch`() async throws {
+        // TODO: verify the post-update executable digest with the hosted fixture (WDY-1944, WDY-4460).
+    }
+
+    /**
      `--nightly` selects a prerelease agent build and reports that prerelease
      channel in output.
      */

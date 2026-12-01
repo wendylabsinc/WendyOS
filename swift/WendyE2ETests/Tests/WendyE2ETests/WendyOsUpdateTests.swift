@@ -72,6 +72,24 @@ struct `'wendy os update'` {
     }
 
     /**
+     Pin a manifest whose PR 42 entry has version `latest` and points to an
+     image the Builder stamped `pr-42`. Start the target on a different build
+     and run `wendy os update --pr 42`.
+
+     After the target reboots and reconnects, the command exits successfully.
+     An independent read of the running OS build on that target returns `pr-42`.
+     [WDY-4461 — `wendy os update --pr N` checks the manifest version instead of the pr-N build the Builder stamps](https://linear.app/wendylabsinc/issue/WDY-4461)
+     */
+    @Test(
+        .disabled(
+            "WDY-1944: needs protected hosted OTA with a pinned manifest and PR-stamped artifact, reboot/reconnect and independent running OS build observation."
+        )
+    )
+    func `'--pr' accepts the Builder-stamped PR build after reconnect`() async throws {
+        // TODO: verify the command exit and booted PR build with the hosted fixture (WDY-1944, WDY-4461).
+    }
+
+    /**
      If the target device cannot be reached, the command stops any
      temporary local artifact server and exits with a clear diagnostic.
      */
