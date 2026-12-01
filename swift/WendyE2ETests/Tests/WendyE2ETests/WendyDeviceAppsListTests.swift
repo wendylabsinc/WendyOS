@@ -36,7 +36,7 @@ struct `'wendy device apps list'` {
                 let served = try await app.response(cli)
                 try #require(listed.version == "latest" || listed.version == served.version)
                 withKnownIssue(
-                    "Compose inventory drops the version declared by its companion wendy.json"
+                    "[WDY-4471 — Compose app inventory ignores the version in companion wendy.json](https://linear.app/wendylabsinc/issue/WDY-4471/compose-app-inventory-ignores-the-version-in-companion-wendyjson)"
                 ) {
                     #expect(listed.version == served.version)
                 }
