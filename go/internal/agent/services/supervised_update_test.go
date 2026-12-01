@@ -213,17 +213,22 @@ func TestWaitForTrialVerdictReturnsOnceApproved(t *testing.T) {
 	trialPollEvery = 10 * time.Millisecond
 	t.Cleanup(func() { trialPollEvery = orig })
 
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		data, _ := json.Marshal(supervisor.Status{Role: supervisor.RoleApproved, PID: os.Getpid()})
-		os.WriteFile(supervisorStatusPath, data, 0o644)
-	}()
 	waits := 0
-	if err := waitForTrialVerdict(context.Background(), time.Second, func() { waits++ }); err != nil {
+	err := waitForTrialVerdict(context.Background(), time.Second, func() {
+		waits++
+		data, err := json.Marshal(supervisor.Status{Role: supervisor.RoleApproved, PID: os.Getpid()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(supervisorStatusPath, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err != nil {
 		t.Fatalf("waitForTrialVerdict: %v", err)
 	}
-	if waits == 0 {
-		t.Fatal("the client must see that the agent update is being verified")
+	if waits != 1 {
+		t.Fatalf("got %d waiting notifications, want one before approval", waits)
 	}
 }
 
