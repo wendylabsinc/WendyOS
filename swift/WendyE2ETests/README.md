@@ -1602,6 +1602,12 @@ The optional registry case additionally requires
 }
 ```
 
+When the private computer homes are on a small filesystem, the fixture may set
+`cliBuildCacheDirectory` to an absolute, private disk-backed directory.
+Precreate its `registry-owner`, `registry-operator`, and `keyless-computer`
+subdirectories with mode 0700 owned by the test user. Only the image builds
+use these subdirectories as their respective `XDG_CACHE_HOME`.
+
 Provision the private builder and target store outside the test; no test uses
 sudo or a host runtime. The requested fixture must exist and Docker config must
 contain no registry credentials. Missing prerequisites fail an opted-in local

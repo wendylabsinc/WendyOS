@@ -1307,6 +1307,17 @@ def registry_journey(root, agent_binary, cli_binary, receipt, fixture_path, agen
         require(not config.get("auths") and not config.get("credsStore") and not config.get("credHelpers"),
                 "use a dedicated Docker config without registry credentials")
 
+    def image_build_environment(computer):
+        env = dict(computer.environment, PATH=str(docker_bin) + ":" + computer.environment["PATH"],
+                   DOCKER_HOST=docker_host, DOCKER_CONFIG=str(docker_config))
+        if "cliBuildCacheDirectory" in fixture:
+            cache = Path(fixture["cliBuildCacheDirectory"]) / computer.name
+            require(cache.resolve(strict=True) == cache and cache.is_dir()
+                    and cache.stat().st_uid == os.geteuid() and cache.stat().st_mode & 0o7777 == 0o700,
+                    "provide each building computer its own private cache directory")
+            env["XDG_CACHE_HOME"] = str(cache)
+        return env
+
     def backend(*args):
         result = subprocess.run([str(ctr), "--address", address, "--namespace", "default", *args],
                                 text=True, capture_output=True, timeout=20)
@@ -1409,8 +1420,7 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
             if lifecycle:
                 config["entitlements"] = [{"type": "network", "mode": "host"}]
             (project / "wendy.json").write_text(json.dumps(config))
-            environment = dict(computer.environment, PATH=str(docker_bin) + ":" + computer.environment["PATH"],
-                               DOCKER_HOST=docker_host, DOCKER_CONFIG=str(docker_config))
+            environment = image_build_environment(computer)
             command = [str(cli_binary), "--json=false", "--device", agent.address,
                        "run", "--prefix", str(project), "--builder", "docker", "--build-type", "docker",
                        "--dockerfile", "Dockerfile", "--no-restart", "--chunking", chunking,
@@ -1492,8 +1502,7 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
         marker = b"Auth Modes keyless-1.0.0\n"
         (keyless_project / "marker").write_bytes(marker)
         (keyless_project / "wendy.json").write_text(json.dumps({"appId": keyless_app, "version": "1.0.0", "platform": "linux"}))
-        environment = dict(stranger.environment, PATH=str(docker_bin) + ":" + stranger.environment["PATH"],
-                           DOCKER_HOST=docker_host, DOCKER_CONFIG=str(docker_config))
+        environment = image_build_environment(stranger)
         result = subprocess.run([str(cli_binary), "--json=false", "--device", agent.address,
                                  "run", "--prefix", str(keyless_project), "--builder", "docker",
                                  "--build-type", "docker", "--dockerfile", "Dockerfile", "--no-restart",
