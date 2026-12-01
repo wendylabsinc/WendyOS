@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +74,8 @@ var errInProcessCameraGone = errors.New("camera was disconnected")
 // inProcessCamera is one registered camera.
 type inProcessCamera struct {
 	feed *rawvideo.Feed
+	// key identifies this registration, not just its reusable numeric ID.
+	key string
 	// gone is closed when the camera is unregistered, ending its stream.
 	gone chan struct{}
 }
@@ -82,8 +83,10 @@ type inProcessCamera struct {
 // inProcessCameras is the registry, embedded in VideoService. Its own lock, so
 // registering a camera never contends with the hub map.
 type inProcessCameras struct {
-	inProcessMu   sync.Mutex
-	inProcessByID map[uint32]*inProcessCamera
+	inProcessMu         sync.Mutex
+	inProcessByID       map[uint32]*inProcessCamera
+	inProcessByKey      map[string]*inProcessCamera
+	inProcessGeneration uint64
 }
 
 // RegisterInProcessCamera makes StreamVideo serve device ID id from feed: the
@@ -118,7 +121,13 @@ func (s *VideoService) RegisterInProcessCamera(id uint32, feed *rawvideo.Feed) (
 	if _, taken := s.inProcessByID[id]; taken {
 		return nil, fmt.Errorf("camera id %d is already registered as an in-process camera", id)
 	}
+	s.inProcessGeneration++
+	cam.key = fmt.Sprintf("%s%d:%d", inProcessHubKeyPrefix, id, s.inProcessGeneration)
+	if s.inProcessByKey == nil {
+		s.inProcessByKey = make(map[string]*inProcessCamera)
+	}
 	s.inProcessByID[id] = cam
+	s.inProcessByKey[cam.key] = cam
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -126,6 +135,7 @@ func (s *VideoService) RegisterInProcessCamera(id uint32, feed *rawvideo.Feed) (
 			if s.inProcessByID[id] == cam {
 				delete(s.inProcessByID, id)
 			}
+			delete(s.inProcessByKey, cam.key)
 			s.inProcessMu.Unlock()
 			close(cam.gone)
 		})
@@ -140,27 +150,28 @@ func (s *VideoService) inProcessCameraByID(id uint32) (*inProcessCamera, bool) {
 	return cam, ok
 }
 
-// inProcessHubKey is the hub key for an in-process camera's producer.
-func inProcessHubKey(id uint32) string {
-	return inProcessHubKeyPrefix + strconv.FormatUint(uint64(id), 10)
-}
-
 // inProcessCameraForKey resolves a hub key back to its camera.
 func (s *VideoService) inProcessCameraForKey(key string) (*inProcessCamera, bool) {
-	id, err := strconv.ParseUint(strings.TrimPrefix(key, inProcessHubKeyPrefix), 10, 32)
-	if err != nil {
-		return nil, false
-	}
-	return s.inProcessCameraByID(uint32(id))
+	s.inProcessMu.Lock()
+	defer s.inProcessMu.Unlock()
+	cam, ok := s.inProcessByKey[key]
+	return cam, ok
 }
 
 // streamInProcessCamera is StreamVideo for a registered in-process camera.
 // handled is false when devID names no such camera, and StreamVideo goes on to
 // resolve it as before.
 func (s *VideoService) streamInProcessCamera(stream grpc.ServerStreamingServer[agentpb.VideoFrame], devID uint32, req *agentpb.StreamVideoRequest) (handled bool, err error) {
-	if _, ok := s.inProcessCameraByID(devID); !ok {
+	cam, ok := s.inProcessCameraByID(devID)
+	if !ok {
 		return false, nil
 	}
+	return s.streamRegisteredInProcessCamera(stream, cam, req)
+}
+
+// streamRegisteredInProcessCamera retains the selected registration across
+// hotplug and ID reuse. An old request can fail, but cannot select a new camera.
+func (s *VideoService) streamRegisteredInProcessCamera(stream grpc.ServerStreamingServer[agentpb.VideoFrame], cam *inProcessCamera, req *agentpb.StreamVideoRequest) (handled bool, err error) {
 	// Refused before a hub exists, as for a network camera: a codec this path
 	// cannot produce is refused rather than downgraded (see the proto).
 	if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
@@ -170,7 +181,7 @@ func (s *VideoService) streamInProcessCamera(stream grpc.ServerStreamingServer[a
 		return true, err
 	}
 	ctx := stream.Context()
-	h, id, ch, err := s.getOrCreateHub(ctx, inProcessHubKey(devID), req, hubHolderStreamClient)
+	h, id, ch, err := s.getOrCreateHub(ctx, cam.key, req, hubHolderStreamClient)
 	if err != nil {
 		return true, err
 	}
