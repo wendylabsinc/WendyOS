@@ -775,12 +775,8 @@ WENDY_E2E_HTTP_APP=true bash Scripts/E2ETest.sh \
 The HTTP assertions verify app identity and payload version, a live reported
 endpoint, inventory identity/state/port, endpoint closure after stop, and a new
 process instance after restart. Detached start must report unchecked readiness.
-A separate full-body disabled spec retains companion version preservation:
-Compose currently reports `latest` instead of configured `1.0.0` in inventory.
-Other Compose cases leave that assertion to the disabled defect spec. To replay
-that known failure, explicitly set both `WENDY_E2E_REPLAY_KNOWN_DEFECTS=true` and
-`WENDY_E2E_HTTP_APP=true` and filter `preserves the companion version`.
-The replay retains the original `1.0.0` assertion.
+With the HTTP app fixture enabled, Swift Testing checks the companion version on
+every run. Compose inventory currently reports `latest` for the declared `1.0.0`.
 
 To observe a running app from a separate Cloud CLI home, enable both
 `WENDY_E2E_HTTP_APP` and `WENDY_E2E_CLOUD_READ_ONLY`, supply the enrolled-device
@@ -874,6 +870,18 @@ completed reply with the real provider stream. After the UI returns to Ready,
 it types `/quit` and checks normal exit and termios restoration. The scenario
 PTY records the isolated terminal output. The observation directory retains
 the original terminal bytes, input timeline, three screen snapshots and PCAP.
+
+### Durable agent tasks with local Ollama
+
+Set the same local-chat opt-in and CPU archive, plus `WENDY_E2E_AGENT_SERVICE=true`.
+Select `retains a completed task and its request ID across a service restart`
+with the serial per-test runner and `--no-managed-agent`. The covered CLI hosts
+its own `wendy agent serve` on a kernel-assigned private loopback port. The case
+reuses that port and state directory after shutdown. It starts with a fresh
+token, no device, no memory and an empty mutation allowlist. Only model traffic
+is captured. The command receipts include real exits, task artifacts and the
+conflicting replay; the model reply is compared with the completed task output.
+The same model and service-unit bounds as local chat apply.
 
 ## Test environment
 
@@ -996,6 +1004,20 @@ directories use the dasherized test name.
         ├── recording.sh.txt
         └── test.json
 ```
+
+The runner also saves `known-issues.json`, a compact projection of native Swift
+Testing ABI v0 issue events. The adapter reads `issue.isKnown` directly. Swift
+6.3.2 serializes the issue kind in the primary event diagnostic. A failing
+diagnostic whose primary text equals `Known issue was not recorded` identifies
+an unexpected pass. User comments are separate diagnostics.
+
+The artifact counts known assertions and unexpected passes for each
+test and parameter case, separately for every attempt. The overview and HTML
+report distinguish tests with known issues from clean passes. Unexpected passes
+fail the test, including across retries. An independent failure in the same test
+keeps its failure status. Older xUnit-only attempts retain their original
+classification. With coverage enabled, use `passingOnlyEligible` in new
+`coverage/tests.json` records when selecting evidence from clean passes.
 
 The attempt ID has the shape:
 
@@ -1239,6 +1261,17 @@ let scenario = CLIAndAgentScenario(
 )
 ```
 
+### Protected OTA fixture
+
+The two PR-image update specs require a disposable Linux CLI host and a rebootable WendyOS A/B guest. Set `WENDY_E2E_OTA_FIXTURE` to the absolute path of the fixture driver on the CLI host. The fixture is currently unavailable. The driver accepts `prepare PROFILE DIRECTORY` and `release DIRECTORY`. Preparation creates a fresh disk overlay, NVRAM, identity and private trust per scenario. Release must clean up even after partial preparation.
+
+The directory supplies the explicit CLI selector (`device`), Builder model (`device-type`), private SSH configuration for host alias `target`, named `ssh_config`, and a fixture-only HTTPS proxy (`https-proxy`) and CA (`ca.pem`). The route serves pinned GCS PR manifests, releases and guest-reachable OTA bytes with external egress blocked. The guest identity and SSH host key survive its reboot. Both profiles start on a different build with no pending update or previous health receipt.
+
+- `pr-build` serves PR 42 with manifest version `latest` and an image stamped `pr-42`.
+- `mismatched-build` serves PR 42 with manifest version `pr-42` and an image stamped `pr-41`. Supply the real target-architecture `requested-agent` and the bare SHA-256 of the image-bundled Agent in `bundled-agent.sha256`. Use an install mode where the image replaces the Agent and no persistent supervisor override retains the uploaded binary.
+
+The specs invoke `wendy` with a 14-minute deadline, reconnect independently over SSH, and inspect boot ID, slot, build and the new committed receipt. The binary case hashes the running process through `/proc/<pid>/exe`.
+
 ### Specification prose
 
 Add a Markdown-capable `/** ... */` block immediately before each `@Test`. Write
@@ -1279,6 +1312,17 @@ harness error must fail the test.
 
 When a pattern repeats, move it into a named helper so test bodies read like
 executable requirements.
+
+### Known defects
+
+Run every implemented defect spec whenever its real prerequisites are available.
+Wrap the smallest expected failing assertion in Swift Testing's strict
+`withKnownIssue("[WDY-ID — title](full issue URL)")`. For a confirmed defect
+without a ticket, describe the specific behavior in the comment. Keep the
+intended result, setup, CLI invocation, independent checks, timeouts and cleanup
+outside the marker except for that assertion. If the behavior is fixed, Swift
+Testing fails the test until the marker is removed. A missing fixture belongs in
+an availability trait with its own reason.
 
 ### Disabled specs
 
@@ -1429,3 +1473,297 @@ cooldown, and records a separate camera episode while the detector is disarmed.
 The positive photograph is “Han” by Nick J Webb (COCO val2017 image 785,
 person annotation 442619). The fixture resizes the full photograph to 320×240
 and converts it to limited-range YUYV422. [Original photograph](https://www.flickr.com/photos/nickwebb/6795644157/) · [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)
+
+## Auth Modes acceptance
+
+Run the local and isolated tiers through the normal entry point (no board,
+Cloud login, shared CLI config or running Agent is needed):
+
+```bash
+bash Scripts/E2ETest.sh --no-managed-agent --test-timeout 1200 \
+  --filter 'wendy auth local-key show' --filter 'Auth Modes isolated acceptance'
+```
+
+The CLI subprocesses use separate config directories. The Swift scenario and
+recorder capture Go's structured test events, actual CLI commands and diagnostics,
+plus every method/caller admission decision. Missing selections, skips inside
+an enabled isolated test, build/setup failures and unexpected failures are red.
+Remote CLI and Windows tiers are explicitly skipped. Isolated Go compilation
+uses a checkout-owned cache under `Build/auth-modes-go-cache`; `GOMODCACHE`
+may select an existing module cache.
+
+The production Agent lifecycle is separately opt-in on a **disposable Ubuntu
+guest**. A local binary and an isolated HOME alone do not isolate host services:
+
+```bash
+WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true \
+  bash Scripts/E2ETest.sh --managed-agent \
+  --filter 'Auth Modes production Agent journey'
+```
+
+With the current main runner, add `--coverage` for native Go counters. The
+scenario runs the same production Agent binary with private config, telemetry
+and data directories and loopback ports, with `network-access=local`, host
+admin/sensor sockets disabled, kernel log collection disabled and a private
+unused containerd address. That supported policy limits listeners, discovery
+and USB interface maintenance; it does not isolate outbound traffic. The Agent
+still performs its ordinary Roughtime requests. The journey
+checks real Open/Closed transitions, role management, viewer log replay, keyless
+restarts and Open restoration. A mistyped teammate public-export path must report
+the exact local-file error without changing sorted inventory; retrying its valid
+export must grant the intended role. Every fixture Agent must exit normally and,
+when instrumented, provide native counters matching the runner binary's hash.
+`auth-modes-agent-processes.json`, per-process logs and a cleanup receipt record
+those separate Agent participants and removal of the temporary keys/state;
+the runner's managed Agent keeps its original reset/export PID. Go fixture unit
+coverage never contributes. The A28 non-flash storage-validation spec runs in
+the ordinary isolated tier and does not start an Agent.
+
+The optional registry case additionally requires
+`WENDY_E2E_AUTH_MODES_REGISTRY=true` and
+`WENDY_E2E_AUTH_MODES_REGISTRY_FIXTURE=/private/registry-fixture.json`:
+
+```json
+{
+  "disposable": true,
+  "containerdAddress": "/run/e2e-target-store/containerd.sock",
+  "ctrBinary": "/opt/e2e/bin/ctr",
+  "dockerBinDirectory": "/opt/e2e/docker/bin",
+  "dockerConfigDirectory": "/private/e2e-docker-config",
+  "dockerHost": "unix:///run/e2e-builder/docker.sock"
+}
+```
+
+Provision the private builder and target store outside the test; no test uses
+sudo or a host runtime. The requested fixture must exist and Docker config must
+contain no registry credentials. Missing prerequisites fail an opted-in local
+run. Registry port `127.0.0.1:5000` must be free, and the fixture verifies its
+production Agent owns that listener before deploying. Normal `wendy run
+--chunking off --builder docker --deploy` builds tiny `FROM scratch` images:
+owner deploys v1, an added operator updates to v2, and both remain stopped.
+Independent OCI exports from the owned backend verify each manifest digest and
+marker payload, rather than relying only on version labels. Exact app removal
+and cleanup preserve pre-existing image refs. The owner then enables keyless;
+a fresh signed-out computer deploys a distinct stopped app with verified image
+bytes, leaving the control image and trusted list unchanged. Owner cleanup and
+switching keyless off precede Open restoration. The provisioner owns builder/store
+shutdown. Per-test artifact paths prevent receipt collisions even with per-run
+CLI isolation; no registry crypto client or custom proxy is introduced.
+
+`WENDY_E2E_AUTH_MODES_APP_LIFECYCLE=true` extends that same registry fixture
+with ordinary operator start/stop/restart for both registry image versions. It checks
+independent loopback HTTP marker bytes and fresh instance tokens, actual backend
+tasks and inventory state, and viewer refusals that leave the workload serving.
+The operator also uses public app attach to read the image’s exact marker via
+its harmless `/app --marker` command; viewer attach is refused. A third version
+uses normal `wendy run --chunking force --no-restart` and that one-shot marker
+command, proving chunked delivery, actual output, stopped state and independently
+exported replacement bytes/digest. The base registry tier remains stopped-only.
+This requires containerd's standard client FIFO directory `/run/containerd/fifo`
+to be provisioned for the ordinary Agent user in the disposable guest. The
+registry/chunk tier also needs an externally owned, writable private
+`/var/lib/wendy` tmpfs: forced chunking uses `/var/lib/wendy/chunk-staging` and
+`/var/lib/wendy/chunk-index.db`. This prerequisite applies to chunk delivery as
+well as the namespace tier’s local socket paths. The provisioner owns this
+mount and its teardown. The test adds no sudo and never uses a host runtime. Cleanup stops/reaps only exact owned
+tasks and apps, including failed starts.
+
+`WENDY_E2E_AUTH_MODES_SEED=true` enables A30 against an externally provisioned,
+empty, writable guest `/config` (a small tmpfs suffices). The production Agent
+first retains an unusable truncated seed without installing or consuming it,
+and continues protectively Closed on the same PID. Its valid owner handoff then
+recovers ownership, writes 0600 state/hash, and preserves ordinary role
+changes across cold starts and retains Open after a repeated consumed handoff.
+This is separate from the three deferred assisted USB cases and writes no disk.
+A29 uses only its own private store and valid backup: truncation occurs while the
+Agent is stopped. Truncated, group-writable and incompatible saved-role fixtures
+retain their exact bytes/modes while the same live PID refuses them protectively.
+The valid backup restores the original roles and owner Open transition.
+
+WDY-4446's explicit desktop-alias early-refusal assertion runs by default. Only
+the exact alias-not-found route after an otherwise successful manifest lookup is
+a known issue through unconditional strict `withKnownIssue`; a fixed result is an
+unexpected pass. Mixed alias outcomes, catalog warnings, setup/tool errors and
+changed identity stay red.
+Agent-only Linux Desktop/Unitree installation previews remain no-write checks.
+
+An additional `WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE=/private/namespaces.json`
+opts into pre-provisioned Agent/client network namespaces outside the runner
+namespace, both executing as the ordinary guest user with no default route.
+The JSON declares `disposable: true`, `agentPrefix` and `clientPrefix` argument
+arrays for external exec launchers, `agentIP`, and `publisherPythonPath` for the
+publishing fixture only. Private Agent runtime views must provide its admin and
+sensor socket directories and `/run/wendy-agent`; no existing nodes or PID
+markers may be present. The test verifies actual descendant Agent executable,
+UID and native counter PID even when a launcher has a monitor. Local UDS status
+must report operator and leave the LAN marker unchanged; authenticated viewer
+info/logs must record the actual Agent PID. The fixture installs the packaged Avahi service only if absent, then checks
+the real Agent-authored access/TLS/port (and Enrolled principal) XML. The private
+publisher uses those values with a declared instance/display name. Public CLI
+fresh-computer PTY discovery must show the name, address and ◐ in one row and
+the literal `◐ closed (trusted keys only)` legend; ordinary pipe JSON independently
+checks target identity/access. The owner trusts the fresh browser as viewer
+before its first scan. The same viewer then re-discovers unchanged Closed state.
+Only WDY-4450’s exact successful-command/missing-marker result is known through
+unconditional strict `withKnownIssue`; a fixed result is an unexpected pass.
+Setup, transport, cleanup and mixed or different functional failures stay red.
+Publisher cleanup bounds shutdown, reaps launchers and verifies no
+process-group members remain, with its own cleanup receipt. There is no Avahi daemon
+or physical advertising claim. Only the owned template is removed in cleanup.
+
+The namespace tier also exercises offline Enrolled startup using the existing
+first-party `deliverypki` utility. An uninstrumented setup-only Go test creates
+fresh isolated-tenant credentials and private files via a temporary overlay;
+it supplies no coverage or behavioral assertions. Production CLI/Agent processes
+verify Enrolled reporting and six Cloud-managed refusals without changing
+persisted enrollment or dormant keys. The exact first-contact notice and saved
+tenant/device binding, SPKI fingerprint and expiry are checked independently.
+A fresh local-key-only computer must receive organization sign-in guidance,
+while the tenant operator still reads ordinary info using the same binding. An
+offline truncated dormant store must retain live Enrolled behavior and enrollment
+bytes; restoring its own valid backup preserves the original dormant keys.
+No real account, live Cloud issuance, Cloud authorization substitute or live unenrollment is involved. Namespace tests
+are explicit skips without their fixture; opted-in missing prerequisites fail.
+
+`WENDY_E2E_AUTH_MODES_INTERACTIVE=true` adds bounded PTY desktop selection and
+owner Yes consent. Navigation waits for the selected desktop row before Enter.
+Linux instructions must include `--network-access network`; Mac instructions
+must describe first-launch network consent. Both selected-machine headings and
+both actionable `--close` refusals are checked without running the printed command.
+`WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG=true` additionally checks the ordinary
+Pi drive `--close` refusal against an absent private path; it requires the catalog,
+but never writes a destination or runs a physical first-boot route.
+
+The optional `WENDY_E2E_AUTH_MODES_LEGACY_FIXTURE=/private/legacy.json` schema is
+`{"disposable":true,"binary":"/absolute/pre-feature/wendy-agent","sha256":"expected hash"}`.
+It verifies ordinary read-only info and actionable unsupported access/key-list
+refusals using the current CLI. The separate old Agent is uninstrumented and
+never contributes coverage; its process/cleanup receipt is separate from the
+current Agent participants. The old binary contributes no counters; the current
+CLI and the normal managed Agent’s regular capture interval remain eligible.
+The existing setup-only Go overlay also generates two public unsupported-profile
+inputs for A10; production CLI/Agent refusals must preserve the trusted state.
+
+`WENDY_E2E_AUTH_MODES_SUDO_FIXTURE=/private/sudo-identity.json` enables A01
+on an externally provisioned private mount/network namespace. Its JSON contains
+`disposable: true`, `ordinaryPrefix`, `elevatedPrefix`, `invokingHome`, `rootHome`,
+`privateUserSource` and `privateRootSource`. Both actual account homes must be
+blank private tmpfs mounts with those source labels, with only loopback present.
+The elevated prefix must use real `sudo -n -H`, preserving `GOCOVERDIR`; no
+`WENDY_CONFIG_DIR` override is used. Source/coverage paths must remain accessible.
+Before ordinary creation, sudo show and non-flash installer entry points must
+refuse to create a key. After creation, sudo must preserve the exact identity,
+owner UID and 0600 mode and announce its fingerprint before unsupported-storage
+refusal. Only observed, exact test-created identity/config artifacts are deleted;
+the external provisioner owns namespace teardown. Public CLI counters and a
+separate cleanup receipt are retained, with no private key bytes in recordings.
+Each elevated invocation uses a fresh private `GOCOVERDIR` and a before/after
+native-file manifest: one invocation PID must match its counters. Only its new
+regular receipt/counter/metadata files are handed back to the ordinary UID and
+imported into the normal scenario directory. Existing covmeta is deduplicated
+only after identical bytes/hash, preserving its owner. The ordinary UID must
+read/hash imported files before the runner’s unmodified aggregate/archive. An
+invocation that exits without counters retains its matched readable receipt and
+fails. Identity files never participate in this handoff.
+A29 also checks specific persistence errors in its own read-only config directory,
+restores permissions in `finally`, and verifies normal keyless/reopen retries.
+
+[AuthModesCoverage.json](AuthModesCoverage.json) maps all 31 approved scenarios to
+implemented assertions and explicitly unfinished/external sub-assertions. It is
+not a results file. The 207-row frozen matrix is independent of the runtime
+permission table. Its 1,242 decisions prove admission to inert handlers, and
+12 registered unmapped unary/stream calls prove refusal before entry. Neither
+establishes physical operations. This PR's local run exercises no hardware method
+rows. Every matrix row remains hardware-unverified by that run, even if its
+isolated admission succeeds. Live CLI recordings establish the specific commands
+and effects observed; they do not claim wire attribution for all 207 rows.
+
+[WDY-4393 — Owner CLI can keep treating a reopened device as Closed after polling
+during restart](https://linear.app/wendylabsinc/issue/WDY-4393/owner-cli-can-keep-treating-a-reopened-device-as-closed-after-polling)
+runs as an ordinary positive regression on supported local platforms after
+[WendyOS #3165 — Fix Closed-device reopening and redirected key imports](https://github.com/wendylabsinc/WendyOS/pull/3165)
+fixed polling during restart. It has no known-issue scope.
+The normal-entry enrollment test protects the fix in
+[WendyOS #3071 — feat(cli): use, manage and install Closed devices](https://github.com/wendylabsinc/WendyOS/pull/3071)
+for [WDY-4392 — CLI refuses to enroll a Closed device with its verified owner key](https://linear.app/wendylabsinc/issue/WDY-4392/cli-refuses-to-enroll-a-closed-device-with-its-verified-owner-key).
+Its isolated Cloud intentionally denies enrollment authority after local ownership
+passes. It never labels a partial synthetic enrollment as success.
+
+Physical suites are nested under one serialized `AuthModesLiveAcceptance` parent;
+setup, both saved-keyless Cloud cases and recovery cannot overlap within one Swift
+Testing process. Set `WENDY_E2E_AUTH_MODES_LIVE=true`, select the exact
+`--device-address`, and provide `WENDY_E2E_AUTH_MODES_TARGET` pointing to a private
+JSON file with these fields:
+
+```json
+{
+  "device": "dedicated-board.local",
+  "resource": "ci-owned-board",
+  "holder": "the exact reservation holder",
+  "recoveryDirectory": "/private/tmp/auth-modes-dedicated-run",
+  "cloudGRPC": "api.dev.example:443",
+  "tenant": "the-disposable-tenant-uuid",
+  "mdnsInstance": "dedicated-board",
+  "disposableEnrollment": true
+}
+```
+
+`RANCH_ORGANIZATION_ROOT/reservations/<resource>` must already contain that exact
+holder and a future ISO8601 `until` time. The suite never creates/releases a
+reservation. The runner owns that booking through final cleanup and must not run
+another process against the same target concurrently. A fresh device journey
+requires an independently observed Open baseline. Reconcile a prior journal
+under the same booking before preparing new keys; recovery failure retains the
+journal and credentials and fails the test. No fault injection, privileged shell,
+updater, recovery boot or automated flash is performed.
+
+`WENDY_E2E_AUTH_MODES_DISCOVERY=true` enables target-only TXT observations on
+macOS with `dns-sd`. Provide `mdnsInstance` for this exact board and use its
+`.local` hostname as the explicit device. The observer resolves only that named
+`_wendyos._udp` instance, checks the returned hostname and expected `access` TXT,
+and terminates every DNS-SD process. It never browses or probes other boards.
+The device case observes Open/Closed; with the Cloud opt-in, the corresponding
+case also observes Enrolled and returned Closed. Unsupported discovery platforms
+are skipped. The coverage map separates implemented-but-unrun live assertions
+from sub-assertions with no executable check.
+
+Device cases use the existing immutable prebuilt HTTP fixture, separate owner,
+recovery-owner, operator, viewer and stranger keys, independent HTTP observations
+and exact app cleanup. Keyless transitions use a bounded read-only app readiness barrier beyond the
+Agent's scheduled restart budget. Only classified transient transport failures
+may retry; mutations and authorization/setup failures are never retried.
+The prebuilt Compose journey does not claim physical
+registry image-push coverage. `WENDY_E2E_AUTH_MODES_REBOOT=true` additionally opts
+into the normal operator reboot test. It reads only
+`/proc/sys/kernel/random/boot_id` through the authorized owner's normal
+`device shell -- cat` command on the selected target, requiring two valid,
+different boot UUIDs. No second SSH login is needed.
+
+Cloud adds `WENDY_E2E_AUTH_MODES_CLOUD=true` and the runner's dedicated
+`--cli-auth-config /private/path/auth.json`. Exactly one operator context must
+match the configured TLS endpoint and tenant. The scenario copies that fixture
+under runner isolation; no ambient login is used. The recovery directory holds
+only the test's generated keys and copied dedicated session until restoration.
+Each enrollment uses a fresh name and records its returned UUID; no legacy asset
+ID is required. Before deletion, the public read-only
+`device unenroll --check --asset-id <exact UUID>` independently verifies the
+installed device principal, leaf, tenant, endpoint, Cloud binding and guarded
+reset capability. Cleanup refuses a changed UUID, never deletes by name alone,
+and uses the normal Cloud-owned signed removal path. Secret config values and
+private keys are never printed. Run with the same runner entry point and filter
+`AuthModesLiveAcceptance`; Cloud and reboot cases remain skipped unless their
+additional switches are set.
+
+The three USB first-boot cases remain **assisted and deferred** pending discussion
+with the E2E area lane. Their external-provisioning interface is retained for a
+future authorized assisted run. Select exactly one
+`WENDY_E2E_AUTH_MODES_USB_ROUTE` (`orin`, `thor`, `dragonwing`), provide
+`--agent-address` for that board, and set `WENDY_E2E_AUTH_MODES_USB_RECEIPT` to a
+private JSON receipt with `route`, `device`, `imageSHA256`,
+`installerExitStatus`, `firstBootID`, `fingerprint`,
+`installerConfigDirectory` and the actual remote `accessFile` path. A person or
+separately authorized provisioner performs `install --close`; these tests only
+verify the resulting first boot, seeded owner, file mode and second-key refusal.
+Unselected routes are skipped. The receipt is evidence of external provisioning,
+not proof that this suite performed a flash or proved post-install reboot
+persistence. Outstanding assertions remain listed in the coverage map.

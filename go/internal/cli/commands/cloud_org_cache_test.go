@@ -163,7 +163,7 @@ func TestCloudOrganizationNameCacheIdentityScopeAndImmediateLabels(t *testing.T)
 	if updated.(discoverTabsModel).cloudOrg != names[0] {
 		t.Fatal("empty refresh cleared discovery name")
 	}
-	if got := deviceCloudOrgLabel(a, names[0], 0); got != "Organization: Robotics  (o switch)" {
+	if got := (cloudDiscoverModel{auth: a}).orgLabel(names[0], 0); got != "Organization: Robotics  (o switch)" {
 		t.Fatalf("header = %q", got)
 	}
 }

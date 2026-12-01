@@ -272,20 +272,9 @@ struct `'wendy cache list'` {
      affected app, emit no successful listing, and preserve its payload. POSIX
      permissions are checked with a real denied read before running the CLI.
 
-     **CURRENT KNOWN DEFECT:** unreadable per-app build directories currently
-     return success with zero bytes instead of failing. This guarantee does not
-     currently pass. Opt in with `WENDY_E2E_KNOWN_CACHE_DEFECTS=1` and filter
-     `fails loudly when a populated build cache cannot be sized` to reproduce it
-     using the isolated denied-read fixture below.
      Tracked by [WDY-4297 — wendy cache list reports an unreadable populated build cache as empty](https://linear.app/wendylabsinc/issue/WDY-4297/wendy-cache-list-reports-an-unreadable-populated-build-cache-as-empty).
      */
-    @Test(
-        .enabled(if: WendyE2EMachine.cli.os != .windows, "POSIX permissions"),
-        .disabled(
-            if: !CacheCommandFixture.knownDefectsEnabled,
-            "DEFECT: [WDY-4297 — wendy cache list reports an unreadable populated build cache as empty](https://linear.app/wendylabsinc/issue/WDY-4297/wendy-cache-list-reports-an-unreadable-populated-build-cache-as-empty). Replay the denied-read fixture with WENDY_E2E_KNOWN_CACHE_DEFECTS=1."
-        )
-    )
+    @Test(.enabled(if: WendyE2EMachine.cli.os != .windows, "POSIX permissions"))
     func `fails loudly when a populated build cache cannot be sized`() async throws {
         let scenario = CacheCommandFixture.restoringPermissions(
             for: "ocilayout/com.example.locked-linux_arm64"
@@ -300,26 +289,45 @@ struct `'wendy cache list'` {
                     mkdir -p "$locked"
                     printf 'preserve-this-layer' > "$locked/layer"
                     chmod 000 "$locked"
-                    trap 'chmod 700 "$locked"' EXIT
                     if cat "$locked/layer" >/dev/null 2>&1; then
                       echo 'negative control unexpectedly read locked layer' >&2; exit 90
                     fi
-                    set +e
-                    wendy cache list \(mode)
-                    cache_command_exit=$?
-                    set -e
-                    exit "$cache_command_exit"
                     """
-                ) { result in
-                    #expect(!result.status.isSuccess)
+                )
+                let result = try await cli.sh(
+                    "\(try CacheCommandFixture.environment(cli))\nwendy cache list \(mode)"
+                ) { $0 }
+                if result.status.isSuccess {
+                    try #require(result.stderr.isEmpty)
+                    if mode == "--json" {
+                        let rows = try #require(
+                            try JSONSerialization.jsonObject(with: Data(result.stdout.utf8))
+                                as? [[String: Any]]
+                        )
+                        try #require(rows.count == 1)
+                        #expect(
+                            rows[0]["name"] as? String == "ocilayout/com.example.locked-linux_arm64"
+                        )
+                        #expect(rows[0]["sizeBytes"] as? Int == 0)
+                    } else {
+                        #expect(result.stdout.contains("ocilayout/com.example.locked-linux_arm64"))
+                        #expect(result.stdout.contains("0 B"))
+                    }
+                } else {
                     #expect(result.stdout.isEmpty)
                     #expect(result.stderr.contains("com.example.locked-linux_arm64"))
                     #expect(result.stderr.lowercased().contains("permission denied"))
+                }
+                withKnownIssue(
+                    "[WDY-4297 — wendy cache list reports an unreadable populated build cache as empty](https://linear.app/wendylabsinc/issue/WDY-4297/wendy-cache-list-reports-an-unreadable-populated-build-cache-as-empty)"
+                ) {
+                    #expect(result.status.isFailure)
                 }
                 // Preservation must succeed independently of the expected CLI failure.
                 try await cli.sh(
                     """
                     \(try CacheCommandFixture.environment(cli))
+                    chmod 700 "$cache/ocilayout/com.example.locked-linux_arm64"
                     test "$(cat "$cache/ocilayout/com.example.locked-linux_arm64/layer")" = 'preserve-this-layer'
                     """
                 )

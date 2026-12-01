@@ -12,7 +12,7 @@ struct CLIOnlyCoverageTests {
         let f = try GoCoverageFixture(build: false)
         try f.write(
             "swift/WendyE2ETests/Tests/WendyE2ETests/SuiteTests.swift",
-            "@Suite struct suite {\n@Test func pass() {}\n@Test func cancel() {}\n@Test func missing() {}\n}"
+            "@Suite struct suite {\n@Test func pass() {}\n@Test func cancel() {}\n@Test func missing() {}\n@Test func known() {}\n}"
         )
         try f.commit()
         try f.buildBinaries(managed: true)
@@ -106,11 +106,22 @@ struct CLIOnlyCoverageTests {
         let counter = try #require(try CoverageIO.files(lost, prefix: "covcounters.").first)
         try CoverageIO.remove(counter)
         let marker = try #require(try CoverageIO.files(lost, prefix: "invocation.").first)
-        try peer.records([pass, red, interrupted])
+        // An expected defect leaves xUnit green but exercises a distinct non-passing path.
+        let knownDirectory = "observations/suite/known"
+        let knownNative = try peer.native(knownDirectory + "/coverage/go")
+        try #require(try peer.invoke(knownNative, "fail") == 7)
+        let known = try peer.record("suite/known()", directory: knownDirectory)
+        let issues = NativeIssues(cases: [
+            NativeIssueCase(suite: "suite", test: "known", caseNumber: nil, knownIssues: 1)
+        ])
+        try JSONEncoder().encode(issues).write(
+            to: peer.run.appendingPathComponent(NativeIssues.filename)
+        )
+        try peer.records([pass, red, interrupted, known])
         try peer.attempt(exit: 1)
         try peer.write(
             "run/test-results.xml",
-            #"<testsuite><testcase classname="suite" name="pass()"/><testcase classname="suite" name="cancel()"><failure/></testcase><testcase classname="suite" name="missing()"><failure/></testcase></testsuite>"#
+            #"<testsuite><testcase classname="suite" name="pass()"/><testcase classname="suite" name="cancel()"><failure/></testcase><testcase classname="suite" name="missing()"><failure/></testcase><testcase classname="suite" name="known()"/></testsuite>"#
         )
         try #require(try cliCollector.finishCapture(control: nil) == 1)
         try FileManager.default.moveItem(at: peer.run, to: cli)
@@ -181,6 +192,12 @@ struct CLIOnlyCoverageTests {
             #expect(summary["errors"] as? [String] == originalErrors)
             let recorded = try CoverageIO.records(cli.appendingPathComponent("coverage/tests.json"))
             #expect(recorded.filter { $0["testExitStatus"] as? Int == 1 }.count == 2)
+            let knownRecord = try #require(
+                recorded.first { $0["test"] as? String == "suite/known()" }
+            )
+            #expect(knownRecord["testExitStatus"] as? Int == 0)
+            #expect(knownRecord["knownIssues"] as? Int == 1)
+            #expect(knownRecord["passingOnlyEligible"] as? Bool == false)
             let run = coverage.deletingLastPathComponent()
             let pkg = f.product.appendingPathComponent("swift/WendyE2ETests")
             var renderer = try ReportCommand.parse([

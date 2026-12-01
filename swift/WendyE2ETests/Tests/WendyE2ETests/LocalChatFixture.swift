@@ -3,7 +3,7 @@ import Testing
 import WendyE2ETesting
 
 actor LocalChatFixture {
-    enum Turn: String { case short, cancel, interactive }
+    enum Turn: String { case short, cancel, interactive, service }
 
     static var enabled: Bool {
         ProcessInfo.processInfo.environment["WENDY_E2E_LOCAL_CHAT"] == "true"
@@ -73,6 +73,12 @@ actor LocalChatFixture {
         } else {
             try await cli.sh(command)
         }
+    }
+
+    func runAgentService(_ cli: WendyE2ESession) async throws -> URL {
+        let path = try #require(ownedDirectory)
+        try await phase("run", cli, path)
+        return path
     }
 
     func interactiveTurn(

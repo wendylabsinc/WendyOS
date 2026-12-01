@@ -68,7 +68,13 @@ assert {p.name for p in Path("/").iterdir()} <= {
     "models",
     "lib64",
 }
-assert {p.name for p in Path("/etc").iterdir()} == {"hosts", "passwd"}
+agent_command = role == "client" and sys.argv[3:4] == ["agent"]
+expected_etc = {"hosts", "passwd"}
+if agent_command:
+    config = Path("/etc/agent.json")
+    assert config.is_file() and not config.is_symlink() and not os.access(config, os.W_OK)
+    expected_etc.add(config.name)
+assert {p.name for p in Path("/etc").iterdir()} == expected_etc
 assert {p.name for p in Path("/dev").iterdir()} == {"null", "random", "urandom", "zero"}
 assert {p.name for p in Path("/home").iterdir()} == ({"chat"} if role == "client" else {"model"})
 for path in [
@@ -122,6 +128,15 @@ if role == "server":
     )
     binary = "/bin/ollama"
     args = ["serve"]
+elif agent_command:
+    assert sys.argv[4] in {"serve", "send", "tasks", "get"}
+    env.update(
+        WENDY_ANALYTICS="false",
+        GOCOVERDIR="/tmp/coverage",
+        WENDY_AGENT_TOKEN=os.environ["WENDY_AGENT_TOKEN"],
+    )
+    binary = "/bin/wendy"
+    args = sys.argv[3:]
 else:
     env.update(WENDY_ANALYTICS="false", GOCOVERDIR="/tmp/coverage")
     binary = "/bin/wendy"

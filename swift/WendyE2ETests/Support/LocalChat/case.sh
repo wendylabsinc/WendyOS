@@ -11,7 +11,7 @@ native=$6
 support=$(cd "$(dirname "$0")" && pwd)
 nonce=${state##*/local-chat-}
 [[ "$nonce" =~ ^[a-f0-9-]{36}$ && "$state" == /*/local-chat-"$nonce" ]]
-[[ "$kind" == short || "$kind" == cancel || "$kind" == interactive ]]
+[[ "$kind" == short || "$kind" == cancel || "$kind" == interactive || "$kind" == service ]]
 [[ "$(id -u)" == 0 && "$(uname -m)" == aarch64 && "$(hostname)" == lima-e2e-coverage-runtime ]]
 . /etc/os-release
 [[ "$ID:$VERSION_ID" == ubuntu:24.04 ]]

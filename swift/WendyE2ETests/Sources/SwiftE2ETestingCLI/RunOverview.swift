@@ -9,14 +9,18 @@ struct E2ERunOverview: Codable, Sendable {
     var generatedAt: String
     var summary: E2ERunOverviewSummary
     var targets: [E2ERunOverviewTarget]
+    var nativeIssueAttempts: [NativeIssueAttempt]? = nil
     var noteworthy: E2ERunOverviewNoteworthy
 }
 
 struct E2ERunOverviewSummary: Codable, Sendable {
     var tests: Int
+    var knownIssues: Int? = nil
+    var unexpectedPasses: Int? = nil
     var testTargets: Int
     var attemptResults: Int
     var commands: Int
+    var knownIssueTests: Int? = nil
     var passed: Int
     var flaked: Int
     var failed: Int
@@ -29,6 +33,7 @@ struct E2ERunOverviewTarget: Codable, Sendable {
     var outcome: E2ERunOverviewOutcome
     var attempts: Int
     var tests: Int
+    var knownIssueTests: Int? = nil
     var passed: Int
     var flaked: Int
     var failed: Int
@@ -62,9 +67,13 @@ struct E2ERunOverviewIssueAttempt: Codable, Sendable {
     var durationSeconds: Double?
     var detail: String?
     var artifacts: E2ERunOverviewArtifacts
+    var unexpectedPasses: Int? = nil
+
+    var isFailure: Bool { status == .failed || status == .unexpectedPass }
 }
 
 enum E2ERunOverviewOutcome: String, Codable, Sendable {
+    case knownIssue = "KNOWN_ISSUE"
     case passed = "PASSED"
     case flaked = "FLAKED"
     case failed = "FAILED"
@@ -73,6 +82,8 @@ enum E2ERunOverviewOutcome: String, Codable, Sendable {
 }
 
 enum E2ERunOverviewStatus: String, Codable, Sendable {
+    case unexpectedPass = "UNEXPECTED_PASS"
+    case knownIssue = "KNOWN_ISSUE"
     case passed = "PASSED"
     case failed = "FAILED"
     case skipped = "SKIPPED"
@@ -115,6 +126,7 @@ func runOverviewURL(in runURL: URL) -> URL {
 }
 
 private struct OverviewOutcomeCounts {
+    var knownIssueTests = 0
     var passed = 0
     var flaked = 0
     var failed = 0
@@ -123,6 +135,8 @@ private struct OverviewOutcomeCounts {
 
     mutating func add(_ outcome: E2ERunOverviewOutcome) {
         switch outcome {
+        case .knownIssue:
+            knownIssueTests += 1
         case .passed:
             passed += 1
         case .flaked:
@@ -164,7 +178,7 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
             for url in targetRows.compactMap(\.observationURL) {
                 commandCount += try overviewCommandCount(attemptURL: url)
             }
-            let outcome = overviewOutcome(for: attempts.map(\.status))
+            let outcome = overviewOutcome(for: attempts)
             testTargetCount += 1
             summaryCounts.add(outcome)
             var targetAccumulator = targetAccumulators[
@@ -173,7 +187,7 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
             ]
             targetAccumulator.attempts.formUnion(attempts.map(\.attempt))
             failedAttemptsByTarget[targetName, default: []].formUnion(
-                attempts.filter { $0.status == .failed }.map(\.attempt)
+                attempts.filter { $0.isFailure }.map(\.attempt)
             )
             targetAccumulator.tests += 1
             targetAccumulator.counts.add(outcome)
@@ -194,7 +208,7 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
                 flakes.append(issue)
             case .unknown:
                 unknowns.append(issue)
-            case .passed, .skipped:
+            case .passed, .skipped, .knownIssue:
                 break
             }
         }
@@ -232,6 +246,7 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
             outcome: overviewTargetOutcome(for: accumulator.counts),
             attempts: accumulator.attempts.count,
             tests: accumulator.tests,
+            knownIssueTests: accumulator.counts.knownIssueTests,
             passed: accumulator.counts.passed,
             flaked: accumulator.counts.flaked,
             failed: accumulator.counts.failed,
@@ -240,14 +255,19 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
         )
     }.sorted { $0.name < $1.name }
 
+    let nativeAttempts = try NativeIssueAttempt.load(run: runURL)
+    let rows = nativeAttempts.flatMap(\.cases)
     return E2ERunOverview(
         schema: e2eRunOverviewSchemaID,
         generatedAt: ISO8601DateFormatter().string(from: Date()),
         summary: E2ERunOverviewSummary(
             tests: tests.count,
+            knownIssues: rows.reduce(0) { $0 + $1.knownIssues },
+            unexpectedPasses: rows.reduce(0) { $0 + $1.unexpectedPasses },
             testTargets: testTargetCount,
             attemptResults: attemptResultCount,
             commands: commandCount,
+            knownIssueTests: summaryCounts.knownIssueTests,
             passed: summaryCounts.passed,
             flaked: summaryCounts.flaked,
             failed: summaryCounts.failed,
@@ -255,6 +275,7 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
             unknown: summaryCounts.unknown
         ),
         targets: targets,
+        nativeIssueAttempts: nativeAttempts,
         noteworthy: E2ERunOverviewNoteworthy(
             deterministicFailures: deterministicFailures.sorted(by: overviewIssueSort),
             flakes: flakes.sorted(by: overviewIssueSort),
@@ -270,14 +291,24 @@ private func overviewCommandCount(attemptURL: URL) throws -> Int {
     return text.components(separatedBy: "\n## Command").count - 1
 }
 
-func overviewOutcome(for statuses: [E2ERunOverviewStatus]) -> E2ERunOverviewOutcome {
+func overviewOutcome(for attempts: [E2ERunOverviewIssueAttempt]) -> E2ERunOverviewOutcome {
+    let statuses = attempts.map(\.status)
     guard !statuses.isEmpty else { return .unknown }
 
+    if attempts.contains(where: { ($0.unexpectedPasses ?? 0) > 0 || $0.status == .unexpectedPass })
+    {
+        return .failed
+    }
     let passed = statuses.contains(.passed)
     let failed = statuses.contains(.failed)
     let skipped = statuses.contains(.skipped)
     let unknown = statuses.contains(.unknown)
 
+    if statuses.contains(.knownIssue) {
+        if failed { return .failed }
+        if unknown { return .unknown }
+        return .knownIssue
+    }
     if skipped && !passed && !failed && !unknown {
         return .skipped
     }
@@ -297,6 +328,7 @@ private func overviewTargetOutcome(for counts: OverviewOutcomeCounts) -> E2ERunO
     if counts.failed > 0 { return .failed }
     if counts.unknown > 0 { return .unknown }
     if counts.flaked > 0 { return .flaked }
+    if counts.knownIssueTests > 0 { return .knownIssue }
     if counts.passed > 0 { return .passed }
     if counts.skipped > 0 { return .skipped }
     return .unknown

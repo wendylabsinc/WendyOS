@@ -20,11 +20,12 @@ import (
 
 // openStream starts a real gRPC server with one never-ending server stream
 // open on it: a health Watch, which, like a followed log, only ends when its
-// client goes away. It returns the server and the client's stream errors.
-func openStream(t *testing.T) (*grpc.Server, <-chan error) {
+// client goes away. It returns the server, the client connection and the
+// client's stream errors.
+func openStream(t *testing.T, opts ...grpc.ServerOption) (*grpc.Server, *grpc.ClientConn, <-chan error) {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(opts...)
 	healthpb.RegisterHealthServer(srv, health.NewServer())
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
@@ -52,13 +53,13 @@ func openStream(t *testing.T) (*grpc.Server, <-chan error) {
 			}
 		}
 	}()
-	return srv, streamErr
+	return srv, conn, streamErr
 }
 
 func TestGracefulStopAloneHangsOnAnOpenStream(t *testing.T) {
 	// The bug this shutdown fixes: a connected client kept the agent alive
 	// until systemd killed it 90 s later.
-	srv, _ := openStream(t)
+	srv, _, _ := openStream(t)
 	done := make(chan struct{})
 	go func() {
 		srv.GracefulStop()
@@ -74,7 +75,7 @@ func TestGracefulStopAloneHangsOnAnOpenStream(t *testing.T) {
 }
 
 func TestStopGRPCServerCancelsStreamsThatNeverEnd(t *testing.T) {
-	srv, streamErr := openStream(t)
+	srv, _, streamErr := openStream(t)
 
 	start := time.Now()
 	if stopGRPCServer(srv, 100*time.Millisecond) {
@@ -90,6 +91,29 @@ func TestStopGRPCServerCancelsStreamsThatNeverEnd(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("the open stream was never cancelled")
+	}
+}
+
+func TestStopGRPCServerAnswersTheCallThatAskedForIt(t *testing.T) {
+	// Enrollment stops the plaintext server from inside the RPC that enrolled
+	// the device. That call must still get its answer, and the streams opened
+	// before it must not outlive the drain.
+	const drain = time.Second
+	var srv *grpc.Server
+	srv, conn, streamErr := openStream(t, grpc.UnaryInterceptor(
+		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			go stopGRPCServer(srv, drain)
+			time.Sleep(50 * time.Millisecond) // still in flight once the stop is under way
+			return handler(ctx, req)
+		}))
+
+	if _, err := healthpb.NewHealthClient(conn).Check(context.Background(), &healthpb.HealthCheckRequest{}); err != nil {
+		t.Errorf("the call that stopped the server got no answer: %v", err)
+	}
+	select {
+	case <-streamErr:
+	case <-time.After(drain + 2*time.Second):
+		t.Error("the open stream outlived the drain")
 	}
 }
 
