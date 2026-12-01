@@ -36,7 +36,7 @@ def protocol_session(builder=None, trace=None):
     if builder:
         env.update(WENDY_BUILDX_BUILDER=builder, DOCKER_HOST='unix:///var/run/docker.sock')
     child = subprocess.Popen(['wendy', 'mcp', 'serve', '--tool-groups', 'core,setup,observability'],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True)
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     request_id = 0
     list_changes = 0
 
@@ -46,33 +46,57 @@ def protocol_session(builder=None, trace=None):
 
     def send(message):
         frame = {'jsonrpc': '2.0', **message}
-        record('send', frame)
-        child.stdin.write(json.dumps(frame) + '\n')
+        child.stdin.write((json.dumps(frame) + '\n').encode())
         child.stdin.flush()
+        record('send', frame)
 
-    def replies():
+    def pending_output():
+        # peek sees both Python read-ahead and the pipe. A blocking peek would
+        # wait for future traffic when the server is idle.
+        fd = child.stdout.fileno()
+        os.set_blocking(fd, False)
+        try:
+            return bool(child.stdout.peek(1))
+        finally:
+            os.set_blocking(fd, True)
+
+    def replies(pending_only=False):
         # Tool envelopes include a JSON text fallback alongside the structured result.
-        while line := child.stdout.readline(2 * 1024 * 1024):
-            if not line.endswith('\n'):
+        while not pending_only or pending_output():
+            line = child.stdout.readline(2 * 1024 * 1024)
+            if not line:
+                return
+            if not line.endswith(b'\n'):
                 raise ValueError('incomplete or oversized MCP stdout frame')
-            frame = json.loads(line)
+            frame = json.loads(line.decode('utf-8'))
             record('receive', frame)
             yield frame
 
     def notification(reply):
-        return (reply.get('jsonrpc') == '2.0' and 'id' not in reply
-                and isinstance(reply.get('method'), str)
-                and 'error' not in reply and 'result' not in reply)
+        nonlocal list_changes
+        if (reply.get('jsonrpc') != '2.0' or 'id' in reply or not isinstance(reply.get('method'), str)
+                or 'error' in reply or 'result' in reply):
+            return False
+        if reply['method'] == 'notifications/tools/list_changed':
+            list_changes += 1
+        return True
+
+    def changes():
+        # Finish even a partially queued frame before taking the watermark.
+        # An incomplete frame or continuous unsolicited stream fails boundedly.
+        with deadline(5, 'draining queued MCP notifications'):
+            for reply in replies(pending_only=True):
+                if not notification(reply):
+                    raise ValueError(f'unexpected response between requests: {reply}')
+        return list_changes
 
     def request(method, params, timeout=30, *, error_code=None):
-        nonlocal request_id, list_changes
+        nonlocal request_id
         request_id += 1
         with deadline(timeout, f'{method} {params} (id {request_id})'):
             send({'id': request_id, 'method': method, 'params': params})
             for reply in replies():
                 if notification(reply):
-                    if reply['method'] == 'notifications/tools/list_changed':
-                        list_changes += 1
                     continue
                 if (reply.get('jsonrpc') != '2.0' or type(reply.get('id')) is not int or reply['id'] != request_id):
                     raise ValueError(f'unexpected response to {method} (id {request_id}): {reply}')
@@ -87,15 +111,15 @@ def protocol_session(builder=None, trace=None):
                 return reply['result']
             raise EOFError(f'MCP server closed stdout during {method} (id {request_id})')
 
-    def call(name, arguments=None, *, error=None, timeout=30):
+    def call(name, arguments=None, *, error=None, timeout=30, mark_changes=False):
+        before = changes() if mark_changes else None
         result = request('tools/call', {'name': name, 'arguments': arguments or {}}, timeout)
         if result.get('isError', False) != (error is not None):
             raise ValueError(f'{name}: {result}')
         if error is not None and result.get('structuredContent', {}).get('error_code') != error:
             raise ValueError(f'{name}: expected {error}, got {result}')
-        if 'structuredContent' in result:
-            return result['structuredContent']
-        return result['content'][0]['text']
+        value = result['structuredContent'] if 'structuredContent' in result else result['content'][0]['text']
+        return (value, before) if mark_changes else value
 
     try:
         init = request('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
@@ -103,7 +127,7 @@ def protocol_session(builder=None, trace=None):
         if init['protocolVersion'] != '2025-06-18' or init['serverInfo']['name'] != 'wendy':
             raise ValueError(f'unexpected initialize result: {init}')
         send({'method': 'notifications/initialized'})
-        yield call, request, lambda: list_changes, init
+        yield call, request, changes, init
         with deadline(8, 'shutdown after stdin EOF'):
             child.stdin.close()
             for reply in replies():

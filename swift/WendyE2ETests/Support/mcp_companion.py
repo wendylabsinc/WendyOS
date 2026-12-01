@@ -132,34 +132,35 @@ def journey(device, peer, peer_port, app, trace_path):
             assert len(peers) == 1 or peers[-1]['requests'] > peers[-2]['requests'], peers
 
         def connect():
-            assert call('device_connect', {'device': device}) == 'connected to ' + device
+            result, before = call('device_connect', {'device': device}, mark_changes=True)
+            assert result == 'connected to ' + device, result
             status = call('wendy_status')
             assert status['command_target']['device'] == device and status['auth'] == 'logged_out', status
-            return call('device_info')
+            return call('device_info'), before
 
         def deploy(name, wait):
             args = {'project_path': name, 'build_type': 'docker', 'wait_ready': wait, 'timeout_seconds': 240}
             if wait:
                 args['readiness_timeout_seconds'] = 30
-            receipt = call('run', args, timeout=260)
+            receipt, before = call('run', args, timeout=260, mark_changes=True)
             assert receipt['app'] == name and receipt['target']['device'] == device, receipt
             assert receipt['target']['transport'] == 'direct', receipt
             if wait:
                 assert receipt['status'] == 'ready' and receipt['readiness'] == 'passed', receipt
             else:
                 assert receipt['status'] in ('started', 'running') and receipt['readiness'] == 'not_checked', receipt
+            return before
 
         def app_call(name, args=None):
             value = call(name, args)
             return json.loads(value) if isinstance(value, str) else value
 
         assert init['capabilities']['tools']['listChanged'] is True, init
-        first = connect()
+        first, _ = connect()
         deploy(peer, True)
         observe_peer()
         _, baseline = descriptors(request, changes, prefix, False)
-        start = changes()
-        deploy(app, False)
+        start = deploy(app, False)
         tools, _ = descriptors(request, changes, prefix, True, start, baseline)
         check_schema(tools, prefix)
         identity = observed('published_task', task_and_listener(app))
@@ -171,13 +172,12 @@ def journey(device, peer, peer_port, app, trace_path):
         assert direct['message'] == nonce and direct['ready'] is True, direct
         observe_peer()
 
-        start = changes()
-        assert call('device_disconnect') == 'disconnected'
+        result, start = call('device_disconnect', mark_changes=True)
+        assert result == 'disconnected', result
         descriptors(request, changes, prefix, False, start, baseline)
         disconnected = observed('disconnected', direct_status(app))
         assert disconnected['message'] == nonce and disconnected['ready'] is True, disconnected
-        start = changes()
-        second = connect()
+        second, start = connect()
         assert descriptors(request, changes, prefix, True, start, baseline)[0] == tools
         assert observed('reconnected_task', task_and_listener(app)) == identity, identity
         after = app_call(read)
@@ -185,9 +185,9 @@ def journey(device, peer, peer_port, app, trace_path):
         assert after['uptime_seconds'] >= initial['uptime_seconds'], (after, initial)
         observe_peer()
 
-        start = changes()
-        assert call('container_delete', {'app_name': app, 'delete_image': False,
-                                         'delete_volumes': False}) == f'container {app} deleted'
+        result, start = call('container_delete', {'app_name': app, 'delete_image': False,
+                                                  'delete_volumes': False}, mark_changes=True)
+        assert result == f'container {app} deleted', result
         descriptors(request, changes, prefix, False, start, baseline)
         stale = request('tools/call', {'name': read, 'arguments': {}}, error_code=-32602)
         assert read in stale['message'] and 'not found' in stale['message'], stale
