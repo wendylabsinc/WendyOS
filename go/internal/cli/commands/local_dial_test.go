@@ -244,6 +244,10 @@ func TestLadderOpenDeviceUsesPlaintext(t *testing.T) {
 	if conn.IsMTLS {
 		t.Fatal("want plaintext for an Open device")
 	}
+	// Nothing authenticated it, signed out as much as signed in.
+	if !conn.UnverifiedPlaintext() {
+		t.Fatal("a signed-out plaintext connection is not marked unverified")
+	}
 	if store, _ := openLocalPinStoreFn(); store.Has(devicepin.LocalPinKey("box")) {
 		t.Fatal("an Open device's name was pinned")
 	}

@@ -58,10 +58,11 @@ var errUnverifiedWiFiDeclined = fmt.Errorf("%w: Wi-Fi credentials not sent", Err
 // prompt, which only receives its connection.
 type wifiCredentialTargetKey struct{}
 
-// confirmUnverifiedWiFiCredentials asks before Wi-Fi credentials go to a setup
-// device that only self-reported NotProvisioned. The connection is plaintext
-// and nothing authenticated the peer, so any host answering the selected name
-// would receive the password. Consent lasts for the selected target.
+// confirmUnverifiedWiFiCredentials asks before Wi-Fi credentials go to a
+// device over a plaintext connection that nothing authenticated: any host
+// answering the selected name would receive the password. It names the
+// commands that give the device an identity this computer can verify, which a
+// device on the network should get first. Consent lasts for the selected target.
 func confirmUnverifiedWiFiCredentials(target *SelectedDevice) error {
 	if target == nil || !(target.unverifiedSetup || target.Agent.UnverifiedPlaintext()) || target.unverifiedSetupAccepted {
 		return nil
@@ -75,10 +76,12 @@ func confirmUnverifiedWiFiCredentials(target *SelectedDevice) error {
 		name = target.Agent.DevicePinKey
 	}
 	if jsonOutput || !isInteractiveTerminal() {
-		return fmt.Errorf("%w: %q answered as an unenrolled device, but its identity cannot be verified and the password would be sent unencrypted; pass --allow-unverified-device to send it anyway", errUnverifiedWiFiCredentials, name)
+		return fmt.Errorf("%w: %q answered as an unenrolled device, but its identity cannot be verified and the password would be sent unencrypted; unless it is connected to this computer by USB, claim the device first with 'wendy device enroll' or 'wendy device access close', or pass --allow-unverified-device to send it anyway", errUnverifiedWiFiCredentials, name)
 	}
 	fmt.Fprintf(os.Stderr, "Device %q has no verified identity yet. Wi-Fi credentials are sent to it unencrypted,\n", name)
 	fmt.Fprintln(os.Stderr, "and any host answering that name on this network would receive them.")
+	fmt.Fprintln(os.Stderr, "Unless it is connected to this computer by USB, claim the device first with")
+	fmt.Fprintln(os.Stderr, "'wendy device enroll' or 'wendy device access close'.")
 	accepted, err := confirmUnverifiedWiFiFn()
 	if errors.Is(err, tui.ErrCancelled) {
 		return ErrUserCancelled
