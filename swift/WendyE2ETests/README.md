@@ -990,7 +990,9 @@ The operator also uses public app attach to read the image’s exact marker via
 its harmless `/app --marker` command; viewer attach is refused. A third version
 uses normal `wendy run --chunking force --no-restart` and that one-shot marker
 command, proving chunked delivery, actual output, stopped state and independently
-exported replacement bytes/digest. The base registry tier remains stopped-only.
+exported replacement bytes/digest. A fourth foreground operator `wendy run`
+forwards a benign stdin value, checks its stdout acknowledgment and running HTTP
+effect, then quits normally. The base registry tier remains stopped-only.
 This requires containerd's standard client FIFO directory `/run/containerd/fifo`
 to be provisioned for the ordinary Agent user in the disposable guest. The
 registry/chunk tier also needs an externally owned, writable private

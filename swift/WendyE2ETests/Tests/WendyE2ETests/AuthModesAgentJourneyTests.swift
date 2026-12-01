@@ -162,6 +162,8 @@ struct `'Auth Modes production Agent journey'` {
      payload, process-instance and backend-task assertions; viewer refusals preserve it.
      Operator app attach reads only its marker. A third image uses normal forced
      chunked delivery and a marker-only one-shot, with independent image proof.
+     A fourth foreground operator run forwards a benign stdin value, verifies
+     its stdout acknowledgment and independent HTTP effect, then quits normally.
      */
     @Test(
         .enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_REGISTRY"] == "true")

@@ -334,7 +334,8 @@
       "implementedIsolatedAgentAssertions": [
         "normal CLI owner deploy and operator update of a stopped scratch-image app via authenticated registry; independent owned-backend exports verify v1/v2 marker bytes and changed manifest digest; exact app removal preserves pre-existing image refs",
         "WENDY_E2E_AUTH_MODES_APP_LIFECYCLE=true adds real operator start/stop/restart for owner v1 and operator v2 images, independent HTTP payload and distinct instance tokens, actual backend task and RUNNING/STOPPED state, viewer start/stop refusals with unchanged running payload, and exact cleanup",
-        "optional existing runtime fixture: real operator app attach returns exact image marker bytes; positive chunking-force delivery of a third version runs the harmless marker-only command and stops, with independent exported image bytes/digest and final keyless control preservation"
+        "optional existing runtime fixture: real operator app attach returns exact image marker bytes; positive chunking-force delivery of a third version runs the harmless marker-only command and stops, with independent exported image bytes/digest and final keyless control preservation",
+        "optional existing runtime fixture: ordinary foreground operator wendy run forwards a benign stdin value through AttachContainer/StartContainerWithStdin; stdout acknowledgment, independent running HTTP value, backend RUNNING task and unchanged trusted roles precede normal quit, stopped state and exported fourth-image bytes/digest"
       ]
     },
     {

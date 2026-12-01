@@ -1350,9 +1350,69 @@ def registry_journey(root, agent_binary, cli_binary, receipt, fixture_path, agen
             with socket.socket() as probe:
                 probe.bind(("127.0.0.1", 0))
                 app_port = probe.getsockname()[1]
-            source.write_text('''package main
-import ("crypto/rand";"encoding/hex";"fmt";"net/http";"os")
-func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os.Args)==2&&os.Args[1]=="--marker"{fmt.Print(string(marker));return};token:=make([]byte,16);if _,err:=rand.Read(token);err!=nil{panic(err)};instance:=hex.EncodeToString(token);fmt.Printf("Auth Modes instance %s %s",instance,marker);http.HandleFunc("/",func(w http.ResponseWriter,r *http.Request){fmt.Fprintf(w,"%sinstance:%s\\n",marker,instance)});panic(http.ListenAndServe("127.0.0.1:PORT",nil))}
+            source.write_text(r'''package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"os"
+	"sync/atomic"
+	"time"
+)
+
+func main() {
+	marker, err := os.ReadFile("/marker")
+	if err != nil {
+		panic(err)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--marker" {
+		fmt.Print(string(marker))
+		return
+	}
+	token := make([]byte, 16)
+	if _, err := rand.Read(token); err != nil {
+		panic(err)
+	}
+	instance := hex.EncodeToString(token)
+	fmt.Printf("Auth Modes instance %s %s", instance, marker)
+	stdinMode := len(os.Args) == 2 && os.Args[1] == "--stdin-echo"
+	var input atomic.Value
+	input.Store("")
+	server := &http.Server{Addr: "127.0.0.1:PORT"}
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%sinstance:%s\n", marker, instance)
+		if stdinMode {
+			fmt.Fprintf(w, "input:%s\n", input.Load().(string))
+		}
+	})
+	if !stdinMode {
+		panic(server.ListenAndServe())
+	}
+	go func() {
+		if err := server.ListenAndServe(); err != http.ErrServerClosed {
+			panic(err)
+		}
+	}()
+	scanner := bufio.NewScanner(os.Stdin)
+	if !scanner.Scan() {
+		panic("expected ordinary stdin value")
+	}
+	input.Store(scanner.Text())
+	fmt.Printf("Auth Modes accepted input %s\n", scanner.Text())
+	if !scanner.Scan() || scanner.Text() != "quit" {
+		panic("expected ordinary quit")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		panic(err)
+	}
+	fmt.Println("Auth Modes stdin complete")
+}
 '''.replace("PORT", str(app_port)))
         else:
             source.write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("Auth Modes registry fixture")}\n')
@@ -1398,6 +1458,15 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
                                   "markerSHA256": hashlib.sha256(actual_marker).hexdigest(), "version": version}), flush=True)
             return descriptor["digest"]
 
+        def deployment(computer, directory, chunking, *mode):
+            environment = dict(computer.environment, PATH=str(docker_bin) + ":" + computer.environment["PATH"],
+                               DOCKER_HOST=docker_host, DOCKER_CONFIG=str(docker_config))
+            command = [str(cli_binary), "--json=false", "--device", agent.address,
+                       "run", "--prefix", str(directory), "--builder", "docker", "--build-type", "docker",
+                       "--dockerfile", "Dockerfile", "--no-restart", "--chunking", chunking,
+                       "--skip-cloud-registration", *mode]
+            return command, environment
+
         previous_digest = None
         deployments = [(owner, "1.0.0", "off"), (operator, "2.0.0", "off")]
         if lifecycle:
@@ -1409,13 +1478,8 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
             if lifecycle:
                 config["entitlements"] = [{"type": "network", "mode": "host"}]
             (project / "wendy.json").write_text(json.dumps(config))
-            environment = dict(computer.environment, PATH=str(docker_bin) + ":" + computer.environment["PATH"],
-                               DOCKER_HOST=docker_host, DOCKER_CONFIG=str(docker_config))
-            command = [str(cli_binary), "--json=false", "--device", agent.address,
-                       "run", "--prefix", str(project), "--builder", "docker", "--build-type", "docker",
-                       "--dockerfile", "Dockerfile", "--no-restart", "--chunking", chunking,
-                       "--skip-cloud-registration"]
-            command += ["--deploy"] if chunking == "off" else ["--user-args=--marker"]
+            mode = ["--deploy"] if chunking == "off" else ["--user-args=--marker"]
+            command, environment = deployment(computer, project, chunking, *mode)
             result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=90)
             require("PRIVATE KEY" not in result.stdout + result.stderr, "private key in deployment output")
             print(json.dumps({"deploymentVersion": version, "caller": computer.name, "exit": result.returncode,
@@ -1478,6 +1542,85 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
                     require(owner.call("device", "apps", "list")[0]["runningState"] == "STOPPED",
                             "operator stop did not persist stopped state")
                 print(json.dumps({"runningApp": app, "version": version, "distinctInstances": [x.decode() for x in instances]}), flush=True)
+        if lifecycle:
+            # A normal foreground run uses AttachContainer/StartContainerWithStdin,
+            # distinct from the existing device-attach exec assertion above.
+            control_version, control_marker = "4.0.0", b"Auth Modes 4.0.0\n"
+            (project / "marker").write_bytes(control_marker)
+            (project / "wendy.json").write_text(json.dumps({
+                "appId": app, "version": control_version, "platform": "linux",
+                "entitlements": [{"type": "network", "mode": "host"}],
+            }))
+            access(operator, "closed", "operator")
+            trusted_before_foreground = owner.call("device", "keys", "list")
+            value = "ordinary-input-" + hashlib.sha256(root.name.encode()).hexdigest()[:12]
+            command, environment = deployment(operator, project, "off", "--user-args=--stdin-echo")
+            output, errors = root / "foreground.stdout", root / "foreground.stderr"
+            forced = False
+            with output.open("w") as stdout, errors.open("w") as stderr:
+                process = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE,
+                                           stdout=stdout, stderr=stderr, text=True, start_new_session=True)
+                try:
+                    process.stdin.write(value + "\n")
+                    process.stdin.flush()
+                    deadline = time.monotonic() + 30
+                    while True:
+                        require(process.poll() is None, "foreground operator run ended before the app effect")
+                        require(time.monotonic() < deadline, "foreground app did not expose its stdin value")
+                        try:
+                            with urllib.request.urlopen(f"http://127.0.0.1:{app_port}/", timeout=1) as response:
+                                payload = response.read()
+                        except OSError:
+                            time.sleep(0.05)
+                            continue
+                        expected = re.escape(control_marker) + rb"instance:[0-9a-f]{32}\ninput:" + value.encode() + rb"\n"
+                        if re.fullmatch(expected, payload):
+                            break
+                        require(re.fullmatch(re.escape(control_marker) + rb"instance:[0-9a-f]{32}\ninput:\n", payload),
+                                "foreground HTTP response came from a different image or input")
+                        time.sleep(0.05)
+                    inventory = owner.call("device", "apps", "list")
+                    require(len(inventory) == 1 and inventory[0]["name"] == app
+                            and inventory[0]["version"] == control_version and inventory[0]["runningState"] == "RUNNING",
+                            "foreground HTTP effect has no matching running app")
+                    require(any(line.split()[0] == app and line.split()[-1] == "RUNNING"
+                                for line in backend("tasks", "list").splitlines()[1:]),
+                            "foreground app has no running backend task")
+                    require(owner.call("device", "keys", "list") == trusted_before_foreground,
+                            "ordinary foreground deployment changed trusted roles")
+                    process.stdin.write("quit\n")
+                    process.stdin.flush()
+                    process.stdin.close()
+                    process.wait(timeout=30)
+                finally:
+                    if process.poll() is None:
+                        forced = True
+                        os.killpg(process.pid, signal.SIGTERM)
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(process.pid, signal.SIGKILL)
+                            process.wait(timeout=5)
+                    stdout.flush()
+                    stderr.flush()
+                    text, diagnostic = output.read_text(), errors.read_text()
+                    require("PRIVATE KEY" not in text + diagnostic, "private key in foreground output")
+                    print(json.dumps({"foregroundCommand": command, "caller": operator.name,
+                                      "CLIProcessPID": process.pid, "exit": process.returncode,
+                                      "forcedCleanup": forced, "stdout": text, "stderr": diagnostic}), flush=True)
+            require(not forced and process.returncode == 0
+                    and "Auth Modes accepted input " + value in text and "Auth Modes stdin complete" in text
+                    and "stdin not attached" not in text + diagnostic,
+                    "normal foreground stdin/stdout contract did not complete")
+            inventory = owner.call("device", "apps", "list")
+            require(len(inventory) == 1 and inventory[0]["runningState"] == "STOPPED",
+                    "foreground app did not stop after its normal quit")
+            digest = inspect_image(app, control_version, control_marker)
+            require(digest != previous_digest, "foreground deployment retained the old image")
+            previous_digest = digest
+            print(json.dumps({"foregroundApp": app, "version": control_version,
+                              "stdinValue": value, "observedHTTP": payload.decode(),
+                              "completedNormally": True}), flush=True)
         stranger = Computer(root, "keyless-computer", cli_binary, agent.address)
         trusted_before = owner.call("device", "keys", "list")
         owner.call("device", "access", "keyless", "on")
@@ -1492,13 +1635,8 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
         marker = b"Auth Modes keyless-1.0.0\n"
         (keyless_project / "marker").write_bytes(marker)
         (keyless_project / "wendy.json").write_text(json.dumps({"appId": keyless_app, "version": "1.0.0", "platform": "linux"}))
-        environment = dict(stranger.environment, PATH=str(docker_bin) + ":" + stranger.environment["PATH"],
-                           DOCKER_HOST=docker_host, DOCKER_CONFIG=str(docker_config))
-        result = subprocess.run([str(cli_binary), "--json=false", "--device", agent.address,
-                                 "run", "--prefix", str(keyless_project), "--builder", "docker",
-                                 "--build-type", "docker", "--dockerfile", "Dockerfile", "--no-restart",
-                                 "--chunking", "off", "--skip-cloud-registration", "--deploy"],
-                                env=environment, text=True, capture_output=True, timeout=90)
+        command, environment = deployment(stranger, keyless_project, "off", "--deploy")
+        result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=90)
         require("PRIVATE KEY" not in result.stdout + result.stderr, "private key in keyless output")
         print(json.dumps({"keylessDeployment": keyless_app, "exit": result.returncode,
                           "stdout": result.stdout, "stderr": result.stderr}), flush=True)
@@ -1525,7 +1663,7 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
         access(owner, "open")
         require(not (agent.config / "trusted-keys.json").exists(), "registry fixture did not restore Open")
         print("Production CLI registry deploy/update and exact app removal verified; "
-              + ("ordinary start/stop/restart, app attach and chunked delivery verified" if lifecycle else "no app was started"), flush=True)
+              + ("ordinary start/stop/restart, app attach, foreground stdin and chunked delivery verified" if lifecycle else "no app was started"), flush=True)
     finally:
         try:
             # Both exact app names were absent initially; clean partial imports
