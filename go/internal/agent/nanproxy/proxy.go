@@ -9,8 +9,8 @@
 package nanproxy
 
 import (
+	"bytes"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -40,8 +40,8 @@ type Config struct {
 }
 
 // maxClients bounds the reply sockets one app can have open through the proxy;
-// each costs the agent a socket and a goroutine. The least recently used one
-// is dropped to admit another.
+// each costs the agent two descriptors and a goroutine. The least recently
+// used one is dropped to admit another.
 const maxClients = 16
 
 // replyTimeout bounds a send to an app that is not reading its socket.
@@ -57,6 +57,10 @@ type Proxy struct {
 	mu      sync.Mutex
 	clients map[string]*relay // by the path the app bound
 	nextID  int
+	// handles are the discovery handles this app's own publish and subscribe
+	// calls were given. wpa_supplicant lets any client cancel, update or send
+	// as any handle, and the mesh's are on the same interface.
+	handles map[string]bool
 }
 
 // relay is the proxy's own connection to wpa_supplicant on behalf of one of the
@@ -64,6 +68,9 @@ type Proxy struct {
 // whoever sent the command, so each app socket needs its own.
 type relay struct {
 	upstream *net.UnixConn
+	address  string // the app's socket, pinned; see pinSocket
+	unpin    func()
+	pending  []string // commands awaiting their reply, oldest first
 	used     time.Time
 }
 
@@ -80,7 +87,7 @@ func Start(cfg Config) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{cfg: cfg, conn: conn, clients: make(map[string]*relay)}
+	p := &Proxy{cfg: cfg, conn: conn, clients: make(map[string]*relay), handles: make(map[string]bool)}
 	go p.serve()
 	return p, nil
 }
@@ -109,16 +116,17 @@ func (p *Proxy) serve() {
 		if from == nil || !p.ownsClient(from.Name) {
 			continue
 		}
-		command := string(buf[:n])
-		if reason := refusal(command, p.cfg.NDI); reason != "" {
-			p.cfg.Logger.Debug("nan: refused an app's control command", zap.String("ndi", p.cfg.NDI), zap.String("reason", reason))
-			_ = p.reply(from.Name, []byte("FAIL\n"))
-			continue
+		verb, reason := p.check(string(buf[:n]))
+		if reason == "" {
+			if err := p.forward(from.Name, verb, buf[:n]); err == nil {
+				continue
+			} else {
+				reason = err.Error()
+			}
 		}
-		if err := p.forward(from.Name, buf[:n]); err != nil {
-			p.cfg.Logger.Debug("nan: could not relay an app's control command", zap.String("ndi", p.cfg.NDI), zap.Error(err))
-			_ = p.reply(from.Name, []byte("FAIL\n"))
-		}
+		p.cfg.Logger.Debug("nan: an app's control command was not passed on",
+			zap.String("ndi", p.cfg.NDI), zap.String("command", verb), zap.String("reason", reason))
+		p.refuse(from.Name)
 	}
 }
 
@@ -131,8 +139,12 @@ func (p *Proxy) ownsClient(path string) bool {
 
 // sessionCommands are the commands an app needs for its own discovery,
 // follow-up messages and data paths, plus what a control-interface client
-// sends to keep its connection: everything else on the socket belongs to the
+// sends to keep its connection. Everything else on the socket belongs to the
 // daemon or to the radio as a whole.
+//
+// NAN_SCHED_CONFIG_MAP is the exception that is radio-wide: a data path needs
+// a schedule, and on a device where Wendy Net is not using Wi-Fi Aware nothing
+// else sets one.
 var sessionCommands = map[string]bool{
 	"PING": true, "ATTACH": true, "DETACH": true, "LEVEL": true,
 	"NAN_STATUS": true, "NAN_PEER_INFO": true,
@@ -142,62 +154,87 @@ var sessionCommands = map[string]bool{
 	"NAN_NDP_REQUEST":      true, "NAN_NDP_RESPONSE": true, "NAN_NDP_TERMINATE": true,
 }
 
-// refusal returns why command may not be passed on, or "" when it may.
-func refusal(command, ndi string) string {
-	// wpa_supplicant reads a command up to its first NUL. Refusing these means
-	// what is checked here is exactly what it will parse.
-	if strings.ContainsAny(command, "\x00\r\n") {
-		return "control characters in command"
+// handleParameter names the parameter that carries a discovery handle, for the
+// commands that act on one.
+var handleParameter = map[string]string{
+	"NAN_UPDATE_PUBLISH":   "publish_id",
+	"NAN_CANCEL_PUBLISH":   "publish_id",
+	"NAN_CANCEL_SUBSCRIBE": "subscribe_id",
+	"NAN_TRANSMIT":         "handle",
+	"NAN_NDP_REQUEST":      "handle",
+	"NAN_NDP_RESPONSE":     "handle",
+}
+
+// check returns the command's verb and why it may not be passed on, or "" when
+// it may.
+func (p *Proxy) check(command string) (verb, reason string) {
+	// One reading only: words separated by single spaces, nothing after a
+	// NUL. Then what is checked here is what wpa_supplicant parses, however
+	// it treats the spacing this refuses.
+	words := strings.Fields(command)
+	if len(words) == 0 || strings.ContainsRune(command, 0) || strings.Join(words, " ") != command {
+		return "", "not a single-spaced command"
 	}
-	verb, arguments, _ := strings.Cut(command, " ")
+	verb = words[0]
 	if !sessionCommands[verb] {
-		return "not a session command"
+		return verb, "not a session command"
 	}
+	parameters := make(map[string]string)
+	for _, word := range words[1:] {
+		key, value, ok := strings.Cut(word, "=")
+		if !ok {
+			continue
+		}
+		if _, repeated := parameters[key]; repeated {
+			return verb, "repeated parameter " + key
+		}
+		parameters[key] = value
+	}
+
+	// Rejecting a data path names neither a handle nor an interface.
+	rejects := verb == "NAN_NDP_RESPONSE" && len(words) > 1 && words[1] == "reject"
+
 	// A data path is set up on a named interface. It must be the app's own:
 	// the mesh and other apps have theirs on the same radio.
-	named := false
-	for _, argument := range strings.Fields(arguments) {
-		if value, ok := strings.CutPrefix(argument, "ndi="); ok {
-			if value != ndi {
-				return "data interface is not this app's"
-			}
-			named = true
+	ndi, named := parameters["ndi"]
+	opensDataPath := verb == "NAN_NDP_REQUEST" || (verb == "NAN_NDP_RESPONSE" && !rejects)
+	if (named && ndi != p.cfg.NDI) || (opensDataPath && !named) {
+		return verb, "data interface is not this app's"
+	}
+
+	if parameter, acts := handleParameter[verb]; acts && !rejects {
+		p.mu.Lock()
+		owned := p.handles[parameters[parameter]]
+		p.mu.Unlock()
+		if !owned {
+			return verb, "discovery handle is not this app's"
 		}
 	}
-	opensDataPath := verb == "NAN_NDP_REQUEST" || (verb == "NAN_NDP_RESPONSE" && strings.HasPrefix(arguments, "accept"))
-	if opensDataPath && !named {
-		return "data path names no interface"
-	}
-	return ""
+	return verb, ""
 }
 
 // forward sends command to wpa_supplicant from the relay that belongs to
 // client, starting one when this is the client's first command.
-func (p *Proxy) forward(client string, command []byte) error {
+func (p *Proxy) forward(client, verb string, command []byte) error {
 	p.mu.Lock()
 	r := p.clients[client]
 	if r == nil {
-		if len(p.clients) >= maxClients {
-			oldest := ""
-			for name, c := range p.clients {
-				if oldest == "" || c.used.Before(p.clients[oldest].used) {
-					oldest = name
-				}
-			}
-			p.dropLocked(oldest)
-		}
-		p.nextID++
-		local := &net.UnixAddr{Name: filepath.Join(p.cfg.UpstreamDir, strconv.Itoa(p.nextID)), Net: "unixgram"}
-		upstream, err := net.DialUnix("unixgram", local, &net.UnixAddr{Name: p.cfg.Upstream, Net: "unixgram"})
-		if err != nil {
+		var err error
+		if r, err = p.startRelayLocked(client); err != nil {
 			p.mu.Unlock()
 			return err
 		}
-		r = &relay{upstream: upstream}
-		p.clients[client] = r
-		go p.relayReplies(client, r)
 	}
 	r.used = time.Now()
+	r.pending = append(r.pending, verb)
+	if verb == "NAN_CANCEL_PUBLISH" || verb == "NAN_CANCEL_SUBSCRIBE" {
+		// wpa_supplicant may give the number to someone else next.
+		for _, word := range strings.Fields(string(command))[1:] {
+			if _, handle, ok := strings.Cut(word, "_id="); ok {
+				delete(p.handles, handle)
+			}
+		}
+	}
 	p.mu.Unlock()
 
 	_, err := r.upstream.Write(command)
@@ -205,6 +242,33 @@ func (p *Proxy) forward(client string, command []byte) error {
 		p.drop(client, r)
 	}
 	return err
+}
+
+func (p *Proxy) startRelayLocked(client string) (*relay, error) {
+	if len(p.clients) >= maxClients {
+		oldest := ""
+		for name, c := range p.clients {
+			if oldest == "" || c.used.Before(p.clients[oldest].used) {
+				oldest = name
+			}
+		}
+		p.dropLocked(oldest)
+	}
+	address, unpin, err := pinSocket(client)
+	if err != nil {
+		return nil, err
+	}
+	p.nextID++
+	local := &net.UnixAddr{Name: filepath.Join(p.cfg.UpstreamDir, strconv.Itoa(p.nextID)), Net: "unixgram"}
+	upstream, err := net.DialUnix("unixgram", local, &net.UnixAddr{Name: p.cfg.Upstream, Net: "unixgram"})
+	if err != nil {
+		unpin()
+		return nil, err
+	}
+	r := &relay{upstream: upstream, address: address, unpin: unpin}
+	p.clients[client] = r
+	go p.relayReplies(client, r)
+	return r, nil
 }
 
 // relayReplies passes everything wpa_supplicant sends this relay, replies and
@@ -216,30 +280,52 @@ func (p *Proxy) relayReplies(client string, r *relay) {
 		if err != nil {
 			return // dropped, or the proxy closed
 		}
-		if err := p.reply(client, buf[:n]); err != nil {
+		// An event starts with its priority, "<3>"; anything else answers the
+		// oldest command still waiting on this socket.
+		if !bytes.HasPrefix(buf[:n], []byte("<")) {
+			p.noteReply(r, string(buf[:n]))
+		}
+		if err := p.send(r.address, buf[:n]); err != nil {
 			p.drop(client, r)
 			return
 		}
 	}
 }
 
-// reply sends data to the socket the app bound at client.
-func (p *Proxy) reply(client string, data []byte) error {
-	// The app can replace its socket with a symlink to another datagram
-	// socket on the host, so that what wpa_supplicant says is delivered there.
-	// ponytail: a check then a send, so a swap between the two still wins
-	// once. Pin the socket with an O_PATH descriptor if that ever matters.
-	info, err := os.Lstat(client)
+// noteReply records the handle a publish or subscribe was given.
+func (p *Proxy) noteReply(r *relay, reply string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(r.pending) == 0 {
+		return
+	}
+	verb := r.pending[0]
+	r.pending = r.pending[1:]
+	if verb != "NAN_PUBLISH" && verb != "NAN_SUBSCRIBE" {
+		return
+	}
+	handle := strings.TrimSpace(reply)
+	if id, err := strconv.ParseUint(handle, 10, 32); err == nil && id > 0 {
+		p.handles[handle] = true
+	}
+}
+
+// refuse answers a command that was not passed on, as wpa_supplicant answers
+// one it rejects.
+func (p *Proxy) refuse(client string) {
+	address, unpin, err := pinSocket(client)
 	if err != nil {
-		return err
+		return
 	}
-	if info.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("%s is not a socket", client)
-	}
+	defer unpin()
+	_ = p.send(address, []byte("FAIL\n"))
+}
+
+func (p *Proxy) send(address string, data []byte) error {
 	p.replyMu.Lock()
 	defer p.replyMu.Unlock()
 	_ = p.conn.SetWriteDeadline(time.Now().Add(replyTimeout))
-	_, err = p.conn.WriteToUnix(data, &net.UnixAddr{Name: client, Net: "unixgram"})
+	_, err := p.conn.WriteToUnix(data, &net.UnixAddr{Name: address, Net: "unixgram"})
 	return err
 }
 
@@ -260,4 +346,5 @@ func (p *Proxy) dropLocked(client string) {
 	local := r.upstream.LocalAddr().String()
 	_ = r.upstream.Close()
 	_ = os.Remove(local)
+	r.unpin()
 }
