@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -98,15 +99,174 @@ struct `'wendy cloud device apps start'` {
     func `starts an application and streams output`() async throws {}
 
     /**
-     `--detach` starts the app and returns after start-up status is known
-     without streaming logs.
+     An explicitly selected Dev app stopped through Cloud starts again with
+     '--detach'. JSON acknowledges only that app and reports the documented
+     restart policy. Cloud and independently authenticated LAN inventory agree
+     on running, stopped and running states. The stopped endpoint refuses
+     connections; the restarted endpoint serves the original app/version from
+     a new process. An unrelated owned app keeps its process, inventory and
+     serving behavior throughout. Only exact owned apps are removed afterward.
+
+     Cloud RPCs use the Agent management channel with endpoint mTLS inside the
+     relay, not raw per-port app forwarding. HTTP observations use the separate
+     LAN session. A LAN fallback for a Cloud RPC fails the route assertion.
+     This checks the reported restart policy, not persistence across a reboot.
      */
     @Test(
-        .disabled(
-            "WDY-1952: detached startup needs seeded cloud tunnel and managed-agent application/container state."
+        .enabled(
+            if: httpAppTestsEnabled && CloudReferenceFixture.enabled
+                && ProcessInfo.processInfo.environment["WENDY_E2E_CLOUD_APP_LIFECYCLE"] == "true"
+        ),
+        .enabled(
+            if: CloudReferenceFixture.brokerHostSupported,
+            "Broker-only sandboxing requires a local macOS CLI; Linux must independently reach the relay"
         )
     )
-    func `starts detached when requested`() async throws {}
+    func `starts detached when requested`() async throws {
+        let target = try CloudReferenceFixture.target()
+        try #require(target.endpoint == "api.dev.wendy.sh:443")
+        try #require(target.tenant == "45daaa8d-c04a-44b7-929e-b70aa6c124b9")
+        try #require(target.asset == "b704d85a-fbf9-4ed2-ac9a-484c8d74de8b")
+        try #require(target.pkiName == target.asset && target.name == "kb-jetson-orin-nano-03-dev")
+        try #require(WendyE2EEnvironment.deviceAddress == "192.168.50.251")
+        for key in [
+            "WENDY_AGENT_SOCKET", "WENDY_CLOUD_INSECURE", "WENDY_BROKER_URL",
+            "WENDY_E2E_CLOUD_LAN_ROUTE",
+        ] {
+            try #require((ProcessInfo.processInfo.environment[key] ?? "").isEmpty, "Unset \(key)")
+        }
+        try await HTTPAppFixture.scenario().runWithCloudObserver { cli, observer in
+            var primaryError: (any Error)?
+            do {
+                try await CloudReferenceFixture.prepareLANObserver(
+                    observer,
+                    target: target,
+                    brokerOnly: CloudReferenceFixture.brokerOnly
+                )
+                // Fail the route precondition before deploying or changing any app.
+                _ = try await cloudInventory(observer, target: target)
+                try await HTTPAppFixture.withComposeApp(cli: cli) { other in
+                    try await HTTPAppFixture.withComposeApp(cli: cli) { app in
+                        let original = try await app.response(cli)
+                        let unrelated = try await other.response(cli)
+                        let before = try await app.inventory(cli)
+                        try #require(
+                            try await cloudInventory(observer, target: target)
+                                == before.sorted { $0.name < $1.name }
+                        )
+                        try app.requireState(before, "RUNNING", expectedVersion: nil)
+                        let stopped = try await cloudCommand(
+                            observer,
+                            ["apps", "stop", app.app],
+                            target: target
+                        )
+                        try #require(
+                            try JSONDecoder().decode(
+                                [String: String].self,
+                                from: Data(stopped.stdout.utf8)
+                            )
+                                == ["app": app.app, "action": "stop", "status": "stopped"]
+                        )
+                        let stoppedInventory = try await cloudInventory(observer, target: target)
+                        try app.requireState(stoppedInventory, "STOPPED", expectedVersion: nil)
+                        try #require(
+                            try await app.inventory(cli).sorted { $0.name < $1.name }
+                                == stoppedInventory
+                        )
+                        try #require(
+                            stoppedInventory.filter { $0.name != app.app }
+                                == before.filter { $0.name != app.app }.sorted { $0.name < $1.name }
+                        )
+                        let stoppedProbe = """
+                            import errno, socket
+                            with socket.socket() as probe:
+                                probe.settimeout(2)
+                                result = probe.connect_ex(('192.168.50.251', \(app.port)))
+                                if result != errno.ECONNREFUSED:
+                                    raise OSError(result, 'stopped endpoint must return ECONNREFUSED; observed ' + errno.errorcode.get(result, str(result)))
+                            """
+                        try await cli.sh(
+                            "python3 -I -c " + LocalCLIAssertions.quote(stoppedProbe)
+                        )
+                        let stillServing = try await other.response(cli, retryStartup: false)
+                        try #require(
+                            stillServing.instance == unrelated.instance
+                                && stillServing.version == unrelated.version
+                                && stillServing.requests > unrelated.requests
+                        )
+                        let started = try await cloudCommand(
+                            observer,
+                            ["apps", "start", app.app, "--detach"],
+                            target: target
+                        )
+                        try #require(
+                            try JSONDecoder().decode(
+                                [String: String].self,
+                                from: Data(started.stdout.utf8)
+                            )
+                                == [
+                                    "app": app.app, "action": "start", "status": "started",
+                                    "restartPolicy": "unless-stopped",
+                                ]
+                        )
+                        // Detached success does not promise readiness; bounded startup
+                        // polling is the existing fixture's documented behavior.
+                        let restarted = try await app.response(cli)
+                        try #require(UUID(uuidString: restarted.instance) != nil)
+                        try #require(restarted.instance != original.instance)
+                        let after = try await cloudInventory(observer, target: target)
+                        try app.requireState(after, "RUNNING", expectedVersion: nil)
+                        try #require(
+                            try await app.inventory(cli).sorted { $0.name < $1.name } == after
+                        )
+                        try #require(after == before.sorted { $0.name < $1.name })
+                        let otherAfter = try await other.response(cli, retryStartup: false)
+                        try #require(
+                            otherAfter.instance == unrelated.instance
+                                && otherAfter.version == unrelated.version
+                                && otherAfter.requests > stillServing.requests
+                        )
+                    }
+                }
+            } catch { primaryError = error }
+            do { try await CloudReferenceFixture.preserved(observer) } catch {
+                Issue.record("Cloud lifecycle fixture preservation failed: \(error)")
+                primaryError = primaryError ?? error
+            }
+            if let primaryError { throw primaryError }
+        }
+    }
+
+    private func cloudCommand(
+        _ observer: WendyE2ESession,
+        _ arguments: [String],
+        target: CloudReferenceFixture.Target
+    ) async throws -> WendyE2EShellResult {
+        let result = try await LocalCLIAssertions.run(
+            observer,
+            ["cloud", "device"] + arguments + target.flags,
+            exit: 0,
+            brokerOnly: CloudReferenceFixture.brokerOnly
+        )
+        try #require(
+            CloudReferenceFixture.brokerReadSucceeded(
+                success: result.status.isSuccess,
+                stderr: result.normalizedStderr,
+                deviceName: target.name
+            ),
+            "Require only the selected Dev target's Cloud tunnel notice; LAN fallback is not Cloud execution"
+        )
+        return result
+    }
+
+    private func cloudInventory(
+        _ observer: WendyE2ESession,
+        target: CloudReferenceFixture.Target
+    ) async throws -> [HTTPAppFixture.App] {
+        let result = try await cloudCommand(observer, ["apps", "list"], target: target)
+        return try JSONDecoder().decode([HTTPAppFixture.App].self, from: Data(result.stdout.utf8))
+            .sorted { $0.name < $1.name }
+    }
 
     /**
      A missing app name or unknown deployed app produces a usage or not-found

@@ -109,6 +109,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
 
     private static var requiresLimitedAuth: Bool {
         CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled || httpAppTestsEnabled
+            || DevCloudEnrollmentFixture.enabled
     }
 
     // MARK: - Private
