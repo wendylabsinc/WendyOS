@@ -153,6 +153,7 @@ type loopbackDeps struct {
 	addShareNode func(nr int, label string) error
 	removeNode   func(nr int) error
 	nodeExists   func(nr int) bool // stat /dev/video<nr>
+	validateNode func(nr int, label string, announceAllCaps int32) error
 }
 
 // Loopback manages the v4l2loopback nodes that back container-visible camera
@@ -369,7 +370,7 @@ func (l *Loopback) EnsureNode(ctx context.Context, id uint32, label string) erro
 	}
 	nr := int(id)
 	if l.deps.nodeExists(nr) {
-		return nil
+		return l.deps.validateNode(nr, label, 0)
 	}
 	return l.deps.addNode(nr, label)
 }
@@ -880,7 +881,7 @@ func (l *Loopback) EnsureAuxNode(_ context.Context, nr int, label string) error 
 		return nil
 	}
 	if l.deps.nodeExists(nr) {
-		return nil
+		return l.deps.validateNode(nr, label, 0)
 	}
 	return l.deps.addNode(nr, label)
 }
@@ -895,7 +896,7 @@ func (l *Loopback) EnsureShareNode(_ context.Context, nr int, label string) erro
 		return nil
 	}
 	if l.deps.nodeExists(nr) {
-		return nil
+		return l.deps.validateNode(nr, label, 1)
 	}
 	return l.deps.addShareNode(nr, label)
 }

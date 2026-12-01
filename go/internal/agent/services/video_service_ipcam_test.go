@@ -53,14 +53,16 @@ type fakeLoopback struct {
 	// band-exhausted path; shareErr fails EnsureShareNode. auxCreated,
 	// shareMade, auxRemoved and allocated record the calls; onRemove, when set,
 	// runs inside RemoveAuxNode.
-	aux        map[int]string
-	auxErr     error
-	shareErr   error
-	auxCreated []int
-	shareMade  []auxCall
-	auxRemoved []int
-	allocated  []int
-	onRemove   func(nr int)
+	aux           map[int]string
+	auxErr        error
+	shareErr      error
+	shareFailures map[int]error
+	shareAttempt  func(int)
+	auxCreated    []int
+	shareMade     []auxCall
+	auxRemoved    []int
+	allocated     []int
+	onRemove      func(nr int)
 	// refuseRemove makes RemoveAuxNode leave the node, as the driver does
 	// (EBUSY) when something opened it.
 	refuseRemove bool
@@ -134,6 +136,12 @@ func (f *fakeLoopback) EnsureShareNode(_ context.Context, nr int, label string) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.shareMade = append(f.shareMade, auxCall{nr, label})
+	if f.shareAttempt != nil {
+		f.shareAttempt(nr)
+	}
+	if err := f.shareFailures[nr]; err != nil {
+		return err
+	}
 	if f.shareErr != nil {
 		return f.shareErr
 	}

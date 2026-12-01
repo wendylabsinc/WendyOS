@@ -50,6 +50,14 @@ func newLoopbackHarness() *loopbackHarness {
 
 func (h *loopbackHarness) deps() loopbackDeps {
 	return loopbackDeps{
+		validateNode: func(nr int, _ string, _ int32) error {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if !h.nodes[nr] {
+				return ErrLoopbackNumberUnavailable
+			}
+			return nil
+		},
 		statControl: func() error {
 			h.mu.Lock()
 			defer h.mu.Unlock()

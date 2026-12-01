@@ -368,40 +368,46 @@ func (s *VideoService) makeShareNodeFor(ctx context.Context, label string, owner
 		}
 	}
 	nr, reuse := s.reusableShareNumber(owner)
-	if !reuse {
-		held := s.heldShareNumbers()
-		var err error
-		// The allocator stats /dev; a node the kernel still has without its
-		// /dev entry (see attemptShareNodeRemoval) is skipped too, or CTL_ADD
-		// would answer EEXIST and the share would open nothing.
-		nr, err = s.loopback.AllocateAuxNodeNumberSkipping(func(nr int) bool { return held[nr] || shareNumberInKernel(nr) })
-		if errors.Is(err, ipcam.ErrBandExhausted) {
-			return 0, time.Time{}, fmt.Sprintf("no free v4l2loopback node number (%d-%d are in use)", ipcam.IDBandStart, ipcam.IDBandEnd)
+	rejected := make(map[int]bool)
+	held := s.heldShareNumbers()
+	for attempt := 0; attempt <= ipcam.IDBandEnd-ipcam.IDBandStart; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return 0, time.Time{}, coverStopped(ctx).Error()
 		}
+		if !reuse {
+			var err error
+			nr, err = s.loopback.AllocateAuxNodeNumberSkipping(func(nr int) bool { return held[nr] || rejected[nr] || shareNumberInKernel(nr) })
+			if errors.Is(err, ipcam.ErrBandExhausted) {
+				return 0, time.Time{}, fmt.Sprintf("no free v4l2loopback node number (%d-%d are in use)", ipcam.IDBandStart, ipcam.IDBandEnd)
+			}
+			if err != nil {
+				return 0, time.Time{}, "allocating a v4l2loopback node failed: " + err.Error()
+			}
+		}
+		reuse = false
+		s.shares.mu.Lock()
+		if s.shares.pending == nil {
+			s.shares.pending = make(map[int]bool)
+		}
+		s.shares.pending[nr] = true
+		s.shares.mu.Unlock()
+		err := s.loopback.EnsureShareNode(ctx, nr, label)
+		made = shareRemovalClock.Now()
 		if err != nil {
-			return 0, time.Time{}, "allocating a v4l2loopback node failed: " + err.Error()
-		}
-	}
-	s.shares.mu.Lock()
-	if s.shares.pending == nil {
-		s.shares.pending = make(map[int]bool)
-	}
-	s.shares.pending[nr] = true
-	s.shares.mu.Unlock()
-	err := s.loopback.EnsureShareNode(ctx, nr, label)
-	made = shareRemovalClock.Now()
-	if err != nil {
-		if _, exists := s.loopback.NodePath(uint32(nr)); !exists {
 			s.forgetPendingShareNode(nr)
-		} else {
-			s.unmakeShareNode(nr, label, made)
+			// A failed ensure does not confer ownership: EEXIST may name another
+			// camera, and a mismatched add cleans only its actual returned node.
+			if errors.Is(err, ipcam.ErrLoopbackNumberUnavailable) {
+				rejected[nr] = true
+				s.shareLogger().Warn("camera share: device number unavailable; trying another", zap.Int("requested", nr), zap.Error(err))
+				continue
+			}
+			return 0, time.Time{}, fmt.Sprintf("creating v4l2loopback node %d failed: %v", nr, err)
 		}
-		return 0, time.Time{}, fmt.Sprintf("creating v4l2loopback node %d failed: %v", nr, err)
+		s.giveShareNodeAccess(shareNodePath(nr))
+		return nr, made, ""
 	}
-	// What udev does about 85 ms later, now: an app that is not root can open
-	// a node a start made again from the start's first instruction.
-	s.giveShareNodeAccess(shareNodePath(nr))
-	return nr, made, ""
+	return 0, time.Time{}, "no free v4l2loopback node number after bounded allocation attempts"
 }
 
 // reusableShareNumber reports owner's own node number when its node can be

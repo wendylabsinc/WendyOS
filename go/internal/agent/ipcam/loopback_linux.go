@@ -4,10 +4,12 @@ package ipcam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -87,6 +89,7 @@ var (
 //	#define V4L2LOOPBACK_CTL_IOCTLMAGIC '~'                                              // 0x7e
 //	#define V4L2LOOPBACK_CTL_ADD    _IOW(V4L2LOOPBACK_CTL_IOCTLMAGIC, 1, struct v4l2_loopback_config)
 //	#define V4L2LOOPBACK_CTL_REMOVE _IOW(V4L2LOOPBACK_CTL_IOCTLMAGIC, 2, __u32)
+//	#define V4L2LOOPBACK_CTL_QUERY  _IOWR(V4L2LOOPBACK_CTL_IOCTLMAGIC, 3, struct v4l2_loopback_config)
 //
 // expanded by hand against Linux's asm-generic ioctl encoding (the scheme
 // every architecture this agent targets uses — x86_64 and arm64 both take the
@@ -101,6 +104,7 @@ var (
 //	sizeof(struct v4l2_loopback_config) == 72 (no padding — see above)
 //	V4L2LOOPBACK_CTL_ADD    = _IOC(1, 0x7e, 1, 72) = 1<<30 | 0x7e<<8 | 1 | 72<<16 = 0x40487E01
 //	V4L2LOOPBACK_CTL_REMOVE = _IOC(1, 0x7e, 2,  4) = 1<<30 | 0x7e<<8 | 2 |  4<<16 = 0x40047E02
+//	V4L2LOOPBACK_CTL_QUERY  = _IOC(3, 0x7e, 3, 72) = 3<<30 | 0x7e<<8 | 3 | 72<<16 = 0xC0487E03
 //
 // These are NOT the legacy 0x4C80/0x4C81-style numbers that appear in some
 // older v4l2loopback discussions — those belong to a pre-_IOW-macro module
@@ -110,6 +114,7 @@ var (
 const (
 	v4l2LoopbackCtlAdd    = 0x40487E01
 	v4l2LoopbackCtlRemove = 0x40047E02
+	v4l2LoopbackCtlQuery  = 0xC0487E03
 )
 
 func defaultLoopbackDeps() loopbackDeps {
@@ -120,6 +125,7 @@ func defaultLoopbackDeps() loopbackDeps {
 		addShareNode: addLoopbackShareNode,
 		removeNode:   removeLoopbackNode,
 		nodeExists:   loopbackNodeExists,
+		validateNode: validateLoopbackNode,
 	}
 }
 
@@ -169,17 +175,10 @@ func openLoopbackControl() (*os.File, error) {
 	return os.NewFile(uintptr(fd), loopbackControlDevice), nil
 }
 
-// addLoopbackNode issues V4L2LOOPBACK_CTL_ADD for an explicit node number.
-// EEXIST at nr is treated as success — the struct's own doc comment says
-// requesting an nr that already exists returns EEXIST, and an existing node
-// is exactly the state EnsureNodes wants. (A share add is different: an
-// existing node may have been created without announce_all_caps, and EEXIST
-// hides that. EnsureShareNode only adds when the node is absent, so it does not
-// meet this case; a caller must not assume an EEXIST share node is announcing
-// all caps.) The driver returning a different nr
-// than requested should not be possible for an explicit (>=0) nr per that
-// same doc comment, but a stray node is expensive to leave behind, so it is
-// removed defensively rather than assumed away.
+// addLoopbackNode requests an explicit video number. Existing nodes must match
+// the expected identity and mode. Linux can retain a number after unregister
+// until its final reference is released, so an ADD may return another number;
+// that unexpected node is removed and verified before an allocator may retry.
 func addLoopbackNode(nr int, label string) error {
 	return addLoopbackNodeWith(nr, label, 0)
 }
@@ -200,17 +199,13 @@ func addLoopbackNodeWith(nr int, label string, announceAllCaps int32) error {
 	cfg := newLoopbackConfig(nr, label, announceAllCaps)
 
 	ret, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), uintptr(v4l2LoopbackCtlAdd), uintptr(unsafe.Pointer(&cfg)))
+	var addErr error
 	if errno != 0 {
-		if errno == unix.EEXIST {
-			return nil
-		}
-		return fmt.Errorf("V4L2LOOPBACK_CTL_ADD nr=%d: %w", nr, errno)
+		addErr = errno
 	}
-	if int(ret) != nr {
-		_ = removeLoopbackNode(int(ret))
-		return fmt.Errorf("V4L2LOOPBACK_CTL_ADD nr=%d: kernel created nr=%d instead; removed it", nr, int(ret))
-	}
-	return nil
+	return finishLoopbackAdd(nr, int(ret), addErr,
+		func() error { return validateLoopbackNode(nr, label, announceAllCaps) },
+		removeLoopbackNodeChecked)
 }
 
 // newLoopbackConfig builds the CTL_ADD request. announceAllCaps is 0 for camera
@@ -260,4 +255,74 @@ func setCardLabel(cfg *v4l2LoopbackConfig, label string) {
 		b = b[:loopbackCardLabelMax]
 	}
 	copy(cfg.cardLabel[:], b)
+}
+
+// validateLoopbackNode uses the module's actual-number lookup, so an ordinary
+// V4L2 device or a different loopback owner can never satisfy an idempotent add.
+func validateLoopbackNode(nr int, label string, announceAllCaps int32) error {
+	f, err := openLoopbackControl()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	cfg, err := queryLoopbackConfig(f.Fd(), nr)
+	if err != nil {
+		if errors.Is(err, unix.ENODEV) {
+			return fmt.Errorf("%w: nr=%d has no matching loopback registration", ErrLoopbackNumberUnavailable, nr)
+		}
+		return err
+	}
+	if err := validateLoopbackIdentity(nr, label, announceAllCaps, int(cfg.outputNr), strings.TrimRight(string(cfg.cardLabel[:]), "\x00"), cfg.announceAllCaps); err != nil {
+		return err
+	}
+	info, err := os.Stat(fmt.Sprintf("/dev/video%d", nr))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: registered nr=%d has no device node", ErrLoopbackNumberUnavailable, nr)
+		}
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || info.Mode()&os.ModeCharDevice == 0 || unix.Major(uint64(st.Rdev)) != 81 {
+		return fmt.Errorf("%w: /dev/video%d is not a V4L2 character device", ErrLoopbackNumberUnavailable, nr)
+	}
+	// /dev may be stale even while the named sysfs device belongs to the right
+	// loopback. Compare the actual device number before accepting it.
+	dev, err := os.ReadFile(fmt.Sprintf("/sys/class/video4linux/video%d/dev", nr))
+	if err != nil {
+		return fmt.Errorf("validating loopback nr=%d sysfs identity: %w", nr, err)
+	}
+	expected := fmt.Sprintf("%d:%d", unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev)))
+	if strings.TrimSpace(string(dev)) != expected {
+		return fmt.Errorf("%w: nr=%d device node and kernel identity differ", ErrLoopbackNumberUnavailable, nr)
+	}
+	return nil
+}
+
+func queryLoopbackConfig(fd uintptr, nr int) (v4l2LoopbackConfig, error) {
+	cfg := v4l2LoopbackConfig{outputNr: int32(nr)}
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, fd, uintptr(v4l2LoopbackCtlQuery), uintptr(unsafe.Pointer(&cfg)))
+	if errno != 0 {
+		return cfg, fmt.Errorf("V4L2LOOPBACK_CTL_QUERY nr=%d: %w", nr, errno)
+	}
+	return cfg, nil
+}
+
+func removeLoopbackNodeChecked(nr int) error {
+	if err := removeLoopbackNode(nr); err != nil {
+		return err
+	}
+	f, err := openLoopbackControl()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = queryLoopbackConfig(f.Fd(), nr)
+	if errors.Is(err, unix.ENODEV) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("verifying removal of nr=%d: %w", nr, err)
+	}
+	return fmt.Errorf("loopback nr=%d still registered after removal", nr)
 }

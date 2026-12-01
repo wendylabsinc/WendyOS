@@ -24,5 +24,6 @@ func defaultLoopbackDeps() loopbackDeps {
 		addShareNode: func(int, string) error { return errLoopbackUnsupported },
 		removeNode:   func(int) error { return errLoopbackUnsupported },
 		nodeExists:   func(int) bool { return false },
+		validateNode: func(int, string, int32) error { return errLoopbackUnsupported },
 	}
 }

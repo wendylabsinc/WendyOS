@@ -3,6 +3,7 @@
 package ipcam
 
 import (
+	"errors"
 	"os"
 	"testing"
 )
@@ -50,5 +51,51 @@ func TestNewLoopbackConfig_AnnounceAllCapsOnlyForShareNodes(t *testing.T) {
 	}
 	if cfg := newLoopbackConfig(5, "share", 1); cfg.announceAllCaps != 1 || cfg.maxOpeners != 8 {
 		t.Fatalf("share node config = %+v", cfg)
+	}
+}
+
+// Runs on a Linux device with the real control ABI. Generic outcome/fault tests
+// also run on development hosts in loopback_add_test.go.
+func TestLoopbackNodeIdentityQuery(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	if err := statLoopbackControl(); err != nil {
+		t.Skipf("no loopback control: %v", err)
+	}
+	nr := -1
+	for n := 127; n >= 100; n-- {
+		if !loopbackNodeExists(n) {
+			nr = n
+			break
+		}
+	}
+	if nr < 0 {
+		t.Skip("no free test number")
+	}
+	const label = "wendy-identity-test"
+	if err := addLoopbackShareNode(nr, label); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = removeLoopbackNode(nr) })
+	if err := validateLoopbackNode(nr, label, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		label string
+		caps  int32
+	}{{"another owner", 1}, {label, 0}} {
+		if err := validateLoopbackNode(nr, check.label, check.caps); !errors.Is(err, ErrLoopbackNumberUnavailable) {
+			t.Fatalf("foreign identity accepted: %v", err)
+		}
+	}
+	if !loopbackNodeExists(nr) {
+		t.Fatal("identity check removed existing node")
+	}
+	if err := removeLoopbackNodeChecked(nr); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateLoopbackNode(nr, label, 1); !errors.Is(err, ErrLoopbackNumberUnavailable) {
+		t.Fatalf("absent identity accepted: %v", err)
 	}
 }
