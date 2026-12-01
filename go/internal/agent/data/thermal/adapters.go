@@ -11,6 +11,7 @@ const (
 	PureThermal    = "purethermal-y16-v1"
 	TOPDONTC001    = "topdon-tc001-v1"
 	TOPDONTC001HIK = "topdon-tc001-hik-v1"
+	TOPDONTC001Max = "topdon-tc001-max-v1"
 )
 
 // Identify is a legacy name-based fallback. New agents also probe USB identity
@@ -85,6 +86,17 @@ func Plane(adapter string, layout *pb.RawFormat) (*pb.ThermalPlane, error) {
 		// No temperature scale is established for this default capture mode.
 		if layout.GetFourcc() == "YUYV" && ((w == 256 && h == 392) || (w == 96 && h == 200)) {
 			p.Height = (h - 8) / 2
+			return p, nil
+		}
+	case TOPDONTC001Max:
+		// The Max backend removes composite USB headers and metadata before
+		// publishing 192 preview rows followed by 192 temperature rows.
+		// The 1/64 K scale was measured on USB 3474:4962; it describes the
+		// device-reported values, not independently calibrated scene readings.
+		if layout.GetFourcc() == "YUYV" && w == 256 && h == 384 && stride == 512 {
+			p.Height, p.OffsetBytes = 192, 192*stride
+			p.Temperature = &pb.ThermalLinearTemperature{KelvinPerCount: 1.0 / 64,
+				Provenance: "TC001 Max USB 3474:4962 native temperature plane, 1/64 K; scene correction settings unverified"}
 			return p, nil
 		}
 	}

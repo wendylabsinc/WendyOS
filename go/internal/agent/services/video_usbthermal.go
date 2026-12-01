@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/data/thermal"
 	"github.com/wendylabsinc/wendy/go/internal/agent/usbthermal"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -67,8 +68,8 @@ type usbThermalDriver interface {
 func newUSBThermalDriver(ctx context.Context, logger *zap.Logger) usbThermalDriver {
 	return usbthermal.NewManager(ctx, usbthermal.Options{
 		Logger: logger,
-		// A real /dev/videoN at a number in the band keeps it: the V4L2 node was
-		// there first and resolveSource would otherwise route its id away.
+		// A real /dev/videoN keeps its number even if it appeared after a
+		// thermal camera was assigned that id.
 		IDTaken: func(id uint32) bool {
 			_, err := os.Lstat(fmt.Sprintf("/dev/video%d", id))
 			return err == nil
@@ -94,6 +95,7 @@ func (s *VideoService) usbThermalDevices() []*agentpb.VideoDevice {
 			Model:    l.Model,
 			StableId: l.StableID,
 			Online:   true,
+			Thermal:  usbThermalCameraProfile(l.Layout),
 		})
 	}
 	return out
@@ -136,6 +138,36 @@ func (s *VideoService) resolveUSBThermalStableID(stableID string) (uint32, bool)
 	return 0, false
 }
 
+// resolveStreamSource preserves an explicitly requested camera's backend.
+// Resolving a stable identity to a number and looking that number up again
+// can select a different camera if hotplug reallocates it between the reads.
+func (s *VideoService) resolveStreamSource(req *agentpb.StreamVideoRequest) (uint32, videoSource, error) {
+	stableID := strings.TrimSpace(req.GetStableId())
+	if strings.HasPrefix(stableID, "by-path:usb-") && strings.HasSuffix(stableID, "-thermal") {
+		if l, ok := s.usbThermalListing(stableID); ok {
+			return l.ID, videoSource{kind: sourceUSBThermal, key: usbThermalHubKeyPrefix + l.StableID}, nil
+		}
+		return 0, videoSource{}, status.Errorf(codes.NotFound, "camera %s is no longer connected or has no available device id", stableID)
+	}
+	devID, err := s.streamDeviceID(req)
+	if err != nil {
+		return 0, videoSource{}, err
+	}
+	if devID > maxVideoDeviceID {
+		return 0, videoSource{}, status.Error(codes.InvalidArgument, "device ID out of range")
+	}
+	// Other named backends retain their existing resolution; ordinary udev
+	// stable identities already identify a V4L2 node, even in the USB thermal
+	// numeric band. Do not let a later thermal listing override that choice.
+	if stableID != "" && !strings.HasPrefix(stableID, "ros2:") &&
+		!strings.HasPrefix(stableID, "ip-mac:") && !strings.HasPrefix(stableID, "sensorlink:") {
+		path := fmt.Sprintf("/dev/video%d", devID)
+		return devID, videoSource{kind: sourceV4L2, key: path, path: path}, nil
+	}
+	src, err := s.resolveSource(devID)
+	return devID, src, err
+}
+
 // usbThermalStableIDs lists the attached cameras' stable ids, for the error
 // that tells a caller which names exist.
 func (s *VideoService) usbThermalStableIDs() []string {
@@ -165,11 +197,21 @@ func (s *VideoService) controlCameraPath(devID uint32) (string, error) {
 // top and 1/64 K temperature rows below, so a consumer that decodes one decodes
 // the other.
 func usbThermalRawFormat(l usbthermal.Layout) *agentpb.RawFormat {
-	return &agentpb.RawFormat{
+	layout := &agentpb.RawFormat{
 		Width:        uint32(l.Width),
 		Height:       uint32(2 * l.Height),
 		Fourcc:       usbthermal.RawFourCC,
 		BytesPerLine: uint32(l.RowBytes()),
+	}
+	return describeThermalCapture(usbThermalCameraProfile(l), layout)
+}
+
+func usbThermalCameraProfile(l usbthermal.Layout) *agentpb.ThermalCamera {
+	if l.Width != 256 || l.Height != 192 {
+		return nil
+	}
+	return &agentpb.ThermalCamera{
+		Adapter: thermal.TOPDONTC001Max, CaptureWidth: 256, CaptureHeight: 384,
 	}
 }
 

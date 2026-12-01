@@ -2794,14 +2794,7 @@ func knownStableIDs(names map[string]stableNames) []string {
 // Multiple concurrent callers for the same device share one producer via a deviceHub.
 func (s *VideoService) StreamVideo(req *agentpb.StreamVideoRequest, stream grpc.ServerStreamingServer[agentpb.VideoFrame]) error {
 	ctx := stream.Context()
-	devID, err := s.streamDeviceID(req)
-	if err != nil {
-		return err
-	}
-	if devID > maxVideoDeviceID {
-		return status.Errorf(codes.InvalidArgument, "device ID out of range")
-	}
-	src, err := s.resolveSource(devID)
+	devID, src, err := s.resolveStreamSource(req)
 	if err != nil {
 		return err
 	}
