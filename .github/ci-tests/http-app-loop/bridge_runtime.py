@@ -103,9 +103,9 @@ def app_state(app, mode):
     proc = Path("/proc") / str(row["process"][0]) / "root"
     if mode == "avahi":
         state = avahi_state(app)
-        socket = proc / "var/run/dbus/system_bus_socket"
-        require(socket.is_socket() and socket.samefile(state / "proxy/system_bus_socket"), "foreign Avahi socket")
-        row["busInode"] = socket.stat().st_ino
+        bus_socket = proc / "var/run/dbus/system_bus_socket"
+        require(bus_socket.is_socket() and bus_socket.samefile(state / "proxy/system_bus_socket"), "foreign Avahi socket")
+        row["busInode"] = bus_socket.stat().st_ino
     addresses = ["127.0.0.1", row["gateway"]]
     if mode == "egress":
         addresses.append(RUNTIME_ADDRESS)
