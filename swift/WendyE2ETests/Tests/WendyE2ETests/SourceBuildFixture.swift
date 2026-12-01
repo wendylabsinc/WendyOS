@@ -12,12 +12,12 @@ actor SourceBuildFixture {
     let port: Int
     private var projectDirectories: [String] = []
 
-    enum Project { case pythonTemplate, stagefileTutorial }
+    enum Project { case pythonTemplate, stagefileTutorial, dockerfileRecovery }
     private let project: Project
 
     init(project: Project = .pythonTemplate) {
         self.project = project
-        self.port = project == .stagefileTutorial ? 8000 : Int.random(in: 20000...29999)
+        self.port = project == .pythonTemplate ? Int.random(in: 20000...29999) : 8000
     }
     private let controlPort = Int.random(in: 30000...39999)
     private var control: String { id + "-peer" }
@@ -187,6 +187,11 @@ actor SourceBuildFixture {
         return try await process(cli, app: app, port: port)
     }
 
+    func readyCommand(_ app: String) -> String {
+        "\(command) run --prefix \(app) --device \(device) --builder docker --skip-cloud-registration "
+            + "--detach --wait-ready --no-restart --json </dev/null"
+    }
+
     func runReady(
         _ cli: WendyE2ESession,
         app: String,
@@ -194,8 +199,7 @@ actor SourceBuildFixture {
         recordBuildFailureLog: Bool = false
     ) async throws -> (String, String) {
         let (outcome, log) = try await cli.sh(
-            "\(command) run --prefix \(app) --device \(device) --builder docker --skip-cloud-registration "
-                + "--detach --wait-ready --no-restart --json </dev/null"
+            readyCommand(app)
         ) { result in
             if recordBuildFailureLog && result.status.isFailure {
                 await Self.recordBuildFailureLog(cli, stderr: result.normalizedStderr)
@@ -269,7 +273,7 @@ actor SourceBuildFixture {
         let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Scripts/E2ESourceBuildResources.py")
-        let variant = project == .stagefileTutorial ? ["native-layers"] : []
+        let variant = project == .pythonTemplate ? [] : ["native-layers"]
         let arguments =
             [script.path] + variant + [
                 id, control, cleanup ? "cleanup" : "preflight", String(port),

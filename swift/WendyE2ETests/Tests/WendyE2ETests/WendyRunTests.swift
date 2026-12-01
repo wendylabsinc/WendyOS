@@ -596,6 +596,29 @@ struct `'wendy run'` {
     }
 
     /**
+     A failing Dockerfile step reports the build error while the installed release
+     keeps serving. Repairing the input replaces that app and leaves its peer running.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `preserves the serving app after a Dockerfile build fails and deploys the repaired release`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .dockerfileRecovery)
+        let verifyAgent = try HTTPAppFixture.managedAgentVerification()
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in
+                try await cli.sh("test -z \"${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}\"")
+                try await verifyAgent(cli, agent)
+                try await fixture.preparePrivateBuild(cli, agent: agent)
+            },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseBuildRecovery(cli)
+        }
+    }
+
+    /**
      `--deploy` creates or updates the container on the target device and
      leaves it stopped. The command exits successfully after deployment and
      prints no live log stream.
