@@ -124,7 +124,6 @@ struct `'wendy run'` {
                 test -z "${DOCKER_CONTEXT:-}${DOCKER_HOST:-}${DOCKER_CONFIG:-}" &&
                 test -z "${BUILDX_CONFIG:-}${BUILDX_BUILDER:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}" &&
                 test -z "${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${WENDY_AGENT_SOCKET:-}"
-                )
                 """)
             try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
                 let original = try await peer.response(cli)
