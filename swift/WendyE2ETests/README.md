@@ -555,6 +555,17 @@ repair, the new image serves the updated bytes while a peer keeps its original
 process. Both app names, their resources and their project directories belong to
 the scenario after-hook.
 
+### Recover a partial service group with `--keep-going`
+
+Select `deploys healthy services with keep-going and completes the group after a build repair`
+in the same private managed-Agent configuration. The three services in one
+`wendy.json` use ports 8000–8002. The backend is missing a required Dockerfile
+input, and the worker depends on it. The first detached run must report a partial
+build failure and serve only the independent API. Adding the missing file and
+repeating the command must bring up all three services. The case checks each
+listener against its containerd task, packaged release and HTTP response, and
+checks the unrelated peer after both runs. The shared after-hook owns cleanup.
+
 ### Build a selected Stagefile service
 
 Use the isolated Linux Docker runtime described above. Set

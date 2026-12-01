@@ -12,7 +12,7 @@ actor SourceBuildFixture {
     let port: Int
     private var projectDirectories: [String] = []
 
-    enum Project { case pythonTemplate, stagefileTutorial, dockerfileRecovery }
+    enum Project { case pythonTemplate, stagefileTutorial, dockerfileRecovery, serviceRecovery }
     private let project: Project
 
     init(project: Project = .pythonTemplate) {
@@ -21,7 +21,7 @@ actor SourceBuildFixture {
     }
     private let controlPort = Int.random(in: 30000...39999)
     private var control: String { id + "-peer" }
-    private var command: String {
+    var command: String {
         "env WENDY_RUN_NO_CLOUD_FALLBACK=1 WENDY_BUILDX_BUILDER=\(id) DOCKER_HOST=unix:///var/run/docker.sock XDG_CACHE_HOME=\"$HOME/cache-\(id)\" wendy"
     }
 
@@ -273,7 +273,12 @@ actor SourceBuildFixture {
         let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Scripts/E2ESourceBuildResources.py")
-        let variant = project == .pythonTemplate ? [] : ["native-layers"]
+        let variant: [String]
+        switch project {
+        case .pythonTemplate: variant = []
+        case .serviceRecovery: variant = ["service-recovery"]
+        default: variant = ["native-layers"]
+        }
         let arguments =
             [script.path] + variant + [
                 id, control, cleanup ? "cleanup" : "preflight", String(port),

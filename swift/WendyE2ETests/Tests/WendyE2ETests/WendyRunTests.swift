@@ -604,17 +604,25 @@ struct `'wendy run'` {
         async throws
     {
         let fixture = SourceBuildFixture(project: .dockerfileRecovery)
-        let verifyAgent = try HTTPAppFixture.managedAgentVerification()
-        let scenario = CLIAndAgentScenario(
-            before: { cli, agent in
-                try await cli.sh("test -z \"${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}\"")
-                try await verifyAgent(cli, agent)
-                try await fixture.preparePrivateBuild(cli, agent: agent)
-            },
-            after: { cli, _ in try await fixture.cleanUp(cli) }
-        )
+        let scenario = try fixture.managedBuildScenario()
         try await scenario.run(authenticated: false) { cli, _ in
             try await fixture.exerciseBuildRecovery(cli)
+        }
+    }
+
+    /**
+     A detached `--keep-going` run starts the independent API when the backend build
+     fails. Wendy skips the dependent worker. Repairing the backend input and
+     running the same command starts the complete group while its peer keeps serving.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `deploys healthy services with keep-going and completes the group after a build repair`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .serviceRecovery)
+        let scenario = try fixture.managedBuildScenario()
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseServiceRecovery(cli)
         }
     }
 
