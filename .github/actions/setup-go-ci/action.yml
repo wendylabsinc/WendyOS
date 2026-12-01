@@ -3,7 +3,7 @@ description: Install Go and reuse a build cache for this kind of check.
 
 inputs:
   cache-name:
-    description: Separate race, vet, and cross-compilation artifacts; Linux fixture suites share linux-fixtures.
+    description: Separate race, vet, and cross-compilation artifacts; Linux fixture suites share linux-fixtures. Release jobs use a name only they save.
     required: true
 
 runs:
@@ -28,10 +28,11 @@ runs:
     - name: Use the runs-on S3 cache
       uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2.7.1
 
-    # One entry per check kind and dependency set, saved only by pushes to
+    # One entry per cache name and dependency set, saved only by pushes to
     # main, so pull requests (which can only read) no longer evict main's
-    # entries from the 10 GB budget. An exact hit saves nothing. Without an
-    # entry of its own, a job restores the newest one for the same Go version.
+    # entries from the 10 GB budget. An exact hit saves nothing. A job only
+    # ever restores its own cache name. A job that runs third-party code
+    # (npm ci, npx, pip) before its save must use a name no release job uses.
     - name: Restore Go modules and build artifacts
       if: github.ref != 'refs/heads/main' || github.event_name != 'push'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -39,10 +40,9 @@ runs:
         path: |
           ${{ steps.paths.outputs.modules }}
           ${{ steps.paths.outputs.build }}
-        key: go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ inputs.cache-name }}
+        key: go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
         restore-keys: |
-          go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-
-          go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+          go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-
 
     - name: Cache Go modules and build artifacts
       if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -51,7 +51,6 @@ runs:
         path: |
           ${{ steps.paths.outputs.modules }}
           ${{ steps.paths.outputs.build }}
-        key: go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-${{ inputs.cache-name }}
+        key: go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
         restore-keys: |
-          go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}-
-          go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+          go-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-name }}-${{ steps.go.outputs.go-version }}-

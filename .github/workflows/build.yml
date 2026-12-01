@@ -156,15 +156,19 @@ jobs:
 
   # Push builds only: a failed validation job fails Pre-release checks, so the
   # run can no longer publish; cancel it instead of letting it run on for ~33
-  # min. E2E failures are left alone because their analysis job needs the run.
+  # min. Before cancelling, wait until the E2E pass and analysis jobs have
+  # finished, so they receive exactly what they would without this job.
   # Stable dispatches are left alone so a rerun keeps the device tests that
   # passed. For every failure of a commit, dispatch this workflow with
-  # publish: false (or re-run all jobs).
+  # publish: false (or re-run all jobs). This job cannot fail a run that has
+  # no failed job: it only cancels after a failure, tolerates API errors, and
+  # continue-on-error covers its own timeout.
   stop-at-first-failure:
     name: Stop at first validation failure
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
+    continue-on-error: true
     permissions:
       actions: write
     steps:
@@ -174,19 +178,21 @@ jobs:
           JOBS_URL: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100
           RUN_ID: ${{ github.run_id }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           validation='^(Go validation|Swift validation|SBOM validation|SO-101 simulator validation|Template Tests) / '
-          while :; do
-            jobs=$(gh api --paginate "$JOBS_URL" --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')
+          e2e_final='^E2E validation / (Record E2E Pass|Analyze E2E Results)$'
+          while (( SECONDS < 21000 )); do
+            sleep 30
+            jobs=$(gh api --paginate "$JOBS_URL" --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv') || continue
             failed=$(awk -F '\t' -v re="$validation" '$1 ~ re && $3 == "failure" { print $1; exit }' <<< "$jobs")
-            if [[ -n "$failed" ]]; then
+            e2e_done=$(awk -F '\t' -v re="$e2e_final" '$1 ~ re && $2 == "completed"' <<< "$jobs" | wc -l)
+            if [[ -n "$failed" ]] && (( e2e_done == 2 )); then
               echo "::error title=Run stopped at first failure::$failed failed. Dispatch this workflow with publish: false to see every failure."
               gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
               exit 1
             fi
             # Finished when nothing but this job is still running.
             awk -F '\t' '$2 != "completed" && $1 != "Stop at first validation failure"' <<< "$jobs" | grep -q . || exit 0
-            sleep 30
           done
 
   determine-version:
@@ -712,7 +718,8 @@ jobs:
       - name: Set up Go and Node
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: wasm
+          # Only this release job saves this cache; the WASM test job runs npm.
+          cache-name: web-release
 
       - name: Build browser WASM assets
         run: npm --prefix web-client run build:wasm
