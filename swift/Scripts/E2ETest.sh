@@ -416,11 +416,22 @@ VERBOSE="$(normalize_bool "WENDY_E2E_VERBOSE" "$VERBOSE")"
 MANAGED_AGENT="$(normalize_bool "WENDY_E2E_MANAGED_AGENT" "$MANAGED_AGENT")"
 
 SCENARIO_AGENT="${WENDY_E2E_AGENT_LIFECYCLE:-false}"
+BINARY_UPDATE="${WENDY_E2E_AGENT_BINARY_UPDATE:-false}"
+lifecycle_filter="preserves a disarmed campaign across a graceful restart"
+if [[ "$BINARY_UPDATE" == true ]]; then
+  if [[ "$SCENARIO_AGENT" == true || "${WENDY_E2E_MANAGED_HTTP_APP:-}" != true ]]; then
+    echo "ERROR: the Agent binary update requires its own lifecycle and the private HTTP app runtime." >&2
+    exit 64
+  fi
+  SCENARIO_AGENT=true
+  # The Cloud update suite has the same leaf name. Match the local suite and its SwiftPM separator.
+  lifecycle_filter="wendy device update../.uploads a local binary when requested"
+fi
 if [[ "$SCENARIO_AGENT" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$COVERAGE" != true ||
         "$ISOLATION" != per-test || "$PARALLEL" == true || "$LIMITED_AUTH" == true ||
         "$DEVICE_ADDRESS" != 127.0.0.1:50051 || -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
-        "${#TEST_FILTERS[@]}" != 1 || "${TEST_FILTERS[0]}" != "preserves a disarmed campaign across a graceful restart" ]]; then
+        "${#TEST_FILTERS[@]}" != 1 || "${TEST_FILTERS[0]}" != "$lifecycle_filter" ]]; then
     echo "ERROR: scenario-owned Agent requires the isolated, covered Linux restart case on explicit loopback." >&2
     exit 64
   fi
@@ -912,6 +923,11 @@ build_managed_agent() {
     (
       cd "$REPO_DIR/go"
       go build $COVERAGE_BUILD_FLAGS -o "$agent_path" ./cmd/wendy-agent
+      if [[ "$BINARY_UPDATE" == true ]]; then
+        mkdir "$RUN_DIR/coverage/update"
+        go build $COVERAGE_BUILD_FLAGS -ldflags=-buildid=wendy-e2e-update \
+          -o "$RUN_DIR/coverage/update/wendy-agent" ./cmd/wendy-agent
+      fi
     )
     "$agent_path" --version
   fi
@@ -1444,6 +1460,7 @@ set +e
   if [[ "$COVERAGE" == "true" ]]; then
     capture_start_args=()
     [[ "$SCENARIO_AGENT" != true ]] || capture_start_args+=(--scenario-agent)
+    [[ "$BINARY_UPDATE" != true ]] || capture_start_args+=(--binary-update)
     [[ -z "$COVERAGE_CONTROL" ]] || capture_start_args+=(--control "$COVERAGE_CONTROL")
     "$COVERAGE_TOOL" _capture --phase start --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${capture_start_args[@]+"${capture_start_args[@]}"} || exit $?
     export WENDY_E2E_COVERAGE_CONTROL="$COVERAGE_CONTROL"

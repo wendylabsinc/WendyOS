@@ -2,12 +2,17 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
-/// Owns the two child processes. The shell waits for the durable PID receipt before exec.
+/// Owns and reaps both Agent lifetimes. Each exec gate waits for its durable PID receipt.
 actor AgentLifecycleFixture {
+    private let binaryUpdate: Bool
+
+    init(binaryUpdate: Bool = false) { self.binaryUpdate = binaryUpdate }
+
     private let files = FileManager.default
     private var state: URL?
     private var process: Process?
     private var executable: URL?
+    private var signalIdentity: URL?
     private var receipt: URL?
     private var life: [String: Any] = [:]
     private var log: URL?
@@ -24,7 +29,15 @@ actor AgentLifecycleFixture {
     }
 
     func prepare(_ cli: WendyE2ESession) async throws {
-        _ = try await check(cli, ["isolation"])
+        if binaryUpdate {
+            try #require(managedHTTPAppTestsEnabled && !httpAppTestsEnabled)
+            try #require(!CloudReferenceFixture.enabled && !CloudReferenceFixture.lanEnabled)
+            try #require(WendyE2EEnvironment.deviceAddress == HTTPAppFixture.managedSelector)
+            try #require(WendyE2EEnvironment.isolation == .perTest)
+            try #require(WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal)
+            try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
+        }
+        _ = try await check(cli, [binaryUpdate ? "update-isolation" : "isolation"])
         let home = try #require(cli.env["HOME"])
         let dir = URL(fileURLWithPath: home).appendingPathComponent("agent-state")
         try files.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -34,14 +47,34 @@ actor AgentLifecycleFixture {
         }
     }
 
+    private func artifact(_ relative: String) throws -> URL {
+        URL(fileURLWithPath: try #require(WendyE2EEnvironment.runDirectory))
+            .appendingPathComponent("coverage/" + relative + "/wendy-agent")
+    }
+
     func start(_ cli: WendyE2ESession) async throws {
+        _ = try await check(cli, ["closed"])
+        try await launch(cli)
+        try await observe(cli)
+    }
+
+    private func launch(_ cli: WendyE2ESession) async throws {
         let state = try #require(state)
         let dir = URL(fileURLWithPath: try #require(cli.env["GOCOVERDIR"]))
         let attempt = URL(fileURLWithPath: try #require(WendyE2EEnvironment.runDirectory))
-        let bin = attempt.appendingPathComponent("coverage/bin/wendy-agent")
         let current = try String(contentsOf: attempt.appendingPathComponent("coverage/current-test.txt"), encoding: .utf8)
         try #require(dir.path == current + "/coverage/go" && process == nil && (1...2).contains(nextOrdinal))
-        _ = try await check(cli, ["closed"])
+        let original = try artifact("bin")
+        let bin = binaryUpdate ? state.appendingPathComponent("wendy-agent") : original
+        if binaryUpdate && nextOrdinal == 1 {
+            try files.copyItem(at: original, to: bin)
+            // Preserve the installed inode for identity-safe cleanup after the atomic rename.
+            let prior = state.appendingPathComponent("original-inode")
+            try files.linkItem(at: bin, to: prior)
+            signalIdentity = prior
+        } else {
+            signalIdentity = bin
+        }
         let child = Process()
         let gate = Pipe()
         let parent = dir.deletingLastPathComponent()
@@ -51,6 +84,10 @@ actor AgentLifecycleFixture {
         let stream = try FileHandle(forWritingTo: log)
         defer { try? stream.close() }
         child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        if binaryUpdate {
+            let expected = try artifact(nextOrdinal == 1 ? "bin" : "update")
+            try #require(files.contentsEqual(atPath: bin.path, andPath: expected.path))
+        }
         child.arguments = ["-c", #"IFS= read -r go && test "$go" = exec && exec "$1""#, "agent-gate", bin.path]
         child.standardInput = gate
         child.standardOutput = stream
@@ -89,7 +126,15 @@ actor AgentLifecycleFixture {
             try #require(child.isRunning && ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(25))
         }
-        let observed = try await check(cli, [String(pid), bin.path, state.path, dir.path])
+    }
+
+    private func observe(_ cli: WendyE2ESession) async throws {
+        let bin = try #require(executable)
+        let state = try #require(state)
+        let pid = try #require(process).processIdentifier
+        let expected = try artifact(binaryUpdate && nextOrdinal == 2 ? "update" : "bin")
+        let native = try #require(cli.env["GOCOVERDIR"])
+        let observed = try await check(cli, [String(pid), bin.path, state.path, native, expected.path])
         let identity = try #require(try JSONSerialization.jsonObject(with: Data(observed.utf8)) as? [String: Any])
         try #require(identity["pid"] as? Int == Int(pid))
         life["sha256"] = try #require(identity["binarySha256"] as? String)
@@ -105,15 +150,13 @@ actor AgentLifecycleFixture {
 
     func stop(_ cli: WendyE2ESession) async throws {
         let child = try #require(process)
-        let receipt = try #require(receipt)
         let log = try #require(log)
         try #require(child.isRunning && life["sha256"] != nil)
         try await signal("term", child, cli)
         try await wait(child, seconds: 35)
         child.waitUntilExit()
-        process = nil
         let reaped = Self.now
-        try #require(child.terminationReason == .exit && child.terminationStatus == 0)
+        process = nil
         let lines = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").compactMap {
             try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
         }
@@ -124,6 +167,47 @@ actor AgentLifecycleFixture {
         try #require(!messages.contains("RPCs still open after the drain period were cancelled"))
         try #require(!messages.contains("Background tasks did not stop in time; exiting without them"))
         _ = try await check(cli, ["closed"])
+        try recordExit(child, at: reaped)
+    }
+
+    // Only the update RPC may cause the first exit. Start the installed path once
+    // while the invoking CLI waits for its ordinary reconnect and verification.
+    private func restartAfterUpload(_ cli: WendyE2ESession) async throws {
+        let child = try #require(process)
+        try #require(binaryUpdate && nextOrdinal == 1 && life["sha256"] != nil)
+        try await wait(child, seconds: 150)
+        child.waitUntilExit()
+        process = nil
+        try recordExit(child, at: Self.now)
+        try await launch(cli)
+        try #require(process?.processIdentifier != child.processIdentifier)
+    }
+
+    func servingTask(_ app: HTTPAppFixture, on cli: WendyE2ESession) async throws -> String {
+        try await check(cli, ["serving-task", app.app, String(app.port)])
+    }
+
+    func uploadAndReconnect(_ cli: WendyE2ESession) async throws {
+        let path = try artifact("update").path
+        let installLog = try #require(log)
+        async let restarted: Void = restartAfterUpload(cli)
+        try await cli.sh("timeout 180 wendy --device 127.0.0.1:50051 --json device update --binary " + HTTPAppFixture.quote(path)) { result in
+            try result.requireSuccess()
+            let json = try #require(try JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: String])
+            try #require(json["status"] == "success" && json["version"] == "dev")
+        }
+        try await restarted
+        try await observe(cli)
+        let lines = try String(contentsOf: installLog, encoding: .utf8).split(separator: "\n")
+        let commits = lines.compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+            .filter { $0["msg"] as? String == "Agent binary updated successfully" }
+        let digest = try #require(life["sha256"] as? String)
+        try #require(commits.count == 1 && commits[0]["sha256"] as? String == digest)
+    }
+
+    private func recordExit(_ child: Process, at reaped: Int64) throws {
+        let receipt = try #require(receipt)
+        try #require(child.terminationReason == .exit && child.terminationStatus == 0)
         life["reaped"] = true
         life["exitStatus"] = Int(child.terminationStatus)
         life["reapedNs"] = reaped
@@ -141,14 +225,13 @@ actor AgentLifecycleFixture {
 
     private func signal(_ name: String, _ child: Process, _ cli: WendyE2ESession) async throws {
         let ticks = try #require(life["startTicks"] as? UInt64)
-        let bin = try #require(executable)
+        let bin = try #require(signalIdentity)
         _ = try await check(cli, [name, String(child.processIdentifier), String(ticks), bin.path])
     }
 
     func clean(_ cli: WendyE2ESession) async throws {
         if let child = process {
-            if child.isRunning, let bin = executable,
-                (try? files.destinationOfSymbolicLink(atPath: "/proc/\(child.processIdentifier)/exe")) == bin.path {
+            if child.isRunning && life["startTicks"] != nil {
                 try await signal("kill", child, cli)
             }
             try await wait(child, seconds: 5)

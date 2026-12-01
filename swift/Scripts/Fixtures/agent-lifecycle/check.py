@@ -11,6 +11,8 @@ import tempfile
 import time
 
 HOST = "wendy-e2e-lifecycle"
+HTTP_FIXTURE = Path(__file__).resolve().parents[4]/".github/ci-tests/http-app-loop"
+
 def rpc_identity(frame):
     from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
     # GetAgentVersionResponse fields in go/proto/gen/agentpb/wendy_agent_v1_service.pb.go.
@@ -37,9 +39,11 @@ def listeners(port):
     return subprocess.check_output(["ss", "-Hltnp", f"sport = :{port}"], text=True, timeout=3).splitlines()
 
 
-def isolation():
-    require(sys.platform == "linux" and os.geteuid() != 0 and os.uname().nodename == HOST,
-            "requires the unprivileged private lifecycle guest")
+def isolation(update=False):
+    require(sys.platform == "linux" and os.uname().nodename == HOST,
+            "requires the private lifecycle guest")
+    if not update:
+        require(os.geteuid() != 0, "campaign lifecycle requires an unprivileged Agent")
     require(os.listdir("/sys/class/net") == ["lo"], "network namespace must contain only loopback")
     for kind in ("pid", "mnt", "net", "uts"):
         actual = os.readlink("/proc/self/ns/"+kind)
@@ -50,7 +54,7 @@ def isolation():
     require(not listeners(50051) and not listeners(50052), "endpoint was already occupied")
 
 
-def identity(pid, binary, state, native):
+def identity(pid, binary, state, native, expected=None):
     proc = Path("/proc")/str(pid)
     require((proc/"exe").samefile(binary), "serving the wrong executable")
     environment = (proc/"environ").read_bytes().split(b"\0")
@@ -58,6 +62,10 @@ def identity(pid, binary, state, native):
         require(os.fsencode(f"{key}={value}") in environment, "wrong Agent "+key)
     with (proc/"exe").open("rb") as f:
         digest = hashlib.file_digest(f,"sha256").hexdigest()
+    if expected is not None:
+        with expected.open("rb") as f:
+            require(hashlib.file_digest(f, "sha256").hexdigest() == digest,
+                    "running executable differs from the prepared production artifact")
     deadline = time.monotonic()+35
     while True:
         primary, secondary = listeners(50051), listeners(50052)
@@ -97,6 +105,14 @@ def signal_child(pid, ticks, sig, binary):
 if __name__ == "__main__":
     if sys.argv[1:] == ["isolation"]:
         isolation()
+    elif sys.argv[1:] == ["update-isolation"]:
+        isolation(update=True)
+        verifier = HTTP_FIXTURE/"verify_managed_agent.py"
+        subprocess.run([sys.executable, "-I", str(verifier), "--preflight"], check=True, timeout=5)
+    elif sys.argv[1] == "serving-task":
+        sys.path.insert(0, str(HTTP_FIXTURE))
+        from compose_build_args import sentinel
+        print(json.dumps(sentinel(sys.argv[2], int(sys.argv[3])), sort_keys=True))
     elif sys.argv[1:] == ["closed"]:
         require(not listeners(50051) and not listeners(50052), "endpoint still listening")
     elif sys.argv[1] in ("term", "kill"):

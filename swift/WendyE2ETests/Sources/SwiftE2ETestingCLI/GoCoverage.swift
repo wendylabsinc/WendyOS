@@ -234,7 +234,7 @@ struct GoCoverage {
         try WendyE2ECoverage.agentControl(path, operation: operation, directory: directory)
     }
 
-    func startCapture(control: String?, scenarioAgent: Bool = false) throws {
+    func startCapture(control: String?, scenarioAgent: Bool = false, binaryUpdate: Bool = false) throws {
         var source = try CoverageIO.read(coverage.appendingPathComponent("source.json"))
         try Self.validateSource(source)
         if scenarioAgent {
@@ -256,6 +256,22 @@ struct GoCoverage {
                 throw ValidationError("Expected instrumented Go binary: " + binary.path)
             }
             binaries[role] = ["sha256": try CoverageIO.sha256(file: binary), "buildInfo": info]
+        }
+        if binaryUpdate {
+            let update = coverage.appendingPathComponent("update/wendy-agent")
+            let info = try CoverageIO.command(["go", "version", "-m", update.path])
+            let stamp = "\tbuild\t-ldflags=-buildid=wendy-e2e-update"
+            let lines = info.split(separator: "\n")
+            let settings = lines.dropFirst()
+            let sha = try CoverageIO.sha256(file: update)
+            guard scenarioAgent, let agent = binaries["wendy-agent"] as? [String: String],
+                let original = agent["buildInfo"], sha != agent["sha256"],
+                let compiler = lines.first?.split(whereSeparator: \.isWhitespace).last,
+                compiler == original.split(separator: "\n").first?.split(whereSeparator: \.isWhitespace).last,
+                settings.filter({ $0 == stamp }).count == 1,
+                settings.filter({ $0 != stamp }) == Array(original.split(separator: "\n").dropFirst())
+            else { throw ValidationError("Replacement must match the covered Agent build except for its build ID") }
+            source["agentUpdateBinary"] = ["sha256": sha, "buildInfo": info]
         }
         source["binaries"] = binaries
         source["capture"] = ["status": "running"]
