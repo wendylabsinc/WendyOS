@@ -347,12 +347,8 @@ WENDY_E2E_HTTP_APP=true bash Scripts/E2ETest.sh \
 The HTTP assertions verify app identity and payload version, a live reported
 endpoint, inventory identity/state/port, endpoint closure after stop, and a new
 process instance after restart. Detached start must report unchecked readiness.
-A separate full-body disabled spec retains companion version preservation:
-Compose currently reports `latest` instead of configured `1.0.0` in inventory.
-Other Compose cases leave that assertion to the disabled defect spec. To replay
-that known failure, explicitly set both `WENDY_E2E_REPLAY_KNOWN_DEFECTS=true` and
-`WENDY_E2E_HTTP_APP=true` and filter `preserves the companion version`.
-The replay retains the original `1.0.0` assertion.
+With the HTTP app fixture enabled, Swift Testing checks the companion version on
+every run. Compose inventory currently reports `latest` for the declared `1.0.0`.
 
 The everyday update/log batch uses the same prebuilt service. Select the exact
 test-name filters `replays owned stdout`, `limits stored replay`,
@@ -491,6 +487,15 @@ directories use the dasherized test name.
         ├── recording.sh.txt
         └── test.json
 ```
+
+The runner also saves `known-issues.json`, a compact projection of native Swift
+Testing issue events. It counts known assertions and unexpected passes for each
+test and parameter case, separately for every attempt. The overview and HTML
+report distinguish tests with known issues from clean passes. Unexpected passes
+fail the test, including across retries. An independent failure in the same test
+keeps its failure status. Older xUnit-only attempts retain their original
+classification. With coverage enabled, use `passingOnlyEligible` in new
+`coverage/tests.json` records when selecting evidence from clean passes.
 
 The attempt ID has the shape:
 
@@ -779,6 +784,17 @@ Prefer direct, useful assertions while a pattern is new:
 
 When a pattern repeats, move it into a named helper so test bodies read like
 executable requirements.
+
+### Known defects
+
+Run every implemented defect spec whenever its real prerequisites are available.
+Wrap the smallest expected failing assertion in Swift Testing's strict
+`withKnownIssue("[WDY-ID — title](full issue URL)")`. For a confirmed defect
+without a ticket, describe the specific behavior in the comment. Keep the
+intended result, setup, CLI invocation, independent checks, timeouts and cleanup
+outside the marker except for that assertion. If the behavior is fixed, Swift
+Testing fails the test until the marker is removed. A missing fixture belongs in
+an availability trait with its own reason.
 
 ### Disabled specs
 
