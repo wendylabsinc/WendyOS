@@ -734,6 +734,17 @@ let scenario = CLIAndAgentScenario(
 )
 ```
 
+### Protected OTA fixture
+
+The two PR-image update specs require a disposable Linux CLI host and a rebootable WendyOS A/B guest. Set `WENDY_E2E_OTA_FIXTURE` to the absolute path of the fixture driver on the CLI host. The fixture is currently unavailable. The driver accepts `prepare PROFILE DIRECTORY` and `release DIRECTORY`. Preparation creates a fresh disk overlay, NVRAM, identity and private trust per scenario. Release must clean up even after partial preparation.
+
+The directory supplies the explicit CLI selector (`device`), Builder model (`device-type`), private SSH configuration for host alias `target`, named `ssh_config`, and a fixture-only HTTPS proxy (`https-proxy`) and CA (`ca.pem`). The route serves pinned GCS PR manifests, releases and guest-reachable OTA bytes with external egress blocked. The guest identity and SSH host key survive its reboot. Both profiles start on a different build with no pending update or previous health receipt.
+
+- `pr-build` serves PR 42 with manifest version `latest` and an image stamped `pr-42`.
+- `mismatched-build` serves PR 42 with manifest version `pr-42` and an image stamped `pr-41`. Supply the real target-architecture `requested-agent` and the bare SHA-256 of the image-bundled Agent in `bundled-agent.sha256`. Use an install mode where the image replaces the Agent and no persistent supervisor override retains the uploaded binary.
+
+The specs invoke `wendy` with a 14-minute deadline, reconnect independently over SSH, and inspect boot ID, slot, build and the new committed receipt. The binary case hashes the running process through `/proc/<pid>/exe`.
+
 ### Specification prose
 
 Add a Markdown-capable `/** ... */` block immediately before each `@Test`. Write

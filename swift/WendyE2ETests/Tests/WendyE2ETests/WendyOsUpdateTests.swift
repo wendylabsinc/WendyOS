@@ -81,12 +81,34 @@ struct `'wendy os update'` {
      [WDY-4461 — `wendy os update --pr N` checks the manifest version instead of the pr-N build the Builder stamps](https://linear.app/wendylabsinc/issue/WDY-4461)
      */
     @Test(
-        .disabled(
-            "WDY-1944: needs protected hosted OTA with a pinned manifest and PR-stamped artifact, reboot/reconnect and independent running OS build observation."
+        .enabled(
+            if: OTAUpdateFixture.available,
+            "Requires the protected rebootable WendyOS OTA fixture (WDY-1944)"
         )
     )
     func `'--pr' accepts the Builder-stamped PR build after reconnect`() async throws {
-        // TODO: verify the command exit and booted PR build with the hosted fixture (WDY-1944, WDY-4461).
+        let fixture = try OTAUpdateFixture("pr-build")
+        try await fixture.scenario.run(authenticated: false) { cli, _ in
+            let before = try await OTAUpdateFixture.baseline(
+                cli,
+                updatingTo: "pr-42",
+                manifestVersion: "latest"
+            )
+            let update = try await OTAUpdateFixture.command(cli, "os update --pr 42")
+            try await OTAUpdateFixture.requireCommitted(cli, from: before, label: "pr-42")
+            if update.status.isFailure {
+                let diagnostic = update.stdout + update.stderr
+                try #require(
+                    diagnostic.contains("not running build latest: it reports build pr-42")
+                )
+                try #require(diagnostic.contains("device is not running the requested OS build"))
+            }
+            withKnownIssue(
+                "[WDY-4461 — wendy os update --pr N checks the manifest version instead of the pr-N build the Builder stamps](https://linear.app/wendylabsinc/issue/WDY-4461)"
+            ) {
+                #expect(update.status.isSuccess)
+            }
+        }
     }
 
     /**

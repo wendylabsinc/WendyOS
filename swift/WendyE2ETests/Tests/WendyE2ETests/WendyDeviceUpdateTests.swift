@@ -103,12 +103,51 @@ struct `'wendy device update'` {
      [WDY-4460 — `wendy device update --binary` leaves the device on the bundled agent when the OS build check fails](https://linear.app/wendylabsinc/issue/WDY-4460)
      */
     @Test(
-        .disabled(
-            "WDY-1944: needs protected hosted OTA with a pinned manifest and artifact, a controlled build mismatch, reboot/reconnect and independent running Agent identification."
+        .enabled(
+            if: OTAUpdateFixture.available,
+            "Requires the protected rebootable WendyOS OTA fixture (WDY-1944)"
         )
     )
     func `'--binary' leaves the requested Agent running after an OS build mismatch`() async throws {
-        // TODO: verify the post-update executable digest with the hosted fixture (WDY-1944, WDY-4460).
+        let fixture = try OTAUpdateFixture("mismatched-build")
+        try await fixture.scenario.run(authenticated: false) { cli, _ in
+            let before = try await OTAUpdateFixture.baseline(
+                cli,
+                updatingTo: "pr-41",
+                manifestVersion: "pr-42"
+            )
+            let requested = try await OTAUpdateFixture.read(cli, "sha256sum ota/requested-agent")
+            let digest = try #require(requested.split(separator: " ").first.map(String.init))
+            let bundled = try await OTAUpdateFixture.read(cli, "cat ota/bundled-agent.sha256")
+            try #require(
+                bundled.count == 64 && bundled.allSatisfy(\.isHexDigit) && digest != bundled
+            )
+            let update = try await OTAUpdateFixture.command(
+                cli,
+                "device update --yes --binary ota/requested-agent --pr 42"
+            )
+            let diagnostic = update.stdout + update.stderr
+            try #require(
+                update.status.isFailure
+                    && diagnostic.contains("device is not running the requested OS build")
+            )
+            try await OTAUpdateFixture.requireCommitted(cli, from: before, label: "pr-41")
+            let running = try await OTAUpdateFixture.guest(
+                cli,
+                """
+                pid=$(pidof wendy-agent)
+                case "$pid" in ''|*[!0-9]*) exit 1;; esac
+                sha256sum "/proc/$pid/exe"
+                """
+            )
+            let actual = try #require(running.split(separator: " ").first.map(String.init))
+            try #require(actual == bundled || actual == digest)
+            withKnownIssue(
+                "[WDY-4460 — wendy device update --binary leaves the device on the bundled agent when the OS build check fails](https://linear.app/wendylabsinc/issue/WDY-4460)"
+            ) {
+                #expect(actual == digest)
+            }
+        }
     }
 
     /**
