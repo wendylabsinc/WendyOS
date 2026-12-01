@@ -224,6 +224,55 @@ struct CLIOnlyCoverageTests {
             #expect(try Data(contentsOf: fullManifest) == originalFullManifest)
             #expect(try Data(contentsOf: cliManifest) == originalCLIManifest)
         }
+        // A missing eligibility flag must not promote the exit-zero known issue.
+        let journal = cli.appendingPathComponent("coverage/tests.json")
+        let originalJournal = try Data(contentsOf: journal)
+        var rows = try CoverageIO.records(journal)
+        let knownIndex = try #require(rows.firstIndex { $0["test"] as? String == "suite/known()" })
+        rows[knownIndex].removeValue(forKey: "passingOnlyEligible")
+        try CoverageIO.write(rows, to: journal)
+        let altered = f.repo.appendingPathComponent("run-missing-eligibility")
+        var reaggregate = try AggregateCommand.parse([
+            "--repo", f.repo.path, "--output-dir", altered.path, full.path, cli.path,
+        ])
+        #expect(throws: ExitCode.failure) { try reaggregate.run() }  // Original cancellation.
+        #expect(
+            try Data(contentsOf: altered.appendingPathComponent("swift.123/coverage/coverage.out"))
+                == expectedProfile
+        )
+
+        // Neither a forged clean journal nor a numeric 1 in place of a Boolean is sufficient.
+        rows[knownIndex]["passingOnlyEligible"] = true
+        rows[knownIndex]["knownIssues"] = 0
+        let passIndex = try #require(rows.firstIndex { $0["test"] as? String == "suite/pass()" })
+        rows[passIndex]["passingOnlyEligible"] = 1
+        try CoverageIO.write(rows, to: journal)
+        let contradicted = try AggregateCoverageAttempt(input: cli, repo: f.repo)
+        defer { try? CoverageIO.remove(contradicted.scratch) }
+        #expect(contradicted.passingNatives.isEmpty)
+
+        // A journal with valid clean metadata still needs a successful native xUnit result.
+        try originalJournal.write(to: journal)
+        let xml = cli.appendingPathComponent("test-results.xml")
+        let originalXML = try Data(contentsOf: xml)
+        try String(decoding: originalXML, as: UTF8.self)
+            .replacingOccurrences(
+                of: #"name="pass()"/>"#,
+                with: #"name="pass()"><failure/></testcase>"#
+            )
+            .write(to: xml, atomically: true, encoding: .utf8)
+        let failedPass = try AggregateCoverageAttempt(input: cli, repo: f.repo)
+        defer { try? CoverageIO.remove(failedPass.scratch) }
+        #expect(failedPass.passingNatives.isEmpty)
+        try originalXML.write(to: xml)
+
+        let sidecar = cli.appendingPathComponent(NativeIssues.filename)
+        let storedIssues = try Data(contentsOf: sidecar)
+        try CoverageIO.remove(sidecar)
+        let missingSidecar = try AggregateCoverageAttempt(input: cli, repo: f.repo)
+        defer { try? CoverageIO.remove(missingSidecar.scratch) }
+        #expect(missingSidecar.passingNatives.isEmpty)
+        try storedIssues.write(to: sidecar)
         let greenOut = f.repo.appendingPathComponent("run-green")
         var greenCommand = try AggregateCommand.parse([
             "--repo", f.repo.path, "--output-dir", greenOut.path, green.path, full.path,

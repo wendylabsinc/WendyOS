@@ -1,6 +1,68 @@
 import ArgumentParser
 import Foundation
 
+#if canImport(FoundationXML)
+    import FoundationXML
+#endif
+
+/// Only the mixed-scope passing view uses issue eligibility. The ordinary aggregate includes all validated natives.
+private struct PassingIssueRecord: Decodable {
+    let passingOnlyEligible: Bool
+    let knownIssues: Int
+    let unexpectedPasses: Int
+
+    static func cleanCases(
+        in input: URL,
+        attempt: [String: Any],
+        records: [[String: Any]]
+    ) -> Set<String>? {
+        let sidecar = input.appendingPathComponent(NativeIssues.filename)
+        let hasSidecar = CoverageIO.exists(sidecar)
+        let issueAware =
+            hasSidecar || attempt["nativeIssuesRequested"] != nil
+            || records.contains {
+                $0["passingOnlyEligible"] != nil || $0["knownIssues"] != nil
+                    || $0["unexpectedPasses"] != nil
+            }
+        // Historical captures predate all three issue artifacts. Their exit/status checks are applied below.
+        guard issueAware else { return nil }
+        guard hasSidecar, let issues = try? NativeIssues.load(at: input),
+            let data = try? Data(contentsOf: input.appendingPathComponent("test-results.xml"))
+        else { return [] }
+        let parser = XMLParser(data: data)
+        guard parser.parse(), parser.parserError == nil,
+            let xml = try? XMLDocument(data: data, options: [.nodeLoadExternalEntitiesNever]),
+            let cases = try? xml.nodes(forXPath: "//testcase")
+        else { return [] }
+
+        var excluded = Set(issues.cases.map { $0.suite + "/" + $0.test + "()" })
+        var seen = Set<String>()
+        for case let test as XMLElement in cases {
+            guard let suite = test.attribute(forName: "classname")?.stringValue,
+                let name = test.attribute(forName: "name")?.stringValue
+            else { return [] }
+            let key = normalizedClassname(suite) + "/" + normalizedTestName(name) + "()"
+            if !seen.insert(key).inserted
+                || ["failure", "error", "skipped"].contains(where: {
+                    !test.elements(forName: $0).isEmpty
+                })
+            {
+                excluded.insert(key)
+            }
+        }
+        return seen.subtracting(excluded)
+    }
+
+    static func admits(_ record: [String: Any], cleanCases: Set<String>?) -> Bool {
+        guard let cleanCases else { return true }  // Legacy journal.
+        guard let key = record["test"] as? String, cleanCases.contains(key),
+            let data = try? JSONSerialization.data(withJSONObject: record),
+            let row = try? JSONDecoder().decode(Self.self, from: data)
+        else { return false }
+        return row.passingOnlyEligible && row.knownIssues == 0 && row.unexpectedPasses == 0
+    }
+}
+
 /// Native files are only unpacked into scratch space. Reaggregation can change
 /// the comparison base without executing tests or expanding delivered evidence.
 struct AggregateCoverageAttempt {
@@ -76,6 +138,11 @@ struct AggregateCoverageAttempt {
             source = provenance
             result = try CoverageIO.read(workspace.appendingPathComponent("coverage/summary.json"))
             let derived = result["tests"] as! [[String: Any]]
+            let cleanCases = PassingIssueRecord.cleanCases(
+                in: input,
+                attempt: info,
+                records: records
+            )
             var natives: [URL] = []
             var passing: [URL] = []
             for record in derived {
@@ -91,7 +158,7 @@ struct AggregateCoverageAttempt {
                         natives.append(native)
                         if record["status"] as? String == "collected",
                             record["testExitStatus"] as? Int == 0,
-                            record["passingOnlyEligible"] as? Bool != false
+                            PassingIssueRecord.admits(record, cleanCases: cleanCases)
                         {
                             passing.append(native)
                         }
