@@ -1,0 +1,506 @@
+"""One opt-in real Dev enroll/verify/retire journey; no synthetic authority.
+
+Reuses the Auth Modes production Agent lifecycle, never its Computer identities.
+Only public observations enter artifacts. Recovery Agent state stays private.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+import uuid
+
+sys.dont_write_bytecode = True
+REPO = Path(__file__).resolve().parents[4]
+TENANT = '45daaa8d-c04a-44b7-929e-b70aa6c124b9'
+ENDPOINT = 'api.dev.wendy.sh:443'
+ROUTES = dict(cloudGRPC=ENDPOINT, cloudDashboard='https://cloud.dev.wendy.sh',
+              oauthIssuer='https://auth.dev.wendy.sh/realms/konstantinsfancyorg-aafc7c12',
+              oauthResource='https://cloud.dev.wendy.sh/api', oauthClientId='wendy-cli',
+              pkiEndpoint='https://identity.dev.pki.wendy.sh/v1/identity/certificate',
+              pkiResource='https://pki.wendy.sh/identity')
+AUTH_FIELDS = set(ROUTES) | {'name', 'apiKey', 'oauthExpiresAt', 'dpopPrivateKey', 'certificates'}
+CERT_FIELDS = {'pemCertificate', 'pemCertificateChain', 'pemPrivateKey', 'organizationId',
+               'userId', 'assetId', 'principalUri'}
+SUCCESS = 'Disposable Dev Agent identity, signed retirement and Open reset verified'
+ENROLLMENT_KEYS = ('device-key.pem', 'device-key.pem.next', 'acme-account-key.pem',
+                   'acme-account-key.pem.d', 'acme-enrollment.json', 'device-encryption-key.json',
+                   'device.pem', 'ca.pem', '.provisioned')
+
+
+def require(ok, message):
+    if not ok:
+        raise AssertionError(message)
+
+
+def load(raw):
+    def unique(pairs):
+        d = {}
+        for key, value in pairs:
+            require(key not in d, 'Duplicate JSON key')
+            d[key] = value
+        return d
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def principal(value, kind):
+    require(type(value) is str, 'Principal must be a string')
+    uri = urlsplit(value)
+    fields = uri.path.split('/')
+    require(uri.scheme == 'spiffe' and uri.netloc == 'wendy.sh' and not uri.query and not uri.fragment
+            and len(fields) == 5 and fields[:4] == ['', 'tenant', TENANT, kind]
+            and fields[4] and fields[4] not in {'.', '..'}
+            and not any(c in fields[4] for c in ('%', ',', '\\'))
+            and value == f'spiffe://wendy.sh/tenant/{TENANT}/{kind}/{fields[4]}',
+            'Exact Dev principal required')
+    if kind == 'device':
+        require(str(uuid.UUID(fields[4])) == fields[4] and uuid.UUID(fields[4]).int != 0,
+                'Device identity must be a canonical nonzero UUID')
+    return fields[4]
+
+
+def certificate(pem):
+    # Public X509 metadata only. Product CLI/Agent perform chain/signature checks.
+    with tempfile.NamedTemporaryFile(mode='w', prefix='dev-enroll-public-leaf-', delete=False) as f:
+        path = Path(f.name)
+        f.write(pem)
+    try:
+        info = ssl._ssl._test_decode_cert(str(path))
+        uris = [value for kind, value in info.get('subjectAltName', ()) if kind == 'URI']
+        require(len(uris) == 1, 'Expected one installed principal SAN')
+        return dict(principal=uris[0],
+                    fingerprint=hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest(),
+                    serial=format(int(info['serialNumber'], 16), 'x'),
+                    expires=dt.datetime.fromtimestamp(ssl.cert_time_to_seconds(info['notAfter']), dt.timezone.utc))
+    finally:
+        path.unlink()
+
+
+def no_refresh_or_references(value):
+    if type(value) is dict:
+        for key, child in value.items():
+            require('refresh' not in key.casefold() and 'registry' not in key.casefold(),
+                    'Refresh/registry authority is forbidden in a CLI projection')
+            no_refresh_or_references(child)
+    elif type(value) is list:
+        for child in value:
+            no_refresh_or_references(child)
+    elif type(value) is str:
+        require(not value.strip().casefold().startswith(('keychain:', 'secret:', 'secret-store:', 'file:')),
+                'Secret references are forbidden in a CLI projection')
+
+
+def cli_config(path, initial=False):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600, 'CLI config must be a private owned regular file')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        require((opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino), 'CLI config changed during open')
+        raw = stream.read(1024 * 1024 + 1)
+    require(len(raw) <= 1024 * 1024, 'Oversized CLI config')
+    cfg = load(raw)
+    no_refresh_or_references(cfg)
+    top = {'auth', 'currentContext', 'completionPromptDismissed', 'analytics', 'devicePins'}
+    require(type(cfg) is dict and set(cfg) == top and cfg['completionPromptDismissed'] is True
+            and type(cfg['analytics']) is dict and set(cfg['analytics']) == {'enabled'}
+            and cfg['analytics']['enabled'] is False and type(cfg['devicePins']) is dict,
+            'Unexpected limited CLI config fields/settings')
+    require(type(cfg.get('auth')) is list and len(cfg['auth']) == 1, 'One Dev CLI session required')
+    auth = cfg['auth'][0]
+    require(type(auth) is dict and set(auth) <= AUTH_FIELDS and AUTH_FIELDS <= set(auth),
+            'Unexpected or missing access-only auth fields')
+    require(all(type(v) is str and v.strip() for k, v in auth.items() if k != 'certificates'),
+            'Auth scalars must be nonempty strings')
+    require(all(auth.get(k) == v for k, v in ROUTES.items()) and cfg.get('currentContext') == auth['name'],
+            'Only the exact selected Dev context is allowed')
+    require(type(auth['certificates']) is list and len(auth['certificates']) == 1,
+            'One operator certificate required')
+    cert = auth['certificates'][0]
+    require(type(cert) is dict and set(cert) <= CERT_FIELDS and
+            {'pemCertificate', 'pemCertificateChain', 'pemPrivateKey', 'organizationId', 'principalUri'} <= set(cert),
+            'Unexpected or missing operator certificate fields')
+    require(all((type(value) is int and value >= 0) if key in {'organizationId', 'assetId'}
+                else (type(value) is str and bool(value.strip())) for key, value in cert.items()),
+            'Operator certificate values must retain their exact types')
+    principal(cert['principalUri'], 'operator')
+    facts = certificate(cert['pemCertificate'])
+    require(facts['principal'] == cert['principalUri'], 'Stored operator and structured SAN differ')
+    for key in ('dpopPrivateKey',):
+        require(auth[key].startswith('-----BEGIN ') and 'PRIVATE KEY-----' in auth[key], 'Inline proof key required')
+    require(cert['pemPrivateKey'] == auth['dpopPrivateKey'], 'One-key CLI identity required')
+    expiry = dt.datetime.fromisoformat(auth['oauthExpiresAt'].replace('Z', '+00:00'))
+    current = dt.datetime.now(dt.timezone.utc)
+    require(expiry.tzinfo is not None and (expiry-current).total_seconds() > 2100
+            and (facts['expires']-current).total_seconds() > 2100,
+            'Access and certificate must exceed35minutes; only original owner may maintain the session')
+    if initial:
+        require(cfg.get('devicePins') == {}, 'Fresh disposable Agent starts with no device bindings')
+    for pin in cfg['devicePins'].values():
+        require(type(pin) is dict and {'orgId', 'principal', 'cloudGRPC', 'assetId'} <= set(pin)
+                and set(pin) <= {'orgId', 'principal', 'cloudGRPC', 'assetId', 'source'}
+                and type(pin['orgId']) is int and pin['orgId'] == cert['organizationId']
+                and pin['cloudGRPC'] == ENDPOINT and type(pin['assetId']) is str
+                and str(uuid.UUID(pin['assetId'])) == pin['assetId'] and uuid.UUID(pin['assetId']).int != 0
+                and ('source' not in pin or pin['source'] in ('cloud', 'lan', 'mdns')), 'Invalid learned Dev binding')
+        principal(pin['principal'], 'device')
+    return cfg
+
+
+def selected(rows, name, asset=None, device=None):
+    require(type(rows) is list and all(type(row) is dict for row in rows), 'Cloud roster must be an array')
+    matches = [row for row in rows if row.get('name') == name]
+    require(len(matches) == 1, 'Exactly the run-owned Cloud asset must exist')
+    row = matches[0]
+    require(type(row.get('id')) is str and str(uuid.UUID(row['id'])) == row['id'] and uuid.UUID(row['id']).int != 0,
+            'Canonical nonzero asset UUID required')
+    require(asset is None or row['id'] == asset, 'Cloud asset differs from the enrolled result')
+    require(device is None or row.get('pkiDeviceName') == device, 'Cloud device differs from the installed leaf')
+    require(row.get('selector') == f'cloud://{ENDPOINT}/tenant/{TENANT}/asset/{row["id"]}',
+            'Cloud selector must preserve exact endpoint/tenant/asset')
+    return row
+
+
+def enrollment_result(stdout, name):
+    pattern = r'Device enrolled \(name: ([^,\n]+), identity: ([^,\n]+), asset: ([^)\n]+)\)\.'
+    matches = re.findall(pattern, stdout)
+    require(len(matches) == 1 and matches[0][0] == name, 'Missing exact normal CLI enrollment result')
+    _, identity, asset = matches[0]
+    device = principal(identity, 'device')
+    require(str(uuid.UUID(asset)) == asset and uuid.UUID(asset).int != 0, 'Canonical nonzero enrolled asset UUID required')
+    return identity, device, asset
+
+
+def revoked_and_reset(result, identity, asset, leaf):
+    require(type(result) is dict and result.get('cloud') == ENDPOINT and result.get('principal') == identity
+            and result.get('assetId') == asset and result.get('certificateSHA256') == leaf['fingerprint']
+            and result.get('certificateSerial') == leaf['serial']
+            and all(result.get(field) is True for field in ('certificateRevoked', 'assetDeleted', 'deviceReset')),
+            'Signed retirement must verify this exact installed leaf, asset, revocation and reset')
+
+
+def atomic(path, value):
+    temporary = path.with_suffix('.next')
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(value, stream, indent=2); stream.write('\n'); stream.flush(); os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class Journey:
+    def __init__(self, cli, agent_binary, artifacts):
+        self.config = self.config_parent_identity = self.before = None
+        self.agent = self.root = self.state = None
+        require(platform.system() == 'Linux' and platform.machine() == 'aarch64'
+                and platform.node() == 'lima-e2e-coverage-runtime', 'Disposable Ubuntu ARM64 guest required')
+        require(os.environ.get('WENDY_E2E_DEV_ENROLLMENT') == 'true', 'Explicit Dev enrollment opt-in required')
+        for key in ('WENDY_DEVICE', 'WENDY_AGENT_SOCKET', 'WENDY_CLOUD_INSECURE', 'WENDY_TLS_DEBUG',
+                    'WENDY_E2E_CLOUD_READ_ONLY', 'WENDY_E2E_HTTP_APP', 'WENDY_E2E_LAN_READ_ONLY'):
+            require(not os.environ.get(key), 'Ambient targeting or unrelated fixture opt-in refused')
+        home = Path(os.environ['HOME'])
+        require(home.is_absolute() and Path.cwd() == home/'work', 'Scenario-owned CLI HOME/work required')
+        self.config = home/'.wendy/config.json'
+        parent = self.config.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.getuid()
+                and stat.S_IMODE(parent.st_mode) == 0o700, 'Private scenario config directory required')
+        self.config_parent_identity = (parent.st_dev, parent.st_ino)
+        self.before = cli_config(self.config, initial=True)
+        self.cli, self.artifacts = cli, artifacts
+        require(artifacts.is_dir() and not artifacts.is_symlink(), 'Existing recorder artifacts required')
+        self.journal = artifacts/'dev-cloud-enrollment.json'
+        require(not self.journal.exists(), 'Prior cycle journal exists; reconcile it instead of enrolling again')
+        self.root = Path(tempfile.mkdtemp(prefix='dev-cloud-agent-', dir=home))
+        self.root_identity = (self.root.stat().st_dev, self.root.stat().st_ino)
+        self.state = dict(runUUID=str(uuid.uuid4()), name='', cloud=ENDPOINT, tenant=TENANT,
+                          cloudMayExist=False, enrollmentAttempts=0, enrollmentInvocations=0,
+                          retirementAttempts=0, retirementInvocations=0,
+                          verifiedRetired=False, privateState=str(self.root), privateStateRemoved=False)
+        self.state['name'] = 'e2e-dev-linux-' + self.state['runUUID']
+        self.save()
+        script = REPO/'.github/ci-tests/auth-modes/agent_journey.py'
+        spec = importlib.util.spec_from_file_location('enrollment_auth_modes_lifecycle', script)
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        require(os.environ.get('GOCOVERDIR'), 'Original native capture is required for this fixture')
+        self.agent = module.Agent(self.root, agent_binary.resolve(), artifacts/'dev-cloud-agent-processes.json')
+        self.env = {k:os.environ[k] for k in ('PATH', 'GOCOVERDIR')}
+        self.env.update(HOME=str(home), WENDY_CONFIG_DIR=str(self.config.parent), WENDY_SECRET_STORE='file',
+                        WENDY_ANALYTICS='false', WENDY_NO_UPDATE_CHECK='1', CI='1', WENDY_RUN_NO_CLOUD_FALLBACK='1')
+        self.calls = []
+
+    def save(self):
+        atomic(self.journal, self.state)
+
+    def config_view(self):
+        parent = self.config.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and
+                (parent.st_dev, parent.st_ino) == self.config_parent_identity
+                and parent.st_uid == os.getuid() and stat.S_IMODE(parent.st_mode) == 0o700,
+                'CLI config directory changed; refuse redirected access')
+        return cli_config(self.config)
+
+    def call(self, args, device=True, success=True):
+        cfg = self.config_view()
+        require(cfg['auth'] == self.before['auth'] and cfg['currentContext'] == self.before['currentContext'],
+                'CLI access credentials or context changed; never refresh a projection')
+        enrollment = args[:2] == ['device', 'enroll']
+        retirement = args[:2] == ['device', 'unenroll'] and '--check' not in args
+        if enrollment:
+            require(self.state['enrollmentAttempts'] == 1 and self.state['enrollmentInvocations'] == 0,
+                    'Only one normal enrollment dispatch is authorized')
+        if retirement:
+            require(self.state['retirementAttempts'] == 1 and self.state['retirementInvocations'] == 0,
+                    'Only one normal retirement dispatch; uncertain outcomes require disposition')
+        argv = [str(self.cli), '--json'] + (['--device', self.agent.address] if device else []) + args
+        child = subprocess.Popen(argv, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+        record = dict(command=args, directDevice=self.agent.address if device else None,
+                      pid=child.pid, exit=None, dispatchedAtNs=time.time_ns())
+        timed_out, interrupted = False, False
+        try:
+            self.calls.append(record)
+            if enrollment:
+                self.state['enrollmentInvocations'] += 1
+            if retirement:
+                self.state['retirementInvocations'] += 1
+            self.save()
+            atomic(self.artifacts/'dev-cloud-cli-calls.json', self.calls)
+            stdout, stderr = child.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        except BaseException:
+            interrupted = True
+        finally:
+            # The normal CLI has no browser fallback; still drain its exact group
+            # when timeout/interrupt hides an in-flight enrollment or reset.
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            stdout, stderr = child.communicate(timeout=5)
+            record.update(exit=child.returncode, timedOut=timed_out, interrupted=interrupted,
+                          reapedAtNs=time.time_ns())
+            atomic(self.artifacts/'dev-cloud-cli-calls.json', self.calls)
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('CLI process group did not drain')
+        result = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+        require(not timed_out and not interrupted, 'CLI timed out/interrupted; exact journal retained')
+        require('PRIVATE KEY' not in result.stdout+result.stderr, 'Private material in CLI output')
+        if success:
+            require(result.returncode == 0, 'Normal CLI command failed; original exit retained in calls journal')
+        return result
+
+    def roster(self):
+        result = self.call(['cloud', 'discover', '--all', '--cloud-grpc', ENDPOINT], device=False)
+        require(not result.stderr, 'Cloud roster stderr must be empty')
+        return load(result.stdout)
+
+    def spawn(self):
+        self.agent.start()
+        pid = self.agent.pid
+        text = Path(f'/proc/{pid}/stat').read_text(); ticks = int(text[text.rindex(')')+1:].split()[19])
+        self.state.setdefault('agentBirths', []).append(dict(pid=pid, startTicks=ticks,
+                            startedAtNs=time.time_ns(), binarySHA256=self.agent.binary_hash))
+        self.save()
+
+    def reap_agent(self, restarting=False):
+        pid = self.agent.pid
+        try:
+            self.agent.reap(restarting=restarting)
+        finally:
+            if self.agent.process is None:
+                matches = [r for r in self.agent.records if r['pid'] == pid]
+                for birth in self.state.get('agentBirths', []):
+                    if birth['pid'] == pid:
+                        birth.update(reapedAtNs=time.time_ns(), nativeReceiptPresent=len(matches) == 1)
+                        if len(matches) == 1:
+                            birth.update(exit=matches[0]['exit'], forcedCleanup=matches[0]['forcedCleanup'],
+                                         nativeCounters=matches[0]['nativeCounters'])
+                self.save()
+
+    def no_operator_in_agent_state(self):
+        auth = self.before['auth'][0]
+        # The public operator leaf necessarily participates in endpoint mTLS.
+        # Its secret access/proof material must never be installed in Agent state.
+        values = [auth['apiKey'].encode(), auth['dpopPrivateKey'].encode(),
+                  auth['certificates'][0]['pemPrivateKey'].encode()]
+        for path in self.root.rglob('*'):
+            require(not path.is_symlink(), 'Agent state contains a redirected path')
+            if path.is_file():
+                raw = path.read_bytes()
+                require(not any(value in raw for value in values), 'Operator credential appeared in Agent state')
+
+    def leaf(self):
+        state = load((self.agent.config/'provisioning.json').read_bytes())
+        require(state.get('enrolled') is True and state.get('cloudHost') == ENDPOINT
+                and not state.get('keyPem'), 'Expected actual Dev-issued enrollment with private key in its own file')
+        facts = certificate(state['certPem'])
+        require(facts['principal'] == state.get('principalURI'), 'Installed leaf and persisted principal differ')
+        principal(facts['principal'], 'device')
+        return facts
+
+    def retire(self):
+        require(self.state['retirementAttempts'] == 0 and self.state.get('assetId')
+                and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
+        self.state['retirementAttempts'] = 1; self.save()
+        result = self.call(['device', 'unenroll', '--asset-id', self.state['assetId'],
+                            '--cloud-grpc', ENDPOINT, '--yes'])
+        out = load(result.stdout)
+        revoked_and_reset(out, self.state['principal'], self.state['assetId'], self.state['leaf'])
+        atomic(self.artifacts/'dev-cloud-unenrollment.json', {key:out[key] for key in
+               ('cloud', 'principal', 'assetId', 'certificateSHA256', 'certificateSerial',
+                'certificateRevoked', 'assetDeleted', 'deviceReset')})
+        self.state['signedRetirementVerified'] = True; self.save()
+        rows = self.roster()
+        require(not any(row.get('id') == self.state['assetId'] or row.get('name') == self.state['name']
+                        for row in rows), 'Run-owned asset remains in the actual Cloud roster')
+        require(self.agent.process.wait(timeout=15) == 0, 'Reset did not exit the same disposable Agent normally')
+        self.reap_agent(restarting=True)
+        for name in ENROLLMENT_KEYS:
+            require(not (self.agent.config/name).exists(), 'Reset retained enrollment key/input material')
+        persisted = load((self.agent.config/'provisioning.json').read_bytes())
+        require(persisted.get('enrolled') is False and not any(persisted.get(k) for k in
+                ('certPem', 'chainPem', 'keyPem', 'principalURI', 'acmeDirectoryURL', 'cloudHost')),
+                'Reset retained issued credentials or identity')
+        self.spawn()
+        access = load(self.call(['device', 'access']).stdout)
+        require(access.get('shape') == 'open', 'Same private Agent state did not restart Open')
+        atomic(self.artifacts/'dev-cloud-after-reset.json', dict(shape=access['shape'],
+               enrollmentKeysRemoved=True, cloudAssetAbsent=True))
+        self.state.update(cloudMayExist=False, verifiedRetired=True); self.save()
+
+    def exercise(self):
+        self.spawn()
+        require(load(self.call(['device', 'access']).stdout).get('shape') == 'open', 'Fresh Agent must be Open')
+        rows = self.roster()
+        require(not any(row.get('name') == self.state['name'] for row in rows), 'Run-owned name already exists')
+        previous = {row['id'] for row in rows}
+        self.state.update(cloudMayExist=True, enrollmentAttempts=1); self.save()
+        enrolled = self.call(['device', 'enroll', '--name', self.state['name'], '--cloud-grpc', ENDPOINT], success=False)
+        # Record recoverable reserved IDs even if issuance/reconnect failed. Never delete by name alone.
+        recovery = re.findall(r'cloud://' + re.escape(ENDPOINT) + '/tenant/' + TENANT + r'/asset/([0-9a-f-]{36})', enrolled.stderr)
+        if len(set(recovery)) == 1:
+            self.state['reservedAssetId'] = recovery[0]; self.save()
+        require(enrolled.returncode == 0, 'Enrollment failed; exact journal retained, no second enrollment attempted')
+        identity, device, asset = enrollment_result(enrolled.stdout, self.state['name'])
+        require(asset not in previous, 'Enrollment returned a pre-existing Cloud asset')
+        self.state.update(principal=identity, deviceId=device, assetId=asset); self.save()
+        leaf = self.leaf()
+        require(leaf['principal'] == identity, 'CLI result differs from the actual installed device leaf')
+        self.state['leaf'] = {k:leaf[k] for k in ('principal', 'fingerprint', 'serial')}; self.save()
+        self.no_operator_in_agent_state()
+        row = selected(self.roster(), self.state['name'], asset, device)
+        atomic(self.artifacts/'dev-cloud-roster-row.json', {key:row[key] for key in
+               ('id', 'name', 'pkiDeviceName', 'selector')})
+        require(load(self.call(['device', 'access']).stdout).get('shape') == 'enrolled', 'Same live Agent must be Enrolled')
+        info = load(self.call(['device', 'info', '--read-only']).stdout)
+        require(info.get('os') == 'ubuntu' and info.get('cpuArchitecture') == 'arm64', 'Fresh Linux Agent metadata differs')
+        checked = load(self.call(['device', 'unenroll', '--check', '--asset-id', asset, '--cloud-grpc', ENDPOINT]).stdout)
+        require(checked.get('principal') == identity and checked.get('cloudBindingVerified') is True
+                and all(checked.get(k) is False for k in ('revocationAttempted', 'assetDeleted', 'deviceReset')),
+                'Read-only retirement preflight must preserve this enrolled identity')
+        atomic(self.artifacts/'dev-cloud-preflight.json', {key:checked[key] for key in
+               ('principal', 'cloudBindingVerified', 'revocationAttempted', 'assetDeleted', 'deviceReset')})
+        require(self.leaf()['fingerprint'] == leaf['fingerprint'], 'Read-only check changed the installed certificate')
+        selected(self.roster(), self.state['name'], asset, device)
+        self.retire()
+        print(SUCCESS, flush=True)
+
+    def clean(self):
+        failures = []
+        # One retirement attempt may clean a failed assertion after successful issuance.
+        # A failed/uncertain retirement is never automatically repeated.
+        if self.state and self.agent and self.state.get('assetId') and self.state.get('leaf') and not self.state['retirementAttempts']:
+            try:
+                self.retire()
+            except BaseException:
+                failures.append('signed-retirement-unconfirmed')
+        if self.agent:
+            try:
+                self.reap_agent()
+            except BaseException:
+                failures.append('agent-reap-or-native-receipt-failed')
+        if self.before:
+            try:
+                after = self.config_view()
+                require(after['auth'] == self.before['auth'] and after['currentContext'] == self.before['currentContext'],
+                        'Projected credentials/context changed')
+                if self.state:
+                    self.state['projectedAuthPreserved'] = True
+                if self.agent:
+                    self.no_operator_in_agent_state()
+                    self.state['noOperatorSecretInAgentState'] = True
+            except BaseException:
+                failures.append('projected-auth-or-agent-isolation-failed')
+        try:
+            if self.state and not self.state['cloudMayExist'] and not failures:
+                info = self.root.lstat()
+                require((info.st_dev, info.st_ino) == self.root_identity and stat.S_ISDIR(info.st_mode), 'Private state identity changed')
+                shutil.rmtree(self.root); self.state['privateStateRemoved'] = True
+        except BaseException:
+            failures.append('private-state-retirement-failed')
+        # Independently attempt removal of the scenario's access-only copy,
+        # including constructor/retirement/state-cleanup failures.
+        try:
+            if self.config_parent_identity:
+                parent = self.config.parent.lstat()
+                require(stat.S_ISDIR(parent.st_mode) and (parent.st_dev, parent.st_ino) == self.config_parent_identity,
+                        'Config directory identity changed; no redirected removal')
+                self.config.unlink(missing_ok=True)
+                if self.state:
+                    self.state['limitedConfigRemoved'] = not self.config.exists()
+        except BaseException:
+            failures.append('limited-config-removal-failed')
+        if self.state:
+            self.state.update(cleanupFailures=failures, allAgentProcessesReaped=not self.agent or self.agent.process is None)
+            self.save()
+        require(not failures and (not self.state or (not self.state['cloudMayExist'] and self.state['privateStateRemoved'])),
+                'Incomplete retirement/private cleanup; keep exclusive allocation and reconcile the exact journal')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cli', type=Path, required=True)
+    parser.add_argument('--agent', type=Path, required=True)
+    parser.add_argument('--artifacts', type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    def interrupted(signum, frame):
+        raise InterruptedError('Fixture interrupted; no second enrollment')
+    signal.signal(signal.SIGTERM, interrupted)
+    journey = Journey.__new__(Journey)
+    try:
+        journey.__init__(args.cli, args.agent, args.artifacts)
+        journey.exercise()
+    finally:
+        journey.clean()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except BaseException:
+        # Raw service errors may contain credential material. Public artifacts retain
+        # stages/actual exits/owned identities; private logs await export privacy checks.
+        sys.exit('Disposable Dev enrollment failed; inspect the exact journal and phase receipts. No enrollment retry.')

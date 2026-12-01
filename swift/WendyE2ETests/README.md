@@ -948,6 +948,32 @@ For either read-only opt-in, pass a dedicated limited file explicitly with
 run may supply an empty JSON object. Exclude refresh and registry credentials
 before supplying the file to the runner.
 
+The single disposable Dev enrollment case requires a separately authorized,
+isolated Ubuntu ARM64 allocation. Enable `WENDY_E2E_DEV_ENROLLMENT=true` and select
+only `wendy device enroll../.enrolls the selected device with Wendy Cloud`.
+Use the ordinary covered local CLI + managed Agent, serial per-test isolation,
+and an explicit limited `--cli-auth-config`. This opt-in uses the same protected
+auth-copy path as the read-only fixtures. Its single Dev context contains fresh
+access/certificate/proof-key fields, no refresh/registry authority or secret-store
+references, and **empty initial device pins**. Only the original dedicated owner
+may refresh/reissue; the test never signs in or maintains a copied session.
+Access and certificate must remain valid for more than35minutes at each command.
+
+The case starts its own fresh production Agent using the runner's exact binary
+and native capture. That Agent receives no operator credentials. One unique name
+and normal CLI-issued UUID bind the actual Cloud row, installed public leaf and
+direct authenticated retirement. Revocation is required in the normal CLI result
+for that exact leaf; Cloud absence and restarted Open state/key removal are
+separate observations. This is not a cryptographic implementation audit.
+No existing physical target, arbitrary CA, copied device identity or second
+automatic enrollment is allowed. `dev-cloud-enrollment.json` records ownership
+before enrollment and retains the exact asset, leaf, command exits and private
+recovery path as they become known. Failed/uncertain retirement keeps private
+Agent state for reconciliation and earns no coverage. Do not retire the outer
+allocation or export private inputs while its `cloudMayExist` is true. Operator
+copies are removed independently of other cleanup. Local guard controls run with
+`python3 -BI Scripts/Fixtures/dev-cloud-enrollment/controls.py` from `swift/`.
+
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or
 `WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE`) alongside `--device-address`. The first
