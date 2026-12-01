@@ -120,13 +120,14 @@ def wait_for_offline_listener(row):
     raise RuntimeError(f"offline task {pid}/{ticks} in netns {row['netns']} did not own a listener on 8080")
 
 
-def service_network(app, service):
+def service_network(app, service, *, bridge_internet=False):
     row = task(app, service)
     pid = row["process"][0]
     ip = ("nsenter", "-t", str(pid), "-n", "ip", "-j")
     iface, = json.loads(output(*ip, "-4", "address", "show", "dev", "eth0"))
     addr, = iface["addr_info"]
-    require_no_default(ip)
+    if not bridge_internet:
+        require_no_default(ip)
     address = ipaddress.IPv4Interface(f"{addr['local']}/{addr['prefixlen']}")
     name = f"{app}_{service}"
     lease = CNI / app / ("wendy-" + app) / str(address.ip)
@@ -135,6 +136,10 @@ def service_network(app, service):
     peer, = [link for link in json.loads(output("ip", "-j", "link")) if link["ifindex"] == iflink]
     bridge, = json.loads(output("ip", "-j", "-4", "addr", "show", "dev", peer["master"]))
     gateway, = [x["local"] for x in bridge["addr_info"] if ipaddress.IPv4Address(x["local"]) in address.network]
+    if bridge_internet:
+        default, = json.loads(output(*ip, "-4", "route", "show", "default"))
+        require((default.get("gateway"), default.get("dev")) == (gateway, "eth0"),
+                f"bridge default route does not use its owned gateway: {default}")
     row.update(ip=str(address.ip), subnet=str(address.network), gateway=gateway, veth=peer["ifname"],
                ifindex=peer["ifindex"], bridge=peer["master"])
     require(row["netns"] != ns("self", "net") and address.network.prefixlen == 28
@@ -143,7 +148,7 @@ def service_network(app, service):
     return row
 
 
-def retired(app, removed):
+def retired(app, removed, services=("api", "worker")):
     tasks, containers = inventory()
     state = Path(app, "network.json")
     rows = json.loads(state.read_text()) if state.exists() else {}
@@ -153,7 +158,7 @@ def retired(app, removed):
     links = json.loads(output("ip", "-j", "link"))
     namespaces = {int(n) for n in output("lsns", "-rn", "-t", "net", "-o", "NS").splitlines()}
     require(ns("self", "net") in namespaces, "incomplete namespace inventory")
-    for service in ("api", "worker"):
+    for service in services:
         name = app + "_" + service
         require(name not in tasks, "residual task: " + name)
         require((name in containers) != removed, "unexpected container inventory: " + name)
