@@ -6,6 +6,87 @@ import Testing
 @Suite
 struct `run overview` {
     @Test
+    func
+        `an unexpected pass remains red across retries and an independent failure keeps precedence`()
+        throws
+    {
+        let run = e2eTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: run) }
+        let suite = "wendy device info"
+        let test = "prints JSON device information"
+        for attempt in ["0001", "0002", "0003"] {
+            let artifacts = run.appendingPathComponent("attempts/linux/\(attempt)")
+            let observation = run.appendingPathComponent(
+                "observations/device/info/linux/\(attempt)"
+            )
+            for url in [artifacts, observation] {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            }
+            try writeTestMetadata(to: observation)
+            try writeXUnitResult(
+                to: artifacts,
+                status: attempt == "0001" ? .passed : .failed("native failure"),
+                duration: 0.1
+            )
+            let row = NativeIssueCase(
+                suite: suite,
+                test: test,
+                caseNumber: 1,
+                knownIssues: 1,
+                unexpectedPasses: attempt == "0001" ? 0 : 1,
+                otherFailures: attempt == "0003" ? 1 : 0
+            )
+            try JSONEncoder().encode(NativeIssues(cases: [row])).write(
+                to: artifacts.appendingPathComponent(NativeIssues.filename)
+            )
+        }
+        let overview = try writeRunOverview(in: run)
+        #expect(overview.summary.knownIssues == 3)
+        #expect(overview.summary.unexpectedPasses == 2)
+        #expect(overview.summary.passed == 0)
+        #expect(overview.summary.failed == 1)
+        let failure = try #require(overview.noteworthy.deterministicFailures.first)
+        #expect(failure.attempts.map(\.status) == [.knownIssue, .unexpectedPass, .failed])
+        #expect(failure.attempts.last?.detail == "native failure")
+    }
+
+    @Test
+    func `reads typed Swift Testing issues and refuses an incomplete final product`() throws {
+        let root = e2eTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let stream = root.appendingPathComponent("events")
+        let start = #"{"event":{"kind":{"runStarted":{}}}}"#
+        let end = #"{"event":{"kind":{"runEnded":{}}}}"#
+        // Reduced snapshot fields from the toolchain. Two arguments share a declaration.
+        func issue(_ kind: String, known: Bool, id: Int) -> String {
+            #"""
+            {"event":{"kind":{"issueRecorded":{"_0":{"isKnown":\#(known),"kind":{\#(kind)}}}},"testID":{"moduleName":"Tests","nameComponents":["Suite","test(_:)"]}},"eventContext":{"testCase":{"arguments":[{}],"id":{"argIDs":[\#(id)]}},"test":{"testCases":[{"id":{"argIDs":[5]}},{"id":{"argIDs":[7]}}]}}}
+            """#
+        }
+        let records = [
+            start, end, start,
+            issue(#""expectationFailed":{}"#, known: true, id: 5),
+            issue(#""knownIssueNotRecorded":true"#, known: false, id: 7),
+            issue(#""errorCaught":{}"#, known: false, id: 7),
+            end,
+        ]
+        try records.joined(separator: "\n").write(to: stream, atomically: true, encoding: .utf8)
+        let cases = try NativeIssues.read(stream: stream).cases
+        #expect(cases.map(\.caseNumber) == [1, 2])
+        #expect(cases.map(\.knownIssues) == [1, 0])
+        #expect(cases.map(\.unexpectedPasses) == [0, 1])
+        #expect(cases.map(\.otherFailures) == [0, 1])
+        for bad in [
+            records.dropLast().joined(separator: "\n"),
+            #"{"version":0,"kind":"event","payload":{}}"#,
+        ] {
+            try bad.write(to: stream, atomically: true, encoding: .utf8)
+            #expect(throws: (any Error).self) { try NativeIssues.read(stream: stream) }
+        }
+    }
+
+    @Test
     func `keeps noteworthy evidence without duplicating suite content`() throws {
         let rootURL = e2eTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
