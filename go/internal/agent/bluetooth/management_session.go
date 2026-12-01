@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"time"
 
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"go.uber.org/zap"
@@ -17,11 +18,26 @@ const maxFrameSize = 65536
 
 // serveManagementStream is the production command loop, independent of the
 // radio socket adapter so its TLS admission and framing can be tested directly.
-func serveManagementStream(ctx context.Context, rawConn net.Conn, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config) {
+// handshakes bounds the channels that have not authenticated yet: one arriving
+// while it is full is closed, and each must authenticate within handshakeTimeout.
+func serveManagementStream(ctx context.Context, rawConn net.Conn, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes chan struct{}, handshakeTimeout time.Duration) {
+	select {
+	case handshakes <- struct{}{}:
+	default:
+		logger.Debug("BLE management channel refused: handshake slots busy")
+		_ = rawConn.Close()
+		return
+	}
 	tlsConn := tls.Server(rawConn, tlsConfig)
 	defer tlsConn.Close()
 
-	if err := tlsConn.HandshakeContext(ctx); err != nil {
+	// The deadline closes rawConn under a peer that stalls before it has
+	// authenticated. It ends with the handshake, so it never bounds a session.
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, handshakeTimeout)
+	err := tlsConn.HandshakeContext(handshakeCtx)
+	cancelHandshake()
+	<-handshakes
+	if err != nil {
 		logger.Warn("BLE mTLS handshake failed", zap.Error(err))
 		return
 	}
