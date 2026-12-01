@@ -266,13 +266,20 @@ func TestRegisterInProcessCamera(t *testing.T) {
 	if _, err := s.RegisterInProcessCamera(inProcessTestID, rawvideo.NewFeed()); err == nil {
 		t.Error("a second camera took a registered ID")
 	}
-	if cam, ok := s.inProcessCameraForKey(inProcessHubKey(inProcessTestID)); !ok || cam.feed != feed {
+	first, ok := s.inProcessCameraByID(inProcessTestID)
+	if !ok {
+		t.Fatal("camera not registered")
+	}
+	if cam, ok := s.inProcessCameraForKey(first.key); !ok || cam.feed != feed {
 		t.Fatal("hub key does not resolve to the registered camera")
 	}
 	unregister()
 	unregister() // idempotent
 	if _, ok := s.inProcessCameraByID(inProcessTestID); ok {
 		t.Fatal("camera still registered")
+	}
+	if _, ok := s.inProcessCameraForKey(first.key); ok {
+		t.Fatal("unregistered producer key still resolves")
 	}
 	again, err := s.RegisterInProcessCamera(inProcessTestID, feed)
 	if err != nil {
@@ -282,6 +289,13 @@ func TestRegisterInProcessCamera(t *testing.T) {
 	unregister()
 	if _, ok := s.inProcessCameraByID(inProcessTestID); !ok {
 		t.Fatal("a stale unregister removed a newer registration")
+	}
+	second, _ := s.inProcessCameraByID(inProcessTestID)
+	if second.key == first.key {
+		t.Fatal("reused numeric ID retained its previous producer identity")
+	}
+	if _, ok := s.inProcessCameraForKey(first.key); ok {
+		t.Fatal("an old request can resolve to the replacement camera")
 	}
 	again()
 }
@@ -409,7 +423,10 @@ func waitUnwatched(t *testing.T, s *VideoService, feed *rawvideo.Feed) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
-		_, live := s.hubs[inProcessHubKey(inProcessTestID)]
+		live := false
+		for key := range s.hubs {
+			live = live || strings.HasPrefix(key, inProcessHubKeyPrefix)
+		}
 		s.mu.Unlock()
 		if !live && !feed.Watched() {
 			return
@@ -455,6 +472,28 @@ func TestInProcessCameraLiveView(t *testing.T) {
 	second.cancel()
 	_ = second.wait(t)
 	waitUnwatched(t, s, feed)
+}
+
+func TestInProcessCameraSelectedBeforeIDReuseDoesNotWatchReplacement(t *testing.T) {
+	s, _, unregister := newInProcessTestService(t)
+	selected, _ := s.inProcessCameraByID(inProcessTestID)
+	unregister()
+	replacement := rawvideo.NewFeed()
+	stop, err := s.RegisterInProcessCamera(inProcessTestID, replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	stream := newFakeVideoStream(ctx)
+	handled, err := s.streamRegisteredInProcessCamera(stream, selected, &agentpb.StreamVideoRequest{})
+	if !handled || status.Code(err) != codes.Unavailable {
+		t.Fatalf("old selection: handled=%v error=%v", handled, err)
+	}
+	if replacement.Watched() || len(stream.frames) != 0 {
+		t.Fatal("an old request subscribed to the replacement camera")
+	}
 }
 
 func TestInProcessCameraFormatChangeEndsTheStream(t *testing.T) {
