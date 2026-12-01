@@ -20,6 +20,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         authenticated: Bool = true,
         useDeviceCache: Bool = false,
         ownsAgentLifecycle: Bool = false,
+        mesh: (any MeshAgentCoverageAdapter)? = nil,
         isolation: WendyE2EIsolation = WendyE2EEnvironment.isolation,
         filePath: String = #filePath,
         function: String = #function,
@@ -27,7 +28,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         _ body: @Sendable (_ cli: WendyE2ESession, _ agent: WendyE2ESession) async throws -> Result
     ) async throws -> Result {
         let recorder = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
-        let capture = try WendyE2ECoverage.begin(recorder: recorder, ownsAgentLifecycle: ownsAgentLifecycle)
+        let capture = try WendyE2ECoverage.begin(recorder: recorder, ownsAgentLifecycle: ownsAgentLifecycle, mesh: mesh)
         var result: Result?
         var primaryError: (any Error)?
 

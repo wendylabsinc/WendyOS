@@ -53,6 +53,8 @@ struct `coverage workflow evidence` {
             SWIFT_TEST_ARGS=(test --no-parallel --filter WendyE2ETests)
             SWIFT_TEST_ENV=(WENDY_E2E_COVERAGE="$COVERAGE")
             SCENARIO_AGENT=false
+            BINARY_UPDATE=false
+            GUEST_AGENTS=false
             COVERAGE_CONTROL=''
             TEST_TIMEOUT_SECONDS=0
             TEST_RESULTS_OUTPUT_PATH="$RUN_DIR/test-results.xml"

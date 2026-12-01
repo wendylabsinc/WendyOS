@@ -332,6 +332,21 @@ but interrupted/unexecuted work is explicitly incomplete, never inferred passed.
 Suite capture completeness is retained in the existing `coverage/source.json`;
 no separate runner or test-list/XML assembly is used.
 
+The issued-mesh fixture can supply exactly two measured guest Agents to the
+same scenario boundary. For its single publisher/withdrawal case on Linux,
+`WENDY_E2E_ISSUED_MESH=true WENDY_E2E_MESH_AGENT_COVERAGE=true` with
+`--coverage --no-managed-agent` builds the normal covered Agent beside the CLI.
+The fixture consumes that binary for both measured boots. Pass its owned
+`MeshAgentCoverageAdapter` to `run(mesh:)` only in this mode. Roles A and B
+reset before setup and export after teardown while both Agents are alive. Each
+acknowledgement binds the owned channel, generation, measured boot, PID, birth
+ticks, executable and source. Both exports and every CLI invocation must match
+the flat native directory. Equal guest PIDs are valid across boots. Counter
+basenames must be unique. Imports take only explicit socket exports; guest
+bootstrap, retirement and exit directories remain outside the interval.
+An incomplete pair contributes no profile. The ordinary CLI-only mesh uses its
+existing binaries and supplies no adapter.
+
 The focused Ubuntu Agent restart spec sets `WENDY_E2E_AGENT_LIFECYCLE=true`.
 With its exact filter and the normal sequential covered managed build, the test
 starts two Agents in succession against its private store and loopback endpoint.

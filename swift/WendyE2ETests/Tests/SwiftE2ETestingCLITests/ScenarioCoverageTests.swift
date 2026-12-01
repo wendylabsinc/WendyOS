@@ -254,6 +254,7 @@ private func scenarioPackage(_ f: GoCoverageFixture, request: URL) throws -> URL
     import Testing
     import WendyE2ETesting
     let httpAppTestsEnabled = false
+    enum DevCloudEnrollmentFixture { static let enabled = false }
     enum CloudReferenceFixture {
         static let enabled = false
         static let lanEnabled = false

@@ -234,7 +234,7 @@ struct GoCoverage {
         try WendyE2ECoverage.agentControl(path, operation: operation, directory: directory)
     }
 
-    func startCapture(control: String?, scenarioAgent: Bool = false, binaryUpdate: Bool = false) throws {
+    func startCapture(control: String?, scenarioAgent: Bool = false, binaryUpdate: Bool = false, guestAgents: Bool = false) throws {
         var source = try CoverageIO.read(coverage.appendingPathComponent("source.json"))
         try Self.validateSource(source)
         if scenarioAgent {
@@ -243,7 +243,14 @@ struct GoCoverage {
             }
             source["scenarioAgent"] = true
         }
-        if !scenarioAgent, (source["packages"] as? [String: Any])?["wendy-agent"] != nil && control == nil {
+        if guestAgents {
+            guard !scenarioAgent, !binaryUpdate, control == nil,
+                (source["packages"] as? [String: Any])?["wendy-agent"] != nil
+            else { throw ValidationError("Guest capture requires the prepared Agent and exclusive fixture ownership") }
+            source["guestAgents"] = true
+            source["agent"] = "two fixture-owned Go Agents"
+        }
+        if !scenarioAgent, !guestAgents, (source["packages"] as? [String: Any])?["wendy-agent"] != nil && control == nil {
             throw ValidationError(
                 "Instrumented managed Agent requires its private coverage control"
             )
@@ -282,6 +289,9 @@ struct GoCoverage {
     func finishCapture(control: String?) throws -> Int32 {
         let source = try CoverageIO.read(coverage.appendingPathComponent("source.json"))
         try Self.validateSource(source)
+        guard source["guestAgents"] as? Bool != true || control == nil else {
+            throw ValidationError("Guest capture cannot use a managed Agent control")
+        }
         var records = try CoverageIO.records(coverage.appendingPathComponent("tests.json"))
         var errors: [String] = []
         if CoverageIO.exists(run.appendingPathComponent("timeout.json")) {
@@ -382,12 +392,14 @@ struct GoCoverage {
                         "Suite exited unsuccessfully without a recorded test failure; remaining tests may be unexecuted"
                     )
                 }
-                if source["scenarioAgent"] as? Bool == true {
-                    guard cases.count == 1, records.count == 1, records[0]["agentLifetimes"] != nil,
+                let mesh = source["guestAgents"] as? Bool == true
+                if mesh || source["scenarioAgent"] as? Bool == true {
+                    let receipts = mesh ? "guestExports" : "agentLifetimes"
+                    guard cases.count == 1, records.count == 1, records[0][receipts] != nil,
                         records[0]["testExitStatus"] as? Int == 0, records[0]["status"] as? String == "collected",
                         try cases[0].nodes(forXPath: "skipped").isEmpty, errors.isEmpty,
                         info["exitStatus"] as? Int == 0
-                    else { throw ValidationError("Scenario-owned Agent lifecycle did not pass completely") }
+                    else { throw ValidationError("Scenario-owned Agent case did not pass completely") }
                 }
                 updatedSource["capture"] = ["status": "completed", "cases": cases.count]
             } catch {
@@ -412,7 +424,12 @@ struct GoCoverage {
                     )
                 }
                 let native = try CoverageIO.evidence(directory + "/coverage/go", in: run)
-                if source["scenarioAgent"] as? Bool == true {
+                if source["guestAgents"] as? Bool == true {
+                    guard errors.isEmpty, records.count == 1, records[i]["testExitStatus"] as? Int == 0 else {
+                        throw ValidationError("Incomplete guest Agent interval")
+                    }
+                    try WendyE2ECoverage.validateMesh(record: records[i], source: source, native: native)
+                } else if source["scenarioAgent"] as? Bool == true {
                     guard errors.isEmpty, records[i]["testExitStatus"] as? Int == 0 else {
                         throw ValidationError("Incomplete Agent lifecycle")
                     }
@@ -478,6 +495,11 @@ struct GoCoverage {
         if !compatible {
             errors.append("Source changed since coverage build; refusing to mix revisions")
         }
+        if source["guestAgents"] as? Bool == true,
+            records.count != 1 || records.first?["status"] as? String != "collected"
+        {
+            errors.append("Missing completed guest Agent scenario")
+        }
         for index in records.indices {
             var record = records[index]
             guard record["sourceID"] as? String == source["sourceID"] as? String else {
@@ -516,7 +538,13 @@ struct GoCoverage {
             var summary: [String: Any]?
             do {
                 guard compatible else { throw ValidationError("Incompatible coverage source") }
-                if source["scenarioAgent"] as? Bool == true {
+                if source["guestAgents"] as? Bool == true {
+                    guard state == "collected", records.count == 1, errors.isEmpty,
+                        record["testExitStatus"] as? Int == 0,
+                        (source["capture"] as? [String: Any])?["status"] as? String == "completed"
+                    else { throw ValidationError("Incomplete guest Agent interval") }
+                    try WendyE2ECoverage.validateMesh(record: record, source: source, native: native)
+                } else if source["scenarioAgent"] as? Bool == true {
                     guard state == "collected", record["testExitStatus"] as? Int == 0, errors.isEmpty,
                         records.count == 1 else { throw ValidationError("Incomplete Agent lifecycle") }
                     try WendyE2ECoverage.validateLifetimes(record: record, source: source, native: native)

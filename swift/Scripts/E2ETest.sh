@@ -417,6 +417,19 @@ MANAGED_AGENT="$(normalize_bool "WENDY_E2E_MANAGED_AGENT" "$MANAGED_AGENT")"
 
 SCENARIO_AGENT="${WENDY_E2E_AGENT_LIFECYCLE:-false}"
 BINARY_UPDATE="${WENDY_E2E_AGENT_BINARY_UPDATE:-false}"
+GUEST_AGENTS="$(normalize_bool WENDY_E2E_MESH_AGENT_COVERAGE "${WENDY_E2E_MESH_AGENT_COVERAGE:-false}")"
+if [[ "$GUEST_AGENTS" == true ]]; then
+  mesh_filter="forwards to a discovered Wendy Net publisher and withdraws it while the peer survives"
+  if [[ "${WENDY_E2E_ISSUED_MESH:-}" != true || "$TRANSPORT" != local || "$COVERAGE" != true || "$MANAGED_AGENT" == true ||
+        "$SCENARIO_AGENT" == true || "$BINARY_UPDATE" == true || "$LIMITED_AUTH" == true ||
+        "$(uname -s)" != Linux || "$(normalized_agent_os)" != linux || "$ISOLATION" != per-test ||
+        "$PARALLEL" == true || -n "$CLI_ADDRESS$AGENT_ADDRESS$DEVICE_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
+        -n "${WENDY_DEVICE:-}${WENDY_E2E_COVERAGE_SOCKET:-}${WENDY_E2E_COVERAGE_CONTROL:-}" ||
+        "${#TEST_FILTERS[@]}" != 1 || "${TEST_FILTERS[0]}" != "$mesh_filter" ]]; then
+    echo "ERROR: guest coverage requires the single issued-mesh case with its two fixture-owned Agents." >&2
+    exit 64
+  fi
+fi
 lifecycle_filter="preserves a disarmed campaign across a graceful restart"
 if [[ "$BINARY_UPDATE" == true ]]; then
   if [[ "$SCENARIO_AGENT" == true || "${WENDY_E2E_MANAGED_HTTP_APP:-}" != true ]]; then
@@ -611,7 +624,7 @@ if [[ "$COVERAGE" == "true" ]]; then
     echo "ERROR: coverage attempt already exists; choose a new --run-id to preserve native evidence." >&2
     exit 64
   fi
-  if [[ "$CLI_REPO_DIR" != "$REPO_DIR" || "$MANAGED_AGENT" == "true" && "$AGENT_REPO_DIR" != "$REPO_DIR" ]]; then
+  if [[ "$CLI_REPO_DIR" != "$REPO_DIR" || ( "$MANAGED_AGENT" == true || "$GUEST_AGENTS" == true ) && "$AGENT_REPO_DIR" != "$REPO_DIR" ]]; then
     echo "ERROR: --coverage requires binaries built from this harness checkout." >&2
     exit 64
   fi
@@ -1382,7 +1395,7 @@ fi
 
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()
-  [[ "$MANAGED_AGENT" != "true" ]] || coverage_prepare_args+=(--managed-agent)
+  [[ "$MANAGED_AGENT" != "true" && "$GUEST_AGENTS" != true ]] || coverage_prepare_args+=(--managed-agent)
   swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
   COVERAGE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
   "$COVERAGE_TOOL" _capture --phase prepare --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${coverage_prepare_args[@]+"${coverage_prepare_args[@]}"}
@@ -1394,6 +1407,8 @@ build_cli
 if [[ "$MANAGED_AGENT" == "true" ]]; then
   build_managed_agent
   if [[ "$SCENARIO_AGENT" != true ]]; then start_managed_agent; fi
+elif [[ "$GUEST_AGENTS" == true ]]; then
+  build_managed_agent
 fi
 preflight_cli_auth_fixture
 
@@ -1460,6 +1475,7 @@ set +e
   if [[ "$COVERAGE" == "true" ]]; then
     capture_start_args=()
     [[ "$SCENARIO_AGENT" != true ]] || capture_start_args+=(--scenario-agent)
+    [[ "$GUEST_AGENTS" != true ]] || capture_start_args+=(--guest-agents)
     [[ "$BINARY_UPDATE" != true ]] || capture_start_args+=(--binary-update)
     [[ -z "$COVERAGE_CONTROL" ]] || capture_start_args+=(--control "$COVERAGE_CONTROL")
     "$COVERAGE_TOOL" _capture --phase start --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${capture_start_args[@]+"${capture_start_args[@]}"} || exit $?
