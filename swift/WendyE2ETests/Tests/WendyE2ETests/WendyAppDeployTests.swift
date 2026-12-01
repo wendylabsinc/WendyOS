@@ -192,8 +192,8 @@ struct `'wendy app deploy'` {
      */
     @Test(
         .enabled(
-            if: appsDeploymentTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_APPS_FAILURES"] == "true"
+            if: appsDeploymentTestsEnabled && appsFailingImageFixtureAvailable,
+            "Requires WENDY_E2E_APPS_LAYOUT_FAIL: the real failing-start 3.0.0 ARM64 OCI layout"
         ),
         .bug("https://linear.app/wendylabsinc/issue/WDY-4459")
     )
@@ -228,13 +228,27 @@ struct `'wendy app deploy'` {
                 status.split(whereSeparator: \.isNewline).contains { $0 == terminalSummary },
                 "The deployment must still report exactly one failed device"
             )
+            let snapshot = try await app.requireHistory(cli, release: release, revision: 1)
+            try #require(snapshot.states.count == 1)
+            let target = try #require(snapshot.states.first { $0.assetId == app.asset })
+            try #require(target.state.appId == app.app)
+            try #require(target.state.deploymentId == snapshot.deployment.id)
+            try #require(target.state.appReleaseId == release.id)
+            try #require(target.state.manifestDigest == release.digest)
+            try #require(target.state.outcome == "APPLY_OUTCOME_APPLY_FAILED")
+            try #require(target.state.reportedAt != nil)
+            try #require(target.state.postboxEntryId != "0")
+            try #require(!target.state.correlationId.isEmpty)
+            try #require(!target.state.statementPending)
+            // AssetApp exposes no START_FAILED reason. This correlated apply
+            // failure rejects download refusals but cannot distinguish every
+            // import/config/start failure; keep that observation gap explicit.
             let response = try await app.response(cli)
             #expect(response?.app != app.app)
             // A correct nonzero exit after the CLI fix is an unexpected pass,
             // prompting removal of this non-intermittent marker.
             withKnownIssue(
-                "WDY-4459: --wait exits successfully after reporting 1 failed",
-                isIntermittent: false
+                "[WDY-4459 — `wendy app deploy --wait` exits 0 when a target device reports failed](https://linear.app/wendylabsinc/issue/WDY-4459/wendy-app-deploy-wait-exits-0-when-a-target-device-reports-failed)"
             ) {
                 #expect(failed.status.isFailure)
             }
@@ -389,7 +403,6 @@ struct `'wendy app deploy'` {
     @Test(
         .enabled(
             if: appsFleetTestsEnabled && appsDedicatedDeviceTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_APPS_FAILURES"] == "true"
         )
     )
     func `'--wait' reports the successful and failed devices in a mixed rollout`() async throws {

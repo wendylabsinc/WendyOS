@@ -234,11 +234,10 @@ extension AppsDeploymentFixture {
     }
 
     func requireArtifactListing(
-        _ cli: WendyE2ESession,
+        _ listing: AppsArtifactListing,
         release: Release,
         blobCount: Int
-    ) async throws {
-        let listing = try await observe(cli, "artifacts", as: AppsArtifactListing.self)
+    ) throws {
         let stored = try #require(listing.artifacts.first { $0.appReleaseId == release.id })
         #expect(stored.appId == app)
         #expect(stored.complete)

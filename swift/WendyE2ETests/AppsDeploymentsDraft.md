@@ -38,6 +38,89 @@ managed delivery and a supported operator producer are prerequisites for their
 actual file/lifecycle acceptance. The ordinary direct-run case checks that an
 app with no secrets still responds; it does not establish secret-file behavior.
 
+## Known product issues and genuine fixtures
+
+Only the observed assertion is inside each linked `withKnownIssue` block, using
+Swift Testing's strict default (`isIntermittent: false`). A corrected result is
+an unexpected pass that requires removing its marker. Setup, real commands,
+timeout guards, response decoding, independent observations and cleanup stay
+outside every marker.
+
+- [WDY-4383 — Dev registry cannot list an app’s published artifacts](https://linear.app/wendylabsinc/issue/WDY-4383/dev-registry-cannot-list-an-apps-published-artifacts):
+  publication metadata binds only the real `ListArtifacts` `Unimplemented`
+  response at adapter stage `list_artifacts`. A successful list still validates
+  the published row, app, completeness and blob count. Other RPC failures remain
+  failures. The issue is now Done in the tracker; the last lane run observed
+  the refusal, so a fixed live response must surface as an unexpected pass.
+- [WDY-4384 — CLI requires --move to redeploy to a device after its old deployment was removed](https://linear.app/wendylabsinc/issue/WDY-4384/cli-requires-move-to-redeploy-to-a-device-after-its-old-deployment-was):
+  Cloud-only release reuse binds only command success after the exact stale
+  assignment refusal for the owned target/app/removed deployment is verified.
+  The refusal path checks unchanged removed history, empty targets, no
+  replacement deployment and the readable retained artifact. A successful
+  command checks the new deployment and release before unexpected-pass detection.
+- [WDY-4459 — `wendy app deploy --wait` exits 0 when a target device reports failed](https://linear.app/wendylabsinc/issue/WDY-4459/wendy-app-deploy-wait-exits-0-when-a-target-device-reports-failed):
+  the existing single-target failing-start example marks only its real nonzero
+  exit assertion. It first deploys baked version 3.0.0 with `--wait
+  --wait-timeout 15s`, rejects wrapper timeout and pending results, requires the
+  exact one-device/one-failed summary from deploy and show, and verifies revision
+  1 plus the selected device's app, deployment, release, manifest digest,
+  `APPLY_OUTCOME_APPLY_FAILED`, report timestamp and nonzero postbox correlation.
+  It also checks that the owned application has no HTTP response.
+  **Observation limit:** the current public `AssetApp` snapshot has no
+  `START_FAILED` reason or reported revision field. Revision/history and the
+  fresh app/release/manifest/correlation identify this attempt; APPLY_FAILED
+  rejects PULL_REFUSED and other rejection outcomes, but cannot distinguish
+  every import/configuration/start failure. This does not claim that a
+  START_FAILED reason has been independently observed.
+
+[WDY-4376 — Online WendyOS devices reject the Cloud deployment checkpoint and never start the app](https://linear.app/wendylabsinc/issue/WDY-4376/online-wendyos-devices-reject-the-cloud-deployment-checkpoint-and)
+blocks runtime prerequisites; it is not evidence that each downstream runtime
+assertion is defective. Those setup/convergence failures remain red, including
+in the full removal/reuse variant. No blanket marker is applied.
+[WDY-4385 — CLI refuses to create an app with an initial App operator grant](https://linear.app/wendylabsinc/issue/WDY-4385/cli-refuses-to-create-an-app-with-an-initial-app-operator-grant)
+subsequently passed with the fixed product. Its APP-scoped operator-binding
+assertions remain unmarked.
+
+`WENDY_E2E_APPS_FAILURES` is no longer a gate. Its six former consumers are:
+
+| Example | Actual prerequisite retained |
+| --- | --- |
+| Single failed start; failed replacement; desired/reported failure status | Base opt-in plus nonempty `WENDY_E2E_APPS_LAYOUT_FAIL` |
+| Console failed replacement | Browser fixture plus that failing layout (also uses working A) |
+| Mixed successful/failed rollout | Fleet and dedicated-device fixtures; normal A uses the declared target boot ID |
+| Registry unavailable | Base fixture and layout A; only that command points to loopback port 1 |
+
+An absent failing layout skips the four layout consumers with an explicit
+fixture reason. A supplied invalid path/image fails real setup. All other
+opt-ins describe real fixture capabilities: native identities/keys, builder,
+fleet, browser, SSH/service/reboot controls, hourly sweep or isolation peers.
+No fixture requirement is replaced with a bug skip.
+
+### Minimal single-target WDY-4459 fixture
+
+Use the normal serial harness with `--no-managed-agent --no-parallel
+--isolation per-test --device-address <approved LAN target>`. Supply:
+
+- `WENDY_E2E_APPS_DEPLOYMENTS=true` and `WENDY_E2E_APPS_LAYOUT_FAIL` pointing to
+  the extracted, real ARM64 3.0.0 failing-start layout built from the in-tree
+  sample below. This declaration needs neither A nor B.
+- `WENDY_E2E_APPS_TENANT_UUID`, `WENDY_E2E_APPS_CLOUD_GRPC` (the intended Dev
+  endpoint), `WENDY_E2E_APPS_ASSET_UUID`, and the matching device address.
+  For a non-Pi target, supply `WENDY_E2E_APPS_DEVICES_PATH` with the approved
+  asset/host/architecture/device type; otherwise the fixture checks Pi/ARM64.
+- `WENDY_E2E_APPS_ACCOUNT` and `WENDY_E2E_SAVED_CONFIG_DIR` referencing a fresh
+  normal saved Dev operator session and native keys. No credential exports.
+  The existing legacy single-session fixture mode remains supported separately.
+- A local POSIX CLI host with the matching `wendy`, Python 3, curl, the built
+  in-tree `Build/e2e-apps-fixture` public client adapter, ordinary verified
+  Cloud/registry/device connectivity, app creation/publication/deployment/delete
+  permissions and functioning managed delivery. The independent random HTTP
+  port must be free. Checkpoint/setup failures remain real failures.
+
+No fleet, second identity, browser, SSH, reboot or builder opt-in is needed.
+The ordinary fixture restores the selector and deletes only its owned app;
+cleanup failures stay visible outside the marker.
+
 ## Cloud-only fixture inputs
 
 `withCloudApp` with its default `verifyTarget: false` is a pure catalog fixture.
@@ -295,7 +378,7 @@ override for that one command.
 | `WENDY_E2E_APPS_DEVICES_PATH` | Public approved asset/host/architecture/device-type resource file |
 | `WENDY_E2E_CLI_AUTH_CONFIG_PATH` | Independently supplied single-session fixture in legacy fixture mode |
 | `WENDY_E2E_APPS_LAYOUT_A`, `_B`, `_FAIL` | Extracted OCI layout paths on the local CLI host |
-| `WENDY_E2E_APPS_FAILURES=true` | Declared failing image / unavailable registry cases |
+| `WENDY_E2E_APPS_LAYOUT_FAIL` (nonempty) | Real failing-start layout prerequisite for four examples; absence gives a fixture skip, supplied invalid input fails setup |
 | `WENDY_E2E_APPS_ACCESS=true` | Grant an existing dedicated member; also supply `WENDY_E2E_APPS_MEMBER_EMAIL` and `_MEMBER_ID` |
 | `WENDY_E2E_APPS_CATALOG_FIXTURES=true` | Create/delete an owned never-enrolled compute declaration to exercise missing-key refusal |
 | `WENDY_E2E_APPS_BUILDER=true` | Real cached direct run/promotion; requires local Docker/buildx |

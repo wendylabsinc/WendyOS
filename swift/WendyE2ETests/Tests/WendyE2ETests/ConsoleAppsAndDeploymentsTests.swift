@@ -259,8 +259,8 @@ struct `'Console Apps and Deployments'` {
      */
     @Test(
         .enabled(
-            if: appsBrowserTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_APPS_FAILURES"] == "true"
+            if: appsBrowserTestsEnabled && appsFailingImageFixtureAvailable,
+            "Requires WENDY_E2E_APPS_LAYOUT_FAIL: the real failing-start 3.0.0 ARM64 OCI layout"
         )
     )
     func `shows a failed replacement separately from the working release`() async throws {

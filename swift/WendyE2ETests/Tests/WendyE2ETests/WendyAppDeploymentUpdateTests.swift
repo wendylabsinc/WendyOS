@@ -111,8 +111,8 @@ struct `'wendy app deployment update'` {
      */
     @Test(
         .enabled(
-            if: appsDeploymentTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_APPS_FAILURES"] == "true"
+            if: appsDeploymentTestsEnabled && appsFailingImageFixtureAvailable,
+            "Requires WENDY_E2E_APPS_LAYOUT_FAIL: the real failing-start 3.0.0 ARM64 OCI layout"
         )
     )
     func `preserves the working app when a replacement cannot start`() async throws {

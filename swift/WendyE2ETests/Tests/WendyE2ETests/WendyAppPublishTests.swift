@@ -217,11 +217,42 @@ struct `'wendy app publish'` {
             try await app.create(cli)
             let release = try await app.publish(cli)
             let artifact = try await app.requireArtifact(cli, release: release)
-            try await app.requireArtifactListing(
-                cli,
-                release: release,
-                blobCount: artifact.manifest.blobs.count
-            )
+            let listing = try await app.command(cli, app.observerCommand("artifacts"))
+            try #require(!listing.status.description.contains("124"))
+            try #require(!listing.stderr.contains("E2E command timed out"))
+            if listing.status.isSuccess {
+                let decoded = try JSONDecoder().decode(
+                    AppsArtifactListing.self,
+                    from: Data(listing.stdout.utf8)
+                )
+                try app.requireArtifactListing(
+                    decoded,
+                    release: release,
+                    blobCount: artifact.manifest.blobs.count
+                )
+            } else {
+                // Only the evidenced RPC/stage is bound. Auth, transport,
+                // malformed responses and all other failures remain red.
+                struct ListingFailure: Decodable {
+                    let code: String
+                    let operation: String
+                    let stage: String
+                }
+                let failure = try JSONDecoder().decode(
+                    ListingFailure.self,
+                    from: Data(listing.stdout.utf8)
+                )
+                try #require(failure.code == "Unimplemented")
+                try #require(failure.operation == "artifacts")
+                try #require(failure.stage == "list_artifacts")
+            }
+            // Strict by default: a fixed listing is an unexpected pass, after
+            // its actual metadata has passed every independent assertion.
+            withKnownIssue(
+                "[WDY-4383 — Dev registry cannot list an app’s published artifacts](https://linear.app/wendylabsinc/issue/WDY-4383/dev-registry-cannot-list-an-apps-published-artifacts)"
+            ) {
+                #expect(listing.status.isSuccess)
+            }
             let catalog = try await app.catalog(cli)
             #expect(catalog.deployments?.isEmpty == true)
         }
@@ -232,12 +263,7 @@ struct `'wendy app publish'` {
      deploys an app. A wrapper timeout is not accepted as that command result.
      The owned app and any partially created release remain in the cleanup ledger.
      */
-    @Test(
-        .enabled(
-            if: appsDeploymentTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_APPS_FAILURES"] == "true"
-        )
-    )
+    @Test(.enabled(if: appsDeploymentTestsEnabled))
     func `reports an unavailable registry without deploying anything`() async throws {
         try await AppsDeploymentFixture.withApp { cli, app in
             try await app.create(cli)

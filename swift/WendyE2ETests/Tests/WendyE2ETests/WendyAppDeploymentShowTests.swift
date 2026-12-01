@@ -53,8 +53,8 @@ struct `'wendy app deployment show'` {
      */
     @Test(
         .enabled(
-            if: appsDeploymentTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_APPS_FAILURES"] == "true"
+            if: appsDeploymentTestsEnabled && appsFailingImageFixtureAvailable,
+            "Requires WENDY_E2E_APPS_LAYOUT_FAIL: the real failing-start 3.0.0 ARM64 OCI layout"
         )
     )
     func `distinguishes desired content from delayed and failed reports`() async throws {

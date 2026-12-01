@@ -8,6 +8,12 @@ let appsDeploymentTestsEnabled =
 let appsDeploymentLocalTestsEnabled =
     ProcessInfo.processInfo.environment["WENDY_E2E_APPS_DEPLOYMENTS_LOCAL"] == "true"
 
+// Availability of a real input fixture, not an opt-in for a product defect.
+// A supplied but invalid layout must fail normal publish setup rather than skip.
+let appsFailingImageFixtureAvailable =
+    !(ProcessInfo.processInfo.environment["WENDY_E2E_APPS_LAYOUT_FAIL"] ?? "")
+    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
 /// Real CLI, registry delivery and HTTP observations. No backing service is replaced.
 /// Uses the in-tree generated-client adapter and independent HTTP responses.
 struct AppsDeploymentFixture: Sendable {

@@ -269,7 +269,7 @@ struct `'Cloud operator acceptance'` {
                 cli,
                 "wendy app deployment remove \(app.deployment) --yes \(app.cloudFlag)"
             )
-            _ = try await app.requireHistory(
+            let removed = try await app.requireHistory(
                 cli,
                 release: release,
                 revision: 2,
@@ -284,10 +284,40 @@ struct `'Cloud operator acceptance'` {
                 portNumber: app.port,
                 requirement: .cloudTarget
             )
-            _ = try await replacement.succeed(cli, replacement.deployCommand(release))
-            let next = try await replacement.requireHistory(cli, release: release, revision: 1)
-            #expect(next.deployment.id != before.deployment.id)
-            #expect(next.deployment.appReleaseId == release.id)
+            let result = try await replacement.command(cli, replacement.deployCommand(release))
+            try #require(!result.status.description.contains("124"))
+            try #require(!result.stderr.contains("E2E command timed out"))
+            if result.status.isSuccess {
+                let next = try await replacement.requireHistory(cli, release: release, revision: 1)
+                #expect(next.deployment.id != before.deployment.id)
+                #expect(next.deployment.appReleaseId == release.id)
+            } else {
+                let target = try #require(before.states.first { $0.assetId == app.asset })
+                try #require(!target.assetName.isEmpty)
+                let diagnostic =
+                    "\(target.assetName) already runs \(app.app) in the deployment \"\(app.name)\". Add --move to move it, or leave it out."
+                try #require(
+                    result.readableStderr.split(whereSeparator: \.isNewline).contains {
+                        $0 == diagnostic
+                    },
+                    "Only the evidenced stale-assignment --move refusal is bound"
+                )
+                let unchanged = try await app.requireHistory(
+                    cli,
+                    release: release,
+                    revision: 2,
+                    targets: [],
+                    sameDeployment: before.deployment.id
+                )
+                #expect(unchanged.history == removed.history)
+                let catalog = try await app.catalog(cli)
+                #expect(catalog.deployments?.contains { $0.name == replacement.name } == false)
+            }
+            withKnownIssue(
+                "[WDY-4384 — CLI requires --move to redeploy to a device after its old deployment was removed](https://linear.app/wendylabsinc/issue/WDY-4384/cli-requires-move-to-redeploy-to-a-device-after-its-old-deployment-was)"
+            ) {
+                #expect(result.status.isSuccess)
+            }
             _ = try await app.requireArtifact(cli, release: release)
         }
     }
