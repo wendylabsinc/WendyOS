@@ -32,7 +32,9 @@ type MDNSService struct {
 // lanDeviceFromService converts a resolved mDNS service entry into a
 // models.LANDevice, applying the TXT-record precedence shared by every
 // platform's LAN discovery backend: "displayname" wins over
-// the hostname with ".local" trimmed; the device ID prefers "wendyosdevice"
+// the hostname with ".local" trimmed, but only when it has the shape agents
+// publish (IsPlainLabel), since any host on the network can send the record;
+// the device ID prefers "wendyosdevice"
 // then "id" then falls back to the resolved display name; mTLS is signaled
 // by tls=="true"; assetid/orgid are accepted only when they parse as
 // positive integers (0 or unparseable stays the zero value, meaning
@@ -44,12 +46,12 @@ type MDNSService struct {
 // the id, so an unresolvable answer still yields a named row rather than an
 // empty identity (which every cache and dedup key would collapse together).
 func lanDeviceFromService(svc MDNSService) models.LANDevice {
-	displayName := strings.TrimSuffix(svc.Hostname, ".local")
-	if dn, ok := svc.TXTRecords["displayname"]; ok {
+	displayName := SanitiseDisplayName(strings.TrimSuffix(svc.Hostname, ".local"))
+	if dn := svc.TXTRecords["displayname"]; IsPlainLabel(dn) {
 		displayName = dn
 	}
 	if displayName == "" {
-		displayName = svc.InstanceName
+		displayName = SanitiseDisplayName(svc.InstanceName)
 	}
 
 	id := ""
