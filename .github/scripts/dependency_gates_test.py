@@ -49,10 +49,9 @@ class DependencyGatesTests(unittest.TestCase):
                 self.assertEqual(parent["jobs"][job].get("if"), "${{ !inputs.media_only }}")
                 self.assertNotIn("continue-on-error", parent["jobs"][job])
                 self.assertIn(job, parent["jobs"]["test"]["needs"])
-                result_name = job.replace("-", "_").upper() + "_RESULT"
                 gate = parent["jobs"]["test"]["steps"][0]
-                self.assertEqual(gate["env"][result_name], "${{ needs." + job + ".result }}")
-                self.assertIn('test "$' + result_name + '" = success', gate["run"])
+                self.assertEqual(gate["env"]["RESULTS"], "${{ toJSON(needs.*.result) }}")
+                self.assertEqual(gate["run"], "jq -e 'all(.[]; . == \"success\")' <<<\"$RESULTS\"")
                 config = release["on"]["push"]
                 self.assertNotIn("paths-ignore", config)
                 self.assertFalse(any(path.startswith("!") for path in config["paths"]))
@@ -72,9 +71,8 @@ class DependencyGatesTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", scan)
         self.assertIn("dependency-security", jobs["test"]["needs"])
         gate = jobs["test"]["steps"][0]
-        self.assertEqual(gate["env"]["DEPENDENCY_SECURITY_RESULT"],
-                         "${{ needs.dependency-security.result }}")
-        self.assertIn('test "$DEPENDENCY_SECURITY_RESULT" = success', gate["run"])
+        self.assertEqual(gate["env"]["RESULTS"], "${{ toJSON(needs.*.result) }}")
+        self.assertEqual(gate["run"], "jq -e 'all(.[]; . == \"success\")' <<<\"$RESULTS\"")
         security = workflow("security.yml")
         self.assertIn("workflow_call", security["on"])
         self.assertIn("schedule", security["on"])

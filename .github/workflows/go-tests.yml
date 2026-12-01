@@ -1839,68 +1839,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check test results
+        # Every needed job must succeed; failure, cancelled and skipped all fail.
         env:
-          SHARED_GRPC_API_CONTRACTS_RESULT: ${{ needs.shared-grpc-api-contracts.result }}
-          BABEL_RESULT: ${{ needs.babel.result }}
-          RACE_RESULT: ${{ needs.unit-tests.result }}
-          TRANSPORT_RESULT: ${{ needs.transport-regressions.result }}
-          WINDOWS_RESULT: ${{ needs.windows.result }}
-          WINDOWS_TELEMETRY_RESULT: ${{ needs.windows-telemetry.result }}
-          WASM_RESULT: ${{ needs.wasm.result }}
-          VET_RESULT: ${{ needs.vet.result }}
-          STARTUP_RESULT: ${{ needs.agent-startup.result }}
-          MEDIA_RESULT: ${{ needs.media-regressions.result }}
-          CAMERA_NODE_RESULT: ${{ needs.camera-node-regression.result }}
-          GSTREAMER_RESULT: ${{ needs.gstreamer-regressions.result }}
-          SIMULATOR_PYTHON_RESULT: ${{ needs.simulator-python310.result }}
-          NATIVE_APP_RESULT: ${{ needs.native-app-regressions.result }}
-          AUTOMATION_RESULT: ${{ needs.automation-regressions.result }}
-          DEPENDENCY_SECURITY_RESULT: ${{ needs.dependency-security.result }}
-          NETWORK_RESULT: ${{ needs.network-regressions.result }}
-          NETWORK_2_RESULT: ${{ needs.network-regressions-2.result }}
-          PACKET_BACKENDS_RESULT: ${{ needs.packet-backends.result }}
-          MULTICAST_INTERFACES_RESULT: ${{ needs.multicast-interfaces.result }}
-          OPERATOR_POLICY_RESULT: ${{ needs.operator-policy.result }}
-          HOSTNAME_RESTART_RESULT: ${{ needs.hostname-restart.result }}
-          LINUX_INSTALL_RESULT: ${{ needs.linux-install-host.result }}
-          DARWIN_INSTALL_RESULT: ${{ needs.darwin-install-host.result }}
-          PLUGIN_LAUNCHER_RESULT: ${{ needs.plugin-launcher.result }}
-          CONTAINERD_RESULT: ${{ needs.containerd-regressions.result }}
-          CONTAINERD_2_RESULT: ${{ needs.containerd-regressions-2.result }}
-          INFERENCE_WORKER_RESULT: ${{ needs.inference-worker.result }}
-          ANALYTICS_QUERIES_RESULT: ${{ needs.analytics-queries.result }}
-          WORKFLOW_SECURITY_RESULT: ${{ needs.workflow-security.result }}
-        run: |
-          test "$SHARED_GRPC_API_CONTRACTS_RESULT" = success
-          test "$BABEL_RESULT" = success
-          test "$RACE_RESULT" = success
-          test "$TRANSPORT_RESULT" = success
-          test "$WINDOWS_RESULT" = success
-          test "$WINDOWS_TELEMETRY_RESULT" = success
-          test "$WASM_RESULT" = success
-          test "$VET_RESULT" = success
-          test "$STARTUP_RESULT" = success
-          test "$INFERENCE_WORKER_RESULT" = success
-          test "$CONTAINERD_RESULT" = success
-          test "$CONTAINERD_2_RESULT" = success
-          test "$MEDIA_RESULT" = success
-          test "$CAMERA_NODE_RESULT" = success
-          test "$GSTREAMER_RESULT" = success
-          test "$SIMULATOR_PYTHON_RESULT" = success
-          test "$NATIVE_APP_RESULT" = success
-          test "$AUTOMATION_RESULT" = success
-          test "$DEPENDENCY_SECURITY_RESULT" = success
-          test "$NETWORK_RESULT" = success
-          test "$NETWORK_2_RESULT" = success
-          test "$PACKET_BACKENDS_RESULT" = success
-          test "$MULTICAST_INTERFACES_RESULT" = success
-          test "$OPERATOR_POLICY_RESULT" = success
-          test "$HOSTNAME_RESTART_RESULT" = success
-          test "$LINUX_INSTALL_RESULT" = success
-          test "$DARWIN_INSTALL_RESULT" = success
-          test "$PLUGIN_LAUNCHER_RESULT" = success
-          test "$ANALYTICS_QUERIES_RESULT" = success
-          test "$WORKFLOW_SECURITY_RESULT" = success
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: jq -e 'all(.[]; . == "success")' <<<"$RESULTS"
 
   agent-startup:
     if: ${{ !inputs.media_only }}

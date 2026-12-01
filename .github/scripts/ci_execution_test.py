@@ -146,7 +146,7 @@ if (group(p) === group(other)) throw Error('unrelated PRs share a group');
         self.assertTrue(any("api-snapshot-smoke.py" in s.get("run", "")
                             for s in config["jobs"]["vet"]["steps"]))
         self.assertIn("automation-regressions", config["jobs"]["test"]["needs"])
-        self.assertIn('test "$AUTOMATION_RESULT" = success', config["jobs"]["test"]["steps"][0]["run"])
+        self.assertEqual(config["jobs"]["test"]["steps"][0]["env"]["RESULTS"], "${{ toJSON(needs.*.result) }}")
         self.assertTrue(any("run-automation-regressions.py" in s.get("run", "") for s in job["steps"]))
 
     def test_renovate_tracks_every_repository_module(self):
