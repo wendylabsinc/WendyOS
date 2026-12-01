@@ -31,7 +31,7 @@ def require(ok, msg):
 def opened(mode, label):
     un = os.uname()
     require((un.nodename,un.release,un.machine) ==
-            ("lima-e2e-coverage-runtime","6.8.0-147-generic","aarch64"), "wrong guest")
+            ("lima-e2e-coverage-runtime","6.8.0-151-generic","aarch64"), "wrong guest")
     require(Path("/sys/module/v4l2loopback/version").read_text().strip() == "0.15.4", "wrong driver version")
     require(re.fullmatch("WdyCam[0-9a-f]{8}",label), "expected unique owner label")
     sysfs = Path("/sys/class/video4linux/video63")
