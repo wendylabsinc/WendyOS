@@ -56,30 +56,33 @@ struct `run overview` {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let stream = root.appendingPathComponent("events")
-        let start = #"{"event":{"kind":{"runStarted":{}}}}"#
-        let end = #"{"event":{"kind":{"runEnded":{}}}}"#
-        // Reduced snapshot fields from the toolchain. Two arguments share a declaration.
-        func issue(_ kind: String, known: Bool, id: Int) -> String {
-            #"""
-            {"event":{"kind":{"issueRecorded":{"_0":{"isKnown":\#(known),"kind":{\#(kind)}}}},"testID":{"moduleName":"Tests","nameComponents":["Suite","test(_:)"]}},"eventContext":{"testCase":{"arguments":[{}],"id":{"argIDs":[\#(id)]}},"test":{"testCases":[{"id":{"argIDs":[5]}},{"id":{"argIDs":[7]}}]}}}
-            """#
-        }
+        let start = #"{"version":0,"kind":"event","payload":{"kind":"runStarted"}}"#
+        let end = #"{"version":0,"kind":"event","payload":{"kind":"runEnded"}}"#
+        // Reduced ABI v0 records. Both names exercise separators inside backticks.
+        let suite = "Tests.`Suite/with.dot`"
+        let name = "`test/with.dot`(_:)"
+        let id = "\(suite)/\(name)/Controls.swift:3:2"
         let records = [
-            start, end, start,
-            issue(#""expectationFailed":{}"#, known: true, id: 5),
-            issue(#""knownIssueNotRecorded":true"#, known: false, id: 7),
-            issue(#""errorCaught":{}"#, known: false, id: 7),
+            start, end,
+            #"{"version":0,"kind":"test","payload":{"kind":"suite","id":"\#(suite)","name":"`Suite/with.dot`"}}"#,
+            #"{"version":0,"kind":"test","payload":{"kind":"function","id":"\#(id)","name":"\#(name)","_testCases":[{"id":"a"},{"id":"b"}]}}"#,
+            start,
+            #"{"version":0,"kind":"event","payload":{"kind":"issueRecorded","testID":"\#(id)","_testCase":{"id":"a"},"issue":{"isKnown":true},"messages":[{"symbol":"passWithKnownIssue","text":"Expectation failed: x"}]}}"#,
+            #"{"version":0,"kind":"event","payload":{"kind":"issueRecorded","testID":"\#(id)","_testCase":{"id":"b"},"issue":{"isKnown":false},"messages":[{"symbol":"fail","text":"Known issue was not recorded"}]}}"#,
+            #"{"version":0,"kind":"event","payload":{"kind":"issueRecorded","testID":"\#(id)","_testCase":{"id":"b"},"issue":{"isKnown":false},"messages":[{"symbol":"fail","text":"Issue recorded"},{"symbol":"details","text":"Known issue was not recorded"}]}}"#,
             end,
         ]
         try records.joined(separator: "\n").write(to: stream, atomically: true, encoding: .utf8)
         let cases = try NativeIssues.read(stream: stream).cases
+        #expect(cases.allSatisfy { $0.suite == "Suite/with.dot" && $0.test == name })
         #expect(cases.map(\.caseNumber) == [1, 2])
         #expect(cases.map(\.knownIssues) == [1, 0])
         #expect(cases.map(\.unexpectedPasses) == [0, 1])
         #expect(cases.map(\.otherFailures) == [0, 1])
         for bad in [
             records.dropLast().joined(separator: "\n"),
-            #"{"version":0,"kind":"event","payload":{}}"#,
+            (records + [records[2]]).joined(separator: "\n"),
+            #"{"version":1,"kind":"event","payload":{"kind":"runStarted"}}"#,
         ] {
             try bad.write(to: stream, atomically: true, encoding: .utf8)
             #expect(throws: (any Error).self) { try NativeIssues.read(stream: stream) }

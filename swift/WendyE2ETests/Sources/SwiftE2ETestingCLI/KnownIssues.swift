@@ -38,13 +38,41 @@ struct NativeIssues: Codable {
             var number: Int?
         }
         var rows: [Key: NativeIssueCase] = [:]
+        struct Declaration {
+            let name: String
+            let caseIDs: [String]
+        }
+        var declarations: [String: Declaration] = [:]
         func consume(_ data: Data) throws {
             typealias Object = [String: Any]
             guard let record = try JSONSerialization.jsonObject(with: data) as? Object,
-                let event = record["event"] as? Object, let kind = event["kind"] as? Object,
-                kind.count == 1
-            else { throw ValidationError("Unsupported Swift Testing snapshot event") }
-            if kind["runStarted"] != nil {
+                record["version"] as? Int == 0,
+                let payload = record["payload"] as? Object, let kind = payload["kind"] as? String
+            else { throw ValidationError("Unsupported Swift Testing ABI v0 record") }
+            if record["kind"] as? String == "test" {
+                // Swift Testing discovers declarations before each product's runStarted.
+                if ended {
+                    declarations.removeAll()
+                    ended = false
+                    started = false
+                }
+                guard let id = payload["id"] as? String, let name = payload["name"] as? String,
+                    kind == "suite" || kind == "function"
+                else { throw ValidationError("Invalid Swift Testing declaration") }
+                let cases = payload["_testCases"] as? [Object] ?? []
+                let ids = try cases.map { item in
+                    guard let id = item["id"] as? String else {
+                        throw ValidationError("Missing native parameterized case ID")
+                    }
+                    return id
+                }
+                declarations[id] = Declaration(name: name, caseIDs: ids)
+                return
+            }
+            guard record["kind"] as? String == "event" else {
+                throw ValidationError("Unsupported Swift Testing ABI v0 record")
+            }
+            if kind == "runStarted" {
                 guard !started || ended else { throw ValidationError("Duplicate runStarted") }
                 started = true
                 ended = false
@@ -52,45 +80,61 @@ struct NativeIssues: Codable {
             guard started && !ended else {
                 throw ValidationError("Missing Swift Testing runStarted")
             }
-            if kind["runEnded"] != nil { ended = true }
-            guard let recorded = kind["issueRecorded"] as? Object else { return }
-            guard let issue = recorded["_0"] as? Object, let known = issue["isKnown"] as? Bool,
-                let issueKind = issue["kind"] as? Object, issueKind.count == 1
+            if kind == "runEnded" { ended = true }
+            guard kind == "issueRecorded" else { return }
+            guard let issue = payload["issue"] as? Object, let known = issue["isKnown"] as? Bool,
+                let primary = (payload["messages"] as? [Object])?.first,
+                let symbol = primary["symbol"] as? String, let text = primary["text"] as? String
             else { throw ValidationError("Unsupported Swift Testing issueRecorded payload") }
-            let unexpected = issueKind["knownIssueNotRecorded"] as? Bool == true
-            guard let identity = event["testID"] as? Object,
-                let components = identity["nameComponents"] as? [String],
-                let name = components.last, let module = identity["moduleName"] as? String
-            else {
-                if known || unexpected {
-                    throw ValidationError("Known issue without a test identity")
-                }
-                return  // Process-level failures remain the runner's responsibility.
+            // ABI v0 encodes String(describing: issue.kind) in the primary diagnostic.
+            // User comments and assertion values cannot replace that diagnostic.
+            let unexpected = !known && symbol == "fail" && text == "Known issue was not recorded"
+            guard let id = payload["testID"] as? String else {
+                if known || unexpected { throw ValidationError("Known issue without a test ID") }
+                return
             }
+            guard let declaration = declarations[id] else {
+                throw ValidationError("Issue for an undiscovered Swift Testing declaration")
+            }
+            // A function ID ends in its exact declared name followed by /filename:line:column.
+            // Resolve its parent by ID, preserving punctuation inside backticked names.
+            guard let location = id.lastIndex(of: "/"),
+                id[..<location].hasSuffix(declaration.name)
+            else {
+                if !known && !unexpected { return }  // Suite-level failures remain in xUnit.
+                throw ValidationError("Known issue without a Swift Testing function identity")
+            }
+            let prefix = id[..<location].dropLast(declaration.name.count)
+            let parent = String(prefix.dropLast())
+            let suiteName: String
+            if prefix.last == "." {
+                suiteName = parent  // Free function at module scope.
+            } else if prefix.last == "/", let suiteDeclaration = declarations[parent] {
+                suiteName = suiteDeclaration.name
+            } else {
+                throw ValidationError("Missing native parent suite for Swift Testing issue")
+            }
+            let suite = normalizedClassname(suiteName)
+            let test = normalizedTestName(declaration.name)
             var number: Int?
-            if let context = record["eventContext"] as? Object,
-                let testCase = context["testCase"] as? Object,
-                let arguments = testCase["arguments"] as? [Object], !arguments.isEmpty
-            {
-                guard let id = testCase["id"] as? NSDictionary,
-                    let test = context["test"] as? Object,
-                    let cases = test["testCases"] as? [Object],
-                    let index = cases.firstIndex(where: { ($0["id"] as? NSDictionary) == id })
+            if let testCase = payload["_testCase"] as? Object {
+                guard let caseID = testCase["id"] as? String,
+                    let index = declaration.caseIDs.firstIndex(of: caseID)
                 else {
                     throw ValidationError("Parameterized issue without a matching native case ID")
                 }
                 number = index + 1
             }
-            let suite = normalizedClassname(components.dropLast().last ?? module)
-            let test = normalizedTestName(name)
             let key = Key(suite: suite, test: test, number: number)
             var row = rows[key] ?? NativeIssueCase(suite: suite, test: test, caseNumber: number)
             if known {
                 row.knownIssues += 1
             } else if unexpected {
                 row.unexpectedPasses += 1
-            } else if (issue["severity"] as? Object)?["warning"] == nil {
+            } else if symbol == "fail" {
                 row.otherFailures += 1
+            } else if symbol != "warning" {
+                throw ValidationError("Unsupported Swift Testing issue diagnostic symbol")
             }
             rows[key] = row
         }

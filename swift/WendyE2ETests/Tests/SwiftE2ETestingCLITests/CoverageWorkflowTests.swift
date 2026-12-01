@@ -68,7 +68,7 @@ struct `coverage workflow evidence` {
         let arguments = try String(contentsOfFile: env["ARGV_FILE"]!, encoding: .utf8)
         #expect(CoverageIO.lines(arguments).count == 1)
         #expect(arguments.hasPrefix("test --no-parallel --filter WendyE2ETests --xunit-output "))
-        #expect(arguments.contains("--event-stream-version=-1 --event-stream-output-path "))
+        #expect(arguments.contains("--event-stream-version=0 --event-stream-output-path "))
         #expect(!arguments.contains("list") && !arguments.contains("--skip-build"))
         if coverage {
             #expect(

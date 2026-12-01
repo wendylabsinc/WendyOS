@@ -489,7 +489,12 @@ directories use the dasherized test name.
 ```
 
 The runner also saves `known-issues.json`, a compact projection of native Swift
-Testing issue events. It counts known assertions and unexpected passes for each
+Testing ABI v0 issue events. The adapter reads `issue.isKnown` directly. Swift
+6.3.2 serializes the issue kind in the primary event diagnostic. A failing
+diagnostic whose primary text equals `Known issue was not recorded` identifies
+an unexpected pass. User comments are separate diagnostics.
+
+The artifact counts known assertions and unexpected passes for each
 test and parameter case, separately for every attempt. The overview and HTML
 report distinguish tests with known issues from clean passes. Unexpected passes
 fail the test, including across retries. An independent failure in the same test

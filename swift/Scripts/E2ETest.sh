@@ -1375,7 +1375,7 @@ set +e
     "$COVERAGE_TOOL" _capture --phase start --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${capture_start_args[@]+"${capture_start_args[@]}"} || exit $?
     export WENDY_E2E_COVERAGE_CONTROL="$COVERAGE_CONTROL"
   fi
-  test_command=(swift "${SWIFT_TEST_ARGS[@]}" --xunit-output "$TEST_RESULTS_OUTPUT_PATH" --event-stream-version=-1 --event-stream-output-path "$ISSUE_STREAM")
+  test_command=(swift "${SWIFT_TEST_ARGS[@]}" --xunit-output "$TEST_RESULTS_OUTPUT_PATH" --event-stream-version=0 --event-stream-output-path "$ISSUE_STREAM")
   run_swift_test_with_timeout \
     "$TEST_TIMEOUT_SECONDS" \
     "$RUN_DIR/timeout.json" \

@@ -445,7 +445,7 @@ Write-Output "    Transport: $(if ($Transport) { $Transport } else { '<none>' })
 Push-Location $PackageDir
 try {
     $issueStream = [System.IO.Path]::GetTempFileName()
-    & swift @swiftArgs --event-stream-version=-1 --event-stream-output-path $issueStream
+    & swift @swiftArgs --event-stream-version=0 --event-stream-output-path $issueStream
     $testStatus = $LASTEXITCODE
     & swift run --skip-build swift-e2e-testing _issues $issueStream $script:RunDir
     if ($testStatus -eq 0) { $testStatus = $LASTEXITCODE }
