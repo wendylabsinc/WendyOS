@@ -86,7 +86,8 @@ struct `'wendy device update'` {
      Upload a local Agent binary to a disposable Linux device. The device installs
      and runs the uploaded executable, and the CLI reconnects successfully. The
      app and its peer keep serving from their original processes. The app retains
-     its volume bytes across the update and a subsequent ordinary app stop/start.
+     its volume bytes and its reported inventory version across the update and a
+     subsequent ordinary app stop/start.
      JSON mode completes the Agent update without starting an OS update.
      */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_AGENT_BINARY_UPDATE"] == "true"))
@@ -105,6 +106,10 @@ struct `'wendy device update'` {
                     let appTask = try await agent.servingTask(app, on: cli)
                     let peerTask = try await agent.servingTask(peer, on: cli)
                     let before = try await app.inventory(cli)
+                    let owned = before.filter { $0.name == app.app }
+                    try #require(owned.count == 1, "Exactly one owned app must be listed before the update")
+                    let inventoryVersion = try #require(owned[0].version)
+                    try #require(!inventoryVersion.isEmpty)
                     try await app.requireVolumeOwners(cli, owners: [app.app])
 
                     try await agent.uploadAndReconnect(cli)
@@ -117,9 +122,10 @@ struct `'wendy device update'` {
                     try #require(try await agent.servingTask(app, on: cli) == appTask)
                     try #require(try await agent.servingTask(peer, on: cli) == peerTask)
 
-                    try await app.stop(cli)
+                    try await app.stop(cli, expectedVersion: inventoryVersion)
                     try await app.start(cli)
                     let started = try await app.response(cli)
+                    try await app.requireState(cli, "RUNNING", expectedVersion: inventoryVersion)
                     try #require(started.instance != original.instance)
                     try await app.requireRecord(cli, process: started, bytes: bytes)
                     try #require(try await agent.servingTask(peer, on: cli) == peerTask)
