@@ -172,6 +172,48 @@ struct `'wendy json validate'` {
     }
 
     /**
+     A camera entry may state `format`, `stamp`, `size`, and, for format
+     `h264`, `preset`. An unknown format, a size that is not `WxH` or is odd or
+     under 16 pixels, and a preset on a node that is not `h264` each fail with
+     a diagnostic that names the entry and the key.
+     */
+    @Test
+    func `validates camera node settings`() async throws {
+        try await self.scenario.run(authenticated: false) { cli, _ in
+            for (entry, diagnostic) in [
+                (#""format":"h264","stamp":"frame","preset":"veryfast","size":"1280x720""#, ""),
+                (#""format":"mjpeg""#, #"camera format must be one of "pixels", "native", "h264""#),
+                (
+                    #""size":"15x15""#,
+                    "camera size must have an even width and height of at least 16"
+                ),
+                (#""size":"wide""#, "camera size must be WxH in pixels"),
+                (#""preset":"veryfast""#, #"camera preset applies only to format "h264""#),
+                (
+                    #""format":"native","preset":"veryfast""#,
+                    #"camera preset applies only to format "h264""#
+                ),
+            ] {
+                let project =
+                    #"{"appId":"sh.wendy.validate-camera","entitlements":[{"type":"camera",\#(entry)}]}"#
+                try await LocalCLIAssertions.write(cli, path: "wendy.json", text: project + "\n")
+                try await cli.sh("wendy --json=false json validate") { result in
+                    if diagnostic.isEmpty {
+                        #expect(result.status.isSuccess)
+                        #expect(result.stdout == "wendy.json is valid.\n")
+                        #expect(result.stderr == "")
+                    } else {
+                        #expect(!result.status.isSuccess, "\(entry)")
+                        #expect(result.stdout == "")
+                        #expect(result.stderr.contains("entitlement[0]"))
+                        #expect(result.stderr.contains(diagnostic), "\(entry): \(result.stderr)")
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      With `--json`, emits one JSON object containing validity, normalized
      file path, warnings, and errors. JSON mode emits no human summary on
      stdout.
