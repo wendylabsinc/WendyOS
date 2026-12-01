@@ -30,11 +30,28 @@ func (s *VideoService) cameraConsumerKey(src videoSource, devID uint32) (string,
 	if src.kind != sourceUSBThermal {
 		return src.key, nil
 	}
-	if s.usbThermalLive != nil {
-		s.usbThermalLive.sync()
-	}
-	if _, ok := s.inProcessCameraByID(devID); !ok {
+	stableID := strings.TrimPrefix(src.key, usbThermalHubKeyPrefix)
+	cam, ok := s.usbThermalInProcessCamera(stableID)
+	if !ok {
 		return "", status.Error(codes.Unavailable, fmt.Sprintf("camera %s has no encoded preview", src.key))
 	}
-	return inProcessHubKey(devID), nil
+	return cam.key, nil
+}
+
+// resolveCameraSource keeps a named USB source on its backend across numeric
+// ID reassignment. The number is only a legacy request field, never identity.
+func (s *VideoService) resolveCameraSource(sourceID string) (uint32, videoSource, error) {
+	if stableID, ok := strings.CutPrefix(sourceID, usbThermalHubKeyPrefix); ok {
+		listing, found := s.usbThermalListing(stableID)
+		if !found {
+			return 0, videoSource{}, status.Errorf(codes.NotFound, "camera %s is disconnected", sourceID)
+		}
+		return listing.ID, videoSource{kind: sourceUSBThermal, key: usbThermalHubKeyPrefix + listing.StableID}, nil
+	}
+	id, ok := cameraDeviceID(sourceID)
+	if !ok {
+		return 0, videoSource{}, status.Errorf(codes.NotFound, "source %q is not a camera", sourceID)
+	}
+	src, err := s.resolveSource(id)
+	return id, src, err
 }

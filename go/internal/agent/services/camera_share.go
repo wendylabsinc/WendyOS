@@ -187,6 +187,10 @@ func (s *VideoService) CreateCameraShares(ctx context.Context, containerID, appI
 
 	var cams []*agentpb.VideoDevice
 	for _, dev := range listed.devices {
+		// Vendor USB cameras already expose an agent-owned shared preview.
+		if dev.GetDriver() == "usbfs" {
+			continue
+		}
 		switch dev.GetTransport() {
 		case agentpb.VideoTransport_VIDEO_TRANSPORT_ROS2, agentpb.VideoTransport_VIDEO_TRANSPORT_IP:
 			continue

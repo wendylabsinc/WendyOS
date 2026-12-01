@@ -75,6 +75,23 @@ func (s *VideoService) ensureUSBThermalNativeNodes(ctx context.Context) error {
 	if stopped {
 		return context.Canceled
 	}
+	// Kernel removal/event-poll failure closes Counts and ends the pump. Reap
+	// that writer before adopting a retained node or allocating a replacement.
+	state.mu.Lock()
+	var ended []*usbThermalNativeNode
+	for stableID, node := range state.nodes {
+		select {
+		case <-node.done:
+			ended = append(ended, node)
+			delete(state.nodes, stableID)
+		default:
+		}
+	}
+	state.mu.Unlock()
+	for _, node := range ended {
+		node.cancel()
+		s.closeShareWriter(node.path, node.io)
+	}
 	var errs []error
 	for _, camera := range s.usbThermal.List() {
 		if s.usbThermalNativePath(camera.StableID) != "" {

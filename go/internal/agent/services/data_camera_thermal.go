@@ -16,9 +16,20 @@ import (
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
-// Thermal capture is a lossless companion to the encoded preview. Its index
+// Thermal capture stores exact raw samples alongside the encoded preview. Its index
 // explicitly names the USB receipt clock and its own sequence; an encoded
 // chunk's sample ID is not a measurement frame ID.
+// These limitations travel with exported measurements, including partial episodes.
+type thermalDataDescriptor struct {
+	Version                     int                `json:"version"`
+	SourceID                    string             `json:"source_id"`
+	MeasurementPreRollSupported bool               `json:"measurement_pre_roll_supported"`
+	EncodedFrameAlignment       bool               `json:"encoded_frame_alignment"`
+	Delivery                    string             `json:"delivery"`
+	TimestampMeaning            string             `json:"timestamp_meaning"`
+	Layout                      *agentpb.RawFormat `json:"raw_format"`
+}
+
 type thermalDataIndex struct {
 	Version                  int                `json:"version"`
 	SourceID                 string             `json:"source_id"`
@@ -78,6 +89,16 @@ func (s *VideoService) startThermalDataCapture(ctx context.Context, session data
 		_ = payload.Close()
 		return nil, err
 	}
+	descriptor := thermalDataDescriptor{Version: 1, SourceID: source.ID, Delivery: "exact_stored_samples_bounded_best_effort", TimestampMeaning: "USB receipt realtime; recorder receipt boottime, not hardware exposure time", Layout: usbThermalRawFormat(listing.Layout)}
+	description, err := json.MarshalIndent(descriptor, "", "  ")
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "thermal.json"), description, 0o640)
+	}
+	if err != nil {
+		_ = payload.Close()
+		_ = index.Close()
+		return nil, err
+	}
 	captureCtx, cancel := context.WithCancel(s.serviceContext())
 	frames, err := s.usbThermal.SubscribeRaw(captureCtx, stableID)
 	if err != nil {
@@ -104,6 +125,7 @@ func (s *VideoService) startThermalDataCapture(ctx context.Context, session data
 func (c *thermalDataCapture) run(ctx context.Context, session data.CaptureSession, source data.Source, layout *agentpb.RawFormat, frames <-chan usbthermal.RawFrame, payload, index *os.File) {
 	ready := false
 	defer func() {
+		c.once.Do(c.cancel)
 		c.err = errors.Join(c.err, payload.Sync(), index.Sync(), payload.Close(), index.Close())
 		if !ready {
 			if c.err == nil {

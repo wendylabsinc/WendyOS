@@ -108,6 +108,17 @@ different: while an app with the `camera` entitlement runs, Wendy captures that
 camera and feeds its H.264 frames to a separate agent-fed device node, so the
 app should read that node rather than the camera.
 
+## TOPDON TC001 Max
+
+Apps with the `camera` entitlement can read the Max's shared 256×192 YUYV
+**preview-only** node, without USB access; `VideoDevice.Path` names this preview,
+while `VideoDevice.Thermal` describes the raw measurement layout exposed by the
+video RPC. Wendy Data records the encoded preview plus exact stored samples in
+`thermal.raw`, with layout, sequence and receipt times in `thermal-index.jsonl`
+and capability limits in `thermal.json`. Delivery is bounded and best effort,
+with no alignment to encoded frames; thermal measurement pre-roll is unsupported,
+so use a zero capture buffer.
+
 ## Several apps on one camera
 
 Every app you deploy with the `camera` entitlement gets its own agent-fed

@@ -35,11 +35,7 @@ func canonicalCameraSourceID(src videoSource, devID uint32) string {
 // resolveSensorSource resolves a sensor source identifier to its camera,
 // refusing any spelling that is not the canonical identifier for that camera.
 func (s *VideoService) resolveSensorSource(sourceID string) (videoSource, error) {
-	devID, ok := s.cameraSourceDeviceID(sourceID)
-	if !ok {
-		return videoSource{}, status.Errorf(codes.NotFound, "source %q is not a camera", sourceID)
-	}
-	src, err := s.resolveSource(devID)
+	devID, src, err := s.resolveCameraSource(sourceID)
 	if err != nil {
 		return videoSource{}, err
 	}
