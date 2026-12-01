@@ -45,6 +45,11 @@ func TestOIDCLoginPKIIdentityEndpointDefaultsToProductionAndSupportsTargets(t *t
 
 func testLeafPEM(t *testing.T, key crypto.Signer) string {
 	t.Helper()
+	return testLeafPEMUntil(t, key, time.Now().Add(time.Hour))
+}
+
+func testLeafPEMUntil(t *testing.T, key crypto.Signer, notAfter time.Time) string {
+	t.Helper()
 	now := time.Now()
 	principal, err := url.Parse("spiffe://wendy.sh/tenant/" + testOperatorTenant + "/operator/" + testOperatorSubject)
 	if err != nil {
@@ -54,7 +59,7 @@ func testLeafPEM(t *testing.T, key crypto.Signer) string {
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "operator"},
 		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.Add(time.Hour),
+		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		URIs:         []*url.URL{principal},
@@ -160,7 +165,7 @@ func TestRequestPKIIdentityCertificateUsesBoundCSRFlow(t *testing.T) {
 	endpoint = server.URL + "/v1/identity/certificate"
 
 	got, err := requestPKIIdentityCertificate(
-		context.Background(), server.Client(), endpoint, privateKeyPEM, key,
+		context.Background(), endpoint, privateKeyPEM, key,
 		"identity-access-token", "", testOperatorSubject,
 	)
 	if err != nil {
@@ -194,7 +199,7 @@ func TestRequestPKIIdentityCertificateRejectsUnauthorized(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = requestPKIIdentityCertificate(
-		context.Background(), server.Client(), server.URL+"/v1/identity/certificate",
+		context.Background(), server.URL+"/v1/identity/certificate",
 		privateKeyPEM, key, "token", testOperatorTenant, testOperatorSubject,
 	)
 	if err == nil || !strings.Contains(err.Error(), "realm-to-tenant mapping and PKI audience") {

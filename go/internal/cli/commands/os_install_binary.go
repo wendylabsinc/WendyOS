@@ -4,6 +4,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"debug/elf"
 	"fmt"
 	"os"
@@ -23,9 +24,10 @@ type localInstallAgent struct {
 // local --binary, or the latest release for the image's channel and CPU, so a
 // nightly image is not handed an older stable agent.
 type agentSeed struct {
-	local   *localInstallAgent
-	nightly bool
-	arch    string
+	local     *localInstallAgent
+	nightly   bool
+	arch      string
+	ownerKeys []byte // preEnrollOptions.ownerKeys
 }
 
 // seedArtifactFn is a variable so tests can stub the download.
@@ -37,7 +39,8 @@ func seedAgent(seed agentSeed) (binary []byte, version string, err error) {
 	if arch == "" {
 		arch = "arm64"
 	}
-	binary, version, _, err = seedArtifactFn("linux", arch, seed.nightly)
+	// os install passes no context this far, so Ctrl+C cannot stop this download.
+	binary, version, _, err = seedArtifactFn(context.Background(), "linux", arch, seed.nightly)
 	return binary, version, err
 }
 
@@ -85,7 +88,7 @@ func (a *localInstallAgent) checkArchitecture(arch string) error {
 
 func installDeviceArchitecture(device string) string {
 	switch device {
-	case "raspberry-pi-3", "raspberry-pi-4", "raspberry-pi-5",
+	case "raspberry-pi-3", "raspberry-pi-4", "raspberry-pi-5", "orange-pi-5-pro",
 		"jetson-agx-orin", "jetson-orin-nano", "jetson-agx-thor", "vm-arm64":
 		return "arm64"
 	case "x86_64", "vm-x86-64":
