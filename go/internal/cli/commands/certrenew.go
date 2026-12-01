@@ -24,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
@@ -195,7 +196,7 @@ func renewHTTPClientFor(cert config.CertificateInfo) (*http.Client, error) {
 	}
 	return &http.Client{
 		Timeout:   renewRequestTimeout,
-		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		Transport: cloudrequest.CorrelationIDTransport(&http.Transport{TLSClientConfig: tlsCfg}),
 	}, nil
 }
 
@@ -399,6 +400,7 @@ func renewViaPKICoreImpl(ctx context.Context, endpoint string, auth *config.Auth
 		return "", "", "", fmt.Errorf("contacting renew frontend: %w", err)
 	}
 	defer resp.Body.Close()
+	defer func() { err = cloudrequest.Correlate(resp, err) }()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
