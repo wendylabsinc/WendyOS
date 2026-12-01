@@ -11,7 +11,7 @@ import time
 OWNER = Path("/root/wendy-camera-0001/attempt")
 CONTROL = Path("/dev/v4l2loopback")
 SYS = Path("/sys/class/video4linux")
-KO = "a7d8c0064753ec68191402778f13ce65bbaaf138abf46d0cfd1314d433e3312c"
+KO = "ea0cfa81ed5b3b823b3388b8134a6cef15838a094b0281df13ae9bc96fa39b47"
 CFG = struct.Struct("<ii32sIIIIiiii")
 VERSION, ADD, REMOVE, QUERY = 0x80047e00, 0x40487e01, 0x40047e02, 0xc0487e03
 

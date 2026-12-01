@@ -150,7 +150,7 @@ def guest_idle():
 
 def run(mode):
     require(os.uname().nodename=="lima-e2e-coverage-runtime" and os.uname().machine=="aarch64"
-            and os.uname().release=="6.8.0-147-generic","wrong guest")
+            and os.uname().release=="6.8.0-151-generic","wrong guest")
     journal = Path(os.environ["WENDY_E2E_V4L2_OWNER"])
     require(journal.is_absolute() and journal.resolve(strict=True) == journal and journal.name == "camera-owner.json",
             "expected absolute path to owner journal")
@@ -163,7 +163,7 @@ def run(mode):
     label=owner["label"]
     require(re.fullmatch("WdyCam[0-9a-f]{8}",label) and
             owner["boot"]==Path("/proc/sys/kernel/random/boot_id").read_text().strip() and
-            owner["moduleSHA256"]=="a7d8c0064753ec68191402778f13ce65bbaaf138abf46d0cfd1314d433e3312c"
+            owner["moduleSHA256"]=="ea0cfa81ed5b3b823b3388b8134a6cef15838a094b0281df13ae9bc96fa39b47"
             and owner["sysDev"]==Path("/sys/class/video4linux/video63/dev").read_text().strip(),
             "owner and live device do not match")
     require(Path("/sys/class/video4linux/video63/name").read_text().strip()==label and

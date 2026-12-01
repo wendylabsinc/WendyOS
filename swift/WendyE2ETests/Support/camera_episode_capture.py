@@ -19,9 +19,9 @@ from episode_download import load, require
 
 PACKET = Path("/home/ai.guest/e2e-camera-qualify-20261130")
 FEED = [sys.executable, "-BI", str(PACKET / "v4l2-feed.py")]
-PINS = {"packet.sha256": "85948132055acfbe7b5f18c47be3cafb842fde93c38de65ed6bd7f0e499492b5",
-        "v4l2-feed.py": "d35105589d0a428ea344a0ee7338da5173dc2afde44d69fb187fd177fc275707",
-        "observe-capture.py": "8ea8fa91cad08b6ab279635ab0fc9b04c442885cce44ddcd7df13be02364c24b",
+PINS = {"packet.sha256": "60fe71db8139016fe6eba1623d903ae5b41b81f4c30487ca4e597af51c7ce1c9",
+        "v4l2-feed.py": "df9dcceb32408b91e2c097a58b70ae2b0b807e6067eea60900c787dfb198a74c",
+        "observe-capture.py": "17eb96e1eeb163170e83acc6fbed9680bfd67543177554391137da334f026d88",
         "pixels.py": PIXELS_SHA256}
 NODE = Path("/dev/video63")
 
@@ -89,7 +89,7 @@ def binding():
     device = NODE.lstat()
     require(stat.S_ISCHR(device.st_mode) and re.fullmatch(r"WdyCam[0-9a-f]{8}", owner["label"]) and
             owner["boot"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip() and
-            owner["moduleSHA256"] == "a7d8c0064753ec68191402778f13ce65bbaaf138abf46d0cfd1314d433e3312c" and
+            owner["moduleSHA256"] == "ea0cfa81ed5b3b823b3388b8134a6cef15838a094b0281df13ae9bc96fa39b47" and
             owner["sysDev"] == f"{os.major(device.st_rdev)}:{os.minor(device.st_rdev)}" and
             owner["label"] == Path("/sys/class/video4linux/video63/name").read_text().strip(), "camera owner mismatch")
     return dict(agent=pid, agentBirth=birth(pid), nodeInode=device.st_ino, **owner), observer
