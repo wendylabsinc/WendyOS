@@ -18,6 +18,7 @@ base = Path(sys.argv[1])
 out = base.parent
 model = "qwen2.5:0.5b"
 prompts = {
+    "service": "Explain in two short sentences why ice floats. Reply in prose without tools.",
     "short": "In two short sentences explain why ice floats. Reply in prose without tools.",
     "interactive": "In two short sentences explain why ice floats. Reply in prose without tools.",
     "cancel": "Explain how ice forms in twenty numbered paragraphs. Reply directly without tools.",
@@ -62,8 +63,8 @@ def shutdown(proc, sig):
     proc.wait(timeout=5)
 
 
-def pin_server(launcher):
-    """Identify the launched namespace init before asking it to load the catalog."""
+def pin_role(launcher, binary, uid):
+    """Pin the launched namespace init only after it has execed the expected role binary."""
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if launcher.poll() is not None:
@@ -76,8 +77,8 @@ def pin_server(launcher):
             fd = os.pidfd_open(pid)
             try:
                 if (
-                    os.path.samefile(f"/proc/{pid}/exe", base / "server/bin/ollama")
-                    and Path(f"/proc/{pid}").stat().st_uid == 45191
+                    os.path.samefile(f"/proc/{pid}/exe", binary)
+                    and Path(f"/proc/{pid}").stat().st_uid == uid
                 ):
                     return pid, fd
             except BaseException:
@@ -290,7 +291,7 @@ def run(kind):
             jail("server"), stdout=server_log, stderr=server_log, stdin=subprocess.DEVNULL
         )
         stack.callback(shutdown, server, signal.SIGTERM)
-        pid, descriptor = pin_server(server)
+        pid, descriptor = pin_role(server, base / "server/bin/ollama", 45191)
         stack.callback(stop_server, server, descriptor)
         tags = wait_catalog(server)
         save("tags.json", tags)
@@ -302,7 +303,12 @@ def run(kind):
         version = api("version")
         save("version.json", version)
         assert version["version"] == "0.40.13"
-        if kind == "interactive":
+        if kind == "service":
+            service = runpy.run_path(str(Path(__file__).with_name("agent_service.py")))
+            answer = service["run"](
+                base, jail("client", "agent"), prompts[kind], pin_role, shutdown
+            )
+        elif kind == "interactive":
             terminal = runpy.run_path(str(Path(__file__).with_name("interactive.py")))
             terminal["run"](jail("client"), prompts[kind], Path(sys.argv[3]).parent, out, shutdown)
         else:
@@ -313,7 +319,7 @@ def run(kind):
         assert loaded["name"] == model and loaded["digest"] == item["digest"]
         assert b"truncating input prompt" not in (out / "ollama.log").read_bytes().lower()
         # Wait only for delivery of already-generated packets.
-        if kind != "interactive":
+        if kind in {"short", "cancel"}:
             events = [
                 json.loads(row) for row in (out / (kind + ".stdout")).read_bytes().splitlines()
             ]
@@ -327,7 +333,9 @@ def run(kind):
             try:
                 candidate = read_wire(kind, max(0.001, deadline - time.monotonic()))
                 delivered = "".join(candidate["chunks"])
-                if kind == "interactive":
+                if kind == "service":
+                    matched = delivered == answer
+                elif kind == "interactive":
                     terminal["verify_answer"](
                         json.loads((out / "terminal.json").read_bytes()), candidate
                     )
