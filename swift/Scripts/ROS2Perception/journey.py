@@ -38,7 +38,7 @@ class Recording:
         self.art = self.directory / "perception"
         self.peer = app + "-observer"
 
-    def configure(self):
+    def configure_source(self):
         binding = loopback.validate_initial()
         self.art.mkdir(mode=0o700)
         save(self.art / "binding.json", binding)
@@ -51,6 +51,9 @@ class Recording:
         for file in ("image_source.py", "read_bag.py", "peer.py", "build.stagefile.yaml", "build.stagefile.lock.yaml"):
             shutil.copyfile(HERE / file, context / file)
         (context / "identity").write_text(self.name)
+
+    def configure(self):
+        self.configure_source()
         bags = json.loads(run(*CLI, "ros2", "bag", "list", "--json"))
         require(all(b["name"] != self.app for b in bags), "bag already exists")
         save(self.art / "initial-bags.json", bags)
@@ -143,6 +146,52 @@ class Recording:
                 return cam
             time.sleep(.4)
         raise RuntimeError("Image writer never appeared as a camera")
+
+    def camera_inventory(self, timeout=15):
+        output = subprocess.check_output([*CLI, "camera", "list", "--json"], timeout=timeout)
+        cameras = json.loads(output)
+        require(isinstance(cameras, list), "expected a public camera listing")
+        return sorted(cameras, key=lambda cam: cam.get("id", 0))
+
+    def configure_camera(self):
+        self.configure_source()
+        initial = self.camera_inventory()
+        require(all(cam.get("topic") != self.topic for cam in initial), "publisher topic already listed")
+        save(self.art / "initial-cameras.json", initial)
+
+    def watch_camera(self):
+        camera = self.camera()
+        baseline = json.loads((self.art / "initial-cameras.json").read_text())
+        require(not any(cam.get(key) == camera[key] for cam in baseline
+                        for key in ("id", "stable_id", "path")), "camera identity was already occupied")
+        first = self.view(camera, False)
+        listed = self.camera_inventory()
+        matches = [cam for cam in listed if cam.get("topic") == self.topic]
+        require(len(matches) == 1 and all(matches[0].get(k) == camera[k]
+                for k in ("stable_id", "id", "path", "transport", "online")),
+                "camera identity changed after cancellation")
+        require([cam for cam in listed if cam.get("topic") != self.topic] == baseline, "other camera inventory changed")
+        save(self.art / "cameras-after-cancel.json", listed)
+        later = self.view(camera, True)
+        seen = first + later
+        require([phase for phase, _ in seen] == [0, 1, 2] and seen[0][1] < seen[1][1] < seen[2][1],
+                "reopened camera did not show a later exposure")
+        save(self.art / "viewed.json", seen)
+        self.observe("before-remove")
+
+    def camera_departed(self):
+        baseline = json.loads((self.art / "initial-cameras.json").read_text())
+        deadline = time.monotonic() + 45
+        while (remaining := deadline - time.monotonic()) > 0:
+            if self.camera_inventory(min(remaining, 15)) == baseline:
+                # The same peer must keep receiving fresh heartbeats without the writer.
+                self.observe("departed")
+                settled = self.camera_inventory()
+                require(settled == baseline, "camera inventory did not stay restored")
+                save(self.art / "cameras-after-remove.json", settled)
+                return
+            time.sleep(.4)
+        raise RuntimeError("removed publisher remained in the camera list")
 
     def set_phase(self, phase):
         tmp = self.peer_tmp()
@@ -296,4 +345,6 @@ if __name__ == "__main__":
         scenario.observe(step)
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,
-         "record": scenario.record, "verify": scenario.verify, "restore": scenario.restore}[step]()
+         "record": scenario.record, "verify": scenario.verify, "restore": scenario.restore,
+         "configure-camera": scenario.configure_camera, "watch-camera": scenario.watch_camera,
+         "camera-departed": scenario.camera_departed}[step]()
