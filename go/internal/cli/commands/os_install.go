@@ -188,6 +188,11 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 			if closeDevice && len(args) == 2 {
 				return usageErrorf("--close cannot be combined with positional [image] [drive]; install, then run 'wendy device access close'")
 			}
+			// A desktop target named by --device-type is refused here, before
+			// --close asks for a name or says the device will start Closed.
+			if label, desktop := desktopMachineLabel(deviceType); closeDevice && desktop {
+				return errCloseUnsupported(label)
+			}
 			if closeDevice && deviceName == "" {
 				return usageErrorf("--close requires --device-name: the install finds the device by that name after first boot to check that it came up Closed")
 			}
@@ -224,9 +229,12 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 			// master manifest; they share one download of it.
 			ctx := withMainManifestMemo(cmd.Context())
 			// Map an alias first so driver lookup and the install checks see the device it stands for.
-			var aliasErr error
-			if deviceType, storageOverride, aliasErr = resolveInstallDeviceType(ctx, deviceType, storageOverride, prNumber); aliasErr != nil {
-				return aliasErr
+			// A desktop target is not a manifest device, so it has no alias to look up.
+			if _, desktop := desktopMachineLabel(deviceType); !desktop {
+				var aliasErr error
+				if deviceType, storageOverride, aliasErr = resolveInstallDeviceType(ctx, deviceType, storageOverride, prNumber); aliasErr != nil {
+					return aliasErr
+				}
 			}
 			prepared, err := prepareOSInstallDrivers(ctx, deviceType, versionFlag, nightly, prNumber, drivers)
 			if err != nil {
@@ -255,7 +263,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 	cmd.Flags().BoolVar(&rootfsOnly, "rootfs-only", false, "Write only the SD/NVMe rootfs image; does not update Jetson QSPI boot firmware")
 	cmd.Flags().StringVar(&storageOverride, "storage", "", "Force image storage variant: nvme or sd (default: auto-detect — real NVMe drives use nvme; a USB-attached drive uses the device's published image, SD for Raspberry Pi / NVMe for Jetson SSD enclosures). For jetson-agx-orin, emmc flashes the onboard eMMC over USB recovery instead of writing a drive")
 	cmd.Flags().BoolVar(&yesOverwriteInternal, "yes-overwrite-internal", false, "Required to wipe an internal (non-removable) drive in non-interactive mode")
-	cmd.Flags().StringVar(&deviceType, "device-type", "", "Device type from manifest (e.g. raspberry-pi-5)")
+	cmd.Flags().StringVar(&deviceType, "device-type", "", "Device type from manifest (e.g. raspberry-pi-5), linux-desktop or headless-mac")
 	cmd.Flags().StringVar(&versionFlag, "version", "", "WendyOS version to install (interactive if omitted)")
 	cmd.Flags().StringVar(&driveFlag, "drive", "", "Target drive path (e.g. /dev/disk4)")
 	cmd.Flags().StringVar(&wifiSSID, "wifi-ssid", "", "Pre-configure a single WiFi SSID on first boot (shortcut for --wifi)")
@@ -571,6 +579,13 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 			return err
 		}
 		return installDragonwing(ctx, board, flagVersion, nightly, force, prNumber, wifi, deviceName, preOpts, agent)
+	}
+
+	// Linux Desktop and Headless Mac print an agent.sh command, so they need no
+	// manifest. Not under --pr, where the picker does not offer them either: a
+	// PR builds no agent installer, and the device list below says so.
+	if label, ok := desktopMachineLabel(flagDeviceType); ok && prNumber == 0 {
+		return installDesktop(ctx, preOpts, deviceName, label)
 	}
 	installNote(os.Stdout, "Fetching available devices...")
 

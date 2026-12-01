@@ -40,6 +40,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildargs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -290,6 +291,15 @@ func appleContainerPushScheme(registryImage string) (string, error) {
 	return "http", nil
 }
 
+// The device may have authenticated with a different organization than the
+// first stored CLI credential. Use the same client identity and CA for its registry.
+func registryCertForConnection(conn *grpcclient.AgentConnection) *config.CertificateInfo {
+	if conn.CertInfo != nil {
+		return conn.CertInfo
+	}
+	return loadCLICert()
+}
+
 // requireRegistryAuth checks whether the device's registry requires mTLS
 // authentication and verifies the CLI has the necessary certs.
 // Returns an error if the device is provisioned but no CLI certs are available.
@@ -306,7 +316,7 @@ func requireRegistryAuth(ctx context.Context, conn *grpcclient.AgentConnection) 
 		return nil // can't determine provisioning status; let the push fail naturally
 	}
 	if _, ok := resp.GetResponse().(*agentpb.IsProvisionedResponse_Provisioned); ok {
-		if loadCLICert() == nil {
+		if registryCertForConnection(conn) == nil {
 			return commandErrorf(errRegistryAuth, "device is provisioned and its registry requires mTLS authentication.\nRun 'wendy auth login' to obtain client certificates before deploying")
 		}
 	}
@@ -3119,7 +3129,7 @@ func resolveRegistryForSwiftAgent(ctx context.Context, conn *grpcclient.AgentCon
 			// by the Wendy Cloud Root CA, which is not in the macOS system keychain.
 			// Stand up a local HTTP reverse proxy that terminates TLS with mTLS so
 			// the Swift container plugin can push via plain HTTP on 127.0.0.1.
-			certInfo := loadCLICert()
+			certInfo := registryCertForConnection(conn)
 			if certInfo == nil {
 				return "", false, nil, nil, commandErrorf(errRegistryAuth, "mTLS connection but no CLI certificates available")
 			}
@@ -3153,7 +3163,7 @@ func resolveRegistryForSwiftAgent(ctx context.Context, conn *grpcclient.AgentCon
 	}
 	// This computer's key already wrapped a Closed device's dial in TLS.
 	if conn.IsMTLS && !conn.IsLocalOperator {
-		certInfo := loadCLICert()
+		certInfo := registryCertForConnection(conn)
 		if certInfo == nil {
 			return "", false, nil, nil, commandErrorf(errRegistryAuth, "mTLS connection but no CLI certificates available")
 		}

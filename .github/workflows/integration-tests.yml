@@ -349,6 +349,7 @@ jobs:
           # here — see the note on WENDY_SECRET_STORE at the top of this file.
           export WENDY_SECRET_STORE=file
           cd "$WORKDIR"
+          export WENDY_CI_BUILDKIT_CONFIG="$WORKDIR/.github/ci-tests/buildkitd.toml"
           exec go/scripts/test-ci.sh "$@" -h "$HOSTNAME"
           REMOTE
           then
@@ -472,4 +473,5 @@ jobs:
           trap cleanup_builders EXIT
 
           echo "==> Starting tests on $INPUT_HOSTNAME (builder: $BUILDER)"
+          export WENDY_CI_BUILDKIT_CONFIG="$WORKDIR/.github/ci-tests/buildkitd.toml"
           WENDY_BUILDX_BUILDER="$BUILDER" go/scripts/test-ci.sh "${TEST_ARGS[@]}" -h "$INPUT_HOSTNAME"

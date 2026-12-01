@@ -4807,6 +4807,19 @@ func normalizePlatformOS(os string) string {
 	return os
 }
 
+// agentPlatformOS maps the OS an Agent reports to a platform OS. Linux Agents
+// return /etc/os-release's distribution ID, while other builds return GOOS.
+// Preserve known non-Linux platforms and normalize distro IDs.
+func agentPlatformOS(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch name {
+	case "", "darwin", "ios", "windows", "freebsd", "openbsd", "netbsd", "dragonfly", "solaris", "illumos", "aix", "plan9", "android", "js", "wasip1":
+		return name
+	default:
+		return "linux"
+	}
+}
+
 func registryPort(agentOS string) int {
 	if agentOS == "darwin" {
 		return 5555

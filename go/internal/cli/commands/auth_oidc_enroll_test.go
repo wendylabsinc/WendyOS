@@ -165,7 +165,7 @@ func TestRequestPKIIdentityCertificateUsesBoundCSRFlow(t *testing.T) {
 	endpoint = server.URL + "/v1/identity/certificate"
 
 	got, err := requestPKIIdentityCertificate(
-		context.Background(), server.Client(), endpoint, privateKeyPEM, key,
+		context.Background(), endpoint, privateKeyPEM, key,
 		"identity-access-token", "", testOperatorSubject,
 	)
 	if err != nil {
@@ -199,7 +199,7 @@ func TestRequestPKIIdentityCertificateRejectsUnauthorized(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = requestPKIIdentityCertificate(
-		context.Background(), server.Client(), server.URL+"/v1/identity/certificate",
+		context.Background(), server.URL+"/v1/identity/certificate",
 		privateKeyPEM, key, "token", testOperatorTenant, testOperatorSubject,
 	)
 	if err == nil || !strings.Contains(err.Error(), "realm-to-tenant mapping and PKI audience") {

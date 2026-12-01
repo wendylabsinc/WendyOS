@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest/cloudrequesttest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"golang.org/x/crypto/ocsp"
 )
@@ -278,4 +279,14 @@ func TestRevocationEvidenceAndSignedCompletion(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A refused revocation check, through the client FetchRevocation uses, reports
+// the id pki-core's responder received.
+func TestFetchRevocationFailureCarriesTheReceivedCorrelationID(t *testing.T) {
+	leaf, issuer, _, _ := fixture(t, false)
+	srv := cloudrequesttest.HTTP(t, http.StatusInternalServerError)
+	leaf.OCSPServer = []string{srv.Addr}
+	_, err := fetchRevocation(context.Background(), leaf, issuer, revocationClient(http.DefaultTransport))
+	srv.Check(t, err)
 }
