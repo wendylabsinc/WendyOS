@@ -238,19 +238,12 @@ func (c *Camera) session(ctx context.Context) (uint64, error) {
 				zap.String("camera", c.stableID), zap.Error(err))
 		}
 	}()
-	model, err := s.start(ctx)
+	model, err := s.start(ctx, c.model.Name)
 	if err != nil {
 		if errors.Is(err, ErrBusy) {
 			return 0, fmt.Errorf("%s at %s is held by another process; only the agent may stream it: %w", c.model.Name, path, err)
 		}
 		return 0, fmt.Errorf("starting %s at %s: %w", c.model.Name, path, err)
-	}
-	if model != c.model.Name {
-		// The USB id is what selected the layout, so say so loudly; frames are
-		// still validated block by block, and a camera whose blocks do not match
-		// the layout delivers nothing rather than something wrong.
-		c.logger.Warn("thermal camera reports an unexpected model",
-			zap.String("camera", c.stableID), zap.String("expected", c.model.Name), zap.String("reported", model))
 	}
 	c.logger.Info("thermal camera streaming",
 		zap.String("camera", c.stableID), zap.String("model", model), zap.String("device", path))

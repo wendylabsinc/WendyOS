@@ -43,7 +43,7 @@ func TestStartAndStopSequence(t *testing.T) {
 	dev := newFakeDevice()
 	sleep, sleeps := recordSleeps()
 	s := &session{dev: dev, sleep: sleep}
-	model, err := s.start(context.Background())
+	model, err := s.start(context.Background(), tc001MaxName)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestStartFailureLeavesTheCameraAsFound(t *testing.T) {
 	dev.claimErr = ErrBusy
 	sleep, _ := recordSleeps()
 	s := &session{dev: dev, sleep: sleep}
-	_, err := s.start(context.Background())
+	_, err := s.start(context.Background(), tc001MaxName)
 	if !errors.Is(err, ErrBusy) {
 		t.Fatalf("err = %v, want ErrBusy", err)
 	}
@@ -131,7 +131,7 @@ func TestStartToleratesAPrimeReadTimeout(t *testing.T) {
 	dev := newFakeDevice() // no bulk source: every read times out
 	sleep, _ := recordSleeps()
 	s := &session{dev: dev, sleep: sleep}
-	if _, err := s.start(context.Background()); err != nil {
+	if _, err := s.start(context.Background(), tc001MaxName); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	if err := s.stop(); err != nil {
@@ -150,7 +150,7 @@ func TestStartStopsWhenCancelled(t *testing.T) {
 		}
 		return ctx.Err()
 	}}
-	if _, err := s.start(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := s.start(ctx, tc001MaxName); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if err := s.stop(); err != nil {
