@@ -67,8 +67,9 @@ func VerifyPeerCertificateChainExpiry(leaf *x509.Certificate, peers, roots []*x5
 }
 
 // maxChainSignatureChecks bounds the signature verifications of one path
-// search, matching crypto/x509.
-const maxChainSignatureChecks = 100
+// search. The deepest path the search accepts needs 8; the rest is room for
+// same-subject issuers while a CA key rotates.
+const maxChainSignatureChecks = 15
 
 // ErrSignatureCheckLimit rejects a chain whose path search needed more than
 // maxChainSignatureChecks signature verifications. It is a final rejection,
