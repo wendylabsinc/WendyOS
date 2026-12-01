@@ -20,6 +20,4 @@ func (d *Device) ReadWithTimeout([]byte, time.Duration) (int, error) {
 func (d *Device) Write([]byte) error          { return errUnsupported }
 func (d *Device) ReadChipID() (string, error) { return "", errUnsupported }
 
-func DownloadBootROMImages(dev *Device, images [][]byte) error { return errUnsupported }
-
 var errUnsupported = fmt.Errorf("Jetson USB recovery flashing is not supported on this platform")

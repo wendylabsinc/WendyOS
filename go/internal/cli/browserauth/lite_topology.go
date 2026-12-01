@@ -22,6 +22,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/literelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/litetopology"
 	cloud "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/proto/gen/wcomrelaypb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -104,11 +105,19 @@ func (s *Session) liteOperatorLocked(ctx context.Context) (config.CertificateInf
 	return certificate, nil
 }
 func (s *Session) connectLiteReporter(ctx context.Context, cc *grpc.ClientConn, asset string, expected *certs.WendyIdentity, dial func(context.Context, string) (net.Conn, error), client *http.Client) (*liteReporter, error) {
+	// The Cloud API owns discovery. Only the broker holding this asset's
+	// connection implements the relay stream.
+	discoveryCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	route, err := wcomrelaypb.NewWendyComRelayDiscoveryServiceClient(cc).Resolve(discoveryCtx, &wcomrelaypb.ResolveRequest{AssetId: asset})
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("resolving Wendy Lite relay: %w", err)
+	}
 	if err := s.lockReporterIdentity(ctx); err != nil {
 		return nil, err
 	}
 	identity, err := s.liteOperatorLocked(ctx)
-	active, access, key, private, settings := s.certificate, s.tokens.Access, s.key, s.privatePEM, s.settings()
+	active, access, key, private, settings, issuer := s.certificate, s.tokens.Access, s.key, s.privatePEM, s.settings(), s.meta.Issuer
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -130,7 +139,7 @@ func (s *Session) connectLiteReporter(ctx context.Context, cc *grpc.ClientConn, 
 		if err != nil {
 			return nil, ctx, err
 		}
-		auth := &config.AuthConfig{DPoPPrivateKey: private, Certificates: []config.CertificateInfo{active}}
+		auth := &config.AuthConfig{CloudGRPC: target, OAuthIssuer: issuer, DPoPPrivateKey: private, Certificates: []config.CertificateInfo{active}}
 		opts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), clouddefaults.TunnelDialer(func(ctx context.Context) (net.Conn, error) { return dial(ctx, target) })}
 		opts = append(opts, cloudrequest.DPoPDialOptions(auth, func(context.Context) (string, crypto.Signer, error) { return access, key, nil })...)
 		conn, err := grpc.NewClient("passthrough:///"+target, opts...)
@@ -140,7 +149,11 @@ func (s *Session) connectLiteReporter(ctx context.Context, cc *grpc.ClientConn, 
 	if err != nil {
 		return nil, err
 	}
-	raw, err := literelay.Open(ctx, cc, asset, options)
+	broker, brokerCtx, err := options.Redial(ctx, route.GetEndpoint())
+	if err != nil {
+		return nil, err
+	}
+	raw, err := literelay.Open(brokerCtx, broker, asset, options)
 	if err != nil {
 		return nil, err
 	}

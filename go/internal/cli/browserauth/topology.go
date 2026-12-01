@@ -106,7 +106,7 @@ func (s *Session) MeshTopology(ctx context.Context, asset string, dial func(cont
 func (s *Session) meshTopology(ctx context.Context, asset string, dial func(context.Context, string) (net.Conn, error), client *http.Client) TopologyObservation {
 	ctx, cancel := context.WithTimeout(ctx, browserTopologyTotalBudget)
 	defer cancel()
-	conn, lite, readContext, err := s.connectReporter(ctx, asset, dial, client, true)
+	conn, lite, readContext, err := s.connectReporter(ctx, asset, dial, client, true, false)
 	if err != nil {
 		return TopologyFailure(err)
 	}
