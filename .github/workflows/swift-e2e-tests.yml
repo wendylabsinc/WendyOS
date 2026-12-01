@@ -1245,101 +1245,62 @@ jobs:
               }
             }
 
-      - name: Build Swift E2E Slack Pass
+      - name: Prepare Swift E2E Slack Pass
         id: slack-pass
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
-        env:
-          SLACK_CHANNEL: ${{ vars.FEED_E2E_SLACK_CHANNEL || '' }}
-          DIFF_BASE_REF: ${{ inputs.diff_base_ref || '' }}
-          TESTS: ${{ inputs.tests || '' }}
         run: |
           set -euo pipefail
           if [[ "${SLACK_READY}" != "true" ]]; then
             echo "::warning::CI_SLACK_BOT_TOKEN or FEED_E2E_SLACK_CHANNEL is not configured; skipping Slack notification."
             exit 0
           fi
+          echo "sha=${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
 
-          review_mode="full"
-          if [[ -n "${DIFF_BASE_REF}" ]]; then
-            review_mode="diff"
-          fi
-
-          # SECURITY: this job runs on GitHub-hosted ubuntu-24.04 (a fresh VM per job), and the payload holds only the channel and public run metadata.
-          slack_payload="${RUNNER_TEMP}/slack-pass.json"
-          jq -n \
-            --arg channel "${SLACK_CHANNEL}" \
-            --arg mode "${review_mode}" \
-            --arg ref "${GITHUB_REF_NAME:-${GITHUB_SHA}}" \
-            --arg sha "${GITHUB_SHA:0:12}" \
-            --arg trigger "${GITHUB_EVENT_NAME}" \
-            --arg actor "${GITHUB_ACTOR}" \
-            --arg tests "${TESTS:-WendyE2ETests}" \
-            --arg diff_base "${DIFF_BASE_REF}" \
-            --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
-            '{
-              channel: $channel,
-              attachments: [
-                {
-                  color: "#22c55e",
-                  blocks: (
-                    [
-                      {
-                        type: "header",
-                        text: {
-                          type: "plain_text",
-                          text: "✅ Wendy E2E · Passed",
-                          emoji: true
-                        }
-                      },
-                      {
-                        type: "section",
-                        fields: [
-                          { type: "mrkdwn", text: "*Mode:*\n\($mode)" },
-                          { type: "mrkdwn", text: "*Tests:*\n\($tests)" },
-                          { type: "mrkdwn", text: "*Ref:*\n\($ref)" },
-                          { type: "mrkdwn", text: "*Commit:*\n`\($sha)`" },
-                          { type: "mrkdwn", text: "*Trigger:*\n\($trigger)" },
-                          { type: "mrkdwn", text: "*Actor:*\n\($actor)" }
-                        ]
-                      }
-                    ]
-                    + (
-                      if $diff_base != "" then
-                        [
-                          {
-                            type: "context",
-                            elements: [
-                              { type: "mrkdwn", text: "*Diff base:* `\($diff_base)`" }
-                            ]
-                          }
-                        ]
-                      else [] end
-                    )
-                    + [
-                      {
-                        type: "actions",
-                        elements: [
-                          {
-                            type: "button",
-                            text: { type: "plain_text", text: "Open GitHub Actions" },
-                            url: $run_url
-                          }
-                        ]
-                      }
-                    ]
-                  )
-                }
-              ]
-            }' \
-            > "${slack_payload}"
-          echo "payload=${slack_payload}" >> "$GITHUB_OUTPUT"
-
+      # build.yml, the only push caller, passes no diff base, so the old
+      # "Diff base" context block cannot appear here and is not built.
       - name: Post Swift E2E Slack Pass
-        if: steps.slack-pass.outputs.payload != ''
+        if: steps.slack-pass.outputs.sha != ''
         uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           method: chat.postMessage
           token: ${{ secrets.CI_SLACK_BOT_TOKEN }}
           errors: true
-          payload-file-path: ${{ steps.slack-pass.outputs.payload }}
+          payload: |
+            channel: ${{ toJSON(vars.FEED_E2E_SLACK_CHANNEL) }}
+            attachments:
+              - color: "#22c55e"
+                blocks:
+                  - type: header
+                    text: {type: plain_text, text: "✅ Wendy E2E · Passed", emoji: true}
+                  - type: section
+                    fields:
+                      - type: mrkdwn
+                        text: |-
+                          *Mode:*
+                          ${{ inputs.diff_base_ref != '' && 'diff' || 'full' }}
+                      - type: mrkdwn
+                        text: |-
+                          *Tests:*
+                          ${{ inputs.tests || 'WendyE2ETests' }}
+                      - type: mrkdwn
+                        text: |-
+                          *Ref:*
+                          ${{ github.ref_name || github.sha }}
+                      - type: mrkdwn
+                        text: |-
+                          *Commit:*
+                          `${{ steps.slack-pass.outputs.sha }}`
+                      - type: mrkdwn
+                        text: |-
+                          *Trigger:*
+                          ${{ github.event_name }}
+                      - type: mrkdwn
+                        text: |-
+                          *Actor:*
+                          ${{ github.actor }}
+                  - type: actions
+                    elements:
+                      - type: button
+                        text: {type: plain_text, text: Open GitHub Actions}
+                        url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

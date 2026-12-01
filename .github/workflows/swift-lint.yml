@@ -76,56 +76,36 @@ jobs:
     steps:
       # This job never checks out or executes PR code.
       - name: Remove Previous Lint Comment
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        if: needs.lint.outputs.exit_code == '0'
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              per_page: 100,
-            });
-            const targetHeader = '## Swift Lint Failed';
-            for (const comment of comments) {
-              if (comment.user?.type === 'Bot' && comment.body?.includes(targetHeader)) {
-                await github.rest.issues.deleteComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: comment.id,
-                });
-              }
-            }
+          header: swift-lint
+          delete: true
 
       - name: Comment on PR
         if: needs.lint.outputs.exit_code != '0'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        env:
-          LINT_OUTPUT: ${{ needs.lint.outputs.lint_output }}
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            const lintOutput = process.env.LINT_OUTPUT?.trim();
-            const formattedOutput = lintOutput ? `\`\`\`\n${lintOutput}\n\`\`\`` : '_No linter output captured._';
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `## Swift Lint Failed
-            
+          header: swift-lint
+          # Delete and post again, so the newest failure is at the end of the PR.
+          recreate: true
+          message: |
+            ## Swift Lint Failed
+
             The Swift linter found issues with your code. Please run the following commands to fix them:
-            
-            \`\`\`
+
+            ```
             cd swift
             make format
-            \`\`\`
-            
+            ```
+
             <details>
             <summary>Lint issues</summary>
-            
-            ${formattedOutput}
-            
+
+            ```
+            ${{ needs.lint.outputs.lint_output }}
+            ```
+
             </details>
-            
-            Then commit and push the changes.`
-            });
+
+            Then commit and push the changes.
