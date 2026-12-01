@@ -1,5 +1,6 @@
 """One recorded operator journey on two previously enrolled and bootstrapped Agents."""
 import contextlib
+import ctypes
 import hashlib
 import http.client
 import json
@@ -101,6 +102,61 @@ def response_oracle(instance, log):
     return json.dumps({"instance": instance, "status": "ok"}).encode()
 
 
+def adopted_children():
+    return [int(pid) for pid in Path("/proc/thread-self/children").read_text().split()]
+
+
+def own_detached_children():
+    # PR_SET_CHILD_SUBREAPER makes this single-purpose driver the reaper
+    # when the short-lived connecting CLI exits. Only exact children are waited.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "setting child subreaper")
+    require(not adopted_children(), "unexpected initial child")
+
+
+def operator_birth(pid, cli, env):
+    proc = Path("/proc") / str(pid)
+    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    require(int(fields[1]) == os.getpid() and proc.stat().st_uid == os.getuid()
+            and (proc / "exe").samefile(cli), "unexpected adopted executable or parent")
+    argv = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+    require(len(argv) == 4 and argv[1:3] == [b"__session-broker", b"--spec"], "unexpected adopted CLI role")
+    values = (proc / "environ").read_bytes().split(b"\0")
+    require(all(os.fsencode(key + "=" + env[key]) in values for key in ("WENDY_CONFIG_DIR", "GOCOVERDIR")),
+            "adopted operator outside private profile or native interval")
+    native = Path(env["GOCOVERDIR"])
+    starts = list(native.glob(f"invocation.{pid}.*"))
+    require(len(starts) == 1 and starts[0].name.split(".")[-1].isdigit(), "ambiguous operator invocation")
+    def identity(path):
+        info = path.stat()
+        return [info.st_dev, info.st_ino]
+    return {"pid": pid, "startTicks": int(fields[19]), "parentPID": os.getpid(),
+            "executable": identity(proc / "exe"), "profileDirectory": identity(Path(env["WENDY_CONFIG_DIR"])),
+            "nativeDirectory": identity(native), "invocation": starts[0].name}
+
+
+def reap_operator(birth, native, deadline):
+    pid = birth["pid"]
+    while True:
+        waited, status = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError("operator process exit")
+        time.sleep(0.05)
+    require(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, "operator exited unsuccessfully")
+    # Go finishes its native writes before process exit. Follow the collector's
+    # PID/timestamp convention, then leave full validation to the normal journal.
+    started = int(birth["invocation"].split(".")[2])
+    for counter in native.glob(f"covcounters.*.{pid}.*"):
+        parts = counter.name.split(".")
+        if (len(parts) == 4 and parts[3].isdigit() and int(parts[3]) >= started
+                and counter.stat().st_size and (native / ("covmeta." + parts[1])).is_file()):
+            return {**birth, "exit": 0, "counter": counter.name}
+    raise ValueError("operator exited without matching native counters")
+
+
 class Journey:
     def __init__(self, path, artifacts):
         spec = json.loads(path.read_bytes())
@@ -138,6 +194,7 @@ class Journey:
                 "private failure output directory required")
         self.events = (artifacts/"mesh-commands.jsonl").open("x")
         self.cleanup_errors = []
+        self.operators = {}
 
     def evidence(self, name, value):
         with (self.artifacts / (name + ".json")).open("x") as f:
@@ -176,38 +233,77 @@ class Journey:
         require(row["organization"]["id"] == self.tenant and row["version"], "peer management read")
         return row["version"], row["deviceType"], row["organization"]["id"]
 
+    def cleanup(self, label, action):
+        try:
+            action()
+        except Exception as error:
+            self.cleanup_errors.append({"phase": label, "error": type(error).__name__})
+
+    def observe_operators(self):
+        for pid in adopted_children():
+            if pid not in self.operators:
+                birth = operator_birth(pid, self.cli, self.env)
+                self.operators[pid] = birth
+                self.evidence(f"operator-start-{pid}", birth)
+
+    def drain_operators(self):
+        deadline = time.monotonic() + 10
+        for pid, birth in self.operators.items():
+            self.cleanup(f"operator exit {pid}", lambda: self.evidence(
+                f"operator-exit-{pid}", reap_operator(birth, Path(self.env["GOCOVERDIR"]), deadline)))
+        require(not adopted_children(), "unreaped scenario child")
+
     @contextlib.contextmanager
     def forward(self, service):
         args=["--device",service["selector"],"net","forward",f"{PORT}:{service['port']}"]
-        with subprocess.Popen([self.cli,*args],env=self.env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True) as proc:
-            try:
-                with selectors.DefaultSelector() as watch:
-                    watch.register(proc.stdout,selectors.EVENT_READ)
-                    require(watch.select(15), "forward listener deadline")
-                    require(proc.stdout.readline().startswith(f"Forwarding 127.0.0.1:{PORT} to running app port 18080 "),
-                            "forward did not bind owned loopback port")
-                yield proc
-            finally:
+        proc = subprocess.Popen([self.cli,*args],env=self.env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True)
+        try:
+            with selectors.DefaultSelector() as watch:
+                watch.register(proc.stdout,selectors.EVENT_READ)
+                require(watch.select(15), "forward listener deadline")
+                require(proc.stdout.readline().startswith(f"Forwarding 127.0.0.1:{PORT} to running app port 18080 "),
+                        "forward did not bind owned loopback port")
+            yield proc
+        finally:
+            failed = sys.exc_info()[0] is not None
+            before = len(self.cleanup_errors)
+            def stop():
                 if proc.poll() is None:
                     proc.send_signal(signal.SIGINT)
                 try:
-                    code=proc.wait(timeout=8)
+                    code = proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                    proc.wait()
+                    self.record(args, proc.wait(timeout=5))
                     raise
-                self.record(args,code)
+                self.record(args, code)
                 require(code in (0,-signal.SIGINT,130),"unexpected forward exit")
+
+            def check_port():
                 with socket.socket() as test:
                     test.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
                     test.bind(("127.0.0.1",PORT))
 
+            self.cleanup("forward exit", stop)
+            self.cleanup("forward stdout", proc.stdout.close)
+            self.cleanup("forward port closure", check_port)
+            if not failed and len(self.cleanup_errors) > before:
+                raise RuntimeError("forward cleanup failed: " + repr(self.cleanup_errors[before:]))
+
     def exercise(self):
         clean=[]
+        own_detached_children()
         try:
-            clean.append(lambda: self.call("net","disconnect",raw=True))
-            require(self.call("net","connect")["transport"] == "operator-attachment", "operator attachment")
+            # Snapshot before disconnect including on partial connect. waitpid
+            # retains an adopted child's PID exclusively until this driver reaps it.
+            clean.extend([("operator drain", self.drain_operators),
+                          ("operator disconnect", lambda: self.call("net","disconnect",raw=True)),
+                          ("operator ownership", self.observe_operators)])
+            connection = self.call("net","connect")
+            self.observe_operators()
+            require(self.operators, "missing owned background operator")
+            require(connection["transport"] == "operator-attachment", "operator attachment")
             sel=eventually(lambda: selected_devices(self.call("discover","--type","mesh","--timeout","3s"),
                                                      (self.a,self.b)),60,"discover both issued peers")
             eventually(lambda: self.both_routes(sel, "before"),60,"reciprocal authenticated Ethernet routes")
@@ -220,7 +316,7 @@ class Journey:
                 if any(r["name"]==APP for r in inventory()):
                     self.call("device","apps","remove",APP,"--force",device=sel[self.b],raw=True)
                 require(all(r["name"]!=APP for r in inventory()),"owned publisher remains")
-            clean.append(remove)
+            clean.append(("publisher removal", remove))
             self.call("run","--prefix",str(self.project),"--detach","--no-restart","--skip-cloud-registration",
                       device=sel[self.b],raw=True)
             def catalogue():
@@ -273,11 +369,8 @@ class Journey:
                         requestObserved=True,withdrawn=True,peerStillRouted=True)
         finally:
             failed=sys.exc_info()[0] is not None
-            for action in reversed(clean):
-                try:
-                    action()
-                except Exception as error:
-                    self.cleanup_errors.append(type(error).__name__)
+            for label, action in reversed(clean):
+                self.cleanup(label, action)
             self.evidence("cleanup", {"errors": self.cleanup_errors})
             self.events.close()
             if self.cleanup_errors and not failed:
