@@ -21,6 +21,12 @@ def deadline(seconds, operation):
 
 @contextlib.contextmanager
 def session(builder=None):
+    with protocol_session(builder) as (call, *_):
+        yield call
+
+
+@contextlib.contextmanager
+def protocol_session(builder=None, trace=None):
     # The scenario supplies HOME, the covered binary on PATH and its GOCOVERDIR.
     # Inherit stderr directly so the scenario recorder drains it beside stdout.
     env = {k: os.environ[k] for k in ('HOME', 'PATH', 'TMPDIR', 'GOCOVERDIR',
@@ -32,9 +38,16 @@ def session(builder=None):
     child = subprocess.Popen(['wendy', 'mcp', 'serve', '--tool-groups', 'core,setup,observability'],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True)
     request_id = 0
+    list_changes = 0
+
+    def record(direction, frame):
+        if trace is not None:
+            print(json.dumps([direction, frame]), file=trace, flush=True)
 
     def send(message):
-        child.stdin.write(json.dumps({'jsonrpc': '2.0', **message}) + '\n')
+        frame = {'jsonrpc': '2.0', **message}
+        record('send', frame)
+        child.stdin.write(json.dumps(frame) + '\n')
         child.stdin.flush()
 
     def replies():
@@ -42,23 +55,34 @@ def session(builder=None):
         while line := child.stdout.readline(2 * 1024 * 1024):
             if not line.endswith('\n'):
                 raise ValueError('incomplete or oversized MCP stdout frame')
-            yield json.loads(line)
+            frame = json.loads(line)
+            record('receive', frame)
+            yield frame
 
     def notification(reply):
         return (reply.get('jsonrpc') == '2.0' and 'id' not in reply
                 and isinstance(reply.get('method'), str)
                 and 'error' not in reply and 'result' not in reply)
 
-    def request(method, params, timeout=30):
-        nonlocal request_id
+    def request(method, params, timeout=30, *, error_code=None):
+        nonlocal request_id, list_changes
         request_id += 1
         with deadline(timeout, f'{method} {params} (id {request_id})'):
             send({'id': request_id, 'method': method, 'params': params})
             for reply in replies():
                 if notification(reply):
+                    if reply['method'] == 'notifications/tools/list_changed':
+                        list_changes += 1
                     continue
-                if (reply.get('jsonrpc') != '2.0' or type(reply.get('id')) is not int or reply['id'] != request_id
-                        or 'error' in reply or 'result' not in reply):
+                if (reply.get('jsonrpc') != '2.0' or type(reply.get('id')) is not int or reply['id'] != request_id):
+                    raise ValueError(f'unexpected response to {method} (id {request_id}): {reply}')
+                if error_code is not None:
+                    error = reply.get('error')
+                    if ('result' not in reply and isinstance(error, dict) and type(error.get('code')) is int
+                            and error['code'] == error_code and isinstance(error.get('message'), str)):
+                        return error
+                    raise ValueError(f'expected error {error_code} from {method} (id {request_id}): {reply}')
+                if 'error' in reply or 'result' not in reply:
                     raise ValueError(f'unexpected response to {method} (id {request_id}): {reply}')
                 return reply['result']
             raise EOFError(f'MCP server closed stdout during {method} (id {request_id})')
@@ -79,7 +103,7 @@ def session(builder=None):
         if init['protocolVersion'] != '2025-06-18' or init['serverInfo']['name'] != 'wendy':
             raise ValueError(f'unexpected initialize result: {init}')
         send({'method': 'notifications/initialized'})
-        yield call
+        yield call, request, lambda: list_changes, init
         with deadline(8, 'shutdown after stdin EOF'):
             child.stdin.close()
             for reply in replies():
