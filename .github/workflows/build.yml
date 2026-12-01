@@ -1401,6 +1401,21 @@ jobs:
             find . -name "*.tar.gz" -o -name "*.zip" -o -name "*.msi" -o -name "*.deb" -o -name "*.rpm" -o -name "*.spdx.json" | sort
             echo 'EOF'
           } >> $GITHUB_ENV
+      # Hash the archives this job uploads, before a later checkout can clear
+      # the workspace. These are the bytes the release receives.
+      - name: Hash release archives for Homebrew
+        id: local_sha
+        env:
+          VERSION: ${{ needs.determine-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha() { sha256sum "$1" | awk '{print $1}'; }
+          {
+            echo "cli_macos=$(sha "wendy-cli-darwin-arm64-${VERSION}.tar.gz")"
+            echo "linux_arm=$(sha "wendy-cli-linux-arm64-${VERSION}.tar.gz")"
+            echo "linux_x86=$(sha "wendy-cli-linux-amd64-${VERSION}.tar.gz")"
+            echo "agent_macos=$(sha "wendy-agent-macos-arm64-${VERSION}.zip")"
+          } >> "$GITHUB_OUTPUT"
       # Verify the producing jobs' signed bytes and source before publishing.
       # The tag is immutable: a mismatched existing tag or API failure stops here.
       - name: Checkout release verification
@@ -1523,30 +1538,26 @@ jobs:
       - name: Calculate release artifact checksums
         id: checksums
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLI_MACOS_SHA: ${{ steps.local_sha.outputs.cli_macos }}
+          LINUX_ARM_SHA: ${{ steps.local_sha.outputs.linux_arm }}
+          LINUX_X86_SHA: ${{ steps.local_sha.outputs.linux_x86 }}
+          AGENT_MACOS_SHA: ${{ steps.local_sha.outputs.agent_macos }}
         run: |
           set -euo pipefail
           VERSION="${{ needs.determine-version.outputs.version }}"
           TAG_NAME="${{ needs.determine-version.outputs.tag_name }}"
-          # GitHub records each uploaded asset's SHA-256; no need to download it again.
-          ASSETS="$(gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --json assets)"
-          asset_sha() { jq -er --arg name "$1" '.assets[] | select(.name == $name) | .digest | select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")' <<<"$ASSETS"; }
 
           CLI_MACOS_FILE="wendy-cli-darwin-arm64-${VERSION}.tar.gz"
           CLI_MACOS_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${CLI_MACOS_FILE}"
-          CLI_MACOS_SHA="$(asset_sha "$CLI_MACOS_FILE")"
 
           LINUX_ARM_FILE="wendy-cli-linux-arm64-${VERSION}.tar.gz"
           LINUX_ARM_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${LINUX_ARM_FILE}"
-          LINUX_ARM_SHA="$(asset_sha "$LINUX_ARM_FILE")"
 
           LINUX_X86_FILE="wendy-cli-linux-amd64-${VERSION}.tar.gz"
           LINUX_X86_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${LINUX_X86_FILE}"
-          LINUX_X86_SHA="$(asset_sha "$LINUX_X86_FILE")"
 
           AGENT_MACOS_FILE="wendy-agent-macos-arm64-${VERSION}.zip"
           AGENT_MACOS_URL="https://github.com/wendylabsinc/wendy-agent/releases/download/${TAG_NAME}/${AGENT_MACOS_FILE}"
-          AGENT_MACOS_SHA="$(asset_sha "$AGENT_MACOS_FILE")"
 
           echo "URLs and SHA256s:"
           echo "  CLI macOS ARM64: ${CLI_MACOS_URL} -> ${CLI_MACOS_SHA}"
