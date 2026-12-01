@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Offline documentation-review coverage, budget and workflow regressions."""
+"""Offline documentation-review coverage and budget regressions."""
 import io
 import json
-import os
 import pathlib
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -313,37 +311,6 @@ class ReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(review.ReviewError, 'retry fragment exceeds token budget'):
             self.run_review(diff(line='x' * 8000), client=client)
         self.assertEqual(client.messages.create.call_count, 1)
-
-    def test_real_workflow_still_enforces_late_blockers(self):
-        workflow = pathlib.Path(__file__).parents[1] / 'workflows/docs-review.yml'
-        text = workflow.read_text()
-        body = text.split("          python3 << 'PYEOF'\n", 1)[1].split('\n          PYEOF', 1)[0]
-        body = '\n'.join(line[10:] if line.startswith('          ') else line for line in body.splitlines())
-        finding = dict(severity='blocker', title='Real missing changed behavior', path=DOC,
-                       overview='Current docs contradict the changed source.', details='Document the changed behavior.')
-        fake = SimpleNamespace(Anthropic=lambda: None, BadRequestError=type('FakeBadRequest', (Exception,), {}))
-        prior = pathlib.Path.cwd()
-        with tempfile.TemporaryDirectory() as temporary:
-            root = pathlib.Path(temporary)
-            (root / 'pr.diff').write_text(diff())
-            (root / 'pr.paths').write_bytes(DOC.encode() + b'\0')
-            (root / DOC).parent.mkdir(parents=True)
-            (root / DOC).write_text('Docs')
-            env = {'EXPECTED_HEAD_SHA': SHA, 'PR_TITLE': '', 'PR_BODY': '', 'PR_NUMBER': '42',
-                   'REVIEW_FILE': str(root / 'review.md'), 'GITHUB_ENV': str(root / 'env')}
-            try:
-                os.chdir(root)
-                with patch.dict(os.environ, env), patch.dict(sys.modules, anthropic=fake), patch.object(
-                    review, 'review', return_value={'summary': '', 'findings': [finding]}
-                ):
-                    exec(compile(body, str(workflow), 'exec'), {})
-            finally:
-                os.chdir(prior)
-            self.assertEqual((root / 'env').read_text(), 'HAS_DOCS_BLOCKER=true\n')
-            self.assertIn('🛑 Error', (root / 'review.md').read_text())
-        self.assertIn("if: env.HAS_DOCS_BLOCKER == 'true'", text)
-        self.assertIn('exit 1', text.split('- name: Fail on open docs blockers', 1)[1])
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -125,18 +125,3 @@ When a release build is triggered with `publish=true`, the full macOS integratio
 #### PR gate for CI config changes
 
 Pull requests from within the repository that modify files under `.github/` automatically trigger a macOS integration test run via `.github/workflows/pr-integration-tests.yml`. Only one run is active per PR at a time; opening a new commit cancels the previous run.
-
----
-
-## Automated Integration Test Coverage (CI)
-
-`.github/workflows/integration-test-review.yml` checks whether a PR introduces CLI features, device capabilities, entitlements, or deployment modes that no integration test covers, and suggests the missing tests.
-
-### How it works
-
-1. **Trigger:** `pull_request` opened, synchronize, or reopened against `main`, for branches in this repository only.
-2. **Diff fetch:** Downloads the PR diff via the GitHub CLI.
-3. **Analysis:** Sends the diff, the PR title/body, the existing CI tests, `go/scripts/test-ci.sh`, and `.github/workflows/integration-tests.yml` to Claude, with a prompt describing the test layout and the registration step. It answers `NO_CHANGES_NEEDED` when nothing is missing.
-4. **Suggestion:** Posts the reply as a PR review comment containing the full file content for each suggested test. Nothing is committed — apply, adapt, or dismiss the suggestions yourself.
-
-The suggestions are only as current as that prompt. When the harness changes how tests are registered, run, or skipped, update the prompt in the workflow too, or it will keep advising authors to edit things that no longer exist.

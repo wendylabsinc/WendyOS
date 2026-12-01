@@ -11,7 +11,6 @@ SUITES = (
     "api_review_test.py",
     "api_review_comment_test.py",
     "api_review_run_test.py",
-    "api_review_workflow_test.py",
     "review_diff_test.py",
     "review_sources_test.py",
     "docs_review_test.py",

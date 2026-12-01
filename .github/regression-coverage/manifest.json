@@ -489,7 +489,6 @@
       "evidence": [
         {
           "tests": [
-            ".github/scripts/api_review_workflow_test.py",
             ".github/scripts/review_sources_test.py",
             ".github/scripts/security_review_test.py"
           ],
@@ -555,15 +554,12 @@
       "required_follow_up": "Run the workflow-contract tests without requiring the API review opt-in label.",
       "evidence": [
         {
-          "tests": [
-            ".github/scripts/api_review_workflow_test.py"
-          ],
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43207922551/job/131147711782",
           "runner": "Linux CI",
           "result": "278 offline tests passed without skips on an ordinary draft PR with no review labels. Required aggregate checks the automation job result."
         }
       ],
-      "resolution": "The regression runs independently of review invocation in required CI."
+      "resolution": "The API review workflow and its contract tests have been removed."
     },
     {
       "key": "2215",
