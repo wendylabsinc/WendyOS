@@ -75,8 +75,9 @@ type DNSServer struct {
 
 	mu        sync.Mutex
 	listeners map[string]*gatewayListener
-	resolver  Resolver      // friendly-name resolver; nil until SetResolver
-	identity  *meshIdentity // tenant + VIP table; nil until SetMeshIdentity
+	resolver  Resolver                 // friendly-name resolver; nil until SetResolver
+	identity  *meshIdentity            // tenant + VIP table; nil until SetMeshIdentity
+	known     func(meshid.Device) bool // admits a device-<uuid> name to a new VIP; nil until SetKnownDevices
 }
 
 type gatewayListener struct {
@@ -120,6 +121,17 @@ func (s *DNSServer) SetMeshIdentity(tenant meshid.Tenant, vips *VIPTable) {
 		return
 	}
 	s.identity = &meshIdentity{tenant: tenant, vips: vips}
+}
+
+// SetKnownDevices installs the check that lets a device-<uuid> name pin a new
+// VIP: it reports whether this host has confirmed the device exists. The mesh
+// package holds no roster or directory, so the caller supplies it. Safe to
+// call once during agent startup; without it a device-<uuid> name resolves
+// only for a device that already holds a VIP.
+func (s *DNSServer) SetKnownDevices(known func(meshid.Device) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.known = known
 }
 
 // EnsureListener binds a UDP DNS listener on gatewayIP (idempotent,
@@ -246,12 +258,16 @@ func (s *DNSServer) handle(w dns.ResponseWriter, r *dns.Msg) {
 	s.forward(w, r)
 }
 
-// answerDevice resolves the canonical device-<uuid> form. It needs no roster
-// data at all: the name carries the device UUID, and the VIP comes from the
-// host's own table.
+// answerDevice resolves the canonical device-<uuid> form: the name carries the
+// device UUID, and the VIP comes from the host's own table. A device that
+// already holds a VIP needs no roster data at all. A new VIP is pinned only
+// for a device the host knows (SetKnownDevices): a VIP is never recycled, so
+// names of devices that do not exist must not take addresses from the pool.
+// The cost is that a device seen for the first time resolves only once it is
+// known, not before.
 func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Question, uuidText string) {
 	s.mu.Lock()
-	id := s.identity
+	id, known := s.identity, s.known
 	s.mu.Unlock()
 	if id == nil {
 		s.reply(w, r, dns.RcodeNameError)
@@ -259,6 +275,10 @@ func (s *DNSServer) answerDevice(w dns.ResponseWriter, r *dns.Msg, q dns.Questio
 	}
 	device, err := meshid.ParseDevice(id.tenant, uuidText)
 	if err != nil {
+		s.reply(w, r, dns.RcodeNameError)
+		return
+	}
+	if _, held := id.vips.Lookup(device); !held && (known == nil || !known(device)) {
 		s.reply(w, r, dns.RcodeNameError)
 		return
 	}

@@ -7,14 +7,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/miekg/dns"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
 
 // deviceUUID is the canonical device UUID the device-<uuid> tests query.
 const deviceUUID = "00000001-4000-8000-0000-000000000001"
+
+// allDevicesKnown stands in for a roster that lists every queried device, for
+// tests that exercise the answer rather than the known-device check.
+func allDevicesKnown(meshid.Device) bool { return true }
 
 // startTestDNS binds a listener on 127.0.0.1 with an ephemeral port, installs
 // a fresh VIP table under tenant A, and returns the bound address plus the
@@ -26,6 +32,7 @@ func startTestDNS(t *testing.T, upstream string) (*DNSServer, string, *VIPTable)
 	s.port = 0 // ephemeral for tests; production default is 53
 	table, _ := newVIPTable(t)
 	s.SetMeshIdentity(mustTenant(t, tenantA), table)
+	s.SetKnownDevices(allDevicesKnown)
 	if err := s.EnsureListener("127.0.0.1"); err != nil {
 		t.Fatalf("EnsureListener: %v", err)
 	}
@@ -151,12 +158,13 @@ func TestDNSNumericNameIsNotAMeshName(t *testing.T) {
 	}
 }
 
-// TestDNSDevicePathNeedsNoResolver proves the device-<uuid> form answers from
-// the name plus the host's own table alone.
+// TestDNSDevicePathNeedsNoResolver proves the device-<uuid> form of a known
+// device answers from the name plus the host's own table, with no name resolver.
 func TestDNSDevicePathNeedsNoResolver(t *testing.T) {
 	s := NewDNSServer(zap.NewNop(), "")
 	table, _ := newVIPTable(t)
 	s.SetMeshIdentity(mustTenant(t, tenantA), table) // no SetResolver call
+	s.SetKnownDevices(allDevicesKnown)
 
 	rcode, ip := answerA(t, s, "device-"+deviceUUID+".mesh.wendy.internal.")
 	if rcode != dns.RcodeSuccess || ip != "10.99.0.1" {
@@ -169,6 +177,7 @@ func TestDNSDevicePathNeedsNoResolver(t *testing.T) {
 // than inventing addresses.
 func TestDNSMeshNameWithoutIdentityIsNXDOMAIN(t *testing.T) {
 	s := NewDNSServer(zap.NewNop(), "")
+	s.SetKnownDevices(allDevicesKnown)
 	s.SetResolver(fakeResolver{slug: "acme", byName: map[string]meshid.Device{
 		"brave-dolphin": deviceForIndex(t, mustTenant(t, tenantA), 1),
 	}})
@@ -206,6 +215,7 @@ func TestDNSExhaustionIsNXDOMAIN(t *testing.T) {
 		}
 	}
 	s.SetMeshIdentity(tenant, table)
+	s.SetKnownDevices(allDevicesKnown)
 
 	rcode, ip := answerA(t, s, "device-000000ff-4000-8000-0000-0000000000ff.mesh.wendy.internal.")
 	if rcode != dns.RcodeNameError || ip != "" {
@@ -217,6 +227,82 @@ func TestDNSExhaustionIsNXDOMAIN(t *testing.T) {
 	}
 	if _, ok := entries[0].ContextMap()["error"]; !ok {
 		t.Fatalf("exhaustion warn log has no error field: %+v", entries[0].ContextMap())
+	}
+}
+
+// knownDeviceDNS returns a server whose known-device check is the given set,
+// which the caller may change between queries.
+func knownDeviceDNS(t *testing.T, known map[meshid.Device]bool) (*DNSServer, *VIPTable) {
+	t.Helper()
+	s := NewDNSServer(zap.NewNop(), "")
+	table, _ := newVIPTable(t)
+	s.SetMeshIdentity(mustTenant(t, tenantA), table)
+	s.SetKnownDevices(func(device meshid.Device) bool { return known[device] })
+	return s, table
+}
+
+// TestDNSUnknownDeviceUUIDsAllocateNothing proves a VIP, which is never
+// recycled, is not spent on a device-<uuid> name the host has no record of.
+func TestDNSUnknownDeviceUUIDsAllocateNothing(t *testing.T) {
+	s, table := knownDeviceDNS(t, nil)
+	for i := range 500 {
+		name := "device-" + uuid.NewString() + "." + meshname.Suffixes()[i%3] + "."
+		if rcode, ip := answerA(t, s, name); rcode != dns.RcodeNameError || ip != "" {
+			t.Fatalf("%s: got rcode=%d ip=%q, want NXDOMAIN with no answer", name, rcode, ip)
+		}
+	}
+	if stats := table.Stats(); stats.Allocated != 0 {
+		t.Fatalf("unknown device names allocated %d VIPs, want 0", stats.Allocated)
+	}
+
+	// The same holds before the known-device check is installed.
+	s.SetKnownDevices(nil)
+	if rcode, _ := answerA(t, s, "device-"+deviceUUID+".wendy.internal."); rcode != dns.RcodeNameError {
+		t.Fatalf("without a known-device check: got rcode=%d, want NXDOMAIN", rcode)
+	}
+	if stats := table.Stats(); stats.Allocated != 0 {
+		t.Fatalf("without a known-device check %d VIPs were allocated, want 0", stats.Allocated)
+	}
+}
+
+func TestDNSKnownDeviceUUIDAllocates(t *testing.T) {
+	tenant := mustTenant(t, tenantA)
+	device := deviceForIndex(t, tenant, 1)
+	s, table := knownDeviceDNS(t, map[meshid.Device]bool{device: true})
+
+	rcode, ip := answerA(t, s, "device-"+deviceUUID+".wendy.internal.")
+	if rcode != dns.RcodeSuccess || ip != "10.99.0.1" {
+		t.Fatalf("known device: got rcode=%d ip=%q, want SUCCESS 10.99.0.1", rcode, ip)
+	}
+	if got, ok := table.Lookup(device); !ok || got.String() != ip {
+		t.Fatalf("table Lookup = (%s, %v), want (%s, true)", got, ok, ip)
+	}
+	// A known neighbour does not admit any other UUID.
+	other := "device-" + deviceForIndex(t, tenant, 2).UUID().String() + ".wendy.internal."
+	if rcode, _ := answerA(t, s, other); rcode != dns.RcodeNameError {
+		t.Fatalf("unknown device beside a known one: got rcode=%d, want NXDOMAIN", rcode)
+	}
+	if stats := table.Stats(); stats.Allocated != 1 {
+		t.Fatalf("Stats = %+v, want only the known device pinned", stats)
+	}
+}
+
+// TestDNSDeviceWithVIPResolvesAfterItStopsBeingKnown proves the stable
+// hostname -> VIP property: a pinned VIP does not depend on the roster or
+// directory still listing its device.
+func TestDNSDeviceWithVIPResolvesAfterItStopsBeingKnown(t *testing.T) {
+	device := deviceForIndex(t, mustTenant(t, tenantA), 1)
+	known := map[meshid.Device]bool{device: true}
+	s, table := knownDeviceDNS(t, known)
+	name := "device-" + deviceUUID + ".wendy.internal."
+
+	_, pinned := answerA(t, s, name)
+	delete(known, device)
+	if rcode, ip := answerA(t, s, name); rcode != dns.RcodeSuccess || ip != pinned || ip == "" {
+		t.Fatalf("after the device stopped being known: got rcode=%d ip=%q, want SUCCESS %q", rcode, ip, pinned)
+	}
+	if stats := table.Stats(); stats.Allocated != 1 {
+		t.Fatalf("Stats = %+v, want the one VIP still pinned", stats)
 	}
 }
 
@@ -336,6 +422,7 @@ func TestFriendlyAndDevicePathsAgreeOnVIP(t *testing.T) {
 	tenant := mustTenant(t, tenantA)
 	device := deviceForIndex(t, tenant, 1)
 	s.SetMeshIdentity(tenant, table)
+	s.SetKnownDevices(allDevicesKnown)
 	s.SetResolver(fakeResolver{slug: "acme", byName: map[string]meshid.Device{"brave-dolphin": device}})
 
 	rcode, fromDevice := answerA(t, s, "device-"+device.UUID().String()+".mesh.wendy.internal.")
