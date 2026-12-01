@@ -28,15 +28,16 @@ import (
 //   - its first Height rows are a grey picture whose every odd byte is 0x80.
 //
 // A candidate is accepted only when all three hold. The third check is what
-// makes a wrong boundary fail loudly instead of decoding: a block cut short by
-// a lost packet, or taken from the wrong offset, starts in visible-camera
-// bytes or temperature words, and neither has exactly 0x80 in 49,152 places.
+// rejects most wrong boundaries. Hot temperature words can also have high
+// byte 0x80, however, so greyness alone cannot establish a unique boundary.
 //
 // One subtlety: the metadata row before the end-of-block row ends in 0xFF 0x00
 // pairs too (73 of them on the TC001 Max), so the end row is found as the END
 // of a run of such pairs, not its first 512 bytes. Should the visible picture
 // after a block happen to begin with the same pair, the shorter candidates in
-// the run are tried as well; only the true end passes the picture check.
+// the run are tried as well. If more than one boundary validates, the whole run
+// is rejected: selecting one could shift hot pixels into the picture and
+// metadata into the temperatures without failing the temperature check.
 //
 // A block can also straddle two composite frames, and then the next frame's
 // 12-byte header sits INSIDE it: the camera inserts the header into the stream
@@ -102,8 +103,8 @@ type Parser struct {
 type Stats struct {
 	Bytes  uint64 // stream bytes fed
 	Frames uint64 // thermal blocks that passed validation
-	// Rejected counts end-of-block rows whose block failed validation: a block
-	// cut short, corrupted, or a picture whose chroma is not the neutral grey
+	// Rejected counts end-of-block rows whose block failed validation: ambiguous
+	// boundaries, a block cut short or corrupted, or chroma that is not the neutral grey
 	// this driver was measured with.
 	Rejected uint64
 	// Partial counts end-of-block rows whose block began before the parser's
@@ -255,20 +256,39 @@ func (p *Parser) Feed(chunk []byte, emit func(block []byte)) {
 // findBlock tries each place the block could end within the run [m, e), the
 // run's own end first. At each, it tries a block exactly BlockBytes long with
 // no composite-frame header inside, then one BlockBytes+12 long with exactly one
-// (see the Parser comment). It returns the start of the first candidate that
-// validates, and the index of the header inside it, or -1.
+// (see the Parser comment). Only a unique candidate may be delivered. A
+// header immediately before a block is equivalent to the unspliced candidate,
+// not a second boundary. No temperature ceiling or inferred metadata fields
+// are needed to distinguish these cases.
 func (p *Parser) findBlock(m, e int) (int, int, bool) {
 	rowBytes, blockBytes := p.layout.RowBytes(), p.layout.BlockBytes()
+	foundStart, foundHeader := -1, -1
+	accept := func(start, hdr int) bool {
+		if hdr == start {
+			start, hdr = start+headerLength, -1
+		}
+		if foundStart >= 0 && (start != foundStart || hdr != foundHeader) {
+			p.stats.Rejected++
+			return false
+		}
+		foundStart, foundHeader = start, hdr
+		return true
+	}
 	for end := e; end >= m+rowBytes; end -= 2 {
 		start := end - blockBytes
 		if start < 0 {
 			// Only possible before the first compaction: the stream was joined
-			// partway through this block.
-			p.stats.Partial++
-			return 0, -1, false
+			// partway through this block. An earlier complete candidate still wins.
+			if foundStart < 0 {
+				p.stats.Partial++
+				return 0, -1, false
+			}
+			break
 		}
 		if p.pictureIsGrey(p.buf[start:start+p.layout.PictureBytes()]) && p.findHeader(start, end) < 0 {
-			return start, -1, true
+			if !accept(start, -1) {
+				return 0, -1, false
+			}
 		}
 		// The same block with a composite-frame header inside it.
 		if start -= headerLength; start < 0 {
@@ -280,8 +300,13 @@ func (p *Parser) findBlock(m, e int) (int, int, bool) {
 		}
 		p.assemble(p.picture, start, hdr)
 		if p.pictureIsGrey(p.picture) {
-			return start, hdr, true
+			if !accept(start, hdr) {
+				return 0, -1, false
+			}
 		}
+	}
+	if foundStart >= 0 {
+		return foundStart, foundHeader, true
 	}
 	p.stats.Rejected++
 	return 0, -1, false
