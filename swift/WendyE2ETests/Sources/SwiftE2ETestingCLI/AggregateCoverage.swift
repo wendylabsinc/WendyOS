@@ -9,6 +9,7 @@ struct AggregateCoverageAttempt {
     let source: [String: Any]
     let result: [String: Any]
     let natives: [URL]
+    let passingNatives: [URL]
 
     init(input: URL, repo: URL) throws {
         self.input = input
@@ -76,15 +77,24 @@ struct AggregateCoverageAttempt {
             result = try CoverageIO.read(workspace.appendingPathComponent("coverage/summary.json"))
             let derived = result["tests"] as! [[String: Any]]
             var natives: [URL] = []
+            var passing: [URL] = []
             for record in derived {
                 guard let directory = record["directory"] as? String else { continue }
                 let metadata = try CoverageIO.evidence(directory + "/test.json", in: workspace)
                 if CoverageIO.exists(metadata) {
                     let info = try CoverageIO.read(metadata)
                     if record["nativeValidated"] as? Bool == true {
-                        natives.append(
-                            try CoverageIO.evidence(directory + "/coverage/go", in: workspace)
+                        let native = try CoverageIO.evidence(
+                            directory + "/coverage/go",
+                            in: workspace
                         )
+                        natives.append(native)
+                        if record["status"] as? String == "collected",
+                            record["testExitStatus"] as? Int == 0,
+                            record["passingOnlyEligible"] as? Bool != false
+                        {
+                            passing.append(native)
+                        }
                     }
                     try CoverageIO.write(
                         info,
@@ -93,6 +103,7 @@ struct AggregateCoverageAttempt {
                 }
             }
             self.natives = natives
+            passingNatives = passing
             for name in ["coverage/summary.json", "attempt.json"] {
                 try CoverageIO.write(
                     try JSONSerialization.jsonObject(
@@ -151,6 +162,16 @@ struct RunCoverageAggregation {
     }
 }
 
+private func linkedScope(_ source: [String: Any]) throws -> Data {
+    try JSONSerialization.data(
+        withJSONObject: [
+            "files": source["files"]!, "packages": source["packages"]!,
+            "counterMode": source["counterMode"]!,
+        ],
+        options: [.sortedKeys]
+    )
+}
+
 func aggregateGoCoverage(
     inputs: [URL],
     captured: [AggregateCoverageAttempt],
@@ -171,25 +192,41 @@ func aggregateGoCoverage(
     try CoverageIO.remove(destination)
     var errors = initialErrors
     var result: [String: Any] = ["status": "not-collected", "errors": errors]
-    let first = captured.first
-    var compatible = true
+    var mixed = try target == nil && Set(captured.map { try linkedScope($0.source) }).count > 1
+    // A rejected input may be the only full reference. Keep its failure from
+    // turning the remaining CLI profile into a smaller run-level denominator.
+    if target == nil, !initialErrors.isEmpty, captured.count < inputs.count {
+        let roles = inputs.compactMap { input -> Set<String>? in
+            let manifest = input.appendingPathComponent("coverage/source.json")
+            if let source = try? CoverageIO.read(manifest),
+                let packages = source["packages"] as? [String: [String]]
+            {
+                return Set(packages.keys)
+            }
+            guard let attempt = try? CoverageIO.read(input.appendingPathComponent("attempt.json")),
+                attempt["coverageRequested"] as? Bool == true,
+                let test = attempt["test"] as? [String: Any],
+                let managed = test["managedAgent"] as? Bool
+            else { return nil }
+            return managed ? ["wendy", "wendy-agent"] : ["wendy"]
+        }
+        mixed = mixed || (roles.contains(["wendy"]) && roles.contains(["wendy", "wendy-agent"]))
+    }
+    var first = captured.first
+    if mixed {
+        first =
+            captured.filter { CLIOnlyCoverage.isFull($0.source) && !$0.passingNatives.isEmpty }
+            .min { $0.input.path < $1.input.path } ?? first
+    }
+    var compatible = !mixed || initialErrors.isEmpty
     if let first {
         let identity = first.source["sourceID"] as? String
         let revision = first.source["revision"] as? String
-        func scope(_ source: [String: Any]) throws -> Data {
-            try JSONSerialization.data(
-                withJSONObject: [
-                    "files": source["files"]!, "packages": source["packages"]!,
-                    "counterMode": source["counterMode"]!,
-                ],
-                options: [.sortedKeys]
-            )
-        }
-        let expectedScope = try scope(first.source)
+        let expectedScope = try linkedScope(first.source)
         for attempt in captured {
             if try attempt.source["sourceID"] as? String != identity
                 || attempt.source["revision"] as? String != revision
-                || scope(attempt.source) != expectedScope
+                || (!mixed && (try linkedScope(attempt.source)) != expectedScope)
             {
                 compatible = false
                 errors.append(
@@ -203,9 +240,28 @@ func aggregateGoCoverage(
         result["sourceRevision"] = revision
         result["scope"] = first.source["scope"]
         let natives = captured.flatMap(\.natives)
-        if compatible && !natives.isEmpty {
+        if compatible && (mixed || !natives.isEmpty) {
             do {
-                if captured.count == 1, let summary = first.result["summary"] {
+                if mixed {
+                    result["summary"] = try CLIOnlyCoverage.profile(
+                        captured,
+                        reference: first,
+                        destination: destination
+                    )
+                    for attempt in captured
+                    where (attempt.result["errors"] as? [String])?.isEmpty == true
+                        && (attempt.result["tests"] as? [[String: Any]])?.contains(where: {
+                            $0["nativeValidated"] as? Bool == true
+                                && ($0["status"] as? String != "collected"
+                                    || $0["testExitStatus"] as? Int != 0)
+                        }) == true
+                    {
+                        errors.append(
+                            "Coverage interval without a passing exit: "
+                                + attempt.input.lastPathComponent
+                        )
+                    }
+                } else if captured.count == 1, let summary = first.result["summary"] {
                     try FileManager.default.createDirectory(
                         at: destination,
                         withIntermediateDirectories: true
@@ -222,7 +278,10 @@ func aggregateGoCoverage(
                         source: first.source
                     )
                 }
-            } catch { errors.append(String(describing: error)) }
+            } catch {
+                if mixed { compatible = false }
+                errors.append(String(describing: error))
+            }
         }
         let statements = (result["summary"] as? [String: Any])?["statements"] as? Int ?? 0
         result["status"] =

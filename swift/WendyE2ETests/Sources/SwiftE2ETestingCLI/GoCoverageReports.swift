@@ -20,6 +20,8 @@ struct GoCoverageReports {
                 directories.append((try directory(for: target), members))
             }
         }
+        // Mixed runs archive their measured full reference for Agent-only source paths.
+        let reference = root.appendingPathComponent("source.json")
         var sources: [String: GoReportSource] = [:]
         for (directory, members) in directories {
             let profile = directory.appendingPathComponent("coverage.out")
@@ -41,6 +43,8 @@ struct GoCoverageReports {
                 let summary = try CoverageIO.read(directory.appendingPathComponent("summary.json"))
                 guard let identity = summary["sourceID"] as? String,
                     summary["status"] as? String == "collected"
+                        || (directory == root && CoverageIO.exists(reference)
+                            && summary["status"] as? String == "incomplete")
                 else {
                     if stage == .aggregate { try CoverageIO.remove(functions) }
                     continue
@@ -53,10 +57,12 @@ struct GoCoverageReports {
                 if stage == .report, CoverageIO.exists(functions) { linked.insert(functions) }
                 if sources[identity] == nil {
                     guard
-                        let manifest = members.map({
-                            $0.appendingPathComponent("coverage/source.json")
-                        })
-                        .first(where: CoverageIO.exists)
+                        let manifest =
+                            ([reference]
+                            + members.map({
+                                $0.appendingPathComponent("coverage/source.json")
+                            }))
+                            .first(where: CoverageIO.exists)
                     else { throw ValidationError("Missing Go coverage source manifest") }
                     _ = try CoverageIO.relative(manifest, to: run)
                     let repository: URL

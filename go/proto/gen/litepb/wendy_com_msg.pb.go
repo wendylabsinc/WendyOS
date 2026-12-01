@@ -3182,10 +3182,12 @@ func (*WendyComConsoleEnd) Descriptor() ([]byte, []int) {
 }
 
 type WendyComDeviceInfo struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Os              string                 `protobuf:"bytes,1,opt,name=os,proto3" json:"os,omitempty"` // typically "wendy-lite"
-	OsVersion       string                 `protobuf:"bytes,2,opt,name=os_version,json=osVersion,proto3" json:"os_version,omitempty"`
-	CpuArchitecture string                 `protobuf:"bytes,3,opt,name=cpu_architecture,json=cpuArchitecture,proto3" json:"cpu_architecture,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Os    string                 `protobuf:"bytes,1,opt,name=os,proto3" json:"os,omitempty"` // typically "wendy-lite"
+	// Wendy Lite version, the same value as WendyComBuildInfo.os_version.
+	// Empty when not known.
+	OsVersion       string `protobuf:"bytes,2,opt,name=os_version,json=osVersion,proto3" json:"os_version,omitempty"`
+	CpuArchitecture string `protobuf:"bytes,3,opt,name=cpu_architecture,json=cpuArchitecture,proto3" json:"cpu_architecture,omitempty"`
 	// SoC name, e.g. "esp32c6" or "esp32s3".
 	Target           string `protobuf:"bytes,4,opt,name=target,proto3" json:"target,omitempty"`
 	WasmAppSupport   bool   `protobuf:"varint,5,opt,name=wasm_app_support,json=wasmAppSupport,proto3" json:"wasm_app_support,omitempty"`
@@ -3277,6 +3279,112 @@ func (x *WendyComDeviceInfo) GetBoard() string {
 	return ""
 }
 
+type WendyComGetBuildInfoParams struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WendyComGetBuildInfoParams) Reset() {
+	*x = WendyComGetBuildInfoParams{}
+	mi := &file_wendy_com_msg_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WendyComGetBuildInfoParams) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WendyComGetBuildInfoParams) ProtoMessage() {}
+
+func (x *WendyComGetBuildInfoParams) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_com_msg_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WendyComGetBuildInfoParams.ProtoReflect.Descriptor instead.
+func (*WendyComGetBuildInfoParams) Descriptor() ([]byte, []int) {
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{44}
+}
+
+// How the firmware was built. Each field is empty when the build does not
+// know it, typically when wendy-lite was not configured with
+// tools/configure.py.
+type WendyComBuildInfo struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Version of the wendy-lite source (CONFIG_WENDY_VERSION): "X.Y.Z" when
+	// the commit has the tag vX.Y.Z, else the full commit hash, with
+	// "-dirty" when tracked files had uncommitted changes. The same value as
+	// WendyComDeviceInfo.os_version.
+	OsVersion string `protobuf:"bytes,1,opt,name=os_version,json=osVersion,proto3" json:"os_version,omitempty"`
+	// Configurator input values (CONFIG_WENDY_BUILD_PROFILE) as a JSON object
+	// on one line, e.g. {"board":"m5_stamp_s3","app_type":"native"}.
+	BuildProfile string `protobuf:"bytes,2,opt,name=build_profile,json=buildProfile,proto3" json:"build_profile,omitempty"`
+	// "idf-" followed by the ESP-IDF version, e.g. "idf-v6.0.3".
+	BuildTool     string `protobuf:"bytes,3,opt,name=build_tool,json=buildTool,proto3" json:"build_tool,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WendyComBuildInfo) Reset() {
+	*x = WendyComBuildInfo{}
+	mi := &file_wendy_com_msg_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WendyComBuildInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WendyComBuildInfo) ProtoMessage() {}
+
+func (x *WendyComBuildInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_com_msg_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WendyComBuildInfo.ProtoReflect.Descriptor instead.
+func (*WendyComBuildInfo) Descriptor() ([]byte, []int) {
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *WendyComBuildInfo) GetOsVersion() string {
+	if x != nil {
+		return x.OsVersion
+	}
+	return ""
+}
+
+func (x *WendyComBuildInfo) GetBuildProfile() string {
+	if x != nil {
+		return x.BuildProfile
+	}
+	return ""
+}
+
+func (x *WendyComBuildInfo) GetBuildTool() string {
+	if x != nil {
+		return x.BuildTool
+	}
+	return ""
+}
+
 // Command sent host -> device — the oneof variant identifies the command.
 type WendyComCommand struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -3308,6 +3416,7 @@ type WendyComCommand struct {
 	//	*WendyComCommand_NetTopology
 	//	*WendyComCommand_BluetoothPowerGet
 	//	*WendyComCommand_BluetoothPowerSet
+	//	*WendyComCommand_GetBuildInfo
 	//	*WendyComCommand_GetHostedCompanion
 	//	*WendyComCommand_HostedCompanionOtaBegin
 	//	*WendyComCommand_HostedCompanionOtaWrite
@@ -3319,7 +3428,7 @@ type WendyComCommand struct {
 
 func (x *WendyComCommand) Reset() {
 	*x = WendyComCommand{}
-	mi := &file_wendy_com_msg_proto_msgTypes[44]
+	mi := &file_wendy_com_msg_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3331,7 +3440,7 @@ func (x *WendyComCommand) String() string {
 func (*WendyComCommand) ProtoMessage() {}
 
 func (x *WendyComCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[44]
+	mi := &file_wendy_com_msg_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3344,7 +3453,7 @@ func (x *WendyComCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComCommand.ProtoReflect.Descriptor instead.
 func (*WendyComCommand) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{44}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *WendyComCommand) GetRequestId() uint32 {
@@ -3586,6 +3695,15 @@ func (x *WendyComCommand) GetBluetoothPowerSet() *WendyComBluetoothPowerSetParam
 	return nil
 }
 
+func (x *WendyComCommand) GetGetBuildInfo() *WendyComGetBuildInfoParams {
+	if x != nil {
+		if x, ok := x.Params.(*WendyComCommand_GetBuildInfo); ok {
+			return x.GetBuildInfo
+		}
+	}
+	return nil
+}
+
 func (x *WendyComCommand) GetGetHostedCompanion() *WendyComGetHostedCompanionParams {
 	if x != nil {
 		if x, ok := x.Params.(*WendyComCommand_GetHostedCompanion); ok {
@@ -3726,6 +3844,10 @@ type WendyComCommand_BluetoothPowerSet struct {
 	BluetoothPowerSet *WendyComBluetoothPowerSetParams `protobuf:"bytes,26,opt,name=bluetooth_power_set,json=bluetoothPowerSet,proto3,oneof"`
 }
 
+type WendyComCommand_GetBuildInfo struct {
+	GetBuildInfo *WendyComGetBuildInfoParams `protobuf:"bytes,27,opt,name=get_build_info,json=getBuildInfo,proto3,oneof"`
+}
+
 type WendyComCommand_GetHostedCompanion struct {
 	GetHostedCompanion *WendyComGetHostedCompanionParams `protobuf:"bytes,28,opt,name=get_hosted_companion,json=getHostedCompanion,proto3,oneof"`
 }
@@ -3792,6 +3914,8 @@ func (*WendyComCommand_BluetoothPowerGet) isWendyComCommand_Params() {}
 
 func (*WendyComCommand_BluetoothPowerSet) isWendyComCommand_Params() {}
 
+func (*WendyComCommand_GetBuildInfo) isWendyComCommand_Params() {}
+
 func (*WendyComCommand_GetHostedCompanion) isWendyComCommand_Params() {}
 
 func (*WendyComCommand_HostedCompanionOtaBegin) isWendyComCommand_Params() {}
@@ -3815,6 +3939,7 @@ type WendyComResponse struct {
 	//	*WendyComResponse_NetStatus
 	//	*WendyComResponse_NetTopology
 	//	*WendyComResponse_BluetoothPower
+	//	*WendyComResponse_BuildInfo
 	//	*WendyComResponse_HostedCompanion
 	Data          isWendyComResponse_Data `protobuf_oneof:"data"`
 	unknownFields protoimpl.UnknownFields
@@ -3823,7 +3948,7 @@ type WendyComResponse struct {
 
 func (x *WendyComResponse) Reset() {
 	*x = WendyComResponse{}
-	mi := &file_wendy_com_msg_proto_msgTypes[45]
+	mi := &file_wendy_com_msg_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3835,7 +3960,7 @@ func (x *WendyComResponse) String() string {
 func (*WendyComResponse) ProtoMessage() {}
 
 func (x *WendyComResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[45]
+	mi := &file_wendy_com_msg_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3848,7 +3973,7 @@ func (x *WendyComResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComResponse.ProtoReflect.Descriptor instead.
 func (*WendyComResponse) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{45}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *WendyComResponse) GetRequestId() uint32 {
@@ -3944,6 +4069,15 @@ func (x *WendyComResponse) GetBluetoothPower() *WendyComBluetoothPowerStatus {
 	return nil
 }
 
+func (x *WendyComResponse) GetBuildInfo() *WendyComBuildInfo {
+	if x != nil {
+		if x, ok := x.Data.(*WendyComResponse_BuildInfo); ok {
+			return x.BuildInfo
+		}
+	}
+	return nil
+}
+
 func (x *WendyComResponse) GetHostedCompanion() *WendyComHostedCompanionInfo {
 	if x != nil {
 		if x, ok := x.Data.(*WendyComResponse_HostedCompanion); ok {
@@ -3989,6 +4123,10 @@ type WendyComResponse_BluetoothPower struct {
 	BluetoothPower *WendyComBluetoothPowerStatus `protobuf:"bytes,10,opt,name=bluetooth_power,json=bluetoothPower,proto3,oneof"`
 }
 
+type WendyComResponse_BuildInfo struct {
+	BuildInfo *WendyComBuildInfo `protobuf:"bytes,11,opt,name=build_info,json=buildInfo,proto3,oneof"`
+}
+
 type WendyComResponse_HostedCompanion struct {
 	HostedCompanion *WendyComHostedCompanionInfo `protobuf:"bytes,12,opt,name=hosted_companion,json=hostedCompanion,proto3,oneof"`
 }
@@ -4009,6 +4147,8 @@ func (*WendyComResponse_NetTopology) isWendyComResponse_Data() {}
 
 func (*WendyComResponse_BluetoothPower) isWendyComResponse_Data() {}
 
+func (*WendyComResponse_BuildInfo) isWendyComResponse_Data() {}
+
 func (*WendyComResponse_HostedCompanion) isWendyComResponse_Data() {}
 
 // Unsolicited device -> host or host -> device message.
@@ -4027,7 +4167,7 @@ type WendyComEvent struct {
 
 func (x *WendyComEvent) Reset() {
 	*x = WendyComEvent{}
-	mi := &file_wendy_com_msg_proto_msgTypes[46]
+	mi := &file_wendy_com_msg_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4039,7 +4179,7 @@ func (x *WendyComEvent) String() string {
 func (*WendyComEvent) ProtoMessage() {}
 
 func (x *WendyComEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[46]
+	mi := &file_wendy_com_msg_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4052,7 +4192,7 @@ func (x *WendyComEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComEvent.ProtoReflect.Descriptor instead.
 func (*WendyComEvent) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{46}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *WendyComEvent) GetEventId() uint32 {
@@ -4132,7 +4272,7 @@ type WendyComOpenChannel struct {
 
 func (x *WendyComOpenChannel) Reset() {
 	*x = WendyComOpenChannel{}
-	mi := &file_wendy_com_msg_proto_msgTypes[47]
+	mi := &file_wendy_com_msg_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4144,7 +4284,7 @@ func (x *WendyComOpenChannel) String() string {
 func (*WendyComOpenChannel) ProtoMessage() {}
 
 func (x *WendyComOpenChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[47]
+	mi := &file_wendy_com_msg_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4157,7 +4297,7 @@ func (x *WendyComOpenChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComOpenChannel.ProtoReflect.Descriptor instead.
 func (*WendyComOpenChannel) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{47}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{49}
 }
 
 type WendyComCloseChannel struct {
@@ -4168,7 +4308,7 @@ type WendyComCloseChannel struct {
 
 func (x *WendyComCloseChannel) Reset() {
 	*x = WendyComCloseChannel{}
-	mi := &file_wendy_com_msg_proto_msgTypes[48]
+	mi := &file_wendy_com_msg_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4180,7 +4320,7 @@ func (x *WendyComCloseChannel) String() string {
 func (*WendyComCloseChannel) ProtoMessage() {}
 
 func (x *WendyComCloseChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[48]
+	mi := &file_wendy_com_msg_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4193,7 +4333,7 @@ func (x *WendyComCloseChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComCloseChannel.ProtoReflect.Descriptor instead.
 func (*WendyComCloseChannel) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{48}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{50}
 }
 
 // Reports the state of the channel carried by the frame's channel byte,
@@ -4206,7 +4346,7 @@ type WendyComChannelOpen struct {
 
 func (x *WendyComChannelOpen) Reset() {
 	*x = WendyComChannelOpen{}
-	mi := &file_wendy_com_msg_proto_msgTypes[49]
+	mi := &file_wendy_com_msg_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4218,7 +4358,7 @@ func (x *WendyComChannelOpen) String() string {
 func (*WendyComChannelOpen) ProtoMessage() {}
 
 func (x *WendyComChannelOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[49]
+	mi := &file_wendy_com_msg_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4231,7 +4371,7 @@ func (x *WendyComChannelOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelOpen.ProtoReflect.Descriptor instead.
 func (*WendyComChannelOpen) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{49}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{51}
 }
 
 type WendyComChannelClose struct {
@@ -4242,7 +4382,7 @@ type WendyComChannelClose struct {
 
 func (x *WendyComChannelClose) Reset() {
 	*x = WendyComChannelClose{}
-	mi := &file_wendy_com_msg_proto_msgTypes[50]
+	mi := &file_wendy_com_msg_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4254,7 +4394,7 @@ func (x *WendyComChannelClose) String() string {
 func (*WendyComChannelClose) ProtoMessage() {}
 
 func (x *WendyComChannelClose) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[50]
+	mi := &file_wendy_com_msg_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4267,7 +4407,7 @@ func (x *WendyComChannelClose) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelClose.ProtoReflect.Descriptor instead.
 func (*WendyComChannelClose) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{50}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{52}
 }
 
 type WendyComChannelError struct {
@@ -4279,7 +4419,7 @@ type WendyComChannelError struct {
 
 func (x *WendyComChannelError) Reset() {
 	*x = WendyComChannelError{}
-	mi := &file_wendy_com_msg_proto_msgTypes[51]
+	mi := &file_wendy_com_msg_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4291,7 +4431,7 @@ func (x *WendyComChannelError) String() string {
 func (*WendyComChannelError) ProtoMessage() {}
 
 func (x *WendyComChannelError) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[51]
+	mi := &file_wendy_com_msg_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4304,7 +4444,7 @@ func (x *WendyComChannelError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelError.ProtoReflect.Descriptor instead.
 func (*WendyComChannelError) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{51}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *WendyComChannelError) GetReason() WendyComChannelErrorReason {
@@ -4328,7 +4468,7 @@ type WendyComChannelState struct {
 
 func (x *WendyComChannelState) Reset() {
 	*x = WendyComChannelState{}
-	mi := &file_wendy_com_msg_proto_msgTypes[52]
+	mi := &file_wendy_com_msg_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4340,7 +4480,7 @@ func (x *WendyComChannelState) String() string {
 func (*WendyComChannelState) ProtoMessage() {}
 
 func (x *WendyComChannelState) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[52]
+	mi := &file_wendy_com_msg_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4353,7 +4493,7 @@ func (x *WendyComChannelState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelState.ProtoReflect.Descriptor instead.
 func (*WendyComChannelState) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{52}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *WendyComChannelState) GetState() isWendyComChannelState_State {
@@ -4426,7 +4566,7 @@ type WendyComService struct {
 
 func (x *WendyComService) Reset() {
 	*x = WendyComService{}
-	mi := &file_wendy_com_msg_proto_msgTypes[53]
+	mi := &file_wendy_com_msg_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4438,7 +4578,7 @@ func (x *WendyComService) String() string {
 func (*WendyComService) ProtoMessage() {}
 
 func (x *WendyComService) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[53]
+	mi := &file_wendy_com_msg_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4451,7 +4591,7 @@ func (x *WendyComService) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComService.ProtoReflect.Descriptor instead.
 func (*WendyComService) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{53}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *WendyComService) GetCmd() isWendyComService_Cmd {
@@ -4529,7 +4669,7 @@ type WendyComMessage struct {
 
 func (x *WendyComMessage) Reset() {
 	*x = WendyComMessage{}
-	mi := &file_wendy_com_msg_proto_msgTypes[54]
+	mi := &file_wendy_com_msg_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4541,7 +4681,7 @@ func (x *WendyComMessage) String() string {
 func (*WendyComMessage) ProtoMessage() {}
 
 func (x *WendyComMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[54]
+	mi := &file_wendy_com_msg_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4554,7 +4694,7 @@ func (x *WendyComMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComMessage.ProtoReflect.Descriptor instead.
 func (*WendyComMessage) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{54}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *WendyComMessage) GetMsg() isWendyComMessage_Msg {
@@ -4882,7 +5022,14 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"\x06target\x18\x04 \x01(\tR\x06target\x12(\n" +
 	"\x10wasm_app_support\x18\x05 \x01(\bR\x0ewasmAppSupport\x12,\n" +
 	"\x12native_app_support\x18\x06 \x01(\bR\x10nativeAppSupport\x12\x14\n" +
-	"\x05board\x18\a \x01(\tR\x05board\"\xf3\x10\n" +
+	"\x05board\x18\a \x01(\tR\x05board\"\x1c\n" +
+	"\x1aWendyComGetBuildInfoParams\"v\n" +
+	"\x11WendyComBuildInfo\x12\x1d\n" +
+	"\n" +
+	"os_version\x18\x01 \x01(\tR\tosVersion\x12#\n" +
+	"\rbuild_profile\x18\x02 \x01(\tR\fbuildProfile\x12\x1d\n" +
+	"\n" +
+	"build_tool\x18\x03 \x01(\tR\tbuildTool\"\xb8\x11\n" +
 	"\x0fWendyComCommand\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\rR\trequestId\x12)\n" +
@@ -4912,12 +5059,13 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"\anet_set\x18\x17 \x01(\v2\x15.WendyComNetSetParamsH\x00R\x06netSet\x12?\n" +
 	"\fnet_topology\x18\x18 \x01(\v2\x1a.WendyComNetTopologyParamsH\x00R\vnetTopology\x12R\n" +
 	"\x13bluetooth_power_get\x18\x19 \x01(\v2 .WendyComBluetoothPowerGetParamsH\x00R\x11bluetoothPowerGet\x12R\n" +
-	"\x13bluetooth_power_set\x18\x1a \x01(\v2 .WendyComBluetoothPowerSetParamsH\x00R\x11bluetoothPowerSet\x12U\n" +
+	"\x13bluetooth_power_set\x18\x1a \x01(\v2 .WendyComBluetoothPowerSetParamsH\x00R\x11bluetoothPowerSet\x12C\n" +
+	"\x0eget_build_info\x18\x1b \x01(\v2\x1b.WendyComGetBuildInfoParamsH\x00R\fgetBuildInfo\x12U\n" +
 	"\x14get_hosted_companion\x18\x1c \x01(\v2!.WendyComGetHostedCompanionParamsH\x00R\x12getHostedCompanion\x12e\n" +
 	"\x1ahosted_companion_ota_begin\x18\x1d \x01(\v2&.WendyComHostedCompanionOtaBeginParamsH\x00R\x17hostedCompanionOtaBegin\x12e\n" +
 	"\x1ahosted_companion_ota_write\x18\x1e \x01(\v2&.WendyComHostedCompanionOtaWriteParamsH\x00R\x17hostedCompanionOtaWrite\x12_\n" +
 	"\x18hosted_companion_ota_end\x18\x1f \x01(\v2$.WendyComHostedCompanionOtaEndParamsH\x00R\x15hostedCompanionOtaEndB\b\n" +
-	"\x06params\"\xc4\x05\n" +
+	"\x06params\"\xf9\x05\n" +
 	"\x10WendyComResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\rR\trequestId\x12'\n" +
@@ -4932,7 +5080,9 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"net_status\x18\b \x01(\v2\x12.WendyComNetStatusH\x00R\tnetStatus\x12=\n" +
 	"\fnet_topology\x18\t \x01(\v2\x18.WendyComNetTopologyPageH\x00R\vnetTopology\x12H\n" +
 	"\x0fbluetooth_power\x18\n" +
-	" \x01(\v2\x1d.WendyComBluetoothPowerStatusH\x00R\x0ebluetoothPower\x12I\n" +
+	" \x01(\v2\x1d.WendyComBluetoothPowerStatusH\x00R\x0ebluetoothPower\x123\n" +
+	"\n" +
+	"build_info\x18\v \x01(\v2\x12.WendyComBuildInfoH\x00R\tbuildInfo\x12I\n" +
 	"\x10hosted_companion\x18\f \x01(\v2\x1c.WendyComHostedCompanionInfoH\x00R\x0fhostedCompanionB\x06\n" +
 	"\x04data\"\xe3\x01\n" +
 	"\rWendyComEvent\x12\x19\n" +
@@ -5032,7 +5182,7 @@ func file_wendy_com_msg_proto_rawDescGZIP() []byte {
 }
 
 var file_wendy_com_msg_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_wendy_com_msg_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
+var file_wendy_com_msg_proto_msgTypes = make([]protoimpl.MessageInfo, 57)
 var file_wendy_com_msg_proto_goTypes = []any{
 	(WendyComAppType)(0),                          // 0: WendyComAppType
 	(WendyComConfPushMode)(0),                     // 1: WendyComConfPushMode
@@ -5087,22 +5237,24 @@ var file_wendy_com_msg_proto_goTypes = []any{
 	(*WendyComConsoleData)(nil),                   // 50: WendyComConsoleData
 	(*WendyComConsoleEnd)(nil),                    // 51: WendyComConsoleEnd
 	(*WendyComDeviceInfo)(nil),                    // 52: WendyComDeviceInfo
-	(*WendyComCommand)(nil),                       // 53: WendyComCommand
-	(*WendyComResponse)(nil),                      // 54: WendyComResponse
-	(*WendyComEvent)(nil),                         // 55: WendyComEvent
-	(*WendyComOpenChannel)(nil),                   // 56: WendyComOpenChannel
-	(*WendyComCloseChannel)(nil),                  // 57: WendyComCloseChannel
-	(*WendyComChannelOpen)(nil),                   // 58: WendyComChannelOpen
-	(*WendyComChannelClose)(nil),                  // 59: WendyComChannelClose
-	(*WendyComChannelError)(nil),                  // 60: WendyComChannelError
-	(*WendyComChannelState)(nil),                  // 61: WendyComChannelState
-	(*WendyComService)(nil),                       // 62: WendyComService
-	(*WendyComMessage)(nil),                       // 63: WendyComMessage
-	(*sensorlinkpb.GetSensorManifest)(nil),        // 64: wendylite.v1.GetSensorManifest
-	(*sensorlinkpb.Subscribe)(nil),                // 65: wendylite.v1.Subscribe
-	(*sensorlinkpb.Unsubscribe)(nil),              // 66: wendylite.v1.Unsubscribe
-	(*sensorlinkpb.SensorManifest)(nil),           // 67: wendylite.v1.SensorManifest
-	(*sensorlinkpb.SensorData)(nil),               // 68: wendylite.v1.SensorData
+	(*WendyComGetBuildInfoParams)(nil),            // 53: WendyComGetBuildInfoParams
+	(*WendyComBuildInfo)(nil),                     // 54: WendyComBuildInfo
+	(*WendyComCommand)(nil),                       // 55: WendyComCommand
+	(*WendyComResponse)(nil),                      // 56: WendyComResponse
+	(*WendyComEvent)(nil),                         // 57: WendyComEvent
+	(*WendyComOpenChannel)(nil),                   // 58: WendyComOpenChannel
+	(*WendyComCloseChannel)(nil),                  // 59: WendyComCloseChannel
+	(*WendyComChannelOpen)(nil),                   // 60: WendyComChannelOpen
+	(*WendyComChannelClose)(nil),                  // 61: WendyComChannelClose
+	(*WendyComChannelError)(nil),                  // 62: WendyComChannelError
+	(*WendyComChannelState)(nil),                  // 63: WendyComChannelState
+	(*WendyComService)(nil),                       // 64: WendyComService
+	(*WendyComMessage)(nil),                       // 65: WendyComMessage
+	(*sensorlinkpb.GetSensorManifest)(nil),        // 66: wendylite.v1.GetSensorManifest
+	(*sensorlinkpb.Subscribe)(nil),                // 67: wendylite.v1.Subscribe
+	(*sensorlinkpb.Unsubscribe)(nil),              // 68: wendylite.v1.Unsubscribe
+	(*sensorlinkpb.SensorManifest)(nil),           // 69: wendylite.v1.SensorManifest
+	(*sensorlinkpb.SensorData)(nil),               // 70: wendylite.v1.SensorData
 }
 var file_wendy_com_msg_proto_depIdxs = []int32{
 	9,  // 0: WendyComHandshake.version:type_name -> WendyComProtocolVersion
@@ -5138,9 +5290,9 @@ var file_wendy_com_msg_proto_depIdxs = []int32{
 	23, // 30: WendyComCommand.conf_push_begin:type_name -> WendyComConfPushBeginParams
 	24, // 31: WendyComCommand.conf_push_data:type_name -> WendyComConfPushDataParams
 	25, // 32: WendyComCommand.conf_push_end:type_name -> WendyComConfPushEndParams
-	64, // 33: WendyComCommand.sensor_link_get_manifest:type_name -> wendylite.v1.GetSensorManifest
-	65, // 34: WendyComCommand.sensor_link_subscribe:type_name -> wendylite.v1.Subscribe
-	66, // 35: WendyComCommand.sensor_link_unsubscribe:type_name -> wendylite.v1.Unsubscribe
+	66, // 33: WendyComCommand.sensor_link_get_manifest:type_name -> wendylite.v1.GetSensorManifest
+	67, // 34: WendyComCommand.sensor_link_subscribe:type_name -> wendylite.v1.Subscribe
+	68, // 35: WendyComCommand.sensor_link_unsubscribe:type_name -> wendylite.v1.Unsubscribe
 	42, // 36: WendyComCommand.enrollment_challenge:type_name -> WendyComEnrollmentChallengeParams
 	45, // 37: WendyComCommand.sync_time:type_name -> WendyComSyncTimeParams
 	44, // 38: WendyComCommand.enrollment_reset:type_name -> WendyComEnrollmentResetParams
@@ -5149,41 +5301,43 @@ var file_wendy_com_msg_proto_depIdxs = []int32{
 	38, // 41: WendyComCommand.net_topology:type_name -> WendyComNetTopologyParams
 	32, // 42: WendyComCommand.bluetooth_power_get:type_name -> WendyComBluetoothPowerGetParams
 	33, // 43: WendyComCommand.bluetooth_power_set:type_name -> WendyComBluetoothPowerSetParams
-	18, // 44: WendyComCommand.get_hosted_companion:type_name -> WendyComGetHostedCompanionParams
-	19, // 45: WendyComCommand.hosted_companion_ota_begin:type_name -> WendyComHostedCompanionOtaBeginParams
-	20, // 46: WendyComCommand.hosted_companion_ota_write:type_name -> WendyComHostedCompanionOtaWriteParams
-	21, // 47: WendyComCommand.hosted_companion_ota_end:type_name -> WendyComHostedCompanionOtaEndParams
-	7,  // 48: WendyComResponse.result:type_name -> WendyComResult
-	27, // 49: WendyComResponse.device_identity:type_name -> WendyComDeviceIdentity
-	52, // 50: WendyComResponse.device_info:type_name -> WendyComDeviceInfo
-	67, // 51: WendyComResponse.sensor_link_manifest:type_name -> wendylite.v1.SensorManifest
-	43, // 52: WendyComResponse.enrollment_challenge:type_name -> WendyComEnrollmentChallenge
-	46, // 53: WendyComResponse.sync_time:type_name -> WendyComSyncTimeResult
-	37, // 54: WendyComResponse.net_status:type_name -> WendyComNetStatus
-	40, // 55: WendyComResponse.net_topology:type_name -> WendyComNetTopologyPage
-	31, // 56: WendyComResponse.bluetooth_power:type_name -> WendyComBluetoothPowerStatus
-	22, // 57: WendyComResponse.hosted_companion:type_name -> WendyComHostedCompanionInfo
-	49, // 58: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
-	50, // 59: WendyComEvent.console_data:type_name -> WendyComConsoleData
-	51, // 60: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
-	8,  // 61: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
-	58, // 62: WendyComChannelState.open:type_name -> WendyComChannelOpen
-	59, // 63: WendyComChannelState.close:type_name -> WendyComChannelClose
-	60, // 64: WendyComChannelState.error:type_name -> WendyComChannelError
-	56, // 65: WendyComService.open_channel:type_name -> WendyComOpenChannel
-	57, // 66: WendyComService.close_channel:type_name -> WendyComCloseChannel
-	61, // 67: WendyComService.channel_state:type_name -> WendyComChannelState
-	10, // 68: WendyComMessage.handshake:type_name -> WendyComHandshake
-	62, // 69: WendyComMessage.service:type_name -> WendyComService
-	53, // 70: WendyComMessage.command:type_name -> WendyComCommand
-	54, // 71: WendyComMessage.response:type_name -> WendyComResponse
-	55, // 72: WendyComMessage.event:type_name -> WendyComEvent
-	68, // 73: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
-	74, // [74:74] is the sub-list for method output_type
-	74, // [74:74] is the sub-list for method input_type
-	74, // [74:74] is the sub-list for extension type_name
-	74, // [74:74] is the sub-list for extension extendee
-	0,  // [0:74] is the sub-list for field type_name
+	53, // 44: WendyComCommand.get_build_info:type_name -> WendyComGetBuildInfoParams
+	18, // 45: WendyComCommand.get_hosted_companion:type_name -> WendyComGetHostedCompanionParams
+	19, // 46: WendyComCommand.hosted_companion_ota_begin:type_name -> WendyComHostedCompanionOtaBeginParams
+	20, // 47: WendyComCommand.hosted_companion_ota_write:type_name -> WendyComHostedCompanionOtaWriteParams
+	21, // 48: WendyComCommand.hosted_companion_ota_end:type_name -> WendyComHostedCompanionOtaEndParams
+	7,  // 49: WendyComResponse.result:type_name -> WendyComResult
+	27, // 50: WendyComResponse.device_identity:type_name -> WendyComDeviceIdentity
+	52, // 51: WendyComResponse.device_info:type_name -> WendyComDeviceInfo
+	69, // 52: WendyComResponse.sensor_link_manifest:type_name -> wendylite.v1.SensorManifest
+	43, // 53: WendyComResponse.enrollment_challenge:type_name -> WendyComEnrollmentChallenge
+	46, // 54: WendyComResponse.sync_time:type_name -> WendyComSyncTimeResult
+	37, // 55: WendyComResponse.net_status:type_name -> WendyComNetStatus
+	40, // 56: WendyComResponse.net_topology:type_name -> WendyComNetTopologyPage
+	31, // 57: WendyComResponse.bluetooth_power:type_name -> WendyComBluetoothPowerStatus
+	54, // 58: WendyComResponse.build_info:type_name -> WendyComBuildInfo
+	22, // 59: WendyComResponse.hosted_companion:type_name -> WendyComHostedCompanionInfo
+	49, // 60: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
+	50, // 61: WendyComEvent.console_data:type_name -> WendyComConsoleData
+	51, // 62: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
+	8,  // 63: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
+	60, // 64: WendyComChannelState.open:type_name -> WendyComChannelOpen
+	61, // 65: WendyComChannelState.close:type_name -> WendyComChannelClose
+	62, // 66: WendyComChannelState.error:type_name -> WendyComChannelError
+	58, // 67: WendyComService.open_channel:type_name -> WendyComOpenChannel
+	59, // 68: WendyComService.close_channel:type_name -> WendyComCloseChannel
+	63, // 69: WendyComService.channel_state:type_name -> WendyComChannelState
+	10, // 70: WendyComMessage.handshake:type_name -> WendyComHandshake
+	64, // 71: WendyComMessage.service:type_name -> WendyComService
+	55, // 72: WendyComMessage.command:type_name -> WendyComCommand
+	56, // 73: WendyComMessage.response:type_name -> WendyComResponse
+	57, // 74: WendyComMessage.event:type_name -> WendyComEvent
+	70, // 75: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
+	76, // [76:76] is the sub-list for method output_type
+	76, // [76:76] is the sub-list for method input_type
+	76, // [76:76] is the sub-list for extension type_name
+	76, // [76:76] is the sub-list for extension extendee
+	0,  // [0:76] is the sub-list for field type_name
 }
 
 func init() { file_wendy_com_msg_proto_init() }
@@ -5195,7 +5349,7 @@ func file_wendy_com_msg_proto_init() {
 	file_wendy_com_msg_proto_msgTypes[25].OneofWrappers = []any{}
 	file_wendy_com_msg_proto_msgTypes[28].OneofWrappers = []any{}
 	file_wendy_com_msg_proto_msgTypes[34].OneofWrappers = []any{}
-	file_wendy_com_msg_proto_msgTypes[44].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[46].OneofWrappers = []any{
 		(*WendyComCommand_Ping)(nil),
 		(*WendyComCommand_Reboot)(nil),
 		(*WendyComCommand_AppPushBegin)(nil),
@@ -5221,12 +5375,13 @@ func file_wendy_com_msg_proto_init() {
 		(*WendyComCommand_NetTopology)(nil),
 		(*WendyComCommand_BluetoothPowerGet)(nil),
 		(*WendyComCommand_BluetoothPowerSet)(nil),
+		(*WendyComCommand_GetBuildInfo)(nil),
 		(*WendyComCommand_GetHostedCompanion)(nil),
 		(*WendyComCommand_HostedCompanionOtaBegin)(nil),
 		(*WendyComCommand_HostedCompanionOtaWrite)(nil),
 		(*WendyComCommand_HostedCompanionOtaEnd)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[45].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[47].OneofWrappers = []any{
 		(*WendyComResponse_DeviceIdentity)(nil),
 		(*WendyComResponse_DeviceInfo)(nil),
 		(*WendyComResponse_SensorLinkManifest)(nil),
@@ -5235,24 +5390,25 @@ func file_wendy_com_msg_proto_init() {
 		(*WendyComResponse_NetStatus)(nil),
 		(*WendyComResponse_NetTopology)(nil),
 		(*WendyComResponse_BluetoothPower)(nil),
+		(*WendyComResponse_BuildInfo)(nil),
 		(*WendyComResponse_HostedCompanion)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[46].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[48].OneofWrappers = []any{
 		(*WendyComEvent_ConsoleBegin)(nil),
 		(*WendyComEvent_ConsoleData)(nil),
 		(*WendyComEvent_ConsoleEnd)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[52].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[54].OneofWrappers = []any{
 		(*WendyComChannelState_Open)(nil),
 		(*WendyComChannelState_Close)(nil),
 		(*WendyComChannelState_Error)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[53].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[55].OneofWrappers = []any{
 		(*WendyComService_OpenChannel)(nil),
 		(*WendyComService_CloseChannel)(nil),
 		(*WendyComService_ChannelState)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[54].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[56].OneofWrappers = []any{
 		(*WendyComMessage_Handshake)(nil),
 		(*WendyComMessage_Service)(nil),
 		(*WendyComMessage_Command)(nil),
@@ -5266,7 +5422,7 @@ func file_wendy_com_msg_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendy_com_msg_proto_rawDesc), len(file_wendy_com_msg_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   55,
+			NumMessages:   57,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
