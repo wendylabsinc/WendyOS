@@ -81,7 +81,7 @@ func TestCameraShareNotice_NamesEachCamerasFormatAndStampFromTheEntitlement(t *t
 func TestCameraShareNotice_AnAgentThatReadsNoNodeSettingsServesPicturesWithCaptureTimes(t *testing.T) {
 	rows := []*hwCap{shareRowAt("Brio 101 (video0)", "/dev/video0", map[string]string{"pixels": "1280x720 YUYV, 30 fps"})}
 	shared := `Camera: this app shares Brio 101 (video0) at 1280x720 YUYV, 30 fps, format pixels, stamp time. For the real device (its own formats, sizes and controls), set "mode": "direct" on the camera entitlement.`
-	const readsNone = `Camera: the agent on this device does not read a camera entitlement's format, stamp, preset or allowlist: every shared camera's node carries pictures stamped with the capture time until the agent is updated.`
+	const readsNone = `Camera: the agent on this device does not read a camera entitlement's format, stamp, size, preset or allowlist: every shared camera's node carries pictures at the default size, stamped with the capture time, until the agent is updated.`
 	for name, cfg := range map[string]*appconfig.AppConfig{
 		"format and stamp":           cameraCfg(appconfig.CameraFormatH264, appconfig.CameraStampFrame),
 		"allowlist naming the path":  cameraCfg(appconfig.CameraFormatNative, appconfig.CameraStampFrame, "/dev/video0"),
@@ -608,11 +608,16 @@ func TestPrintCameraShareNotice_ThePresetLinesFollowTheEncoderLine(t *testing.T)
 	}
 }
 
-func TestAgentWithoutNodeSettingsNotice_CoversAStatedPreset(t *testing.T) {
+func TestAgentWithoutNodeSettingsNotice_CoversAStatedPresetAndAStatedSize(t *testing.T) {
 	rows := []*hwCap{shareRowAt("Brio 101 (video0)", "/dev/video0", map[string]string{"pixels": "1280x720 YUYV, 30 fps"})}
-	cfg := &appconfig.AppConfig{Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementCamera, Preset: "veryfast"}}}
-	if got := agentWithoutNodeSettingsNotice([]*appconfig.AppConfig{cfg}, rows); !strings.Contains(got, "does not read a camera entitlement's format, stamp, preset or allowlist") {
-		t.Errorf("got %q", got)
+	for name, entry := range map[string]appconfig.Entitlement{
+		"preset": {Type: appconfig.EntitlementCamera, Preset: "veryfast"},
+		"size":   {Type: appconfig.EntitlementCamera, Size: "1920x1080"},
+	} {
+		cfg := &appconfig.AppConfig{Entitlements: []appconfig.Entitlement{entry}}
+		if got := agentWithoutNodeSettingsNotice([]*appconfig.AppConfig{cfg}, rows); !strings.Contains(got, "does not read a camera entitlement's format, stamp, size, preset or allowlist") {
+			t.Errorf("%s: got %q", name, got)
+		}
 	}
 }
 

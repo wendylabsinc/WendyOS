@@ -450,7 +450,7 @@ func cameraAllowlistNotices(cfgs []*appconfig.AppConfig, cams []*cameraRow) []st
 }
 
 // agentWithoutNodeSettingsNotice returns the line for an app that sets a
-// camera entry's format, stamp, preset or allowlist on a device whose agent
+// camera entry's format, stamp, size, preset or allowlist on a device whose agent
 // reads none of them, and "" otherwise.
 func agentWithoutNodeSettingsNotice(cfgs []*appconfig.AppConfig, cams []*cameraRow) string {
 	if agentGenerationOf(cams) != agentWithoutNodeSettings {
@@ -459,9 +459,9 @@ func agentWithoutNodeSettingsNotice(cfgs []*appconfig.AppConfig, cams []*cameraR
 	for _, cfg := range sharingConfigs(cfgs) {
 		for _, e := range cfg.Entitlements {
 			isCamera := e.Type == appconfig.EntitlementCamera || e.Type == appconfig.EntitlementVideo
-			if isCamera && (e.Format != "" || e.Stamp != "" || e.Preset != "" || len(e.Allowlist) > 0) {
-				return "Camera: the agent on this device does not read a camera entitlement's format, stamp, preset or allowlist: " +
-					"every shared camera's node carries pictures stamped with the capture time until the agent is updated."
+			if isCamera && (e.Format != "" || e.Stamp != "" || e.Size != "" || e.Preset != "" || len(e.Allowlist) > 0) {
+				return "Camera: the agent on this device does not read a camera entitlement's format, stamp, size, preset or allowlist: " +
+					"every shared camera's node carries pictures at the default size, stamped with the capture time, until the agent is updated."
 			}
 		}
 	}
