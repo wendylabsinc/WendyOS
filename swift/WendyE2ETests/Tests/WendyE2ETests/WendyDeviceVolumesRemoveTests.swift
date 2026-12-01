@@ -203,13 +203,30 @@ struct `'wendy device volumes remove'` {
         try await writer.requireRestoredApps(cli, baseline)
         try await writer.requireVolumeOwners(cli, owners: [])
         let root = try #require(cli.workingDirectory) + "/" + writer.app
+        // A successful interactive command can offer to install shell completions before exiting.
+        let config = URL(fileURLWithPath: try #require(cli.env["TMPDIR"]), isDirectory: true)
+            .appendingPathComponent("volume-pty-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: config,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+        defer {
+            do {
+                try FileManager.default.removeItem(at: config)
+            } catch {
+                Issue.record("Could not remove volume PTY config at \(config.path): \(error)")
+            }
+        }
+        try Data(#"{"completionPromptDismissed":true}"#.utf8)
+            .write(to: config.appendingPathComponent("config.json"), options: .withoutOverwriting)
         let question = "Remove volume \"\(volume.name)\"? All data will be permanently deleted."
         _ = try await ProjectAuthoringFixture.terminal(
             cli,
             root: root,
             name: confirm ? "confirm" : "decline",
             workingDirectory: root,
-            launcher: ["env", "WENDY_RUN_NO_CLOUD_FALLBACK=1"],
+            launcher: ["env", "WENDY_RUN_NO_CLOUD_FALLBACK=1", "WENDY_CONFIG_DIR=\(config.path)"],
             arguments: [
                 "--json=false", "--device", writer.device, "device", "volumes", "remove",
                 volume.name,
