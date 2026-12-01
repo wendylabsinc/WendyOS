@@ -911,6 +911,14 @@ network. The harness retains raw PCAP, NDJSON, process exits and signals in each
 case's recording directory. Coverage mode exports the CLI's actual native files
 into that case's standard collector interval.
 
+For the workspace-read qualification, set `WENDY_E2E_LOCAL_CHAT_READ_VALUES` to
+two different fresh lowercase UUIDs separated by a comma before dispatch. Select
+`--filter 'reads a fresh workspace value'`. Both serial cases use the developer
+profile and the same prompt, each with its own read-only `fixture.txt` and fresh
+conversation. The wire observer compares the structured call, CLI result and
+subsequent provider request with that case's file value. Retain both first
+outcomes and per-case CLI and MCP-child counters.
+
 The interactive case additionally requires `WENDY_E2E_LOCAL_CHAT_INTERACTIVE=true`
 and the pinned pyte 0.8.2 and wcwidth 0.2.13 wheels beside the CPU archive.
 The test operator uses these wheels to read the isolated terminal screen.

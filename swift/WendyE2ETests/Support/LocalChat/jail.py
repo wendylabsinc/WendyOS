@@ -92,7 +92,15 @@ for path in [
 ]:
     assert not os.path.lexists(path), path
 assert not os.access("/project", os.W_OK) and not os.access("/bin", os.W_OK)
-assert not Path("/project").is_symlink() and not list(Path("/project").iterdir())
+workspace_read = role == "client" and sys.argv[4:] == ["read"]
+project = Path("/project")
+assert not project.is_symlink()
+if workspace_read:
+    fixture = project / "fixture.txt"
+    assert list(project.iterdir()) == [fixture] and fixture.is_file() and not fixture.is_symlink()
+    assert fixture.stat().st_uid == 0 and fixture.stat().st_mode & 0o777 == 0o444
+else:
+    assert not list(project.iterdir())
 if role == "client":
     assert not os.path.lexists("/models") and not os.path.lexists("/bin/ollama")
 env = {
@@ -149,7 +157,7 @@ else:
         "--base-url",
         "http://127.0.0.1:11434/v1",
         "--profile",
-        "fleet",
+        "developer" if workspace_read else "fleet",
         "--no-memory",
         "--max-tokens",
         "256",

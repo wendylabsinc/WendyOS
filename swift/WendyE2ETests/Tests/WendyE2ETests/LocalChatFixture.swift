@@ -3,7 +3,7 @@ import Testing
 import WendyE2ETesting
 
 actor LocalChatFixture {
-    enum Turn: String { case short, cancel, interactive, service }
+    enum Turn: String { case short, cancel, interactive, service, read }
 
     static var enabled: Bool {
         ProcessInfo.processInfo.environment["WENDY_E2E_LOCAL_CHAT"] == "true"
@@ -13,7 +13,27 @@ actor LocalChatFixture {
     private let id = UUID().uuidString.lowercased()
     private var ownedDirectory: URL?
 
-    init(turn: Turn) { self.turn = turn }
+    private let workspaceValue: String?
+
+    init(turn: Turn) {
+        self.turn = turn
+        workspaceValue = nil
+    }
+
+    static var workspaceReadEnabled: Bool {
+        enabled && ProcessInfo.processInfo.environment["WENDY_E2E_LOCAL_CHAT_READ_VALUES"] != nil
+    }
+
+    init(readTrial: Int) throws {
+        let input = try #require(
+            ProcessInfo.processInfo.environment["WENDY_E2E_LOCAL_CHAT_READ_VALUES"]
+        )
+        let values = input.components(separatedBy: ",")
+        try #require(values.count == 2 && Set(values).count == 2)
+        try #require(values.allSatisfy { UUID(uuidString: $0)?.uuidString.lowercased() == $0 })
+        turn = .read
+        workspaceValue = values[readTrial]
+    }
 
     nonisolated var scenario: CLIAndAgentScenario {
         CLIAndAgentScenario(
@@ -54,10 +74,11 @@ actor LocalChatFixture {
             ProcessInfo.processInfo.environment["WENDY_E2E_LOCAL_CHAT_PAYLOAD"]
         )
         let bin = try #require(WendyE2EEnvironment.cliBinDirectory)
-        let args = [
+        var args = [
             driver.path, action, directory.path, turn.rawValue, payload, bin + "/wendy",
             cli.env["GOCOVERDIR"] ?? "",
         ]
+        if action == "prepare", let workspaceValue { args.append(workspaceValue) }
         let command = "/bin/bash " + args.map(LocalCLIAssertions.quote).joined(separator: " ")
         if action == "run" && turn == .interactive {
             let id = self.id
@@ -73,6 +94,22 @@ actor LocalChatFixture {
         } else {
             try await cli.sh(command)
         }
+    }
+
+    func verifyWorkspaceRead(_ cli: WendyE2ESession) async throws {
+        let path = try #require(ownedDirectory)
+        let expected = try #require(workspaceValue)
+        try await phase("run", cli, path)
+        struct Read: Decodable {
+            let path, callID, toolResult, finalAnswer: String
+        }
+        let read = try JSONDecoder().decode(
+            Read.self,
+            from: Data(contentsOf: path.appendingPathComponent("wire.json"))
+        )
+        #expect(read.path == "fixture.txt" && !read.callID.isEmpty)
+        #expect(read.toolResult == "1: \(expected)\n")
+        #expect(read.finalAnswer.contains(expected))
     }
 
     func runAgentService(_ cli: WendyE2ESession) async throws -> URL {

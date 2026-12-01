@@ -19,6 +19,7 @@ out = base.parent
 model = "qwen2.5:0.5b"
 prompts = {
     "service": "Explain in two short sentences why ice floats. Reply in prose without tools.",
+    "read": "Use workspace_read on fixture.txt in this project. Reply with the value from that file.",
     "short": "In two short sentences explain why ice floats. Reply in prose without tools.",
     "interactive": "In two short sentences explain why ice floats. Reply in prose without tools.",
     "cancel": "Explain how ice forms in twenty numbered paragraphs. Reply directly without tools.",
@@ -160,8 +161,9 @@ def turn(kind):
         (out / (kind + ".stdout")).open("xb", buffering=0) as raw,
         (out / (kind + ".events")).open("x") as times,
     ):
+        flags = ["read"] if kind == "read" else []
         proc = subprocess.Popen(
-            jail("client", prompts[kind]),
+            jail("client", prompts[kind], *flags),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=err,
@@ -170,6 +172,7 @@ def turn(kind):
         try:
             pending = b""
             total = 0
+            read_started = False
             deadline = begin + 180
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ)
@@ -195,7 +198,13 @@ def turn(kind):
                         if event["type"] in {"approval", "tool_start", "tool_result"} or event.get(
                             "agent_id"
                         ):
-                            raise ValueError("unexpected tool or delegation")
+                            if kind != "read" or event.get("agent_id") or event["tool"] != "workspace_read":
+                                raise ValueError("unexpected tool or delegation")
+                            if event["type"] == "tool_start" and not read_started:
+                                assert event["arguments"]["path"] == "fixture.txt"
+                                read_started = True
+                            elif event["type"] != "tool_result" or not read_started:
+                                raise ValueError("unexpected workspace read event")
                         if (
                             kind == "cancel"
                             and sent is None
@@ -245,7 +254,7 @@ def read_wire(kind, timeout):
         [
             sys.executable,
             "-IB",
-            str(Path(__file__).with_name("wire.py")),
+            str(Path(__file__).with_name("workspace_read.py" if kind == "read" else "wire.py")),
             str(out / "loopback.pcap"),
             prompts[kind],
             kind,
@@ -332,6 +341,10 @@ def run(kind):
                 raise RuntimeError("tcpdump exited before drain")
             try:
                 candidate = read_wire(kind, max(0.001, deadline - time.monotonic()))
+                if kind == "read":
+                    # The verifier joins both exchanges to the complete CLI event stream.
+                    save("drain.json", candidate)
+                    break
                 delivered = "".join(candidate["chunks"])
                 if kind == "service":
                     matched = delivered == answer

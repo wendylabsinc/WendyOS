@@ -32,6 +32,30 @@ struct `'wendy chat'` {
     }
 
     /**
+     A developer asks for a value from a file in the selected workspace. The model
+     requests the read and receives the actual file contents before answering.
+     */
+    @Test(.enabled(if: LocalChatFixture.workspaceReadEnabled))
+    func `reads a fresh workspace value in a first conversation`() async throws {
+        let fixture = try LocalChatFixture(readTrial: 0)
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, _ in
+            try await fixture.verifyWorkspaceRead(cli)
+        }
+    }
+
+    /**
+     A second conversation receives the same request against a separate workspace.
+     The read returns that workspace's independently chosen value.
+     */
+    @Test(.enabled(if: LocalChatFixture.workspaceReadEnabled))
+    func `reads a fresh workspace value in a second conversation`() async throws {
+        let fixture = try LocalChatFixture(readTrial: 1)
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, _ in
+            try await fixture.verifyWorkspaceRead(cli)
+        }
+    }
+
+    /**
      Interrupting a live local generation after text starts closes its connection.
      The CLI reports incomplete usage and a cancellation error instead of completing
      an ordinary answer.

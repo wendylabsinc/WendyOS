@@ -11,7 +11,7 @@ native=$6
 support=$(cd "$(dirname "$0")" && pwd)
 nonce=${state##*/local-chat-}
 [[ "$nonce" =~ ^[a-f0-9-]{36}$ && "$state" == /*/local-chat-"$nonce" ]]
-[[ "$kind" == short || "$kind" == cancel || "$kind" == interactive || "$kind" == service ]]
+[[ "$kind" == short || "$kind" == cancel || "$kind" == interactive || "$kind" == service || "$kind" == read ]]
 [[ "$(id -u)" == 0 && "$(uname -m)" == aarch64 && "$(hostname)" == lima-e2e-coverage-runtime ]]
 . /etc/os-release
 [[ "$ID:$VERSION_ID" == ubuntu:24.04 ]]
@@ -59,6 +59,11 @@ prepare)
     mkdir -m 700 -- "$roles"
     cp -- "$support/jail.py" "$roles/jail.py"
     timeout 120 python3 -IB "$support/prepare.py" "$roles" "$packet" "$bin" > "$state/libraries.txt"
+    if [[ "$kind" == read ]]; then
+        [[ "$7" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+        printf '%s\n' "$7" > "$state/expected-value"
+        install -m 0444 "$state/expected-value" "$roles/client/project/fixture.txt"
+    fi
     cmp "$bin" "$roles/client/bin/wendy"
     sha256sum "$bin" "$roles/client/bin/wendy" > "$state/cli.sha256"
     for ns in pid mnt net ipc uts; do readlink "/proc/self/ns/$ns" > "$state/outer.$ns"; done
@@ -130,7 +135,13 @@ PY
     ps -eo pid,ppid,comm > "$state/processes.after"
     awk 'NR>1 {if (!(($1==1 && $3=="bash") || ($2==1 && $3=="ps"))) bad=1; n++} END {exit (bad || n!=2)}' "$state/processes.after"
     project_entries=$(ls -A -- "$roles/client/project")
-    [[ -z "$project_entries" ]]
+    if [[ "$kind" == read ]]; then
+        [[ "$project_entries" == fixture.txt && ! -L "$roles/client/project/fixture.txt" ]]
+        [[ "$(stat -c '%F:%u:%a:%h' "$roles/client/project/fixture.txt")" == 'regular file:0:444:1' ]]
+        cmp "$state/expected-value" "$roles/client/project/fixture.txt"
+    else
+        [[ -z "$project_entries" ]]
+    fi
     exit "$rc"
     ;;
 finish)
