@@ -23,10 +23,11 @@ const (
 	// An operator's mTLS certificate flight over an LE CoC gets the allowance
 	// the mesh gives the same flight (bleprovider.meshTLSHandshakeTimeout).
 	managementHandshakeTimeout = 30 * time.Second
-	// A pending handshake on which no bytes have moved for this long is closed,
-	// as the mesh stops waiting on a silent incoming attempt
-	// (localmesh.IncomingAttemptIdle).
-	managementHandshakeIdle = 5 * time.Second
+	// A pending handshake on which no bytes have moved for this long is closed.
+	// Once the kernel has accepted the device's certificate flight, sending it
+	// over a slow link shows no movement here, so this leaves several times
+	// the few seconds that flight takes at the rate measured for the mesh.
+	managementHandshakeIdle = 15 * time.Second
 	// Channels of all peers that are still authenticating, sized like the setup
 	// listener's slots. An authenticated session holds none.
 	managementHandshakeSlots = 4
