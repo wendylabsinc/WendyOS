@@ -1,0 +1,23 @@
+{
+  "presence": {
+    "level": "info",
+    "msg": "registered presence with cloud relay",
+    "endpoint": "https://tunnel.dev.wendy.dev"
+  },
+  "relayInfo": [
+    {
+      "version": "dev",
+      "os": "wendyos",
+      "osVersion": "WendyOS-0.20.0",
+      "cpuArchitecture": "arm64",
+      "deviceType": "jetson-orin-nano"
+    },
+    {
+      "version": "dev",
+      "os": "wendyos",
+      "osVersion": "WendyOS-0.20.0",
+      "cpuArchitecture": "arm64",
+      "deviceType": "jetson-orin-nano"
+    }
+  ]
+}

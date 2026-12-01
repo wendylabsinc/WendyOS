@@ -988,6 +988,10 @@ normal network access only on its fresh Agent, then compares direct info with
 both discovered-selector and UUID Cloud reads before the same signed retirement.
 CLI read children allow only TCP443; positive reachable-device denial controls
 must pass, without degrading to an unguarded path or relaxing tenant assertions.
+Successful Cloud reads report their exact organization presence/value to Swift.
+Only absence/null is a strict WDY-4407 known assertion; wrong tenant, malformed
+shape, direct metadata and route/policy/cleanup failures remain outside it.
+Known-issue intervals earn no passing coverage credit.
 
 The paired fixture in `peer_lifecycle.py` consumes p18's owned QEMU disk receipts
 and private `peer_state.py` observations under `WENDY_E2E_DEV_PEERS=true`.

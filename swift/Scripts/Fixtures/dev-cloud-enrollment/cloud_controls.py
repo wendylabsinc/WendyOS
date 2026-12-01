@@ -19,6 +19,7 @@ def module(name, file):
 
 c=module('cloud_info_controls','cloud_info.py')
 p=module('tcp443_controls','tcp443.py')
+OBSERVED=json.loads(Path(__file__).with_name('cloud_observations.json').read_text())
 
 
 class MetadataControls(unittest.TestCase):
@@ -64,6 +65,45 @@ class MetadataControls(unittest.TestCase):
         row['level']='error';self.assertIsNone(c.presence_record(json.dumps(row).encode()))
         row.update(level='info',endpoint='synthetic.dev.example:50052')
         with self.assertRaises(AssertionError):c.presence_record(json.dumps(row).encode())
+
+    def test_real_https_presence_implicit_and_explicit443(self):
+        row=copy.deepcopy(OBSERVED['presence'])
+        for endpoint in ['https://tunnel.dev.wendy.dev','https://tunnel.dev.wendy.dev:443',
+                         'https://tunnel.dev.wendy.dev:443/','tunnel.dev.wendy.dev:443']:
+            row['endpoint']=endpoint
+            self.assertEqual(c.presence_record(json.dumps(row).encode())['endpoint'],endpoint)
+
+    def test_invalid_plaintext_credentials_paths_and_other_ports_rejected(self):
+        row=copy.deepcopy(OBSERVED['presence'])
+        for endpoint in ['', 'tunnel.dev.wendy.dev','http://tunnel.dev.wendy.dev:443',
+                         'ftp://tunnel.dev.wendy.dev:443','https://tunnel.dev.wendy.dev:50052',
+                         'https://tunnel.dev.wendy.dev:80','https://tunnel.dev.wendy.dev:65535',
+                         'https://user:pass@tunnel.dev.wendy.dev','https:///missing-host',
+                         'https://tunnel.dev.wendy.dev:','https://tunnel.dev.wendy.dev:bad',
+                         'https://tunnel.dev.wendy.dev/path','https://tunnel.dev.wendy.dev?',
+                         'https://tunnel.dev.wendy.dev#', 'https://tunnel.dev.wendy.dev\n']:
+            row['endpoint']=endpoint
+            with self.subTest(endpoint=endpoint),self.assertRaises((AssertionError,ValueError)):
+                c.presence_record(json.dumps(row).encode())
+
+    def test_historical_relay_absence_is_preserved_exactly_for_swift(self):
+        for row in OBSERVED['relayInfo']:
+            self.assertEqual(c.organization_result(row,allow_missing=True),
+                             dict(organizationPresent=False,organization=None))
+            with self.assertRaises(AssertionError):c.organization_result(row)
+        row=copy.deepcopy(self.row);row['organization']=None
+        self.assertEqual(c.organization_result(row,allow_missing=True),
+                         dict(organizationPresent=True,organization=None))
+        with self.assertRaises(AssertionError):c.info(self.result(row))
+        self.assertIsNone(c.info(self.result(row),self.row,cloud=True)['organization'])
+
+    def test_wrong_nonempty_tenant_and_malformed_cloud_organization_are_ordinary_failures(self):
+        for value in [False,'missing',[],{},dict(id=''),dict(id='other-tenant'),dict(id=123),
+                      dict(id=c.j.TENANT,name=False),dict(id=c.j.TENANT,unexpected=True)]:
+            row=copy.deepcopy(self.row);row['organization']=value
+            with self.assertRaises(AssertionError):c.info(self.result(row),self.row,cloud=True)
+        self.assertEqual(c.organization_result(self.row,allow_missing=True),
+                         dict(organizationPresent=True,organization=self.row['organization']))
 
 
 class FakeCall:

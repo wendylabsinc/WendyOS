@@ -48,9 +48,22 @@ enum DevCloudEnrollmentFixture {
             line: line
         ) { cli, _ in
             try await cli.sh(command) { result in
-                #expect(result.status.isSuccess)
-                #expect(result.stderr.isEmpty)
-                #expect(result.stdout.contains(marker))
+                if cloudInfo {
+                    // A marker must never turn a route, policy or cleanup failure known.
+                    try #require(result.status.isSuccess)
+                    try #require(result.stderr.isEmpty)
+                    try #require(result.stdout.contains(marker))
+                } else {
+                    #expect(result.status.isSuccess)
+                    #expect(result.stderr.isEmpty)
+                    #expect(result.stdout.contains(marker))
+                }
+            }
+            if cloudInfo {
+                let data = try Data(
+                    contentsOf: URL(fileURLWithPath: artifacts + "/dev-cloud-info.json")
+                )
+                try DevCloudInfoAssertions.check(data)
             }
         }
     }

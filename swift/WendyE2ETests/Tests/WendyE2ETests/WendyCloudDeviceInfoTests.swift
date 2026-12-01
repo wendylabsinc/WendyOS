@@ -13,6 +13,11 @@ struct `'wendy cloud device info'` {
      device ports while allowing TCP443. An unknown explicit asset fails.
      Normal signed retirement/reset is required; incomplete cleanup retains
      the exact recovery journal and private state.
+
+     Only missing organization on successful Cloud reads is a strict known
+     WDY-4407 assertion. Direct tenant, wrong Cloud tenant or malformed metadata,
+     policy, transport and cleanup remain ordinary requirements. Correct tenant
+     on both Cloud paths is an unexpected pass until that marker is removed.
      */
     @Test(.enabled(if: DevCloudEnrollmentFixture.cloudInfoEnabled))
     func `reads a freshly enrolled Agent through its discovered Cloud selector`() async throws {
