@@ -230,6 +230,13 @@ func osVersionWithBuild(osVersion string, build osBuild) string {
 	return osVersion + " (" + strings.Join(parts, ", ") + ")"
 }
 
+// prBuildLabel is the build label of the image built from pull request pr.
+// The Builder makes it from the number alone, so it does not depend on the
+// version the pull request's manifest lists the image under.
+func prBuildLabel(pr int) string {
+	return fmt.Sprintf("pr-%d", pr)
+}
+
 // checkRequestedOSBuild compares the build a device reports after an update
 // with the build that was asked for. want is empty when no particular build
 // was asked for, and nothing is checked. It returns a line to print, empty
@@ -510,9 +517,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			baseline := readOSUpdateBaseline(ctx, conn)
 			baseline.preVersion = preUpdateOSVersion
 			if prNumber > 0 {
-				// The PR manifest names its image by the label the image is
-				// stamped with ("pr-<N>").
-				baseline.wantBuild = targetVersion
+				baseline.wantBuild = prBuildLabel(prNumber)
 			}
 			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
 			baseline.recordCleared = recordCleared

@@ -2411,9 +2411,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		}
 		otaURL = u
 		if prNumber > 0 {
-			// The PR manifest names its image by the label the image is
-			// stamped with ("pr-<N>").
-			wantBuild = latestVer
+			wantBuild = prBuildLabel(prNumber)
 		}
 	}
 
