@@ -982,6 +982,12 @@ allocation or export private inputs while its `cloudMayExist` is true. Operator
 copies are removed independently of other cleanup. Local guard controls run with
 `python3 -BI Scripts/Fixtures/dev-cloud-enrollment/controls.py` from `swift/`.
 
+The paired fixture in `peer_lifecycle.py` consumes p18's owned QEMU disk receipts
+and private `peer_state.py` observations under `WENDY_E2E_DEV_PEERS=true`.
+It issues and retires each fresh peer separately; topology, connectivity and
+same-state Agent restart remain with the guest owner. Its credential-free controls
+run with `python3 -BI Scripts/Fixtures/dev-cloud-enrollment/peer_controls.py`.
+
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or
 `WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE`) alongside `--device-address`. The first
