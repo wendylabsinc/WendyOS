@@ -80,15 +80,21 @@ func TestManifestCollectorSteadyDNSAndReplacement(t *testing.T) {
 }
 
 func TestInvalidRemoteRecordIsSkippedNotFatal(t *testing.T) {
+	const rejectedServiceID = "camera.http"
 	now := time.Unix(1800000000, 0)
 	self := principalOf(t, p536)
 	manifest := func(principal, serviceID string) localmesh.Manifest {
 		return localmesh.Manifest{Device: principalOf(t, principal).UUID(), Revision: 1, Issued: now.UnixMilli(), Expires: now.Add(time.Minute).UnixMilli(),
 			Services: []localmesh.ManifestService{{Mesh: "default", AppID: "com.wendy.test", ServiceID: serviceID, Type: "_http._tcp", Instance: "Camera", Port: 18080}}}
 	}
-	view := localmesh.NodeSnapshot{Self: self, Devices: []localmesh.Manifest{manifest(p533, "http"), manifest(p534, "not a label"), manifest(p535, "http")}}
+	remote := manifest(p534, rejectedServiceID)
 	// Only the invalid record is dropped; its device's gateway offer is kept.
-	view.Devices[1].Services = append(view.Devices[1].Services, localmesh.ManifestService{Mesh: "default", AppID: GatewayAppID, ServiceID: GatewayServiceID})
+	remote.Services = append(remote.Services, localmesh.ManifestService{Mesh: "default", AppID: GatewayAppID, ServiceID: GatewayServiceID})
+	// The dotted ID passes manifest validation but is rejected by the catalog.
+	if err := localmesh.CheckManifestServices(remote.Services); err != nil {
+		t.Fatalf("remote fixture must pass manifest service validation: %v", err)
+	}
+	view := localmesh.NodeSnapshot{Self: self, Devices: []localmesh.Manifest{manifest(p533, "http"), remote, manifest(p535, "http")}}
 	catalog, err := NewManifestCatalog("default", self, func(string, string, uint16) error { return nil },
 		func([]localmesh.ManifestService) error { return nil }, func() localmesh.NodeSnapshot { return view })
 	if err != nil {
@@ -104,7 +110,7 @@ func TestInvalidRemoteRecordIsSkippedNotFatal(t *testing.T) {
 		t.Fatalf("projection = %v, %v; want both valid services", projected, err)
 	}
 	// The same record from this device is a local bug and still fails loudly.
-	view.Devices = append(view.Devices, manifest(p536, "not a label"))
+	view.Devices = append(view.Devices, manifest(p536, rejectedServiceID))
 	if _, err := ProjectDNS(catalog.Snapshot(now), "com.wendy.browser", all, testVIPs(t), now); err == nil {
 		t.Fatal("invalid own publication was hidden")
 	}
