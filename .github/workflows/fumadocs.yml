@@ -105,7 +105,8 @@ jobs:
       - name: Set up Go for CLI reference generation
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: linux-fixtures
+          # Its own cache: this job runs npm tooling before the save.
+          cache-name: docs
 
       - name: Install CLI reference build dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libusb-1.0-0-dev pkg-config
