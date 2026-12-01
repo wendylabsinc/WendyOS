@@ -53,3 +53,5 @@ When you need to run the local macOS app-backed agent for testing:
   ```
 
 - Do this before committing.
+
+For E2E defects and missing fixtures, follow the [known-defect convention](WendyE2ETests/README.md#known-defects).

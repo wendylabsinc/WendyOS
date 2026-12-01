@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -82,15 +83,88 @@ struct `'wendy device camera view'` {
     func `streams camera video`() async throws {}
 
     /**
-     `--stdout` writes the encoded video stream to stdout and keeps diagnostics
-     on stderr for safe piping.
+     A ROS Image publisher appears in the device camera list. Selecting its numeric
+     ID streams changing pixels. After cancellation the same camera can be reopened
+     by stable ID to see a later exposure. Removing the publisher restores the
+     camera list while the independent ROS peer continues exchanging heartbeats.
      */
     @Test(
-        .disabled(
-            "WDY-1952: encoded stdout routing needs seeded frames and bounded stream process control."
+        .enabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_PERCEPTION"] == "true"
+                && ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_DEVICE_BUS"] == "true"
         )
     )
-    func `writes encoded video to stdout when requested`() async throws {}
+    func `reopens a live ROS camera and observes its removal`() async throws {
+        let fixture = ROS2Fixture(deviceBus: true)
+        let app = fixture.app
+        let helper = "python3 -BI \"$WENDY_E2E_CLI_REPO_DIR/swift/Scripts/ROS2Perception/journey.py\" " + app
+        let camera = CLIAndAgentScenario(
+            before: { cli, agent in
+                try await fixture.prepare(cli, agent: agent)
+                try await cli.sh("\(helper) configure-camera")
+            },
+            after: { cli, _ in
+                var errors: [String] = []
+                do { try await fixture.cleanUp(cli) } catch { errors.append("\(error)") }
+                do { try await cli.sh("\(helper) restore") } catch { errors.append("\(error)") }
+                do {
+                    let directory = try #require(cli.recorder?.testDirectoryPath)
+                    let export = LocalCLIAssertions.quote(directory + "/perception")
+                    try await cli.sh(
+                        "if test -d \(app)/perception; then test ! -e \(export) && cp -R \(app)/perception \(export); fi"
+                    )
+                } catch { errors.append("\(error)") }
+                try #require(errors.isEmpty, "\(errors)")
+            }
+        )
+        try await camera.run(authenticated: false) { cli, _ in
+            try await fixture.deployApp(cli)
+            try await cli.sh("\(helper) start-peer")
+            try await cli.sh("\(helper) watch-camera")
+            try await fixture.remove(cli)
+            try await cli.sh("\(helper) camera-departed")
+        }
+    }
+
+    /**
+     An encoded viewer of the selected camera receives the known input while a raw
+     reader joins, cancels and rejoins. Cancelling the last reader releases the device.
+     */
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_V4L2_OWNER"] != nil))
+    func `writes encoded video to stdout when requested`() async throws {
+        let idle: CLIAndAgentScenario.Hook = { cli, agent in
+            try #require(cli.machine.isLocal && agent.machine.isLocal && cli.machine.os == .linux)
+            try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
+            try await cli.sh(#"python3 -BI "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/v4l2/observe-capture.py" idle"#)
+        }
+        struct Receipt: Decodable {
+            let agent: Int
+            let phases: [String: Phase]
+            struct Phase: Decodable {
+                let decoded: [String: [Double]]
+                let raw: [String: String]?
+            }
+        }
+        let capture = CLIAndAgentScenario(before: idle, after: idle)
+        try await capture.run(authenticated: false) { cli, _ in
+            try await cli.sh(#"python3 -BI "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/v4l2/observe-capture.py" capture"#) { result in
+                try result.requireSuccess()
+                let receipt = try JSONDecoder().decode(Receipt.self, from: Data(result.stdout.utf8))
+                try #require(receipt.agent > 0)
+                try #require(Set(receipt.phases.keys) == ["0", "1", "2", "3"])
+                for (index, phase) in receipt.phases {
+                    try #require(Set(phase.decoded.keys) == ["0", "1"])
+                    #expect(phase.decoded.values.allSatisfy { $0.count == 4 })
+                    if index == "1" || index == "3" {
+                        let raw = try #require(phase.raw)
+                        #expect(Set(raw.keys) == ["0", "1"] && Set(raw.values).count == 2)
+                    } else {
+                        #expect(phase.raw == nil)
+                    }
+                }
+            }
+        }
+    }
 
     /**
      Invalid camera ids, dimensions, or frame rates fail before a remote camera
