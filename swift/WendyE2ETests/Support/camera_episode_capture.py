@@ -19,7 +19,7 @@ from episode_download import load, require
 
 PACKET = Path("/home/ai.guest/e2e-camera-qualify-20261130")
 FEED = [sys.executable, "-BI", str(PACKET / "v4l2-feed.py")]
-PINS = {"packet.sha256": "afefbf46ba0fc82e60d78992270aaaef5b9ccea38b608f73c4b6bd6fa6c74e85",
+PINS = {"packet.sha256": "60fe71db8139016fe6eba1623d903ae5b41b81f4c30487ca4e597af51c7ce1c9",
         "v4l2-feed.py": "df9dcceb32408b91e2c097a58b70ae2b0b807e6067eea60900c787dfb198a74c",
         "observe-capture.py": "17eb96e1eeb163170e83acc6fbed9680bfd67543177554391137da334f026d88",
         "pixels.py": PIXELS_SHA256}
