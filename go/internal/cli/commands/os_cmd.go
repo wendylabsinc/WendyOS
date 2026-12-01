@@ -257,6 +257,29 @@ func checkRequestedOSBuild(want string, running osBuild) (string, error) {
 	}
 }
 
+// reportRunningOSBuild asks the agent the device runs now for its OS build and
+// judges it against want with checkRequestedOSBuild, printing the line that
+// returns. An agent that cannot be asked counts as one that reports no build.
+func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection, want string) error {
+	if want == "" {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var running osBuild
+	if conn, err := dialOSUpdateAgent(callCtx, prior); err == nil {
+		if ver, err := conn.AgentService.GetAgentVersion(callCtx, &agentpb.GetAgentVersionRequest{}); err == nil {
+			running = osBuildOf(ver)
+		}
+		conn.Close()
+	}
+	note, err := checkRequestedOSBuild(want, running)
+	if note != "" {
+		fmt.Println(note)
+	}
+	return err
+}
+
 // osUpdateShouldSkipAlreadyCurrent reports whether `os update`'s auto-detect
 // path should treat the device as already up to date and skip flashing. It
 // never short-circuits for --pr requests (prNumber > 0): a PR's resolved
@@ -831,7 +854,8 @@ type osUpdateBaseline struct {
 	// The build label of the image a --pr update asked for ("pr-343"). A PR
 	// image has the version of the release it is based on, so only the build
 	// the device reports afterwards shows that it runs. Empty for any other
-	// update: nothing is checked.
+	// update: nothing is checked. `device update` leaves it empty too and
+	// checks the build itself, after a --binary agent is put back.
 	wantBuild string
 }
 

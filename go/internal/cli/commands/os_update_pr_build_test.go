@@ -2,10 +2,14 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -213,5 +217,68 @@ func TestPRUpdateExpectsTheBuildNamedAfterThePullRequest(t *testing.T) {
 				t.Fatalf("output must confirm build pr-4461 and report no other:\n%s", out)
 			}
 		})
+	}
+}
+
+// The updated image runs its own agent, so the --binary agent is put back
+// whatever build the device reports, and the build is judged after that.
+func TestDeviceUpdatePutsTheBinaryBackBeforeJudgingThePRBuild(t *testing.T) {
+	const other = "nightly-20261121T165425"
+	const mismatch = "The device is not running build pr-4460: it reports build " + other + "."
+	for _, tc := range []struct {
+		name string
+		// The build the image is stamped with, and whether only the --binary
+		// agent reports it.
+		image            string
+		imageAgentSilent bool
+	}{
+		{"device runs another build", other, false},
+		{"only the binary reports the other build", other, true},
+		{"only the binary reports the requested build", "pr-4460", true},
+		{"requested build is running", "pr-4460", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			servePRManifest(t, 4460, "")
+			binary := filepath.Join(t.TempDir(), "wendy-agent")
+			if err := os.WriteFile(binary, []byte("dev agent"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256([]byte("dev agent"))
+			sha := hex.EncodeToString(sum[:])
+			device := &prImageDevice{image: tc.image, imageAgentSilent: tc.imageAgentSilent}
+
+			out, err := runPRUpdate(t, device, newDeviceUpdateCmd, "--binary", binary, "--pr", "4460", "--yes")
+			// Once before the OS update and once onto the updated image.
+			if !device.updated || len(device.uploads) != 2 || device.agent != sha {
+				t.Fatalf("updated = %v, uploads = %v, running agent = %q, want the --binary agent %s uploaded twice and running (error %v)\n%s",
+					device.updated, device.uploads, device.agent, sha, err, out)
+			}
+			if strings.Contains(out, "Could not confirm") {
+				t.Errorf("the --binary agent reports the build, so it must be judged:\n%s", out)
+			}
+			if tc.image == "pr-4460" {
+				if err != nil || strings.Contains(out, "is not running build") {
+					t.Fatalf("error = %v, want the requested build accepted\n%s", err, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "not running the requested OS build") {
+				t.Fatalf("error = %v, want the other build to fail the update\n%s", err, out)
+			}
+			if at := strings.Index(out, mismatch); at < strings.Index(out, "Dev agent re-applied") {
+				t.Errorf("want %q after the re-apply:\n%s", mismatch, out)
+			}
+		})
+	}
+}
+
+// Nothing is put back without --binary, and another build still fails the update.
+func TestDeviceUpdateFailsWhenThePRImageIsAnotherBuild(t *testing.T) {
+	servePRManifest(t, 4460, "")
+	device := &prImageDevice{image: "nightly-20261121T165425"}
+	out, err := runPRUpdate(t, device, newDeviceUpdateCmd, "--pr", "4460", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "not running the requested OS build") || len(device.uploads) != 0 ||
+		!strings.Contains(out, "The device is not running build pr-4460: it reports build nightly-20261121T165425.") {
+		t.Fatalf("error = %v, uploads = %v, want the other build to fail the update\n%s", err, device.uploads, out)
 	}
 }

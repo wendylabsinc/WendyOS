@@ -2238,6 +2238,10 @@ type osUpdateOutcome struct {
 	// It is only ever set on the LAN path; the cloud path returns without
 	// waiting for the reboot, so the caller cannot re-apply inline there.
 	online bool
+	// wantBuild is the build label of the --pr image that was installed
+	// ("pr-343"). The caller checks it once the agent that stays on the device
+	// is running. Empty when there is no build to check.
+	wantBuild string
 }
 
 // maybeCheckOSUpdate runs the OS-update step for `device update` after the
@@ -2303,7 +2307,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	preUpdateOSVersion := preUpdateVersion.GetOsVersion()
 
 	var otaURL string
-	// The build label of a --pr image, checked once the device is back.
+	// The build label of a --pr image, for the caller to check.
 	var wantBuild string
 	if artifactURLOverride != "" {
 		// Explicit artifact: apply it as-is, no manifest lookup or version
@@ -2424,7 +2428,6 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	}
 	baseline := readOSUpdateBaseline(ctx, conn)
 	baseline.preVersion = preUpdateOSVersion
-	baseline.wantBuild = wantBuild
 	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
 	baseline.recordCleared = recordCleared
 	if err != nil {
@@ -2442,7 +2445,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
 		return osUpdateOutcome{applied: true, online: true}, err
 	}
-	return osUpdateOutcome{applied: true, online: true}, nil
+	return osUpdateOutcome{applied: true, online: true, wantBuild: wantBuild}, nil
 }
 
 // ensureDeviceWiFiForOSUpdate passively checks the device's WiFi before the
@@ -2841,7 +2844,10 @@ func newDeviceUpdateCmd() *cobra.Command {
 							"so the re-apply could not be verified — it may still be the OS image's bundled agent.", reapplied.Version)))
 				}
 			}
-			return nil
+			// The build of a --pr image is checked last, by the agent that stays
+			// on the device: another build must not stop the re-apply above, and
+			// the --binary agent may report a build the image's own agent cannot.
+			return reportRunningOSBuild(ctx, conn, outcome.wantBuild)
 		},
 	}
 
