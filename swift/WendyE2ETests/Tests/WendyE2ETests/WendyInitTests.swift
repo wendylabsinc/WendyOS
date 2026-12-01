@@ -358,8 +358,7 @@ struct `'wendy init'` {
 
     /**
      **CURRENT OBSERVED FAILURE:** Manual initialization ignores `--git-init yes`
-     and succeeds without creating `.git`. This spec is disabled by default.
-     Set `WENDY_E2E_KNOWN_INIT_DEFECTS=1` to replay the retained failing assertion.
+     and succeeds without creating `.git`.
 
      Required behavior:
      The `--git-init` choice controls repository creation. Skipping git leaves
@@ -368,23 +367,28 @@ struct `'wendy init'` {
 
      Tracked by [WDY-1936 — CLI: 'wendy init --git-init' is ignored by the non-template scaffold](https://linear.app/wendylabsinc/issue/WDY-1936/cli-wendy-init-git-init-is-ignored-by-the-non-template-scaffold).
      */
-    @Test(
-        .disabled(
-            if: !FirstAppFixture.knownDefectsEnabled,
-            "[WDY-1936 — CLI: 'wendy init --git-init' is ignored by the non-template scaffold](https://linear.app/wendylabsinc/issue/WDY-1936/cli-wendy-init-git-init-is-ignored-by-the-non-template-scaffold). Replay with WENDY_E2E_KNOWN_INIT_DEFECTS=1."
-        )
-    )
+    @Test
     func `initializes git only when requested`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
             let args = FirstAppFixture.manual.dropLast(2) + ["--git-init", "yes"]
             _ = try await FirstAppFixture.run(cli, Array(args))
-            try await cli.sh(
-                posix: "test -d .git && git rev-parse --is-inside-work-tree",
-                power:
-                    "if (-not (Test-Path '.git' -PathType Container)) { throw 'git repository missing' }; git rev-parse --is-inside-work-tree"
-            ) { result in
-                #expect(result.status.isSuccess)
-                #expect(result.normalizedStdout == "true\n")
+            let probe = try await FirstAppFixture.python(
+                cli,
+                "from pathlib import Path; print(Path('.git').is_dir())"
+            )
+            try probe.requireSuccess()
+            withKnownIssue(
+                "[WDY-1936 — CLI: 'wendy init --git-init' is ignored by the non-template scaffold](https://linear.app/wendylabsinc/issue/WDY-1936/cli-wendy-init-git-init-is-ignored-by-the-non-template-scaffold)"
+            ) {
+                #expect(
+                    probe.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines) == "True"
+                )
+            }
+            if probe.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines) == "True" {
+                try await cli.sh("git rev-parse --is-inside-work-tree") { result in
+                    try result.requireSuccess()
+                    #expect(result.normalizedStdout == "true\n")
+                }
             }
             try await FirstAppFixture.validate(cli)
         }
@@ -392,24 +396,22 @@ struct `'wendy init'` {
 
     /**
      **CURRENT OBSERVED FAILURE:** Initialization with `--json` succeeds with
-     empty stdout and emits no JSON creation summary. This spec is disabled by
-     default. Set `WENDY_E2E_KNOWN_INIT_DEFECTS=1` to replay the retained failing
-     assertion.
+     empty stdout and emits no JSON creation summary.
 
      Required behavior:
      With `--json`, emits one JSON object containing the app id, target,
      language, enabled entitlements, and written file paths. Human guidance
      stays out of stdout JSON.
      */
-    @Test(
-        .disabled(
-            if: !FirstAppFixture.knownDefectsEnabled,
-            "DEFECT: init --json emits no creation summary. Replay with WENDY_E2E_KNOWN_INIT_DEFECTS=1."
-        )
-    )
+    @Test
     func `prints JSON project creation summary for automation`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
             let result = try await FirstAppFixture.run(cli, FirstAppFixture.manual + ["--json"])
+            try await FirstAppFixture.validate(cli)
+            withKnownIssue("wendy init --json emits no creation summary") {
+                #expect(!result.stdout.isEmpty)
+            }
+            guard !result.stdout.isEmpty else { return }
             let summary = try FirstAppFixture.object(result.stdout)
             #expect(summary["appId"] as? String == "first-app")
             #expect(summary["target"] as? String == "wendyos")
@@ -422,7 +424,6 @@ struct `'wendy init'` {
             )
             let entitlements = try #require(summary["entitlements"] as? [[String: Any]])
             #expect(entitlements.contains { $0["type"] as? String == "network" })
-            try await FirstAppFixture.validate(cli)
         }
     }
 }
@@ -742,8 +743,6 @@ extension `'wendy init'` {
     /**
      **CURRENT OBSERVED FAILURE:** Manual Swift initialization overwrites an
      existing `Sources/first-app/main.swift` when `Package.swift` is absent.
-     This spec is disabled by default. Set `WENDY_E2E_KNOWN_INIT_DEFECTS=1` to
-     replay the retained failing assertion.
 
      Required behavior:
      An existing Swift source file belongs to the developer even when no package
@@ -752,12 +751,7 @@ extension `'wendy init'` {
 
      Tracked by [WDY-4296 — wendy init overwrites existing Swift source when Package.swift is missing](https://linear.app/wendylabsinc/issue/WDY-4296/wendy-init-overwrites-existing-swift-source-when-packageswift-is).
      */
-    @Test(
-        .disabled(
-            if: !FirstAppFixture.knownDefectsEnabled,
-            "DATA LOSS: [WDY-4296 — wendy init overwrites existing Swift source when Package.swift is missing](https://linear.app/wendylabsinc/issue/WDY-4296/wendy-init-overwrites-existing-swift-source-when-packageswift-is). Replay with WENDY_E2E_KNOWN_INIT_DEFECTS=1."
-        )
-    )
+    @Test
     func `preserves existing Swift sources when adding a package`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
             let setup = try await FirstAppFixture.python(
@@ -777,7 +771,14 @@ extension `'wendy init'` {
                 cli,
                 path: "Sources/first-app/main.swift"
             )
-            #expect(source == "// valuable source\n")
+            try #require(
+                source == "// valuable source\n" || source == "print(\"Hello from first-app!\")\n"
+            )
+            withKnownIssue(
+                "[WDY-4296 — wendy init overwrites existing Swift source when Package.swift is missing](https://linear.app/wendylabsinc/issue/WDY-4296/wendy-init-overwrites-existing-swift-source-when-packageswift-is)"
+            ) {
+                #expect(source == "// valuable source\n")
+            }
             try await FirstAppFixture.validate(cli)
         }
     }
@@ -785,19 +786,13 @@ extension `'wendy init'` {
     /**
      **CURRENT OBSERVED FAILURE:** With `Package.swift` already present, manual
      Swift initialization succeeds but leaves the missing source entry point
-     absent. This spec is disabled by default. Set
-     `WENDY_E2E_KNOWN_INIT_DEFECTS=1` to replay the retained failing assertion.
+     absent.
 
      Required behavior:
      When the generated package already exists but its source was never written,
      initialization supplies the missing entry point and preserves the package.
      */
-    @Test(
-        .disabled(
-            if: !FirstAppFixture.knownDefectsEnabled,
-            "DEFECT: manual Swift init skips the missing source when Package.swift exists. Replay with WENDY_E2E_KNOWN_INIT_DEFECTS=1."
-        )
-    )
+    @Test
     func `completes a partial Swift scaffold without rewriting its package`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
             let package = """
@@ -820,7 +815,12 @@ extension `'wendy init'` {
                 """
             )
             try source.requireSuccess()
-            #expect(source.normalizedStdout == "print(\"Hello from first-app!\")\n")
+            withKnownIssue("Manual Swift init skips the missing source when Package.swift exists") {
+                #expect(source.normalizedStdout != "MISSING_SOURCE")
+            }
+            if source.normalizedStdout != "MISSING_SOURCE" {
+                #expect(source.normalizedStdout == "print(\"Hello from first-app!\")\n")
+            }
         }
     }
 }

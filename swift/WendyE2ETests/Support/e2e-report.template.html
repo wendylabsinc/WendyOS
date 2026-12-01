@@ -503,6 +503,8 @@
       vertical-align: 1px;
     }
 
+    .badge.known-issue { color: var(--text); border-style: dashed; }
+
     .badge.pass {
       color: var(--green);
       background: var(--green-bg);
@@ -1424,6 +1426,7 @@
         <span class="filter-label" id="outcome-label">Filter by outcome:</span>
         <div class="filter-options" title="Command-click or Ctrl-click to select multiple filters">
           <button class="filter-button" type="button" data-filter="all" aria-pressed="true">All</button>
+          <button class="filter-button" type="button" data-filter="known-issue" aria-pressed="false">Known issue</button>
           <button class="filter-button" type="button" data-filter="pass" aria-pressed="false">Passed</button>
           <button class="filter-button" type="button" data-filter="flaked" aria-pressed="false">Flaked</button>
           <button class="filter-button" type="button" data-filter="fail" aria-pressed="false">Failed</button>

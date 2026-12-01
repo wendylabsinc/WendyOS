@@ -90,7 +90,8 @@ struct AggregateCoverageAttempt {
                         )
                         natives.append(native)
                         if record["status"] as? String == "collected",
-                            record["testExitStatus"] as? Int == 0
+                            record["testExitStatus"] as? Int == 0,
+                            record["passingOnlyEligible"] as? Bool != false
                         {
                             passing.append(native)
                         }
@@ -248,8 +249,12 @@ func aggregateGoCoverage(
                         destination: destination
                     )
                     for attempt in captured
-                    where attempt.passingNatives.count != attempt.natives.count
-                        && (attempt.result["errors"] as? [String])?.isEmpty == true
+                    where (attempt.result["errors"] as? [String])?.isEmpty == true
+                        && (attempt.result["tests"] as? [[String: Any]])?.contains(where: {
+                            $0["nativeValidated"] as? Bool == true
+                                && ($0["status"] as? String != "collected"
+                                    || $0["testExitStatus"] as? Int != 0)
+                        }) == true
                     {
                         errors.append(
                             "Coverage interval without a passing exit: "

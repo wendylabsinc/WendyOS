@@ -205,14 +205,8 @@ struct `'wendy project optimize'` {
     /// `--fix --json` must emit one parseable JSON report of the residual findings,
     /// with applied-fix commentary kept off stdout. Safe edits still obey the
     /// filesystem guarantees. Known defect: applied-fix lines currently precede
-    /// JSON on stdout. Disabled by default; replay the full expected behavior with
-    /// `WENDY_E2E_KNOWN_OPTIMIZE_DEFECTS=1`.
-    @Test(
-        .disabled(
-            if: !OptimizeFixture.knownDefectsEnabled,
-            "DEFECT: --fix --json mixes applied-fix text into stdout. Replay with WENDY_E2E_KNOWN_OPTIMIZE_DEFECTS=1."
-        )
-    )
+    /// JSON on stdout.
+    @Test
     func `emits a machine readable residual report when applying fixes`() async throws {
         try await scenario.run(authenticated: false) { cli, _ in
             try await OptimizeFixture.prepare(cli)
@@ -220,7 +214,23 @@ struct `'wendy project optimize'` {
             let result = try await OptimizeFixture.run(cli, ["--fix", "--json"], exit: 1)
             try await OptimizeFixture.onlySafeEdits(cli, before: before)
             try await LocalCLIAssertions.unchanged(cli, project: false)
-            let report = try await OptimizeFixture.report(cli, result.stdout)
+            // Validate the entire residual report even when the CLI prefixes it with applied edits.
+            let lines = result.stdout.split(separator: "\n", omittingEmptySubsequences: false)
+            let jsonStart = try #require(
+                lines.firstIndex { $0.trimmingCharacters(in: .whitespaces).hasPrefix("{") }
+            )
+            for line in lines[..<jsonStart] {
+                #expect(line.contains("Dockerfile — ") || line.contains(".dockerignore — "))
+            }
+            let report = try await OptimizeFixture.report(
+                cli,
+                lines[jsonStart...].joined(separator: "\n")
+            )
+            withKnownIssue(
+                "wendy project optimize --fix --json prefixes its report with applied-fix text"
+            ) {
+                #expect(jsonStart == 0)
+            }
             #expect(report.findings == OptimizeFixture.residualFindings)
         }
     }
@@ -228,28 +238,33 @@ struct `'wendy project optimize'` {
     /// A directory without a project is an execution error (documented exit 2),
     /// rather than a successful clean optimization report. It must remain empty.
     /// Known defect: the command currently exits 0 with empty targets/findings.
-    /// Disabled by default; replay with `WENDY_E2E_KNOWN_OPTIMIZE_DEFECTS=1`.
-    @Test(
-        .disabled(
-            if: !OptimizeFixture.knownDefectsEnabled,
-            "DEFECT: no project returns success instead of documented exit 2. Replay with WENDY_E2E_KNOWN_OPTIMIZE_DEFECTS=1."
-        )
-    )
+    @Test
     func `fails with execution error when no project exists`() async throws {
         try await scenario.run(authenticated: false) { cli, _ in
             let before = try await FirstAppFixture.snapshot(cli)
-            let result = try await OptimizeFixture.run(cli, ["--json"], exit: 2)
-            #expect(result.stdout == "")
-            #expect(!result.stderr.isEmpty)
+            let result = try await OptimizeFixture.run(cli, ["--json"], exit: nil)
+            let code = try await LocalCLIAssertions.read(cli, path: "../optimizer-exit")
+            if code == "0" {
+                let report = try FirstAppFixture.object(result.stdout)
+                #expect((report["targets"] as? [String]) == [])
+                #expect(report["findings"] is NSNull)
+                #expect(result.stderr.isEmpty)
+            } else {
+                try #require(code == "2")
+                #expect(result.stdout.isEmpty)
+                #expect(!result.stderr.isEmpty)
+            }
+            withKnownIssue(
+                "wendy project optimize exits successfully outside a project instead of reporting execution error 2"
+            ) {
+                #expect(code == "2")
+            }
             #expect(try await FirstAppFixture.snapshot(cli) == before)
         }
     }
 }
 
 private enum OptimizeFixture {
-    static let knownDefectsEnabled =
-        ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_OPTIMIZE_DEFECTS"] == "1"
-
     static let dockerfile = "FROM swift:6.0\nRUN swift build\nCMD [\"/app/server\"]\n"
     static let fixedDockerfile =
         "FROM swift:6.0\nRUN --mount=type=cache,target=/root/.swiftpm swift build -c release\nCMD [\"/app/server\"]\n"
@@ -389,7 +404,7 @@ private enum OptimizeFixture {
     static func run(
         _ cli: WendyE2ESession,
         _ flags: [String],
-        exit: Int
+        exit: Int?
     ) async throws -> WendyE2EShellResult {
         let home = try #require(cli.env["HOME"])
         try #require(cli.workingDirectory == home + "/work", "Requires the per-test sandbox")
@@ -413,11 +428,14 @@ private enum OptimizeFixture {
             """
         let result = try await FirstAppFixture.python(cli, script, arguments: flags)
         let code = try await LocalCLIAssertions.read(cli, path: "../optimizer-exit")
-        #expect(
-            code == String(exit),
-            "\(flags): expected exit \(exit), got \(code); \(result.stderr)"
-        )
-        #expect(result.status.isSuccess == (exit == 0))
+        let actual = try #require(Int(code))
+        if let exit {
+            #expect(
+                actual == exit,
+                "\(flags): expected exit \(exit), got \(code); \(result.stderr)"
+            )
+        }
+        #expect(result.status.isSuccess == (actual == 0))
         #expect(!result.stdout.contains("\u{1B}"))
         #expect(!result.stderr.contains("\u{1B}"))
         return result
