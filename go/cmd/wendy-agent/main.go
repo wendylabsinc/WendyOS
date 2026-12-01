@@ -1895,7 +1895,11 @@ func main() {
 		startBLEPeripheral(certPEM, chainPEM, keyPEM)
 		if agentServer != nil {
 			logger.Info("Device provisioned — shutting down plaintext gRPC port", zap.String("port", agentPort))
-			go agentServer.GracefulStop()
+			// The enrollment RPC that ran this callback is still in flight on
+			// this server and answers as soon as the callback returns, well
+			// inside the drain. Streams opened before enrollment are then
+			// cancelled rather than left running without authentication.
+			go stopGRPCServer(agentServer, grpcDrainTimeout)
 		}
 		if runtime.GOOS == "linux" && ctrdErr == nil {
 			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
