@@ -22,7 +22,9 @@ class DependencyGatesTests(unittest.TestCase):
         self.assertNotIn("push", parent["on"])
         self.assertEqual(release["jobs"]["validate-go"]["uses"],
                          "./.github/workflows/go-tests.yml")
-        self.assertNotIn("if", release["jobs"]["validate-go"])
+        # Skipped only when a stable release reuses a passed push build.
+        self.assertEqual(release["jobs"]["validate-go"]["if"],
+                         "${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}")
         self.assertNotIn("continue-on-error", release["jobs"]["validate-go"])
         self.assertIn("validate-go", release["jobs"]["pre-release-checks"]["needs"])
         routes = {
