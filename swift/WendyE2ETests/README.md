@@ -1069,6 +1069,14 @@ It issues and retires each fresh peer separately; topology, connectivity and
 same-state Agent restart remain with the guest owner. Its credential-free controls
 run with `python3 -BI Scripts/Fixtures/dev-cloud-enrollment/peer_controls.py`.
 
+The issued Wendy Net test uses `WENDY_E2E_ISSUED_MESH=true` after both
+enrolled Linux peers have booted on their private Ethernet segment. The
+operator discovers both peers, reaches the example publisher through its
+advertised port, and verifies withdrawal and peer survival after stopping it.
+Each guest supplies its own boot, Agent and publisher task observations.
+Only the outer operator CLI participates in the standard native coverage
+journal for this test. Use `--coverage --no-managed-agent` on the local runner.
+
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or
 `WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE`) alongside `--device-address`. The first
