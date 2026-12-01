@@ -1372,6 +1372,7 @@ func main(){marker,err:=os.ReadFile("/marker");if err!=nil{panic(err)};if len(os
         build_env["GOCACHE"] = str(Path(__file__).resolve().parents[3] / "Build/auth-modes-go-cache")
         subprocess.run(["go", "build", "-trimpath", "-o", str(project / "app"), str(source)],
                        env=build_env, check=True, timeout=60, capture_output=True)
+        (project / "app").chmod(0o755)
         (project / "Dockerfile").write_text('FROM scratch\nCOPY app /app\nCOPY marker /marker\nENTRYPOINT ["/app"]\n')
         def inspect_image(app_name, version, marker):
             image = json.loads(backend("containers", "info", app_name))["Image"]
