@@ -306,7 +306,7 @@ func (c *Camera) read(ctx context.Context, dev Device) (uint64, error) {
 func noFramesError(st Stats) error {
 	if st.Rejected > 0 {
 		return fmt.Errorf("no valid thermal frame in %s: %d bytes received, %d blocks failed validation "+
-			"(the picture must be neutral grey; a camera in another picture mode is not supported yet)",
+			"(block boundaries must be unambiguous and the picture must be neutral grey; a camera in another picture mode is not supported yet)",
 			noFrameTimeout, st.Bytes, st.Rejected)
 	}
 	return fmt.Errorf("no thermal frame in %s: %d bytes received and none of them formed a frame", noFrameTimeout, st.Bytes)
