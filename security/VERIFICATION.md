@@ -86,16 +86,21 @@ Each prints `CMS Verification successful`.
 
 Then check who signed. Every Wendy repository's signatures chain to the same
 CAs, so a valid chain alone does not show that this repository's release
-build made the signature. The signing certificate's name must be
-`wendyos-build` for the ML-DSA signature and `wendyos-build-ec` for the ECDSA
-one:
+build made the signature. Check the signing certificate's URI name, which the
+signing service sets (its CN is not a reliable name). Accept exactly these
+values and nothing else:
 
-    openssl x509 -in mldsa-signer.pem -noout -subject   # subject=CN=wendyos-build
-    openssl x509 -in ecdsa-signer.pem -noout -subject   # subject=CN=wendyos-build-ec
+- ML-DSA signature: `URI:spiffe://wendy.sh/tenant/00000000-0000-0000-0000-000000000000/signer/wendyos-build`
+- ECDSA signature: `URI:spiffe://wendy.sh/tenant/00000000-0000-0000-0000-000000000000/signer/wendyos-build-ec`
+
+Print them with:
+
+    openssl x509 -in mldsa-signer.pem -noout -ext subjectAltName
+    openssl x509 -in ecdsa-signer.pem -noout -ext subjectAltName
 
 Signing certificates are valid for 30 days. Each signature embeds a timestamp
 of when it was made, but `openssl cms` does not check it. `-no_check_time`
 turns off the validity-date check for every certificate in the chain, so an
 expired signing certificate is still accepted. What still protects you is the
-chain to the CA certificate you downloaded and the signer name check above.
+chain to the CA certificate you downloaded and the signer URI check above.
 These commands check neither expiry nor revocation.
