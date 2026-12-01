@@ -247,7 +247,7 @@ func TestApplyGPU_NonJetsonDoesNotAddRenderGID(t *testing.T) {
 	}
 }
 
-// installFakeVCIO points vcioDevicePath at a temp file, makes statMajor report
+// installFakeVCIO points vcioDevicePath at a temp file, makes statGlobNode report
 // the given major for it, and reports the host as a Raspberry Pi — so the
 // vcio branch of applyGPU can be exercised without a real /dev/vcio (which only
 // exists on a Pi and whose major needs root/mknod to fake). Restored on cleanup.
@@ -259,21 +259,21 @@ func installFakeVCIO(t *testing.T, major int64) string {
 	}
 
 	origPath := vcioDevicePath
-	origStat := statMajor
+	origStat := statGlobNode
 	origBoard := boardDetect
 	t.Cleanup(func() {
 		vcioDevicePath = origPath
-		statMajor = origStat
+		statGlobNode = origStat
 		boardDetect = origBoard
 	})
 
 	vcioDevicePath = p
 	withHostGPUs(t, gpudiscovery.Device{Path: "/dev/dri/renderD128", Vendor: "broadcom", Driver: "v3d"})
-	statMajor = func(q string) (int64, error) {
+	statGlobNode = func(q string) (int64, int64, error) {
 		if q == p {
-			return major, nil
+			return major, 0, nil
 		}
-		return 0, os.ErrNotExist
+		return 0, 0, os.ErrNotExist
 	}
 	boardDetect = func() board.Info { return board.Info{Kind: board.RaspberryPi} }
 	return p
@@ -1664,7 +1664,7 @@ func TestApplyPersist_DotDotInDestination(t *testing.T) {
 // --- Camera CSI/libcamera extra majors ---
 
 // installFakeCameraGlobs redirects cameraExtraGlobs into a tempdir populated
-// with fake device files. statMajor is overridden to return canned majors
+// with fake device files. statGlobNode is overridden to return canned majors
 // keyed off the file basename. boardDetect is overridden to return Generic.
 // Returns the chosen majors so tests can assert on them.
 func installFakeCameraGlobs(t *testing.T, files map[string]int64) {
@@ -1698,12 +1698,12 @@ func installFakeCameraGlobs(t *testing.T, files map[string]int64) {
 
 	origCamera := cameraExtraGlobs
 	origJetson := jetsonExtraGlobs
-	origStat := statMajor
+	origStat := statGlobNode
 	origBoard := boardDetect
 	t.Cleanup(func() {
 		cameraExtraGlobs = origCamera
 		jetsonExtraGlobs = origJetson
-		statMajor = origStat
+		statGlobNode = origStat
 		boardDetect = origBoard
 	})
 
@@ -1716,11 +1716,11 @@ func installFakeCameraGlobs(t *testing.T, files map[string]int64) {
 		filepath.Join(dir, "nvhost-*"),
 		filepath.Join(dir, "nvmap"),
 	}
-	statMajor = func(p string) (int64, error) {
+	statGlobNode = func(p string) (int64, int64, error) {
 		if m, ok := majorsByPath[p]; ok {
-			return m, nil
+			return m, 0, nil
 		}
-		return 0, os.ErrNotExist
+		return 0, 0, os.ErrNotExist
 	}
 }
 
@@ -1873,7 +1873,7 @@ func TestApplyCamera_NonJetsonOmitsNvhost(t *testing.T) {
 }
 
 // installFakeDriGlobs redirects driGlobs at a tempdir of fake /dev/dri nodes and
-// stubs statMajor to report their majors, mirroring installFakeCameraGlobs.
+// stubs statGlobNode to report their majors, mirroring installFakeCameraGlobs.
 func installFakeDriGlobs(t *testing.T, files map[string]int64) {
 	t.Helper()
 	dir := t.TempDir()
@@ -1886,17 +1886,17 @@ func installFakeDriGlobs(t *testing.T, files map[string]int64) {
 		majorsByPath[p] = major
 	}
 	origGlobs := driGlobs
-	origStat := statMajor
+	origStat := statGlobNode
 	t.Cleanup(func() {
 		driGlobs = origGlobs
-		statMajor = origStat
+		statGlobNode = origStat
 	})
 	driGlobs = []string{filepath.Join(dir, "*")}
-	statMajor = func(p string) (int64, error) {
+	statGlobNode = func(p string) (int64, int64, error) {
 		if m, ok := majorsByPath[p]; ok {
-			return m, nil
+			return m, 0, nil
 		}
-		return 0, os.ErrNotExist
+		return 0, 0, os.ErrNotExist
 	}
 }
 

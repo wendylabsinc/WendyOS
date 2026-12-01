@@ -1186,16 +1186,17 @@ func applyAudio(spec *Spec) {
 	}
 }
 
-// statMajor extracts the device major number from the host node at path.
-// Exposed as a var so tests can inject majors without creating real device
-// nodes (which requires root and mknod).
-var statMajor = func(p string) (int64, error) {
-	var st syscall.Stat_t
-	if err := syscall.Stat(p, &st); err != nil {
-		return 0, err
-	}
-	return int64(unix.Major(uint64(st.Rdev))), nil
-}
+// statGlobNode reports the device numbers of a node a glob matched. A glob
+// matches whatever is in the host's /dev, so this is statCharDevice: it does
+// not follow a symlink to borrow its target's major, and it rejects anything
+// that is not a character device. Behind its own var so tests can inject
+// numbers for these globs alone.
+var statGlobNode = statCharDevice
+
+// miscMajor is the kernel's shared major for miscellaneous character devices.
+// Each minor under it is an unrelated driver (uinput, the watchdog, kvm, fuse,
+// device-mapper control), so a node on it is granted by its own minor.
+const miscMajor int64 = 10
 
 // boardDetect is the package-level board probe, behind a var so tests can
 // simulate Jetson/RPi/Generic hosts.
@@ -1446,6 +1447,10 @@ var jetsonExtraGlobs = []string{
 // major, and appends a deduplicated cgroup allow rule for that major. Missing
 // paths and stat errors are silently skipped so non-existent globs are
 // no-ops.
+//
+// A node on the misc major is the exception: it gets a rule for its own minor
+// and a pin record, because the rest of that major is other drivers and its
+// minor is assigned at boot.
 func allowMajorsFromGlob(spec *Spec, glob string) {
 	matches, err := filepath.Glob(glob)
 	if err != nil {
@@ -1453,8 +1458,20 @@ func allowMajorsFromGlob(spec *Spec, glob string) {
 	}
 	seen := existingMajors(spec)
 	for _, p := range matches {
-		major, err := statMajor(p)
+		major, minor, err := statGlobNode(p)
 		if err != nil {
+			continue
+		}
+		if major == miscMajor {
+			if !slices.ContainsFunc(spec.Linux.Resources.Devices, func(rule LinuxDeviceCgroup) bool {
+				return rule.Allow && rule.Major != nil && *rule.Major == major && rule.Minor != nil && *rule.Minor == minor
+			}) {
+				maj, min := major, minor
+				spec.Linux.Resources.Devices = append(spec.Linux.Resources.Devices, LinuxDeviceCgroup{
+					Allow: true, Type: "c", Major: &maj, Minor: &min, Access: "rw",
+				})
+			}
+			RecordPinnedDevice(spec, p, "c", major, minor)
 			continue
 		}
 		if seen[major] {
@@ -1472,6 +1489,28 @@ func allowMajorsFromGlob(spec *Spec, glob string) {
 			Access: "rw",
 		})
 	}
+}
+
+// NarrowMiscMajorGrant replaces a grant of the whole misc major, which the
+// camera entitlement gave on a Jetson because /dev/nvmap is a misc device, with
+// the camera nodes the host has now. It reports whether the spec changed, so a
+// container made by an earlier agent is corrected at its next start.
+func NarrowMiscMajorGrant(spec *Spec) bool {
+	if spec == nil || spec.Linux == nil || spec.Linux.Resources == nil {
+		return false
+	}
+	rules := spec.Linux.Resources.Devices
+	kept := slices.DeleteFunc(slices.Clone(rules), func(rule LinuxDeviceCgroup) bool {
+		return rule.Allow && rule.Major != nil && *rule.Major == miscMajor && rule.Minor == nil
+	})
+	if len(kept) == len(rules) {
+		return false
+	}
+	spec.Linux.Resources.Devices = kept
+	for _, glob := range jetsonExtraGlobs {
+		allowMajorsFromGlob(spec, glob)
+	}
+	return true
 }
 
 // existingMajors returns the set of major numbers already covered by an
