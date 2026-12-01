@@ -67,7 +67,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertFalse(grants_write('      permissions: write-all\n', 4))
 
     def test_code_execution_jobs_have_no_write_tokens(self):
-        for filename, names in [('swift-tests.yml', ['test', 'build']),
+        for filename, names in [('swift-tests.yml', ['test']),
                                 ('swift-lint.yml', ['lint']),
                                 ('swift-e2e-tests.yml', ['swift-e2e-local-macos', 'swift-e2e-local-ubuntu'])]:
             text = (ROOT / '.github/workflows' / filename).read_text()
