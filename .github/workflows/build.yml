@@ -554,6 +554,12 @@ jobs:
         shell: bash
         run: bash ./Scripts/Build.sh
 
+      - name: Require the launch agent settings in the built app
+        env:
+          APP_PATH: ${{ steps.build_wendy_agent_mac_app.outputs.app_path }}
+        shell: bash
+        run: plutil -lint "$APP_PATH/Contents/Library/LaunchAgents/sh.wendy.WendyAgentMac.plist"
+
       - name: Delete the build directory after a failed build
         if: ${{ (failure() || cancelled()) && steps.build_dir.outputs.path != '' && steps.build_wendy_agent_mac_app.outcome != 'success' }}
         shell: bash

@@ -68,8 +68,10 @@ an arbitrary branch's OIDC token merely because its repository name matches.
 
 Persistent runners and caches require separate review. The self-hosted Macs
 share no build output between runs through artifacts or caches; each job builds
-incrementally in a directory on that Mac's disk, separated by ref, so other
-branches never write main's directory (`.github/scripts/mac-build-dir.sh`). Restrict runner groups to
+incrementally in a directory on that Mac's disk, one folder per ref; a run
+deletes only inside its own ref's folder (`.github/scripts/mac-build-dir.sh`).
+This separates refs only for unmodified workflows: a modified workflow on
+another branch runs arbitrary code on the Mac, as it already could. Restrict runner groups to
 approved workflows and refs; do not share a writable cache or machine between
 unreviewed PR code and releases. Workflow `if` conditions alone cannot enforce
 this because a contributor can propose changes to those conditions.
