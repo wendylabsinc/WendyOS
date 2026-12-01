@@ -83,6 +83,50 @@ struct `'wendy device camera view'` {
     func `streams camera video`() async throws {}
 
     /**
+     A ROS Image publisher appears in the device camera list. Selecting its numeric
+     ID streams changing pixels. After cancellation the same camera can be reopened
+     by stable ID to see a later exposure. Removing the publisher restores the
+     camera list while the independent ROS peer continues exchanging heartbeats.
+     */
+    @Test(
+        .enabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_PERCEPTION"] == "true"
+                && ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_DEVICE_BUS"] == "true"
+        )
+    )
+    func `reopens a live ROS camera and observes its removal`() async throws {
+        let fixture = ROS2Fixture(deviceBus: true)
+        let app = fixture.app
+        let helper = "python3 -BI \"$WENDY_E2E_CLI_REPO_DIR/swift/Scripts/ROS2Perception/journey.py\" " + app
+        let camera = CLIAndAgentScenario(
+            before: { cli, agent in
+                try await fixture.prepare(cli, agent: agent)
+                try await cli.sh("\(helper) configure-camera")
+            },
+            after: { cli, _ in
+                var errors: [String] = []
+                do { try await fixture.cleanUp(cli) } catch { errors.append("\(error)") }
+                do { try await cli.sh("\(helper) restore") } catch { errors.append("\(error)") }
+                do {
+                    let directory = try #require(cli.recorder?.testDirectoryPath)
+                    let export = LocalCLIAssertions.quote(directory + "/perception")
+                    try await cli.sh(
+                        "if test -d \(app)/perception; then test ! -e \(export) && cp -R \(app)/perception \(export); fi"
+                    )
+                } catch { errors.append("\(error)") }
+                try #require(errors.isEmpty, "\(errors)")
+            }
+        )
+        try await camera.run(authenticated: false) { cli, _ in
+            try await fixture.deployApp(cli)
+            try await cli.sh("\(helper) start-peer")
+            try await cli.sh("\(helper) watch-camera")
+            try await fixture.remove(cli)
+            try await cli.sh("\(helper) camera-departed")
+        }
+    }
+
+    /**
      An encoded viewer of the selected camera receives the known input while a raw
      reader joins, cancels and rejoins. Cancelling the last reader releases the device.
      */
