@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -16,29 +19,80 @@ import (
 
 const maxFrameSize = 65536
 
+// managementHandshakes bounds the channels that have not authenticated yet. An
+// authenticated session is no longer in it.
+type managementHandshakes struct {
+	limit       int           // pending handshakes; a newer channel ends the oldest
+	firstFlight time.Duration // for the peer's first bytes to arrive
+	timeout     time.Duration // for a handshake that is progressing
+
+	mu      sync.Mutex
+	pending []*context.CancelFunc // oldest first
+}
+
+// admit registers a pending handshake and returns its removal. At the limit it
+// ends the oldest one, so channels that stall cannot keep a newer one out.
+func (h *managementHandshakes) admit(end context.CancelFunc) (remove func()) {
+	entry := &end
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := len(h.pending); n > 0 && n >= h.limit {
+		(*h.pending[0])()
+		h.pending = slices.Delete(h.pending, 0, 1)
+	}
+	h.pending = append(h.pending, entry)
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if i := slices.Index(h.pending, entry); i >= 0 {
+			h.pending = slices.Delete(h.pending, i, i+1)
+		}
+	}
+}
+
+// firstFlightConn records whether the peer has delivered any bytes.
+type firstFlightConn struct {
+	net.Conn
+	arrived atomic.Bool
+}
+
+func (c *firstFlightConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.arrived.Store(true)
+	}
+	return n, err
+}
+
 // serveManagementStream is the production command loop, independent of the
 // radio socket adapter so its TLS admission and framing can be tested directly.
-// handshakes bounds the channels that have not authenticated yet: one arriving
-// while it is full is closed, and each must authenticate within handshakeTimeout.
-func serveManagementStream(ctx context.Context, rawConn net.Conn, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes chan struct{}, handshakeTimeout time.Duration) {
-	select {
-	case handshakes <- struct{}{}:
-	default:
-		logger.Debug("BLE management channel refused: handshake slots busy")
-		_ = rawConn.Close()
-		return
-	}
-	tlsConn := tls.Server(rawConn, tlsConfig)
+func serveManagementStream(ctx context.Context, rawConn net.Conn, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes *managementHandshakes) {
+	conn := &firstFlightConn{Conn: rawConn}
+	tlsConn := tls.Server(conn, tlsConfig)
 	defer tlsConn.Close()
 
-	// The deadline closes rawConn under a peer that stalls before it has
-	// authenticated. It ends with the handshake, so it never bounds a session.
-	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, handshakeTimeout)
+	// Ending handshakeCtx closes the connection under a handshake in flight and
+	// does nothing once it has completed, so the deadline, the first-flight
+	// timer and a newer channel can only end a peer that has not authenticated.
+	handshakeCtx, endHandshake := context.WithTimeout(ctx, handshakes.timeout)
+	remove := handshakes.admit(endHandshake)
+	silent := time.AfterFunc(handshakes.firstFlight, func() {
+		if !conn.arrived.Load() {
+			endHandshake()
+		}
+	})
 	err := tlsConn.HandshakeContext(handshakeCtx)
-	cancelHandshake()
-	<-handshakes
+	silent.Stop()
+	remove()
+	ended := handshakeCtx.Err() != nil
+	endHandshake()
 	if err != nil {
-		logger.Warn("BLE mTLS handshake failed", zap.Error(err))
+		if ended {
+			// Debug, so channels that never authenticate cannot fill the journal.
+			logger.Debug("BLE management channel closed before authenticating", zap.Error(err), zap.Bool("received_data", conn.arrived.Load()))
+		} else {
+			logger.Warn("BLE mTLS handshake failed", zap.Error(err))
+		}
 		return
 	}
 

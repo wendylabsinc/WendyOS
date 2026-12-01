@@ -23,8 +23,11 @@ const (
 	// An operator's mTLS certificate flight over an LE CoC gets the allowance
 	// the mesh gives the same flight (bleprovider.meshTLSHandshakeTimeout).
 	managementHandshakeTimeout = 30 * time.Second
+	// A channel that has delivered nothing by then is closed, as the mesh stops
+	// waiting on a silent incoming attempt (localmesh.IncomingAttemptIdle).
+	managementFirstFlightTimeout = 5 * time.Second
 	// Channels that are still authenticating, sized like the setup listener's
-	// slots. An authenticated session holds none.
+	// slots. A newer channel ends the oldest; an authenticated session holds none.
 	managementHandshakeSlots = 4
 )
 
@@ -251,7 +254,7 @@ func startL2CAPServer(ctx context.Context, logger *zap.Logger, d *Dispatcher, tl
 
 	logger.Info("BLE L2CAP server listening", zap.Uint16("psm", wendyL2CAPPSM))
 
-	handshakes := make(chan struct{}, managementHandshakeSlots)
+	handshakes := &managementHandshakes{limit: managementHandshakeSlots, firstFlight: managementFirstFlightTimeout, timeout: managementHandshakeTimeout}
 	go func() {
 		defer unix.Close(fd)
 		for {
@@ -290,7 +293,7 @@ func startL2CAPServer(ctx context.Context, logger *zap.Logger, d *Dispatcher, tl
 	return nil
 }
 
-func serveL2CAPConn(ctx context.Context, fd int, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes chan struct{}) {
+func serveL2CAPConn(ctx context.Context, fd int, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes *managementHandshakes) {
 	// Wrap the raw fd as a stream-like net.Conn for TLS.
 	// net.FileConn cannot be used here: it calls getsockname internally, which
 	// returns EAFNOSUPPORT for AF_BLUETOOTH sockets. l2capStreamConn bypasses
@@ -302,5 +305,5 @@ func serveL2CAPConn(ctx context.Context, fd int, logger *zap.Logger, d *Dispatch
 		rawConn.sndMTU = mtu
 	}
 
-	serveManagementStream(ctx, rawConn, logger, d, tlsConfig, handshakes, managementHandshakeTimeout)
+	serveManagementStream(ctx, rawConn, logger, d, tlsConfig, handshakes)
 }
