@@ -273,7 +273,7 @@ def run_table(secured, peer, secret, cmd):
                 drive(term, secured, peer, secret)
                 if sys.argv[1:] == ["manage-saved"]:
                     manage_saved(term, secured, peer, secret)
-                term.quit()
+                term.quit(b"q")
                 require(secret not in term.output, "terminal exposed the synthetic input")
             print(json.dumps({"wifiTable": "completed", "pid": term.proc.pid, "exit": term.proc.returncode,
                               "termiosRestored": True, "groupDrained": True, "rawTranscriptSaved": False}), flush=True)
