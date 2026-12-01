@@ -3,14 +3,20 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest/cloudrequesttest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type fakeCloudAssetServer struct {
@@ -721,5 +727,53 @@ func TestMCPCloudContextIdentityHeadersOnlyForLegacy(t *testing.T) {
 				t.Errorf("principal %q: %s = %q, want %q", tc.principal, key, got, tc.want)
 			}
 		}
+	}
+}
+
+// A failed Cloud call's tool error names its correlation id; an error from no
+// Cloud call names none.
+func TestCloudErrResult_NamesCorrelationID(t *testing.T) {
+	cause := status.Error(codes.PermissionDenied, "not a member")
+	sc := structuredMap(t, cloudErrResult(fmt.Errorf("listing devices: %w", &cloudrequest.CorrelatedError{Err: cause, ID: "3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71"})))
+	if msg := sc["message"].(string); !strings.HasSuffix(msg, " (correlation id: 3f1c2a9e-7b4d-4c1e-9a5f-0d2b8e6c4a71)") {
+		t.Fatalf("message = %q, want it to end with the correlation id", msg)
+	}
+	if msg := structuredMap(t, cloudErrResult(cause))["message"].(string); strings.Contains(msg, "correlation id") {
+		t.Fatalf("message without a correlation id names one: %q", msg)
+	}
+}
+
+// The MCP Cloud connection marks a failed call with the id Cloud received, and
+// a DPoP failure, which sends nothing, with none.
+func TestMCPDialCloudGRPC_CorrelatesCallsAfterDPoP(t *testing.T) {
+	srv := cloudrequesttest.GRPC(t)
+	conn, err := mcpDialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	srv.Check(t, cloudrequesttest.Call(conn))
+
+	conn, err = mcpDialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}},
+		OAuthIssuer: "https://auth.example/realms/acme", DPoPPrivateKey: "not a key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	srv.CheckNoCall(t, cloudrequesttest.Call(conn))
+}
+
+// Datagram and tunnel open failures reach the tool result as text only, so
+// that text names the correlation id the broker received.
+func TestMCPDatagramOpenError_NamesCorrelationID(t *testing.T) {
+	srv := cloudrequesttest.GRPC(t)
+	conn, err := grpc.NewClient(srv.Addr, append(cloudrequest.CorrelationIDDialOptions(), grpc.WithTransportCredentials(insecure.NewCredentials()))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	msg := mcpDatagramOpenError(cloudrequesttest.Call(conn), "dev").Error()
+	if ids := srv.Received(); len(ids) != 1 || !strings.HasSuffix(msg, " (correlation id: "+ids[0]+")") {
+		t.Fatalf("message %q, server received %q; want the message to name that id", msg, ids)
 	}
 }

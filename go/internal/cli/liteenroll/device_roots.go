@@ -97,7 +97,7 @@ func discoverLiteDeviceCAChainUncached(ctx context.Context, pkiEndpoint, tenantI
 
 // fetchLiteDeviceCAChain is replaced in tests.
 var fetchLiteDeviceCAChain = func(ctx context.Context, endpoint string) (string, error) {
-	return discoverLiteDeviceCAChain(ctx, http.DefaultClient, endpoint)
+	return discoverLiteDeviceCAChain(ctx, cloudrequest.HTTPClient, endpoint)
 }
 
 // Fetched certs are intermediates only, never anchors, so X-Wendy-Chain-Algorithm is not checked here.
@@ -121,7 +121,7 @@ func discoverLiteDeviceCAChain(ctx context.Context, client *http.Client, endpoin
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Lite device CA discovery returned HTTP %d", resp.StatusCode)
+		return "", cloudrequest.Correlate(resp, fmt.Errorf("Lite device CA discovery returned HTTP %d", resp.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024+1))
 	if err != nil {

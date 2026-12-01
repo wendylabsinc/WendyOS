@@ -111,6 +111,7 @@ func Dial(auth *config.AuthConfig, refresh RefreshAccessToken) (*grpc.ClientConn
 			PermitWithoutStream: true,
 		}),
 	}, cloudrequest.DPoPDialOptions(auth, TokenProvider(auth, refresh))...)
+	dialOptions = append(dialOptions, cloudrequest.CorrelationIDDialOptions()...)
 	conn, err := grpc.NewClient(auth.CloudGRPC, dialOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to cloud: %w", err)
