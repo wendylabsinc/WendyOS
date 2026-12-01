@@ -9,6 +9,13 @@ extension WendyE2ECoverage {
             hash.allSatisfy(\.isHexDigit), record["agentPID"] == nil, record["agentExported"] == nil
         else { throw failure("Missing scenario Agent lifetimes or binary identity") }
 
+        var secondHash = hash
+        if let replacement = source["agentUpdateBinary"] {
+            guard let binary = replacement as? [String: String], let digest = binary["sha256"],
+                digest.count == 64, digest.allSatisfy(\.isHexDigit), digest != hash
+            else { throw failure("Invalid replacement Agent identity") }
+            secondHash = digest
+        }
         try validateNative([native])
         let invocations = try checkCLICounters(native)
         var cli = Set<Int>()
@@ -30,7 +37,7 @@ extension WendyE2ECoverage {
         var agentMeta = Set<String>()
         var lastExit: Int64 = 0
         for (index, life) in lives.enumerated() {
-            guard life["ordinal"] as? Int == index + 1, life["sha256"] as? String == hash,
+            guard life["ordinal"] as? Int == index + 1, life["sha256"] as? String == (index == 0 ? hash : secondHash),
                 life["reaped"] as? Bool == true, life["exitStatus"] as? Int == 0,
                 let ticks = life["startTicks"] as? UInt64, ticks > 0,
                 let pid = life["pid"] as? Int, pid > 1, !cli.contains(pid), agents.insert(pid).inserted,

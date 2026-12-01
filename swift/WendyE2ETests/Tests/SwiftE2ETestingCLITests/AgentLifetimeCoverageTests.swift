@@ -6,18 +6,32 @@ import WendyE2ETesting
 
 @Suite
 struct AgentLifetimeCoverageTests {
-    @Test func validatesReapedParticipantsAgainstRealCountersAndRejectsFailedCases() throws {
+    @Test(arguments: [false, true])
+    func validatesReapedParticipantsAgainstRealCountersAndRejectsFailedCases(binaryUpdate: Bool) throws {
         let f = try GoCoverageFixture(managed: true)
         let collector = GoCoverage(repo: f.repo, run: f.run)
-        try collector.startCapture(control: nil, scenarioAgent: true)
+        let replacement = f.run.appendingPathComponent("coverage/update/wendy-agent")
+        if binaryUpdate {
+            try FileManager.default.createDirectory(at: replacement.deletingLastPathComponent(), withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: f.agent, to: replacement)
+            #expect(throws: (any Error).self) {
+                try collector.startCapture(control: nil, scenarioAgent: true, binaryUpdate: true)
+            }
+            _ = try CoverageIO.command([
+                "go", "build", "-cover", "-covermode=atomic", "-tags=e2e_coverage",
+                "-ldflags=-buildid=wendy-e2e-update", "-o", replacement.path, "./go/cmd/wendy-agent",
+            ], cwd: f.repo)
+        }
+        try collector.startCapture(control: nil, scenarioAgent: true, binaryUpdate: binaryUpdate)
         let directory = "observations/lifecycle/restart"
         let native = try f.native(directory + "/coverage/go")
-        let sha = try CoverageIO.sha256(file: f.agent)
         var lives: [[String: Any]] = []
         for ordinal in 1...2 {
             let begin = Int64(Date().timeIntervalSince1970 * 1e9)
             let process = Process()
-            process.executableURL = f.agent
+            let binary = binaryUpdate && ordinal == 2 ? replacement : f.agent
+            let sha = try CoverageIO.sha256(file: binary)
+            process.executableURL = binary
             process.environment = ["GOCOVERDIR": native.path]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
@@ -34,6 +48,16 @@ struct AgentLifetimeCoverageTests {
             try WendyE2ECoverage.validateLifetimes(record: ["agentLifetimes": rows], source: source, native: native)
         }
         try check(lives)
+        if binaryUpdate {
+            var stale = lives
+            stale[1]["sha256"] = lives[0]["sha256"]
+            #expect(throws: (any Error).self) { try check(stale) }
+            var unpinned = source
+            unpinned.removeValue(forKey: "agentUpdateBinary")
+            #expect(throws: (any Error).self) {
+                try WendyE2ECoverage.validateLifetimes(record: ["agentLifetimes": lives], source: unpinned, native: native)
+            }
+        }
         for (key, value): (String, Any) in [
             ("pid", 1), ("pid", lives[0]["pid"]!), ("sha256", String(repeating: "0",count: 64)),
             ("ordinal", 1), ("reaped", false), ("exitStatus", 9), ("registeredNs", Int64.max)
