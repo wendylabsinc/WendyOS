@@ -734,6 +734,10 @@ WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
   --filter 'restarts a prebuilt HTTP app' --filter 'keeps persisted data across app restart'
 ```
 
+On the same managed Linux fixture, select `--filter 'removes a shared volume after confirmation'`
+to exercise two apps sharing data across different mount paths. The test declines and confirms
+named-volume removal through the terminal and checks a third app's private data throughout.
+
 `WENDY_E2E_HTTP_APP=true` opts into uniquely named real-device app fixtures
 from `.github/ci-tests/http-app-loop`. Select an explicit WendyOS device and
 per-test isolation. Supply a dedicated single-account auth fixture without refresh

@@ -10,18 +10,27 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 INSTANCE = str(uuid.uuid4())
 VERSION = os.environ.get("E2E_HTTP_VERSION", "1.0.0")
 REQUESTS = 0
+# Fixed slots only. A second consumer reaches the same files at a different mount.
+RECORDS = {
+    "/record": ("/data", "e2e-record"),
+    "/reply": ("/data", "e2e-reply"),
+    "/shared/record": ("/mnt/shared", "e2e-record"),
+    "/shared/reply": ("/mnt/shared", "e2e-reply"),
+}
 
 
 class Handler(BaseHTTPRequestHandler):
     def record(self, *, write=False):
         # This endpoint exists only on the fixture's declared mount. Never take
         # a filename from a request or fall back to the container filesystem.
-        if self.path != "/record" or not any(
-            line.split()[4] == "/data" for line in Path("/proc/self/mountinfo").read_text().splitlines()
+        slot = RECORDS.get(self.path)
+        if slot is None or not any(
+            line.split()[4] == slot[0] for line in Path("/proc/self/mountinfo").read_text().splitlines()
         ):
             self.send_error(404)
             return
-        path = Path("/data/e2e-record")
+        mount, filename = slot
+        path = Path(f"{mount}/{filename}")
         if write:
             if self.headers.get("If-Match") != INSTANCE:
                 self.send_error(412)
@@ -60,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global REQUESTS
-        if self.path == "/record":
+        if self.path in RECORDS:
             self.record()
             return
         if self.path not in ("/ready", "/burst"):

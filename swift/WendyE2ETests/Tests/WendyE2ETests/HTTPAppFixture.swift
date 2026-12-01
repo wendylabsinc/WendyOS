@@ -16,6 +16,7 @@ struct HTTPAppFixture: Sendable {
     let device: String
     let httpHost: String
     let volume: VolumeCleanup?
+    let mountPath: String
     let mode: ProjectMode
     let configDirectory: String?
     let allowKeylessInventoryWarning: Bool
@@ -34,6 +35,7 @@ struct HTTPAppFixture: Sendable {
         device: String,
         mode: ProjectMode,
         persistedData: Bool = false,
+        sharedVolume: VolumeCleanup? = nil,
         managedPort: Int? = nil,
         configDirectory: String? = nil,
         allowKeylessInventoryWarning: Bool = false
@@ -49,7 +51,8 @@ struct HTTPAppFixture: Sendable {
             httpHost = device
         }
         self.mode = mode
-        volume = persistedData ? VolumeCleanup(name: app + "-data") : nil
+        volume = sharedVolume ?? (persistedData ? VolumeCleanup(name: app + "-data") : nil)
+        mountPath = sharedVolume == nil ? "/data" : "/mnt/shared"
         self.configDirectory = configDirectory
         self.allowKeylessInventoryWarning = allowKeylessInventoryWarning
     }
@@ -240,26 +243,36 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    static func withProject(
+    static func withProject<Output: Sendable>(
         cli: WendyE2ESession,
         imageMayBeImported: Bool = true,
         mode: ProjectMode = .sourceBuild,
         persistedData: Bool = false,
+        sharingWith owner: HTTPAppFixture? = nil,
+        deferredCleanup: DeferredVolumeCleanup? = nil,
         configDirectory: String? = nil,
         allowKeylessInventoryWarning: Bool = false,
         recordApp: (@Sendable (String) async throws -> Void)? = nil,
-        body: @Sendable (HTTPAppFixture) async throws -> Void
-    ) async throws {
+        body: @Sendable (HTTPAppFixture) async throws -> Output
+    ) async throws -> Output {
         let device = try #require(WendyE2EEnvironment.deviceAddress)
         try #require(
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"
         )
+        let sharedVolume: VolumeCleanup?
+        if let owner {
+            sharedVolume = try #require(owner.volume)
+            try #require(owner.device == device && !persistedData && mode == .prebuiltCompose)
+        } else {
+            sharedVolume = nil
+        }
         let managedPort = managedHTTPAppTestsEnabled ? try await allocateManagedPort(cli) : nil
         let fixture = try HTTPAppFixture(
             device: device,
             mode: mode,
             persistedData: persistedData,
+            sharedVolume: sharedVolume,
             managedPort: managedPort,
             configDirectory: configDirectory,
             allowKeylessInventoryWarning: allowKeylessInventoryWarning
@@ -267,7 +280,16 @@ struct HTTPAppFixture: Sendable {
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })
         var initialVolumes: [Volume]?
-        if let name = fixture.volume?.name {
+        if let owner {
+            try #require(
+                before.contains {
+                    $0.name == owner.app && $0.httpPort == owner.port
+                        && $0.runningState == "RUNNING"
+                }
+            )
+            try await owner.requireVolumeOwners(cli, owners: [owner.app])
+            try #require(!before.contains { $0.httpPort == fixture.port })
+        } else if let name = fixture.volume?.name {
             let volumes = try await fixture.volumes(cli)
             try #require(
                 !volumes.contains { $0.name == name },
@@ -282,12 +304,36 @@ struct HTTPAppFixture: Sendable {
             "python3 -c \(quote("import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex((\(String(reflecting: fixture.httpHost)), \(fixture.port))) != 0, 'fixture port already in use'"))"
         )
 
-        var primaryError: (any Error)?
+        let cleanVolume: (@Sendable (WendyE2ESession) async throws -> Void)?
+        if let volume = fixture.volume, let initialVolumes {
+            cleanVolume = { cli in
+                do {
+                    try await fixture.cleanVolume(
+                        cli,
+                        volume: volume,
+                        initialApps: before,
+                        initialVolumes: initialVolumes
+                    )
+                } catch {
+                    Issue.record(
+                        "Verify residual volume \(volume.name) for \(fixture.app) on \(device): \(error)"
+                    )
+                    throw error
+                }
+            }
+        } else {
+            cleanVolume = nil
+        }
+        if let deferredCleanup {
+            try await deferredCleanup.register(try #require(cleanVolume))
+        }
+        let result: Result<Output, any Error>
+        var cleanupError: (any Error)?
         do {
             try await fixture.prepare(cli)
-            try await body(fixture)
+            result = .success(try await body(fixture))
         } catch {
-            primaryError = error
+            result = .failure(error)
         }
         do {
             let remaining = try await fixture.inventory(cli)
@@ -308,24 +354,18 @@ struct HTTPAppFixture: Sendable {
             #expect(cleaned.sorted { $0.name < $1.name } == before.sorted { $0.name < $1.name })
         } catch {
             Issue.record("HTTP fixture cleanup failed for \(fixture.app): \(error)")
-            primaryError = primaryError ?? error
+            cleanupError = cleanupError ?? error
         }
-        if let volume = fixture.volume, let initialVolumes {
+        if deferredCleanup == nil {
             do {
-                try await fixture.cleanVolume(
-                    cli,
-                    volume: volume,
-                    initialApps: before,
-                    initialVolumes: initialVolumes
-                )
+                try await cleanVolume?(cli)
             } catch {
-                Issue.record(
-                    "Verify residual volume \(volume.name) for \(fixture.app) on \(device): \(error)"
-                )
-                primaryError = primaryError ?? error
+                cleanupError = cleanupError ?? error
             }
         }
-        if let primaryError { throw primaryError }
+        let output = try result.get()
+        if let cleanupError { throw cleanupError }
+        return output
     }
 
     func inventory(_ cli: WendyE2ESession) async throws -> [App] {
@@ -494,7 +534,7 @@ struct HTTPAppFixture: Sendable {
             ["type": "network", "mode": "host"], ["type": "http", "port": port],
         ]
         if let volumeName = volume?.name {
-            entitlements.append(["type": "persist", "name": volumeName, "path": "/data"])
+            entitlements.append(["type": "persist", "name": volumeName, "path": mountPath])
         }
         let config: [String: Any] = [
             "appId": app, "version": "1.0.0", "language": "python",
