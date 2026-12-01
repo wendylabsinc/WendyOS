@@ -56,7 +56,7 @@ def observe(app, cli):
     container = app + "_web"
     ctr = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
     # Observing the actual create before invoking start proves the subscription is ready.
-    filters = [f"namespace==default,topic=={topic},event.id=={container}"
+    filters = [f'namespace==default,topic=="{topic}",event.id=={container}'
                for topic in ("/containers/create", "/tasks/exit")]
     with subprocess.Popen([*ctr, "events", *filters], stdout=subprocess.PIPE) as observer:
         try:
