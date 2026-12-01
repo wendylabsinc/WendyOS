@@ -6,7 +6,7 @@ package usbthermal
 // The table is deliberately keyed by USB vendor and product id. These cameras
 // have no UVC descriptors and no kernel driver, so the id pair is the only
 // thing the bus says about them; the agent reads the camera's own model string
-// once it owns the device and logs it, so a mismatch is visible.
+// once it owns the device and refuses to stream if that name does not match.
 type Model struct {
 	VendorID  uint16
 	ProductID uint16

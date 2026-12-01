@@ -125,16 +125,29 @@ type session struct {
 	streaming bool
 }
 
+// controlExact requires every byte of a fixed-size transfer. A successful
+// short USB read must not leave the status buffer's initial zero looking ready.
+func (s *session) controlExact(requestType, request uint8, value, index uint16, data []byte) error {
+	n, err := s.dev.Control(requestType, request, value, index, data, controlTimeout)
+	if err != nil {
+		return err
+	}
+	if n != len(data) {
+		return fmt.Errorf("USB control transfer completed %d bytes, want %d", n, len(data))
+	}
+	return nil
+}
+
 // sendCommand runs one command: write it, wait while the camera reports busy,
 // read the response, read the status once more (the vendor tool does, and the
 // community found it makes the camera more reliable).
 func (s *session) sendCommand(ctx context.Context, cmd []byte, responseLen int) ([]byte, error) {
-	if _, err := s.dev.Control(reqTypeVendorOutInterface, reqCommand, 0, controlInterface, cmd, controlTimeout); err != nil {
+	if err := s.controlExact(reqTypeVendorOutInterface, reqCommand, 0, controlInterface, cmd); err != nil {
 		return nil, fmt.Errorf("sending command: %w", err)
 	}
 	status := make([]byte, 1)
 	for poll := 0; ; poll++ {
-		if _, err := s.dev.Control(reqTypeVendorInInterface, reqStatus, 0, controlInterface, status, controlTimeout); err != nil {
+		if err := s.controlExact(reqTypeVendorInInterface, reqStatus, 0, controlInterface, status); err != nil {
 			return nil, fmt.Errorf("reading command status: %w", err)
 		}
 		if status[0]&1 == 0 {
@@ -154,9 +167,15 @@ func (s *session) sendCommand(ctx context.Context, cmd []byte, responseLen int) 
 		if err != nil {
 			return nil, fmt.Errorf("reading command response: %w", err)
 		}
+		// The model register is a variable-length string (up to 30 bytes),
+		// validated against the selected model before streaming. The only other
+		// response is the one-byte start reply, so these bounds require it whole.
+		if n <= 0 || n > len(resp) {
+			return nil, fmt.Errorf("invalid command response length %d, want 1..%d bytes", n, len(resp))
+		}
 		resp = resp[:n]
 	}
-	if _, err := s.dev.Control(reqTypeVendorInInterface, reqStatus, 0, controlInterface, status, controlTimeout); err != nil {
+	if err := s.controlExact(reqTypeVendorInInterface, reqStatus, 0, controlInterface, status); err != nil {
 		return nil, fmt.Errorf("reading command status: %w", err)
 	}
 	return resp, nil
@@ -168,10 +187,7 @@ func (s *session) readModel(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if i := bytes.IndexByte(resp, 0); i >= 0 {
-		resp = resp[:i]
-	}
-	return string(resp), nil
+	return string(bytes.TrimRight(resp, "\x00")), nil
 }
 
 // start claims both interfaces and starts the stream. The sequence is the one
@@ -179,7 +195,7 @@ func (s *session) readModel(ctx context.Context) (string, error) {
 //
 //  1. claim interfaces 0 and 1;
 //  2. read the model register (diagnostics, and a first proof the camera
-//     answers);
+//     answers with the expected model);
 //  3. start_stream, then wait 1 s;
 //  4. interface 1 to alternate setting 1, then vendor request 0xEE to the
 //     device with wIndex 1;
@@ -188,7 +204,7 @@ func (s *session) readModel(ctx context.Context) (string, error) {
 //
 // On error the caller must still call stop: whatever was claimed or switched
 // on is undone there.
-func (s *session) start(ctx context.Context) (model string, err error) {
+func (s *session) start(ctx context.Context, expectedModel string) (model string, err error) {
 	for _, iface := range []uint32{controlInterface, streamInterface} {
 		if err := s.dev.ClaimInterface(iface); err != nil {
 			return "", fmt.Errorf("claiming interface %d: %w", iface, err)
@@ -198,6 +214,9 @@ func (s *session) start(ctx context.Context) (model string, err error) {
 	model, err = s.readModel(ctx)
 	if err != nil {
 		return "", fmt.Errorf("reading the camera model: %w", err)
+	}
+	if model != expectedModel {
+		return model, fmt.Errorf("camera model %q does not match supported model %q", model, expectedModel)
 	}
 	if _, err := s.sendCommand(ctx, cmdStartStream, 1); err != nil {
 		return model, fmt.Errorf("start_stream: %w", err)
@@ -209,7 +228,7 @@ func (s *session) start(ctx context.Context) (model string, err error) {
 		return model, fmt.Errorf("selecting the streaming interface: %w", err)
 	}
 	s.streaming = true
-	if _, err := s.dev.Control(reqTypeVendorOutDevice, reqStream, 0, streamInterface, nil, controlTimeout); err != nil {
+	if err := s.controlExact(reqTypeVendorOutDevice, reqStream, 0, streamInterface, nil); err != nil {
 		return model, fmt.Errorf("enabling the stream: %w", err)
 	}
 	if err := s.sleep(ctx, settleAfterInterface); err != nil {

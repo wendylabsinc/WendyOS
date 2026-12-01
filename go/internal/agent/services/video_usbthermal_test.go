@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	thermaldata "github.com/wendylabsinc/wendy/go/internal/agent/data/thermal"
 	"github.com/wendylabsinc/wendy/go/internal/agent/rawvideo"
 	"github.com/wendylabsinc/wendy/go/internal/agent/usbthermal"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -222,6 +223,9 @@ func TestListVideoDevicesIncludesUSBThermalCamera(t *testing.T) {
 		thermal.GetDriver() != "usbfs" || !thermal.GetOnline() || thermal.GetPath() != "" {
 		t.Fatalf("listed as %v", thermal)
 	}
+	if p := thermal.GetThermal(); p.GetAdapter() != thermaldata.TOPDONTC001Max || p.GetCaptureWidth() != 256 || p.GetCaptureHeight() != 384 {
+		t.Fatalf("missing explicit Max thermal capability: %v", p)
+	}
 	// The internal listing feeds episode capture and the two-plane path, which
 	// address cameras by /dev/video node: the thermal camera must stay out.
 	internal, err := svc.listCameras(context.Background())
@@ -266,6 +270,18 @@ func TestStreamVideoServesUSBThermalRawFrames(t *testing.T) {
 		f := got.GetRawFormat()
 		if f.GetWidth() != 256 || f.GetHeight() != 384 || f.GetFourcc() != "YUYV" || f.GetBytesPerLine() != 512 {
 			t.Fatalf("raw format %v, want 256x384 YUYV, 512 bytes per line", f)
+		}
+		plane := f.GetThermalPlane()
+		if plane.GetAdapter() != thermaldata.TOPDONTC001Max || plane.GetWidth() != 256 || plane.GetHeight() != 192 ||
+			plane.GetOffsetBytes() != 192*512 || plane.GetTemperature().GetKelvinPerCount() != 1.0/64 {
+			t.Fatalf("missing Max temperature plane: %v", plane)
+		}
+		decoded, err := thermaldata.Decode(got.GetData(), f)
+		if err != nil || decoded.Width != 256 || decoded.Height != 192 || decoded.Coldest.Raw != 0x4b4b {
+			t.Fatalf("shared thermal decoder cannot consume the Max frame: %+v, %v", decoded, err)
+		}
+		if extrema := got.GetRawExtrema(); extrema == nil || extrema.GetColdRaw() != 0x4b4b || extrema.GetHotRaw() != 0x4b4b {
+			t.Fatalf("Max frame did not use shared thermal extrema: %v", extrema)
 		}
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) && status.Code(err) != codes.Canceled {
@@ -377,5 +393,50 @@ func TestCameraControlsRefuseUSBThermal(t *testing.T) {
 		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "no V4L2 controls") {
 			t.Errorf("%s: %v, want InvalidArgument naming the reason", name, err)
 		}
+	}
+}
+
+type disappearingUSBThermalListing struct {
+	*fakeUSBThermal
+	lists int
+}
+
+func (f *disappearingUSBThermalListing) List() []usbthermal.Listing {
+	f.lists++
+	if f.lists == 1 {
+		return f.fakeUSBThermal.List()
+	}
+	return nil
+}
+
+func TestResolveStreamSourceKeepsThermalStableIdentity(t *testing.T) {
+	svc, fake := newUSBThermalTestService(t)
+	changing := &disappearingUSBThermalListing{fakeUSBThermal: fake}
+	svc.usbThermal = changing
+	id, src, err := svc.resolveStreamSource(&agentpb.StreamVideoRequest{StableId: " " + testThermalStableID + " "})
+	if err != nil || id != usbthermal.IDBandStart || src.kind != sourceUSBThermal || src.key != usbThermalHubKeyPrefix+testThermalStableID {
+		t.Fatalf("stable identity changed backend: %d, %+v, %v", id, src, err)
+	}
+	if changing.lists != 1 {
+		t.Fatalf("stable identity was resolved through a second numeric lookup (%d listings)", changing.lists)
+	}
+}
+
+func TestResolveStreamSourceKeepsV4L2StableIdentity(t *testing.T) {
+	svc, _ := newUSBThermalTestService(t)
+	// This real camera's udev identity must win even if a stale thermal
+	// listing still names the same numeric id during hotplug.
+	svc.readStableNames = func() map[string]stableNames {
+		return map[string]stableNames{"/dev/video88": {byID: "real-camera"}}
+	}
+	id, src, err := svc.resolveStreamSource(&agentpb.StreamVideoRequest{StableId: "by-id:real-camera"})
+	if err != nil || id != 88 || src.kind != sourceV4L2 || src.path != "/dev/video88" {
+		t.Fatalf("udev identity was redirected to Max: %d, %+v, %v", id, src, err)
+	}
+	if _, _, err := svc.resolveStreamSource(&agentpb.StreamVideoRequest{DeviceId: maxVideoDeviceID + 1}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("out-of-range numeric id: %v", err)
+	}
+	if _, _, err := svc.resolveStreamSource(&agentpb.StreamVideoRequest{StableId: "by-path:usb-missing-thermal"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("unknown stable identity did not fail: %v", err)
 	}
 }

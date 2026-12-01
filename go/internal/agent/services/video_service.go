@@ -2813,32 +2813,32 @@ func knownStableIDs(names map[string]stableNames) []string {
 	return out
 }
 
-// StreamVideo streams H.264 frames from a V4L2 camera.
+// StreamVideo streams a camera through its declared capture backend.
 // Multiple concurrent callers for the same device share one producer via a deviceHub.
 func (s *VideoService) StreamVideo(req *agentpb.StreamVideoRequest, stream grpc.ServerStreamingServer[agentpb.VideoFrame]) error {
 	ctx := stream.Context()
-	devID, err := s.streamDeviceID(req)
-	if err != nil {
-		return err
-	}
-	if devID > maxVideoDeviceID {
-		return status.Errorf(codes.InvalidArgument, "device ID out of range")
-	}
-	// A camera registered by an in-process driver has no node to resolve; it
-	// takes precedence over every other source for its ID. A USB thermal
-	// camera is registered as one, for its encoded live view; its raw frames
-	// still come from its raw tap, through resolveSource below.
-	s.syncUSBThermalLiveView(devID)
-	if handled, err := s.streamInProcessCamera(stream, devID, req); handled {
-		return err
-	}
-	src, err := s.resolveSource(devID)
+	s.syncUSBThermalLiveView(req.GetDeviceId())
+	devID, src, err := s.resolveStreamSource(req)
 	if err != nil {
 		return err
 	}
 
 	if src.kind == sourceUSBThermal {
+		if req.GetCodec() != agentpb.VideoCodec_VIDEO_CODEC_RAW {
+			stableID := strings.TrimPrefix(src.key, usbThermalHubKeyPrefix)
+			if cam, ok := s.usbThermalInProcessCamera(stableID); ok {
+				_, err := s.streamRegisteredInProcessCamera(stream, cam, req)
+				return err
+			}
+		}
 		return s.streamUSBThermal(stream, src, req)
+	}
+	// An explicitly named source retains its backend. Only numeric callers
+	// select generic in-process registrations by number.
+	if strings.TrimSpace(req.GetStableId()) == "" {
+		if handled, err := s.streamInProcessCamera(stream, devID, req); handled {
+			return err
+		}
 	}
 	if src.kind == sourceIP {
 		if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {

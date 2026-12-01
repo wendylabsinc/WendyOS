@@ -145,3 +145,38 @@ func FuzzParserHotEndRun(f *testing.F) {
 		}
 	})
 }
+
+// Invalid pixel markers are legitimate plane data. Alongside hot words they
+// can resemble a composite header, even though no header was inserted. The
+// parser may conservatively reject such a block, but must not strip its pixels.
+func TestParserHeaderLookingTemperatures(t *testing.T) {
+	for _, off := range []int{tc001Max.PictureBytes(), tc001Max.PictureBytes() + 126*tc001Max.RowBytes(), tc001Max.RawBytes() - headerLength} {
+		for _, inserted := range []bool{false, true} {
+			w := blockWindow(t)
+			counts := []uint16{0x8c0c, 19000, 19001, 19002, 19003, 0}
+			for i, count := range counts {
+				binary.LittleEndian.PutUint16(w[windowMargin+off+2*i:], count)
+			}
+			want := bytes.Clone(w[windowMargin : windowMargin+tc001Max.BlockBytes()])
+			if _, ok := ParseHeader(want[off:]); !ok {
+				t.Fatal("fixture does not resemble a header")
+			}
+			if err := rawFrameOf(want[:tc001Max.RawBytes()]).CheckTemperatures(); err != nil {
+				t.Fatalf("fixture is not permitted temperature data: %v", err)
+			}
+			if inserted {
+				w = insertHeader(w, tc001Max.PictureBytes()+tc001Max.RowBytes())
+			}
+			for _, chunk := range []int{7, 513, bulkReadBytes, len(w)} {
+				p := NewParser(tc001Max)
+				got := feedInChunks(p, w, chunk)
+				if len(got) > 1 || (len(got) == 1 && !bytes.Equal(got[0], want)) {
+					t.Fatalf("off=%d inserted=%t chunk=%d: altered temperature data", off, inserted, chunk)
+				}
+				if len(got) == 0 && p.Stats().Rejected != 1 {
+					t.Fatalf("off=%d: rejection not recorded: %+v", off, p.Stats())
+				}
+			}
+		}
+	}
+}
