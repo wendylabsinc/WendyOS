@@ -7,6 +7,9 @@ name: Swift Tests
 
 on:
   workflow_call:
+  # Daily run on unchanged main catches breakage from runner or Xcode updates.
+  schedule:
+    - cron: '37 3 * * *'
   workflow_dispatch:
 
 concurrency:

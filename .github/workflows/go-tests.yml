@@ -155,8 +155,9 @@ jobs:
         # -timeout is per package: internal/cli/commands alone took 296.146s
         # of the former 300s under -race on main 08a9cb01 (2026-11-11).
         # Shard 1 is internal/cli and internal/supervisor, shard 2 every other
-        # package of ./...; each half measured about 19 minutes of race test
-        # time on main b275ae0a. An empty shard fails grep instead of passing.
+        # package of ./.... Expected about 17 and 15 minutes per shard,
+        # estimated from per-package test times on main b275ae0a plus compile
+        # time. An empty shard fails grep instead of passing.
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
