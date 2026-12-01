@@ -982,6 +982,13 @@ allocation or export private inputs while its `cloudMayExist` is true. Operator
 copies are removed independently of other cleanup. Local guard controls run with
 `python3 -BI Scripts/Fixtures/dev-cloud-enrollment/controls.py` from `swift/`.
 
+The separate disposable Cloud-info case also requires
+`WENDY_E2E_DEV_CLOUD_INFO=true` and Linux Landlock ABI4 TCP controls. It enables
+normal network access only on its fresh Agent, then compares direct info with
+both discovered-selector and UUID Cloud reads before the same signed retirement.
+CLI read children allow only TCP443; positive reachable-device denial controls
+must pass, without degrading to an unguarded path or relaxing tenant assertions.
+
 The paired fixture in `peer_lifecycle.py` consumes p18's owned QEMU disk receipts
 and private `peer_state.py` observations under `WENDY_E2E_DEV_PEERS=true`.
 It issues and retires each fresh peer separately; topology, connectivity and

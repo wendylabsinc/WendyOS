@@ -13,7 +13,13 @@ enum DevCloudEnrollmentFixture {
         #endif
     }
 
+    static var cloudInfoEnabled: Bool {
+        self.enabled
+            && ProcessInfo.processInfo.environment["WENDY_E2E_DEV_CLOUD_INFO"] == "true"
+    }
+
     static func run(
+        cloudInfo: Bool = false,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line
@@ -23,7 +29,12 @@ enum DevCloudEnrollmentFixture {
         let artifacts = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
             .testDirectoryPath
         let script =
-            AuthModesFixture.root + "/swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py"
+            AuthModesFixture.root + "/swift/Scripts/Fixtures/dev-cloud-enrollment/"
+            + (cloudInfo ? "cloud_info.py" : "journey.py")
+        let marker =
+            cloudInfo
+            ? "Cloud-selected enrolled info and normal signed retirement verified"
+            : "Disposable Dev Agent identity, signed retirement and Open reset verified"
         let command =
             [
                 "python3", "-IB", script, "--agent", directory + "/wendy-agent", "--artifacts",
@@ -39,11 +50,7 @@ enum DevCloudEnrollmentFixture {
             try await cli.sh(command) { result in
                 #expect(result.status.isSuccess)
                 #expect(result.stderr.isEmpty)
-                #expect(
-                    result.stdout.contains(
-                        "Disposable Dev Agent identity, signed retirement and Open reset verified"
-                    )
-                )
+                #expect(result.stdout.contains(marker))
             }
         }
     }

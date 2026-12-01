@@ -6,6 +6,20 @@ import WendyE2ETesting
 @Suite
 struct `'wendy cloud device info'` {
     /**
+     Enrolls a fresh disposable Dev Linux Agent and uses its actual discovery
+     selector for read-only info through the authenticated Cloud Agent tunnel.
+     The UUID command and discovery selector match direct metadata and the
+     issued tenant/leaf binding. A verified Linux child policy denies direct
+     device ports while allowing TCP443. An unknown explicit asset fails.
+     Normal signed retirement/reset is required; incomplete cleanup retains
+     the exact recovery journal and private state.
+     */
+    @Test(.enabled(if: DevCloudEnrollmentFixture.cloudInfoEnabled))
+    func `reads a freshly enrolled Agent through its discovered Cloud selector`() async throws {
+        try await DevCloudEnrollmentFixture.run(cloudInfo: true)
+    }
+
+    /**
      An explicit Cloud asset UUID selects the enrolled device even when a
      different default target is saved. JSON describes its agent, OS, architecture
      and enrolled tenant. Each path must match the independently configured
