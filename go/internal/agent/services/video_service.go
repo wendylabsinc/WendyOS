@@ -1069,6 +1069,7 @@ type cameraLoopback interface {
 
 // VideoService implements agentpb.WendyVideoServiceServer.
 type VideoService struct {
+	usbThermalNative usbThermalNativeState
 	agentpb.UnimplementedWendyVideoServiceServer
 	logger          *zap.Logger
 	globDevices     func() ([]string, error)
@@ -1435,6 +1436,7 @@ func (s *VideoService) Shutdown() {
 	s.stopAllTwoPlane()
 	// Share pumps hold hub subscriptions too. Their nodes and records stay
 	// for the next agent to adopt.
+	s.stopUSBThermalNativeNodes()
 	s.stopCameraSharePumps()
 	if s.ros2Cameras != nil {
 		s.ros2Cameras.Shutdown()
@@ -1560,6 +1562,10 @@ func (s *VideoService) listCamerasWithUnpaired(ctx context.Context, includeUnpai
 	}
 	devices = append(devices, s.listROS2Cameras()...)
 	devices = append(devices, s.listIPCameras(includeUnpaired)...)
+	for _, dev := range s.usbThermalDevices() {
+		dev.Path = s.usbThermalNativePath(dev.GetStableId())
+		devices = append(devices, dev)
+	}
 	return devices, nil
 }
 
@@ -1639,7 +1645,6 @@ func (s *VideoService) ListVideoDevices(ctx context.Context, req *agentpb.ListVi
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to enumerate video devices: %v", err)
 	}
-	devices = append(devices, s.usbThermalDevices()...)
 	return &agentpb.ListVideoDevicesResponse{Devices: devices}, nil
 }
 
@@ -1790,7 +1795,7 @@ func (s *VideoService) EnsureCameraNodes(ctx context.Context) error {
 	if s.ros2Cameras != nil {
 		s.ros2Cameras.EnsureNodes(ctx)
 	}
-	return nil
+	return s.ensureUSBThermalNativeNodes(ctx)
 }
 
 // SetCameraContainerConsumers tells the loopback manager which entitled
@@ -1800,6 +1805,11 @@ func (s *VideoService) EnsureCameraNodes(ctx context.Context) error {
 func (s *VideoService) SetCameraContainerConsumers(ctx context.Context, containerIDs []string) {
 	if s.loopback == nil {
 		return
+	}
+	if len(containerIDs) > 0 {
+		if err := s.ensureUSBThermalNativeNodes(ctx); err != nil {
+			s.logger.Warn("USB thermal native camera unavailable", zap.Error(err))
+		}
 	}
 	s.loopback.SetContainerConsumers(containerIDs)
 	if s.ros2Cameras != nil {
@@ -1826,7 +1836,6 @@ func (s *VideoService) RefreshCameras(ctx context.Context, _ *agentpb.RefreshCam
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "listing cameras: %v", err)
 	}
-	devices = append(devices, s.usbThermalDevices()...)
 	return &agentpb.RefreshCamerasResponse{Devices: devices}, nil
 }
 

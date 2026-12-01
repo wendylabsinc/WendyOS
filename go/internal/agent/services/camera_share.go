@@ -1641,6 +1641,9 @@ func (s *VideoService) stopShareRemovals() {
 // a record shares: a node whose record never got written, say because the
 // agent stopped between making it and saving the state file.
 func (s *VideoService) IsShareNode(path string) bool {
+	if s.isUSBThermalNativeNode(path) {
+		return true
+	}
 	nr, ok := videoNodeNumber(filepath.Base(path))
 	if !ok {
 		return false

@@ -116,6 +116,9 @@ func (s *VideoService) ensureTwoPlaneForLocalCameras(ctx context.Context) {
 	local := make([]*agentpb.VideoDevice, 0, len(devices))
 	candidates := make([]string, 0, len(devices))
 	for _, dev := range devices {
+		if dev.GetDriver() == "usbfs" {
+			continue // native thermal preview is already supplied by its USB owner
+		}
 		if dev.GetId() >= uint32(ipcam.IDBandStart) {
 			continue // a network camera, served by the existing loopback path
 		}
