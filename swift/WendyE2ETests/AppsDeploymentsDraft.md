@@ -8,7 +8,7 @@ device authorization; opt-in flags alone do not provide it.
 
 ## Coverage and counts
 
-There are **94 Swift test declarations in 16 command/Console suites**. All have
+There are **95 Swift test declarations in 16 command/Console suites**. All have
 actual logic and explicit opt-in gates. There are no disabled or empty stubs.
 The two excluded scenarios are interactive publish/registration prompts and the
 interactive deploy review. Their scripted counterparts remain covered.
@@ -16,7 +16,7 @@ interactive deploy review. Their scripted counterparts remain covered.
 | Tier | Declarations | What the bodies exercise |
 | --- | ---: | --- |
 | Local CLI validation | 11 | Missing input/confirmation, invalid project/required names/services, exact deployment syntax and rotate identifiers |
-| Cloud/CLI/device | 72 | Public operations, actual catalog/registry/history/report reads, authenticated uncached promotion, scripted first builds and independent HTTP responses; includes additional dedicated fleet, service-control, reboot, second-operator and natural-sweep opt-ins |
+| Cloud/CLI/device | 73 | Public operations, actual catalog/registry/history/report reads, authenticated uncached promotion, scripted first builds and independent HTTP responses; includes additional dedicated fleet, service-control, reboot, second-operator and natural-sweep opt-ins |
 | Real browser DOM | 7 | Rendered catalog/access/settings/releases, rollout and history, waiting/failed states, removal/deletion/detach and pending device work |
 | Isolated protocol/signing | 4 | Real Agent/CLI logic with synthetic in-process peers and deterministic test-only barriers; **not live Cloud/containerd coverage** |
 
@@ -27,10 +27,21 @@ hiding later arguments. These are source counts, not passing results. Four Go
 top-level isolation cases underlie the four Swift wrappers and are counted
 once, not added again; the bad-data wrapper retains all six existing subcases.
 
-Nineteen declarations use Cloud-only acceptance fixtures, including nine new
+Twenty declarations use Cloud-only acceptance fixtures, including nine new
 operator cases for status/history, install/start/stop intent, confirmation, rollback range, release reuse,
 assigned-app deletion and actual retention limits. Existing terminal device
 response, removal, rotation and independent HTTP assertions remain intact.
+
+`refuses unmatched tags and sites without creating assignments` publishes once
+and independently tries an unmatched tag, an unknown site and a real empty
+owned site. Each refusal identifies the selector; subsequent catalog and
+paginated app/device-state reads require zero deployments and assignments.
+It uses the pure catalog fixture: a native Dev owner session, layout A, Python
+and the built public adapter, including normal Site create/delete permissions.
+No device address, asset, LAN pin, fleet manifest or membership/tag edits are
+required. The site-only lease uses the existing atomic receipt writer, verifies
+the created site through ListSites, cleans up even after prepare fails, refuses
+to delete a site that gained members, and verifies absence after deletion.
 
 File-mounted encrypted secrets are a current operator-fixture gap. The pinned
 CLI assignment path does not provision or forward secret values. Verified

@@ -447,4 +447,76 @@ struct `'wendy app deploy'` {
         }
     }
 
+    /**
+     Publish one release, then independently select a unique unmatched tag,
+     an unknown site and a genuinely empty owned site. Each scripted command
+     explains which selector cannot target a device and how to proceed. Public
+     catalog and paginated app/device reads must stay empty after each refusal.
+     The site fixture never changes device tags, memberships or enrollment.
+     */
+    @Test(.enabled(if: appsDeploymentTestsEnabled))
+    func `refuses unmatched tags and sites without creating assignments`() async throws {
+        try await AppsDeploymentFixture.withCloudApp { cli, app in
+            struct SelectionState: Decodable {
+                let deploymentCount: Int
+                let assignmentCount: Int
+            }
+            struct EmptySite: Decodable {
+                let id: String
+                let name: String
+            }
+            struct Cleanup: Decodable { let removed: Bool }
+
+            try await app.create(cli)
+            let release = try await app.publish(cli)
+            let missing = app.app + "-missing"
+            let command =
+                "wendy app deploy --app \(app.app) --release \(release.id) --digest \(release.digest) --name workshop --config E2E_ATTEMPT=\(app.attempt) --run --yes \(app.cloudFlag)"
+            func requireNoAssignment() async throws {
+                let catalog = try await app.catalog(cli)
+                try #require(catalog.app?.id == app.app)
+                #expect(catalog.deployments?.isEmpty == true)
+                #expect(catalog.releases?.map(\.id) == [release.id])
+                let state = try await app.observe(cli, "selection-state", as: SelectionState.self)
+                #expect(state.deploymentCount == 0)
+                #expect(state.assignmentCount == 0)
+            }
+
+            var primaryError: (any Error)?
+            do {
+                try await app.refuse(
+                    cli,
+                    command + " --tag \(AppsDeploymentFixture.quote(missing))",
+                    guidance: "No device has the tag \(missing)."
+                )
+                try await requireNoAssignment()
+                try await app.refuse(
+                    cli,
+                    command + " --site \(AppsDeploymentFixture.quote(missing))",
+                    guidance:
+                        "No site \"\(missing)\" in this organization. Use a site's name or id as shown under Sites in the dashboard."
+                )
+                try await requireNoAssignment()
+                let site = try await app.observe(cli, "empty-site-prepare", as: EmptySite.self)
+                try #require(UUID(uuidString: site.id) != nil && site.name == app.app)
+                try await app.refuse(
+                    cli,
+                    command + " --site \(AppsDeploymentFixture.quote(site.name))",
+                    guidance:
+                        "No device is in the site \(site.name). Add devices to it under Sites in the dashboard first."
+                )
+                try await requireNoAssignment()
+            } catch { primaryError = error }
+            // Cleanup also reconciles a failed prepare from its owned receipt.
+            do {
+                let cleanup = try await app.observe(cli, "empty-site-cleanup", as: Cleanup.self)
+                #expect(cleanup.removed)
+            } catch {
+                Issue.record("Owned empty-site cleanup outstanding for \(app.app): \(error)")
+                primaryError = primaryError ?? error
+            }
+            if let primaryError { throw primaryError }
+        }
+    }
+
 }
