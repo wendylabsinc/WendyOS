@@ -111,9 +111,38 @@ func TestUSBThermalLiveViewFollowsPlugAndUnplug(t *testing.T) {
 	})
 }
 
-// TestUSBThermalLiveViewStreamsOnlyWhileWatched: the camera is subscribed to
-// only while its feed has a viewer, every picture reaches the feed unchanged,
-// and the subscription ends when the last viewer leaves.
+func TestUSBThermalLiveViewFollowsIDReassignment(t *testing.T) {
+	svc, fake := newUSBThermalTestService(t)
+	old, ok := svc.usbThermalInProcessCamera(testThermalStableID)
+	if !ok {
+		t.Fatal("camera not registered")
+	}
+	listing := fake.List()[0]
+	oldID := listing.ID
+	listing.ID++
+	fake.plug(listing)
+	replacement, ok := svc.usbThermalInProcessCamera(testThermalStableID)
+	if !ok || replacement == old || replacement.key == old.key {
+		t.Fatal("camera registration did not follow its reassigned number")
+	}
+	if _, ok := svc.inProcessCameraByID(oldID); ok {
+		t.Fatal("old numeric registration remains")
+	}
+	if _, ok := svc.inProcessCameraForKey(old.key); ok {
+		t.Fatal("old stream can resolve to the new registration")
+	}
+	select {
+	case <-old.gone:
+	default:
+		t.Fatal("old stream was not disconnected")
+	}
+	if fake.pictureSubscriptions() != 0 {
+		t.Fatal("identity reconciliation started an unwatched camera")
+	}
+}
+
+// The camera is subscribed to only while its feed has a viewer; pictures reach
+// the feed unchanged and the last viewer leaving ends capture.
 func TestUSBThermalLiveViewStreamsOnlyWhileWatched(t *testing.T) {
 	shortenUSBThermalLivePolls(t)
 	svc, fake := newUSBThermalTestService(t)

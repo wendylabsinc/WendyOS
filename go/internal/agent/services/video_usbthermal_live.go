@@ -127,6 +127,25 @@ func (s *VideoService) syncUSBThermalLiveView(devID uint32) {
 	s.usbThermalLive.sync()
 }
 
+// usbThermalInProcessCamera selects a registration by physical source identity.
+// Holding the live-view lock through the registry lookup prevents numeric ID
+// reassignment from selecting a different camera between these two lookups.
+func (s *VideoService) usbThermalInProcessCamera(stableID string) (*inProcessCamera, bool) {
+	v := s.usbThermalLive
+	if v == nil {
+		return nil, false
+	}
+	v.sync()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	live, ok := v.cams[stableID]
+	if !ok {
+		return nil, false
+	}
+	cam, ok := s.inProcessCameraByID(live.id)
+	return cam, ok && cam.feed == live.feed
+}
+
 // run syncs now and then every interval until the live view stops.
 func (v *usbThermalLiveView) run(interval time.Duration) {
 	v.sync()
@@ -162,8 +181,8 @@ func (v *usbThermalLiveView) sync() {
 			if cam.id == l.ID {
 				continue
 			}
-			// The driver keeps a camera's id for the agent's lifetime, so this
-			// is defensive: follow the id rather than serve a stale one.
+			// A newly created V4L2 node can reserve the old number. Follow the
+			// driver's reassignment without retaining a stale registration.
 			v.dropLocked(l.StableID, "its device id changed")
 		}
 		v.addLocked(l)
