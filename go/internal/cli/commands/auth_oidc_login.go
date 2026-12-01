@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -265,7 +267,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	// key, token cnf.jkt, and the proof's embedded JWK.
 	hooks.print(tui.InfoMessage("Requesting an operator certificate from pki-core..."))
 	certInfo, err := requestPKIIdentityCertificate(
-		ctx, http.DefaultClient, opts.IdentityEndpoint, privateKeyPEM, key,
+		ctx, opts.IdentityEndpoint, privateKeyPEM, key,
 		identityToken.AccessToken, "", subject,
 	)
 	if err != nil {
@@ -335,6 +337,11 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	hooks.print(tui.SuccessMessage(fmt.Sprintf("Signed in to %s. API session and certificates saved.", issuerRealm(effectiveIssuer))))
 	hooks.print(sessionKeyLine(keyAlgorithmName(key.Public()), "OIDC"))
 	clitimesync.CacheProof(ctx)
+	if directory, err := config.ConfigDir(); err == nil {
+		discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, _ = operatormesh.LiteIssuers(discovery, directory, authEntry.PKIEndpoint, certInfo)
+		cancel()
+	}
 	return nil
 }
 
@@ -348,17 +355,13 @@ func keepRegistryKey(cfg *config.Config, entry *config.AuthConfig) {
 	}
 }
 
-type oidcHTTPDoer interface {
-	Do(*http.Request) (*http.Response, error)
-}
-
 // requestPKIIdentityCertificate implements pki-core's operator identity wire
 // contract: raw PKCS#10 body, DPoP authorization, and a leaf-first PEM chain.
 // privateKeyPEM is the CSR key; key signs the DPoP proof. They differ only for
-// the Lite leaf (P-256 CSR proved by the ML-DSA session).
+// the Lite leaf (P-256 CSR proved by the ML-DSA session). The call always goes
+// through cloudrequest.HTTPClient, so sign-in and refresh both send an id.
 func requestPKIIdentityCertificate(
 	ctx context.Context,
-	client oidcHTTPDoer,
 	endpoint, privateKeyPEM string,
 	key crypto.Signer,
 	accessToken, expectedTenant, subject string,
@@ -399,7 +402,7 @@ func requestPKIIdentityCertificate(
 	req.Header.Set("Content-Type", "application/pkcs10")
 	req.Header.Set("Accept", "application/pem-certificate-chain")
 
-	resp, err := client.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return config.CertificateInfo{}, fmt.Errorf("calling pki-core identity endpoint %s: %w", endpoint, err)
 	}
@@ -413,7 +416,7 @@ func requestPKIIdentityCertificate(
 		if resp.StatusCode == http.StatusUnauthorized {
 			detail = "unauthorized (verify the realm-to-tenant mapping and PKI audience)"
 		}
-		return config.CertificateInfo{}, fmt.Errorf("pki-core identity endpoint returned %d: %s", resp.StatusCode, detail)
+		return config.CertificateInfo{}, cloudrequest.Correlate(resp, fmt.Errorf("pki-core identity endpoint returned %d: %s", resp.StatusCode, detail))
 	}
 	if len(body) > 1<<20 {
 		return config.CertificateInfo{}, fmt.Errorf("pki-core identity response exceeds 1 MiB")
@@ -576,7 +579,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 		}
 	}
 	certInfo, err := requestPKIIdentityCertificate(
-		ctx, http.DefaultClient, identityEndpoint, csrKeyPEM, key,
+		ctx, identityEndpoint, csrKeyPEM, key,
 		identityToken.AccessToken, expectedTenant, subject,
 	)
 	if err != nil {

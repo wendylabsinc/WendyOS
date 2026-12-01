@@ -25,7 +25,8 @@ import (
 // device re-wraps onward for a new one with registrycrypto.Rewrap (T12/T8).
 //
 // Every wrap also goes to the custodian (registrycrypto.CustodianKey, recipient
-// kind RecipientCustodian): dev is pinned, prod is refused until its key exists.
+// kind RecipientCustodian): the key pinned for the session's cloud (dev or
+// prod); any other cloud is refused.
 
 func newRegistryCmd() *cobra.Command {
 	cmd := &cobra.Command{

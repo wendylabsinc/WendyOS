@@ -3,12 +3,16 @@ package commands
 import (
 	"context"
 	"errors"
+	"net"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"google.golang.org/grpc"
 )
 
 func TestLadderRaceKeepsPrimaryCertificateRejection(t *testing.T) {
@@ -113,5 +117,78 @@ func TestDialAddrDoesNotRetryCertificatesAfterTCPFailure(t *testing.T) {
 	}
 	if walk.primaryMTLSPortNonCertFails != 1 {
 		t.Fatalf("primary mTLS port failures = %d, want 1", walk.primaryMTLSPortNonCertFails)
+	}
+}
+
+func TestDialAddrDoesNotRetryCertificatesOnPlaintextPort(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+
+	addr := deadAgentAddr(t)
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Skipf("cannot listen on %s: %v", addr, err)
+	}
+	server := grpc.NewServer()
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+
+	storedCerts := make([]config.CertificateInfo, 4)
+	for i := range storedCerts {
+		storedCerts[i] = selfSignedCLICert(t, i+1)
+	}
+
+	walk := &mtlsWalk{target: dialTarget{Addr: addr}}
+	for i := range storedCerts {
+		walk.allCerts = append(walk.allCerts, storedCerts[i])
+		walk.probeOrder = append(walk.probeOrder, i)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, dialErr := walk.dialAddr(ctx, addr, true)
+	if conn != nil {
+		conn.Close()
+		t.Fatal("plaintext server returned an mTLS connection")
+	}
+	if dialErr != nil {
+		t.Fatalf("unexpected error from plaintext probe: %v", dialErr)
+	}
+	if len(walk.attempts) != 2 {
+		t.Fatalf("got %d attempts across 4 certificates, want 2 (1 on plaintext port + 1 on port+1)", len(walk.attempts))
+	}
+	if walk.primaryRejectedOurCert() || walk.anyCertRejection {
+		t.Fatal("plaintext port was misclassified as certificate rejection")
+	}
+
+	// Unpinned target falls back to plaintext after the single probe per port.
+	var plaintextCalls atomic.Int32
+	origPlaintext := plaintextConnectFn
+	t.Cleanup(func() { plaintextConnectFn = origPlaintext })
+	plaintextConnectFn = func(_ context.Context, gotAddr string) (*grpcclient.AgentConnection, error) {
+		plaintextCalls.Add(1)
+		if gotAddr != addr {
+			t.Errorf("plaintext fallback addr = %q, want %q", gotAddr, addr)
+		}
+		return nil, errors.New("stop after verifying plaintext fallback")
+	}
+	_, _, ladderErr := dialAgentLadderWithCerts(ctx, newDialTarget("", addr), storedCerts)
+	if ladderErr == nil || !strings.Contains(ladderErr.Error(), "stop after verifying plaintext fallback") {
+		t.Fatalf("expected unpinned target to reach plaintext fallback, got %v", ladderErr)
+	}
+	if plaintextCalls.Load() != 1 {
+		t.Fatalf("plaintextCalls = %d, want 1", plaintextCalls.Load())
+	}
+
+	// Pinned target still preserves the answered-without-TLS diagnostic and refuses plaintext.
+	setTempConfig(t, &config.Config{DevicePins: map[string]config.DevicePin{
+		"orin": {OrgID: 1, CloudGRPC: "grpc.wendy.dev:443", AssetID: "42", Source: config.PinSourceLAN},
+	}})
+	_, _, pinnedErr := dialAgentLadderWithCerts(ctx, newDialTarget("orin.local", addr), storedCerts)
+	if pinnedErr == nil || !strings.Contains(pinnedErr.Error(), "answered without TLS") {
+		t.Fatalf("pinned target error = %v, want answered without TLS diagnostic", pinnedErr)
+	}
+	if plaintextCalls.Load() != 1 {
+		t.Fatalf("pinned target dialed plaintext! plaintextCalls = %d", plaintextCalls.Load())
 	}
 }

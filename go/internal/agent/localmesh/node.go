@@ -21,10 +21,11 @@ import (
 	quic "github.com/quic-go/quic-go"
 	"github.com/wendylabsinc/WendyOS/go/babel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 )
 
 type nodePeer struct {
-	reconcileNeeded bool // Actor-owned: retry a change after bounded queue pressure.
+	haveBatches     bool // Immutable, authenticated carrier capability.
 	babelConfirmed  bool // Actor-owned: this incarnation once had two-way Babel liveness.
 	babelRetiring   bool // Actor-owned: expiry already signalled the existing lifetime owner.
 	retire          chan struct{}
@@ -43,7 +44,8 @@ type nodePeer struct {
 	tun            io.ReadWriteCloser
 	pendingBundles sync.Map // fingerprints queued or being written on this link
 	control        chan ControlMessage
-	controlMu      sync.Mutex // Serializes dequeue against actor idle pruning.
+	controlMu      sync.Mutex              // Serializes dequeue, idle pruning and skipped HAVEs.
+	skippedHaves   map[string]*atomic.Bool // Retry notifications from the writer.
 	controlOnce    sync.Once
 	controlReady   chan struct{}
 	done           chan struct{}
@@ -51,6 +53,9 @@ type nodePeer struct {
 	replies        []ControlMessage
 	replyBytes     int
 	timestamp      *timestampReply
+
+	controlCreditWanted  atomic.Bool // Actor arms only while announcements wait for output capacity.
+	controlCreditPending atomic.Bool // At most one writer-to-actor notification per peer.
 }
 
 type nodeLink interface {
@@ -88,6 +93,7 @@ type nodeEvent struct {
 	controlResult chan error
 	result        chan error
 	timestamp     *timestampReply
+	controlCredit *nodePeer
 }
 
 // Node serializes all Babel/directory mutations. Radio providers only establish
@@ -115,6 +121,7 @@ type Node struct {
 	nextLink         babel.LinkID
 	capacityRetiring babel.LinkID // Actor-owned: one global-capacity retirement pending removal.
 	advertisement    Manifest
+	nameSource       func() string // callback is protected by gate; results are actor-owned
 	publicationDirty bool
 	nextPublication  time.Time
 	view             atomic.Pointer[NodeSnapshot]
@@ -248,6 +255,49 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 
 func (n *Node) ControlHub() *ControlHub { return n.controlHub }
 
+// SetNameSource supplies the current friendly device label. The node reads it
+// at startup and on its existing maintenance tick, so a live rename is signed
+// without restarting carriers. The source must be bounded and nonblocking.
+func (n *Node) SetNameSource(source func() string) {
+	n.gate.Lock()
+	defer n.gate.Unlock()
+	n.nameSource = source
+}
+
+// refreshName runs only in the node's serialized actor. Publication uses the
+// same durable revision and coalescing gate as service and route changes.
+func (n *Node) refreshName() error {
+	n.gate.RLock()
+	source := n.nameSource
+	n.gate.RUnlock()
+	if source == nil {
+		return nil
+	}
+	name := source()
+	if name != "" {
+		var valid bool
+		name, valid = meshname.FriendlyLabel(name)
+		if !valid {
+			return nil
+		}
+	}
+	if name == n.advertisement.Name {
+		return nil
+	}
+	previous := n.advertisement.Name
+	n.advertisement.Name = name
+	// Before the initial Babel checkpoint, the first route publication will
+	// sign the name together with the address claim.
+	if n.state.Babel == nil {
+		return nil
+	}
+	if err := n.publish(); err != nil {
+		n.advertisement.Name = previous
+		return err
+	}
+	return nil
+}
+
 func (n *Node) Snapshot() NodeSnapshot {
 	v := n.view.Load()
 	if v == nil {
@@ -351,6 +401,9 @@ func (n *Node) Run() error {
 		_ = n.kernel.Close()
 		_ = n.cache.Flush(time.Now())
 	}()
+	if err := n.refreshName(); err != nil {
+		return err
+	}
 	// NetworkManager can race dummy creation before its unmanaged-device policy
 	// takes effect. Verify the base state once before originating Babel routes,
 	// then keep repairing it as the agent runs.
@@ -364,8 +417,6 @@ func (n *Node) Run() error {
 	defer timer.Stop()
 	maintenance := time.NewTicker(time.Second)
 	defer maintenance.Stop()
-	reconcile := time.NewTicker(5 * time.Minute)
-	defer reconcile.Stop()
 	for {
 		delay := time.Second
 		if deadline, ok := n.routing.NextDeadline(); ok {
@@ -395,6 +446,9 @@ func (n *Node) Run() error {
 			}
 		case <-maintenance.C:
 			n.sweepAnnouncements(time.Now())
+			if err := n.refreshName(); err != nil {
+				return err
+			}
 			n.gate.Lock()
 			err := n.kernel.ReconcileBase()
 			n.gate.Unlock()
@@ -405,41 +459,18 @@ func (n *Node) Run() error {
 			if err := n.step(babel.Tick{}); err != nil {
 				return err
 			}
-			// Continue an unfinished repair pass as the bounded control queue
-			// drains. This uses the existing maintenance tick, not a new scan
-			// interval, and stops once the pass completes.
 			for _, p := range n.peers {
 				n.flushReplies(p)
 				if err := n.continueIngress(p); err != nil {
 					return err
 				}
 				n.pumpTimestamp(p)
-				if p.reconcileNeeded {
-					p.reconcileNeeded = false
-					n.reconcilePeer(p, time.Now())
-				}
 				if p.sync == nil {
 					continue
 				}
-				previousOrigins := n.routeOrigins
-				replies, changed, err := p.sync.ContinueCertificates(time.Now(), directoryResponseSlots(p))
-				if err != nil {
-					n.closePeer(p, "directory-maintenance", err)
-					continue
-				}
-				queued := n.queueReplies(p, replies)
-				if err := n.afterDirectoryChanges(p, changed, previousOrigins, "certificate-repair"); err != nil {
+				if err := n.maintainDirectory(p); err != nil {
 					return err
 				}
-				if !queued {
-					n.closePeer(p, "directory-maintenance-queue", errors.New("directory reply reserve full"))
-					continue
-				}
-				n.continueReconcilePeer(p, time.Now())
-			}
-		case <-reconcile.C:
-			for _, p := range n.peers {
-				n.reconcilePeer(p, time.Now())
 			}
 		case event := <-n.events:
 			err := n.handle(event)
@@ -543,7 +574,6 @@ func (n *Node) handle(e nodeEvent) error {
 			return err
 		}
 		e.add.tun = tun
-		e.add.sync = NewSynchronizer(n.directory, n.cache, n.controlHub.Announcements())
 		n.peers[e.add.id] = e.add
 
 		// Both ends derive the same complementary pair from the full UUIDs.
@@ -554,9 +584,12 @@ func (n *Node) handle(e nodeEvent) error {
 		if err = n.step(babel.AddLink{Link: babelLinkForPeer(e.add, local, peer)}); err != nil {
 			return err
 		}
+		// Seed after Babel setup, which can publish a newer local proof.
 		now := time.Now()
-		n.queue(e.add, e.add.sync.bootstrapOwn(n.Credentials.Device.Key(), now, cap(e.add.control)-len(e.add.control)))
-		n.reconcilePeer(e.add, now)
+		e.add.sync = NewSynchronizer(n.directory, n.cache, n.controlHub.Announcements())
+		e.add.sync.haveBatches = e.add.haveBatches
+		e.add.sync.seedAnnouncements(n.Credentials.Device.Key(), now)
+		n.flushAnnouncements(e.add, now)
 		if newPeer {
 			// The slot actually admitted a distinct peer. Failed setup or an
 			// old standby's deferred retry must never consume this opportunity.
@@ -587,6 +620,26 @@ func (n *Node) handle(e nodeEvent) error {
 			n.capacityHoldUntil = n.routingElapsed() + FailedConnectPenalty
 		}
 		n.refresh()
+		return nil
+	}
+	if e.controlCredit != nil {
+		if e.controlCredit != p {
+			return nil
+		}
+		p.controlCreditPending.Store(false)
+		if p.retiring() {
+			return nil
+		}
+		// Solicited responses and blocked ingress retain priority over new
+		// announcements, just as they do on the maintenance path.
+		n.flushReplies(p)
+		if err := n.continueIngress(p); err != nil {
+			return err
+		}
+		n.pumpTimestamp(p)
+		if p.sync != nil {
+			n.flushAnnouncements(p, time.Now())
+		}
 		return nil
 	}
 	if e.packet != nil {
@@ -620,16 +673,16 @@ func (n *Node) handleControl(p *nodePeer, control *ControlMessage) error {
 
 	previousOrigins := n.routeOrigins
 	replies, changed, err := p.sync.Receive(*control, time.Now(), directoryResponseSlots(p))
+	if errors.Is(err, ErrControlBackpressure) {
+		return err
+	}
+	queued := err == nil && n.queueReplies(p, replies)
+	if handoffErr := n.afterDirectoryChanges(p, changed, previousOrigins, "carrier"); handoffErr != nil {
+		return handoffErr
+	}
 	if err != nil {
-		if errors.Is(err, ErrControlBackpressure) {
-			return err
-		}
 		n.closePeer(p, "directory-control", err)
 		return nil
-	}
-	queued := n.queueReplies(p, replies)
-	if err := n.afterDirectoryChanges(p, changed, previousOrigins, "carrier"); err != nil {
-		return err
 	}
 	if !queued {
 		n.closePeer(p, "directory-control-queue", errors.New("directory reply reserve full"))
@@ -641,21 +694,44 @@ func (n *Node) handleControl(p *nodePeer, control *ControlMessage) error {
 	return nil
 }
 
+func (n *Node) maintainDirectory(p *nodePeer) error {
+	previousOrigins := n.routeOrigins
+	replies, changed, err := p.sync.ContinueCertificates(time.Now(), directoryResponseSlots(p))
+	queued := err == nil && n.queueReplies(p, replies)
+	if handoffErr := n.afterDirectoryChanges(p, changed, previousOrigins, "certificate-repair"); handoffErr != nil {
+		return handoffErr
+	}
+	if err != nil {
+		n.closePeer(p, "directory-maintenance", err)
+		return nil
+	}
+	if !queued {
+		n.closePeer(p, "directory-maintenance-queue", errors.New("directory reply reserve full"))
+		return nil
+	}
+	n.flushAnnouncements(p, time.Now())
+	return nil
+}
+
 // Every successful admission path, including deferred certificate completion,
 // uses the same routing handoff and immediate refresh behavior.
 func (n *Node) afterDirectoryChanges(p *nodePeer, changed []SignedManifest, previousOrigins map[RouteOrigin]bool, source string) error {
+	now := time.Now()
 	for _, record := range changed {
-		n.logAdmission(record, source, time.Now())
-		for id, dest := range n.peers {
-			if id != p.id && dest.sync != nil {
-				n.queue(dest, dest.sync.Record(record, time.Now()))
-			}
-		}
+		n.logAdmission(record, source, now)
 	}
 	// Reevaluate withdrawal immediately. A new verified route tuple also asks
 	// neighbours for their actual current Babel advertisement, instead of waiting
 	// for a periodic update that may have preceded this reliable proof.
 	if len(changed) != 0 {
+		for id, dest := range n.peers {
+			if id != p.id && dest.sync != nil {
+				for _, record := range changed {
+					dest.sync.markAnnouncement(record, now)
+				}
+				n.flushAnnouncements(dest, now)
+			}
+		}
 		if err := n.step(babel.Tick{}); err != nil {
 			return err
 		}
@@ -673,27 +749,70 @@ func (n *Node) afterDirectoryChanges(p *nodePeer, changed []SignedManifest, prev
 	return nil
 }
 
-func (n *Node) reconcilePeer(p *nodePeer, now time.Time) {
+func (n *Node) flushAnnouncements(p *nodePeer, now time.Time) {
+	if len(p.sync.pendingAnnouncements) == 0 {
+		p.controlCreditWanted.Store(false)
+		return
+	}
 	n.flushReplies(p)
-	if len(p.replies) != 0 {
-		p.reconcileNeeded = true
-		return
+	waitingForCredit := len(p.replies) != 0
+	if !waitingForCredit {
+		// The actor is the sole producer. The writer can only free slots
+		// between measuring this budget and enqueueing the announcements.
+		slots := cap(p.control) - len(p.control)
+		messages := p.sync.drainAnnouncements(now, slots)
+		waitingForCredit = len(messages) == slots
+		n.queue(p, messages)
 	}
-	if p.sync == nil {
-		return
+	// Remember exhaustion of the measured budget, even when the writer has
+	// already freed more slots. Queued frames can also release credit for a
+	// multi-frame announcement that did not fit the original free prefix.
+	if len(p.sync.pendingAnnouncements) != 0 && (waitingForCredit || len(p.control) != 0) {
+		p.controlCreditWanted.Store(true)
+		// Cover a writer dequeue racing the arm. Identity-only deferrals
+		// with free capacity remain on maintenance and cannot self-wake.
+		if waitingForCredit && len(p.control) < cap(p.control) {
+			n.signalControlCredit(p)
+		}
+	} else {
+		p.controlCreditWanted.Store(false)
 	}
-	n.queue(p, p.sync.ReconcileBounded(now, cap(p.control)-len(p.control)))
 }
 
-func (n *Node) continueReconcilePeer(p *nodePeer, now time.Time) {
-	if p.sync == nil {
+// signalControlCredit never blocks the writer behind the actor. A full event
+// queue leaves the request armed for the next dequeue or maintenance tick.
+func (n *Node) signalControlCredit(p *nodePeer) {
+	if !p.controlCreditWanted.Load() || !p.controlCreditWanted.Swap(false) {
 		return
 	}
-	n.queue(p, p.sync.ContinueReconcile(now, cap(p.control)-len(p.control)))
+	if !p.controlCreditPending.CompareAndSwap(false, true) {
+		return
+	}
+	select {
+	case n.events <- nodeEvent{id: p.id, controlCredit: p}:
+	default:
+		p.controlCreditPending.Store(false)
+		p.controlCreditWanted.Store(true)
+	}
 }
 
 func (n *Node) writePeerControl(p *nodePeer, m ControlMessage) error {
-	if !n.controlEligible(p, m, time.Now()) {
+	now := time.Now()
+	var keep bool
+	m, keep = n.prepareHaveBatch(p, m, now, func(entry ControlMessage) {
+		p.controlMu.Lock()
+		p.rememberSkippedHave(entry, now)
+		p.controlMu.Unlock()
+	})
+	if !keep {
+		return nil
+	}
+	if !n.controlEligible(p, m, now) {
+		if m.pendingHave {
+			p.controlMu.Lock()
+			p.rememberSkippedHave(m, now)
+			p.controlMu.Unlock()
+		}
 		return nil
 	}
 	if m.Kind == "bundle" {
@@ -766,10 +885,23 @@ func (n *Node) writePeerControl(p *nodePeer, m ControlMessage) error {
 func (n *Node) queue(p *nodePeer, messages []ControlMessage) {
 	n.flushReplies(p)
 	if len(p.replies) != 0 {
-		return // Periodic reconciliation repairs bulk gossip after replies drain.
+		return
 	}
 	for _, m := range messages {
-		if !n.controlEligible(p, m, time.Now()) {
+		now := time.Now()
+		var keep bool
+		m, keep = n.prepareHaveBatch(p, m, now, func(entry ControlMessage) {
+			if entry.pendingHave && !entry.Expired(now) {
+				p.sync.retryAnnouncement(entry.origin, entry.canceled, now)
+			}
+		})
+		if !keep {
+			continue
+		}
+		if !n.controlEligible(p, m, now) {
+			if m.pendingHave && !m.Expired(now) {
+				p.sync.retryAnnouncement(m.origin, m.canceled, now)
+			}
 			continue
 		}
 		// A leaf can request an identity again while its large certificate
@@ -784,7 +916,6 @@ func (n *Node) queue(p *nodePeer, messages []ControlMessage) {
 		case p.control <- m:
 			p.wakeControl()
 		default:
-			p.reconcileNeeded = true // Maintenance retries changes without waiting five minutes.
 			if m.Kind == "bundle" {
 				p.pendingBundles.Delete(Fingerprint(m.Bundle))
 			}
@@ -866,7 +997,8 @@ func (n *Node) publish() error {
 	n.nextPublication = time.Now().Add(time.Second)
 	for _, p := range n.peers {
 		if p.sync != nil {
-			n.queue(p, p.sync.Record(w, now))
+			p.sync.markAnnouncement(w, now)
+			n.flushAnnouncements(p, now)
 		}
 	}
 	n.refresh()
@@ -905,11 +1037,11 @@ func (n *Node) AttachWithCost(ctx context.Context, peer meshid.Device, conn *qui
 	if err := n.verifyPeerCertificates(peer, conn.ConnectionState().TLS.PeerCertificates); err != nil {
 		return err
 	}
-	stream, maxIP, err := openRouterControl(ctx, conn, n.Credentials.Device, peer, WholeIPDatagramLimit)
+	stream, maxIP, batches, err := openRouterControlFeatures(ctx, conn, n.Credentials.Device, peer, WholeIPDatagramLimit, true)
 	if err != nil {
 		return err
 	}
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "quic")), peer, cost, &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit})
+	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "quic")), peer, cost, &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit}, batches)
 }
 
 // AttachStream admits a mutually authenticated TLS 1.3 byte stream. The
@@ -923,12 +1055,12 @@ func (n *Node) AttachStream(ctx context.Context, peer meshid.Device, conn net.Co
 	if err := n.verifyPeerCertificates(peer, tlsConn.ConnectionState().PeerCertificates); err != nil {
 		return err
 	}
-	boundPeer, err := openStreamHelloPeer(ctx, conn, n.Credentials.Device, peer, StreamALPN)
+	boundPeer, batches, err := openStreamHelloFeatures(ctx, conn, n.Credentials.Device, peer, StreamALPN, true)
 	if err != nil {
 		return err
 	}
 	peer = boundPeer
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, newStreamNodeLink(conn))
+	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "tls-stream")), peer, cost, newStreamNodeLink(conn), batches)
 }
 
 func (n *Node) verifyPeerCertificates(peer meshid.Device, certs []*x509.Certificate) error {
@@ -965,6 +1097,7 @@ func (n *Node) writeControls(ctx context.Context, p *nodePeer) error {
 		select {
 		case message := <-p.control:
 			p.controlMu.Unlock()
+			n.signalControlCredit(p)
 			if err := n.writePeerControl(p, message); err != nil {
 				return err
 			}
@@ -993,13 +1126,14 @@ func (p *nodePeer) wakeControl() {
 	}
 }
 
-func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, link nodeLink) error {
+func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, link nodeLink, batches ...bool) error {
 	defer link.Close()
 	if cost == 0 || cost == ^uint16(0) {
 		return errors.New("invalid wendy net link cost")
 	}
 	lease, _ := ctx.Value(connectionLeaseKey{}).(*ConnectionLease)
 	p := &nodePeer{device: peer, cost: cost, transport: carrierName(ctx, "unknown"), link: link, control: make(chan ControlMessage, 128), done: make(chan struct{}), retire: make(chan struct{}), capacityLease: lease}
+	p.haveBatches = len(batches) != 0 && batches[0]
 	if !connectionReadyForCarrier(ctx, peer, cost, func() { _ = link.Close() }) {
 		return nil
 	}
