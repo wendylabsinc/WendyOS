@@ -5,9 +5,6 @@ import WendyE2ETesting
 /// Local filesystem and process observations, never a replacement CLI.
 /// Python 3 is already required by Scripts/E2ETest.sh.
 enum FirstAppFixture {
-    static let knownDefectsEnabled =
-        ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_INIT_DEFECTS"] == "1"
-
     static let pythonWheelhouse = ProcessInfo.processInfo.environment["WENDY_E2E_PYTHON_WHEELHOUSE"]
         .flatMap { $0.isEmpty ? nil : $0 }
 
@@ -113,8 +110,8 @@ enum FirstAppFixture {
     static func validate(_ cli: WendyE2ESession, path: String = "wendy.json") async throws {
         let result = try await run(cli, ["project", "validate", path, "--json"])
         let summary = try object(result.stdout)
-        #expect(summary["valid"] as? Bool == true)
-        #expect(summary["error"] == nil)
+        try result.requireSuccess()
+        try #require(summary["valid"] as? Bool == true && summary["error"] == nil)
         #expect((summary["path"] as? String)?.hasSuffix("wendy.json") == true)
     }
 

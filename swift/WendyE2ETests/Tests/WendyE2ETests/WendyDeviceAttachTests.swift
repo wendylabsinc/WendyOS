@@ -9,10 +9,10 @@ struct `'wendy device attach'` {
      A per-run override changes just its key. Deploying the same manifest again
      without the flag restores the default in both the command and the service.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `inspects effective app settings across a per-run override and its removal`() async throws
     {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withProject(
                 cli: cli,
                 imageMayBeImported: false,
@@ -44,9 +44,9 @@ struct `'wendy device attach'` {
      A failing command prints its output and reports its remote exit code.
      The HTTP service in the same app continues to answer from the same process.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `reports a failed attached command while the original app keeps serving`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let before = try await app.response(cli, retryStartup: false)
                 let marker = "diagnostic-" + UUID().uuidString.lowercased()
@@ -66,6 +66,38 @@ struct `'wendy device attach'` {
                         .first
                         == "remote process exited with code 7"
                 )
+                let after = try await app.response(cli, retryStartup: false)
+                #expect(after.instance == before.instance)
+                #expect(after.requests > before.requests)
+            }
+        }
+    }
+
+    /**
+     An interactive shell receives keyboard input and observes terminal resizes.
+     Sending EOF returns the user to the original terminal while the same HTTP
+     app process continues serving requests.
+     */
+    @Test(
+        .enabled(
+            if: managedHTTPAppTestsEnabled
+                && ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"] != nil
+        )
+    )
+    func `uses an interactive terminal in the serving app`() async throws {
+        try await HTTPAppFixture.runDirect { cli, _ in
+            let python = try #require(
+                ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"]
+            )
+            try #require(python.hasPrefix("/") && !WendyE2EEnvironment.parallel)
+            try await HTTPAppFixture.withComposeApp(cli: cli) { app in
+                let before = try await app.response(cli, retryStartup: false)
+                let recording = try #require(cli.recorder?.testDirectoryPath)
+                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent(
+                    "interactive_attach.py"
+                ).path
+                let args = [python, "-I", driver, app.app, before.instance, recording]
+                try await cli.sh(args.map(HTTPAppFixture.quote).joined(separator: " "))
                 let after = try await app.response(cli, retryStartup: false)
                 #expect(after.instance == before.instance)
                 #expect(after.requests > before.requests)

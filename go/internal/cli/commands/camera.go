@@ -170,6 +170,9 @@ func renderCameraList(w io.Writer, devices []*agentpb.VideoDevice, all bool, sha
 		devices, hidden = withoutUnpairedCameras(devices)
 	}
 	if jsonOutput {
+		if devices == nil {
+			devices = []*agentpb.VideoDevice{}
+		}
 		data, err := json.MarshalIndent(devices, "", "  ")
 		if err != nil {
 			return err

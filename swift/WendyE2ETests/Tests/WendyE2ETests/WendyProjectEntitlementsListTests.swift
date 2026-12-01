@@ -98,11 +98,7 @@ struct `'wendy project entitlements list'` {
      entitlements with their configured fields on stdout. An empty
      entitlement set is a successful empty listing.
      */
-    @Test(
-        .disabled(
-            "Observed 2026-11-10: human listing prints only entitlement types; configured GPIO pins, I2C device and persistent volume name/path are absent. JSON listing preserves these values."
-        )
-    )
+    @Test
     func `lists entitlements from the current project`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await LocalCLIAssertions.prepare(cli)
@@ -112,13 +108,15 @@ struct `'wendy project entitlements list'` {
                 exit: 0
             )
             #expect(result.stderr == "")
-            for field in [
-                "gpio", "4", "17", "i2c", "i2c-1", "persist", "recordings", "/data/recordings",
-            ] {
-                #expect(
-                    result.stdout.contains(field),
-                    "Missing configured entitlement field: \(field)"
-                )
+            for type in ["gpio", "i2c", "persist"] {
+                #expect(result.stdout.contains(type))
+            }
+            let values = ["4", "17", "i2c-1", "recordings", "/data/recordings"]
+            let missing = values.filter { !result.stdout.contains($0) }
+            withKnownIssue(
+                "Human entitlement listing omits configured pins, I2C device and persistent volume values"
+            ) {
+                #expect(missing.isEmpty)
             }
             try await LocalCLIAssertions.unchanged(cli)
             try await LocalCLIAssertions.write(

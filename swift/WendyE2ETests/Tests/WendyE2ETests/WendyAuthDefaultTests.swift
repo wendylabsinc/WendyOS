@@ -65,9 +65,7 @@ struct `'wendy auth default'` {
     /**
      **CURRENT OBSERVED FAILURE:** With saved `defaultOrgId: 73`, clearing reports
      success but a fresh process selects beta again. With saved `defaultCloudGRPC`,
-     it selects alpha again. This spec is disabled by default. Set
-     `WENDY_E2E_KNOWN_CONTEXT_DEFECTS=1` and filter `wendy auth default` to replay
-     both retained failing cases.
+     it selects alpha again.
 
      Required behavior: clearing leaves neither saved account current in fresh
      default/status processes, even when legacy selection preferences were saved.
@@ -77,18 +75,13 @@ struct `'wendy auth default'` {
 
      Tracked by [WDY-4299 — wendy auth default --clear silently reselects an account from legacy defaults](https://linear.app/wendylabsinc/issue/WDY-4299/wendy-auth-default-clear-silently-reselects-an-account-from-legacy).
      */
-    @Test(
-        .disabled(
-            if: ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_CONTEXT_DEFECTS"] != "1",
-            "[WDY-4299 — wendy auth default --clear silently reselects an account from legacy defaults](https://linear.app/wendylabsinc/issue/WDY-4299/wendy-auth-default-clear-silently-reselects-an-account-from-legacy). Replay both cases with WENDY_E2E_KNOWN_CONTEXT_DEFECTS=1."
-        )
-    )
+    @Test
     func `keeps a cleared selection unset when legacy preferences are saved`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            try await ContextCLIAssertions.run(
+            let output = try await ContextCLIAssertions.run(
                 cli,
                 body: #"""
-                    failures = []
+                    observations = []
                     for field, value in (('defaultOrgId', 73), ('defaultCloudGRPC', f.endpoint)):
                         seeded = copy.deepcopy(f.original)
                         seeded[field] = value
@@ -109,17 +102,36 @@ struct `'wendy auth default'` {
                         default = f.run('auth', 'default', '--json=false')
                         status = f.run('cloud', 'status', '--json')
                         current = [s['context'] for s in json.loads(status.stdout)['sessions'] if s.get('current')]
-                        print(json.dumps({'legacyField': field, 'freshDefault': default.stdout.strip(), 'freshCurrent': current}))
-                        if default.stdout != 'No current context set.\n':
-                            failures.append(field + ': fresh default silently reselected an account')
-                        try:
-                            f.expect_status(status, current=None)
-                        except AssertionError:
-                            failures.append(field + ': fresh status incorrectly marks an account current')
+                        legacy = 'beta' if field == 'defaultOrgId' else 'alpha'
+                        unset = 'No current context set.\n'
+                        selected = 'Current context: %s (%s)\n' % (legacy, f.label(legacy))
+                        assert default.stdout in (unset, selected), 'unexpected default account or diagnostic'
+                        assert current in ([], [legacy]), 'unexpected current accounts'
+                        f.expect_status(status, current=legacy if current else None)
+                        observations.append({'field': field, 'defaultCleared': default.stdout == unset,
+                                             'statusCleared': current == []})
                         assert f.snapshot() == saved, 'inspection changed saved configuration'
-                    assert not failures, '; '.join(failures)
+                    print(json.dumps(observations))
                     """#
             )
+            struct Observation: Decodable {
+                let field: String
+                let defaultCleared: Bool
+                let statusCleared: Bool
+            }
+            let line = try #require(output.split(separator: "\n").first)
+            let observations = try JSONDecoder().decode([Observation].self, from: Data(line.utf8))
+            try #require(observations.map(\.field) == ["defaultOrgId", "defaultCloudGRPC"])
+            for observation in observations {
+                withKnownIssue(
+                    "[WDY-4299 — wendy auth default --clear silently reselects an account from legacy defaults](https://linear.app/wendylabsinc/issue/WDY-4299/wendy-auth-default-clear-silently-reselects-an-account-from-legacy)"
+                ) {
+                    #expect(
+                        observation.defaultCleared && observation.statusCleared,
+                        "\(observation.field)"
+                    )
+                }
+            }
         }
     }
 }

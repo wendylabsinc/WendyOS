@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -73,16 +74,36 @@ struct `'wendy device telemetry-stream'` {
     func `reports unreachable devices without partial success`() async throws {}
 
     /**
-     Streams selected logs, metrics, and traces as JSON lines with stable
-     envelope fields and timestamps. The stream continues until cancelled or
-     the device closes it.
+     Streams a serving app's SDK logs, request counts, duration measurements and server
+     spans as JSONL. The response identifies the trace and span for each request.
+     A second app keeps serving with its own telemetry. Both filtered observers
+     exit on cancellation and the selected app's last two request logs replay.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: JSONL framing needs seeded logs, metrics, and traces plus bounded stream control."
-        )
-    )
-    func `streams telemetry as JSONL`() async throws {}
+    @Test(.enabled(if: managedHTTPAppTestsEnabled
+        && ProcessInfo.processInfo.environment["WENDY_E2E_TELEMETRY_SDK_ARCHIVE"] != nil))
+    func `streams telemetry as JSONL`() async throws {
+        let verify = try HTTPAppFixture.managedAgentVerification()
+        let run = try #require(WendyE2EEnvironment.runDirectory)
+        let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
+        let quote = HTTPAppFixture.quote
+        let image = HTTPAppFixture.supportDirectory.appendingPathComponent("telemetry_image.py").path
+        let setup = "python3 -I \(quote(image)) \(UUID().uuidString.lowercased())"
+        let scenario = CLIAndAgentScenario(before: { cli, agent in
+            try await verify(cli, agent)
+            try await cli.sh("\(setup) prepare \(quote(run)) \(quote(bin))")
+        }, after: { cli, _ in try await cli.sh("\(setup) clean") })
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { selected in
+                try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { peer in
+                    let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("telemetry_stream.py").path
+                    let recording = try #require(cli.recorder?.testDirectoryPath)
+                    try await cli.sh("""
+                        python3 -I \(quote(driver)) \(selected.app) \(selected.port) \(peer.app) \(peer.port) \(quote(recording))
+                        """)
+                }
+            }
+        }
+    }
 
     /**
      App, service, logs, metrics, and traces filters constrain the stream

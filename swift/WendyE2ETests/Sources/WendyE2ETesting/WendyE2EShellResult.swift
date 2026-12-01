@@ -14,6 +14,12 @@ public struct WendyE2EShellStatus: Sendable, CustomStringConvertible {
         String(describing: self.terminationStatus)
     }
 
+    /// A normal process exit status. Signal termination has no exit code.
+    package var exitCode: Int? {
+        guard case .exited(let code) = self.terminationStatus else { return nil }
+        return Int(code)
+    }
+
     // MARK: - Internal
 
     let terminationStatus: TerminationStatus

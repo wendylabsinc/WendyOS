@@ -248,7 +248,7 @@ func (m discoverTabsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "o":
-			if m.active == devicePickerCloudTab && m.cloudAuth != nil {
+			if m.active == devicePickerCloudTab && m.cloudAuth != nil && !m.cloud.search.Editing() {
 				m.action = devicePickerSwitchOrg
 				return m, tea.Quit
 			}
@@ -332,7 +332,7 @@ func (m discoverTabsModel) viewContent() string {
 		return body.String()
 	}
 
-	body.WriteString(devicePickerOrgStyle.Render(deviceCloudOrgLabel(m.cloudAuth, m.cloudOrg, m.defaultOrg)))
+	body.WriteString(devicePickerOrgStyle.Render(m.cloud.orgLabel(m.cloudOrg, m.defaultOrg)))
 	body.WriteString("\n\n")
 	body.WriteString(m.cloud.View())
 	return body.String()
