@@ -12,13 +12,13 @@ let directHTTPAppTestsEnabled = httpAppTestsEnabled || managedHTTPAppTestsEnable
 struct HTTPAppFixture: Sendable {
     static let managedSelector = "127.0.0.1:50051"
     let app = "e2e-" + UUID().uuidString.lowercased()
-    let port = Int.random(in: 30_000...49_999)
+    let port: Int
     let device: String
     let httpHost: String
     let volume: VolumeCleanup?
     let mode: ProjectMode
 
-    enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose }
+    enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose, telemetryCompose }
 
     struct InvalidLANDevice: Error, CustomStringConvertible {
         var description: String {
@@ -32,13 +32,15 @@ struct HTTPAppFixture: Sendable {
         device: String,
         mode: ProjectMode,
         persistedData: Bool = false,
-        managed: Bool = false
+        managedPort: Int? = nil
     ) throws {
-        if managed {
+        if let managedPort {
             guard device == Self.managedSelector else { throw InvalidManagedTarget() }
+            port = managedPort
             self.device = device
             httpHost = "127.0.0.1"
         } else {
+            port = Int.random(in: 30_000...49_999)
             self.device = try Self.requireLANDevice(device)
             httpHost = device
         }
@@ -70,8 +72,10 @@ struct HTTPAppFixture: Sendable {
     static let prebuiltImage =
         "docker.io/library/python@sha256:303398d5c9f110790bce60d64f902e51e1a061e33292985c72bf6cd07960bf09"
 
-    var command: String {
-        "env WENDY_RUN_NO_CLOUD_FALLBACK=1 wendy --json --device \(Self.quote(device))"
+    var command: String { command(json: true) }
+
+    func command(json: Bool) -> String {
+        "env WENDY_RUN_NO_CLOUD_FALLBACK=1 wendy \(json ? "--json" : "--json=false") --device \(Self.quote(device))"
     }
     var buildHostArgument: String { "--build-host=\(Self.quote(device))" }
     var url: String { "http://\(httpHost):\(port)/ready" }
@@ -128,10 +132,7 @@ struct HTTPAppFixture: Sendable {
             WendyE2EEnvironment.isolation != .none,
             "HTTP app tests require an isolated HOME"
         )
-        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".github/ci-tests/http-app-loop/prepare_lan_auth.py").path
+        let script = supportDirectory.appendingPathComponent("prepare_lan_auth.py").path
         return CLIAndAgentScenario(
             before: { cli, _ in
                 try #require(
@@ -147,6 +148,7 @@ struct HTTPAppFixture: Sendable {
     }
 
     static func runDirect(
+        managedAfter: CLIAndAgentScenario.Hook? = nil,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line,
@@ -156,6 +158,17 @@ struct HTTPAppFixture: Sendable {
             try await scenario().run(filePath: filePath, function: function, line: line, body)
             return
         }
+        let local = try CLIAndAgentScenario(before: managedAgentVerification(), after: managedAfter)
+        try await local.run(
+            authenticated: false,
+            filePath: filePath,
+            function: function,
+            line: line,
+            body
+        )
+    }
+
+    static func managedAgentVerification() throws -> CLIAndAgentScenario.Hook {
         try #require(
             !httpAppTestsEnabled && !CloudReferenceFixture.enabled
                 && !CloudReferenceFixture.lanEnabled
@@ -166,20 +179,10 @@ struct HTTPAppFixture: Sendable {
         try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".github/ci-tests/http-app-loop/verify_managed_agent.py").path
-        let local = CLIAndAgentScenario(before: { cli, _ in
+        let script = supportDirectory.appendingPathComponent("verify_managed_agent.py").path
+        return { cli, _ in
             try await cli.sh("python3 -I \(quote(script)) \(quote(run)) \(quote(bin))")
-        })
-        try await local.run(
-            authenticated: false,
-            filePath: filePath,
-            function: function,
-            line: line,
-            body
-        )
+        }
     }
 
     static func withApp(
@@ -195,14 +198,27 @@ struct HTTPAppFixture: Sendable {
 
     static func withComposeApp(
         cli: WendyE2ESession,
+        telemetry: Bool = false,
         body: @Sendable (HTTPAppFixture) async throws -> Void
     ) async throws {
         // The immutable public image is shared cache content, not an app-owned
         // image tag. Remove the exact owned app; never delete that shared image.
-        try await withProject(cli: cli, imageMayBeImported: false, mode: .prebuiltCompose) {
+        try await withProject(cli: cli, imageMayBeImported: false, mode: telemetry ? .telemetryCompose : .prebuiltCompose) {
             fixture in
             try await fixture.deploy(cli, waitReady: false)
             try await body(fixture)
+        }
+    }
+
+    static func allocateManagedPort(_ cli: WendyE2ESession, excluding: Int? = nil) async throws -> Int {
+        try #require(managedHTTPAppTestsEnabled && WendyE2EEnvironment.deviceAddress == managedSelector)
+        let script = supportDirectory.appendingPathComponent("managed_port.py").path
+        let excluded = excluding.map { " " + String($0) } ?? ""
+        return try await cli.sh("python3 -I \(quote(script))\(excluded)") { result in
+            try result.requireSuccess()
+            let port = try #require(UInt16(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)))
+            try #require(port >= 1024 && Int(port) != excluding)
+            return Int(port)
         }
     }
 
@@ -218,11 +234,12 @@ struct HTTPAppFixture: Sendable {
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"
         )
+        let managedPort = managedHTTPAppTestsEnabled ? try await allocateManagedPort(cli) : nil
         let fixture = try HTTPAppFixture(
             device: device,
             mode: mode,
             persistedData: persistedData,
-            managed: managedHTTPAppTestsEnabled
+            managedPort: managedPort
         )
         let before = try await fixture.inventory(cli)
         try #require(!before.contains { $0.name == fixture.app })
@@ -436,11 +453,8 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    private func prepare(_ cli: WendyE2ESession) async throws {
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".github/ci-tests/http-app-loop").path
+    func prepare(_ cli: WendyE2ESession) async throws {
+        let source = Self.supportDirectory.path
         var entitlements: [[String: Any]] = [
             ["type": "network", "mode": "host"], ["type": "http", "port": port],
         ]
@@ -463,12 +477,13 @@ struct HTTPAppFixture: Sendable {
             printf '%s' \(Self.quote(configText)) > \(Self.quote(app))/wendy.json
             """
         )
-        if mode == .prebuiltCompose {
-            let payload = try String(contentsOfFile: source + "/main.py", encoding: .utf8)
+        if mode != .sourceBuild {
+            let file = mode == .telemetryCompose ? "telemetry_app.py" : "main.py"
+            let payload = try String(contentsOfFile: source + "/" + file, encoding: .utf8)
             let compose: [String: Any] = [
                 "services": [
                     "web": [
-                        "image": Self.prebuiltImage,
+                        "image": mode == .telemetryCompose ? "localhost/e2e-telemetry-sdk:1.45.2" : Self.prebuiltImage,
                         "network_mode": "host",
                         "command": ["python3", "-u", "-c", payload],
                         "restart": "no",
@@ -506,7 +521,7 @@ struct HTTPAppFixture: Sendable {
             #expect(output.status == (waitReady ? "ready" : "started"))
             #expect(output.readiness == (waitReady ? "passed" : "not_checked"))
             let endpoint = try #require(output.url)
-            if mode == .prebuiltCompose && !waitReady {
+            if mode != .sourceBuild && !waitReady {
                 try #require(output.endpoints == [.init(app: app, url: endpoint)])
             }
             let components = try #require(URLComponents(string: endpoint))
@@ -531,7 +546,7 @@ struct HTTPAppFixture: Sendable {
                 retryStartup: !waitReady,
                 expectedVersion: expectedVersion
             )
-            if mode == .prebuiltCompose {
+            if mode != .sourceBuild {
                 let direct = try await response(
                     cli,
                     retryStartup: false,
@@ -594,7 +609,12 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    private static func quote(_ value: String) -> String {
+    static let supportDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent(".github/ci-tests/http-app-loop")
+
+    static func quote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

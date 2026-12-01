@@ -80,6 +80,88 @@ struct `'wendy mcp serve'` {
     }
 
     /**
+     Connects a signed-out MCP client to the managed Linux Agent, reads its identity,
+     and validates its project's build inputs with device checks disabled. Invalid instructions
+     identify the faulty input. Disconnecting clears the target for subsequent calls.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.managedLoopback))
+    func `validates a project on a signed-out loopback connection`() async throws {
+        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await MCPJourneyFixture.validate(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
+     A Linux Dockerfile project is compatible with a connected Ubuntu Linux Agent
+     of the same architecture when project validation checks the device. The
+     current validator rejects Ubuntu's distribution ID. Set
+     `WENDY_E2E_KNOWN_MCP_DEFECTS=1` to replay the failing expectation.
+
+     Tracked by [WDY-4442 — MCP project_validate rejects Linux projects on Ubuntu Agents](https://linear.app/wendylabsinc/issue/WDY-4442/mcp-project-validate-rejects-linux-projects-on-ubuntu-agents).
+     */
+    @Test(
+        .enabled(if: MCPJourneyFixture.managedLoopback),
+        .disabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_MCP_DEFECTS"] != "1",
+            "WDY-4442: project_validate rejects Linux projects on Ubuntu Agents. Replay with WENDY_E2E_KNOWN_MCP_DEFECTS=1."
+        )
+    )
+    func `accepts a Linux project on the connected Linux Agent`() async throws {
+        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await MCPJourneyFixture.validatePlatform(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
+     Deploys an HTTP app through MCP, fetches its ready response, then diagnoses that
+     same running container. Exec preserves separate streams and the command exit
+     code. Inspection probes the project's declared port and identifies an absent app.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.runtimeEnabled))
+    func `deploys and diagnoses a running app over MCP`() async throws {
+        let fixture = try MCPJourneyFixture()
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await fixture.diagnose(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
+     Diagnoses a running app with bounded exec commands. A failed command reports its
+     exit status and separate output streams. A timed-out command ends while the app
+     stays healthy. Starting the target again replaces its HTTP process. Stopping and
+     starting it restores service while a second app keeps serving from the same process.
+     */
+    @Test(.enabled(if: MCPJourneyFixture.runtimeEnabled))
+    func `diagnoses and recovers one app while its peer stays running`() async throws {
+        let fixture = try MCPJourneyFixture(withPeer: true)
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await fixture.recover(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
+     Collects the running app's request-specific stdout log with the default collection
+     limit. Filtering to error severity returns the same request's stderr log and excludes
+     its INFO record. This guarantee remains unverified because populated collections
+     intermittently time out at the default limit.
+
+     Tracked by [WDY-4443 — MCP log collection intermittently fails at its ten-second limit](https://linear.app/wendylabsinc/issue/WDY-4443/mcp-log-collection-intermittently-fails-at-its-ten-second-limit).
+     */
+    @Test(
+        .enabled(if: MCPJourneyFixture.runtimeEnabled),
+        .disabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_MCP_DEFECTS"] != "1",
+            "WDY-4443: populated log collection intermittently times out. Replay with WENDY_E2E_KNOWN_MCP_DEFECTS=1."
+        )
+    )
+    func `collects and filters logs from a running app over MCP`() async throws {
+        let fixture = try MCPJourneyFixture()
+        try await fixture.scenario.run(authenticated: false, isolation: .perTest) { cli, agent in
+            try await fixture.collectLogs(cli, device: agent.machine.address)
+        }
+    }
+
+    /**
      Explicitly enabling the cloud tool group keeps the core tools available
      and advertises cloud connection tools to MCP clients.
      */
