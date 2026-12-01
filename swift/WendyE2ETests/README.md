@@ -282,6 +282,15 @@ producer while raw viewers join, cancel and reopen alongside an encoded viewer.
 Run sequentially with per-test isolation. Without the owner setting the case
 is skipped.
 
+The IP-camera viewer scenario uses the same local, sequential, per-test managed
+Agent. Set `WENDY_E2E_IP_CAMERA=true` inside the private ONVIF/MediaMTX fixture.
+The owner supplies a root-only journal and ephemeral password in
+`/run/wendy-e2e-ip-camera`, a single veth-connected camera, and a known
+four-phase H.264 stream. The scenario checks anonymous RTSP rejection, pairs
+through the CLI, views by stable ID, and independently decodes advancing frames.
+Its teardown forgets only the login it attempted. The outer owner disposes of
+the private peer, credentials and Agent state when the namespace exits.
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)
