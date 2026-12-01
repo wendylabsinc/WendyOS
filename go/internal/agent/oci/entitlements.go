@@ -76,9 +76,12 @@ type ApplyOptions struct {
 	// NANDataInterface is the app-specific NDI prepared before OCI creation.
 	NANDataInterface string
 	// NANClientDirectory is a host directory mounted at the same absolute
-	// path inside the container, so wpa_supplicant can reply to AF_UNIX
+	// path inside the container, so the agent's relay can reply to AF_UNIX
 	// datagram clients bound there from its own mount namespace.
 	NANClientDirectory string
+	// NANSocketDirectory is the host directory holding the app's filtered
+	// Wi-Fi Aware control socket, prepared before OCI creation.
+	NANSocketDirectory string
 }
 
 // ApplyEntitlements modifies an OCI spec in-place based on app config entitlements.
@@ -129,7 +132,7 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 			}
 			applyAvahi(spec, opts.AvahiProxySocketDir)
 		case appconfig.EntitlementNAN:
-			if err := applyNAN(spec, opts.NANDataInterface, opts.NANClientDirectory); err != nil {
+			if err := applyNAN(spec, opts.NANDataInterface, opts.NANClientDirectory, opts.NANSocketDirectory); err != nil {
 				return err
 			}
 		case appconfig.EntitlementUSB:
@@ -926,25 +929,22 @@ func applySensorRead(spec *Spec) error {
 	return nil
 }
 
-// NANControlSocketHostPath is the wpa_supplicant control socket for nan0.
-// Bind the socket file rather than its parent directory: the latter also
-// contains the global and station Wi-Fi control sockets. The app must be
-// restarted if wpa_supplicant replaces this socket inode.
+// NANControlSocketHostPath is the wpa_supplicant control socket for nan0. It is
+// the daemon's whole control interface for that interface, so no container
+// mounts it: an app talks to the agent's relay (package nanproxy) instead.
 var NANControlSocketHostPath = "/run/wpa_supplicant/nan0"
 
-// NANControlSocketContainerPath is the fixed bind-mount target inspected by
-// the agent's restart monitor when wpa_supplicant replaces its host socket.
-const NANControlSocketContainerPath = "/run/wendy/nan/nan0"
-const ctrNANControlSocketPath = NANControlSocketContainerPath
+// NANSocketContainerDir is where an app's filtered control socket directory is
+// mounted, and NANControlSocketContainerPath the socket inside it. The
+// directory is mounted, not the socket, so the app finds a relay the agent
+// restarted at the same path.
+const (
+	NANSocketContainerDir         = "/run/wendy/nan"
+	NANControlSocketContainerPath = NANSocketContainerDir + "/nan0"
+	ctrNANControlSocketPath       = NANControlSocketContainerPath
+)
 
-func applyNAN(spec *Spec, ndi, clientDir string) error {
-	fi, err := os.Lstat(NANControlSocketHostPath)
-	if err != nil {
-		return fmt.Errorf("nan entitlement requires %s: %w", NANControlSocketHostPath, err)
-	}
-	if fi.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("nan entitlement: %s is not a Unix socket", NANControlSocketHostPath)
-	}
+func applyNAN(spec *Spec, ndi, clientDir, socketDir string) error {
 	if ndi == "" {
 		return fmt.Errorf("nan entitlement: app NDI was not prepared")
 	}
@@ -954,15 +954,19 @@ func applyNAN(spec *Spec, ndi, clientDir string) error {
 	if fi, err := os.Lstat(clientDir); err != nil || !fi.IsDir() {
 		return fmt.Errorf("nan entitlement: client socket directory %s is unavailable", clientDir)
 	}
-	// SECURITY: nan is a device-trusted direct radio-control grant. A read-only
-	// bind protects this inode but does not filter Unix datagram commands:
-	// entitled apps can disrupt the shared cluster, including Wendy Net. The
-	// separate file mount keeps global/station control sockets inaccessible.
+	if socketDir == "" {
+		return fmt.Errorf("nan entitlement: control socket was not prepared")
+	}
+	if fi, err := os.Lstat(socketDir); err != nil || !fi.IsDir() {
+		return fmt.Errorf("nan entitlement: control socket directory %s is unavailable", socketDir)
+	}
+	// The relay passes on only an app session's own commands. Those still
+	// share one radio: an entitled app can crowd the cluster Wendy Net uses.
 	spec.Mounts = append(spec.Mounts, Mount{
-		Destination: ctrNANControlSocketPath,
-		Source:      NANControlSocketHostPath,
+		Destination: NANSocketContainerDir,
+		Source:      socketDir,
 		Type:        "bind",
-		Options:     []string{"bind", "nosuid", "noexec", "ro"},
+		Options:     []string{"rbind", "nosuid", "noexec", "nodev", "ro"},
 	})
 	spec.Mounts = append(spec.Mounts, Mount{
 		Destination: clientDir,

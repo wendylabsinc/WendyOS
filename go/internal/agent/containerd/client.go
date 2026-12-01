@@ -1609,13 +1609,14 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if entCfg.HasEntitlement(appconfig.EntitlementNAN) {
 		nanLease.attempted = true
 		c.mu.Unlock()
-		ndi, nanErr := prepareNANEntitlement(ctx, appID)
+		ndi, nanErr := prepareNANEntitlement(ctx, c.logger, appID)
 		c.mu.Lock()
 		if nanErr != nil {
 			return fmt.Errorf("preparing nan entitlement: %w", nanErr)
 		}
 		opts.NANDataInterface = ndi
 		opts.NANClientDirectory = nanAppClientDir(appID)
+		opts.NANSocketDirectory = nanAppSocketDir(appID)
 	}
 
 	// Pre-create v4l2loopback camera nodes before ApplyEntitlements runs, for
@@ -2657,7 +2658,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
 		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-		if refreshIsolationPolicy(storedSpec) {
+		if refreshIsolationPolicy(storedSpec, appID) {
 			policyChanged = true
 		}
 		if changed || policyChanged {
@@ -2720,7 +2721,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		if nanErr := c.releaseNANIfIdleLocked(ctx, appID); nanErr != nil {
 			return nil, fmt.Errorf("cleaning stale nan entitlement before start: %w", nanErr)
 		}
-		if _, nanErr := prepareNANEntitlement(ctx, appID); nanErr != nil {
+		if _, nanErr := prepareNANEntitlement(ctx, c.logger, appID); nanErr != nil {
 			return nil, fmt.Errorf("preparing nan entitlement before start: %w", nanErr)
 		}
 	}

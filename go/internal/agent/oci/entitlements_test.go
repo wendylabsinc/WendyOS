@@ -2139,37 +2139,32 @@ func TestApplyAdmin_NonAdminAppUnchanged(t *testing.T) {
 	}
 }
 
-func TestApplyNAN_MountsOnlyNANControlSocket(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "nan-")
-	if err != nil {
-		t.Fatal(err)
+// The app is handed the agent's filtered socket. wpa_supplicant's own control
+// socket for the interface also terminates the daemon and reconfigures it, so
+// it must never be mounted.
+func TestApplyNAN_MountsTheFilteredSocketNotTheSupplicants(t *testing.T) {
+	dir := t.TempDir()
+	socketDir, clientDir := filepath.Join(dir, "socket"), filepath.Join(dir, "client")
+	for _, d := range []string{socketDir, clientDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "nan0")
-	listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	oldPath := NANControlSocketHostPath
-	NANControlSocketHostPath = sock
-	t.Cleanup(func() { NANControlSocketHostPath = oldPath })
 
 	spec := DefaultSpec("/rootfs", []string{"/bin/sh"})
 	cfg := &appconfig.AppConfig{AppID: "nan-test", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementNAN}}}
-	clientDir := filepath.Join(dir, "client")
-	if err := os.Mkdir(clientDir, 0o700); err != nil {
+	opts := ApplyOptions{NANDataInterface: "wa0123456789ab", NANClientDirectory: clientDir, NANSocketDirectory: socketDir}
+	if err := ApplyEntitlements(spec, cfg, opts); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyEntitlements(spec, cfg, ApplyOptions{NANDataInterface: "wa0123456789ab", NANClientDirectory: clientDir}); err != nil {
-		t.Fatal(err)
+	m, ok := mountForDest(spec, filepath.Dir(ctrNANControlSocketPath))
+	if !ok || m.Source != socketDir || m.Type != "bind" || !slices.Contains(m.Options, "ro") {
+		t.Fatalf("NAN socket mount = %+v, present=%t; want the filtered socket's directory, read-only", m, ok)
 	}
-	m, ok := mountForDest(spec, ctrNANControlSocketPath)
-	if !ok || m.Source != sock || m.Type != "bind" {
-		t.Fatalf("NAN socket mount = %+v, present=%t", m, ok)
-	}
-	if hasMountDest(spec, filepath.Dir(ctrNANControlSocketPath)) || hasMountDest(spec, "/run/wpa_supplicant") {
-		t.Fatal("NAN entitlement exposed sibling wpa_supplicant sockets")
+	for _, m := range spec.Mounts {
+		if m.Source == NANControlSocketHostPath || strings.HasPrefix(m.Source, "/run/wpa_supplicant") {
+			t.Fatalf("wpa_supplicant's control socket is mounted: %+v", m)
+		}
 	}
 	clientMount, ok := mountForDest(spec, clientDir)
 	if !ok || clientMount.Source != clientDir {
@@ -2183,16 +2178,14 @@ func TestApplyNAN_MountsOnlyNANControlSocket(t *testing.T) {
 	}
 }
 
-func TestApplyNAN_FailsClosedWithoutProvisionedSocketAndNDI(t *testing.T) {
-	oldPath := NANControlSocketHostPath
-	NANControlSocketHostPath = filepath.Join(t.TempDir(), "missing")
-	t.Cleanup(func() { NANControlSocketHostPath = oldPath })
+func TestApplyNAN_FailsClosedWithoutItsPreparedSocket(t *testing.T) {
+	clientDir := t.TempDir()
 	spec := DefaultSpec("/rootfs", []string{"/bin/sh"})
 	cfg := &appconfig.AppConfig{AppID: "nan-test", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementNAN}}}
-	if err := ApplyEntitlements(spec, cfg, ApplyOptions{NANDataInterface: "wa0123456789ab"}); err == nil {
-		t.Fatal("missing NAN control socket accepted")
+	if err := ApplyEntitlements(spec, cfg, ApplyOptions{NANDataInterface: "wa0123456789ab", NANClientDirectory: clientDir}); err == nil {
+		t.Fatal("a NAN grant without a prepared control socket was accepted")
 	}
-	if hasMountDest(spec, ctrNANControlSocketPath) || hasGID(spec, NANControlGroupGID) {
+	if hasMountDest(spec, filepath.Dir(ctrNANControlSocketPath)) || hasMountDest(spec, clientDir) || hasGID(spec, NANControlGroupGID) {
 		t.Fatal("partial NAN grant on failure")
 	}
 }

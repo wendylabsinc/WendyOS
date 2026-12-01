@@ -4,23 +4,35 @@ import (
 	"slices"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+
+	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 )
 
 // refreshIsolationPolicy brings a saved spec's host binds and seccomp filter in
 // line with what the oci package gives a new container. A container outlives
 // the agent that made it, so without this an app keeps its earlier isolation
 // until someone redeploys it. It changes the next task only.
-func refreshIsolationPolicy(spec *specs.Spec) bool {
+func refreshIsolationPolicy(spec *specs.Spec, appID string) bool {
 	changed := false
 	for i := range spec.Mounts {
 		m := &spec.Mounts[i]
-		if m.Type != "bind" || m.Source != m.Destination {
-			continue
-		}
-		switch m.Destination {
-		case "/sys": // host networking: leave the host's debugfs, tracefs and configfs behind
+		switch {
+		case m.Type != "bind":
+		case m.Source == localoci.NANControlSocketHostPath:
+			// nan: the agent's filtered socket in place of wpa_supplicant's own.
+			// The relay behind it is started before the task, with the rest of
+			// the entitlement.
+			*m = specs.Mount{
+				Destination: localoci.NANSocketContainerDir,
+				Type:        "bind",
+				Source:      nanAppSocketDir(appID),
+				Options:     []string{"rbind", "nosuid", "noexec", "nodev", "ro"},
+			}
+			changed = true
+		case m.Source != m.Destination:
+		case m.Destination == "/sys": // host networking: leave the host's debugfs, tracefs and configfs behind
 			changed = replaceMountOption(m, "rbind", "bind") || changed
-		case "/dev": // camera: the host's device tree, opened but not rewritten
+		case m.Destination == "/dev": // camera: the host's device tree, opened but not rewritten
 			changed = replaceMountOption(m, "rw", "ro") || changed
 		}
 	}

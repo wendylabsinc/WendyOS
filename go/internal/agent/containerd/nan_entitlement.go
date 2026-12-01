@@ -5,46 +5,137 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/errdefs"
 	"github.com/wendylabsinc/wendy/go/internal/agent/nancontrol"
+	"github.com/wendylabsinc/wendy/go/internal/agent/nanproxy"
 	"github.com/wendylabsinc/wendy/go/internal/agent/networkmanager"
 	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"go.uber.org/zap"
 )
 
-// nanSocketStat is replaceable in tests so the /proc/<pid>/root comparison can
-// be exercised without a container runtime or a privileged mount namespace.
-var nanSocketStat = os.Stat
+// nanRelay is one app's running control-socket relay (package nanproxy) and
+// the wpa_supplicant socket it was started against.
+type nanRelay struct {
+	proxy    io.Closer
+	upstream os.FileInfo
+}
 
-// staleNANSocketForPID compares the socket currently served by wpa_supplicant
-// with the file bind-mounted into a running container. A file bind mount keeps
-// the old inode when supplicant replaces its socket pathname.
-func staleNANSocketForPID(pid uint32, hostSocket os.FileInfo) (bool, error) {
-	containerPath := fmt.Sprintf("/proc/%d/root%s", pid, localoci.NANControlSocketContainerPath)
-	containerSocket, err := nanSocketStat(containerPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil // The task is exiting; a later tick will recheck it.
+// nanRelays holds the relay of every nan-entitled app this agent process has
+// prepared. A relay lives in the agent, so after an agent restart a running
+// app has none until StaleNANSocketContainers gets it restarted.
+var nanRelays = struct {
+	sync.Mutex
+	byApp map[string]*nanRelay
+}{byApp: make(map[string]*nanRelay)}
+
+var nanProxyRootPath = "/run/wendy/nan-proxy"
+
+// nanAppSocketDir is the host directory an app's filtered control socket is
+// in, mounted read-only into its containers.
+func nanAppSocketDir(appID string) string {
+	return filepath.Join(nanProxyRootPath, nanAppNDI(appID))
+}
+
+// nanAppUpstreamDir holds the relay's own sockets towards wpa_supplicant. It
+// sits beside the socket directory, outside what the container mounts.
+func nanAppUpstreamDir(appID string) string {
+	return nanAppSocketDir(appID) + ".upstream"
+}
+
+// setNANSocketOwner lets a non-root process in the app's container reach the
+// socket through the group the nan entitlement adds. Behind a var because
+// tests do not run as root.
+var setNANSocketOwner = func(path string) error {
+	if err := os.Chown(path, 0, int(localoci.NANControlGroupGID)); err != nil {
+		return err
 	}
+	return os.Chmod(path, 0o660)
+}
+
+// ensureNANRelay starts the app's relay. One that is already running is kept,
+// so a second service of the same app does not cut off the first, unless
+// wpa_supplicant has replaced its socket since: that relay's sessions are gone
+// with the old socket.
+func ensureNANRelay(logger *zap.Logger, appID, ndi string) error {
+	path := localoci.NANControlSocketHostPath
+	upstream, err := os.Stat(path)
 	if err != nil {
-		return false, err
+		return fmt.Errorf("nan entitlement requires %s: %w", path, err)
 	}
-	return containerSocket.Mode()&os.ModeSocket == 0 || !os.SameFile(hostSocket, containerSocket), nil
+	if upstream.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("nan entitlement: %s is not a Unix socket", path)
+	}
+	nanRelays.Lock()
+	defer nanRelays.Unlock()
+	if relay := nanRelays.byApp[appID]; relay != nil {
+		if os.SameFile(relay.upstream, upstream) {
+			return nil
+		}
+		_ = relay.proxy.Close()
+		delete(nanRelays.byApp, appID)
+	}
+	socketDir := nanAppSocketDir(appID)
+	if err := os.MkdirAll(socketDir, 0o755); err != nil {
+		return fmt.Errorf("prepare NAN control socket directory: %w", err)
+	}
+	socket := filepath.Join(socketDir, filepath.Base(localoci.NANControlSocketContainerPath))
+	proxy, err := nanproxy.Start(nanproxy.Config{
+		SocketPath:  socket,
+		ClientDir:   nanAppClientDir(appID),
+		UpstreamDir: nanAppUpstreamDir(appID),
+		Upstream:    path,
+		NDI:         ndi,
+		Logger:      logger,
+	})
+	if err != nil {
+		return fmt.Errorf("start NAN control relay: %w", err)
+	}
+	if err := setNANSocketOwner(socket); err != nil {
+		_ = proxy.Close()
+		return fmt.Errorf("grant NAN control socket access: %w", err)
+	}
+	nanRelays.byApp[appID] = &nanRelay{proxy: proxy, upstream: upstream}
+	return nil
+}
+
+func stopNANRelay(appID string) {
+	nanRelays.Lock()
+	relay := nanRelays.byApp[appID]
+	delete(nanRelays.byApp, appID)
+	nanRelays.Unlock()
+	if relay != nil {
+		_ = relay.proxy.Close()
+	}
+	_ = os.RemoveAll(nanAppSocketDir(appID))
+	_ = os.RemoveAll(nanAppUpstreamDir(appID))
+}
+
+// nanRelayStale reports whether a running app has no relay, or one still
+// attached to a socket wpa_supplicant has since replaced. Either way the
+// sessions the app set up are gone, and a restart lets it set them up again.
+func nanRelayStale(appID string, upstream os.FileInfo) bool {
+	nanRelays.Lock()
+	defer nanRelays.Unlock()
+	relay := nanRelays.byApp[appID]
+	return relay == nil || !os.SameFile(relay.upstream, upstream)
 }
 
 // StaleNANSocketContainers returns only running, NAN-entitled tasks whose
-// mounted control socket still points at a replaced supplicant inode. A missing
-// host socket during supplicant restart is transient, so it never triggers a
-// container restart. Confirmed stopped/missing tasks are also reconciled under
+// control relay is gone (the agent restarted) or still points at a replaced
+// supplicant socket. A missing host socket during supplicant restart is
+// transient, so it never triggers a container restart. Confirmed stopped/missing tasks are also reconciled under
 // their app lifecycle lock, covering tasks inherited after an agent restart.
 func (c *Client) StaleNANSocketContainers(ctx context.Context) ([]string, error) {
-	hostSocket, err := nanSocketStat(localoci.NANControlSocketHostPath)
+	hostSocket, err := os.Stat(localoci.NANControlSocketHostPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -81,12 +172,7 @@ func (c *Client) StaleNANSocketContainers(ctx context.Context) ([]string, error)
 		if err != nil || status.Status != containerd.Running || task.Pid() == 0 || labels[labelKeyStoppedByUser] == "true" {
 			continue
 		}
-		isStale, err := staleNANSocketForPID(task.Pid(), hostSocket)
-		if err != nil {
-			c.logger.Warn("Could not compare NAN socket mount", zap.String("container_id", ctr.ID()), zap.Error(err))
-			continue
-		}
-		if isStale {
+		if nanRelayStale(labels[labelKeyAppID], hostSocket) {
 			stale = append(stale, ctr.ID())
 		}
 	}
@@ -115,7 +201,8 @@ const nanHelperPath = "/usr/sbin/wendyos-nan"
 
 var nanClientRootPath = "/var/lib/wendy/nan-clients"
 
-var grantNANSocketAccess = nancontrol.GrantSocketAccess
+// An app no longer opens wpa_supplicant's socket itself, so access to it is
+// never widened now. What remains restores a grant an earlier agent left.
 var restoreNANSocketAccess = nancontrol.RestoreSocketAccess
 
 // App NDIs have their own names so an app never tears down the mesh provider's
@@ -177,7 +264,7 @@ var setNANLinkUp = func(ctx context.Context, ndi string) error {
 // prepareNANEntitlement provisions radio infrastructure, not app sessions.
 // The app alone owns its publish/subscribe handles and NDPs. `start` and
 // `ndi-create` are idempotent; an already-running mesh or app session survives.
-func prepareNANEntitlement(ctx context.Context, appID string) (string, error) {
+func prepareNANEntitlement(ctx context.Context, logger *zap.Logger, appID string) (string, error) {
 	ndi := nanAppNDI(appID)
 	unlock, err := nancontrol.Lock(ctx)
 	if err != nil {
@@ -196,14 +283,6 @@ func prepareNANEntitlement(ctx context.Context, appID string) (string, error) {
 	if err := setNANLinkUp(ctx, ndi); err != nil {
 		return "", err
 	}
-	path := localoci.NANControlSocketHostPath
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return "", fmt.Errorf("nan entitlement requires %s: %w", path, err)
-	}
-	if fi.Mode()&os.ModeSocket == 0 {
-		return "", fmt.Errorf("nan entitlement: %s is not a Unix socket", path)
-	}
 	clientDir := nanAppClientDir(appID)
 	if err := os.MkdirAll(clientDir, 0o770); err != nil {
 		return "", fmt.Errorf("prepare NAN client socket directory: %w", err)
@@ -214,11 +293,8 @@ func prepareNANEntitlement(ctx context.Context, appID string) (string, error) {
 	if err := os.Chmod(clientDir, 0o770); err != nil {
 		return "", fmt.Errorf("grant NAN client directory access: %w", err)
 	}
-	// SECURITY: This privileged grant is restricted by the file mount, not
-	// by GID secrecy: other root containers can setgid but cannot see nan0.
-	// The final app reservation restores the original host socket permissions.
-	if err := grantNANSocketAccess(path, int(localoci.NANControlGroupGID)); err != nil {
-		return "", fmt.Errorf("grant NAN socket access: %w", err)
+	if err := ensureNANRelay(logger, appID, ndi); err != nil {
+		return "", err
 	}
 	return ndi, nil
 }
@@ -245,6 +321,7 @@ func releaseNANEntitlement(ctx context.Context, appID string) error {
 	if err := runNANHelper(ctx, "ndi-remove", nanAppNDI(appID)); err != nil {
 		return err
 	}
+	stopNANRelay(appID)
 	if err := os.RemoveAll(nanAppClientDir(appID)); err != nil {
 		return err
 	}
