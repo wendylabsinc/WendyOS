@@ -297,6 +297,7 @@ func defaultCapabilities() *LinuxCapabilities {
 
 func defaultSeccomp() *LinuxSeccomp {
 	eperm := uint(1)
+	enosys := uint(38)                 // ENOSYS on Linux, where the filter runs
 	cloneNewuser := uint64(0x10000000) // CLONE_NEWUSER
 	return &LinuxSeccomp{
 		DefaultAction: ActAllow,
@@ -305,6 +306,15 @@ func defaultSeccomp() *LinuxSeccomp {
 				Names:    []string{"ptrace", "unshare"},
 				Action:   ActErrno,
 				ErrnoRet: &eperm,
+			},
+			{
+				// clone3 takes its flags in a struct, which a filter cannot
+				// read, so the CLONE_NEWUSER rule below does not cover it.
+				// ENOSYS makes libc fall back to clone; EPERM would fail every
+				// fork and thread in the container.
+				Names:    []string{"clone3"},
+				Action:   ActErrno,
+				ErrnoRet: &enosys,
 			},
 			{
 				// SECURITY (WDY-1012): deny kernel-attack-surface syscalls that

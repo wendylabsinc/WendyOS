@@ -147,8 +147,9 @@ func ApplyL4TCSV(spec *oci.Spec) (int, error) {
 
 // loadL4TCSVEntries reads every *.csv under dir and returns the parsed,
 // de-duplicated entries. Each line is "<kind>, <path>" where kind is one of
-// lib/sym/dir/dev; blank lines, comments, malformed lines, and unknown kinds
-// are skipped. Unreadable files are skipped rather than failing the whole load.
+// lib/sym/dir/dev; blank lines, comments, malformed lines, unknown kinds, and
+// paths oci.VendorMountAllowed refuses are skipped. Unreadable files are
+// skipped rather than failing the whole load.
 func loadL4TCSVEntries(dir string) ([]l4tCSVEntry, error) {
 	matches, err := filepath.Glob(filepath.Join(dir, "*.csv"))
 	if err != nil {
@@ -180,6 +181,9 @@ func loadL4TCSVEntries(dir string) ([]l4tCSVEntry, error) {
 			}
 			path := strings.TrimSpace(parts[1])
 			if path == "" {
+				continue
+			}
+			if kind != csvDev && !oci.VendorMountAllowed(path) {
 				continue
 			}
 			key := string(kind) + "\x00" + path
