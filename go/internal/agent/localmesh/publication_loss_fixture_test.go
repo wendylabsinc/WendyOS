@@ -76,7 +76,8 @@ func (l *publicationLossLink) WriteControl(message ControlMessage) error {
 func AttachPublicationLossStream(ctx context.Context, node *Node, peer meshid.Device, conn *tls.Conn,
 	filter func(context.Context, ControlMessage, string) bool) error {
 	defer conn.Close()
-	if err := node.verifyPeerCertificates(peer, conn.ConnectionState().PeerCertificates); err != nil {
+	certificateEnd, err := node.verifyPeerCertificates(peer, conn.ConnectionState().PeerCertificates)
+	if err != nil {
 		return err
 	}
 	bound, err := openStreamHelloPeer(ctx, conn, node.Credentials.Device, peer, StreamALPN)
@@ -84,7 +85,7 @@ func AttachPublicationLossStream(ctx context.Context, node *Node, peer meshid.De
 		return err
 	}
 	link := &publicationLossLink{streamNodeLink: newStreamNodeLink(conn), ctx: ctx, filter: filter}
-	return node.attachLink(WithCarrier(ctx, "tls-stream"), bound, 256, link)
+	return node.attachLink(WithCarrier(ctx, "tls-stream"), bound, 256, certificateEnd, link)
 }
 
 func PublicationLossCurrentLeaf(node *Node, principal string) []byte {
