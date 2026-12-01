@@ -78,3 +78,34 @@ func TestManifestCollectorSteadyDNSAndReplacement(t *testing.T) {
 		t.Fatal("expired DNS service survived")
 	}
 }
+
+func TestInvalidRemoteRecordIsSkippedNotFatal(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	self := principalOf(t, p536)
+	manifest := func(principal, serviceID string) localmesh.Manifest {
+		return localmesh.Manifest{Device: principalOf(t, principal).UUID(), Revision: 1, Issued: now.UnixMilli(), Expires: now.Add(time.Minute).UnixMilli(),
+			Services: []localmesh.ManifestService{{Mesh: "default", AppID: "com.wendy.test", ServiceID: serviceID, Type: "_http._tcp", Instance: "Camera", Port: 18080}}}
+	}
+	view := localmesh.NodeSnapshot{Self: self, Devices: []localmesh.Manifest{manifest(p533, "http"), manifest(p534, "not a label"), manifest(p535, "http")}}
+	// Only the invalid record is dropped; its device's gateway offer is kept.
+	view.Devices[1].Services = append(view.Devices[1].Services, localmesh.ManifestService{Mesh: "default", AppID: GatewayAppID, ServiceID: GatewayServiceID})
+	catalog, err := NewManifestCatalog("default", self, func(string, string, uint16) error { return nil },
+		func([]localmesh.ManifestService) error { return nil }, func() localmesh.NodeSnapshot { return view })
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := func(string, Record) bool { return true }
+	records := catalog.Snapshot(now)
+	if len(records) != 3 || records[0].Key.Device != p533 || !IsGatewayOffer(records[1]) || records[2].Key.Device != p535 {
+		t.Fatalf("snapshot = %+v, want the valid remote records only", records)
+	}
+	projected, err := ProjectDNS(records, "com.wendy.browser", all, testVIPs(t), now)
+	if err != nil || len(projected) != 8 {
+		t.Fatalf("projection = %v, %v; want both valid services", projected, err)
+	}
+	// The same record from this device is a local bug and still fails loudly.
+	view.Devices = append(view.Devices, manifest(p536, "not a label"))
+	if _, err := ProjectDNS(catalog.Snapshot(now), "com.wendy.browser", all, testVIPs(t), now); err == nil {
+		t.Fatal("invalid own publication was hidden")
+	}
+}
