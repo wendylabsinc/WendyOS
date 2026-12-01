@@ -125,6 +125,7 @@ class Peer:
         self.state = dict(role=role, runUUID=pair.generation, name=f'e2e-dev-mesh-{pair.generation}-{role.lower()}',
                           cloud=j.ENDPOINT, tenant=j.TENANT, cloudMayExist=False,
                           guestDisks=pair.disks[role],
+                          freshStateVerified=False,
                           enrollmentAttempts=0, enrollmentInvocations=0, retirementAttempts=0,
                           retirementInvocations=0, signedRetirementVerified=False, verifiedRetired=False)
         self.save()
@@ -147,6 +148,7 @@ class Peer:
             self.state['unownedStateObserved'] = True; self.save()
         j.require(not row['enrolled'] and not row['enrollmentKeysPresent'], 'Fresh guest state required')
         j.require(j.load(self.call(['device', 'access']).stdout).get('shape') == 'open', 'Fresh peer must be Open')
+        self.state['freshStateVerified'] = True; self.save()
         roster = self.roster()
         j.require(not any(r.get('name') == self.state['name'] for r in roster), 'Run-owned name exists')
         previous = {r['id'] for r in roster}
@@ -304,8 +306,13 @@ class Pair:
                 j.require((info.st_dev, info.st_ino) == self.config_identity and stat.S_ISDIR(info.st_mode),
                           'Refuse redirected projection removal')
                 self.config.unlink(missing_ok=True)
-        unresolved = [r for r, p in self.peers.items() if p.state.get('unownedStateObserved')
-                      or (p.state['cloudMayExist'] and not p.state['verifiedRetired'])]
+        unresolved = []
+        for role in ('A', 'B'):
+            peer = self.peers.get(role)
+            # A sibling with no dispatch is not necessarily fresh or ours.
+            if (peer is None or peer.state.get('freshStateVerified') is not True or peer.state.get('unownedStateObserved')
+                    or (peer.state['cloudMayExist'] and not peer.state['verifiedRetired'])):
+                unresolved.append(role)
         if not self.initialized:
             failures.append('constructor-incomplete')
         if self.artifacts:

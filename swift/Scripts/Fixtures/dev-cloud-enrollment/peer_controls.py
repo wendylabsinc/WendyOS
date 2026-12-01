@@ -60,9 +60,9 @@ class Controls(unittest.TestCase):
             self.rows[role] = row; self.write(role, row)
         self.patch = patch.object(j, 'certificate', self.certificate); self.patch.start()
         self.log = self.root/'argv.jsonl'; self.roster = self.root/'roster.json'; self.roster.write_text('[]')
-        self.fail = self.root/'fail'; self.program = self.root/'synthetic-cli'
+        self.failure_path = self.root/'fail'; self.program = self.root/'synthetic-cli'
         settings = dict(paths={r:str(v) for r,v in self.paths.items()}, ids=IDS, endpoint=j.ENDPOINT, tenant=j.TENANT,
-                        log=str(self.log), roster=str(self.roster), fail=str(self.fail),
+                        log=str(self.log), roster=str(self.roster), fail=str(self.failure_path),
                         pems={r:public_pem(r.encode()) for r in IDS})
         self.program.write_text('''#!/usr/bin/env python3
 import json,pathlib,sys
@@ -134,6 +134,9 @@ path.write_text(json.dumps(state));roster.write_text(json.dumps(rows))
         self.assertEqual(len(self.calls('enroll')),2);self.assertEqual(len(self.calls('unenroll')),2)
         self.assertFalse(self.config.exists())
         self.assertTrue(all(peer.state['verifiedRetired'] for peer in f.peers.values()))
+        self.assertTrue(all(peer.state['freshStateVerified'] for peer in f.peers.values()))
+        closed=json.loads((self.artifacts/'dev-cloud-pair-closed.json').read_text())
+        self.assertEqual(closed['unresolvedPeers'],[]);self.assertTrue(closed['guestDisksMayBeRetired'])
 
     def test_shared_public_key_is_rejected(self):
         f=self.make_pair()
@@ -170,10 +173,10 @@ path.write_text(json.dumps(state));roster.write_text(json.dumps(rows))
         with self.assertRaisesRegex(AssertionError,'Fresh guest'):self.make_pair().enroll()
         self.assertFalse(self.log.exists())
         with self.assertRaises(AssertionError):self.fixture.close()
-        self.assertEqual(json.loads((self.artifacts/'dev-cloud-pair-closed.json').read_text())['unresolvedPeers'],['A'])
+        self.assertEqual(json.loads((self.artifacts/'dev-cloud-pair-closed.json').read_text())['unresolvedPeers'],['A','B'])
 
     def test_b_issuance_failure_keeps_a_cleanup_and_unknown_b_journal(self):
-        self.fail.write_text('enroll-B');f=self.make_pair()
+        self.failure_path.write_text('enroll-B');f=self.make_pair()
         with self.assertRaises(AssertionError):f.enroll()
         with self.assertRaises(AssertionError):f.retire()
         self.assertTrue(f.peers['A'].state['signedRetirementVerified'])
@@ -183,7 +186,7 @@ path.write_text(json.dumps(state));roster.write_text(json.dumps(rows))
         self.assertEqual(len(self.calls('unenroll')),1)
 
     def test_a_retirement_failure_does_not_skip_b_or_retry_a(self):
-        f=self.make_pair();f.enroll();self.fail.write_text('retire-A')
+        f=self.make_pair();f.enroll();self.failure_path.write_text('retire-A')
         for _ in range(2):
             with self.assertRaises(AssertionError):f.retire()
         self.assertTrue(f.peers['B'].state['signedRetirementVerified'])
@@ -255,10 +258,10 @@ path.write_text(json.dumps(state));roster.write_text(json.dumps(rows))
         self.assertEqual(len(self.calls('enroll')),2)
 
     def test_roster_failure_after_signed_delete_reconciles_read_only(self):
-        f=self.make_pair();f.enroll();self.fail.write_text('roster')
+        f=self.make_pair();f.enroll();self.failure_path.write_text('roster')
         with self.assertRaises(AssertionError):f.retire()
         self.assertTrue(all(peer.state['signedRetirementVerified'] for peer in f.peers.values()))
-        self.fail.unlink();f.retire()
+        self.failure_path.unlink();f.retire()
         self.assertEqual(len(self.calls('unenroll')),2)
         self.assertTrue(all(peer.state['cloudAssetAbsent'] for peer in f.peers.values()))
 
@@ -267,8 +270,51 @@ path.write_text(json.dumps(state));roster.write_text(json.dumps(rows))
         with patch.object(p,'public_key',side_effect=AssertionError('synthetic public parser refusal')):
             with self.assertRaises(AssertionError):f.enroll()
         self.assertIn('leaf',f.peers['A'].state);self.assertIn('enrolledAgent',f.peers['A'].state)
-        f.retire();f.peers['A'].verify_open_reset(self.owners);f.close()
+        f.retire();f.peers['A'].verify_open_reset(self.owners)
+        with self.assertRaises(AssertionError):f.close()
+        closed=json.loads((self.artifacts/'dev-cloud-pair-closed.json').read_text())
+        self.assertEqual(closed['unresolvedPeers'],['B']);self.assertFalse(closed['guestDisksMayBeRetired'])
         self.assertEqual(len(self.calls('enroll')),1);self.assertEqual(len(self.calls('unenroll')),1)
+
+    def test_unseen_preexisting_b_retained_after_a_parser_failure_and_reset(self):
+        row=copy.deepcopy(self.rows['B'])
+        row.update(enrolled=True,principal=self.certificate(public_pem(b'B'))['principal'],
+                   pemCertificate=public_pem(b'B'),enrollmentKeysPresent=['device-key.pem'])
+        self.write('B',row)
+        existing=dict(id=IDS['B'],name='pre-existing-B',pkiDeviceName=IDS['B'],
+                      selector=f"cloud://{j.ENDPOINT}/tenant/{j.TENANT}/asset/{IDS['B']}")
+        self.roster.write_text(json.dumps([existing]));f=self.make_pair()
+        with patch.object(p,'public_key',side_effect=AssertionError('synthetic A parser failure')):
+            with self.assertRaises(AssertionError):f.enroll()
+        f.retire();f.peers['A'].verify_open_reset(self.owners)
+        self.assertTrue(f.peers['A'].state['verifiedRetired'])
+        with self.assertRaises(AssertionError):f.close()
+        closed=json.loads((self.artifacts/'dev-cloud-pair-closed.json').read_text())
+        self.assertEqual(closed['unresolvedPeers'],['B']);self.assertFalse(closed['guestDisksMayBeRetired'])
+        self.assertEqual(json.loads(self.paths['B'].read_text()),row)
+        self.assertEqual(json.loads(self.roster.read_text()),[existing])
+        self.assertFalse(self.config.exists())
+        self.assertEqual(len(self.calls('enroll')),1);self.assertEqual(len(self.calls('unenroll')),1)
+
+    def test_unseen_invalid_b_observation_does_not_authorize_disk_retirement(self):
+        self.paths['B'].write_text('{"invalid":"not a peer observation"}')
+        f=self.make_pair()
+        with patch.object(p,'public_key',side_effect=AssertionError('synthetic A parser failure')):
+            with self.assertRaises(AssertionError):f.enroll()
+        f.retire();f.peers['A'].verify_open_reset(self.owners)
+        with self.assertRaises(AssertionError):f.close()
+        closed=json.loads((self.artifacts/'dev-cloud-pair-closed.json').read_text())
+        self.assertEqual(closed['unresolvedPeers'],['B']);self.assertFalse(closed['guestDisksMayBeRetired'])
+
+    def test_open_cli_refusal_cannot_create_positive_fresh_custody(self):
+        self.program.write_text(self.program.read_text().replace("shape='enrolled' if state['enrolled'] else 'open'", "shape='enrolled'"))
+        f=self.make_pair()
+        with self.assertRaisesRegex(AssertionError,'Fresh peer must be Open'):f.enroll()
+        self.assertFalse(f.peers['A'].state['freshStateVerified'])
+        with self.assertRaises(AssertionError):f.close()
+        closed=json.loads((self.artifacts/'dev-cloud-pair-closed.json').read_text())
+        self.assertEqual(closed['unresolvedPeers'],['A','B']);self.assertFalse(closed['guestDisksMayBeRetired'])
+        self.assertEqual(len(self.calls('enroll')),0)
 
     def test_constructor_cannot_authorize_retiring_preexisting_journal_state(self):
         (self.artifacts/'A').mkdir()
