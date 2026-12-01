@@ -134,6 +134,10 @@ For Raspberry Pi and Orange Pi devices—and Orin with `--rootfs-only`, the inte
 >
 > If the drive drops off the bus during the write (a USB enclosure resetting shows up as `device not configured` on macOS, or the disk node disappearing), retrying the same device path cannot work, so the CLI says the drive disconnected and asks you to unplug it and plug it back in before answering the prompt. A retry then waits up to two minutes for the drive to reappear and finds it again by the identity it recorded right after imaging: its size, the GPT GUIDs of the image just written (the config partition's GUID on macOS and Linux, the disk GUID on Linux and Windows), and its serial number and model where the OS reports them. The drive may come back under a different device path (for example `/dev/disk9` instead of `/dev/disk8`). Provisioning data is written only when exactly one attached drive matches; if none does, the prompt is shown again, and if several do (two drives written from the same image and of the same size), the CLI names them and writes to none. If the identity could not be recorded before the disconnect, the CLI does not offer a retry at all. A drive that disconnected and was not found again is not ejected, since its old device path may by then belong to another disk.
 
+## Start the device Closed
+
+`--close` writes an access file to the config partition: at first start the device is Closed and this computer's local key ([`wendy auth local-key show`](../auth/local-key.md)) is its only owner (see [`wendy device access`](../device/access.md)). It needs `--device-name` and works on the boards flashed over USB (Jetson Orin full recovery, Thor, Dragonwing): after flashing, the install waits for first boot and fails unless the device reports Closed with this computer's key as owner, because an agent that predates access shapes ignores the file and boots Open. Drive installs (SD card, NVMe, Orin rootfs-only) refuse it, since this computer cannot see that first boot: install without `--close`, then run `wendy device access close` after first boot. Wendy Lite, Linux Desktop and Headless Mac installs refuse it, as does a direct `[image] [drive]` install. `--close` does not pre-enroll: it refuses `--pre-enroll` and skips the pre-enrollment offer; the owner enrolls the device later with `wendy device enroll`.
+
 ## Jetson Orin full recovery path
 
 New Orin releases default to full USB recovery on macOS, Linux, and Windows. Supported hardware is intentionally exact:
@@ -212,7 +216,11 @@ The UNO Q keeps its boot firmware on the same eMMC, so the flash also rewrites i
 
 ## Linux Desktop / Headless Mac path
 
-Choosing **Linux Desktop** or **Headless Mac** (or `--device-type linux-desktop` / `--device-type headless-mac`) does not write a drive. The command prints the `agent.sh` one-liner from the [Linux installation guide](/docs/installation/linux) (the script auto-detects the target platform). For Linux it passes `--network-access network`; on a Mac, choose **Allow Other Devices** when Wendy Agent first opens. When `--pre-enroll` is supplied and a valid auth session exists, a 1-hour enrollment token is embedded in the command; the agent self-enrolls on first startup without a separate `wendy device enroll` step. Run `wendy discover` afterwards to find the device.
+Choose **Linux Desktop** or **Headless Mac**, or pass `--device-type linux-desktop` or `--device-type headless-mac`, to print an `agent.sh` install command.
+
+The Linux command enables network access. On Mac, choose **Allow Other Devices** when Wendy Agent opens. Run `wendy discover` after installation.
+
+Accept [pre-enrollment](#pre-enrollment) or pass `--pre-enroll` to include a token that enrolls the agent on first startup. Run the printed command within one hour, before the token expires. See the [Linux installation guide](/docs/installation/linux) for setup details.
 
 ### Privileges
 
@@ -252,7 +260,9 @@ The `--wifi` flag accepts `key=value` pairs separated by commas. Keys: `ssid` (r
 wendy install --pre-enroll
 ```
 
-Requires an active `wendy auth login` session. The CLI creates an enrollment token via Wendy Cloud and writes provisioning JSON to the config partition so the device enrolls and receives mTLS certificates on first boot. Without `--pre-enroll`, the device boots unenrolled and can be enrolled later with `wendy device enroll`. For WendyOS images, Wendy Cloud registers the device under its name, so a blank name is not auto-generated when pre-enrolling: pass `--device-name` or enter a name when prompted. The device is given that same name. Without a terminal, `--pre-enroll` without `--device-name` fails before anything is written.
+Pre-enrollment configures the device to join Wendy Cloud on first boot. In a terminal, the installer offers enrollment and prompts you to log in if needed, including when your session has expired. Declining continues without enrollment; `--pre-enroll=false` skips the prompt. You can enroll later with `wendy device enroll`.
+
+Without a terminal, run `wendy auth login` before using `--pre-enroll`. WendyOS images also require `--device-name`; interactive installs ask for it. With `--cloud-grpc`, log in to that Cloud endpoint beforehand.
 
 ### Flags reference
 
