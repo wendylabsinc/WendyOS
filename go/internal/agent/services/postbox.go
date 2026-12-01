@@ -64,8 +64,9 @@ type Postbox struct {
 	dialArtifacts func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceArtifactServiceClient, io.Closer, error)
 	encryptionKey func(principal string) (hpke.PrivateKey, error)
 	// checkpoint verifies PullChangesResponse.checkpoint (verifyCheckpoint).
-	checkpoint func(raw []byte, roots *x509.CertPool, tenant, target string, mark int64, now time.Time) (postboxCheckpoint, error)
-	write      func(configPath, name string, data []byte) error
+	checkpoint    func(raw []byte, roots *x509.CertPool, tenant, target string, mark int64, now time.Time) (postboxCheckpoint, error)
+	platformRoots func() (*x509.CertPool, error)
+	write         func(configPath, name string, data []byte) error
 
 	wake            chan struct{}
 	identityChanged chan struct{}
@@ -256,6 +257,7 @@ func NewPostbox(logger *zap.Logger, pub TelemetryPublisher, configPath string, c
 		dial:            dialPostbox,
 		dialArtifacts:   dialDeviceArtifacts,
 		checkpoint:      verifyCheckpoint,
+		platformRoots:   postboxPlatformRoots,
 		write:           writeProvisioningFile,
 		wake:            make(chan struct{}, 1),
 		identityChanged: make(chan struct{}, 1),
@@ -334,8 +336,8 @@ func (p *Postbox) Run(ctx context.Context) {
 // postboxIdentity is this device as its own leaf proves it.
 type postboxIdentity struct {
 	tenant, uuid, uri string
-	// anchors are the tenant CAs of the device's pinned chain; roots the
-	// platform roots there (the checkpoint and TSA chain to those).
+	// anchors scope operator signatures to the enrolled tenant. roots contains
+	// the device's pinned platform root for checkpoint signatures and time.
 	anchors []*x509.Certificate
 	roots   *x509.CertPool
 	// orgCAs are the cached GetOrgCAs answers, intermediates under anchors.
@@ -367,29 +369,15 @@ func (p *Postbox) identity() (*postboxIdentity, string, string, string, string, 
 	if err != nil {
 		return nil, "", "", "", "", fmt.Errorf("parsing device CA chain: %w", err)
 	}
-	ident := &postboxIdentity{tenant: id.TenantUUID, uuid: id.EntityID, uri: principal, roots: x509.NewCertPool()}
-	// The tenant CA of the device's own pinned chain: a CA not issued by
-	// another intermediate there. Never the platform root (another tenant's
-	// operator authority would vouch for a signer) and never the Device CA
-	// (the Operator Authority CA is its sibling, issued by the tenant CA).
-	var cas []*x509.Certificate
-	for _, ca := range chain {
-		switch {
-		case !ca.BasicConstraintsValid || !ca.IsCA:
-		case bytes.Equal(ca.RawSubject, ca.RawIssuer):
-			ident.roots.AddCert(ca)
-		default:
-			cas = append(cas, ca)
-		}
+	provisionedRoots, err := p.platformRoots()
+	if err != nil {
+		return nil, "", "", "", "", fmt.Errorf("loading postbox platform roots: %w", err)
 	}
-	for _, ca := range cas {
-		if !slices.ContainsFunc(cas, func(o *x509.Certificate) bool { return bytes.Equal(o.RawSubject, ca.RawIssuer) }) {
-			ident.anchors = append(ident.anchors, ca)
-		}
+	roots, anchors, err := postboxTrust(leaves[0], chain, provisionedRoots, p.now())
+	if err != nil {
+		return nil, "", "", "", "", err
 	}
-	if len(ident.anchors) == 0 {
-		return nil, "", "", "", "", errors.New("device CA chain has no tenant certificate authority to anchor operator signatures")
-	}
+	ident := &postboxIdentity{tenant: id.TenantUUID, uuid: id.EntityID, uri: principal, roots: roots, anchors: anchors}
 	if ident.signer, err = devicesign.New(certPEM, keyPEM); err != nil {
 		p.logger.Warn("postbox: this device cannot sign AckHead", zap.Error(err))
 	}
