@@ -61,10 +61,16 @@ func TestRadioFourNeighborBoundWithoutUUIDOrdering(t *testing.T) {
 func TestRadioRetryAndInputBounds(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	const nmi = "02:00:00:00:00:02"
-	attempts := map[string]time.Time{nmi: now}
-	if shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, attempts, now.Add(14*time.Second)) ||
-		!shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, attempts, now.Add(15*time.Second)) {
-		t.Fatal("NDP attempt cooldown is not bounded")
+	retryAt := map[string]time.Time{}
+	backOffRadioAttempt(retryAt, nmi, now)
+	deadline := retryAt[nmi]
+	if deadline.Sub(now) < 10*time.Second || deadline.Sub(now) > time.Minute {
+		t.Fatalf("retry delay %v is outside 10–60 seconds", deadline.Sub(now))
+	}
+	if shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, retryAt, deadline.Add(-time.Nanosecond)) ||
+		!shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, retryAt, deadline) ||
+		!shouldAccept(testDevice(t, 1), testDevice(t, 2), nmi, nil) {
+		t.Fatal("failure backoff must delay only the outgoing attempt")
 	}
 	for _, bad := range []string{"", "0", "256", "1 other=field", "-1"} {
 		if validNDPID(bad) {
@@ -78,6 +84,39 @@ func TestRadioRetryAndInputBounds(t *testing.T) {
 	}
 	if shouldConnect("not-a-mac", testDevice(t, 2), nil) {
 		t.Fatal("malformed NMI admitted")
+	}
+}
+
+func TestRadioFirstAttemptUsesManagementMACAndDoesNotSlide(t *testing.T) {
+	const lower, higher = "02:00:00:00:00:09", "02:00:00:00:00:0a"
+	now := time.Unix(1_000, 0)
+	var preferred, delayed radioCandidate
+	preferred.observe(testDevice(t, 2), "1", lower, "02:00:00:00:00:0A", now)
+	delayed.observe(testDevice(t, 1), "1", higher, lower, now)
+	if preferred.firstAttempt != now {
+		t.Fatal("lower NAN MAC should be eligible immediately")
+	}
+	deadline := delayed.firstAttempt
+	if deadline.Sub(now) < 5*time.Second || deadline.Sub(now) > 10*time.Second {
+		t.Fatalf("initial delay %v is outside 5–10 seconds", deadline.Sub(now))
+	}
+	refreshed := now.Add(time.Second)
+	delayed.observe(testDevice(t, 1), "2", higher, lower, refreshed)
+	if delayed.firstAttempt != deadline || delayed.handle != "2" || delayed.seen != refreshed {
+		t.Fatal("rediscovery must refresh the target without pushing back the attempt")
+	}
+}
+
+func TestRadioDoesNotDialDuringAcceptedIncomingSetup(t *testing.T) {
+	const nmi = "02:00:00:00:00:02"
+	self, peer := testDevice(t, 1), testDevice(t, 2)
+	active := map[string]*radioLink{nmi + "/incoming/7": {peer: radioPeer{NMI: nmi, Device: peer, ID: "7"}}}
+	if shouldInitiate(self, peer, nmi, active, nil, time.Now()) {
+		t.Fatal("an accepted incoming setup must keep the outbound attempt on hold")
+	}
+	clear(active)
+	if !shouldInitiate(self, peer, nmi, active, nil, time.Now()) {
+		t.Fatal("a cleared incoming setup must stop blocking outgoing eligibility")
 	}
 }
 

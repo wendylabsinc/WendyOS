@@ -22,6 +22,7 @@ type radioLink struct {
 	healthy     bool
 	since       time.Time
 	draining    bool
+	failed      bool
 	stopAttempt time.Time
 }
 

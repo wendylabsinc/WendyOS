@@ -86,6 +86,8 @@ wendy net status --device <device>
 wendy net topology --device <device>
 ```
 
+If a connection attempt fails, allow up to a minute for the agent to retry.
+
 Saving the setting doesn't check the hardware. If the device has no Wi-Fi Aware
 radio, `wendy net status` shows the state as `failed`, or `degraded` when other
 connections still work, and the detail says that no NAN-capable interface is

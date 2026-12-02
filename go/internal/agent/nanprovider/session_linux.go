@@ -254,6 +254,7 @@ const (
 
 type nanRecovery struct {
 	ownsSession, ndiReset, sessionReset bool
+	retryAt                             map[string]time.Time
 }
 
 // rearmAfterStableAuthentication rearms private-interface recovery only after
