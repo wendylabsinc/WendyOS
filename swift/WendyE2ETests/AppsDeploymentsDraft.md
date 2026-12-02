@@ -49,6 +49,57 @@ managed delivery and a supported operator producer are prerequisites for their
 actual file/lifecycle acceptance. The ordinary direct-run case checks that an
 app with no secrets still responds; it does not establish secret-file behavior.
 
+## Local command transport controls
+
+Eight additional `AppsDeploymentCommandTests` are fixture regression controls,
+not additional operator acceptance declarations in the table above. They run
+without a Cloud account or device, on a local POSIX CLI session only. This
+matches `AppsDeploymentFixture.init`: `cli.isLocal` and a non-Windows CLI OS.
+Remote CLI sessions are outside this fixture's supported boundary. Cloud and
+device operations still use the ordinary product commands from that local
+session; this change adds no target-side execution or remote harness requirement.
+The instance command helper and these controls share one static implementation,
+using the session's native process deadline with `/bin/sh -c`. The accepted range remains 1...600 seconds and the
+default remains 180 seconds. Ordinary `succeed` and refusal diagnostics are
+unchanged. The five native auth-status observations use `.privateCommand`:
+real streams remain in memory, persisted artifacts contain execution metadata,
+and private failures/invalid identity payloads use sanitized diagnostics.
+
+The controls exercise real logged-out CLI success/refusal, session cwd/env,
+nonzero exits, an actual FIFO hang, timeout 124 and partial separate streams,
+child/grandchild cleanup, an unrelated process, and recorder redaction using
+generated test markers. A separate private-recording control places markers
+directly in argv/stdout/stderr, with no sensitive env key, and checks all
+persisted test artifacts. Typed `status.exitCode` and `timedOut` distinguish a
+command's own exit 124 from a deadline. A command that exits 124 itself must not gain a
+timeout diagnostic.
+
+For a directly buildable local checkout, use the retained combined ref
+`kb.apps-native-deadline-integration` (its immutable passing SHA is in the local
+handoff). It contains tested shared commit
+`d93a7503037c4ce84cdcb18938e561cd5af208dc` plus the Apps controls and consumer.
+The consumer-only Apps branch requires that dependency before building.
+Run serially with the normal harness in the combined checkout; SwiftPM stages
+the native supervisor beside the test products automatically:
+
+```sh
+bash swift/Scripts/E2ETest.sh --output-dir Build/apps-command-controls \
+  --filter AppsDeploymentCommandTests --no-managed-agent --no-parallel \
+  --isolation per-test
+```
+
+This consumer requires the shared native `WendyE2ESession.run` deadline API.
+Until that API lands in the package, use a detached local integration worktree:
+start at Apps base `630d8a4d81c98a8333b315a84b90dda551bf284e`, apply tested
+shared commit `d93a7503037c4ce84cdcb18938e561cd5af208dc` **first**, then the
+Apps control commits `3e9bb2d5c` and `4c98ca7f4`, followed by the consumer
+commit named in the handoff. Run the command above there. The exact immutable commits and integration results are recorded with
+the local handoff. The Apps branch contains only its owned consumer/controls;
+do not copy an uncommitted harness or publish a dependency-free build claim.
+The shared API's local POSIX support satisfies the existing Apps boundary;
+SSH evidence is not an Apps acceptance prerequisite. Other Python observers,
+fixture setup and the product sample remain unchanged.
+
 ## Known product issues and genuine fixtures
 
 Only the observed assertion is inside each linked `withKnownIssue` block, using

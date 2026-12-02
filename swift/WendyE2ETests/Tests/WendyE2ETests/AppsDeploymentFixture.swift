@@ -230,7 +230,7 @@ struct AppsDeploymentFixture: Sendable {
             let loggedIn: Bool
             let sessions: [Session]
         }
-        let result = try await succeed(cli, "wendy --json auth status")
+        let result = try await succeed(cli, "wendy --json auth status", recording: .privateCommand)
         let sanitized = Prerequisite(
             description: "Select a fresh native account in the intended Dev tenant"
         )
@@ -271,9 +271,10 @@ struct AppsDeploymentFixture: Sendable {
     func command(
         _ cli: WendyE2ESession,
         _ command: String,
-        timeoutSeconds: Int = 180
+        timeoutSeconds: Int = 180,
+        recording: WendyProcessRecording = .publicCommand
     ) async throws -> WendyE2EShellResult {
-        try await Self.command(cli, command, timeoutSeconds: timeoutSeconds)
+        try await Self.command(cli, command, timeoutSeconds: timeoutSeconds, recording: recording)
     }
 
     // Shared by the instance consumers and local transport regression controls.
@@ -281,32 +282,42 @@ struct AppsDeploymentFixture: Sendable {
     static func command(
         _ cli: WendyE2ESession,
         _ command: String,
-        timeoutSeconds: Int = 180
+        timeoutSeconds: Int = 180,
+        recording: WendyProcessRecording = .publicCommand
     ) async throws -> WendyE2EShellResult {
         try #require((1...600).contains(timeoutSeconds))
-        // Bound each CLI call, including --wait. Kill only this command's group.
-        let wrapper = """
-            import os, signal, subprocess, sys
-            p = subprocess.Popen(['/bin/sh', '-c', sys.argv[1]], start_new_session=True)
-            try:
-                sys.exit(p.wait(timeout=\(timeoutSeconds)))
-            except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGKILL)
-                p.wait()
-                print('E2E command timed out after \(timeoutSeconds) seconds', file=sys.stderr)
-                sys.exit(124)
-            """
-        return try await cli.sh("python3 -c \(Self.quote(wrapper)) \(Self.quote(command))") { $0 }
+        // Bound each CLI call, including --wait, in the session's own cwd/env.
+        // The native runner owns only this command's process group.
+        return try await cli.run(
+            executable: "/bin/sh",
+            arguments: ["-c", command],
+            timeoutSeconds: timeoutSeconds,
+            recording: recording
+        )
     }
 
     @discardableResult
     func succeed(
         _ cli: WendyE2ESession,
         _ text: String,
-        timeoutSeconds: Int = 180
+        timeoutSeconds: Int = 180,
+        recording: WendyProcessRecording = .publicCommand
     ) async throws -> WendyE2EShellResult {
-        let result = try await command(cli, text, timeoutSeconds: timeoutSeconds)
-        try #require(result.status.isSuccess, "Command failed: \(result.readableStderr)")
+        let result = try await command(
+            cli,
+            text,
+            timeoutSeconds: timeoutSeconds,
+            recording: recording
+        )
+        switch recording {
+        case .publicCommand:
+            try #require(result.status.isSuccess, "Command failed: \(result.readableStderr)")
+        case .privateCommand:
+            // Raw private streams must not escape through assertion diagnostics.
+            guard result.status.isSuccess else {
+                throw Prerequisite(description: "Private command failed (\(result.status))")
+            }
+        }
         return result
     }
 
@@ -600,12 +611,19 @@ struct AppsDeploymentFixture: Sendable {
     }
 
     func verifyIdentity(_ cli: WendyE2ESession) async throws {
-        let authResult = try await succeed(cli, "wendy --json auth status")
-        let auth = try #require(
-            try JSONSerialization.jsonObject(with: Data(authResult.stdout.utf8)) as? [String: Any]
+        let authResult = try await succeed(
+            cli,
+            "wendy --json auth status",
+            recording: .privateCommand
         )
-        try #require(auth["loggedIn"] as? Bool == true)
-        let allSessions = try #require(auth["sessions"] as? [[String: Any]])
+        let sanitized = Prerequisite(
+            description: "Supply the intended fresh native operator credentials"
+        )
+        guard
+            let auth = try? JSONSerialization.jsonObject(with: Data(authResult.stdout.utf8))
+                as? [String: Any], auth["loggedIn"] as? Bool == true,
+            let allSessions = auth["sessions"] as? [[String: Any]]
+        else { throw sanitized }
         let sessions: [[String: Any]]
         if let account = ProcessInfo.processInfo.environment["WENDY_E2E_APPS_ACCOUNT"] {
             sessions = allSessions.filter {
@@ -614,12 +632,13 @@ struct AppsDeploymentFixture: Sendable {
         } else {
             sessions = allSessions
         }
-        try #require(sessions.count == 1, "Exactly the intended saved account must be selected")
-        try #require(sessions[0]["cloudGrpc"] as? String == cloud)
-        let principal = try #require(sessions[0]["principalUri"] as? String)
-        try #require(principal.hasPrefix("spiffe://wendy.sh/tenant/\(tenant)/operator/"))
-        let cert = try #require(sessions[0]["certificate"] as? [String: Any])
-        try #require(cert["expired"] as? Bool == false, "Supply fresh dedicated credentials")
+        guard sessions.count == 1, let session = sessions.first,
+            session["cloudGrpc"] as? String == cloud,
+            let principal = session["principalUri"] as? String,
+            principal.hasPrefix("spiffe://wendy.sh/tenant/\(tenant)/operator/"),
+            let certificate = session["certificate"] as? [String: Any],
+            certificate["expired"] as? Bool == false
+        else { throw sanitized }
 
         let cloudResult = try await succeed(cli, "wendy --json cloud discover \(cloudFlag)")
         let devices = try #require(
