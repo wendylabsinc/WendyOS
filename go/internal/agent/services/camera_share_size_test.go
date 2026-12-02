@@ -297,7 +297,13 @@ func TestCameraSize_AnAdoptedNodeAtAnotherSizeThanItsAppHasIsMadeAgain(t *testin
 	h.s.Shutdown()
 
 	h = szRestarted(t, state, modes, "cv-p")
-	if !csWaitFor(2*time.Second, func() bool { return h.onlyRecord(t, "cv-p").mode == szNative }) {
+	// A node is made again by storing the new record before the old one is
+	// retired, so the container holds both for a moment.
+	remade := func() bool {
+		records := h.records("cv-p")
+		return len(records) == 1 && records[0].mode == szNative
+	}
+	if !csWaitFor(2*time.Second, remade) {
 		t.Fatalf("cv-p holds %s after the restart, want its node made again at %s; logs: %v", h.onlyRecord(t, "cv-p").mode, szNative, h.logs.All())
 	}
 	h.s.Shutdown() // the check has finished
