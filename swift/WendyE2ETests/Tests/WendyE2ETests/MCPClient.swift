@@ -13,6 +13,8 @@
     final class MCPClient {
         let stream: WendyE2ELiveProcess
         let trace: FileHandle?
+        private let rawStdout: FileHandle?
+        private let rawStderr: FileHandle?
         private var buffer = Data()
         private var requestID = 0
         private var listChanges = 0
@@ -24,7 +26,14 @@
             ]
         }
 
-        init(stream: WendyE2ELiveProcess, trace: FileHandle?) {
+        init(
+            stream: WendyE2ELiveProcess,
+            trace: FileHandle?,
+            rawStdout: FileHandle? = nil,
+            rawStderr: FileHandle? = nil
+        ) {
+            self.rawStderr = rawStderr
+            self.rawStdout = rawStdout
             self.stream = stream
             self.trace = trace
         }
@@ -49,11 +58,53 @@
             return env
         }
 
+        static func boolean(_ value: Any?) -> Bool? {
+            guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
+                return nil
+            }
+            return n.boolValue
+        }
+
         static func integer(_ value: Any?) -> Int? {
             guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
                 !["f", "d"].contains(String(cString: n.objCType))
             else { return nil }
-            return n.intValue
+            return Int(n.stringValue)
+        }
+
+        /// Foundation also accepts wide encodings and trailing commas. Stdio MCP uses UTF-8 JSON.
+        static func frameObject(_ data: Data) throws -> [String: Any] {
+            guard !data.contains(0), String(validating: data, as: UTF8.self) != nil else {
+                throw MCPFailure("MCP frame is not UTF-8 JSON")
+            }
+            var quoted = false
+            var escaped = false
+            var last: UInt8?
+            for byte in data {
+                if quoted {
+                    if byte < 0x20 { throw MCPFailure("Raw control byte in JSON string") }
+                    if escaped {
+                        escaped = false
+                    } else if byte == 0x5c {
+                        escaped = true
+                    } else if byte == 0x22 {
+                        quoted = false
+                    }
+                } else {
+                    switch byte {
+                    case 9, 10, 13, 32: continue
+                    case 0x22: quoted = true
+                    case 0x5d, 0x7d:
+                        if last == 0x2c { throw MCPFailure("Trailing comma in MCP frame") }
+                    default: break
+                    }
+                    last = byte
+                }
+            }
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw MCPFailure("Expected MCP JSON object")
+            }
+            return object
         }
 
         func record(_ direction: String, _ value: Any) throws {
@@ -61,6 +112,22 @@
                 var data = try JSONSerialization.data(withJSONObject: [direction, value])
                 data.append(10)
                 try trace.write(contentsOf: data)
+            }
+        }
+
+        private func drainStderr() async throws {
+            if let rawStderr {
+                let pending = try await stream.consumeReadyStderr()
+                if !pending.isEmpty { try rawStderr.write(contentsOf: pending) }
+            }
+        }
+
+        /// On an early error, preserve bytes the bounded live pipe already holds.
+        func closeCapture() async throws {
+            try await drainStderr()
+            if let rawStdout {
+                let pending = try await stream.stdoutSnapshot()
+                if !pending.isEmpty { try rawStdout.write(contentsOf: pending) }
             }
         }
 
@@ -84,8 +151,7 @@
                     }
                     let line = Data(buffer[..<lf])
                     buffer.removeSubrange(...lf)
-                    let object = try JSONSerialization.jsonObject(with: line)
-                    let frame = try #require(object as? [String: Any])
+                    let frame = try Self.frameObject(line)
                     try record("receive", frame)
                     return frame
                 }
@@ -107,6 +173,8 @@
                     if pendingOnly { throw MCPFailure("MCP stdout closed between requests") }
                     return nil
                 }
+                try rawStdout?.write(contentsOf: chunk)
+                try await drainStderr()
                 buffer.append(chunk)
             }
             throw MCPFailure("MCP frame deadline exceeded")
@@ -225,7 +293,16 @@
             timeout: Int = 30
         ) async throws -> [String: Any] {
             let result = try await call(name, args, error: error, timeout: timeout)
-            if let string = result as? String { return try FirstAppFixture.object(string) }
+            guard let object = result as? [String: Any] else {
+                throw MCPFailure("Expected object from \(name)")
+            }
+            return object
+        }
+
+        /// The app-provided proxy can return its JSON object inside an MCP text block.
+        func appObject(_ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
+            let result = try await call(name, args, error: nil, timeout: 30)
+            if let text = result as? String { return try Self.frameObject(Data(text.utf8)) }
             return try #require(result as? [String: Any])
         }
 
@@ -286,6 +363,14 @@
         let directory = try #require(cli.recorder?.testDirectoryPath)
         let url = URL(fileURLWithPath: directory).appendingPathComponent(traceName)
         try Data().write(to: url, options: .withoutOverwriting)
+        let streamURL = url.deletingPathExtension().appendingPathExtension("stdout")
+        let stderrURL = url.deletingPathExtension().appendingPathExtension("stderr")
+        try Data().write(to: streamURL, options: .withoutOverwriting)
+        try Data().write(to: stderrURL, options: .withoutOverwriting)
+        let rawStderr = try FileHandle(forWritingTo: stderrURL)
+        defer { try? rawStderr.close() }
+        let rawStdout = try FileHandle(forWritingTo: streamURL)
+        defer { try? rawStdout.close() }
         let trace = try FileHandle(forWritingTo: url)
         defer { try? trace.close() }
         var env = try MCPClient.environment(cli)
@@ -298,31 +383,31 @@
             arguments: ["mcp", "serve", "--tool-groups", "core,setup,observability"],
             environment: env,
             mode: .pipes,
+            capture: .streaming,
             timeoutSeconds: 850,
             terminationGraceSeconds: 20
         )
-        let client = MCPClient(stream: stream, trace: trace)
+        let client = MCPClient(
+            stream: stream,
+            trace: trace,
+            rawStdout: rawStdout,
+            rawStderr: rawStderr
+        )
         do {
             let reply = try await client.initialize()
             try await body(client, reply)
             try await client.finish()
+            try await stream.cleanup()
         } catch {
             let original = error
             do { try await stream.cleanup() } catch {
                 Issue.record("MCP process cleanup failed: \(error)")
             }
             do {
-                try client.record(
-                    "stderr",
-                    String(decoding: try await stream.stderrSnapshot(), as: UTF8.self)
-                )
-            } catch { Issue.record("Recording MCP stderr failed: \(error)") }
+                try await client.closeCapture()
+            } catch { Issue.record("Recording final MCP pipe bytes failed: \(error)") }
             throw original
         }
-        try await stream.cleanup()
-        try client.record(
-            "stderr",
-            String(decoding: try await stream.stderrSnapshot(), as: UTF8.self)
-        )
+        try await client.closeCapture()
     }
 #endif

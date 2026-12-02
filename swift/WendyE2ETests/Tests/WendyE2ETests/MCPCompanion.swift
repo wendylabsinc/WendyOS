@@ -180,7 +180,7 @@
                     try #require(payloads.count == 1)
                     json = payloads[0]
                 }
-                let frame = try FirstAppFixture.object(json)
+                let frame = try MCPClient.frameObject(Data(json.utf8))
                 try #require(
                     frame["jsonrpc"] as? String == "2.0" && MCPClient.integer(frame["id"]) == id
                         && frame["error"] == nil
@@ -202,9 +202,10 @@
                 ]),
                 id: 2
             )
-            try #require(reply["isError"] as? Bool != true)
+            if let flag = reply["isError"] { try #require(MCPClient.boolean(flag) == false) }
             let content = try #require(reply["content"] as? [[String: Any]])
-            return try FirstAppFixture.object(try #require(content.first?["text"] as? String))
+            let text = try #require(content.first?["text"] as? String)
+            return try MCPClient.frameObject(Data(text.utf8))
         }
     }
 #endif

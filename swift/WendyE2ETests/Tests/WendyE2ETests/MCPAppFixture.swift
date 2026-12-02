@@ -2,6 +2,8 @@
     import Foundation
     #if os(Linux)
         import Glibc
+    #else
+        import Darwin
     #endif
     import Testing
     import WendyE2ETesting
@@ -343,25 +345,65 @@
         /// ECONNREFUSED is the specific stopped-app observation.
         static func acceptsLoopback(port: Int) throws -> Bool {
             #if os(Linux)
-                let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-                try #require(fd >= 0)
-                defer { _ = close(fd) }
-                var address = sockaddr_in()
-                address.sin_family = sa_family_t(AF_INET)
-                address.sin_port = UInt16(port).bigEndian
-                address.sin_addr.s_addr = inet_addr("127.0.0.1")
-                let status = withUnsafePointer(to: &address) { ptr in
-                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Glibc.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
-                }
-                if status == 0 { return true }
-                let code = errno
-                try #require(code == ECONNREFUSED, "Unexpected loopback connect error \(code)")
-                return false
+                let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue | SOCK_NONBLOCK.rawValue), 0)
             #else
-                throw MCPFailure("Managed MCP deployments require Linux")
+                let fd = socket(AF_INET, SOCK_STREAM, 0)
             #endif
+            guard fd >= 0 else { throw MCPFailure("loopback socket errno \(errno)") }
+            defer { _ = close(fd) }
+            #if os(macOS)
+                guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
+                    throw MCPFailure("fcntl errno \(errno)")
+                }
+            #endif
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = UInt16(port).bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let deadline = ContinuousClock.now + .seconds(2)
+            let status = withUnsafePointer(to: &address) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if status == 0 { return true }
+            var code = errno
+            if code == EINPROGRESS || code == EINTR {
+                code = try pendingConnectError(fd, port: port, until: deadline)
+            }
+            switch code {
+            case 0: return true
+            case ECONNREFUSED: return false
+            default: throw MCPFailure("Unexpected loopback connect error \(code) for port \(port)")
+            }
+        }
+
+        static func pendingConnectError(
+            _ fd: Int32,
+            port: Int,
+            until deadline: ContinuousClock.Instant
+        ) throws -> Int32 {
+            var code: Int32 = 0
+            var interest = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            while true {
+                let (seconds, attoseconds) = ContinuousClock.now.duration(to: deadline)
+                    .components
+                let millis = seconds * 1000 + attoseconds / 1_000_000_000_000_000
+                guard millis > 0 else {
+                    throw MCPFailure("Loopback connect to port \(port) timed out")
+                }
+                let events = poll(&interest, 1, Int32(millis))
+                if events < 0 && errno == EINTR { continue }
+                guard events != 0 else {
+                    throw MCPFailure("Loopback connect to port \(port) timed out")
+                }
+                guard events > 0 else { throw MCPFailure("Loopback poll errno \(errno)") }
+                var size = socklen_t(MemoryLayout<Int32>.size)
+                guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &code, &size) == 0 else {
+                    throw MCPFailure("SO_ERROR errno \(errno)")
+                }
+                return code
+            }
         }
     }
 #endif

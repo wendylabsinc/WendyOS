@@ -100,7 +100,7 @@ struct `'wendy mcp serve'` {
                     func checkStatus(device expectedDevice: String?) async throws {
                         let status = try await mcp.object("wendy_status")
                         #expect(status["auth"] as? String == "logged_out")
-                        #expect(status["connected"] as? Bool == (expectedDevice != nil))
+                        #expect(MCPClient.boolean(status["connected"]) == (expectedDevice != nil))
                         let target = status["command_target"] as? [String: Any]
                         #expect(target?["device"] as? String == expectedDevice)
                     }
@@ -118,7 +118,7 @@ struct `'wendy mcp serve'` {
                         "project_validate",
                         ["project_path": "valid", "check_device": false]
                     )
-                    #expect(valid["valid"] as? Bool == true, "\(valid)")
+                    #expect(MCPClient.boolean(valid["valid"]) == true, "\(valid)")
                     #expect(valid["app_id"] as? String == app)
                     #expect(valid["build_type"] as? String == "docker")
                     let compatibility = try #require(valid["compatibility"] as? [String: Any])
@@ -129,7 +129,7 @@ struct `'wendy mcp serve'` {
                         "project_validate",
                         ["project_path": "invalid", "check_device": false]
                     )
-                    #expect(invalid["valid"] as? Bool == false)
+                    #expect(MCPClient.boolean(invalid["valid"]) == false)
                     let diagnostics = try #require(invalid["diagnostics"] as? [[String: String]])
                     #expect(
                         diagnostics.contains { row in
@@ -170,7 +170,7 @@ struct `'wendy mcp serve'` {
                     _ = try await mcp.text("device_connect", ["device": device])
                     let valid = try await mcp.object("project_validate", ["project_path": "valid"])
                     #expect(valid["app_id"] as? String == app)
-                    #expect(valid["valid"] as? Bool == true, "\(valid)")
+                    #expect(MCPClient.boolean(valid["valid"]) == true, "\(valid)")
                     _ = try await mcp.text("device_disconnect")
                 }
             }
@@ -232,7 +232,8 @@ struct `'wendy mcp serve'` {
                     ] {
                         let exec = key == "success" ? success : failure
                         #expect(
-                            exec["exit_code"] as? Int == code && exec["truncated"] as? Bool == false
+                            MCPClient.integer(exec["exit_code"]) == code
+                                && MCPClient.boolean(exec["truncated"]) == false
                         )
                         #expect(exec["stdout"] as? String == stdout)
                         #expect(exec["stderr"] as? String == stderr)
@@ -333,7 +334,8 @@ struct `'wendy mcp serve'` {
                         error: "COMMAND_FAILED"
                     )
                     #expect(
-                        failed["exit_code"] as? Int == 7 && failed["truncated"] as? Bool == false
+                        MCPClient.integer(failed["exit_code"]) == 7
+                            && MCPClient.boolean(failed["truncated"]) == false
                     )
                     #expect(
                         failed["stdout"] as? String == app + "\n"
@@ -344,7 +346,10 @@ struct `'wendy mcp serve'` {
                         "sh", "-c", #"cat /etc/os-release && echo "app=$WENDY_APP_ID" >&2"#,
                     ]
                     let full = try await exec(diagnostic)
-                    #expect(full["exit_code"] as? Int == 0 && full["truncated"] as? Bool == false)
+                    #expect(
+                        MCPClient.integer(full["exit_code"]) == 0
+                            && MCPClient.boolean(full["truncated"]) == false
+                    )
                     let stdout = try #require(full["stdout"] as? String)
                     let stderr = try #require(full["stderr"] as? String)
                     #expect(stdout.contains("PRETTY_NAME=") && stderr == "app=\(app)\n")
@@ -353,7 +358,8 @@ struct `'wendy mcp serve'` {
                     let out = try #require(limited["stdout"] as? String)
                     let err = try #require(limited["stderr"] as? String)
                     #expect(
-                        limited["exit_code"] as? Int == 0 && limited["truncated"] as? Bool == true
+                        MCPClient.integer(limited["exit_code"]) == 0
+                            && MCPClient.boolean(limited["truncated"]) == true
                     )
                     #expect(
                         out.utf8.count + err.utf8.count == budget && stdout.hasPrefix(out)
@@ -376,9 +382,14 @@ struct `'wendy mcp serve'` {
                         error: "TIMEOUT"
                     )
                     let elapsed = start.duration(to: .now)
+                    let (seconds, attoseconds) = elapsed.components
+                    try mcp.record(
+                        "observe",
+                        ["timeout_seconds_observed": Double(seconds) + Double(attoseconds) / 1e18]
+                    )
                     #expect(elapsed >= .milliseconds(2500) && elapsed < .seconds(15))
                     #expect(
-                        timed["exit_code"] == nil && timed["truncated"] as? Bool == false
+                        timed["exit_code"] == nil && MCPClient.boolean(timed["truncated"]) == false
                             && timed["stderr"] as? String == ""
                     )
                     let identity = try #require(timed["stdout"] as? String).split(
@@ -407,7 +418,7 @@ struct `'wendy mcp serve'` {
                     )
                     #expect(
                         gone["stdout"] as? String == "gone \(pid) \(birth)\n"
-                            && gone["exit_code"] as? Int == 0
+                            && MCPClient.integer(gone["exit_code"]) == 0
                     )
                     #expect(start.duration(to: .now) < .seconds(60))
                     let healthy = try await MCPAppFixture.httpResponse(cli, app: target)
@@ -495,7 +506,8 @@ struct `'wendy mcp serve'` {
                     initialized in
                     let capabilities = try #require(initialized["capabilities"] as? [String: Any])
                     try #require(
-                        (capabilities["tools"] as? [String: Any])?["listChanged"] as? Bool == true
+                        MCPClient.boolean((capabilities["tools"] as? [String: Any])?["listChanged"])
+                            == true
                     )
                     try await mcp.connect(device)
                     func verifyDevice() async throws {
@@ -568,8 +580,8 @@ struct `'wendy mcp serve'` {
                         let tool = try #require(descriptors[name])
                         let annotations = try #require(tool["annotations"] as? [String: Any])
                         #expect(
-                            annotations["readOnlyHint"] as? Bool == readOnly
-                                && annotations["idempotentHint"] as? Bool == true
+                            MCPClient.boolean(annotations["readOnlyHint"]) == readOnly
+                                && MCPClient.boolean(annotations["idempotentHint"]) == true
                         )
                         let schema = try #require(tool["inputSchema"] as? [String: Any])
                         #expect(schema["type"] as? String == "object")
@@ -590,16 +602,17 @@ struct `'wendy mcp serve'` {
                     }
                     let listener = try await MCPCompanion.listener(cli, app: app)
                     try mcp.record("observe", ["published_task": listener.fields])
-                    let initial = try await mcp.object(read)
+                    let initial = try await mcp.appObject(read)
                     let uptime = try #require(initial["uptime_seconds"] as? Double)
-                    #expect(initial["ready"] as? Bool == true && uptime >= 0)
+                    #expect(MCPClient.boolean(initial["ready"]) == true && uptime >= 0)
                     #expect(initial["message"] as? String == "Ready to talk to ChatGPT.")
-                    let changed = try await mcp.object(write, ["text": nonce])
+                    let changed = try await mcp.appObject(write, ["text": nonce])
                     #expect(changed as NSDictionary == ["message": nonce] as NSDictionary)
                     let direct = try await MCPCompanion.directStatus(cli)
                     try mcp.record("observe", ["direct": direct])
                     #expect(
-                        direct["ready"] as? Bool == true && direct["message"] as? String == nonce
+                        MCPClient.boolean(direct["ready"]) == true
+                            && direct["message"] as? String == nonce
                     )
                     try await checkPeer()
 
@@ -615,7 +628,7 @@ struct `'wendy mcp serve'` {
                     let stillServing = try await MCPCompanion.directStatus(cli)
                     try mcp.record("observe", ["disconnected": stillServing])
                     #expect(
-                        stillServing["ready"] as? Bool == true
+                        MCPClient.boolean(stillServing["ready"]) == true
                             && stillServing["message"] as? String == nonce
                     )
 
@@ -635,8 +648,11 @@ struct `'wendy mcp serve'` {
                     let same = try await MCPCompanion.listener(cli, app: app)
                     try mcp.record("observe", ["reconnected_task": same.fields])
                     #expect(same == listener)
-                    let after = try await mcp.object(read)
-                    #expect(after["message"] as? String == nonce && after["ready"] as? Bool == true)
+                    let after = try await mcp.appObject(read)
+                    #expect(
+                        after["message"] as? String == nonce
+                            && MCPClient.boolean(after["ready"]) == true
+                    )
                     #expect(try #require(after["uptime_seconds"] as? Double) >= uptime)
                     try await checkPeer()
 
