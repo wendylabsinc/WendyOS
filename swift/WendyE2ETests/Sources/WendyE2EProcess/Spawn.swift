@@ -17,6 +17,30 @@
         return try values.withUnsafeMutableBufferPointer { try body($0.baseAddress!) }
     }
 
+    // This short-lived exec boundary runs after session setup. Splitting argv
+    // by a count keeps an executable containing "=" distinct from an assignment.
+    func execWithEnvironment(_ arguments: ArraySlice<String>) throws -> Never {
+        guard let first = arguments.first, let count = Int(first), count >= 0,
+            count < arguments.count - 1
+        else { throw SupervisionFailure() }
+        let rest = arguments.dropFirst()
+        for key in ProcessInfo.processInfo.environment.keys {
+            guard unsetenv(key) == 0 else { throw SupervisionFailure() }
+        }
+        for entry in rest.prefix(count) {
+            guard let equal = entry.firstIndex(of: "="),
+                setenv(String(entry[..<equal]), String(entry[entry.index(after: equal)...]), 1) == 0
+            else { throw SupervisionFailure() }
+        }
+        let argv = Array(rest.dropFirst(count))
+        try withCStrings(argv) { values -> Never in
+            _ = execvp(argv[0], values)
+            let failure = errno
+            FileHandle.standardError.write(Data((String(cString: strerror(failure)) + "\n").utf8))
+            exit(failure == ENOENT ? 127 : 126)
+        }
+    }
+
     func spawnGroup(_ arguments: [String], stdout: Int32, stderr: Int32) throws -> pid_t {
         #if os(macOS)
             var attr: posix_spawnattr_t?
