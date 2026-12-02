@@ -32,7 +32,10 @@
             ]
             if !peer { cfg["inference"] = .object(inference) }
             let path = work.appendingPathComponent(name + ".yaml")
-            try MediaJSON.object(cfg).store(path)
+            // The CLI reads YAML. Its double-quoted scalars accept literal path separators.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            try encoder.encode(MediaJSON.object(cfg)).write(to: path, options: .withoutOverwriting)
             let r = try await data(
                 cli,
                 ["campaign", "deploy", path.path, "--skip-cloud-registration"]
