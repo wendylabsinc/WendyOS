@@ -3,7 +3,10 @@ import Testing
 import WendyE2ETesting
 
 /// Local transport controls, not additional Cloud operator acceptance cases.
-@Suite(.serialized, .enabled(if: WendyE2EMachine.cli.os != .windows))
+@Suite(
+    .serialized,
+    .enabled(if: WendyE2EMachine.cli.isLocal && WendyE2EMachine.cli.os != .windows)
+)
 struct AppsDeploymentCommandTests {
     /** The shared command path retains the session's cwd, isolated HOME and config. */
     @Test
@@ -17,7 +20,7 @@ struct AppsDeploymentCommandTests {
             }
             let result = try await AppsDeploymentFixture.command(cli, command)
             try #require(result.status.isSuccess)
-            // Compare expanded paths on the session host, including SSH hosts.
+            // Compare the expanded local session paths, not host-global defaults.
             // Gate the CLI invocation below on the actual isolated environment.
             try #require(result.stdout == expected.stdout)
             #expect(result.stderr == "separate stderr\n")
