@@ -4,16 +4,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"maps"
 	"net/url"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	_ "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	_ "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
-	"strings"
 )
 
 const tenant = "11111111-1111-4111-8111-111111111111"
@@ -106,32 +102,24 @@ func TestStrictDER(t *testing.T) {
 	}
 }
 
-func TestEveryRPCIsReviewed(t *testing.T) {
-	seen := map[string]bool{}
-	protoregistry.GlobalFiles.RangeFiles(func(file protoreflect.FileDescriptor) bool {
-		if !strings.HasPrefix(string(file.Package()), "wendy.agent.services.") {
-			return true
-		}
-		services := file.Services()
-		for i := 0; i < services.Len(); i++ {
-			s := services.Get(i)
-			methods := s.Methods()
-			for j := 0; j < methods.Len(); j++ {
-				method := "/" + string(s.FullName()) + "/" + string(methods.Get(j).Name())
-				seen[method] = true
-				if _, ok := rpcPermissions[method]; !ok {
-					t.Errorf("RPC has no reviewed permission entry: %s", method)
-				}
-			}
-		}
-		return true
-	})
-	for method := range rpcPermissions {
-		if !seen[method] {
-			t.Errorf("stale method policy: %s", method)
+// The enrolled table is the design's (B3) classification; a changed count is a
+// reclassification that needs the design changed first. Coverage against the
+// generated RPCs is TestEveryAgentMethodHasARole (interceptor).
+func TestEnrolledTable(t *testing.T) {
+	counts := map[string]int{}
+	for _, permission := range rpcPermissions {
+		counts[permission]++
+	}
+	want := map[string]int{DeviceRead: 75, DeviceNetwork: 22, DeviceMedia: 18, DeviceData: 18, DeviceRobotics: 15, DeploymentCreate: 13, DeviceSoftware: 10, DeviceShell: 10, Denied: 10, DeviceLogs: 7, DeploymentControlContainer: 4, TunnelConnect: 3, DeviceDelete: 2}
+	if !maps.Equal(counts, want) {
+		t.Errorf("permission counts = %v, want %v", counts, want)
+	}
+	for method := range discovery {
+		if RPCPermission(method) != DeviceRead {
+			t.Errorf("discovery method %s is not a read", method)
 		}
 	}
-	if RPCPermission("/new.Service/Mutate") != "" {
+	if RPCPermission("/new.Service/Mutate") != Denied {
 		t.Fatal("unknown method allowed")
 	}
 }
