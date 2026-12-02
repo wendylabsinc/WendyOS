@@ -25,7 +25,7 @@ func TestLiteInstallEnrollmentSelectsSessionWithoutLegacyRPCs(t *testing.T) {
 	auth.CloudGRPC = "grpc.wendy.sh:443"
 	cfg := &config.Config{Auth: []config.AuthConfig{*auth}}
 	for _, mode := range []preEnrollMode{preEnrollAuto, preEnrollForced} {
-		confirmPreEnroll = func() (bool, error) { return true, nil }
+		promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 		got, err := resolveLiteInstallEnrollment(context.Background(), cfg, preEnrollOptions{mode: mode}, mode == preEnrollAuto)
 		if err != nil || got == nil || got.CloudGRPC != auth.CloudGRPC {
 			t.Fatalf("session = %v, error = %v", got, err)
@@ -51,7 +51,12 @@ func TestLiteInstallEnrollmentSkipAndFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stubEnrollPrompts(t)
-			confirmPreEnroll = func() (bool, error) { return tc.confirm, nil }
+			promptInstallAccess = func(bool) (string, error) {
+				if tc.confirm {
+					return accessCloud, nil
+				}
+				return accessOpen, nil
+			}
 			confirmContinueUnenrolled = func() (bool, error) { return tc.ack, nil }
 			// A legacy session cannot supply the tenant operator identity.
 			cfg := &config.Config{Auth: twoSessionConfig().Auth[:1]}
