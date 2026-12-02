@@ -50,6 +50,19 @@
             return CFGetTypeID(number) == CFBooleanGetTypeID() && number.boolValue
         }
 
+        static func validateOptionalUsage(_ request: [String: Any]) throws {
+            guard let raw = request["stream_options"], !(raw is NSNull) else { return }
+            guard let options = raw as? [String: Any] else {
+                throw Failure(description: "Invalid workspace stream options")
+            }
+            if let value = options["include_usage"] {
+                guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID()
+                else {
+                    throw Failure(description: "Workspace include_usage is not a JSON boolean")
+                }
+            }
+        }
+
         static func frameText(_ data: Data) throws -> String {
             guard let text = String(data: data, encoding: .utf8) else {
                 throw Failure(description: "Invalid UTF-8 SSE frame")

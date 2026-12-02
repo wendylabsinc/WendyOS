@@ -124,7 +124,7 @@
             try await runtime.signal(client, SIGINT)
             let stamp = LocalChatRuntime.seconds(start)
             signalAfter = stamp
-            deadline = min(deadline, .now.advanced(by: .seconds(10)))
+            deadline = .now.advanced(by: .seconds(10))
             timeline += "\(stamp) SIGINT \(client.pid)\n"
             try persist()
         }

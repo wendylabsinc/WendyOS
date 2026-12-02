@@ -107,10 +107,7 @@
                 initial["model"] as? String == "qwen2.5:0.5b" && isTrue(initial["stream"]),
                 "Wrong initial workspace model request"
             )
-            try require(
-                isTrue((initial["stream_options"] as? [String: Any])?["include_usage"]),
-                "Workspace usage was not requested as a JSON boolean"
-            )
+            try validateOptionalUsage(initial)
             try require(
                 initial["tool_choice"] == nil && initial["max_tokens"] as? Int == 256,
                 "Wrong workspace tool/token configuration"
@@ -173,10 +170,7 @@
                     && isTrue(follow["stream"]) && follow["tool_choice"] == nil,
                 "Wrong follow-up model request"
             )
-            try require(
-                isTrue((follow["stream_options"] as? [String: Any])?["include_usage"]),
-                "Workspace follow-up usage was not requested as a JSON boolean"
-            )
+            try validateOptionalUsage(follow)
             let history = try objects(follow["messages"])
             try require(
                 history.count == 4 && same(Array(history.prefix(2)), [system, user]),

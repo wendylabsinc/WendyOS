@@ -68,7 +68,9 @@
                 label: kind.rawValue,
                 prompt: prompt,
                 workspaceRead: workspaceRead,
-                timeout: 180
+                // 180 seconds to first text/completion, plus the operator's
+                // separate ten-second cancellation grace if interrupted late.
+                timeout: 190
             )
             let client = try await pin(
                 process,
