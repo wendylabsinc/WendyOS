@@ -34,6 +34,8 @@ the corresponding packaged PEM byte for byte after DER conversion.
 To repeat the comparison, set `est_host` to the environment's host above,
 `tenant_uuid` to an existing tenant in that environment, and `pin` to the
 corresponding packaged PEM. Use an OpenSSL version with ML-DSA support.
+The curl `--proto '=https'` setting restricts the permitted protocols to HTTPS
+(see `curl --manual`).
 
 ```sh
 curl --fail --silent --show-error --proto '=https' \
@@ -65,7 +67,9 @@ before accepting a root change.
 
 Each embedded PEM must contain exactly one self-signed CA. Private builds
 using the same PKI hierarchy can package their independently provisioned
-platform Root in this directory. Root additions and removals require an
+platform Root in this directory. The same five-certificate hierarchy and
+CA constraints apply to private builds (Device Identity 0, tenant Intermediate
+1, Customer Intermediate 2). Root additions and removals require an
 authorized PKI rotation decision, review of the independently verified DER
 fingerprint, updated pin tests, and distribution in a signed Agent update.
 During a root transition, coordinate the signed update and device-certificate
@@ -79,3 +83,13 @@ A malformed packaged root causes postbox identity loading to fail closed;
 look for the Agent log message `postbox pull failed` with an error beginning
 `loading postbox platform roots:`, which includes the failing filename when
 available. Correct the package and distribute a signed build to recover.
+
+Other errors in `postbox pull failed` identify an enrollment trust-path problem:
+
+- `device certificate does not chain to a provisioned postbox platform root`:
+  check the independently provisioned root and certificate validity.
+- `device certificate needs an unambiguous PKI device identity path` or
+  `device certificate path has unexpected PKI CA constraints`:
+  verify the enrollment hierarchy against the PKI producer profile above.
+  Coordinate any required certificate or signed-build changes with the PKI
+  administrator.

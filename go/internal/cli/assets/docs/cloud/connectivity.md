@@ -40,6 +40,8 @@ immediate takeover mechanism.
 
 If a device is reachable through Cloud but a deployed app never starts, check
 the Agent logs with `wendy cloud device logs --device DEVICE_SELECTOR --service wendy-agent`.
-For an older Agent reporting `checkpoint signature: chain to the platform root`
-because the platform root is missing, install a signed Agent release with the packaged trust roots
-using `wendy device update --device DEVICE_SELECTOR`.
+On an Agent predating the packaged trust roots, `postbox held: checkpoint not verified`
+with a platform-root chain error can indicate a missing root. Install a
+signed Agent release containing the fix using the
+[device update command](/docs/advanced/clients/wendy-cli/commands/device/update).
+See [deployment troubleshooting](/docs/errors) for other app-start failures.
