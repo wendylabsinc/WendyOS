@@ -350,7 +350,6 @@ func bleClientConfig(t *testing.T, r *runtime, peer candidate) (*tls.Config, *me
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.CurvePreferences = []tls.CurveID{tls.X25519}
 	return config, authenticated
 }
 
@@ -420,17 +419,20 @@ func TestBLEHandshakeOmitsSharedIssuers(t *testing.T) {
 			}
 			t.Logf("server flight %d -> %d bytes, client flight %d -> %d bytes, ClientHello %d -> %d bytes",
 				legacy.serverBytes, trimmed.serverBytes, legacy.clientBytes, trimmed.clientBytes, legacy.clientHelloBytes, trimmed.clientHelloBytes)
-			// Every issuer is larger than this allowance for handshake messages.
-			const overhead = 1024
+			if trimmed.client.CurveID != tls.X25519MLKEM768 || trimmed.server.CurveID != tls.X25519MLKEM768 {
+				t.Fatalf("key exchange client=%v server=%v", trimmed.client.CurveID, trimmed.server.CurveID)
+			}
+			// Allow for the hybrid share and the certificate proof on each side.
+			const overhead = 2304
 			if limit := certificateBytes(low.Certificate.Certificate[:1]) + overhead; trimmed.serverBytes > limit {
 				t.Fatalf("server sent %d bytes, want at most its leaf plus %d (%d)", trimmed.serverBytes, overhead, limit)
 			}
 			if limit := certificateBytes(high.Certificate.Certificate[:1]) + overhead; trimmed.clientBytes > limit {
 				t.Fatalf("client sent %d bytes, want at most its leaf plus %d (%d)", trimmed.clientBytes, overhead, limit)
 			}
-			// The hint must not push the cold ClientHello past three 240-byte CoC SDUs.
-			if trimmed.clientHelloBytes > 3*maxWriteSDU {
-				t.Fatalf("ClientHello %d bytes needs more than three CoC SDUs", trimmed.clientHelloBytes)
+			// Keep the cold ClientHello within nine 240-byte CoC SDUs, including the issuer hint.
+			if trimmed.clientHelloBytes > 9*maxWriteSDU {
+				t.Fatalf("ClientHello %d bytes needs more than nine CoC SDUs", trimmed.clientHelloBytes)
 			}
 		})
 	}

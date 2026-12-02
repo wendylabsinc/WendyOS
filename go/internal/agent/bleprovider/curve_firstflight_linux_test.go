@@ -76,10 +76,10 @@ func testTLSIdentity(t *testing.T) (tls.Certificate, *x509.CertPool) {
 // A fresh and a resumed mTLS handshake both exchange the same ClientHello
 // key share. Count the exact TLS record that packetConn would split into
 // 240-byte CoC SDUs, independent of radio timing or certificate size.
-func TestBLECurvePreferenceShrinksFullAndResumedClientHello(t *testing.T) {
+func TestBLEHybridFullAndResumedClientHello(t *testing.T) {
 	identity, roots := testTLSIdentity(t)
 	type result struct{ cold, warm int }
-	measure := func(curves []tls.CurveID) result {
+	measure := func(curves []tls.CurveID, wantCurve tls.CurveID) result {
 		clientCfg := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 			Certificates: []tls.Certificate{identity}, RootCAs: roots, ServerName: "mesh.test",
 			NextProtos: []string{ALPN}, ClientSessionCache: tls.NewLRUClientSessionCache(2),
@@ -121,6 +121,9 @@ func TestBLECurvePreferenceShrinksFullAndResumedClientHello(t *testing.T) {
 			if err := client.Handshake(); err != nil {
 				t.Fatalf("client handshake: %v", err)
 			}
+			if got := client.ConnectionState().CurveID; got != wantCurve {
+				t.Fatalf("key exchange %v, want %v", got, wantCurve)
+			}
 			if client.ConnectionState().DidResume != wantResume {
 				t.Fatalf("resumed=%v, want %v", client.ConnectionState().DidResume, wantResume)
 			}
@@ -135,23 +138,14 @@ func TestBLECurvePreferenceShrinksFullAndResumedClientHello(t *testing.T) {
 		}
 		return result{cold: connect(false), warm: connect(true)}
 	}
-	defaultCurves := measure(nil)
-	bleCurves := measure([]tls.CurveID{tls.X25519})
-	t.Logf("ClientHello TLS bytes full: default=%d BLE-X25519=%d; resumed: default=%d BLE-X25519=%d", defaultCurves.cold, bleCurves.cold, defaultCurves.warm, bleCurves.warm)
-	if defaultCurves.cold-bleCurves.cold < 1000 || defaultCurves.warm-bleCurves.warm < 1000 {
-		t.Fatalf("BLE curve did not remove the hybrid key share: default=%+v BLE=%+v", defaultCurves, bleCurves)
-	}
-	if bleCurves.cold > 480 || bleCurves.warm > 960 {
-		t.Fatalf("BLE ClientHello still needs too many CoC SDUs: %+v", bleCurves)
-	}
+	hybrid := measure((&runtime{cfg: Config{Credentials: &localmesh.Credentials{Device: selfFixture}}}).makeServerTLS().CurvePreferences, tls.X25519MLKEM768)
+	classical := measure([]tls.CurveID{tls.X25519}, tls.X25519)
+	t.Logf("ClientHello TLS bytes full: hybrid=%d classical=%d; resumed: hybrid=%d classical=%d", hybrid.cold, classical.cold, hybrid.warm, classical.warm)
 }
 
-func TestBLEServerCurveDoesNotChangePeerVerifier(t *testing.T) {
+func TestBLEServerRequiresPeerVerification(t *testing.T) {
 	r := &runtime{cfg: Config{Credentials: &localmesh.Credentials{Device: selfFixture}}}
 	server := r.makeServerTLS()
-	if len(server.CurvePreferences) != 1 || server.CurvePreferences[0] != tls.X25519 {
-		t.Fatalf("BLE server curve preferences: %v", server.CurvePreferences)
-	}
 	if server.VerifyConnection == nil || server.ClientAuth != tls.RequireAnyClientCert {
 		t.Fatal("BLE mutual device verification was removed")
 	}

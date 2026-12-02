@@ -525,12 +525,6 @@ func (c *incomingRoleConn) NetConn() net.Conn           { return c.Conn }
 func (r *runtime) makeServerTLS() *tls.Config {
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		// A hybrid ML-KEM key share expands the first ClientHello beyond six
-		// 240-byte CoC SDUs on tested controllers. A single lost fragment stalls
-		// the whole TLS flight. BLE uses classical X25519 key exchange while the
-		// enrolled mTLS certificate and signature verification remain unchanged.
-		CurvePreferences: []tls.CurveID{tls.X25519},
-
 		ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{ALPN},
 		VerifyConnection: func(state tls.ConnectionState) error {
 			chain := make([][]byte, 0, len(state.PeerCertificates))
@@ -1104,9 +1098,6 @@ func (r *runtime) dialLink(ctx context.Context, peer candidate) (skipped bool) {
 	if err != nil {
 		return
 	}
-	// This is a per-connection config, so this BLE-only choice cannot alter
-	// the QUIC curve preferences used over NAN, LAN, or TCP links.
-	cfg.CurvePreferences = []tls.CurveID{tls.X25519}
 	measured, meter := meterHandshake(raw, r.cfg.Logger)
 	secure = tls.Client(measured, cfg)
 	meter.start()

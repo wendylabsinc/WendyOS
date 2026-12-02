@@ -400,8 +400,6 @@ func dialOperatorTLS(ctx context.Context, candidate carriers.Candidate, config *
 		if err != nil {
 			return nil, err
 		}
-		config = config.Clone()
-		config.CurvePreferences = []tls.CurveID{tls.X25519}
 		secure := tls.Client(stream, config)
 		setup, cancel := context.WithTimeout(ctx, JoinSetupTimeout)
 		defer cancel()

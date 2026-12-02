@@ -139,7 +139,6 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 		Certificates: []tls.Certificate{cfg.Credentials.Certificate}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{ALPN},
 		// Wendy's verifier checks issuer trust and tenant/principal instead of DNS.
 		InsecureSkipVerify: true,
-		CurvePreferences:   []tls.CurveID{tls.X25519},
 		VerifyConnection: func(state tls.ConnectionState) error {
 			chain := make([][]byte, len(state.PeerCertificates))
 			for i, c := range state.PeerCertificates {
