@@ -53,9 +53,13 @@ let package = Package(
             path: "Tests/SwiftE2ETestingCLITests",
             swiftSettings: swiftSettings
         ),
+        .target(name: "CameraDevice", path: "Tests/CameraDevice"),
         .testTarget(
             name: "WendyE2ETests",
-            dependencies: ["WendyE2ETesting"],
+            dependencies: [
+                "WendyE2ETesting",
+                .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
+            ],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings
         ),
