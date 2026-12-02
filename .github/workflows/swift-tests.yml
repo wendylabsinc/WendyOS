@@ -195,7 +195,8 @@ jobs:
           cache: false
 
       - name: Install watch CLI build dependencies
-        run: brew install pkg-config libusb
+        # Install only what is missing: parallel runners on one Mac share Homebrew.
+        run: for f in pkg-config libusb; do brew list --versions "$f" >/dev/null || brew install "$f"; done
 
       - name: Require live watch redeployment and interrupt cleanup
         timeout-minutes: 25

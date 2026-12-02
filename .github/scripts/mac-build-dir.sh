@@ -15,7 +15,8 @@
 set -euo pipefail
 [[ $# == 2 && $1 =~ ^[a-z0-9-]+$ && -n $2 ]] || { echo 'usage: mac-build-dir.sh JOB DEPENDENCY_HASH' >&2; exit 2; }
 ref=$(printf '%s' "$GITHUB_REF" | shasum -a 256 | cut -c 1-12)
-root="$HOME/Library/Caches/wendy-ci/$1/$ref"
+# Per runner instance: several instances on one Mac never share a build folder.
+root="$HOME/Library/Caches/wendy-ci/$RUNNER_NAME/$1/$ref"
 xcode=$(xcodebuild -version | awk '/Build version/ { print $3 }')
 [[ -n $xcode ]] || { echo 'could not read the Xcode build version' >&2; exit 1; }
 dir="$root/$xcode-${2:0:16}"
