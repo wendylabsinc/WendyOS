@@ -36,7 +36,7 @@ struct `'wendy data campaign inference'` {
                     let peerRevision = try await fixture.deploy(cli, name: peer, peer: true)
                     let revision = try await fixture.deploy(cli, name: name, peer: false)
                     var worker = try await fixture.ready(cli, revision: revision, owner: owner)
-                    let producer = try await fixture.producer(cli, owner: owner)
+                    var producer = try await fixture.producer(cli, owner: owner)
                     var episodes: [MediaEpisodeFixture.TriggeredEpisode] = []
                     for appearance in 1...3 {
                         let negative = try await photos.show("negative")
@@ -127,6 +127,9 @@ struct `'wendy data campaign inference'` {
                         )
                         try #require(replacement != worker)
                         worker = replacement
+                        // Rearm establishes the producer for the next detector lifetime. Removing
+                        // that detector must leave this producer serving the peer campaign.
+                        producer = try await fixture.producer(cli, owner: owner)
                     }
                     try await fixture.removeCampaign(cli, name: name, revision: revision)
                     try fixture.requireWorkerExited(worker, owner: owner)

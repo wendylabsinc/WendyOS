@@ -1,0 +1,47 @@
+#if os(Linux)
+    import Foundation
+    import Glibc
+    import Testing
+
+    @Suite struct MediaEpisodeGuardTests {
+        @Test func lostPhaseReaderReturnsEPIPE() throws {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent(
+                UUID().uuidString
+            ).path
+            try #require(mkfifo(path, 0o600) == 0)
+            defer { #expect(unlink(path) == 0) }
+            let reader = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+            try #require(reader >= 0)
+            let fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
+            guard fd >= 0 else {
+                close(reader)
+                throw POSIXError(.EIO)
+            }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? file.close() }
+            let writer = MediaEpisodeFixture.PhaseFeeder(
+                pipe: file,
+                identity: try MediaEpisodeFixture.identity(getpid())
+            )
+            try writer.advance(1)
+            var byte: UInt8 = 0
+            let count = read(reader, &byte, 1)
+            let closed = close(reader)
+            try #require(count == 1 && byte == UInt8(ascii: "1") && closed == 0)
+            #expect(throws: POSIXError(.EPIPE)) { try writer.advance(2) }
+        }
+
+        @Test func everyPredictionMustIncludeDetections() throws {
+            #expect(throws: MediaEvidenceError.self) {
+                try MediaEpisodeFixture.detectionRows(.object([:]))
+            }
+            #expect(try MediaEpisodeFixture.detectionRows(.object(["detections": .null])).isEmpty)
+            #expect(
+                try MediaEpisodeFixture.detectionRows(.object(["detections": .array([])])).isEmpty
+            )
+            #expect(throws: MediaEvidenceError.self) {
+                try MediaEpisodeFixture.detectionRows(.object(["detections": .bool(false)]))
+            }
+        }
+    }
+#endif

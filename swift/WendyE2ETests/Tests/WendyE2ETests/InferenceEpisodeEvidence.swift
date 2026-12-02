@@ -147,6 +147,14 @@
             ])
         }
 
+        static func detectionRows(_ attributes: MediaJSON) throws -> [MediaJSON] {
+            guard case .object(let fields) = attributes, let detections = fields["detections"]
+            else {
+                throw MediaEvidenceError("Prediction is missing attributes.detections")
+            }
+            return try detections.optionalRows
+        }
+
         static func verifyPredictions(
             _ records: [MediaJSON],
             episode: TriggeredEpisode,
@@ -180,7 +188,7 @@
                     !t.overflow && t.partialValue == stamp,
                     "Inconsistent record clock"
                 )
-                let detections = try a["detections"].optionalRows
+                let detections = try detectionRows(a)
                 if !detections.isEmpty {
                     let boxes = try detections.map { d in
                         let box = try d["box"].rows.map { try $0.double }

@@ -3,6 +3,7 @@
 #include <stdint.h>
 #ifdef __linux__
 #include <sys/sysmacros.h>
+int wendy_write_phase(int fd, uint8_t byte);
 static inline unsigned wendy_camera_major(uint64_t device) { return major(device); }
 static inline unsigned wendy_camera_minor(uint64_t device) { return minor(device); }
 #endif

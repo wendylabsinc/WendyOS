@@ -54,7 +54,9 @@
             let pipe: FileHandle
             let identity: ProcessIdentity
             func advance(_ phase: Int) throws {
-                try pipe.write(contentsOf: Data(String(phase).utf8))
+                try mediaRequire((1...3).contains(phase), "Unexpected feeder phase")
+                let rc = wendy_write_phase(pipe.fileDescriptor, UInt8(ascii: "0") + UInt8(phase))
+                guard rc == 0 else { throw POSIXError(.init(rawValue: rc) ?? .EIO) }
             }
         }
 
