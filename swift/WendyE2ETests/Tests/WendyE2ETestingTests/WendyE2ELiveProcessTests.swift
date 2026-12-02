@@ -544,5 +544,67 @@
             #expect(supervisor.terminationStatus == 125)
             absent(child)
         }
+
+        @Test
+        func `private recording distinguishes a zero exit after deadline from ordinary exits`()
+            async throws
+        {
+            let recorder = try WendyE2ERecorder(
+                filePath: #filePath,
+                function: #function,
+                line: #line
+            )
+            let previousRecord =
+                (try? String(contentsOfFile: recorder.recordPath, encoding: .utf8)) ?? ""
+            let session = try await WendyE2ESession.begin(for: .current, recorder: recorder)
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "trap 'printf private-timeout-sentinel; exit 0' TERM; printf ready; while :; do :; done",
+                ],
+                timeoutSeconds: 0.15,
+                terminationGraceSeconds: 1,
+                recording: .privateCommand
+            )
+            _ = try await until(child, contains: "ready")
+            let expired = try await child.wait(deadline: .now.advanced(by: .seconds(3)))
+            #expect(
+                expired.timedOut && expired.code == 0 && expired.signal == 0 && !expired.isSuccess
+            )
+            #expect(
+                String(decoding: try await child.stdoutSnapshot(), as: UTF8.self)
+                    == "readyprivate-timeout-sentinel"
+            )
+            for code in [0, 124] {
+                let ordinary = try await session.startProcess(
+                    executable: "/bin/sh",
+                    arguments: ["-c", "exit \(code)"],
+                    timeoutSeconds: 5,
+                    recording: .privateCommand
+                )
+                let exit = try await ordinary.wait(deadline: .now.advanced(by: .seconds(2)))
+                #expect(!exit.timedOut && exit.code == Int32(code))
+            }
+            let completeLog = try String(contentsOfFile: recorder.recordPath, encoding: .utf8)
+            #expect(completeLog.hasPrefix(previousRecord))
+            let log = String(completeLog.dropFirst(previousRecord.count))
+            let statuses = log.split(separator: "\n").filter {
+                $0.contains("- Termination status:")
+            }
+            #expect(statuses.count == 3)
+            #expect(statuses[0].contains("exited(0); timedOut=true"))
+            #expect(statuses[1].contains("exited(0); timedOut=false"))
+            #expect(statuses[2].contains("exited(124); timedOut=false"))
+            #expect(!log.contains("private-timeout-sentinel"))
+            #expect(!log.contains("trap '"))
+            #expect(
+                !FileManager.default.fileExists(
+                    atPath:
+                        URL(fileURLWithPath: recorder.recordPath).deletingPathExtension().path
+                        + ".sh.txt"
+                )
+            )
+        }
     }
 #endif
