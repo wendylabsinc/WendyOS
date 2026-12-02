@@ -1,14 +1,20 @@
 package estcacerts
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 )
 
 func TestLitePathUsesOnlyInstalledAnchors(t *testing.T) {
@@ -65,5 +71,21 @@ func TestLitePathUsesOnlyInstalledAnchors(t *testing.T) {
 	}
 	if _, _, err := LitePathForEnrolledPeer(bundle, enrolled, "other", now); err == nil {
 		t.Fatal("another tenant's issuer was accepted")
+	}
+}
+
+// A refused EST fetch through a correlating client reports the id pki-core
+// received.
+func TestFetchFailureCarriesTheReceivedCorrelationID(t *testing.T) {
+	var received string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = r.Header.Get("x-correlation-id")
+		http.Error(w, "refused", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	endpoint, _ := url.Parse(srv.URL + "/.well-known/est/cacerts")
+	_, _, err := Fetch(context.Background(), &http.Client{Transport: cloudrequest.CorrelationIDTransport(srv.Client().Transport)}, endpoint)
+	if received == "" || cloudrequest.ErrorCorrelationID(err) != received {
+		t.Fatalf("error %v, pki-core received id %q; want the error to carry it", err, received)
 	}
 }

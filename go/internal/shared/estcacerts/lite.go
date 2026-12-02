@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 )
 
@@ -36,7 +37,8 @@ func Fetch(ctx context.Context, client *http.Client, endpoint *url.URL) ([]*x509
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || resp.TLS == nil || len(resp.TLS.VerifiedChains) == 0 {
-		return nil, "", fmt.Errorf("EST CA discovery failed (HTTP %d)", resp.StatusCode)
+		// Marked only when the caller's client sent a correlation id.
+		return nil, "", cloudrequest.Correlate(resp, fmt.Errorf("EST CA discovery failed (HTTP %d)", resp.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10|1))
 	if err != nil {

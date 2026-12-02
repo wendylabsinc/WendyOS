@@ -424,10 +424,9 @@ jobs:
 
   build-go-macos:
     name: ${{ matrix.artifact-name }}
-    # GitHub-hosted, not the shared wendy-mac pool: the build takes ~3 min and
-    # waited a median 10.5 min for a pool Mac. build-macos-release-cli.sh builds
-    # libusb from pinned source, so the runner's macOS does not leak into it.
-    runs-on: macos-26
+    runs-on:
+      group: wendy-mac
+      labels: [self-hosted, macOS, ARM64]
     env:
       # Keep release binaries compatible with the Homebrew tap's baseline.
       MACOSX_DEPLOYMENT_TARGET: '26.0'
@@ -450,6 +449,8 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/setup-macos-ci
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -759,9 +760,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          syft-version: v1.18.1
+        uses: ./.github/actions/install-syft
       - name: Generate source + swift SBOMs
         env:
           VERSION: ${{ needs.determine-version.outputs.version }}
@@ -822,9 +821,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          syft-version: v1.18.1
+        uses: ./.github/actions/install-syft
 
       - name: Download archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1244,6 +1241,22 @@ jobs:
           merge-multiple: true
           path: agent-artifacts
 
+      # The upload script publishes each file's two signatures next to it.
+      - name: Get code-signing token
+        id: codesign-token
+        if: github.ref == 'refs/heads/main'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          result-encoding: string
+          script: return await core.getIDToken('pki.wendy.dev')
+      - name: Sign agent files
+        if: github.ref == 'refs/heads/main'
+        env:
+          CODESIGN_URL: https://codesign.pki.wendy.dev/v1/sign/blob
+          CODESIGN_TOKEN: ${{ steps.codesign-token.outputs.result }}
+        run: |
+          FILES="$(find agent-artifacts -type f | sort)" ./.github/scripts/codesign-files.sh
+
       - name: Authenticate to GCP
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
@@ -1324,6 +1337,7 @@ jobs:
     permissions:
       contents: write
       attestations: read
+      id-token: write  # sign-in to the code-signing service only
     needs: [determine-version, build, build-go-macos, build-agent-macos-app, sbom-source, sbom-binaries, package-linux, package-windows, package-web, test-templates, integration-tests, pre-release-checks]
     if: |
       always() &&
@@ -1394,6 +1408,23 @@ jobs:
           TAG: ${{ needs.determine-version.outputs.tag_name }}
         run: |
           python3 .release-source/.github/scripts/verify-release.py
+      # Sign the verified files and publish both signatures next to each one.
+      # The signing service trusts only this workflow on main; other refs skip.
+      - name: Get code-signing token
+        id: codesign-token
+        if: github.ref == 'refs/heads/main'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          result-encoding: string
+          script: return await core.getIDToken('pki.wendy.dev')
+      - name: Sign release files
+        if: github.ref == 'refs/heads/main'
+        env:
+          CODESIGN_URL: https://codesign.pki.wendy.dev/v1/sign/blob
+          CODESIGN_TOKEN: ${{ steps.codesign-token.outputs.result }}
+        run: |
+          signatures="$(.release-source/.github/scripts/codesign-files.sh)"
+          { echo 'FILES<<EOF'; echo "$FILES"; echo "$signatures"; echo 'EOF'; } >> "$GITHUB_ENV"
       - name: Create Release
         id: create_release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
