@@ -1,0 +1,293 @@
+package mcusource
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
+	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+)
+
+// boardClock answers pings as firmware with the ping reply does: with its
+// clock when the command arrived and when the answer left. Its clock started
+// five seconds before it did, and each way takes a millisecond.
+type boardClock struct{ boot time.Time }
+
+func newBoardClock() boardClock { return boardClock{boot: time.Now().Add(-5 * time.Second)} }
+
+func (b boardClock) us() uint64 { return uint64(time.Since(b.boot).Microseconds()) }
+
+func (b boardClock) answer(context.Context) (liteclient.ClockPing, error) {
+	ping := liteclient.ClockPing{Sent: time.Now()}
+	time.Sleep(time.Millisecond)
+	rx := b.us()
+	tx := b.us()
+	time.Sleep(time.Millisecond)
+	// ts_us comes back zero from a board; it is not this end's send time.
+	ping.Reply, ping.Received = &sensorlinkpb.Ping{RxUs: &rx, TxUs: &tx}, time.Now()
+	return ping, nil
+}
+
+func answersWithoutItsClock(context.Context) (liteclient.ClockPing, error) {
+	sent := time.Now()
+	return liteclient.ClockPing{Sent: sent, Received: sent.Add(time.Millisecond)}, nil
+}
+
+// keptBrackets is where a transport hands its brackets on.
+type keptBrackets struct {
+	mu       sync.Mutex
+	brackets []sensorlink.ClockBracket
+}
+
+func (k *keptBrackets) take(b sensorlink.ClockBracket) {
+	k.mu.Lock()
+	k.brackets = append(k.brackets, b)
+	k.mu.Unlock()
+}
+
+func (k *keptBrackets) all() []sensorlink.ClockBracket {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]sensorlink.ClockBracket(nil), k.brackets...)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// pingedStream opens a stream on a transport that hands its brackets on.
+func pingedStream(t *testing.T, c *fakeWendycomClient) (frames <-chan *sensorlink.SensorFrame, closeStream func() error, brackets *keptBrackets, logs *observer.ObservedLogs) {
+	t.Helper()
+	core, logs := observer.New(zap.DebugLevel)
+	tr, _ := newTestWendycomTransport(zap.New(core), c)
+	t.Cleanup(func() { tr.Close() })
+	var _ clockTransport = tr
+	brackets = &keptBrackets{}
+	tr.setClockBrackets(brackets.take)
+	frames, closeStream, err := tr.Stream(context.Background(), []uint32{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeStream() }) //nolint:errcheck
+	return frames, closeStream, brackets, logs
+}
+
+func requireFrame(t *testing.T, frames <-chan *sensorlink.SensorFrame, seq uint32) {
+	t.Helper()
+	select {
+	case f, ok := <-frames:
+		if !ok || f.Seq != seq {
+			t.Fatalf("got frame %v (stream open: %v), want frame %d", f, ok, seq)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("frame %d was not delivered", seq)
+	}
+}
+
+func TestWendycomTransportHandsOnABracketForEachPingTheBoardAnswered(t *testing.T) {
+	c := newFakeWendycomClient()
+	board := newBoardClock()
+	c.ping = board.answer
+	_, _, kept, logs := pingedStream(t, c)
+
+	waitFor(t, "the board has answered three pings", func() bool { return len(kept.all()) >= 3 })
+	for _, b := range kept.all() {
+		// This end's own send and receive times bracket the board's readings,
+		// give or take the microsecond the board reads in.
+		sent, received := b.Sent.Sub(board.boot), b.Received.Sub(board.boot)
+		if !b.Received.After(b.Sent) || b.PeerRx < sent-time.Microsecond || b.PeerTx < b.PeerRx || b.PeerTx > received+time.Microsecond {
+			t.Fatalf("the board had the ping from %s to %s; this end sent it at %s and had the answer at %s", b.PeerRx, b.PeerTx, sent, received)
+		}
+	}
+	if n := logs.Len(); n != 0 {
+		t.Fatalf("%d log lines for pings that were answered: %v", n, logs.All())
+	}
+}
+
+// Firmware from before the ping reply, and firmware that answers a ping with
+// nothing in it: no bracket, one log line, no more pings, and the frames go on.
+func TestWendycomTransportStopsPingingABoardThatGivesNoClock(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ping  func(context.Context) (liteclient.ClockPing, error)
+		pings int
+		says  string
+	}{
+		"refuses a device peer's ping": {nil, 1, "refuses a ping from this device"},
+		"answers without its clock":    {answersWithoutItsClock, 1, "answers a ping without its clock's readings"},
+		"answers half of its clock": {func(context.Context) (liteclient.ClockPing, error) {
+			rx, sent := uint64(7), time.Now()
+			return liteclient.ClockPing{Sent: sent, Received: sent.Add(time.Millisecond), Reply: &sensorlinkpb.Ping{RxUs: &rx}}, nil
+		}, 1, "answers a ping without its clock's readings"},
+		"leaves its pings unanswered": {func(context.Context) (liteclient.ClockPing, error) {
+			return liteclient.ClockPing{}, errors.New("timeout waiting for response to request 9")
+		}, wendycomPingsUnanswered, "leaves pings unanswered"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newFakeWendycomClient()
+			c.ping = tc.ping
+			frames, _, kept, logs := pingedStream(t, c)
+
+			waitFor(t, "the transport has said it stops pinging", func() bool { return logs.Len() > 0 })
+			// Long enough for several more pings of the opening burst.
+			time.Sleep(350 * time.Millisecond)
+			if got := c.pingCount(); got != tc.pings {
+				t.Errorf("%d pings sent, want pinging to stop after %d", got, tc.pings)
+			}
+			if entries := logs.FilterMessageSnippet(tc.says).All(); len(entries) != 1 || logs.Len() != 1 {
+				t.Errorf("log lines = %v, want one that %q", logs.All(), tc.says)
+			}
+			if got := kept.all(); len(got) != 0 {
+				t.Errorf("brackets handed on: %v", got)
+			}
+			c.send(wholeFrame(1, 41))
+			requireFrame(t, frames, 41)
+			select {
+			case <-c.Done():
+				t.Error("the connection was closed")
+			default:
+			}
+		})
+	}
+}
+
+// A ping the board has not answered holds no frame back, and pinging ends with
+// the stream.
+func TestWendycomTransportPingsBesideTheFrames(t *testing.T) {
+	c := newFakeWendycomClient()
+	pinging := make(chan struct{}, 8)
+	ended := make(chan struct{}, 8)
+	c.ping = func(ctx context.Context) (liteclient.ClockPing, error) {
+		pinging <- struct{}{}
+		<-ctx.Done()
+		ended <- struct{}{}
+		return liteclient.ClockPing{}, ctx.Err()
+	}
+	frames, closeStream, kept, logs := pingedStream(t, c)
+	<-pinging
+	for seq := uint32(0); seq < 5; seq++ {
+		c.send(wholeFrame(1, seq))
+		requireFrame(t, frames, seq)
+	}
+	if err := closeStream(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(time.Second):
+		t.Fatal("the ping in flight was not given up when the stream closed")
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := c.pingCount(); got != 1 || len(kept.all()) != 0 || logs.FilterMessageSnippet("ping").Len() != 0 {
+		t.Fatalf("after the stream closed: %d pings, brackets %v, logs %v", got, kept.all(), logs.All())
+	}
+}
+
+func TestWendycomTransportStopsPingingWhenTheBoardDropsOff(t *testing.T) {
+	c := newFakeWendycomClient()
+	c.ping = newBoardClock().answer
+	frames, _, kept, _ := pingedStream(t, c)
+	waitFor(t, "the board has answered a ping", func() bool { return len(kept.all()) > 0 })
+	c.dropOff()
+	requireClosed(t, frames)
+	time.Sleep(50 * time.Millisecond)
+	pings := c.pingCount()
+	time.Sleep(250 * time.Millisecond)
+	if got := c.pingCount(); got != pings {
+		t.Fatalf("%d more pings after the board dropped off", got-pings)
+	}
+}
+
+// Without anything that places frames by pings the board is not pinged.
+func TestWendycomTransportDoesNotPingUnasked(t *testing.T) {
+	c := newFakeWendycomClient()
+	c.ping = newBoardClock().answer
+	tr, _ := newTestWendycomTransport(zap.NewNop(), c)
+	defer tr.Close()
+	_, closeStream, err := tr.Stream(context.Background(), []uint32{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeStream() //nolint:errcheck
+	time.Sleep(150 * time.Millisecond)
+	if got := c.pingCount(); got != 0 {
+		t.Fatalf("%d pings sent with nobody to take the answers", got)
+	}
+}
+
+// Through the supervisor, the pings a Wendy Lite board answers reach what
+// places its camera frames and what places its sensor readings.
+func TestSupervisorPlacesAWendycomBoardsFramesByItsPings(t *testing.T) {
+	c := newFakeWendycomClient()
+	board := newBoardClock()
+	c.ping = board.answer
+	c.manifest = &sensorlinkpb.SensorManifest{Sensors: append(genericDescriptors(1),
+		&sensorlinkpb.SensorDescriptor{ChannelId: 3, InputId: 1, Name: "cam",
+			Format: &sensorlinkpb.SensorDescriptor_Video{Video: &sensorlinkpb.VideoFormat{Codec: sensorlinkpb.VideoFormat_MJPEG, Width: 320, Height: 240, Fps: 10}}})}
+	tr, _ := newTestWendycomTransport(zap.NewNop(), c)
+
+	node := &keptFrames{}
+	camera := &fixedFrameClock{}
+	sensors := &clockedSink{pickySink: pickySink{accept: map[uint32]bool{1: true}}}
+	s := NewSupervisor(zap.NewNop(), node, func(SensorPairing, string) (SensorTransport, error) { return tr, nil },
+		func(string) ros2camera.CameraWriter { return node }, nil)
+	s.SetFrameClocks(func(time.Time) FrameClock { return camera })
+	s.SetGenericSink(sensors)
+
+	streamed := make(chan error, 1)
+	go func() {
+		_, err := s.streamOnce(context.Background(), SensorPairing{SourceAssetID: 7, Transport: "wendycom"}, "board")
+		streamed <- err
+	}()
+	bracketsOf := func(mu *sync.Mutex, brackets *[]sensorlink.ClockBracket) []sensorlink.ClockBracket {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]sensorlink.ClockBracket(nil), *brackets...)
+	}
+	waitFor(t, "the camera's clock and the sensor sink have a bracket each", func() bool {
+		return len(bracketsOf(&camera.mu, &camera.brackets)) > 0 && len(bracketsOf(&sensors.mu, &sensors.brackets)) > 0
+	})
+	for name, got := range map[string][]sensorlink.ClockBracket{
+		"the camera's clock": bracketsOf(&camera.mu, &camera.brackets), "the sensor sink": bracketsOf(&sensors.mu, &sensors.brackets)} {
+		b := got[0]
+		sent, received := b.Sent.Sub(board.boot), b.Received.Sub(board.boot)
+		if b.PeerRx < sent-time.Microsecond || b.PeerTx < b.PeerRx || b.PeerTx > received+time.Microsecond {
+			t.Errorf("%s: the board had the ping from %s to %s; this end sent it at %s and had the answer at %s", name, b.PeerRx, b.PeerTx, sent, received)
+		}
+	}
+	// A camera frame the board stamped goes through that clock on its way to
+	// the camera's node.
+	frame := wholeFrame(3, 12)
+	frame.TsUs, frame.Payload = board.us(), []byte("jpeg")
+	c.send(frame)
+	waitFor(t, "the frame is written to the camera's node", func() bool {
+		camera.mu.Lock()
+		defer camera.mu.Unlock()
+		return len(camera.periods) > 0
+	})
+	c.dropOff()
+	select {
+	case err := <-streamed:
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(node.frames) != 1 || !node.frames[0].SourceTimed || node.frames[0].Sequence != 12 {
+			t.Fatalf("frames written to the camera's node: %+v, want the board's frame 12, timed by its source", node.frames)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stream did not end when the board dropped off")
+	}
+}

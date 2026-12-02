@@ -25,11 +25,10 @@ type TransportFactory func(p SensorPairing, addr string) (SensorTransport, error
 // frames come over and hands on each ping the source answered. The function
 // is set before the stream is opened; without one the transport does not ping.
 //
-// Only the raw-TCP transport is one: it exchanges SensorLink envelopes, which
-// carry the Ping. The gRPC stream brings SensorData only. WendyCom has its own
-// ping command, whose response has no field for the board's clock yet; with
-// one, wendycomTransport.streamFrames is where it would run
-// sensorlink.RunPings and hand on a sensorlink.ClockBracket per response.
+// The raw-TCP transport is one: it exchanges SensorLink envelopes, which carry
+// the Ping. So is the WendyCom transport: a board answers the ping command
+// with its clock's readings (wendycomTransport.pingClock). The gRPC stream
+// brings SensorData only, and its source is not pinged.
 type clockTransport interface {
 	setClockBrackets(func(sensorlink.ClockBracket))
 }

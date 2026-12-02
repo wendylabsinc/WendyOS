@@ -3941,6 +3941,7 @@ type WendyComResponse struct {
 	//	*WendyComResponse_BluetoothPower
 	//	*WendyComResponse_BuildInfo
 	//	*WendyComResponse_HostedCompanion
+	//	*WendyComResponse_Ping
 	Data          isWendyComResponse_Data `protobuf_oneof:"data"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4087,6 +4088,15 @@ func (x *WendyComResponse) GetHostedCompanion() *WendyComHostedCompanionInfo {
 	return nil
 }
 
+func (x *WendyComResponse) GetPing() *sensorlinkpb.Ping {
+	if x != nil {
+		if x, ok := x.Data.(*WendyComResponse_Ping); ok {
+			return x.Ping
+		}
+	}
+	return nil
+}
+
 type isWendyComResponse_Data interface {
 	isWendyComResponse_Data()
 }
@@ -4131,6 +4141,16 @@ type WendyComResponse_HostedCompanion struct {
 	HostedCompanion *WendyComHostedCompanionInfo `protobuf:"bytes,12,opt,name=hosted_companion,json=hostedCompanion,proto3,oneof"`
 }
 
+type WendyComResponse_Ping struct {
+	// Answer to a ping command, from a device that can say when the ping
+	// arrived and when its answer left: rx_us and tx_us, on the clock its
+	// SensorData.ts_us is on. ts_us is not used here; request_id pairs the
+	// answer with its command. The host brackets the travel time with its
+	// own send and receive times, as wendylite.v1.Ping describes. A device
+	// that answers a ping without this is an older one.
+	Ping *sensorlinkpb.Ping `protobuf:"bytes,13,opt,name=ping,proto3,oneof"`
+}
+
 func (*WendyComResponse_DeviceIdentity) isWendyComResponse_Data() {}
 
 func (*WendyComResponse_DeviceInfo) isWendyComResponse_Data() {}
@@ -4150,6 +4170,8 @@ func (*WendyComResponse_BluetoothPower) isWendyComResponse_Data() {}
 func (*WendyComResponse_BuildInfo) isWendyComResponse_Data() {}
 
 func (*WendyComResponse_HostedCompanion) isWendyComResponse_Data() {}
+
+func (*WendyComResponse_Ping) isWendyComResponse_Data() {}
 
 // Unsolicited device -> host or host -> device message.
 type WendyComEvent struct {
@@ -5065,7 +5087,7 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"\x1ahosted_companion_ota_begin\x18\x1d \x01(\v2&.WendyComHostedCompanionOtaBeginParamsH\x00R\x17hostedCompanionOtaBegin\x12e\n" +
 	"\x1ahosted_companion_ota_write\x18\x1e \x01(\v2&.WendyComHostedCompanionOtaWriteParamsH\x00R\x17hostedCompanionOtaWrite\x12_\n" +
 	"\x18hosted_companion_ota_end\x18\x1f \x01(\v2$.WendyComHostedCompanionOtaEndParamsH\x00R\x15hostedCompanionOtaEndB\b\n" +
-	"\x06params\"\xf9\x05\n" +
+	"\x06params\"\xa3\x06\n" +
 	"\x10WendyComResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\rR\trequestId\x12'\n" +
@@ -5083,7 +5105,8 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	" \x01(\v2\x1d.WendyComBluetoothPowerStatusH\x00R\x0ebluetoothPower\x123\n" +
 	"\n" +
 	"build_info\x18\v \x01(\v2\x12.WendyComBuildInfoH\x00R\tbuildInfo\x12I\n" +
-	"\x10hosted_companion\x18\f \x01(\v2\x1c.WendyComHostedCompanionInfoH\x00R\x0fhostedCompanionB\x06\n" +
+	"\x10hosted_companion\x18\f \x01(\v2\x1c.WendyComHostedCompanionInfoH\x00R\x0fhostedCompanion\x12(\n" +
+	"\x04ping\x18\r \x01(\v2\x12.wendylite.v1.PingH\x00R\x04pingB\x06\n" +
 	"\x04data\"\xe3\x01\n" +
 	"\rWendyComEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\rR\aeventId\x12<\n" +
@@ -5254,7 +5277,8 @@ var file_wendy_com_msg_proto_goTypes = []any{
 	(*sensorlinkpb.Subscribe)(nil),                // 67: wendylite.v1.Subscribe
 	(*sensorlinkpb.Unsubscribe)(nil),              // 68: wendylite.v1.Unsubscribe
 	(*sensorlinkpb.SensorManifest)(nil),           // 69: wendylite.v1.SensorManifest
-	(*sensorlinkpb.SensorData)(nil),               // 70: wendylite.v1.SensorData
+	(*sensorlinkpb.Ping)(nil),                     // 70: wendylite.v1.Ping
+	(*sensorlinkpb.SensorData)(nil),               // 71: wendylite.v1.SensorData
 }
 var file_wendy_com_msg_proto_depIdxs = []int32{
 	9,  // 0: WendyComHandshake.version:type_name -> WendyComProtocolVersion
@@ -5317,27 +5341,28 @@ var file_wendy_com_msg_proto_depIdxs = []int32{
 	31, // 57: WendyComResponse.bluetooth_power:type_name -> WendyComBluetoothPowerStatus
 	54, // 58: WendyComResponse.build_info:type_name -> WendyComBuildInfo
 	22, // 59: WendyComResponse.hosted_companion:type_name -> WendyComHostedCompanionInfo
-	49, // 60: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
-	50, // 61: WendyComEvent.console_data:type_name -> WendyComConsoleData
-	51, // 62: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
-	8,  // 63: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
-	60, // 64: WendyComChannelState.open:type_name -> WendyComChannelOpen
-	61, // 65: WendyComChannelState.close:type_name -> WendyComChannelClose
-	62, // 66: WendyComChannelState.error:type_name -> WendyComChannelError
-	58, // 67: WendyComService.open_channel:type_name -> WendyComOpenChannel
-	59, // 68: WendyComService.close_channel:type_name -> WendyComCloseChannel
-	63, // 69: WendyComService.channel_state:type_name -> WendyComChannelState
-	10, // 70: WendyComMessage.handshake:type_name -> WendyComHandshake
-	64, // 71: WendyComMessage.service:type_name -> WendyComService
-	55, // 72: WendyComMessage.command:type_name -> WendyComCommand
-	56, // 73: WendyComMessage.response:type_name -> WendyComResponse
-	57, // 74: WendyComMessage.event:type_name -> WendyComEvent
-	70, // 75: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
-	76, // [76:76] is the sub-list for method output_type
-	76, // [76:76] is the sub-list for method input_type
-	76, // [76:76] is the sub-list for extension type_name
-	76, // [76:76] is the sub-list for extension extendee
-	0,  // [0:76] is the sub-list for field type_name
+	70, // 60: WendyComResponse.ping:type_name -> wendylite.v1.Ping
+	49, // 61: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
+	50, // 62: WendyComEvent.console_data:type_name -> WendyComConsoleData
+	51, // 63: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
+	8,  // 64: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
+	60, // 65: WendyComChannelState.open:type_name -> WendyComChannelOpen
+	61, // 66: WendyComChannelState.close:type_name -> WendyComChannelClose
+	62, // 67: WendyComChannelState.error:type_name -> WendyComChannelError
+	58, // 68: WendyComService.open_channel:type_name -> WendyComOpenChannel
+	59, // 69: WendyComService.close_channel:type_name -> WendyComCloseChannel
+	63, // 70: WendyComService.channel_state:type_name -> WendyComChannelState
+	10, // 71: WendyComMessage.handshake:type_name -> WendyComHandshake
+	64, // 72: WendyComMessage.service:type_name -> WendyComService
+	55, // 73: WendyComMessage.command:type_name -> WendyComCommand
+	56, // 74: WendyComMessage.response:type_name -> WendyComResponse
+	57, // 75: WendyComMessage.event:type_name -> WendyComEvent
+	71, // 76: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
+	77, // [77:77] is the sub-list for method output_type
+	77, // [77:77] is the sub-list for method input_type
+	77, // [77:77] is the sub-list for extension type_name
+	77, // [77:77] is the sub-list for extension extendee
+	0,  // [0:77] is the sub-list for field type_name
 }
 
 func init() { file_wendy_com_msg_proto_init() }
@@ -5392,6 +5417,7 @@ func file_wendy_com_msg_proto_init() {
 		(*WendyComResponse_BluetoothPower)(nil),
 		(*WendyComResponse_BuildInfo)(nil),
 		(*WendyComResponse_HostedCompanion)(nil),
+		(*WendyComResponse_Ping)(nil),
 	}
 	file_wendy_com_msg_proto_msgTypes[48].OneofWrappers = []any{
 		(*WendyComEvent_ConsoleBegin)(nil),
