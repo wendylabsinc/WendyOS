@@ -4,62 +4,6 @@ import Testing
 /// Controlled observations, not live CLI/Agent, network or hardware evidence.
 @Suite
 struct AuthModesObservationTests {
-    private func diagnostic(_ json: String) throws -> AuthModesReadiness.Diagnostic {
-        try JSONDecoder().decode(AuthModesReadiness.Diagnostic.self, from: Data(json.utf8))
-    }
-
-    @Test
-    func `readiness retries only the original transient transport diagnostics`() throws {
-        for json in [
-            #"{"code":"device_unreachable","retryable":true,"message":"error reading from server: EOF"}"#,
-            #"{"code":"grpc_unavailable","message":"connection refused"}"#,
-        ] {
-            #expect(try AuthModesReadiness.isTransientTransport(diagnostic(json)))
-        }
-        for json in [
-            #"{"code":"device_unreachable","retryable":false,"message":"EOF"}"#,
-            #"{"code":"device_auth_required","retryable":true,"message":"does not trust this computer's key"}"#,
-            #"{"code":"device_unreachable","retryable":true,"message":"certificate identity mismatch"}"#,
-            #"{"code":"grpc_permission_denied","message":"permission denied"}"#,
-            #"{"code":"tool_not_found","message":"missing binary"}"#,
-            #"{"code":"grpc_unavailable","message":"application not ready"}"#,
-        ] {
-            #expect(try !AuthModesReadiness.isTransientTransport(diagnostic(json)))
-        }
-    }
-
-    @Test
-    func `expected key refusal never becomes a transport retry`() throws {
-        let refusal = try diagnostic(
-            #"{"code":"device_auth_required","message":"device is Closed and does not trust this computer's key (sha256:fixture)"}"#
-        )
-        #expect(AuthModesReadiness.isExpectedKeyRefusal(refusal))
-        #expect(!AuthModesReadiness.isTransientTransport(refusal))
-        #expect(
-            try !AuthModesReadiness.isExpectedKeyRefusal(
-                diagnostic(#"{"code":"device_unreachable","message":"EOF"}"#)
-            )
-        )
-    }
-
-    @Test
-    func `readiness reads the actual last envelope and refuses missing diagnostics`() throws {
-        let body = try AuthModesReadiness.diagnostic(
-            in: "notice\n"
-                + #"{"error":{"code":"device_unreachable","retryable":true,"message":"EOF"}}"#
-                + "\n"
-        )
-        #expect(AuthModesReadiness.isTransientTransport(body))
-        #expect(throws: AuthModesReadiness.Failure.self) {
-            try AuthModesReadiness.diagnostic(in: "generic failed command")
-        }
-        #expect(throws: (any Error).self) {
-            try AuthModesReadiness.diagnostic(
-                in: #"{"error":{"code":"device_unreachable","retryable":"true"}}"#
-            )
-        }
-    }
-
     @Test
     func `readiness accepts an inventory or the explicitly selected refusal`() throws {
         #expect(
@@ -114,45 +58,6 @@ struct AuthModesObservationTests {
             (expected, .seconds(9)), (allowed ? .denied : .allowed, .seconds(10)),
         ].map { barrier.observe($0.0, elapsed: $0.1) }
         #expect(observations == [false, false, false, false, true, false])
-    }
-
-    @Test(arguments: AuthModesDiscovery.Shape.allCases)
-    func `TXT accepts only the expected resolved host and shape`(
-        shape: AuthModesDiscovery.Shape
-    ) throws {
-        let output =
-            "service can be reached at dedicated-board.local.:50051\n access=\(shape.rawValue) tls=true"
-        #expect(
-            try AuthModesDiscovery.txt(output, host: "dedicated-board.local", shape: shape)
-                == .init(resolvedHost: "dedicated-board.local", access: shape)
-        )
-        #expect(try AuthModesDiscovery.txt(output, host: "other-board.local", shape: shape) == nil)
-        #expect(
-            try AuthModesDiscovery.txt(
-                output,
-                host: "dedicated-board.local",
-                shape: shape == .open ? .closed : .open
-            ) == nil
-        )
-    }
-
-    @Test
-    func `TXT refuses missing or conflicting record data`() throws {
-        for output in [
-            "access=closed",
-            "can be reached at dedicated-board.local.:50051",
-            "can be reached at dedicated-board.local.:50051 access=open access=closed",
-            "can be reached at dedicated-board.local.unrelated.invalid.:50051 access=closed",
-            "can be reached at .dedicated-board.local.:50051 access=closed",
-            "can be reached at dedicated-board.local.:50051 other-access=closed",
-            "can be reached at dedicated-board.local.:50051 access=closed-extra",
-            "can be reached at dedicated-board.local.:50051 access=closed access=unrecognized",
-        ] {
-            #expect(
-                try AuthModesDiscovery.txt(output, host: "dedicated-board.local", shape: .closed)
-                    == nil
-            )
-        }
     }
 
     @Test

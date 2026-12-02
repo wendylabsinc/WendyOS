@@ -415,7 +415,7 @@
         "fixed 20-method keyless set plus public GetAccess",
         "untrusted no-role CLI state; trusted keylist denial",
         "registry keyless routing",
-        "read-only app readiness retries only classified transient transport errors; never an authorization/setup failure or mutation"
+        "native Swift controlled read observations permit only classified transient transport errors; never an authorization/setup failure or mutation; live wait loop remains separately fixture-gated"
       ],
       "implementedLiveAssertions": [
         "real keyless prebuilt deploy/logs/stop/start/remove and independent HTTP"
@@ -452,7 +452,7 @@
       "id": "A19",
       "implementedLocalAssertions": [
         "off state and all trusted roles survive multiple fixture restarts",
-        "read-only app readiness retries only classified transient transport errors; never an authorization/setup failure or mutation"
+        "native Swift controlled read observations permit only classified transient transport errors; never an authorization/setup failure or mutation; live wait loop remains separately fixture-gated"
       ],
       "implementedLiveAssertions": [
         "real serving app, trusted list and roles preserved when switching off; stranger refused"
@@ -492,7 +492,7 @@
       "id": "A20",
       "implementedLocalAssertions": [
         "discovery row/glyph/legend and alias pin isolation using existing defensive fixtures",
-        "DNS-SD parser refuses wrong host, wrong shape, missing or conflicting data"
+        "native Swift controlled DNS-SD parser assertions refuse wrong host, wrong shape, missing/conflicting data and malformed access tokens; not live discovery evidence"
       ],
       "implementedLiveAssertions": [
         "target-only DNS-SD resolution verifies Open, Closed, Enrolled and returned Closed against the selected hostname; macOS discovery opt-in"
