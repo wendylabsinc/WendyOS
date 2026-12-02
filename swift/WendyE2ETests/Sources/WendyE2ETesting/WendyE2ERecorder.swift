@@ -57,7 +57,8 @@ public struct WendyE2ERecorder: Sendable {
         standardOutput: String,
         standardError: String,
         harnessPrefix: [String],
-        scriptShellName: String
+        scriptShellName: String,
+        omitDetails: Bool = false
     ) {
         do {
             let recordURL = URL(fileURLWithPath: self.recordPath, isDirectory: false)
@@ -84,11 +85,13 @@ public struct WendyE2ERecorder: Sendable {
                         status: status,
                         duration: duration,
                         standardOutput: standardOutput,
-                        standardError: standardError
+                        standardError: standardError,
+                        omitDetails: omitDetails
                     ).utf8
                 )
             )
 
+            guard !omitDetails else { return }
             try self.recordShellScript(
                 session: session,
                 command: command,
@@ -626,14 +629,15 @@ public struct WendyE2ERecorder: Sendable {
         status: String,
         duration: Duration,
         standardOutput: String,
-        standardError: String
+        standardError: String,
+        omitDetails: Bool = false
     ) -> String {
         let machine = session.machine
         let tags = machine.tags.map(\.rawValue).sorted().joined(separator: ", ")
-        let environment = session.env
+        let environment = omitDetails ? [:] : session.env
         let redactedCommand = Self.redactedRecordingText(command, environment: environment)
         let redactedWorkingDirectory = Self.redactedRecordingText(
-            session.workingDirectory ?? "<none>",
+            omitDetails ? "<private>" : session.workingDirectory ?? "<none>",
             environment: environment
         )
         let redactedStandardOutput = Self.redactedRecordingText(
@@ -905,6 +909,10 @@ public struct WendyE2ERecorder: Sendable {
     ) -> String {
         var redacted = text
         for value in Self.sensitiveEnvironmentValues(environment) {
+            if value.contains("'") {
+                let quoted = value.replacingOccurrences(of: "'", with: "'\\''")
+                redacted = redacted.replacingOccurrences(of: quoted, with: Self.redactedValue)
+            }
             redacted = redacted.replacingOccurrences(of: value, with: Self.redactedValue)
         }
 
