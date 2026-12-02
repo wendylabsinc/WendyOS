@@ -2,7 +2,11 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unenrollproof"
@@ -133,6 +137,15 @@ func (s *ProvisioningServiceV2) localUnprovision(ctx context.Context, req *agent
 	if state.Unenrollment != nil {
 		return nil, status.Error(codes.FailedPrecondition, "Cloud reset is already pending; resume that operation")
 	}
+	caller, _ := peer.FromContext(ctx)
+	operatorCert := caller.AuthInfo.(credentials.TLSInfo).State.PeerCertificates[0]
+	operator, _ := certs.TenantPrincipalFromCert(operatorCert)
+	// A local reset has no Cloud record by nature; this line is its record on
+	// the device. No record, no reset.
+	if err := appendLocalResetAudit(svc.configPath, localResetAuditEvent{Time: time.Now().UTC(), Event: "local_reset_authorized", Device: svc.principalURI, Fingerprint: req.GetExpectedCertificateSha256(), Operator: operator, OperatorSerial: operatorCert.SerialNumber.String()}); err != nil {
+		svc.logger.Error("Recording the local reset audit event failed", zap.Error(err))
+		return nil, status.Error(codes.Internal, "recording the local reset audit event failed; keys retained")
+	}
 	previous := *state
 	state.KeyPEM = ""
 	state.LocalReset = &localResetState{Version: 1, Status: unenrollmentPending, Principal: svc.principalURI, Fingerprint: req.GetExpectedCertificateSha256()}
@@ -151,8 +164,6 @@ func (s *ProvisioningServiceV2) localUnprovision(ctx context.Context, req *agent
 		}
 		return nil, status.Error(codes.FailedPrecondition, "provisioning state is not in protected local storage; keys retained")
 	}
-	caller, _ := peer.FromContext(ctx)
-	operator, _ := certs.TenantPrincipalFromCert(caller.AuthInfo.(credentials.TLSInfo).State.PeerCertificates[0])
 	svc.logger.Warn("Operator forced local enrollment reset without Cloud unenrollment", zap.String("principal", svc.principalURI), zap.String("operator", operator))
 	// unprovision rechecks the exact identity against the pending record under
 	// its own locks, then shares Cloud reset's cleanup, hooks and restart.
@@ -162,4 +173,37 @@ func (s *ProvisioningServiceV2) localUnprovision(ctx context.Context, req *agent
 		return nil, err
 	}
 	return &agentpbv2.UnprovisionResponse{LocalResetCompleted: true}, nil
+}
+
+// localResetAuditFile is append-only and outside the credential cleanup, so
+// the record of every local reset survives the reset itself.
+const localResetAuditFile = "local-reset-audit.jsonl"
+
+type localResetAuditEvent struct {
+	Time           time.Time `json:"time"`
+	Event          string    `json:"event"`
+	Device         string    `json:"device"`
+	Fingerprint    string    `json:"certificate_sha256"`
+	Operator       string    `json:"operator"`
+	OperatorSerial string    `json:"operator_certificate_serial"`
+}
+
+func appendLocalResetAudit(configPath string, event localResetAuditEvent) error {
+	line, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(configPath, localResetAuditFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
