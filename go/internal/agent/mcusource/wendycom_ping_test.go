@@ -118,6 +118,47 @@ func TestWendycomTransportHandsOnABracketForEachPingTheBoardAnswered(t *testing.
 	}
 }
 
+// A line that says a board gives no clock says which board: the name it was
+// paired under and the identity it was paired by.
+func TestWendycomTransportNamesTheBoardThatRefusesItsPing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pairing SensorPairing
+		source  string
+	}{
+		"paired by principal": {SensorPairing{Name: "bench camera", SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}, meshSourcePrincipal},
+		"paired by asset ID":  {SensorPairing{Name: "bench camera", SourceAssetID: 7, Transport: "wendycom"}, "asset:7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			made, err := NewWendyComTransport(zap.New(core), "cert", "chain", "key", tc.pairing, "board:4884", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := made.(*wendycomTransport)
+			t.Cleanup(func() { tr.Close() })
+			c := newFakeWendycomClient()
+			if tc.pairing.SourcePrincipalURI != "" {
+				c.peerCert = certWithURI(tc.pairing.SourcePrincipalURI)
+			}
+			tr.connect = func(context.Context) (wendycomClient, error) { return c, nil }
+			tr.setClockBrackets(func(sensorlink.ClockBracket) {})
+			_, closeStream, err := tr.Stream(context.Background(), []uint32{1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { closeStream() }) //nolint:errcheck
+
+			refused := func() []observer.LoggedEntry {
+				return logs.FilterMessageSnippet("refuses a ping from this device").All()
+			}
+			waitFor(t, "the transport has said the board refuses its ping", func() bool { return len(refused()) > 0 })
+			if fields := refused()[0].ContextMap(); fields["name"] != "bench camera" || fields["source"] != tc.source || fields["addr"] != "board:4884" {
+				t.Fatalf("the line names its board as %v, want bench camera, %s at board:4884", fields, tc.source)
+			}
+		})
+	}
+}
+
 // Firmware from before the ping reply, and firmware that answers a ping with
 // nothing in it: no bracket, one log line, no more pings, and the frames go on.
 func TestWendycomTransportStopsPingingABoardThatGivesNoClock(t *testing.T) {

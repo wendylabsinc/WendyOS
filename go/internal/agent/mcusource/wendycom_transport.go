@@ -101,7 +101,7 @@ func NewWendyComTransport(logger *zap.Logger, certPEM, chainPEM, keyPEM string, 
 		return nil, errors.New("mcusource: agent has no CA chain to verify a Wendy Lite board against")
 	}
 	return &wendycomTransport{
-		logger:             logger.With(zap.Int32("source", p.SourceAssetID), zap.String("addr", addr)),
+		logger:             logger.With(zap.String("name", p.Name), zap.String("source", p.Key()), zap.String("addr", addr)),
 		sourceAssetID:      p.SourceAssetID,
 		sourcePrincipalURI: p.SourcePrincipalURI,
 		connect: func(ctx context.Context) (wendycomClient, error) {
