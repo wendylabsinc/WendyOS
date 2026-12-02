@@ -80,11 +80,12 @@ func (s *Supervisor) SetGenericSink(sink GenericSink) { s.generic = sink }
 
 // FrameClock places the time a source stamped a camera frame with on this
 // device's clock, from the frames' arrivals and from the pings the source
-// answered. Place reports false for a frame it has no source time for, and
-// returns its arrival.
+// answered. Place reports placed false for a frame it has no source time for,
+// and returns its arrival. within is how well taken is known, and echoed
+// whether it rests on a ping the source answered.
 type FrameClock interface {
 	Bracketed(sensorlink.ClockBracket)
-	Place(tsUs uint64, arrival time.Time, period time.Duration) (taken time.Time, placed bool)
+	Place(tsUs uint64, arrival time.Time, period time.Duration) (taken time.Time, within time.Duration, echoed, placed bool)
 }
 
 // SetFrameClocks must be called before starting pairings. newClock makes the
@@ -557,7 +558,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 				if frame.FrameRate > 0 {
 					period = time.Second / time.Duration(frame.FrameRate)
 				}
-				frame.Captured, frame.SourceTimed = clock.Place(f.TsUs, arrival, period)
+				frame.Captured, frame.CaptureUncertainty, frame.EchoPlaced, frame.SourceTimed = clock.Place(f.TsUs, arrival, period)
 			}
 			if err := w.WriteFrame(frame); err != nil {
 				return delivered, err

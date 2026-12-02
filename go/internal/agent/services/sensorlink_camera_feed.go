@@ -340,6 +340,7 @@ func sensorFrameStamp(frame ros2camera.Frame, clock producedClock, now time.Time
 		sequence: frame.Sequence, sequenceValid: frame.Sequenced, auAligned: true, native: true}
 	if frame.SourceTimed && clock.monotonicNs != 0 {
 		stamp.nativeNs, stamp.nativeClock = clock.monotonic(taken), producedFrameClock
+		stamp.placedWithinNanos, stamp.placedOneWay = frame.CaptureUncertainty.Nanoseconds(), !frame.EchoPlaced
 	}
 	return stamp
 }

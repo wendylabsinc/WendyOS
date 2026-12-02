@@ -518,6 +518,11 @@ type videoFrame struct {
 	// half-width is receiptUncertaintyNanos. Zero when the clock read failed.
 	receiptBootNanos        int64
 	receiptUncertaintyNanos int64
+	// placedWithinNanos is how well the time a SensorLink source's clock
+	// placed this frame at is known. placedOneWay says no ping the source
+	// answered measured the link, so its transit time is left out of that.
+	placedWithinNanos int64
+	placedOneWay      bool
 	// rawFmt describes a VIDEO_CODEC_RAW frame's layout; nil for encoded video.
 	rawFmt *agentpb.RawFormat
 	// webmJoin, on a VP8 frame, is where a viewer that joined after the stream
@@ -550,6 +555,9 @@ type frameTimestamp struct {
 	sequenceValid bool
 	auAligned     bool
 	native        bool
+	// See videoFrame.
+	placedWithinNanos int64
+	placedOneWay      bool
 }
 
 func realtimeFrameTimestamp(now time.Time) frameTimestamp {
@@ -1046,11 +1054,13 @@ func (h *deviceHub) broadcastDerivedFrom(source, derived *videoFrame) (keepProdu
 	derived.nativeNs, derived.nativeClock, derived.nativeFlags = source.nativeNs, source.nativeClock, source.nativeFlags
 	derived.sequence, derived.sequenceValid = source.sequence, source.sequenceValid
 	derived.receiptBootNanos, derived.receiptUncertaintyNanos = source.receiptBootNanos, source.receiptUncertaintyNanos
+	derived.placedWithinNanos, derived.placedOneWay = source.placedWithinNanos, source.placedOneWay
 	return h.broadcast(derived), nil
 }
 
 func (h *deviceHub) produceCaptured(payload []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
-	return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned, native: stamp.native})
+	return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned, native: stamp.native,
+		placedWithinNanos: stamp.placedWithinNanos, placedOneWay: stamp.placedOneWay})
 }
 
 // sampleGap reports that frames were lost between two a subscriber took in

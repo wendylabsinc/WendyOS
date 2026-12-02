@@ -332,6 +332,13 @@ func TestSensorFrameStamp_IsTheBoardsTimeWhenItWasPlacedAndTheArrivalOtherwise(t
 	if placed.sequence != 7 || !placed.sequenceValid || !placed.native || !placed.auAligned {
 		t.Errorf("stamp = %+v, want the board's number 7 on a whole native frame", placed)
 	}
+	if placed.placedWithinNanos != 0 || !placed.placedOneWay {
+		t.Errorf("a frame placed without a clock echo is stamped as known within %dns (one way: %v)", placed.placedWithinNanos, placed.placedOneWay)
+	}
+	echoed := sensorFrameStamp(ros2camera.Frame{Captured: taken, SourceTimed: true, CaptureUncertainty: 3 * time.Millisecond, EchoPlaced: true}, clock, now)
+	if echoed.placedWithinNanos != int64(3*time.Millisecond) || echoed.placedOneWay {
+		t.Errorf("a frame a clock echo placed within 3ms is stamped as known within %dns (one way: %v)", echoed.placedWithinNanos, echoed.placedOneWay)
+	}
 
 	arrived := sensorFrameStamp(ros2camera.Frame{Captured: taken}, clock, now)
 	if arrived.wallNs != uint64(taken.UnixNano()) || arrived.nativeClock != sensorLinkArrivalClock || capturedOnMonotonicClock(arrived.nativeClock) {
@@ -339,6 +346,9 @@ func TestSensorFrameStamp_IsTheBoardsTimeWhenItWasPlacedAndTheArrivalOtherwise(t
 	}
 	if arrived.sequenceValid {
 		t.Error("a frame without a number at its source is stamped with one")
+	}
+	if arrived.placedWithinNanos != 0 || arrived.placedOneWay {
+		t.Errorf("a frame nothing placed is stamped as placed within %dns (one way: %v)", arrived.placedWithinNanos, arrived.placedOneWay)
 	}
 	untimed := sensorFrameStamp(ros2camera.Frame{}, clock, now)
 	if untimed.wallNs != uint64(now.UnixNano()) || untimed.nativeClock != sensorLinkArrivalClock {
@@ -360,6 +370,7 @@ func TestSensorLinkCamera_AFramesCaptureTimeReachesTheHub(t *testing.T) {
 	arrived := time.Now().Add(-time.Minute)
 	placed := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
 	placed.Captured, placed.SourceTimed, placed.Sequence, placed.Sequenced = taken, true, 1, true
+	placed.CaptureUncertainty = 40 * time.Microsecond
 	unplaced := sensorLinkColorFrame(t, color.RGBA{G: 240, A: 255})
 	unplaced.Captured, unplaced.Sequence, unplaced.Sequenced = arrived, 2, true
 	capture.send(t, placed, unplaced)
@@ -373,9 +384,15 @@ func TestSensorLinkCamera_AFramesCaptureTimeReachesTheHub(t *testing.T) {
 			if frame.tsNs != uint64(taken.UnixNano()) || frame.nativeClock != producedFrameClock {
 				t.Fatalf("the frame the board's clock placed has capture time %d on %s, want %d on %s", frame.tsNs, frame.nativeClock, taken.UnixNano(), producedFrameClock)
 			}
+			if frame.placedWithinNanos != 40_000 || !frame.placedOneWay {
+				t.Fatalf("the frame placed without a clock echo, within 40us, reaches the hub as known within %dns (one way: %v)", frame.placedWithinNanos, frame.placedOneWay)
+			}
 		case 2:
 			if frame.tsNs != uint64(arrived.UnixNano()) || frame.nativeClock != sensorLinkArrivalClock {
 				t.Fatalf("the frame nothing placed has capture time %d on %s, want its arrival %d on %s", frame.tsNs, frame.nativeClock, arrived.UnixNano(), sensorLinkArrivalClock)
+			}
+			if frame.placedWithinNanos != 0 || frame.placedOneWay {
+				t.Fatalf("the frame nothing placed reaches the hub as placed within %dns (one way: %v)", frame.placedWithinNanos, frame.placedOneWay)
 			}
 		}
 	}

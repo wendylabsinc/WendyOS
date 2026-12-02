@@ -14,6 +14,9 @@ import (
 
 // fixedFrameClock places every stamped frame a fixed time before it arrived.
 type fixedFrameClock struct {
+	within time.Duration
+	echoed bool
+
 	mu       sync.Mutex
 	brackets []sensorlink.ClockBracket
 	periods  []time.Duration
@@ -25,14 +28,14 @@ func (c *fixedFrameClock) Bracketed(b sensorlink.ClockBracket) {
 	c.mu.Unlock()
 }
 
-func (c *fixedFrameClock) Place(tsUs uint64, arrival time.Time, period time.Duration) (time.Time, bool) {
+func (c *fixedFrameClock) Place(tsUs uint64, arrival time.Time, period time.Duration) (time.Time, time.Duration, bool, bool) {
 	c.mu.Lock()
 	c.periods = append(c.periods, period)
 	c.mu.Unlock()
 	if tsUs == 0 {
-		return arrival, false
+		return arrival, 0, false, false
 	}
-	return arrival.Add(-time.Hour), true
+	return arrival.Add(-time.Hour), c.within, c.echoed, true
 }
 
 type keptFrames struct {
@@ -85,12 +88,15 @@ func streamOneCameraFrame(t *testing.T, tr *stampedTransport, clock FrameClock) 
 }
 
 func TestCameraFrameCarriesTheTimeItsSourceTookItAndItsNumberThere(t *testing.T) {
-	clock := &fixedFrameClock{}
+	clock := &fixedFrameClock{within: 3 * time.Millisecond, echoed: true}
 	tr := &stampedTransport{tsUs: 5_000_000, seq: 41}
 	tr.manifest = cameraOnly(10)
 	frame, _, written := streamOneCameraFrame(t, tr, clock)
 	if !frame.SourceTimed || frame.Captured.After(written.Add(-time.Hour)) {
 		t.Fatalf("frame captured at %s (source timed: %v), want the time its clock placed it at, an hour before it arrived", frame.Captured, frame.SourceTimed)
+	}
+	if frame.CaptureUncertainty != 3*time.Millisecond || !frame.EchoPlaced {
+		t.Fatalf("frame's time is known within %s (by an echo: %v), want what its clock said: 3ms by an echo", frame.CaptureUncertainty, frame.EchoPlaced)
 	}
 	if !frame.Sequenced || frame.Sequence != 41 || frame.FrameRate != 10 {
 		t.Fatalf("frame number %d (known: %v) at %d frames a second, want 41 at the 10 its source declared", frame.Sequence, frame.Sequenced, frame.FrameRate)
@@ -122,6 +128,9 @@ func TestCameraFrameIsTimedByItsArrivalWithoutASourceTime(t *testing.T) {
 		frame, before, written := streamOneCameraFrame(t, tr, tc.clock)
 		if frame.SourceTimed || frame.Captured.Before(before) || frame.Captured.After(written) {
 			t.Errorf("%s: captured at %s (source timed: %v), want its arrival between %s and %s", name, frame.Captured, frame.SourceTimed, before, written)
+		}
+		if frame.CaptureUncertainty != 0 || frame.EchoPlaced {
+			t.Errorf("%s: a frame nothing placed says its time is known within %s (by an echo: %v)", name, frame.CaptureUncertainty, frame.EchoPlaced)
 		}
 		if tc.clock == nil && tr.bracketed != nil {
 			t.Errorf("%s: the source is pinged although nothing takes its answers", name)

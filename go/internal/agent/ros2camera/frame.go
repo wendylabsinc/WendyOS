@@ -47,6 +47,11 @@ type Frame struct {
 	// to this device's clock; otherwise it is when the frame arrived here.
 	Captured    time.Time
 	SourceTimed bool
+	// CaptureUncertainty is how well a SourceTimed Captured is known. It
+	// covers the link's transit time only when EchoPlaced, when a ping the
+	// source answered placed the frame; otherwise that time is unmeasured.
+	CaptureUncertainty time.Duration
+	EchoPlaced         bool
 	// Sequence is the frame's number at its source, when Sequenced.
 	Sequence  uint32
 	Sequenced bool

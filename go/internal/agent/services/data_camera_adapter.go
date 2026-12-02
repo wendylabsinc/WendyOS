@@ -549,7 +549,10 @@ type cameraCapture struct {
 	mappingSamples    uint64
 	mappingSummaries  []data.ClockMapping
 	maxCanonicalError int64
-	observedDomains   map[string]bool
+	// placedOneWay records a frame timed by a placement no clock echo
+	// measured: its uncertainty leaves out the link's transit time.
+	placedOneWay    bool
+	observedDomains map[string]bool
 	// mode is "continuous" or captureModeSnapshot; interval is the snapshot
 	// period in nanoseconds; rateCap is the campaign's continuous-mode capture
 	// rate cap in hertz (0 when uncapped). alignmentKnown records that the
@@ -1060,11 +1063,12 @@ func (c *cameraCapture) computeCanonicalTime(frame *videoFrame) (canonical, unce
 		}
 		if plausible {
 			canonical = mapped
-			uncertainty = mapError
+			uncertainty = mapError + frame.placedWithinNanos
 			mappingID = fmt.Sprintf("monotonic-boottime-%d", c.mappingNumber)
 			if mapError > c.mappingMaxError {
 				c.mappingMaxError = mapError
 			}
+			c.placedOneWay = c.placedOneWay || frame.placedOneWay
 		}
 	}
 	if uncertainty > c.maxCanonicalError {
@@ -1425,6 +1429,9 @@ func (c *cameraCapture) finishResultDetail(end int64) {
 	}
 	if c.webmBreaks > 0 {
 		c.notes = append(c.notes, fmt.Sprintf("reads of the WebM stream were lost before reaching this capture %d time(s); a WebM file cannot continue across missing bytes, so each time the recording resumed in a new segment at the next key frame, and the reads discarded on the way are counted as drops", c.webmBreaks))
+	}
+	if c.placedOneWay {
+		c.notes = append(c.notes, "capture times placed without a clock echo come from the board's clock by its fastest arrivals and are late by the unmeasured transit time of the link")
 	}
 	c.notes = append(c.notes, c.storeNotes()...)
 	if len(c.notes) > 0 {

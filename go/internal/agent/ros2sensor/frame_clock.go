@@ -37,13 +37,18 @@ func (c *FrameClock) Bracketed(b sensorlink.ClockBracket) {
 // between the source's frames, zero when not known. placed is false for a
 // frame its source did not stamp, or stamped with what cannot be a time:
 // nothing is known of it but its arrival, which is then returned.
-func (c *FrameClock) Place(tsUs uint64, arrival time.Time, period time.Duration) (taken time.Time, placed bool) {
+//
+// within is how well taken is known. It covers the link's transit time only
+// when echoed, when a ping its source answered placed the frame; otherwise the
+// transit time of the fastest frame is unmeasured and left out (sourceClock).
+func (c *FrameClock) Place(tsUs uint64, arrival time.Time, period time.Duration) (taken time.Time, within time.Duration, echoed, placed bool) {
 	if tsUs == 0 || tsUs > math.MaxInt64/uint64(time.Microsecond) {
-		return arrival, false
+		return arrival, 0, false, false
 	}
 	steady := arrival.Sub(c.opened)
 	c.mu.Lock()
-	at, _ := c.clock.place(time.Duration(tsUs)*time.Microsecond, 0, steady, period)
+	at, within := c.clock.place(time.Duration(tsUs)*time.Microsecond, 0, steady, period)
+	echoed = c.clock.viaEcho
 	c.mu.Unlock()
-	return arrival.Add(at - steady), true
+	return arrival.Add(at - steady), within, echoed, true
 }
