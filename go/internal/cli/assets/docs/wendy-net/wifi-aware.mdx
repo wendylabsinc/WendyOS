@@ -86,7 +86,9 @@ wendy net status --device <device>
 wendy net topology --device <device>
 ```
 
-If a connection attempt fails, allow up to a minute for the agent to retry.
+After a failed connection attempt ends, the agent waits 10–60 seconds before it
+can try again. It may wait longer for the peer to be rediscovered or for an
+outgoing connection slot to free up.
 
 Saving the setting doesn't check the hardware. If the device has no Wi-Fi Aware
 radio, `wendy net status` shows the state as `failed`, or `degraded` when other
