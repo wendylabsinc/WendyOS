@@ -36,6 +36,17 @@ struct AuthModesDirectCLIBoundaryTests {
     }
 
     @Test
+    func `public JSON fields reject trailing commas before decoding`() throws {
+        for malformed in [
+            #"{"fingerprint":"public",}"#, "[{},]", #"{"keys":[{},],"shape":"closed"}"#,
+        ] {
+            #expect(throws: (any Error).self) { try AuthModesJSON.object(malformed) }
+        }
+        let valid = #"{"literal":",]","escaped":"\"}"}"#
+        #expect(try AuthModesJSON.object(valid) is [String: Any])
+    }
+
+    @Test
     func `accepts only a clean optional owner announcement on correct refusal`() throws {
         let observations = [
             result("linux-desktop", known: false, announcement: true),

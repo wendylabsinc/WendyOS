@@ -23,40 +23,9 @@ enum AuthModesReadiness {
         case transportRetry = "transport_retry"
     }
 
-    // The existing telemetry fixture uses this preflight because Foundation's
-    // JSON parser accepts trailing commas. Keep Python json.loads semantics;
-    // quoted strings containing comma/brace text must remain valid JSON.
-    private static func json(_ text: String) throws -> Any {
-        let data = Data(text.utf8)
-        var inString = false
-        var escaped = false
-        var previous: UInt8?
-        for byte in data {
-            if inString {
-                if escaped {
-                    escaped = false
-                } else if byte == 92 {
-                    escaped = true
-                } else if byte == 34 {
-                    inString = false
-                }
-                continue
-            }
-            switch byte {
-            case 32, 9, 10, 13: continue
-            case 34: inString = true
-            case 93, 125:
-                if previous == 44 { throw Failure.invalidInventory }
-            default: break
-            }
-            previous = byte
-        }
-        return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-    }
-
     static func diagnostic(in stderr: String) throws -> Diagnostic {
         for line in stderr.split(whereSeparator: \.isNewline).reversed() {
-            guard let object = try? json(String(line)),
+            guard let object = try? AuthModesJSON.object(String(line)),
                 let envelope = object as? [String: Any],
                 let error = envelope["error"] as? [String: Any]
             else { continue }
@@ -96,7 +65,7 @@ enum AuthModesReadiness {
         allowed: Bool
     ) throws -> Decision {
         if exit == 0 {
-            guard try json(stdout) is [Any] else {
+            guard try AuthModesJSON.object(stdout) is [Any] else {
                 throw Failure.invalidInventory
             }
             return .allowed

@@ -90,6 +90,7 @@ enum AuthModesDirectCLI {
         try result.result.requireSuccess()
         try #require(result.stderr.isEmpty)
         let publicJSON = result.stdoutBytes
+        _ = try AuthModesJSON.object(result.stdout)
         var identity = try JSONDecoder().decode(PublicIdentity.self, from: publicJSON)
         identity.stdoutBytes = publicJSON
         identity.fullJSON = try JSONSerialization.data(

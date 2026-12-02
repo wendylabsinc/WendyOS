@@ -91,6 +91,7 @@ struct AuthModesComputer: Sendable {
             address: address
         )
         try #require(diagnosticsMatch, "Unexpected CLI diagnostic")
+        if json { _ = try AuthModesJSON.object(result.stdout) }
         return result
     }
 
