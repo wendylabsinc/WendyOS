@@ -79,6 +79,16 @@ The spec creates a per-test virtual environment, installs with `--no-index`, and
 runs the installed console script outside the source tree. Without that fixture,
 only this installation spec is skipped; parsed build settings remain covered.
 
+### Verify device-local telemetry downloads
+
+On Linux, use the stock runner with `--managed-agent --device-address 127.0.0.1:50051
+--no-parallel --isolation per-test`. Select the download and campaign cases with
+`--filter "downloads a telemetry episode"` and `--filter "keeps the automatically sealed episode"`.
+Both require an empty, runner-owned episode store. The first stops a recording and
+resumes a partial download. The second removes a redeployed offline campaign and
+downloads its automatically sealed recording. Each verifies the manifest and
+payloads and deletes its own episode.
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)

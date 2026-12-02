@@ -921,6 +921,7 @@ start_managed_agent() {
       WENDY_E2E_COVERAGE_SOCKET="$COVERAGE_CONTROL" \
       GOCOVERDIR="${GOCOVERDIR:-}" \
       WENDY_CONFIG_PATH="$config_dir" \
+      WENDY_DATA_DIR="$config_dir/episodes" \
       XDG_CONFIG_HOME="$config_dir/xdg-config" \
       XDG_DATA_HOME="$config_dir/xdg-data" \
       WENDY_AGENT_PORT="$port" \
@@ -1311,6 +1312,7 @@ fi
 preflight_cli_auth_fixture
 
 SWIFT_TEST_ENV=(
+  "WENDY_E2E_MANAGED_DATA_PID=$MANAGED_AGENT_PID"
   "WENDY_E2E_RUN_ID=$RUN_ID"
   "WENDY_E2E_RUN_DIR=$RUN_DIR"
   "WENDY_E2E_CLI_RUN_DIR=$CLI_RUN_DIR"
