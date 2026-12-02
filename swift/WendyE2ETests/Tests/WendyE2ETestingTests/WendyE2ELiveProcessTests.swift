@@ -40,6 +40,17 @@
             return bytes
         }
 
+        private func exactly(_ child: WendyE2ELiveProcess, count: Int) async throws -> [UInt8] {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            var bytes: [UInt8] = []
+            while bytes.count < count {
+                let next = try #require(await child.readStdout(deadline: deadline))
+                bytes.append(contentsOf: next)
+            }
+            #expect(bytes.count == count)
+            return bytes
+        }
+
         private func absent(_ pid: Int32) {
             #expect(pid > 0)
             #expect(kill(pid, 0) == -1)
@@ -633,6 +644,157 @@
                     #expect(String(decoding: output, as: UTF8.self) == "child-environment")
                     #expect(exit.isSuccess)
                 }
+            }
+        }
+
+        @Test
+        func `streaming delivers fifty two frames beyond the lifetime transcript limit`()
+            async throws
+        {
+            let session = try await session()
+            try await session.withProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "i=0; while test $i -lt 52; do IFS= read -r request || exit 3; dd if=/dev/zero bs=1024 count=64 2>/dev/null; printf e >&2; i=$((i+1)); done",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 15,
+                recording: .privateCommand
+            ) { child in
+                var received = 0
+                for _ in 0..<52 {
+                    try await child.write(
+                        Array("frame\n".utf8),
+                        deadline: .now.advanced(by: .seconds(1))
+                    )
+                    let frame = try await exactly(child, count: 64 * 1024)
+                    #expect(frame.allSatisfy { $0 == 0 })
+                    received += frame.count
+                }
+                #expect(received == 52 * 64 * 1024 && received > 2 * 1024 * 1024)
+                try await child.closeStdin()
+                let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+                #expect(exit.isSuccess)
+                #expect(try await child.stdoutSnapshot().isEmpty)
+                let stderr = try await child.stderrSnapshot()
+                #expect(stderr == [UInt8](repeating: 101, count: 52))
+                #expect(try await child.consumeReadyStderr() == stderr)
+                #expect(try await child.stderrSnapshot().isEmpty)
+            }
+        }
+
+        @Test
+        func `streaming stdout overflow keeps separate stderr diagnostics and reaps`() async throws
+        {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "printf ready; IFS= read -r request; printf diagnostic >&2; dd if=/dev/zero bs=2048 count=1 2>/dev/null; sleep 20",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05,
+                transcriptLimit: 1024
+            )
+            _ = try await until(child, contains: "ready")
+            try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+            let expected = WendyE2ELiveProcessError.pendingOutputLimitExceeded(
+                stream: "stdout",
+                limit: 1024
+            )
+            do {
+                _ = try await child.wait(deadline: .now.advanced(by: .seconds(3)))
+                Issue.record("Unread stdout overflow was hidden")
+            } catch let error as WendyE2ELiveProcessError { #expect(error == expected) }
+            #expect(try await child.stdoutSnapshot().count == 1024)
+            #expect(
+                String(decoding: try await child.stderrSnapshot(), as: UTF8.self) == "diagnostic"
+            )
+            do { try await child.cleanup() } catch let error as WendyE2ELiveProcessError {
+                #expect(error == expected)
+            }
+            absent(await child.pid)
+        }
+
+        @Test
+        func `streaming stdout and stderr have independent pending byte budgets`() async throws {
+            let session = try await session()
+            try await session.withProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "printf ready; IFS= read -r request; dd if=/dev/zero bs=900 count=1 2>/dev/null; dd if=/dev/zero bs=900 count=1 1>&2 2>/dev/null; IFS= read -r done",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 5,
+                transcriptLimit: 1024
+            ) { child in
+                _ = try await until(child, contains: "ready")
+                try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+                try await Task.sleep(for: .milliseconds(50))
+                let stdout = try await child.stdoutSnapshot()
+                let stderr = try await child.stderrSnapshot()
+                #expect(stdout.count == 900 && stderr.count == 900)
+                #expect(stdout.allSatisfy { $0 == 0 } && stderr.allSatisfy { $0 == 0 })
+                #expect(try await child.consumeReadyStdout() == stdout)
+                #expect(try await child.consumeReadyStderr() == stderr)
+                #expect(try await child.consumeReadyStderr().isEmpty)
+                try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+                let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+                #expect(exit.isSuccess)
+            }
+        }
+
+        @Test
+        func `streaming stderr overflow fails even after all stdout is consumed`() async throws {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "dd if=/dev/zero bs=900 count=1 2>/dev/null; IFS= read -r request; dd if=/dev/zero bs=2048 count=1 1>&2 2>/dev/null; sleep 20",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05,
+                transcriptLimit: 1024
+            )
+            #expect(try await exactly(child, count: 900).allSatisfy { $0 == 0 })
+            #expect(try await child.stdoutSnapshot().isEmpty)
+            try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+            let expected = WendyE2ELiveProcessError.pendingOutputLimitExceeded(
+                stream: "stderr",
+                limit: 1024
+            )
+            do {
+                _ = try await child.wait(deadline: .now.advanced(by: .seconds(3)))
+                Issue.record("Unread stderr overflow was hidden")
+            } catch let error as WendyE2ELiveProcessError { #expect(error == expected) }
+            let retained = try await child.stderrSnapshot()
+            #expect(retained.count == 1024 && retained.allSatisfy { $0 == 0 })
+            #expect(try await child.consumeReadyStderr() == retained)
+            #expect(try await child.stderrSnapshot().isEmpty)
+            do { try await child.cleanup() } catch let error as WendyE2ELiveProcessError {
+                #expect(error == expected)
+            }
+            absent(await child.pid)
+        }
+
+        @Test
+        func `streaming policy cannot weaken a terminal transcript bound`() async throws {
+            let session = try await session()
+            do {
+                _ = try await session.startProcess(
+                    executable: "/bin/sh",
+                    mode: .pty(rows: 45, columns: 140),
+                    capture: .streaming
+                )
+                Issue.record("PTY accepted a policy that discards its complete transcript")
+            } catch let error as WendyE2ELiveProcessError {
+                #expect(error == .invalidConfiguration)
             }
         }
     }
