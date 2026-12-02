@@ -477,6 +477,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 		Use:    use,
 		Hidden: hidden,
 		Short:  "Stream video from a device camera",
+		Long:   "Stream video from a device camera. On Wendy Lite, the highest supported resolution is selected when the available modes belong to one camera input. Use --id or --width and --height to select another mode.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			if raw && !toStdout {
