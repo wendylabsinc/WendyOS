@@ -1,0 +1,326 @@
+import Foundation
+import Testing
+import WendyE2ETesting
+
+private let authModesOwnedAgentEnabled: Bool = {
+    #if os(Linux)
+        WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal
+            && ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"]
+                == "true"
+    #else
+        false
+    #endif
+}()
+
+@Suite(
+    .serialized,
+    .enabled(if: authModesOwnedAgentEnabled, "Requires the explicitly disposable local Linux guest")
+)
+struct AuthModesLocalRoleTests {
+    /** Coarse local roles through ordinary public CLI commands, not Cloud rights.
+     Only the owned Agent is closed. Its process and private state are disposed;
+     no in-place Open transition is attempted or credited. */
+    @Test(.timeLimit(.minutes(5)))
+    func `A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed`() async throws {
+        #if os(Linux)
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let agent = try AuthModesOwnedAgent(cli: cli, artifacts: artifacts)
+                try await agent.withCleanup { agent in
+                    let owner = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "owner",
+                        address: agent.address
+                    )
+                    let viewer = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "viewer",
+                        address: agent.address
+                    )
+                    let operatorKey = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "operator",
+                        address: agent.address
+                    )
+                    let other = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "other-owner",
+                        address: agent.address
+                    )
+                    let stranger = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "stranger",
+                        address: agent.address
+                    )
+                    try await agent.start()
+                    try await owner.access(shape: "open", display: true)
+                    let state = agent.config.appendingPathComponent("trusted-keys.json")
+                    #expect(!FileManager.default.fileExists(atPath: state.path))
+                    _ = try await owner.refused(
+                        ["device", "keys", "list"],
+                        diagnostic: "close it first"
+                    )
+                    _ = try await owner.refused(
+                        ["device", "access", "close"],
+                        diagnostic: "pass --yes"
+                    )
+                    #expect(!FileManager.default.fileExists(atPath: state.path))
+                    struct Closed: Decodable {
+                        let shape: String
+                        let owner: AuthModesComputer.Key
+                    }
+                    let closed = try await owner.success(["device", "access", "close", "--yes"])
+                    let acknowledgement = try JSONDecoder().decode(
+                        Closed.self,
+                        from: closed.stdoutBytes
+                    )
+                    #expect(
+                        acknowledgement.shape == "closed"
+                            && acknowledgement.owner.fingerprint == owner.identity.fingerprint
+                    )
+                    try await agent.restartAfterMutation()
+                    try await owner.access(shape: "closed", role: "owner", display: true)
+                    let attributes = try FileManager.default.attributesOfItem(atPath: state.path)
+                    #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+                    let onlyOwner = try Data(contentsOf: state)
+                    _ = try await owner.refused(
+                        ["device", "keys", "remove", owner.identity.fingerprint, "--yes"],
+                        diagnostic: "last owner"
+                    )
+                    _ = try await owner.refused(
+                        ["device", "access", "close", "--yes"],
+                        diagnostic: "already closed"
+                    )
+                    let onlyOwnerUnchanged = try Data(contentsOf: state) == onlyOwner
+                    #expect(onlyOwnerUnchanged)
+
+                    for (computer, role) in [
+                        (viewer, "viewer"), (operatorKey, "operator"), (other, "owner"),
+                    ] {
+                        let output = try await owner.success([
+                            "device", "keys", "add", computer.publicExport.path, "--role", role,
+                            "--label", computer.name,
+                        ])
+                        let added = try JSONDecoder().decode(
+                            AuthModesComputer.Key.self,
+                            from: output.stdoutBytes
+                        )
+                        #expect(
+                            added.fingerprint == computer.identity.fingerprint && added.role == role
+                                && added.addedBy == owner.identity.fingerprint
+                        )
+                        try await computer.access(shape: "closed", role: role, display: true)
+                    }
+                    let listed = try await owner.keys()
+                    let labelBytes = Array(
+                        (ProcessInfo.processInfo.hostName + "/" + NSUserName()).utf8.prefix(128)
+                    )
+                    var label = labelBytes
+                    while String(validating: label, as: UTF8.self) == nil { label.removeLast() }
+                    let expected: [String: (String, String, String, Bool)] = [
+                        owner.identity.fingerprint: (
+                            "owner", String(decoding: label, as: UTF8.self), "", true
+                        ),
+                        viewer.identity.fingerprint: (
+                            "viewer", viewer.name, owner.identity.fingerprint, false
+                        ),
+                        operatorKey.identity.fingerprint: (
+                            "operator", operatorKey.name, owner.identity.fingerprint, false
+                        ),
+                        other.identity.fingerprint: (
+                            "owner", other.name, owner.identity.fingerprint, false
+                        ),
+                    ]
+                    #expect(
+                        listed.count == 4 && Set(listed.map(\.fingerprint)) == Set(expected.keys)
+                    )
+                    for row in listed {
+                        let wanted = try #require(expected[row.fingerprint])
+                        #expect(
+                            row.role == wanted.0 && (row.label ?? "") == wanted.1
+                                && (row.addedBy ?? "") == wanted.2
+                                && (row.thisComputer ?? false) == wanted.3
+                        )
+                    }
+                    struct BuildHost: Decodable {
+                        let builder_enabled: Bool
+                        let buildkit_available: Bool
+                    }
+                    func builderStatus() async throws -> BuildHost {
+                        let result = try await owner.success(["device", "build-host", "status"])
+                        return try JSONDecoder().decode(BuildHost.self, from: result.stdoutBytes)
+                    }
+                    let capabilities = try await builderStatus()
+                    let marker = agent.config.appendingPathComponent("build-host-enabled")
+                    #expect(
+                        !capabilities.builder_enabled
+                            && !FileManager.default.fileExists(atPath: marker.path)
+                    )
+                    var enabledNotice =
+                        "Build host enabled. Target it with wendy run --build-host <device>.\n"
+                    if !capabilities.buildkit_available {
+                        enabledNotice +=
+                            "Note: This device has no BuildKit daemon yet, so builds sent here will be refused.\n"
+                            + "      Install buildkitd and start it on unix:///run/buildkit/buildkitd.sock before targeting this host.\n"
+                    }
+                    _ = try await owner.success(
+                        ["device", "build-host", "enable"],
+                        json: false,
+                        stderr: enabledNotice
+                    )
+                    let markerMode =
+                        try FileManager.default.attributesOfItem(atPath: marker.path)[
+                            .posixPermissions
+                        ] as? NSNumber
+                    #expect(markerMode?.intValue == 0o600)
+                    #expect(try await builderStatus().builder_enabled)
+                    _ = try await operatorKey.refused(
+                        ["device", "build-host", "disable"],
+                        diagnostic: "owner role"
+                    )
+                    // Observe the enabled state and exact marker immediately after
+                    // refusal, before the owner's normal disable can change it.
+                    let retainedMode =
+                        try FileManager.default.attributesOfItem(atPath: marker.path)[
+                            .posixPermissions
+                        ] as? NSNumber
+                    #expect(retainedMode?.intValue == 0o600)
+                    #expect(try await builderStatus().builder_enabled)
+                    _ = try await owner.success(
+                        ["device", "build-host", "disable"],
+                        json: false,
+                        stderr: "Build host disabled. This device will refuse remote builds.\n"
+                    )
+                    #expect(try await !builderStatus().builder_enabled)
+                    #expect(!FileManager.default.fileExists(atPath: marker.path))
+
+                    let beforeRefusals = try Data(contentsOf: state)
+                    for computer in [viewer, operatorKey] {
+                        _ = try await computer.refused(
+                            ["device", "keys", "list"],
+                            diagnostic: "owner role"
+                        )
+                        _ = try await computer.refused(
+                            ["device", "access", "keyless", "on"],
+                            diagnostic: "owner role"
+                        )
+                    }
+                    let refusalsUnchanged = try Data(contentsOf: state) == beforeRefusals
+                    #expect(refusalsUnchanged)
+                    let replay = try await viewer.success(
+                        ["device", "logs", "--no-follow", "--tail", "100"],
+                        json: false,
+                        stderr: "Requesting up to 100 recent log batches from the device.\n"
+                    )
+                    let freshViewerEvent = replay.stdout.split(whereSeparator: \.isNewline).contains
+                    {
+                        $0.contains(viewer.identity.fingerprint)
+                            && $0.contains("key added as viewer")
+                    }
+                    #expect(freshViewerEvent, "Viewer must read its own fresh key-add event")
+
+                    for enabled in [true, false] {
+                        let changed = try await owner.success([
+                            "device", "access", "keyless", enabled ? "on" : "off",
+                        ])
+                        struct Keyless: Decodable { let keylessApps: Bool }
+                        #expect(
+                            try JSONDecoder().decode(Keyless.self, from: changed.stdoutBytes)
+                                .keylessApps == enabled
+                        )
+                        try await agent.restartAfterMutation()
+                        for (computer, role) in [
+                            (owner, "owner"), (viewer, "viewer"), (operatorKey, "operator"),
+                            (other, "owner"),
+                        ] {
+                            try await computer.access(shape: "closed", role: role, keyless: enabled)
+                        }
+                        if enabled {
+                            try await stranger.access(shape: "closed", keyless: true, display: true)
+                        } else {
+                            _ = try await stranger.refused(
+                                ["device", "access"],
+                                diagnostic: "does not trust this computer's key"
+                            )
+                            try await AuthModesReadiness.wait(for: stranger, allowed: false) {
+                                try await agent.requireRunning()
+                            }
+                        }
+                    }
+                    _ = try await owner.success([
+                        "device", "keys", "remove", operatorKey.identity.fingerprint, "--yes",
+                    ])
+                    try await agent.restartAfterMutation()
+                    let beforeTypo = try await owner.keys().sorted {
+                        $0.fingerprint < $1.fingerprint
+                    }
+                    let missing = agent.root.appendingPathComponent(
+                        "received-public-key-missing.txt"
+                    )
+                    #expect(!FileManager.default.fileExists(atPath: missing.path))
+                    let beforeTypoState = try Data(contentsOf: state)
+                    let typo = try await owner.refused(
+                        [
+                            "device", "keys", "add", missing.path, "--role", "viewer",
+                        ],
+                        diagnostic: "reading public key"
+                    )
+                    let typoDiagnostic = try AuthModesReadiness.diagnostic(in: typo.stderr)
+                    #expect(
+                        typoDiagnostic.message
+                            == "reading public key: open \(missing.path): no such file or directory"
+                    )
+                    let typoStateUnchanged = try Data(contentsOf: state) == beforeTypoState
+                    #expect(typoStateUnchanged)
+                    let afterTypo = try await owner.keys().sorted {
+                        $0.fingerprint < $1.fingerprint
+                    }
+                    #expect(afterTypo == beforeTypo)
+                    // Retry a teammate's legitimate export with a changed role.
+                    let imported = try await owner.addFromStdin(
+                        operatorKey,
+                        role: "viewer",
+                        label: "changed-role"
+                    )
+                    #expect(
+                        imported.fingerprint == operatorKey.identity.fingerprint
+                            && imported.role == "viewer"
+                    )
+                    try await operatorKey.access(shape: "closed", role: "viewer")
+                    let removed = try await other.success([
+                        "device", "keys", "remove", owner.identity.fingerprint, "--yes",
+                    ])
+                    struct Removal: Decodable { let removed: String }
+                    #expect(
+                        try JSONDecoder().decode(Removal.self, from: removed.stdoutBytes).removed
+                            == owner.identity.fingerprint
+                    )
+                    try await agent.restartAfterMutation()
+                    _ = try await owner.refused(
+                        ["device", "access"],
+                        diagnostic: "does not trust this computer's key"
+                    )
+                    let remaining = try await other.keys()
+                    #expect(
+                        remaining.count == 3
+                            && !remaining.contains { $0.fingerprint == owner.identity.fingerprint }
+                    )
+                    try await other.access(shape: "closed", role: "owner")
+                    // Cleanup terminates this private process and removes its entire
+                    // state. Historical reopen/reclose assertions are not credited.
+                }
+            }
+        #endif
+    }
+}

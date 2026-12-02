@@ -6,9 +6,9 @@
     {
       "id": "A01",
       "implementedLocalAssertions": [
-        "Swift observes actual public JSON, ML-DSA-65 SPKI and independent SHA-256 fingerprint; local-key command streams stay in private temporary captures until checked, including failed commands",
+        "Swift observes actual public JSON, ML-DSA-65 SPKI and independent SHA-256 fingerprint; owned-session local-key command streams remain private until checked, including failed commands",
         "fresh-process stability and distinct config identity",
-        "0600 mode, unsafe-mode refusal and identity preservation in Swift; the unprivileged mode-000 Go case retains its text public command, restored fingerprint and 20-second watchdog",
+        "0600 mode, unsafe-mode and unprivileged mode-000 refusal with identity preservation in Swift; mode-000 retains the public text command and restored fingerprint, complete public JSON/raw-byte equality and a 20-second hard watchdog",
         "complete public output accepted from file and stdin"
       ],
       "implementedLiveAssertions": [
@@ -79,6 +79,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -108,6 +112,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "A04 A28 desktop picker previews and explicit owner consent remain non flashing"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesInteractiveTests.swift",
+          "name": "A04 native terminal consent closes only the owned Agent"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -158,6 +166,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -184,6 +196,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -206,6 +222,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -441,6 +461,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "deploys and updates an ordinary image through the authenticated registry"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -524,6 +548,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "A20 legacy Agent info remains usable while access shape commands explain compatibility"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLegacyTests.swift",
+          "name": "A20 owned legacy Agent gives info and actionable unsupported shape guidance"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -739,7 +767,7 @@
         "seed-write failure cannot report success",
         "isolated desktop handler refuses before config/token work; public explicit desktop aliases execute the positive early-refusal assertion by default, with only both exact WDY-4446 manifest-route failures known through unconditional strict withKnownIssue; fixed or mixed outcomes remain red",
         "normal executable announces the existing owner fingerprint before an unsupported-storage refusal, preserving the same 0600 local key without model, manifest or disk selection",
-        "Swift checks actual public plan fields for Linux Desktop and Unitree G1: method, requirements, non-flash scope and absence of image command/artifact; Python retains watchdog-bearing launches and identity checks",
+        "Swift checks actual public plan fields for Linux Desktop and Unitree G1: method, requirements, non-flash scope and absence of image command/artifact; owned-session launches have 20-second hard watchdogs and private recording, with Swift identity checks",
         "only with WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG=true, the non-flash installer-validation case checks Pi drive refusal: absent private destination stays absent and announced owner identity stays unchanged; not a physical first-boot proof"
       ],
       "implementedLiveAssertions": [],
@@ -764,13 +792,21 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "A01 true sudo preserves the invoking users identity and refuses root creation"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
+          "name": "A28 public CLI refuses incompatible installation arguments before discovery"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesInteractiveTests.swift",
+          "name": "A28 native desktop picker prints platform instructions and refuses close"
         }
       ],
       "knownIssues": [
         {
           "id": "WDY-4446",
           "assertion": "desktop --close must refuse before observable image-manifest fetching",
-          "matching": "Swift classifies both actual desktopRoute exit/stdout/stderr records: exact successful manifest lookup followed by alias-not-found; Python retains per-command watchdog, pre-record sanitization and identity checks; mixed results, catalog warnings, tool/setup errors and identity changes stay red",
+          "matching": "Swift classifies both actual CLI numeric exit/stdout/stderr results: exact successful manifest lookup followed by alias-not-found; the owned session provides a 20-second hard watchdog and private recording; Swift checks output and identity before classification; mixed results, catalog warnings, tool/setup errors and identity changes stay red",
           "reporting": "unconditional strict withKnownIssue; both correct aliases are an unexpected pass; mixed aliases, command/setup/cleanup failures and unrelated stderr remain ordinary failures"
         }
       ],
@@ -853,5 +889,9 @@
   "liveExecution": "Not run by the implementation helper. Worker observations and future opt-in runs are separate evidence; skipped cases are not passes.",
   "hardwareMethodRowsObservedByImplementationHelper": [],
   "hardwareMethodAttribution": "Worker normal-entry recordings establish the operations observed, not complete wire-method attribution. The implementation helper used no hardware.",
-  "isolatedAgentExecution": "Opt-in disposable local Linux guest via WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true. The public CLI controls fixture-owned production Agent processes using the runner binary, private paths/ports and a local listener/discovery policy (not outbound isolation; ordinary Roughtime remains). Per-process native counter receipts are distinct from the unchanged-PID runner managed Agent; Go fixture unit assertions are not Agent coverage. Physical and Cloud evidence remain separate. The optional registry case uses explicitly provisioned disposable Docker and containerd sockets; it preserves pre-existing image refs and verifies the fixture Agent owns loopback port 5000. The base registry case checks stopped creation; the additional app-lifecycle flag independently verifies running instances. No physical proof is inferred. A29/A30 use ordinary offline recovery and a tmpfs install-seed handoff. The optional app-lifecycle flag proves running HTTP instances; the basic registry-only tier remains stopped. Private namespace discovery uses a fixture-declared instance/display name with independently checked Agent-authored access/TLS/port XML; no Avahi daemon or physical advertising proof is claimed. Offline Enrolled credentials are test-only deliverypki setup, uninstrumented and private; only production CLI/Agent execution contributes."
+  "isolatedAgentExecution": "Opt-in disposable local Linux guest via WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true. The public CLI controls fixture-owned production Agent processes using the runner binary, private paths/ports and a local listener/discovery policy (not outbound isolation; ordinary Roughtime remains). Per-process native counter receipts are distinct from the unchanged-PID runner managed Agent; Go fixture unit assertions are not Agent coverage. Physical and Cloud evidence remain separate. The optional registry case uses explicitly provisioned disposable Docker and containerd sockets; it preserves pre-existing image refs and verifies the fixture Agent owns loopback port 5000. The base registry case checks stopped creation; the additional app-lifecycle flag independently verifies running instances. No physical proof is inferred. A29/A30 use ordinary offline recovery and a tmpfs install-seed handoff. The optional app-lifecycle flag proves running HTTP instances; the basic registry-only tier remains stopped. Private namespace discovery uses a fixture-declared instance/display name with independently checked Agent-authored access/TLS/port XML; no Avahi daemon or physical advertising proof is claimed. Offline Enrolled credentials are test-only deliverypki setup, uninstrumented and private; only production CLI/Agent execution contributes.",
+  "swiftMigration": {
+    "meaning": "Declarations are not results. Native local-role and terminal fixtures dispose their own private Closed state. Retained Python journeys include historical in-place Open paths; those are not validated or authorized by this migration. Readiness/TXT controls are controlled inputs; runtime callers remain until equivalent real proof. Registry is under migration, with no result claimed here.",
+    "privateCommands": "Auth uses explicit privateCommand, key-material guards before assertions, and supported owned-process hard deadlines; no raw Agent stdio or CLI argv logging."
+  }
 }
