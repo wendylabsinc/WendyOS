@@ -417,13 +417,20 @@ extension AppsDeploymentFixture {
             }
             let sessions: [Session]
         }
-        let status = try await succeed(cli, "wendy --json auth status")
-        let summary = try JSONDecoder().decode(Status.self, from: Data(status.stdout.utf8))
-        let memberStatus = try await succeed(cli, "\(nativeEnvironment) wendy --json auth status")
-        let memberSummary = try JSONDecoder().decode(
-            Status.self,
-            from: Data(memberStatus.stdout.utf8)
+        let status = try await succeed(cli, "wendy --json auth status", recording: .privateCommand)
+        guard let summary = try? JSONDecoder().decode(Status.self, from: Data(status.stdout.utf8))
+        else { throw sanitized }
+        let memberStatus = try await succeed(
+            cli,
+            "\(nativeEnvironment) wendy --json auth status",
+            recording: .privateCommand
         )
+        guard
+            let memberSummary = try? JSONDecoder().decode(
+                Status.self,
+                from: Data(memberStatus.stdout.utf8)
+            )
+        else { throw sanitized }
         let prefix = "spiffe://wendy.sh/tenant/\(tenant)/operator/"
         guard memberDirectory.hasPrefix("/"),
             memberDirectory != ownerDirectory || owner != other,
@@ -440,9 +447,16 @@ extension AppsDeploymentFixture {
         var primaryError: (any Error)?
         do {
             _ = try await succeed(cli, "\(nativeEnvironment) wendy auth use \(Self.quote(other))")
-            let selected = try await succeed(cli, "\(nativeEnvironment) wendy --json auth status")
-            let observed = try JSONDecoder().decode(Status.self, from: Data(selected.stdout.utf8))
+            let selected = try await succeed(
+                cli,
+                "\(nativeEnvironment) wendy --json auth status",
+                recording: .privateCommand
+            )
             guard
+                let observed = try? JSONDecoder().decode(
+                    Status.self,
+                    from: Data(selected.stdout.utf8)
+                ),
                 observed.sessions.contains(where: {
                     $0.context == other && $0.current == true && $0.principalUri == secondURI
                         && $0.cloudGrpc == cloud && $0.certificate?.expired == false

@@ -49,7 +49,8 @@ struct AppsDeploymentCommandTests {
                 "printf 'partial stdout\\n'; printf 'partial stderr\\n' >&2; exit 23",
                 timeoutSeconds: 5
             )
-            #expect(result.status.description == "exited(23)")
+            #expect(result.status.exitCode == 23)
+            #expect(!result.timedOut)
             #expect(result.stdout == "partial stdout\n")
             #expect(result.stderr == "partial stderr\n")
         }
@@ -64,8 +65,9 @@ struct AppsDeploymentCommandTests {
                 "printf 'command chose 124\\n' >&2; exit 124",
                 timeoutSeconds: 5
             )
-            #expect(result.status.description == "exited(124)")
+            #expect(result.status.exitCode == 124)
             #expect(result.stdout.isEmpty)
+            #expect(!result.timedOut)
             #expect(result.stderr == "command chose 124\n")
         }
     }
@@ -82,7 +84,8 @@ struct AppsDeploymentCommandTests {
                 timeoutSeconds: 1
             )
             let elapsed = begin.duration(to: .now)
-            #expect(result.status.description == "exited(124)")
+            #expect(result.status.exitCode == 124)
+            #expect(result.timedOut)
             #expect(result.stdout == "before read\n")
             #expect(result.stderr == "before error\nE2E command timed out after 1 seconds\n")
             #expect(elapsed >= .milliseconds(800) && elapsed < .seconds(10))
@@ -109,7 +112,7 @@ struct AppsDeploymentCommandTests {
                     #"/bin/sh -c 'sleep 30 & echo $! > grandchild.pid; wait' & echo $! > child.pid; wait"#,
                     timeoutSeconds: 1
                 )
-                try #require(result.status.description == "exited(124)")
+                try #require(result.status.exitCode == 124 && result.timedOut)
                 try await cli.sh("kill -0 \"$(cat unrelated.pid)\"")
                 for file in ["child.pid", "grandchild.pid"] {
                     let gone = try await cli.sh(
@@ -143,7 +146,8 @@ struct AppsDeploymentCommandTests {
                 "wendy app release </dev/null",
                 timeoutSeconds: 5
             )
-            #expect(result.status.description == "exited(2)")
+            #expect(result.status.exitCode == 2)
+            #expect(!result.timedOut)
             #expect(result.stdout.isEmpty)
             #expect(result.readableStderr.contains("a release tag is required (--tag)"))
             #expect(!result.stderr.contains("E2E command timed out"))
@@ -185,4 +189,48 @@ struct AppsDeploymentCommandTests {
             }
         }
     }
+
+    /** Private mode suppresses raw streams and argv even without a sensitive env key. */
+    @Test
+    func `keeps private command output out of persisted artifacts`() async throws {
+        let recorder = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            // These markers exist only in argv/output, never in the session env.
+            let stdoutMarker = "private-stdout-" + UUID().uuidString
+            let stderrMarker = "private-stderr-" + UUID().uuidString
+            let result = try await AppsDeploymentFixture.command(
+                cli,
+                "printf '%s' \(AppsDeploymentFixture.quote(stdoutMarker)); printf '%s' \(AppsDeploymentFixture.quote(stderrMarker)) >&2; exit 17",
+                timeoutSeconds: 5,
+                recording: .privateCommand
+            )
+            guard result.status.exitCode == 17, !result.timedOut,
+                result.stdout == stdoutMarker, result.stderr == stderrMarker
+            else {
+                throw AppsDeploymentFixture.Prerequisite(
+                    description: "Private control result mismatch"
+                )
+            }
+            let directory = URL(fileURLWithPath: recorder.testDirectoryPath)
+            let files = try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil
+            )
+            for file in files where !file.hasDirectoryPath {
+                let content = try String(contentsOf: file, encoding: .utf8)
+                guard !content.contains(stdoutMarker), !content.contains(stderrMarker) else {
+                    throw AppsDeploymentFixture.Prerequisite(description: "Private data persisted")
+                }
+            }
+            let recording = try String(contentsOfFile: recorder.recordPath, encoding: .utf8)
+            guard recording.contains("<private>"), recording.contains("exited(17)"),
+                recording.contains("Process ID:"), recording.contains("Duration:")
+            else {
+                throw AppsDeploymentFixture.Prerequisite(
+                    description: "Private execution metadata missing"
+                )
+            }
+        }
+    }
+
 }
