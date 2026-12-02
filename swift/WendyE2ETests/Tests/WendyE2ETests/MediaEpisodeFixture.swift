@@ -56,11 +56,7 @@
                 arguments: arguments,
                 timeoutSeconds: seconds
             )
-            let isJournalCommand =
-                executable.hasSuffix("/wendy")
-                || arguments.contains(Self.detector.appendingPathComponent("stage_runtime.py").path)
-                || arguments.contains("inspect") || arguments.contains("native-probe")
-            if isJournalCommand {
+            if arguments.contains(Self.detector.appendingPathComponent("stage_runtime.py").path) {
                 try event([
                     "command": [executable] + arguments,
                     "status": r.status.exitCode as Any? ?? r.status.description,
@@ -80,26 +76,67 @@
             let bin = try #require(WendyE2EEnvironment.cliBinDirectory)
             let cmd = [bin + "/wendy", "--device", "127.0.0.1:50051", "--json", "data"] + args
             let seconds = args.first == "record" ? 25 : 12
-            let out: String
-            if let directory {
-                // GNU env changes just this child's working directory. Preserve the relative destination receipt.
-                let r = try await cli.run(
-                    executable: "/usr/bin/env",
-                    arguments: ["-C", directory.path] + cmd,
-                    timeoutSeconds: seconds
-                )
-                try event([
-                    "command": cmd, "status": r.status.exitCode as Any? ?? r.status.description,
-                    "stdout": r.stdout, "stderr": r.stderr,
-                ])
-                try r.requireSuccess()
-                out = r.stdout
-            } else {
-                out = try await run(cli, cmd[0], Array(cmd.dropFirst()), seconds: seconds)
-            }
-            let bytes = Data(out.utf8)
-            if let receipt { try bytes.write(to: receipt, options: .withoutOverwriting) }
-            return try MediaJSON.parse(bytes)
+            return try await machineJSON(
+                cli,
+                command: cmd,
+                directory: directory,
+                receipt: receipt,
+                seconds: seconds
+            )
+        }
+
+        /// The session's display text can replace invalid UTF-8. Tee the original stream into
+        /// an exclusive, private file and parse those bytes. The recorder still sees stdout.
+        static func captureOutput(
+            _ cli: WendyE2ESession,
+            command: [String],
+            stdout: URL,
+            directory: URL? = nil,
+            seconds: Int
+        ) async throws -> WendyE2EShellResult {
+            let script = #"""
+                umask 077
+                [[ ! -e "$1" && ! -L "$1" ]] || exit 73
+                set -C
+                exec 3> "$1" || exit 73
+                if [[ -n "$2" ]]; then cd -- "$2" || exit 72; fi
+                shift 2
+                "$@" | /usr/bin/tee /dev/fd/3
+                codes=("${PIPESTATUS[@]}")
+                (( codes[0] == 0 )) || exit "${codes[0]}"
+                exit "${codes[1]}"
+                """#
+            return try await cli.run(
+                executable: "/bin/bash",
+                arguments: ["-c", script, "media-stdout", stdout.path, directory?.path ?? ""]
+                    + command,
+                timeoutSeconds: seconds
+            )
+        }
+
+        func machineJSON(
+            _ cli: WendyE2ESession,
+            command: [String],
+            directory: URL? = nil,
+            receipt: URL? = nil,
+            seconds: Int = 12
+        ) async throws -> MediaJSON {
+            let file =
+                receipt
+                ?? work.appendingPathComponent("stdout-" + UUID().uuidString.lowercased() + ".json")
+            let r = try await Self.captureOutput(
+                cli,
+                command: command,
+                stdout: file,
+                directory: directory,
+                seconds: seconds
+            )
+            try event([
+                "command": command, "status": r.status.exitCode as Any? ?? r.status.description,
+                "stdout": r.stdout, "stderr": r.stderr, "rawStdout": file.path,
+            ])
+            try r.requireSuccess()
+            return try MediaJSON.read(file)
         }
 
         static func pin(_ cli: WendyE2ESession, _ file: URL, _ digest: String) async throws {

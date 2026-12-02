@@ -60,27 +60,25 @@ struct `'wendy data record'` {
                     try await fixture.onlyHolders([writer.identity])
                     let feed = MediaEpisodeFixture.packet.appendingPathComponent("v4l2-feed.py")
                         .path
-                    let format = try await fixture.run(
+                    let format = try await fixture.machineJSON(
                         cli,
-                        "/usr/bin/python3",
-                        ["-BI", feed, "inspect", label]
+                        command: ["/usr/bin/python3", "-BI", feed, "inspect", label]
                     )
                     try mediaRequire(
-                        MediaJSON.parse(Data(format.utf8))
+                        format
                             == .object([
                                 "fourcc": .string("YUYV"), "width": .integer(320),
                                 "height": .integer(240), "discrete": .bool(true),
                             ]),
                         "Wrong raw input format"
                     )
-                    let probe = try await fixture.run(
+                    let probe = try await fixture.machineJSON(
                         cli,
-                        "/usr/bin/python3",
-                        ["-BI", feed, "native-probe", label]
+                        command: ["/usr/bin/python3", "-BI", feed, "native-probe", label]
                     )
                     try mediaRequire(
                         ["EINVAL", "normalized to YUYV"].contains(
-                            try MediaJSON.parse(Data(probe.utf8))["nativeH264S_FMT"].text
+                            try probe["nativeH264S_FMT"].text
                         ),
                         "Expected the native GStreamer capture path"
                     )

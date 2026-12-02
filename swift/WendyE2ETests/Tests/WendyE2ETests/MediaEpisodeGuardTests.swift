@@ -2,6 +2,7 @@
     import Foundation
     import Glibc
     import Testing
+    import WendyE2ETesting
 
     @Suite struct MediaEpisodeGuardTests {
         @Test func lostPhaseReaderReturnsEPIPE() throws {
@@ -29,6 +30,45 @@
             let closed = close(reader)
             try #require(count == 1 && byte == UInt8(ascii: "1") && closed == 0)
             #expect(throws: POSIXError(.EPIPE)) { try writer.advance(2) }
+        }
+
+        @Test func machineOutputPreservesOriginalUTF8Bytes() async throws {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+                UUID().uuidString
+            )
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer {
+                do { try FileManager.default.removeItem(at: dir) } catch {
+                    Issue.record("Control cleanup: \(error)")
+                }
+            }
+            let cli = try await WendyE2ESession.begin(for: .current)
+            for valid in [false, true] {
+                let input = dir.appendingPathComponent(valid ? "valid" : "invalid")
+                let output = dir.appendingPathComponent(input.lastPathComponent + ".stdout")
+                var bytes = Data(#"{"episodes":[],"in_progress":[],"detail":""#.utf8)
+                bytes.append(contentsOf: valid ? [0xef, 0xbf, 0xbd] : [0xff])
+                bytes.append(contentsOf: #""}"#.utf8)
+                try bytes.write(to: input, options: .withoutOverwriting)
+                let result = try await MediaEpisodeFixture.captureOutput(
+                    cli,
+                    command: ["/bin/cat", input.path],
+                    stdout: output,
+                    seconds: 5
+                )
+                try result.requireSuccess()
+                try #require(try Data(contentsOf: output) == bytes)
+                if valid {
+                    #expect(try MediaJSON.read(output)["detail"] == .string("\u{fffd}"))
+                } else {
+                    #expect(throws: DecodingError.self) { try MediaJSON.read(output) }
+                }
+            }
+            try await cli.end()
         }
 
         @Test func rejectsMalformedCLIObjects() throws {
