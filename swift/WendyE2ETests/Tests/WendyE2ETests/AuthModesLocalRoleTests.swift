@@ -432,4 +432,62 @@ struct AuthModesLocalRoleTests {
         #endif
     }
 
+    /** Public-only unsupported algorithm inputs replace runtime fixture-key
+     generation. Every refusal is through the ordinary owner CLI; raw handler
+     admission remains separate defensive unit evidence. */
+    @Test(.timeLimit(.minutes(3)))
+    func `A10 unsupported public exports preserve the owned trusted inventory`() async throws {
+        #if os(Linux)
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let agent = try AuthModesOwnedAgent(cli: cli, artifacts: artifacts)
+                try await agent.withCleanup { agent in
+                    let owner = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "input-owner",
+                        address: agent.address
+                    )
+                    try await agent.start()
+                    _ = try await owner.success(["device", "access", "close", "--yes"])
+                    try await agent.restartAfterMutation()
+                    try await owner.access(shape: "closed", role: "owner")
+                    let state = agent.config.appendingPathComponent("trusted-keys.json")
+                    let beforeState = try Data(contentsOf: state)
+                    let beforeKeys = try await owner.keys()
+                    for (name, pem) in AuthModesPublicKeyInputs.unsupported.sorted(by: {
+                        $0.key < $1.key
+                    }) {
+                        let input = agent.root.appendingPathComponent(
+                            "unsupported-" + name + ".pem"
+                        )
+                        let data = Data((pem + "\n").utf8)
+                        try AuthModesDirectCLI.requirePublic(data, Data())
+                        try data.write(to: input, options: .withoutOverwriting)
+                        _ = try await owner.refused(
+                            [
+                                "device", "keys", "add", input.path,
+                                "--role", "viewer",
+                            ],
+                            diagnostic: "trusted keys must be ML-DSA-65"
+                        )
+                        let unchanged = try Data(contentsOf: state) == beforeState
+                        #expect(
+                            unchanged,
+                            "Unsupported public export must not alter persisted ownership"
+                        )
+                        #expect(try await owner.keys() == beforeKeys)
+                        try await owner.access(shape: "closed", role: "owner")
+                    }
+                }
+            }
+        #endif
+    }
+
 }

@@ -279,12 +279,17 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A10 unsupported public exports preserve the owned trusted inventory"
         }
       ],
       "implementedIsolatedAgentAssertions": [
         "production Agent refuses a 129-byte label without changing the trusted list",
         "real owner CLI submits valid P-256 and ML-DSA-44 public keys to production Agent; exact ML-DSA-65 refusal preserves trusted-file bytes and every listed identity/metadata field; setup-only key generation contributes no counters",
-        "real owner mistypes the received teammate public-export path: exact reading-public-key/missing-file diagnostic preserves file bytes and sorted inventory; immediate retry with the same teammate\u2019s valid CLI export verifies its intended viewer role and metadata"
+        "real owner mistypes the received teammate public-export path: exact reading-public-key/missing-file diagnostic preserves file bytes and sorted inventory; immediate retry with the same teammate\u2019s valid CLI export verifies its intended viewer role and metadata",
+        "native Swift owner CLI refuses five fresh public-only P-256, Ed25519, RSA, ML-DSA-44 and ML-DSA-87 exports with the exact ML-DSA-65 diagnostic; complete trusted-file bytes, listed key metadata and owner access remain unchanged; broader coupled Go/Python admission checks remain separate"
       ]
     },
     {
