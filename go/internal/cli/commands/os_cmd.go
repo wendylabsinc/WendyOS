@@ -259,25 +259,57 @@ func checkRequestedOSBuild(want string, running osBuild) (string, error) {
 
 // reportRunningOSBuild asks the agent the device runs now for its OS build and
 // judges it against want with checkRequestedOSBuild, printing the line that
-// returns. An agent that cannot be asked counts as one that reports no build.
+// returns. A device that cannot be reached fails the check: the build was asked
+// for and nothing confirms it, unlike an agent that answers without a build.
 func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection, want string) error {
 	if want == "" {
 		return nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var running osBuild
-	if conn, err := dialOSUpdateAgent(callCtx, prior); err == nil {
-		if ver, err := conn.AgentService.GetAgentVersion(callCtx, &agentpb.GetAgentVersionRequest{}); err == nil {
-			running = osBuildOf(ver)
+	running, err := readRunningOSBuild(ctx, prior)
+	if err != nil {
+		if errors.Is(err, errDeviceIdentityRefused) || ctx.Err() != nil {
+			return err
 		}
-		conn.Close()
+		fmt.Printf("Could not confirm that the device is running build %s: the device could not be reached (%v). "+
+			"Run `wendy device info` once it is back to see its build.\n", want, err)
+		return errors.New("could not reach the device to confirm the requested OS build")
 	}
 	note, err := checkRequestedOSBuild(want, running)
 	if note != "" {
 		fmt.Println(note)
 	}
 	return err
+}
+
+// readRunningOSBuild returns the OS build the device's agent reports. It tries
+// again for a short while when the device cannot be reached, as the agent may
+// still be restarting, but not when the device's identity is refused.
+func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) (osBuild, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		conn, err := dialOSUpdateAgent(callCtx, prior)
+		var ver *agentpb.GetAgentVersionResponse
+		if err == nil {
+			ver, err = conn.AgentService.GetAgentVersion(callCtx, &agentpb.GetAgentVersionRequest{})
+			conn.Close()
+		}
+		cancel()
+		if err == nil {
+			return osBuildOf(ver), nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return osBuild{}, ctxErr
+		}
+		if errors.Is(err, errDeviceIdentityRefused) || time.Now().After(deadline) {
+			return osBuild{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return osBuild{}, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // osUpdateShouldSkipAlreadyCurrent reports whether `os update`'s auto-detect

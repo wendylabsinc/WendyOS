@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -133,6 +134,27 @@ func servePRManifest(t *testing.T, pr int, latest string) {
 	})
 }
 
+// servePRImageDevice serves device in memory for the rest of the test and
+// returns a function that opens a client connection to it. Call it inside
+// the synctest bubble.
+func servePRImageDevice(t *testing.T, device *prImageDevice) func() (*grpc.ClientConn, error) {
+	t.Helper()
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	agentpb.RegisterWendyAgentServiceServer(srv, device)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { srv.Stop(); _ = lis.Close() })
+	return func() (*grpc.ClientConn, error) {
+		cc, err := grpc.NewClient("passthrough:///pr-image-device",
+			grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+			grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err == nil {
+			t.Cleanup(func() { _ = cc.Close() })
+		}
+		return cc, err
+	}
+}
+
 // runPRUpdate runs an update command against device and returns what it
 // printed. The reboot and restart waits pass on synctest's clock.
 func runPRUpdate(t *testing.T, device *prImageDevice, newCmd func() *cobra.Command, args ...string) (out string, err error) {
@@ -140,11 +162,7 @@ func runPRUpdate(t *testing.T, device *prImageDevice, newCmd func() *cobra.Comma
 	// The pipe's reader has to stay outside the bubble, or its clock never moves.
 	out = captureStdout(t, func() {
 		synctest.Test(t, func(t *testing.T) {
-			lis := bufconn.Listen(1 << 20)
-			srv := grpc.NewServer()
-			agentpb.RegisterWendyAgentServiceServer(srv, device)
-			go func() { _ = srv.Serve(lis) }()
-			t.Cleanup(func() { srv.Stop(); _ = lis.Close() })
+			dial := servePRImageDevice(t, device)
 			// A mesh connection reconnects through its callback, and unlike a
 			// Cloud tunnel the CLI waits for the reboot on it.
 			tenant, tenantErr := meshid.ParseTenant("11111111-1111-4111-8111-111111111111")
@@ -154,13 +172,10 @@ func runPRUpdate(t *testing.T, device *prImageDevice, newCmd func() *cobra.Comma
 			}
 			var connect func(context.Context) (*grpcclient.AgentConnection, error)
 			connect = func(context.Context) (*grpcclient.AgentConnection, error) {
-				cc, err := grpc.NewClient("passthrough:///pr-image-device",
-					grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
-					grpc.WithTransportCredentials(insecure.NewCredentials()))
+				cc, err := dial()
 				if err != nil {
 					return nil, err
 				}
-				t.Cleanup(func() { _ = cc.Close() })
 				return &grpcclient.AgentConnection{
 					Conn: cc, AgentService: agentpb.NewWendyAgentServiceClient(cc),
 					DriverService: &osReconnectDriverClient{}, Reconnect: connect, OperatorMeshTarget: mesh,
@@ -281,4 +296,65 @@ func TestDeviceUpdateFailsWhenThePRImageIsAnotherBuild(t *testing.T) {
 		!strings.Contains(out, "The device is not running build pr-4460: it reports build nightly-20261121T165425.") {
 		t.Fatalf("error = %v, uploads = %v, want the other build to fail the update\n%s", err, device.uploads, out)
 	}
+}
+
+// checkPRBuildAfterReconnects runs the last build check of a --pr update for
+// build pr-4460 against a device that runs it. Its first reconnects fail with
+// failures, in order; with stuck the last failure repeats and the device never
+// answers. It returns what the check printed and how often it reconnected.
+func checkPRBuildAfterReconnects(t *testing.T, failures []error, stuck bool) (out string, err error, tries int) {
+	t.Helper()
+	out = captureStdout(t, func() {
+		synctest.Test(t, func(t *testing.T) {
+			dial := servePRImageDevice(t, &prImageDevice{image: "pr-4460", updated: true})
+			prior := &grpcclient.AgentConnection{}
+			prior.Reconnect = func(context.Context) (*grpcclient.AgentConnection, error) {
+				tries++
+				if tries <= len(failures) || stuck {
+					return nil, failures[min(tries, len(failures))-1]
+				}
+				cc, err := dial()
+				if err != nil {
+					return nil, err
+				}
+				return &grpcclient.AgentConnection{Conn: cc, AgentService: agentpb.NewWendyAgentServiceClient(cc)}, nil
+			}
+			err = reportRunningOSBuild(t.Context(), prior, "pr-4460")
+		})
+	})
+	return out, err, tries
+}
+
+// A device that cannot be reached for the last build check is tried again
+// while its agent may still be restarting. One that stays unreachable fails
+// the update with its own line, not the one for an agent too old to report
+// a build, and a refused identity is never retried or blamed on the agent.
+func TestPRBuildCheckRetriesAndFailsWhenTheDeviceCannotBeReached(t *testing.T) {
+	unreachable := status.Error(codes.Unavailable, "connection refused")
+
+	t.Run("device answers after a restart", func(t *testing.T) {
+		out, err, tries := checkPRBuildAfterReconnects(t, []error{unreachable, unreachable}, false)
+		if err != nil || tries != 3 || out != "" {
+			t.Fatalf("error = %v, tries = %d, want the build confirmed on the third try without a line\n%s", err, tries, out)
+		}
+	})
+
+	t.Run("device stays unreachable", func(t *testing.T) {
+		out, err, tries := checkPRBuildAfterReconnects(t, []error{unreachable}, true)
+		if err == nil || !strings.Contains(err.Error(), "could not reach the device to confirm the requested OS build") || tries < 2 {
+			t.Fatalf("error = %v, tries = %d, want the update failed after more than one try\n%s", err, tries, out)
+		}
+		if !strings.Contains(out, "Could not confirm that the device is running build pr-4460: the device could not be reached") ||
+			strings.Contains(out, "too old") {
+			t.Fatalf("want the unreachable line and not the old-agent one:\n%s", out)
+		}
+	})
+
+	t.Run("device identity refused", func(t *testing.T) {
+		refused := fmt.Errorf("%w: another device answered", errDeviceIdentityRefused)
+		out, err, tries := checkPRBuildAfterReconnects(t, []error{refused}, true)
+		if !errors.Is(err, errDeviceIdentityRefused) || tries != 1 || out != "" {
+			t.Fatalf("error = %v, tries = %d, want the refusal returned at once without a line\n%s", err, tries, out)
+		}
+	})
 }
