@@ -8,7 +8,6 @@ verified; all processes use the runner's exact Agent binary and source map.
 import argparse
 import datetime
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
@@ -24,10 +23,8 @@ import shutil
 import signal
 import socket
 import subprocess
-import tarfile
 import tempfile
 import time
-import urllib.request
 
 
 def require(condition, message):
@@ -75,7 +72,7 @@ class Computer:
 
 
 class Agent:
-    def __init__(self, root, binary, receipt, containerd=None, namespace=None):
+    def __init__(self, root, binary, receipt, namespace=None):
         self.root, self.binary, self.receipt = root, binary, receipt
         self.process, self.streams, self.records = None, [], []
         self.namespace, self.pid = namespace, None
@@ -121,12 +118,6 @@ class Agent:
         if namespace:
             self.environment["WENDY_LOCAL_SOCKET"] = "on"
             self.environment["WENDY_AGENT_SUPERVISOR"] = "1"
-        if containerd is not None:
-            self.environment["WENDY_CONTAINERD_ADDR"] = str(containerd)
-            with socket.socket() as registry:
-                registry.bind(("127.0.0.1", 5000))
-                self.registry_port = 5000
-            self.environment["WENDY_REGISTRY_ADDR"] = f"127.0.0.1:{self.registry_port}"
         Path(self.environment["HOME"]).mkdir(mode=0o700)
 
     def start(self):
@@ -1205,430 +1196,6 @@ def legacy_journey(root, current_agent, cli_binary, receipt_root, fixture_path):
         require(records and not forced and records[0]["exit"] == 0, "legacy fixture did not finish normally")
 
 
-def registry_listener(agent):
-    inodes = set()
-    for path in Path(f"/proc/{agent.process.pid}/fd").iterdir():
-        try:
-            target = str(path.readlink())
-        except FileNotFoundError:
-            continue
-        if target.startswith("socket:["):
-            inodes.add(target[8:-1])
-    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
-        fields = line.split()
-        if fields[1] == "0100007F:1388" and fields[3] == "0A" and fields[9] in inodes:
-            print(json.dumps({"registryListener": "127.0.0.1:5000", "AgentPID": agent.process.pid}), flush=True)
-            return
-    raise RuntimeError("registry listener does not belong to this fixture Agent")
-
-
-def registry_journey(root, agent_binary, cli_binary, receipt, fixture_path, agents):
-    fixture = json.loads(fixture_path.read_text())
-    require(fixture.get("disposable") is True, "registry fixture must name disposable guest resources")
-    address = fixture["containerdAddress"]
-    require(address not in ("/run/containerd/containerd.sock", "/var/run/containerd/containerd.sock")
-            and Path(address).is_socket(), "provide the explicitly provisioned private target store")
-    ctr = Path(fixture["ctrBinary"])
-    docker_bin = Path(fixture["dockerBinDirectory"])
-    docker_config = Path(fixture["dockerConfigDirectory"])
-    docker_host = fixture["dockerHost"]
-    require(os.access(ctr, os.X_OK) and os.access(docker_bin / "docker", os.X_OK),
-            "requested ctr/Docker binary is missing or nonexecutable")
-    require(docker_host.startswith("unix://") and Path(docker_host[7:]).is_socket(),
-            "registry fixture requires its explicitly provisioned private Docker socket")
-    config_path = docker_config / "config.json"
-    if config_path.exists():
-        config = json.loads(config_path.read_text())
-        require(not config.get("auths") and not config.get("credsStore") and not config.get("credHelpers"),
-                "use a dedicated Docker config without registry credentials")
-
-    def backend(*args):
-        result = subprocess.run([str(ctr), "--address", address, "--namespace", "default", *args],
-                                text=True, capture_output=True, timeout=20)
-        require(result.returncode == 0, "owned backend request failed: " + result.stderr)
-        return result.stdout
-
-    def image_refs():
-        # ctr's table includes the target descriptor digest, so preservation
-        # checks detect an overwritten pre-existing ref as well as ref removal.
-        return {fields[0]: fields[2] for line in backend("images", "list").splitlines()[1:]
-                if len(fields := line.split()) >= 3}
-
-    initial_images = image_refs()
-    app = "e2e-auth-registry-" + hashlib.sha256(root.name.encode()).hexdigest()[:16]
-    keyless_app = app + "-keyless"
-    owned_apps = (app, keyless_app)
-    initial_containers = set(backend("containers", "list", "--quiet").splitlines())
-    # Both IDs and image names must be absent before entering any block that
-    # can mutate or clean them, including failures in the later inventory check.
-    require(not initial_containers.intersection(owned_apps), "fixture app already exists")
-    require(not any(ref.rsplit("/", 1)[-1].split(":")[0] in owned_apps for ref in initial_images),
-            "fixture image already exists")
-    agent = Agent(root, agent_binary, receipt, containerd=Path(address))
-    agents.append(agent)  # retained even when startup/body/cleanup throws
-    try:
-        owner = Computer(root, "registry-owner", cli_binary, agent.address)
-        operator = Computer(root, "registry-operator", cli_binary, agent.address)
-        agent.start()
-        owner.call("device", "access", "close", "--yes")
-        agent.restart()
-        access(owner, "closed", "owner")
-        registry_listener(agent)
-        owner.call("device", "keys", "add", str(operator.public), "--role", "operator", "--label", operator.name)
-        access(operator, "closed", "operator")
-        require(owner.call("device", "apps", "list") == [], "private target store already has apps")
-        project = root / app
-        project.mkdir()
-        source = root / "fixture_main.go"
-        lifecycle = os.environ.get("WENDY_E2E_AUTH_MODES_APP_LIFECYCLE") == "true"
-        if lifecycle:
-            with socket.socket() as probe:
-                probe.bind(("127.0.0.1", 0))
-                app_port = probe.getsockname()[1]
-            source.write_text(r'''package main
-
-import (
-	"bufio"
-	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"fmt"
-	"net/http"
-	"os"
-	"sync/atomic"
-	"time"
-)
-
-func main() {
-	marker, err := os.ReadFile("/marker")
-	if err != nil {
-		panic(err)
-	}
-	if len(os.Args) == 2 && os.Args[1] == "--marker" {
-		fmt.Print(string(marker))
-		return
-	}
-	token := make([]byte, 16)
-	if _, err := rand.Read(token); err != nil {
-		panic(err)
-	}
-	instance := hex.EncodeToString(token)
-	fmt.Printf("Auth Modes instance %s %s", instance, marker)
-	stdinMode := len(os.Args) == 2 && os.Args[1] == "--stdin-echo"
-	var input atomic.Value
-	input.Store("")
-	server := &http.Server{Addr: "127.0.0.1:PORT"}
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "%sinstance:%s\n", marker, instance)
-		if stdinMode {
-			fmt.Fprintf(w, "input:%s\n", input.Load().(string))
-		}
-	})
-	if !stdinMode {
-		panic(server.ListenAndServe())
-	}
-	go func() {
-		if err := server.ListenAndServe(); err != http.ErrServerClosed {
-			panic(err)
-		}
-	}()
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		panic("expected ordinary stdin value")
-	}
-	input.Store(scanner.Text())
-	fmt.Printf("Auth Modes accepted input %s\n", scanner.Text())
-	if !scanner.Scan() || scanner.Text() != "quit" {
-		panic("expected ordinary quit")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := server.Shutdown(ctx); err != nil {
-		panic(err)
-	}
-	fmt.Println("Auth Modes stdin complete")
-}
-'''.replace("PORT", str(app_port)))
-        else:
-            source.write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("Auth Modes registry fixture")}\n')
-        build_env = {k: v for k, v in os.environ.items() if k not in ("GOCOVERDIR", "GOFLAGS")}
-        build_env["CGO_ENABLED"] = "0"
-        build_env["GOCACHE"] = str(Path(__file__).resolve().parents[3] / "Build/auth-modes-go-cache")
-        subprocess.run(["go", "build", "-trimpath", "-o", str(project / "app"), str(source)],
-                       env=build_env, check=True, timeout=60, capture_output=True)
-        (project / "Dockerfile").write_text('FROM scratch\nCOPY app /app\nCOPY marker /marker\nENTRYPOINT ["/app"]\n')
-        def inspect_image(app_name, version, marker):
-            image = json.loads(backend("containers", "info", app_name))["Image"]
-            archive = root / (app_name + "-" + version + ".oci.tar")
-            backend("images", "export", str(archive), image)
-            with tarfile.open(archive) as exported:
-                def blob(descriptor):
-                    algorithm, digest = descriptor["digest"].split(":", 1)
-                    require(algorithm == "sha256", "unexpected image digest algorithm")
-                    data = exported.extractfile("blobs/sha256/" + digest).read()
-                    require(hashlib.sha256(data).hexdigest() == digest, "exported blob digest mismatch")
-                    return data
-                descriptor = json.load(exported.extractfile("index.json"))["manifests"][0]
-                manifest = json.loads(blob(descriptor))
-                while "manifests" in manifest:
-                    candidates = [d for d in manifest["manifests"] if d.get("platform", {}).get("os") == "linux"]
-                    require(len(candidates) == 1, "export must identify exactly one application platform")
-                    descriptor = candidates[0]
-                    manifest = json.loads(blob(descriptor))
-                actual_marker = None
-                actual_app = None
-                app_executable = False
-                for layer in manifest["layers"]:
-                    with tarfile.open(fileobj=io.BytesIO(blob(layer))) as files:
-                        for member in files:
-                            if member.name.lstrip("./") == "marker" and member.isfile():
-                                actual_marker = files.extractfile(member).read()
-                            if member.name.lstrip("./") == "app" and member.isfile():
-                                actual_app = files.extractfile(member).read()
-                                app_executable = member.mode & 0o111 == 0o111
-                require(actual_app == (project / "app").read_bytes() and app_executable,
-                        "owned backend application bytes or executable mode differ")
-                require(actual_marker == marker, "owned backend contains a stale or different image marker")
-                print(json.dumps({"backendImage": image, "manifestDigest": descriptor["digest"],
-                                  "markerSHA256": hashlib.sha256(actual_marker).hexdigest(), "version": version}), flush=True)
-            return descriptor["digest"]
-
-        def deployment(computer, directory, chunking, *mode):
-            environment = dict(computer.environment, PATH=str(docker_bin) + ":" + computer.environment["PATH"],
-                               DOCKER_HOST=docker_host, DOCKER_CONFIG=str(docker_config))
-            command = [str(cli_binary), "--json=false", "--device", agent.address,
-                       "run", "--prefix", str(directory), "--builder", "docker", "--build-type", "docker",
-                       "--dockerfile", "Dockerfile", "--no-restart", "--chunking", chunking,
-                       "--skip-cloud-registration", *mode]
-            return command, environment
-
-        previous_digest = None
-        deployments = [(owner, "1.0.0", "off"), (operator, "2.0.0", "off")]
-        if lifecycle:
-            deployments.append((operator, "3.0.0", "force"))
-        for computer, version, chunking in deployments:
-            marker = ("Auth Modes " + version + "\n").encode()
-            (project / "marker").write_bytes(marker)
-            config = {"appId": app, "version": version, "platform": "linux"}
-            if lifecycle:
-                config["entitlements"] = [{"type": "network", "mode": "host"}]
-            (project / "wendy.json").write_text(json.dumps(config))
-            mode = ["--deploy"] if chunking == "off" else ["--user-args=--marker"]
-            command, environment = deployment(computer, project, chunking, *mode)
-            result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=90)
-            require("PRIVATE KEY" not in result.stdout + result.stderr, "private key in deployment output")
-            print(json.dumps({"deploymentVersion": version, "caller": computer.name, "exit": result.returncode,
-                              "stdout": result.stdout, "stderr": result.stderr}), flush=True)
-            expected_output = "created (not started)" if chunking == "off" else marker.decode()
-            require(result.returncode == 0 and expected_output in (result.stdout + result.stderr).replace("\r\n", "\n"),
-                    "normal CLI image delivery or its stopped/one-shot runtime proof failed")
-            inventory = computer.call("device", "apps", "list")
-            require(len(inventory) == 1 and inventory[0]["name"] == app
-                    and inventory[0]["version"] == version and inventory[0]["runningState"] == "STOPPED",
-                    f"wrong deployed app identity, version or state: {inventory}")
-            if chunking == "off":
-                require(app not in backend("tasks", "list", "--quiet").splitlines(), "--deploy created an unexpected task")
-            else:
-                require(not any(line.split()[0] == app and line.split()[-1] == "RUNNING"
-                                for line in backend("tasks", "list").splitlines()[1:]),
-                        "one-shot chunked app remained running")
-            digest = inspect_image(app, version, marker)
-            require(digest != previous_digest, "replacement image digest did not change")
-            previous_digest = digest
-            control_version, control_marker = version, marker
-            if lifecycle and chunking == "off":
-                viewer = Computer(root, "app-viewer-" + version, cli_binary, agent.address)
-                owner.call("device", "keys", "add", str(viewer.public), "--role", "viewer", "--label", viewer.name)
-                access(viewer, "closed", "viewer")
-                viewer.call("device", "apps", "start", app, "--detach", refused="needs the operator role")
-                require(app not in backend("tasks", "list", "--quiet").splitlines(), "viewer started the stopped app")
-                instances = []
-                for _ in range(2):
-                    started = operator.call("device", "apps", "start", app, "--detach")
-                    require(started["status"] == "started", "detached start claimed unexpected readiness")
-                    deadline = time.monotonic() + 15
-                    while True:
-                        try:
-                            with urllib.request.urlopen(f"http://127.0.0.1:{app_port}/", timeout=1) as response:
-                                payload = response.read()
-                            break
-                        except OSError:
-                            require(time.monotonic() < deadline, "owned application never became reachable")
-                            time.sleep(0.05)
-                    require(payload.startswith(marker + b"instance:") and len(payload.split(b"instance:")[1].strip()) == 32,
-                            "running payload does not match the independently inspected image")
-                    instance = payload.split(b"instance:")[1].strip()
-                    require(instance not in instances, "restart reused the prior application process")
-                    instances.append(instance)
-                    if len(instances) == 1:
-                        viewer.call("device", "attach", app, "--", "/app", "--marker",
-                                    as_json=False, refused="needs the operator role")
-                        attached = operator.call("device", "attach", app, "--", "/app", "--marker", as_json=False)
-                        require(attached.replace("\r\n", "\n") == marker.decode(),
-                                "operator app attach did not return exact bytes from the owned image")
-                    inventory = viewer.call("device", "apps", "list")
-                    require(len(inventory) == 1 and inventory[0]["name"] == app and inventory[0]["runningState"] == "RUNNING",
-                            "viewer did not observe the running app")
-                    require(app in backend("tasks", "list", "--quiet").splitlines(), "running inventory has no backend task")
-                    viewer.call("device", "apps", "stop", app, refused="needs the operator role")
-                    with urllib.request.urlopen(f"http://127.0.0.1:{app_port}/", timeout=1) as response:
-                        require(response.read() == payload, "viewer refusal disturbed the running app")
-                    operator.call("device", "apps", "stop", app)
-                    require(owner.call("device", "apps", "list")[0]["runningState"] == "STOPPED",
-                            "operator stop did not persist stopped state")
-                print(json.dumps({"runningApp": app, "version": version, "distinctInstances": [x.decode() for x in instances]}), flush=True)
-        if lifecycle:
-            # A normal foreground run uses AttachContainer/StartContainerWithStdin,
-            # distinct from the existing device-attach exec assertion above.
-            control_version, control_marker = "4.0.0", b"Auth Modes 4.0.0\n"
-            (project / "marker").write_bytes(control_marker)
-            (project / "wendy.json").write_text(json.dumps({
-                "appId": app, "version": control_version, "platform": "linux",
-                "entitlements": [{"type": "network", "mode": "host"}],
-            }))
-            access(operator, "closed", "operator")
-            trusted_before_foreground = owner.call("device", "keys", "list")
-            value = "ordinary-input-" + hashlib.sha256(root.name.encode()).hexdigest()[:12]
-            command, environment = deployment(operator, project, "off", "--user-args=--stdin-echo")
-            output, errors = root / "foreground.stdout", root / "foreground.stderr"
-            forced = False
-            with output.open("w") as stdout, errors.open("w") as stderr:
-                process = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE,
-                                           stdout=stdout, stderr=stderr, text=True, start_new_session=True)
-                try:
-                    process.stdin.write(value + "\n")
-                    process.stdin.flush()
-                    deadline = time.monotonic() + 30
-                    while True:
-                        require(process.poll() is None, "foreground operator run ended before the app effect")
-                        require(time.monotonic() < deadline, "foreground app did not expose its stdin value")
-                        try:
-                            with urllib.request.urlopen(f"http://127.0.0.1:{app_port}/", timeout=1) as response:
-                                payload = response.read()
-                        except OSError:
-                            time.sleep(0.05)
-                            continue
-                        expected = re.escape(control_marker) + rb"instance:[0-9a-f]{32}\ninput:" + value.encode() + rb"\n"
-                        if re.fullmatch(expected, payload):
-                            break
-                        require(re.fullmatch(re.escape(control_marker) + rb"instance:[0-9a-f]{32}\ninput:\n", payload),
-                                "foreground HTTP response came from a different image or input")
-                        time.sleep(0.05)
-                    inventory = owner.call("device", "apps", "list")
-                    require(len(inventory) == 1 and inventory[0]["name"] == app
-                            and inventory[0]["version"] == control_version and inventory[0]["runningState"] == "RUNNING",
-                            "foreground HTTP effect has no matching running app")
-                    require(any(line.split()[0] == app and line.split()[-1] == "RUNNING"
-                                for line in backend("tasks", "list").splitlines()[1:]),
-                            "foreground app has no running backend task")
-                    require(owner.call("device", "keys", "list") == trusted_before_foreground,
-                            "ordinary foreground deployment changed trusted roles")
-                    process.stdin.write("quit\n")
-                    process.stdin.flush()
-                    process.stdin.close()
-                    process.wait(timeout=30)
-                finally:
-                    if process.poll() is None:
-                        forced = True
-                        os.killpg(process.pid, signal.SIGTERM)
-                        try:
-                            process.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            os.killpg(process.pid, signal.SIGKILL)
-                            process.wait(timeout=5)
-                    stdout.flush()
-                    stderr.flush()
-                    text, diagnostic = output.read_text(), errors.read_text()
-                    require("PRIVATE KEY" not in text + diagnostic, "private key in foreground output")
-                    print(json.dumps({"foregroundCommand": command, "caller": operator.name,
-                                      "CLIProcessPID": process.pid, "exit": process.returncode,
-                                      "forcedCleanup": forced, "stdout": text, "stderr": diagnostic}), flush=True)
-            require(not forced and process.returncode == 0
-                    and "Auth Modes accepted input " + value in text and "Auth Modes stdin complete" in text
-                    and "stdin not attached" not in text + diagnostic,
-                    "normal foreground stdin/stdout contract did not complete")
-            inventory = owner.call("device", "apps", "list")
-            require(len(inventory) == 1 and inventory[0]["runningState"] == "STOPPED",
-                    "foreground app did not stop after its normal quit")
-            digest = inspect_image(app, control_version, control_marker)
-            require(digest != previous_digest, "foreground deployment retained the old image")
-            previous_digest = digest
-            print(json.dumps({"foregroundApp": app, "version": control_version,
-                              "stdinValue": value, "observedHTTP": payload.decode(),
-                              "completedNormally": True}), flush=True)
-        stranger = Computer(root, "keyless-computer", cli_binary, agent.address)
-        trusted_before = owner.call("device", "keys", "list")
-        owner.call("device", "access", "keyless", "on")
-        agent.restart()
-        access(owner, "closed", "owner", True)
-        access(stranger, "closed", keyless=True)
-        registry_listener(agent)
-        keyless_project = root / keyless_app
-        keyless_project.mkdir()
-        for name in ("app", "Dockerfile"):
-            shutil.copy2(project / name, keyless_project / name)
-        marker = b"Auth Modes keyless-1.0.0\n"
-        (keyless_project / "marker").write_bytes(marker)
-        (keyless_project / "wendy.json").write_text(json.dumps({"appId": keyless_app, "version": "1.0.0", "platform": "linux"}))
-        command, environment = deployment(stranger, keyless_project, "off", "--deploy")
-        result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=90)
-        require("PRIVATE KEY" not in result.stdout + result.stderr, "private key in keyless output")
-        print(json.dumps({"keylessDeployment": keyless_app, "exit": result.returncode,
-                          "stdout": result.stdout, "stderr": result.stderr}), flush=True)
-        require(result.returncode == 0 and "created (not started)" in result.stdout + result.stderr,
-                "documented keyless deployment failed")
-        inventory = owner.call("device", "apps", "list")
-        require({row["name"] for row in inventory} == {app, keyless_app}
-                and all(row["runningState"] == "STOPPED" for row in inventory),
-                "keyless deployment disturbed the control app or started a task")
-        require(keyless_app not in backend("tasks", "list", "--quiet").splitlines(), "keyless --deploy created a task")
-        require(owner.call("device", "keys", "list") == trusted_before, "keyless caller gained a trusted key")
-        inspect_image(keyless_app, "1.0.0", marker)
-        require(inspect_image(app, control_version, control_marker) == previous_digest,
-                "keyless deployment replaced the control image")
-        owner.call("device", "apps", "remove", keyless_app, "--force", "--cleanup")
-        owner.call("device", "access", "keyless", "off")
-        agent.restart()
-        access(owner, "closed", "owner")
-        stranger.call("device", "apps", "list", refused="does not trust this computer's key")
-        operator.call("device", "apps", "remove", app, "--force", "--cleanup")
-        require(owner.call("device", "apps", "list") == [], "owned app was not removed")
-        owner.call("device", "access", "open", "--yes")
-        agent.restart()
-        access(owner, "open")
-        require(not (agent.config / "trusted-keys.json").exists(), "registry fixture did not restore Open")
-        print("Production CLI registry deploy/update and exact app removal verified; "
-              + ("ordinary start/stop/restart, app attach, foreground stdin and chunked delivery verified" if lifecycle else "no app was started"), flush=True)
-    finally:
-        try:
-            # Both exact app names were absent initially; clean partial imports
-            # and any opted-in tasks without touching pre-existing refs.
-            for owned_app in owned_apps:
-                if owned_app in backend("containers", "list", "--quiet").splitlines():
-                    if owned_app in backend("tasks", "list", "--quiet").splitlines():
-                        # Exact IDs were absent before mutation. Stop/reap only
-                        # this run's harmless workload, including failed starts.
-                        if any(line.split()[0] == owned_app and line.split()[-1] == "RUNNING"
-                               for line in backend("tasks", "list").splitlines()[1:]):
-                            backend("tasks", "kill", "--signal", "SIGTERM", owned_app)
-                        deadline = time.monotonic() + 10
-                        while any(line.split()[0] == owned_app and line.split()[-1] == "RUNNING"
-                                  for line in backend("tasks", "list").splitlines()[1:]):
-                            require(time.monotonic() < deadline, "owned task did not stop during cleanup")
-                            time.sleep(0.05)
-                        backend("tasks", "delete", owned_app)
-                    backend("containers", "delete", owned_app)
-            current = set(backend("images", "list", "--quiet").splitlines())
-            for ref in sorted(current - initial_images.keys()):
-                require(ref.rsplit("/", 1)[-1].split(":")[0] in owned_apps,
-                        "unattributed image retained for guest cleanup")
-                backend("images", "remove", ref)
-            require(image_refs() == initial_images,
-                    "registry cleanup changed pre-existing image refs or content")
-        finally:
-            agent.reap()
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--agent", type=Path)
@@ -1637,7 +1204,6 @@ if __name__ == "__main__":
     parser.add_argument("--seed", action="store_true")
     parser.add_argument("--recover-store", action="store_true")
     parser.add_argument("--interactive", action="store_true")
-    parser.add_argument("--registry-fixture", type=Path)
     parser.add_argument("--namespace-fixture", type=Path)
     parser.add_argument("--offline-enrolled", action="store_true")
     parser.add_argument("--legacy-fixture", type=Path)
@@ -1657,7 +1223,7 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        with tempfile.TemporaryDirectory(prefix="auth-modes-agent-", dir="/tmp" if args.registry_fixture else Path.cwd()) as directory:
+        with tempfile.TemporaryDirectory(prefix="auth-modes-agent-", dir=Path.cwd()) as directory:
             try:
                 if args.sudo_fixture:
                     sudo_identity_journey(args.cli.resolve(), receipt_root, args.sudo_fixture)
@@ -1669,32 +1235,28 @@ if __name__ == "__main__":
                     require(args.agent is not None, "provide the production Agent binary")
                     require(os.environ.get("WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT") == "true",
                             "production Agent lifecycle requires an explicitly disposable guest")
-                    if args.registry_fixture:
-                        fixture = registry_journey(Path(directory), args.agent.resolve(), args.cli.resolve(),
-                                                   receipt, args.registry_fixture, agents)
+                    namespace = namespace_fixture(args.namespace_fixture) if args.namespace_fixture else None
+                    if namespace:
+                        occupied = namespace_files(namespace, "import pathlib,json;paths=['/var/lib/wendy/agent-control/agent.sock','/var/lib/wendy/sensor-read/sensors.sock','/run/wendy-agent/remote-seen.lan','/run/wendy-agent/cloud-enrolled'];print(json.dumps([p for p in paths if pathlib.Path(p).exists()]))")
+                        require(not occupied, "private namespace contains pre-existing sockets or PID markers")
+                        namespace_owned = True
+                        template = (Path(__file__).resolve().parents[3] / "packaging/linux/avahi/wendy-agent.service").read_text()
+                        namespace["avahiInode"] = namespace_files(namespace, "import pathlib,json,os;p=pathlib.Path('/etc/avahi/services/wendy-agent.service');f=p.open('x');f.write(" + repr(template) + ");f.close();p.chmod(0o644);print(json.dumps([p.stat().st_dev,p.stat().st_ino]))")
+                    fixture = Agent(Path(directory), args.agent.resolve(), receipt, namespace=namespace)
+                    agents.append(fixture)
+                    if args.offline_enrolled:
+                        require(namespace is not None, "offline Enrolled setup requires its private LAN fixture")
+                        offline_enrolled_journey(Path(directory), fixture, args.cli.resolve(), namespace)
+                    elif args.namespace_fixture:
+                        namespace_journey(Path(directory), fixture, args.cli.resolve(), namespace)
+                    elif args.interactive:
+                        interactive_journey(Path(directory), fixture, args.cli.resolve())
+                    elif args.recover_store:
+                        recover_store_journey(Path(directory), fixture, args.cli.resolve())
+                    elif args.seed:
+                        seed_journey(Path(directory), fixture, args.cli.resolve())
                     else:
-                        namespace = namespace_fixture(args.namespace_fixture) if args.namespace_fixture else None
-                        if namespace:
-                            occupied = namespace_files(namespace, "import pathlib,json;paths=['/var/lib/wendy/agent-control/agent.sock','/var/lib/wendy/sensor-read/sensors.sock','/run/wendy-agent/remote-seen.lan','/run/wendy-agent/cloud-enrolled'];print(json.dumps([p for p in paths if pathlib.Path(p).exists()]))")
-                            require(not occupied, "private namespace contains pre-existing sockets or PID markers")
-                            namespace_owned = True
-                            template = (Path(__file__).resolve().parents[3] / "packaging/linux/avahi/wendy-agent.service").read_text()
-                            namespace["avahiInode"] = namespace_files(namespace, "import pathlib,json,os;p=pathlib.Path('/etc/avahi/services/wendy-agent.service');f=p.open('x');f.write(" + repr(template) + ");f.close();p.chmod(0o644);print(json.dumps([p.stat().st_dev,p.stat().st_ino]))")
-                        fixture = Agent(Path(directory), args.agent.resolve(), receipt, namespace=namespace)
-                        agents.append(fixture)
-                        if args.offline_enrolled:
-                            require(namespace is not None, "offline Enrolled setup requires its private LAN fixture")
-                            offline_enrolled_journey(Path(directory), fixture, args.cli.resolve(), namespace)
-                        elif args.namespace_fixture:
-                            namespace_journey(Path(directory), fixture, args.cli.resolve(), namespace)
-                        elif args.interactive:
-                            interactive_journey(Path(directory), fixture, args.cli.resolve())
-                        elif args.recover_store:
-                            recover_store_journey(Path(directory), fixture, args.cli.resolve())
-                        elif args.seed:
-                            seed_journey(Path(directory), fixture, args.cli.resolve())
-                        else:
-                            journey(Path(directory), fixture, args.cli.resolve())
+                        journey(Path(directory), fixture, args.cli.resolve())
             finally:
                 for created in agents:
                     if created.process is not None:

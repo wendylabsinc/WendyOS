@@ -320,8 +320,8 @@
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "deploys and updates an ordinary image through the authenticated registry"
+          "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
+          "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -347,8 +347,8 @@
           "name": "A12 A13 viewer reads and operator manages a real HTTP app"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "deploys and updates an ordinary image through the authenticated registry"
+          "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
+          "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -459,12 +459,12 @@
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "deploys and updates an ordinary image through the authenticated registry"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
+          "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -503,8 +503,8 @@
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "deploys and updates an ordinary image through the authenticated registry"
+          "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
+          "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -891,7 +891,9 @@
   "hardwareMethodAttribution": "Worker normal-entry recordings establish the operations observed, not complete wire-method attribution. The implementation helper used no hardware.",
   "isolatedAgentExecution": "Opt-in disposable local Linux guest via WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true. The public CLI controls fixture-owned production Agent processes using the runner binary, private paths/ports and a local listener/discovery policy (not outbound isolation; ordinary Roughtime remains). Per-process native counter receipts are distinct from the unchanged-PID runner managed Agent; Go fixture unit assertions are not Agent coverage. Physical and Cloud evidence remain separate. The optional registry case uses explicitly provisioned disposable Docker and containerd sockets; it preserves pre-existing image refs and verifies the fixture Agent owns loopback port 5000. The base registry case checks stopped creation; the additional app-lifecycle flag independently verifies running instances. No physical proof is inferred. A29/A30 use ordinary offline recovery and a tmpfs install-seed handoff. The optional app-lifecycle flag proves running HTTP instances; the basic registry-only tier remains stopped. Private namespace discovery uses a fixture-declared instance/display name with independently checked Agent-authored access/TLS/port XML; no Avahi daemon or physical advertising proof is claimed. Offline Enrolled credentials are test-only deliverypki setup, uninstrumented and private; only production CLI/Agent execution contributes.",
   "swiftMigration": {
-    "meaning": "Declarations are not results. Native local-role and terminal fixtures dispose their own private Closed state. Retained Python journeys include historical in-place Open paths; those are not validated or authorized by this migration. Readiness/TXT controls are controlled inputs; runtime callers remain until equivalent real proof. Registry is under migration, with no result claimed here.",
-    "privateCommands": "Auth uses explicit privateCommand, key-material guards before assertions, and supported owned-process hard deadlines; no raw Agent stdio or CLI argv logging."
+    "meaning": "Declarations are not results. Native local-role and terminal fixtures dispose their own private Closed state. Retained Python journeys include historical in-place Open paths; those are not validated or authorized by this migration. TXT parser controls and LocalOnly resolver-tool proof do not establish device/LAN proof; live and Cloud callers remain. Native registry preserves deploy-only versus explicitly opted-in lifecycle; its historical Python caller is retired after real qualification. Remaining Python journeys are unproved by this migration.",
+    "privateCommands": "Auth uses explicit privateCommand, key-material guards before assertions, and supported owned-process hard deadlines; no raw Agent stdio or CLI argv logging.",
+    "registryTiers": "WENDY_E2E_AUTH_MODES_REGISTRY=true enables native setup: a missing/invalid descriptor fails, while unsupported platforms remain skipped. Deploy-only performs two stopped versions plus a separate stopped keyless app, with no app starts or network entitlement. APP_LIFECYCLE=true additionally checks viewer refusals, distinct running HTTP instances, operator attach, forced-chunk marker execution and foreground stdin/HTTP/quit. Both tiers independently verify exact image bytes/executable mode/digests, unchanged roles/control image, exact loopback registry socket ownership before Closed and keyless delivery, and owned-resource cleanup. Only lifecycle requires writable private /var/lib/wendy and /run/containerd/fifo.",
+    "historicalRegistryConflict": "The retired Python registry_journey ended with owner device access open --yes, Open reporting and absent trusted state. That assertion remains in historical Git/lane evidence and conflicts with the revised wipe requirement; it is not exercised or relabelled as a native pass. Native cleanup disposes its private Closed Agent and state."
   }
 }

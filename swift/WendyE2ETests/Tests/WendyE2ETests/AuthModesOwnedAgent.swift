@@ -245,6 +245,19 @@
             else { throw Failure.unexpectedExit }
         }
 
+        /// Independent backend proof before delivery: the exact IPv4 loopback
+        /// registry listener belongs to this live, identity-qualified Agent PID.
+        func requireRegistryListener() async throws {
+            try await requireRunning()
+            guard let child else { throw Failure.unexpectedExit }
+            let pid = await child.pid
+            try #require(
+                Self.ownsListener(pid: pid, port: 5000, ipv4: "0100007F"),
+                "The exact loopback registry socket must belong to this Agent"
+            )
+            print("Auth registry listener: address=127.0.0.1:5000, AgentPID=\(pid)")
+        }
+
         func restartAfterMutation() async throws {
             try await finish(awaitingRestart: true)
             try await start()
@@ -349,7 +362,7 @@
             return ticks
         }
 
-        private static func ownsListener(pid: Int32, port: UInt16) -> Bool {
+        private static func ownsListener(pid: Int32, port: UInt16, ipv4: String? = nil) -> Bool {
             guard
                 let names = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd"),
                 let table = try? String(contentsOfFile: "/proc/\(pid)/net/tcp", encoding: .utf8)
@@ -367,6 +380,9 @@
                     let local = fields[1].split(separator: ":").last,
                     UInt16(local, radix: 16) == port
                 else { return false }
+                if let ipv4, fields[1].split(separator: ":").first != Substring(ipv4) {
+                    return false
+                }
                 return sockets.contains("socket:[\(fields[9])]")
             }
         }

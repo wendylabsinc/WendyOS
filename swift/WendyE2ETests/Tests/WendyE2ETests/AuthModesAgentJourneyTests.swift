@@ -7,7 +7,6 @@ private let authModesAgentJourneySupported: Bool = {
         return WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal
             && (ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"]
                 == "true"
-                || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_REGISTRY"] == "true"
                 || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_SEED"] == "true"
                 || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_INTERACTIVE"] == "true"
                 || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_SUDO_FIXTURE"] != nil
@@ -144,35 +143,6 @@ struct `'Auth Modes production Agent journey'` {
         try await runJourney(
             arguments: ["--seed"],
             expected: "A30 consumed the install seed once",
-            filePath: #filePath,
-            function: #function,
-            line: #line
-        )
-    }
-
-    /**
-     Builds a tiny local image, then uses the normal CLI's authenticated registry
-     path to deploy and update a stopped app. Exact inventory/version assertions
-     and independent exported image markers precede owned app removal and Open
-     restoration. A fresh keyless computer deploys a separate stopped app while
-     preserving the control image and trusted keys; switching off refuses it.
-     The private Docker builder and target store are externally
-     provisioned; pre-existing image refs are preserved. The separately opted-in
-     app lifecycle adds ordinary operator start/stop/restart with independent HTTP
-     payload, process-instance and backend-task assertions; viewer refusals preserve it.
-     Operator app attach reads only its marker. A third image uses normal forced
-     chunked delivery and a marker-only one-shot, with independent image proof.
-     A fourth foreground operator run forwards a benign stdin value, verifies
-     its stdout acknowledgment and independent HTTP effect, then quits normally.
-     */
-    @Test(
-        .enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_REGISTRY"] == "true")
-    )
-    func `deploys and updates an ordinary image through the authenticated registry`() async throws {
-        try await runJourney(
-            arguments: ["--registry-fixture"],
-            fixtureEnvironment: "WENDY_E2E_AUTH_MODES_REGISTRY_FIXTURE",
-            expected: "Production CLI registry deploy/update and exact app removal verified",
             filePath: #filePath,
             function: #function,
             line: #line
