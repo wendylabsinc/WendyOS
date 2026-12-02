@@ -1,0 +1,4 @@
+module CWendyProcess {
+    umbrella "."
+    export *
+}

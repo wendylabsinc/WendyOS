@@ -33,6 +33,13 @@ import Foundation
     }
 
     do {
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--live" {
+            signal(SIGPIPE, SIG_IGN)
+            try runLiveSupervisor(
+                at: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+            )
+            exit(0)
+        }
         guard CommandLine.arguments.count == 2 else { throw SupervisionFailure() }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let command = try JSONDecoder().decode(
