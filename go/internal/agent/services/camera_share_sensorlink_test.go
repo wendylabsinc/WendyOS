@@ -39,7 +39,7 @@ func csPairSensorLinkCamera(t *testing.T, h *csHarness) *SensorFrameFeed {
 		}
 		return sizes(path, pixfmt)
 	}
-	t.Cleanup(func() { enumerateRawFrameSizes = sizes })
+	csRestoreStubs(t, func() { enumerateRawFrameSizes = sizes })
 	classify, identity, present := h.s.classifyTransport, h.s.cameraIdentity, h.s.presentCameras
 	h.s.classifyTransport = func(base string) (camera.Transport, string) {
 		if base == csSensorLinkBase {
