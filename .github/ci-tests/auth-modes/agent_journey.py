@@ -1140,62 +1140,6 @@ print(json.dumps(dict(pid=pid,beforeFiles={},newFiles=new,handedBack=sorted(sele
                 "A01 exact private artifact cleanup failed")
 
 
-def legacy_journey(root, current_agent, cli_binary, receipt_root, fixture_path):
-    fixture = json.loads(fixture_path.read_text())
-    binary = Path(fixture["binary"]).resolve()
-    require(fixture.get("disposable") is True and os.access(binary, os.X_OK),
-            "legacy compatibility requires its explicitly provisioned executable")
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-    require(digest == fixture["sha256"], "legacy fixture executable digest changed")
-    # Reuse supported path/port isolation, not the current Agent's capture
-    # identity. No current Agent is started by this compatibility fixture.
-    spec = Agent(root, current_agent, receipt_root / "unused-current-agent.json")
-    require(digest != spec.binary_hash, "legacy fixture must be the separate pre-feature binary")
-    environment = dict(spec.environment)
-    environment.pop("GOCOVERDIR", None)
-    computer = Computer(root, "legacy-reader", cli_binary, spec.address)
-    key = computer.directory / "local-operator-key.pem"
-    before = key.read_bytes()
-    streams = [open(root / ("legacy." + stream + ".log"), "w") for stream in ("stdout", "stderr")]
-    process, forced = None, False
-    try:
-        process = subprocess.Popen([str(binary)], env=environment, stdout=streams[0], stderr=streams[1])
-        deadline = time.monotonic() + 30
-        while True:
-            require(process.poll() is None, "legacy fixture exited before listener readiness")
-            try:
-                with socket.create_connection(("127.0.0.1", int(spec.address.rsplit(":", 1)[1])), 0.2):
-                    break
-            except OSError:
-                require(time.monotonic() < deadline, "legacy fixture did not open its listener")
-                time.sleep(0.05)
-        info = computer.call("device", "info", connection_notice=True)
-        require(info["version"] and info["os"], "legacy read-only info did not report a real Agent")
-        for command in (("access",), ("keys", "list")):
-            computer.call("device", *command,
-                          refused="this device's agent does not support access shapes; update it with 'wendy device update'")
-        require(key.read_bytes() == before, "legacy compatibility refusal changed the local identity")
-        print("Legacy Agent read-only info succeeds; public access/key commands retain actionable unsupported-shape refusals", flush=True)
-    finally:
-        records = []
-        if process is not None:
-            if process.poll() is None:
-                process.terminate()
-            try:
-                status = process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                forced = True
-                process.kill()
-                status = process.wait(timeout=5)
-            records.append({"participant":"legacy pre-feature Agent (uninstrumented)", "pid":process.pid,
-                            "binarySHA256":digest,"exit":status,"forcedCleanup":forced,"reaped":True,
-                            "coverageRequested":False,"nativeCounters":[]})
-        for stream in streams:
-            stream.close()
-        (receipt_root / "auth-modes-legacy-agent-processes.json").write_text(json.dumps(records,indent=2)+"\n")
-        require(records and not forced and records[0]["exit"] == 0, "legacy fixture did not finish normally")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--agent", type=Path)
@@ -1206,7 +1150,6 @@ if __name__ == "__main__":
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--namespace-fixture", type=Path)
     parser.add_argument("--offline-enrolled", action="store_true")
-    parser.add_argument("--legacy-fixture", type=Path)
     parser.add_argument("--sudo-fixture", type=Path)
     args = parser.parse_args()
     receipt_root = args.artifacts.resolve()
@@ -1227,10 +1170,6 @@ if __name__ == "__main__":
             try:
                 if args.sudo_fixture:
                     sudo_identity_journey(args.cli.resolve(), receipt_root, args.sudo_fixture)
-                elif args.legacy_fixture:
-                    require(args.agent is not None and os.environ.get("WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT") == "true",
-                            "legacy compatibility requires the explicitly disposable guest")
-                    legacy_journey(Path(directory), args.agent.resolve(), args.cli.resolve(), receipt_root, args.legacy_fixture)
                 else:
                     require(args.agent is not None, "provide the production Agent binary")
                     require(os.environ.get("WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT") == "true",
@@ -1267,11 +1206,8 @@ if __name__ == "__main__":
             namespace_cleanup(namespace, [record["pid"] for record in records])
         if agents:
             receipt.write_text(json.dumps(records, indent=2) + "\n")
-        legacy_receipt = receipt_root / "auth-modes-legacy-agent-processes.json"
-        legacy_records = json.loads(legacy_receipt.read_text()) if legacy_receipt.exists() else []
-        legacy_reaped = (not args.legacy_fixture or bool(legacy_records)) and all(r["reaped"] for r in legacy_records)
-        cleanup = {"LegacyAgentProcessCount": len(legacy_records), "temporaryRootRemoved": directory is not None and not Path(directory).exists(),
-                   "allAgentsReaped": legacy_reaped and all(created.process is None for created in agents),
+        cleanup = {"temporaryRootRemoved": directory is not None and not Path(directory).exists(),
+                   "allAgentsReaped": all(created.process is None for created in agents),
                    "AgentProcessCount": len(records)}
         (receipt_root / "auth-modes-agent-cleanup.json").write_text(json.dumps(cleanup, indent=2) + "\n")
         print(json.dumps({"cleanup": cleanup}), flush=True)

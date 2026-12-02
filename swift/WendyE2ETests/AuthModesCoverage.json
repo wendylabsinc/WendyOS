@@ -552,10 +552,6 @@
           "name": "A20 observes private LAN discovery local socket status and the real remote contact PID"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "A20 legacy Agent info remains usable while access shape commands explain compatibility"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLegacyTests.swift",
           "name": "A20 owned legacy Agent gives info and actionable unsupported shape guidance"
         }
@@ -901,6 +897,7 @@
     "privateCommands": "Auth uses explicit privateCommand, key-material guards before assertions, and supported owned-process hard deadlines; no raw Agent stdio or CLI argv logging.",
     "registryTiers": "WENDY_E2E_AUTH_MODES_REGISTRY=true enables native setup: a missing/invalid descriptor fails, while unsupported platforms remain skipped. Deploy-only performs two stopped versions plus a separate stopped keyless app, with no app starts or network entitlement. APP_LIFECYCLE=true additionally checks viewer refusals, distinct running HTTP instances, operator attach, forced-chunk marker execution and foreground stdin/HTTP/quit. Both tiers independently verify exact image bytes/executable mode/digests, unchanged roles/control image, exact loopback registry socket ownership before Closed and keyless delivery, and owned-resource cleanup. Only lifecycle requires writable private /var/lib/wendy and /run/containerd/fifo.",
     "historicalRegistryConflict": "The retired Python registry_journey ended with owner device access open --yes, Open reporting and absent trusted state. That assertion remains in historical Git/lane evidence and conflicts with the revised wipe requirement; it is not exercised or relabelled as a native pass. Native cleanup disposes its private Closed Agent and state.",
-    "ordinaryPublicExchange": "The A01 Swift-to-Go wrapper is retired after real whole-public-output file/stdin qualification, including human receipts and independent JSON state. The remaining Go terminal-decline caller still covers its additional valid starting states; native Close/No and Close/Yes do not replace those other assertions. Raw-terminal EOF remains explicitly unproved."
+    "ordinaryPublicExchange": "The A01 Swift-to-Go wrapper is retired after real whole-public-output file/stdin qualification, including human receipts and independent JSON state. The remaining Go terminal-decline caller still covers its additional valid starting states; native Close/No and Close/Yes do not replace those other assertions. Raw-terminal EOF remains explicitly unproved.",
+    "legacy": "The read-only legacy Python route/delegate is retired after real native qualification. Legacy fixture selection remains explicit; requested missing/invalid setup fails, unsupported platforms skip. The separately identified old Agent is uninstrumented; its info and unsupported-command proof does not credit current-Agent counters."
   }
 }

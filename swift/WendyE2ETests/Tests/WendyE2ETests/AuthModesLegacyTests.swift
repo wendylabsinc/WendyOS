@@ -4,8 +4,7 @@ import WendyE2ETesting
 
 private let authModesOwnedLegacyEnabled: Bool = {
     #if os(Linux)
-        ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"] == "true"
-            && ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_LEGACY_FIXTURE"] != nil
+        ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_LEGACY_FIXTURE"] != nil
             && WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal
     #else
         false
@@ -27,6 +26,11 @@ struct AuthModesLegacyTests {
         async throws
     {
         #if os(Linux)
+            try #require(
+                ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"]
+                    == "true",
+                "Opted-in legacy compatibility requires an explicitly disposable guest"
+            )
             struct Fixture: Decodable {
                 let disposable: Bool
                 let binary: String
