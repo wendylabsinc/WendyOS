@@ -9,9 +9,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/rpcauth"
 	"go.uber.org/zap"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // Policy is immutable after construction. Audit is the staged rollout default;
@@ -49,10 +48,20 @@ func FromTLS(cfg *tls.Config, logger *zap.Logger) (*Policy, error) {
 	return p, nil
 }
 
+// CheckRPC checks a gRPC call: the discovery set needs only an operator of
+// the device tenant, every other method the permission of the enrolled table.
+func (p *Policy) CheckRPC(leaf *x509.Certificate, method string) error {
+	return p.check(leaf, RPCPermission(method), method, Discovery(method))
+}
+
 // Check accepts a verified leaf. Metadata and response entitlement lists are
 // never consulted. The extension itself is the offline authorization evidence.
 func (p *Policy) Check(leaf *x509.Certificate, permission, operation string) error {
-	err := p.Decide(leaf, permission)
+	return p.check(leaf, permission, operation, false)
+}
+
+func (p *Policy) check(leaf *x509.Certificate, permission, operation string, identityOnly bool) error {
+	err := p.decide(leaf, permission, identityOnly)
 	if err == nil {
 		return nil
 	}
@@ -70,39 +79,59 @@ func (p *Policy) Check(leaf *x509.Certificate, permission, operation string) err
 }
 
 func (p *Policy) Decide(leaf *x509.Certificate, permission string) error {
-	deny := func(reason string) error { return status.Error(codes.PermissionDenied, reason) }
+	return p.decide(leaf, permission, false)
+}
+
+// Expired is the refusal for a call or stream that outlived its certificate.
+func Expired(permission string) error {
+	return rpcauth.Entitlement(rpcauth.EntitlementExpired, permission, "Your access ended when the certificate expired. Run the command again.")
+}
+
+func required(permission string) error {
+	return rpcauth.Entitlement(rpcauth.EntitlementRequired, permission, fmt.Sprintf("This device needs an entitled certificate for %s. Update the Wendy CLI and run the command again.", permission))
+}
+
+func denied(permission string) error {
+	return rpcauth.Entitlement(rpcauth.EntitlementDenied, permission, fmt.Sprintf("Your certificate does not grant %s on this device. Ask an organization Owner or Admin to give you a device role that includes it (Console → Access → Grant access).", permission))
+}
+
+// decide expects a leaf the TLS handshake verified. That handshake checked
+// NotBefore under the device's clock floor; checking it again with the bare
+// clock would refuse what TLS admitted on a device whose clock is behind, so
+// only NotAfter is checked here, on the same base clock as TLS.
+func (p *Policy) decide(leaf *x509.Certificate, permission string, identityOnly bool) error {
 	if leaf == nil {
-		return deny("operator certificate required")
+		return required(permission)
 	}
 	id, found, err := certs.IdentityFromCert(leaf)
 	if err != nil || !found || id.EntityType != certs.EntityUser || !p.Scope.Known() || !id.Scope().Matches(p.Scope) {
-		return deny("operator must belong to the device tenant")
+		return rpcauth.Denied("operator must belong to the device tenant")
 	}
 	now := time.Now()
 	if p.Now != nil {
 		now = p.Now()
 	}
-	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-		return deny("operator certificate is outside its validity window")
+	if !now.Before(leaf.NotAfter) {
+		return Expired(permission)
+	}
+	if identityOnly {
+		return nil
+	}
+	if permission == Denied {
+		return rpcauth.Entitlement(rpcauth.EntitlementDenied, permission, "This operation is not available on an enrolled device.")
 	}
 	claims, present, err := Parse(leaf)
 	if err != nil {
-		return deny("malformed operator entitlements")
-	}
-	if permission == "" {
-		return deny("operation has no approved operator permission")
-	}
-	if !present && permission == "device:read" {
-		return nil
+		return denied(permission)
 	}
 	if !present {
-		return deny("operation requires a short-lived entitled operator certificate")
+		return required(permission)
 	}
 	if leaf.NotAfter.Sub(leaf.NotBefore) > 15*time.Minute {
-		return deny("entitled certificate lifetime exceeds 15 minutes")
+		return denied(permission)
 	}
 	if !Allows(claims, permission, p.DeviceUUID) {
-		return deny("certificate does not grant this permission for this device")
+		return denied(permission)
 	}
 	return nil
 }

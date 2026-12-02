@@ -33,7 +33,7 @@ func checkOperatorRPC(ctx context.Context, p *operatorpermission.Policy, method 
 			return nil, nil
 		}
 	}
-	if err := p.Check(leaf, operatorpermission.RPCPermission(method), method); err != nil {
+	if err := p.CheckRPC(leaf, method); err != nil {
 		return leaf, err
 	}
 	for _, command := range metadata.ValueFromIncomingContext(ctx, appconfig.PostStartAgentHookMetadataKey) {

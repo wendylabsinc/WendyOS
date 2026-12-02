@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 var OID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 65441, 1}
@@ -83,6 +85,11 @@ func ParseClaim(s string) (Claim, error) {
 	default:
 		kind, value, ok := strings.Cut(c.Target, ":")
 		if !ok || value == "" || strings.Contains(value, "*") || (kind != "device" && kind != "site" && kind != "tag") {
+			return bad()
+		}
+		// Cloud writes the canonical lower-case UUID; any other spelling is
+		// refused, never normalised.
+		if parsed, err := uuid.Parse(value); kind == "device" && (err != nil || parsed.String() != value) {
 			return bad()
 		}
 	}

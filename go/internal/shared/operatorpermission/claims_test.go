@@ -6,10 +6,15 @@ import (
 	"encoding/asn1"
 	"maps"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/rpcauth"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const tenant = "11111111-1111-4111-8111-111111111111"
@@ -39,7 +44,9 @@ func TestPolicy(t *testing.T) {
 		perm   string
 		ok     bool
 	}{
-		{"identity read", nil, "device:read", true},
+		{"sign-in read", nil, "device:read", false},
+		{"org-wide allow", []string{"entitlement:device:shell:allow"}, "device:shell", true},
+		{"non-canonical deny", []string{"entitlement:device:*:allow", "entitlement:device:shell:device:" + strings.ReplaceAll(device, "-", "") + ":deny"}, "device:shell", false},
 		{"identity shell", nil, "device:shell", false},
 		{"identity logs", nil, "device:logs", false},
 		{"empty extension", []string{}, "device:read", false},
@@ -62,7 +69,7 @@ func TestPolicy(t *testing.T) {
 			}
 		})
 	}
-	for _, change := range []string{"tenant", "device", "expired", "future", "lifetime"} {
+	for _, change := range []string{"tenant", "device", "expired", "lifetime"} {
 		t.Run(change, func(t *testing.T) {
 			leaf := testLeaf(t, "entitlement:device:shell:allow")
 			switch change {
@@ -72,8 +79,6 @@ func TestPolicy(t *testing.T) {
 				leaf.URIs[0].Path = "/tenant/" + tenant + "/device/" + device
 			case "expired":
 				leaf.NotAfter = time.Now().Add(-time.Second)
-			case "future":
-				leaf.NotBefore = time.Now().Add(time.Minute)
 			case "lifetime":
 				leaf.NotBefore = time.Now().Add(-time.Hour)
 			}
@@ -81,6 +86,51 @@ func TestPolicy(t *testing.T) {
 				t.Fatal("accepted invalid identity or lifetime")
 			}
 		})
+	}
+}
+
+// A device whose clock is behind admits a fresh certificate at the TLS
+// handshake (clock floor); the policy must not refuse what TLS admitted.
+func TestPolicyClockBehind(t *testing.T) {
+	p := Policy{Enforce: true, Scope: certs.Scope{TenantUUID: tenant}, DeviceUUID: device, Now: func() time.Time { return time.Now().Add(-time.Hour) }}
+	leaf := testLeaf(t, "entitlement:device:shell:allow")
+	if err := p.Decide(leaf, DeviceShell); err != nil {
+		t.Fatalf("refused a certificate TLS admitted: %v", err)
+	}
+}
+
+// A sign-in certificate reaches the discovery set and nothing else.
+func TestDiscoverySet(t *testing.T) {
+	p := Policy{Enforce: true, Scope: certs.Scope{TenantUUID: tenant}, DeviceUUID: device}
+	signIn := testLeaf(t)
+	if err := p.CheckRPC(signIn, "/wendy.agent.services.v1.WendyAgentService/GetAgentVersion"); err != nil {
+		t.Fatalf("discovery refused: %v", err)
+	}
+	if err := p.CheckRPC(signIn, "/wendy.agent.services.v2.WendyContainerService/ListContainers"); err == nil {
+		t.Fatal("sign-in certificate read containers")
+	}
+}
+
+func TestRefusalReasons(t *testing.T) {
+	p := Policy{Enforce: true, Scope: certs.Scope{TenantUUID: tenant}, DeviceUUID: device}
+	expired := testLeaf(t, "entitlement:device:shell:allow")
+	expired.NotAfter = time.Now().Add(-time.Second)
+	for _, tc := range []struct {
+		leaf            *x509.Certificate
+		reason, message string
+	}{
+		{testLeaf(t), rpcauth.EntitlementRequired, "This device needs an entitled certificate for device:shell. Update the Wendy CLI and run the command again."},
+		{testLeaf(t, "entitlement:device:logs:allow"), rpcauth.EntitlementDenied, "Your certificate does not grant device:shell on this device. Ask an organization Owner or Admin to give you a device role that includes it (Console → Access → Grant access)."},
+		{expired, rpcauth.EntitlementExpired, "Your access ended when the certificate expired. Run the command again."},
+	} {
+		st := status.Convert(p.Decide(tc.leaf, DeviceShell))
+		var info *errdetails.ErrorInfo
+		for _, d := range st.Details() {
+			info, _ = d.(*errdetails.ErrorInfo)
+		}
+		if st.Code() != codes.PermissionDenied || st.Message() != tc.message || info == nil || info.Reason != tc.reason || info.Metadata[rpcauth.PermissionMetadata] != DeviceShell {
+			t.Errorf("refusal = %v %q %v, want %s %q", st.Code(), st.Message(), info, tc.reason, tc.message)
+		}
 	}
 }
 

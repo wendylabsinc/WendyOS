@@ -21,7 +21,7 @@ func TestRegistryOperatorPolicy(t *testing.T) {
 		name, method, principal, claim string
 		want                           int
 	}{
-		{"identity read", "GET", "operator/alice", "", 200},
+		{"sign-in read", "GET", "operator/alice", "", 403},
 		{"identity upload", "POST", "operator/alice", "", 403},
 		{"operator upload", "POST", "operator/alice", "entitlement:deployment:create:device:" + device + ":allow", 200},
 		{"wrong device", "PATCH", "operator/alice", "entitlement:deployment:create:device:other:allow", 403},
