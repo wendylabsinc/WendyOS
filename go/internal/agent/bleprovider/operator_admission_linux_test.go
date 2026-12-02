@@ -158,7 +158,7 @@ func TestBLEOperatorAdmissionAlongsideFullRouterCapacity(t *testing.T) {
 					}
 					r.acceptLink(ctx, raw)
 				}()
-				client, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp4", listener.Addr().String(), &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}, RootCAs: roots, ServerName: "unused", InsecureSkipVerify: true, NextProtos: []string{meshoperatorlink.RouterALPN}, CurvePreferences: []tls.CurveID{tls.X25519}, VerifyConnection: func(state tls.ConnectionState) error {
+				client, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp4", listener.Addr().String(), &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}, RootCAs: roots, ServerName: "unused", InsecureSkipVerify: true, NextProtos: []string{meshoperatorlink.RouterALPN}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, VerifyConnection: func(state tls.ConnectionState) error {
 					chain := make([][]byte, len(state.PeerCertificates))
 					for i, certificate := range state.PeerCertificates {
 						chain[i] = certificate.Raw

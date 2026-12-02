@@ -96,7 +96,7 @@ func TestAcceptLoopHonorsConfiguredPeerCapacity(t *testing.T) {
 		}
 		client := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 			Certificates: []tls.Certificate{certificates[i]}, InsecureSkipVerify: true, // Fixture server; production trust is exercised separately.
-			NextProtos: []string{ALPN}, CurvePreferences: []tls.CurveID{tls.X25519}})
+			NextProtos: []string{ALPN}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}})
 		if err := client.HandshakeContext(ctx); err != nil {
 			t.Fatalf("configured peer %d of %d could not authenticate: %v", i+1, target, err)
 		}

@@ -151,7 +151,7 @@ func TestBLEIncomingDemandHoldProtectsNormalLeafRetry(t *testing.T) {
 				if err := unix.Connect(clientFD, address); err != nil {
 					return err
 				}
-				client := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificates[index]}, InsecureSkipVerify: true, NextProtos: []string{ALPN}, CurvePreferences: []tls.CurveID{tls.X25519}})
+				client := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificates[index]}, InsecureSkipVerify: true, NextProtos: []string{ALPN}, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}})
 				attempt, stop := context.WithTimeout(ctx, budget)
 				defer stop()
 				return client.HandshakeContext(attempt)

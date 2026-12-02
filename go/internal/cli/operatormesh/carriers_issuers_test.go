@@ -160,6 +160,7 @@ func TestAutomaticRouterWithCachedForeignIssuers(t *testing.T) {
 					return err
 				}}
 				if tc.classicalOffline {
+					cfg.CurvePreferences = []tls.CurveID{tls.X25519}
 					presentation := serverCredentials.Certificate
 					presentation.Certificate = presentation.Certificate[:1]
 					cfg.Certificates = []tls.Certificate{presentation}

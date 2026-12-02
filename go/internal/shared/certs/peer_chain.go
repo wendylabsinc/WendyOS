@@ -79,6 +79,17 @@ var ErrSignatureCheckLimit = errors.New("signature check limit reached while ver
 // VerifyPeerCertificateChainWindow additionally returns the latest NotBefore
 // on the exact successful path, for signed claim validity-window checks.
 func VerifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x509.Certificate, usage x509.ExtKeyUsage, now, leafNow time.Time) (CertificateWindow, error) {
+	return verifyPeerCertificateChainWindow(leaf, peers, roots, usage, now, leafNow, nil)
+}
+
+// VerifyPeerCertificateIssuer requires an eligible direct issuer on a path to
+// local trust. An unrelated certificate in the presentation cannot qualify.
+func VerifyPeerCertificateIssuer(leaf *x509.Certificate, peers, roots []*x509.Certificate, usage x509.ExtKeyUsage, now, leafNow time.Time, eligible func(*x509.Certificate) bool) error {
+	_, err := verifyPeerCertificateChainWindow(leaf, peers, roots, usage, now, leafNow, eligible)
+	return err
+}
+
+func verifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x509.Certificate, usage x509.ExtKeyUsage, now, leafNow time.Time, eligible func(*x509.Certificate) bool) (CertificateWindow, error) {
 	if len(peers) > 32 {
 		return CertificateWindow{}, fmt.Errorf("too many peer certificates")
 	}
@@ -100,7 +111,7 @@ func VerifyPeerCertificateChainWindow(leaf *x509.Certificate, peers, roots []*x5
 		defer delete(seen, string(child.Raw))
 		var lastErr error = &IssuerPathError{Err: fmt.Errorf("peer certificate issuer not found in trusted CA chain")}
 		for _, ca := range candidates {
-			if !bytes.Equal(ca.RawSubject, child.RawIssuer) {
+			if !bytes.Equal(ca.RawSubject, child.RawIssuer) || (depth == 0 && eligible != nil && !eligible(ca)) {
 				continue
 			}
 			if err := checkPeerCA(ca, usage, now, depth); err != nil {
