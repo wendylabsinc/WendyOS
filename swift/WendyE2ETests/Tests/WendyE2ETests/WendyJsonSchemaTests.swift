@@ -65,6 +65,40 @@ struct `'wendy json schema'` {
     }
 
     /**
+     The `camera` entitlement definition describes the node settings an app
+     may state: `format`, `stamp`, `preset`, and `size`, next to `allowlist`.
+     Format, stamp, and preset list their accepted values, and size carries
+     the pattern editors check it against.
+     */
+    @Test
+    func `describes the camera node settings`() async throws {
+        try await self.scenario.run(authenticated: false) { cli, _ in
+            try await cli.sh("wendy json schema") { result in
+                #expect(result.status.isSuccess)
+                #expect(result.stderr == "")
+
+                let schema = try FirstAppFixture.object(result.stdout)
+                let definitions = try #require(schema["$defs"] as? [String: Any])
+                let entitlement = try #require(definitions["entitlement"] as? [String: Any])
+                let variants = try #require(entitlement["oneOf"] as? [[String: Any]])
+                let camera = try #require(
+                    variants.compactMap { $0["properties"] as? [String: [String: Any]] }
+                        .first { $0["type"]?["const"] as? String == "camera" }
+                )
+
+                #expect(camera["allowlist"] != nil)
+                #expect(camera["format"]?["enum"] as? [String] == ["pixels", "native", "h264"])
+                #expect(camera["stamp"]?["enum"] as? [String] == ["time", "frame"])
+                let presets = try #require(camera["preset"]?["enum"] as? [String])
+                #expect(presets.contains("ultrafast"))
+                #expect(presets.contains("medium"))
+                #expect(camera["size"]?["type"] as? String == "string")
+                #expect(camera["size"]?["pattern"] as? String != nil)
+            }
+        }
+    }
+
+    /**
      Produces the same schema outside a project and inside a project. The
      command does not read local `wendy.json`, config, auth, or device
      state.

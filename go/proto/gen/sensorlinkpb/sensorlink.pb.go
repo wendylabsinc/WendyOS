@@ -675,15 +675,30 @@ func (x *Unsubscribe) GetChannelId() []uint32 {
 }
 
 type SensorData struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ChannelId     uint32                 `protobuf:"varint,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
-	FrameSeq      uint32                 `protobuf:"varint,2,opt,name=frame_seq,json=frameSeq,proto3" json:"frame_seq,omitempty"` // wraps at 32 bits
-	ChunkSeq      uint32                 `protobuf:"varint,3,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
-	TsUs          uint64                 `protobuf:"varint,4,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"`
-	Flags         uint32                 `protobuf:"varint,5,opt,name=flags,proto3" json:"flags,omitempty"` // bit0 = keyframe, bit1 = last chunk in frame
-	Payload       []byte                 `protobuf:"bytes,6,opt,name=payload,proto3" json:"payload,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ChannelId uint32                 `protobuf:"varint,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	FrameSeq  uint32                 `protobuf:"varint,2,opt,name=frame_seq,json=frameSeq,proto3" json:"frame_seq,omitempty"` // wraps at 32 bits
+	ChunkSeq  uint32                 `protobuf:"varint,3,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
+	// When the first sample in the frame was taken, in microseconds on the
+	// source's own clock. That clock need not be wall time: a Wendy Lite counts
+	// from its boot. A source that does not stamp its frames leaves this zero.
+	// A forwarding agent passes it through unchanged.
+	TsUs    uint64 `protobuf:"varint,4,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"`
+	Flags   uint32 `protobuf:"varint,5,opt,name=flags,proto3" json:"flags,omitempty"` // bit0 = keyframe, bit1 = last chunk in frame
+	Payload []byte `protobuf:"bytes,6,opt,name=payload,proto3" json:"payload,omitempty"`
+	// How far ts_us may be from the instant that sample was really taken, in
+	// microseconds on the same clock: the sample was taken no earlier than
+	// ts_us - ts_uncertainty_us and no later than ts_us + ts_uncertainty_us.
+	// The source that took the sample measures it, for example as half the time
+	// the read took. It says nothing about how the source's clock relates to any
+	// other clock; a receiver that places the sample on its own clock adds the
+	// uncertainty of doing so. Absent means the source makes no claim, which is
+	// not the same as zero. Receivers read it from the first chunk of a frame,
+	// as they do ts_us. A forwarding agent passes it through unchanged and never
+	// adds one of its own.
+	TsUncertaintyUs *uint32 `protobuf:"varint,7,opt,name=ts_uncertainty_us,json=tsUncertaintyUs,proto3,oneof" json:"ts_uncertainty_us,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SensorData) Reset() {
@@ -758,9 +773,31 @@ func (x *SensorData) GetPayload() []byte {
 	return nil
 }
 
+func (x *SensorData) GetTsUncertaintyUs() uint32 {
+	if x != nil && x.TsUncertaintyUs != nil {
+		return *x.TsUncertaintyUs
+	}
+	return 0
+}
+
+// A keep-alive, and the way one end relates the other's clock to its own.
+// SensorData.ts_us is on the source's clock, and arrival time alone is late by
+// however long the frame travelled. A ping and its reply bracket that time.
+//
+// A peer that gets a Ping without rx_us sends it back with ts_us unchanged and
+// rx_us and tx_us set. It never answers one that has rx_us, and an older peer
+// answers nothing. The sender of the ping notes on its own clock when it sent
+// (s) and when the reply arrived (r). The replier's clock is then ahead of its
+// own by ((rx_us - s) + (tx_us - r)) / 2, known to within
+// ((r - s) - (tx_us - rx_us)) / 2. A ping is between the two ends of one
+// connection; a forwarding agent does not relay it.
 type Ping struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TsUs          uint64                 `protobuf:"varint,1,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	TsUs  uint64                 `protobuf:"varint,1,opt,name=ts_us,json=tsUs,proto3" json:"ts_us,omitempty"` // the sender's choice, usually its send time; a reply returns it
+	// Set only on a reply: the replier's clock, the one its ts_us in SensorData
+	// is on, in microseconds.
+	RxUs          *uint64 `protobuf:"varint,2,opt,name=rx_us,json=rxUs,proto3,oneof" json:"rx_us,omitempty"` // when the ping arrived
+	TxUs          *uint64 `protobuf:"varint,3,opt,name=tx_us,json=txUs,proto3,oneof" json:"tx_us,omitempty"` // when the reply was sent
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -798,6 +835,20 @@ func (*Ping) Descriptor() ([]byte, []int) {
 func (x *Ping) GetTsUs() uint64 {
 	if x != nil {
 		return x.TsUs
+	}
+	return 0
+}
+
+func (x *Ping) GetRxUs() uint64 {
+	if x != nil && x.RxUs != nil {
+		return *x.RxUs
+	}
+	return 0
+}
+
+func (x *Ping) GetTxUs() uint64 {
+	if x != nil && x.TxUs != nil {
+		return *x.TxUs
 	}
 	return 0
 }
@@ -968,7 +1019,7 @@ const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"channel_id\x18\x01 \x03(\rR\tchannelId\",\n" +
 	"\vUnsubscribe\x12\x1d\n" +
 	"\n" +
-	"channel_id\x18\x01 \x03(\rR\tchannelId\"\xaa\x01\n" +
+	"channel_id\x18\x01 \x03(\rR\tchannelId\"\xf1\x01\n" +
 	"\n" +
 	"SensorData\x12\x1d\n" +
 	"\n" +
@@ -977,9 +1028,15 @@ const file_wendylite_v1_sensorlink_proto_rawDesc = "" +
 	"\tchunk_seq\x18\x03 \x01(\rR\bchunkSeq\x12\x13\n" +
 	"\x05ts_us\x18\x04 \x01(\x04R\x04tsUs\x12\x14\n" +
 	"\x05flags\x18\x05 \x01(\rR\x05flags\x12\x18\n" +
-	"\apayload\x18\x06 \x01(\fR\apayload\"\x1b\n" +
+	"\apayload\x18\x06 \x01(\fR\apayload\x12/\n" +
+	"\x11ts_uncertainty_us\x18\a \x01(\rH\x00R\x0ftsUncertaintyUs\x88\x01\x01B\x14\n" +
+	"\x12_ts_uncertainty_us\"c\n" +
 	"\x04Ping\x12\x13\n" +
-	"\x05ts_us\x18\x01 \x01(\x04R\x04tsUs\"\xe0\x01\n" +
+	"\x05ts_us\x18\x01 \x01(\x04R\x04tsUs\x12\x18\n" +
+	"\x05rx_us\x18\x02 \x01(\x04H\x00R\x04rxUs\x88\x01\x01\x12\x18\n" +
+	"\x05tx_us\x18\x03 \x01(\x04H\x01R\x04txUs\x88\x01\x01B\b\n" +
+	"\x06_rx_usB\b\n" +
+	"\x06_tx_us\"\xe0\x01\n" +
 	"\bEnvelope\x12:\n" +
 	"\bmanifest\x18\x01 \x01(\v2\x1c.wendylite.v1.SensorManifestH\x00R\bmanifest\x127\n" +
 	"\tsubscribe\x18\x02 \x01(\v2\x17.wendylite.v1.SubscribeH\x00R\tsubscribe\x12.\n" +
@@ -1046,6 +1103,8 @@ func file_wendylite_v1_sensorlink_proto_init() {
 		(*SensorDescriptor_Audio)(nil),
 		(*SensorDescriptor_Sensor)(nil),
 	}
+	file_wendylite_v1_sensorlink_proto_msgTypes[9].OneofWrappers = []any{}
+	file_wendylite_v1_sensorlink_proto_msgTypes[10].OneofWrappers = []any{}
 	file_wendylite_v1_sensorlink_proto_msgTypes[11].OneofWrappers = []any{
 		(*Envelope_Manifest)(nil),
 		(*Envelope_Subscribe)(nil),
