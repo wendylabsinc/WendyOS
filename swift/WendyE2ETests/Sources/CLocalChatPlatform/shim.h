@@ -26,6 +26,9 @@ static inline int local_chat_cell_width(uint32_t scalar) {
 #include <sys/syscall.h>
 #include <unistd.h>
 
+int local_chat_holder_prepare(void);
+int local_chat_holder_stopping(void);
+
 static inline int local_chat_prctl(int operation, unsigned long value) {
     return prctl(operation, value, 0, 0, 0);
 }
@@ -41,6 +44,7 @@ static inline int local_chat_limit(int resource, unsigned long soft, unsigned lo
 }
 enum {
     LOCAL_CHAT_RLIMIT_CORE = RLIMIT_CORE,
-    LOCAL_CHAT_RLIMIT_NOFILE = RLIMIT_NOFILE
+    LOCAL_CHAT_RLIMIT_NOFILE = RLIMIT_NOFILE,
+    LOCAL_CHAT_RLIMIT_FSIZE = RLIMIT_FSIZE
 };
 #endif

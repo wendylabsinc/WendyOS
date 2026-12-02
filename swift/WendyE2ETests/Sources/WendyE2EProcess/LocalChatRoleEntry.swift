@@ -12,6 +12,7 @@ enum LocalChatRoleEntry {
     struct Request: Decodable {
         let role: String
         let root: String
+        let unit: String
         let prompt: String?
         let workspaceRead: Bool
         let interactive: Bool
@@ -21,6 +22,38 @@ enum LocalChatRoleEntry {
 
     static func require(_ value: @autoclosure () throws -> Bool, _ message: String) throws {
         guard try value() else { throw Failure(description: message) }
+    }
+
+    /// PID1 holds only the owned namespace and reaps orphans; it never drives a test.
+    static func hold(nonce: String) throws {
+        #if os(Linux)
+            try require(
+                getuid() == 0 && getpid() == 1
+                    && UUID(uuidString: nonce)?.uuidString.lowercased() == nonce
+                    && ProcessInfo.processInfo.environment["LOCAL_CHAT_OWNER"] == nonce,
+                "Invalid chat namespace holder"
+            )
+            try require(
+                local_chat_holder_prepare() == 0,
+                "Could not install holder termination handlers"
+            )
+            while local_chat_holder_stopping() == 0 {
+                var status: Int32 = 0
+                while true {
+                    let pid = waitpid(-1, &status, WNOHANG)
+                    if pid > 0 { continue }
+                    if pid < 0 && errno == EINTR { continue }
+                    try require(
+                        pid == 0 || errno == ECHILD,
+                        "Namespace holder could not reap an orphan"
+                    )
+                    break
+                }
+                usleep(20_000)
+            }
+        #else
+            throw Failure(description: "Chat namespace holder requires Linux")
+        #endif
     }
 
     static func run(requestPath: String) throws -> Never {
@@ -39,7 +72,10 @@ enum LocalChatRoleEntry {
                 "Role request must be private, owned and unlinked"
             )
             let request = try JSONDecoder().decode(Request.self, from: Data(contentsOf: requestURL))
-            try require(["server", "client"].contains(request.role), "Unknown chat role")
+            try require(
+                ["server", "client", "capture"].contains(request.role),
+                "Unknown chat role"
+            )
             let root = URL(fileURLWithPath: request.root)
             try require(
                 root.path == root.resolvingSymlinksInPath().path
@@ -48,6 +84,70 @@ enum LocalChatRoleEntry {
                 "Unexpected role root"
             )
             try require(getuid() == 0 && getpid() == 1, "Role entry requires fresh root PID1")
+            let state = root.deletingLastPathComponent().deletingLastPathComponent()
+            let nonce = String(state.lastPathComponent.dropFirst("local-chat-".count))
+            try require(
+                state.lastPathComponent.hasPrefix("local-chat-")
+                    && UUID(uuidString: nonce)?.uuidString.lowercased() == nonce
+                    && request.unit == "wendy-local-chat-" + nonce + ".service",
+                "Wrong role unit binding"
+            )
+            let group = "/sys/fs/cgroup/system.slice/" + request.unit
+            try require(
+                try read(group + "/cpu.max").trimmingCharacters(in: .whitespacesAndNewlines)
+                    == "400000 100000"
+                    && read(group + "/memory.max").trimmingCharacters(in: .whitespacesAndNewlines)
+                        == "8589934592"
+                    && read(group + "/memory.swap.max").trimmingCharacters(
+                        in: .whitespacesAndNewlines
+                    ) == "0"
+                    && read(group + "/pids.max").trimmingCharacters(in: .whitespacesAndNewlines)
+                        == "256",
+                "Role cgroup resource bounds differ"
+            )
+            let membership = open(group + "/cgroup.procs", O_WRONLY | O_CLOEXEC | O_NOFOLLOW)
+            try require(membership >= 0, "Could not join owned role cgroup")
+            do { try writeAll(membership, Array("0\n".utf8)) } catch {
+                close(membership)
+                throw error
+            }
+            try require(close(membership) == 0, "Could not close role membership descriptor")
+            try require(
+                try read("/proc/self/cgroup").trimmingCharacters(in: .whitespacesAndNewlines)
+                    == "0::/system.slice/" + request.unit,
+                "Role failed to enter its owned resource boundary"
+            )
+            try require(
+                local_chat_limit(Int32(LOCAL_CHAT_RLIMIT_FSIZE), 64 << 20, 64 << 20) == 0,
+                "Could not bound role output files"
+            )
+            if request.role == "capture" {
+                try require(
+                    request.prompt == nil && !request.interactive && !request.workspaceRead
+                        && request.serviceArguments == nil && request.token == nil,
+                    "Unexpected capture parameters"
+                )
+                guard
+                    let tcpdump = ["/usr/bin/tcpdump", "/usr/sbin/tcpdump"].first(where: {
+                        access($0, X_OK) == 0
+                    })
+                else {
+                    throw Failure(description: "The qualified tcpdump executable is missing")
+                }
+                let arguments = [
+                    tcpdump, "--immediate-mode", "-i", "lo", "-s", "0", "-U", "-nn", "-Z", "root",
+                    "-w", state.appendingPathComponent("loopback.pcap").path, "tcp port 11434",
+                ]
+                try FileManager.default.removeItem(at: requestURL)
+                try require(
+                    dup2(STDOUT_FILENO, STDERR_FILENO) == STDERR_FILENO,
+                    "Could not join capture log streams"
+                )
+                try exec(
+                    arguments,
+                    environment: ["PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"]
+                )
+            }
             let uid: uid_t = request.role == "server" ? 45191 : 45192
             let maximumCapability = Int(
                 try String(contentsOfFile: "/proc/sys/kernel/cap_last_cap", encoding: .utf8)
@@ -308,6 +408,12 @@ enum LocalChatRoleEntry {
                 }
                 try require(close(fd) == 0, "Could not close completion config")
             }
+            if request.role == "server" || request.serviceArguments?.first == "serve" {
+                try require(
+                    dup2(STDOUT_FILENO, STDERR_FILENO) == STDERR_FILENO,
+                    "Could not join server log streams"
+                )
+            }
             try writeAll(
                 2,
                 Array(
@@ -327,6 +433,20 @@ enum LocalChatRoleEntry {
     }
 
     #if os(Linux)
+        static func exec(_ arguments: [String], environment: [String: String]) throws -> Never {
+            let argv = arguments.map { strdup($0) } + [nil]
+            let env =
+                environment.sorted(by: { $0.key < $1.key }).map { strdup($0.key + "=" + $0.value) }
+                + [nil]
+            defer { for pointer in argv + env { free(pointer) } }
+            let result = argv.withUnsafeBufferPointer { args in
+                env.withUnsafeBufferPointer { values in
+                    execve(arguments[0], args.baseAddress!, values.baseAddress!)
+                }
+            }
+            throw Failure(description: "Role exec failed (\(result), errno \(errno))")
+        }
+
         static func mountFilesystem(
             source: String?,
             target: String,
@@ -334,9 +454,9 @@ enum LocalChatRoleEntry {
             flags: UInt,
             data: String?
         ) throws {
-            let source = source.map(strdup)
-            let type = type.map(strdup)
-            let data = data.map(strdup)
+            let source = source.flatMap { strdup($0) }
+            let type = type.flatMap { strdup($0) }
+            let data = data.flatMap { strdup($0) }
             defer {
                 free(source)
                 free(type)

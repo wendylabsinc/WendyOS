@@ -23,7 +23,11 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system", from: "1.6.0"),
     ],
     targets: [
-        .systemLibrary(name: "CLocalChatPlatform", path: "Sources/CLocalChatPlatform"),
+        .target(
+            name: "CLocalChatPlatform",
+            path: "Sources/CLocalChatPlatform",
+            publicHeadersPath: "."
+        ),
         .target(
             name: "WendyE2ETesting",
             dependencies: [
@@ -39,6 +43,7 @@ let package = Package(
             name: "WendyE2EProcess",
             dependencies: [
                 "WendyE2ETesting",
+                .target(name: "CLocalChatPlatform", condition: .when(platforms: [.linux, .macOS])),
                 .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
             ],
             swiftSettings: swiftSettings
@@ -67,7 +72,10 @@ let package = Package(
         ),
         .testTarget(
             name: "WendyE2ETests",
-            dependencies: ["WendyE2ETesting", "CLocalChatPlatform"],
+            dependencies: [
+                "WendyE2ETesting",
+                .target(name: "CLocalChatPlatform", condition: .when(platforms: [.linux, .macOS])),
+            ],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings
         ),
