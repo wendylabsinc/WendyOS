@@ -62,6 +62,7 @@ Renaming it does not change that identity.
 | `--device` | Address or selector of the device to enroll. Omit it to use normal device selection. |
 | `--name` | Device name. Defaults to the hostname when available. |
 | `--offline` | Use this computer's internet connection over WendyOS USB Ethernet and resume any enrollment staged during installation. |
+| `--offline-proxy-port` | Use a fixed TCP port with `--offline` so the host firewall can admit connections from the device on USB Ethernet. Defaults to a free port. |
 | `--cloud-grpc` | Select a saved sign-in by its Cloud endpoint. Use this for a self-hosted deployment. |
 | `--org` | Organization ID override for legacy enrollments only. Current sign-ins use their selected organization. |
 | `--acme-directory-url` | Custom certificate enrollment URL supplied by your administrator. Normally selected automatically. |

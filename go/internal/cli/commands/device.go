@@ -719,6 +719,7 @@ func newDeviceEnrollCmd() *cobra.Command {
 	var cloudGRPC string
 	var orgID int32
 	var acmeDirectoryURL string
+	var offline bool
 	var liteOptions liteEnrollmentOptions
 
 	cmd := &cobra.Command{
@@ -727,6 +728,9 @@ func newDeviceEnrollCmd() *cobra.Command {
 		Short:       "Enroll this device in Wendy Cloud",
 		Long:        "Add the selected device to your organization using your saved sign-in. Run 'wendy cloud login' first. For Wendy Lite, connect over USB and keep it connected while the board reboots and completes enrollment.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("offline-proxy-port") && !offline {
+				return fmt.Errorf("--offline-proxy-port requires --offline")
+			}
 			ctx := cmd.Context()
 
 			auth, err := resolveEnrollmentAuthEntry(cloudGRPC, orgID)
@@ -749,7 +753,8 @@ func newDeviceEnrollCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Device name")
-	cmd.Flags().Bool("offline", false, "Use this computer's internet connection to reach PKI over USB Ethernet")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Use this computer's internet connection to reach PKI over USB Ethernet")
+	cmd.Flags().Uint16("offline-proxy-port", 0, "USB enrollment proxy TCP port (0 picks a free port)")
 	cmd.Flags().StringVar(&acmeDirectoryURL, "acme-directory-url", "", "ACME directory URL override for custom PKI deployments (OIDC accounts only)")
 	cmd.Flags().Int32Var(&orgID, "org", 0, "Organization ID override for legacy enrollment; OIDC enrollment uses the session's tenant")
 	cmd.Flags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud API endpoint of the saved sign-in to use")

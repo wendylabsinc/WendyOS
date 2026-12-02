@@ -625,7 +625,7 @@ func TestOfflineEnrollmentRefusesOldAgentBeforeCloudReservation(t *testing.T) {
 	conn, endpoint := enrollmentServers(t, cloud, agent)
 	auth := oidcEnrollmentAuth(t)
 	auth.CloudGRPC = endpoint
-	ctx := context.WithValue(context.Background(), offlineEnrollmentKey{}, true)
+	ctx := context.WithValue(context.Background(), offlineEnrollmentKey{}, uint16(0))
 	_, _, err := runOIDCEnrollDeviceIdentity(ctx, conn, auth, "offline-device", 0, "")
 	if err == nil || !strings.Contains(err.Error(), "does not support --offline enrollment") {
 		t.Fatalf("old agent refusal = %v", err)

@@ -100,7 +100,7 @@ func (s *ProvisioningServiceV2) offlineEnrollmentPreflight(ctx context.Context) 
 		return err
 	}
 	headers := metadata.Pairs(enrollmentproxy.VersionHeader, enrollmentproxy.Version)
-	bake, err := s.readStagedACME(StagedACMEEnrollmentPath)
+	bake, err := s.readStagedACME(s.stagedACMEPath)
 	if err == nil {
 		headers.Set(enrollmentproxy.StagedDeviceHeader, bake.DeviceID)
 	} else if !errors.Is(err, os.ErrNotExist) {

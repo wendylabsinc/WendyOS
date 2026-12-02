@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
@@ -16,7 +17,7 @@ import (
 type offlineEnrollmentKey struct{}
 
 func offlineEnrollmentRequested(ctx context.Context) bool {
-	requested, _ := ctx.Value(offlineEnrollmentKey{}).(bool)
+	_, requested := ctx.Value(offlineEnrollmentKey{}).(uint16)
 	return requested
 }
 
@@ -51,14 +52,18 @@ func offlineEnrollmentStatus(ctx context.Context, agent agentpbv2.WendyProvision
 func prepareOfflineEnrollment(ctx context.Context, agent agentpbv2.WendyProvisioningServiceClient, observed peer.Peer, staged, directory string) (context.Context, error) {
 	local, _ := observed.LocalAddr.(*net.TCPAddr)
 	remote, _ := observed.Addr.(*net.TCPAddr)
-	port, err := cloudenroll.StartUSBProxy(ctx, local, remote, directory)
+	requestedPort, _ := ctx.Value(offlineEnrollmentKey{}).(uint16)
+	bind, err := cloudenroll.StartUSBProxy(ctx, local, remote, directory, requestedPort)
 	if err != nil {
 		return nil, err
 	}
+	port := strconv.Itoa(bind.Port)
 	_, current, err := offlineEnrollmentStatus(ctx, agent,
 		enrollmentproxy.PortHeader, port, enrollmentproxy.DirectoryHeader, directory)
 	if err != nil {
-		return nil, err
+		device := &net.IPAddr{IP: remote.IP, Zone: remote.Zone}
+		err = fmt.Errorf("USB proxy at %s for device %s: %w", bind, device, err)
+		return nil, withNextSteps(err, "If the host firewall blocks the USB connection, allow that device to reach the proxy over TCP. Set --offline-proxy-port to use a fixed port.")
 	}
 	if current != staged {
 		return nil, fmt.Errorf("staged enrollment changed while checking the USB proxy. Check the device's enrollment status")

@@ -17,14 +17,22 @@ import (
 type ProvisioningServiceV2 struct {
 	agentpbv2.UnimplementedWendyProvisioningServiceServer
 	v1                 *ProvisioningService
+	stagedACMEPath     string
 	stagedACMEFinished context.Context
 	finishStagedACME   context.CancelFunc
 }
 
 func NewProvisioningServiceV2(v1 *ProvisioningService) *ProvisioningServiceV2 {
+	return NewProvisioningServiceV2WithStagedACME(v1, StagedACMEEnrollmentPath)
+}
+
+// NewProvisioningServiceV2WithStagedACME uses the given installer handoff path.
+// The handoff can live on a different partition from the agent's state.
+func NewProvisioningServiceV2WithStagedACME(v1 *ProvisioningService, path string) *ProvisioningServiceV2 {
 	finished, finish := context.WithCancel(context.Background())
 	return &ProvisioningServiceV2{
 		v1:                 v1,
+		stagedACMEPath:     path,
 		stagedACMEFinished: finished, finishStagedACME: finish,
 	}
 }

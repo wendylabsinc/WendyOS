@@ -19,29 +19,30 @@ import (
 // StartUSBProxy limits the listener to the exact link-local address and peer
 // observed on the enrollment connection. It accepts CONNECT only to the
 // deployment's ACME and EST authorities and leaves TLS end to end.
-func StartUSBProxy(ctx context.Context, local, device *net.TCPAddr, directory string) (string, error) {
+func StartUSBProxy(ctx context.Context, local, device *net.TCPAddr, directory string, port uint16) (*net.TCPAddr, error) {
 	if local == nil || device == nil || !local.IP.IsLinkLocalUnicast() || !device.IP.IsLinkLocalUnicast() {
-		return "", fmt.Errorf("offline enrollment requires a link-local USB Ethernet connection")
+		return nil, fmt.Errorf("offline enrollment requires a link-local USB Ethernet connection")
 	}
 	ip, _ := netip.AddrFromSlice(device.IP)
 	allowed, err := proxyAuthorities(directory)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	bind, err := usbProxyBindAddress(local, device)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	bind.Port = int(port)
 	listener, err := net.ListenTCP("tcp", bind)
 	if err != nil {
-		return "", fmt.Errorf("starting the USB enrollment proxy: %w", err)
+		return nil, fmt.Errorf("starting the USB enrollment proxy on %s: %w", bind, err)
 	}
 	proxy := &enrollmentCONNECTProxy{
 		ctx: ctx, peer: ip.Unmap(), allowed: allowed, slots: make(chan struct{}, 8),
 		dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 	}
 	proxy.serve(listener)
-	return strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), nil
+	return listener.Addr().(*net.TCPAddr), nil
 }
 
 func usbProxyBindAddress(local, device *net.TCPAddr) (*net.TCPAddr, error) {

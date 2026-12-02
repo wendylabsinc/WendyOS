@@ -54,6 +54,10 @@ type Config struct {
 	// It is never written to the device's configuration.
 	HTTPClient *http.Client `json:"-"`
 
+	// BeforeAccountRegistration runs before sending a registration POST. Public
+	// directory and nonce requests can fail without invoking it.
+	BeforeAccountRegistration func(context.Context) error `json:"-"`
+
 	// DirectoryURL is the tenant's ACME directory,
 	// https://<host>/<tenant-uuid>/acme/directory. The tenant is a canonical
 	// lower-case UUID and rides inside this URL, so there is no tenant field.
@@ -255,8 +259,23 @@ func createDeviceOrder(ctx context.Context, cfg Config, keyPath string, hmacKey 
 		return nil, nil, err
 	}
 	client := &acme.Client{Key: key, DirectoryURL: cfg.DirectoryURL, HTTPClient: cfg.HTTPClient}
+	if cfg.BeforeAccountRegistration != nil {
+		base := cfg.HTTPClient
+		if base == nil {
+			base = http.DefaultClient
+		}
+		registration := *base
+		transport := registration.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		registration.Transport = accountRegistrationTransport{transport, cfg.BeforeAccountRegistration}
+		client.HTTPClient = &registration
+	}
 	account := &acme.Account{ExternalAccountBinding: &acme.ExternalAccountBinding{KID: cfg.EABKeyID, Key: hmacKey}}
-	if _, err := client.Register(ctx, account, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+	_, err = client.Register(ctx, account, acme.AcceptTOS)
+	client.HTTPClient = cfg.HTTPClient
+	if err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
 		return nil, nil, fmt.Errorf("registering ACME account: %w", err)
 	}
 	order, err := client.AuthorizeOrder(ctx, []acme.AuthzID{{Type: permanentIdentifier, Value: cfg.DeviceID}})
@@ -264,6 +283,23 @@ func createDeviceOrder(ctx context.Context, cfg Config, keyPath string, hmacKey 
 		return nil, nil, fmt.Errorf("creating ACME order for device %q: %w", cfg.DeviceID, err)
 	}
 	return client, order, nil
+}
+
+type accountRegistrationTransport struct {
+	base   http.RoundTripper
+	before func(context.Context) error
+}
+
+func (t accountRegistrationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost {
+		if err := t.before(req.Context()); err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
+	}
+	return t.base.RoundTrip(req)
 }
 
 // fetchPKICertificate implements PKI's documented GET certificate endpoint.

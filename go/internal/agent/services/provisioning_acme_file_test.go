@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/acmeenroll"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func bakedACMEFixture(t *testing.T) string {
@@ -112,6 +115,68 @@ func TestACMEFirstBootFailurePreservesMaterialAndBlocksRestartRetry(t *testing.T
 		if strings.Contains(entry.Message+string(data), acmeProvisionRequest().EabHmacKey) {
 			t.Fatal("upstream credential leaked to logs")
 		}
+	}
+}
+
+func TestStagedEnrollmentCancellationBeforeRegistrationAllowsRetry(t *testing.T) {
+	for _, phase := range []string{"issuer discovery", "ACME nonce"} {
+		t.Run(phase, func(t *testing.T) {
+			path := bakedACMEFixture(t)
+			dir := t.TempDir()
+			service := NewProvisioningServiceV2(NewProvisioningService(zap.NewNop(), dir))
+			bake, err := service.readStagedACME(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			oldFetch := fetchLiteIssuers
+			t.Cleanup(func() { fetchLiteIssuers = oldFetch })
+			if phase == "issuer discovery" {
+				fetchLiteIssuers = func(ctx context.Context, _ *url.URL, _ *http.Client) (string, error) {
+					cancel()
+					return "", ctx.Err()
+				}
+			} else {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method {
+					case http.MethodGet:
+						base := "http://" + r.Host
+						fmt.Fprintf(w, `{"newNonce":%q,"newAccount":%q,"newOrder":%q}`, base+"/nonce", base+"/account", base+"/order")
+					case http.MethodHead:
+						cancel()
+					default:
+						t.Errorf("unexpected ACME request %s %s", r.Method, r.URL.Path)
+						http.Error(w, "registration must not start", http.StatusBadRequest)
+					}
+				}))
+				defer server.Close()
+				reqURL, _ := url.Parse(bake.DirectoryURL)
+				bake.DirectoryURL = server.URL + reqURL.Path
+			}
+			if _, err := service.applyStagedACME(ctx, path, bake); status.Code(err) != codes.Canceled {
+				t.Fatalf("staged cancellation returned %v", err)
+			}
+			if _, err := os.Stat(service.stagedAttemptPath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("cancellation left an attempt marker: %v", err)
+			}
+			if err := service.stagedACMEFinished.Err(); err != nil {
+				t.Fatal("cancellation stopped the first-boot waiter")
+			}
+
+			restarted := NewProvisioningServiceV2(NewProvisioningService(zap.NewNop(), dir))
+			bake, err = restarted.readStagedACME(path)
+			if err != nil {
+				t.Fatalf("credential is unavailable after restart: %v", err)
+			}
+			fetchLiteIssuers = func(context.Context, *url.URL, *http.Client) (string, error) { return "", nil }
+			stubACMEEnroll(t, func(context.Context, acmeenroll.Config, string, []byte) (string, string, error) {
+				return "leaf", "chain", nil
+			})
+			if _, err := restarted.applyStagedACME(t.Context(), path, bake); err != nil {
+				t.Fatalf("retry with the staged credential failed: %v", err)
+			}
+		})
 	}
 }
 

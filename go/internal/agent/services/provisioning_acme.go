@@ -32,7 +32,7 @@ func (s *ProvisioningServiceV2) StartACMEProvisioning(ctx context.Context, req *
 		}
 		defer client.CloseIdleConnections()
 		cfg.HTTPClient = client
-		bake, err := s.readStagedACME(StagedACMEEnrollmentPath)
+		bake, err := s.readStagedACME(s.stagedACMEPath)
 		if err == nil {
 			if cfg.EABKeyID != "" || cfg.EABHMACKey != "" || cfg.DeviceID != bake.DeviceID ||
 				cfg.DirectoryURL != bake.DirectoryURL || req.GetCloudHost() != bake.CloudHost {
@@ -42,7 +42,7 @@ func (s *ProvisioningServiceV2) StartACMEProvisioning(ctx context.Context, req *
 				return nil, err
 			}
 			bake.HTTPClient = client
-			return s.applyStagedACME(ctx, StagedACMEEnrollmentPath, bake)
+			return s.applyStagedACME(ctx, s.stagedACMEPath, bake)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -78,6 +78,9 @@ func (s *ProvisioningServiceV2) startACMEProvisioning(ctx context.Context, cfg a
 	if svc.enrolled {
 		return nil, status.Error(codes.FailedPrecondition, "agent is already provisioned")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
 	tenant, issuerEndpoint := acmeenroll.LiteIssuerEndpoint(cfg.DirectoryURL)
 	var liteBundle string
 	if issuerEndpoint != nil {
@@ -86,6 +89,9 @@ func (s *ProvisioningServiceV2) startACMEProvisioning(ctx context.Context, cfg a
 		if err != nil {
 			svc.logger.Warn("Lite CA discovery unavailable during enrollment", zap.Error(err))
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
 	}
 	// pki-core accepts ML-DSA-65 for tier A/B and refuses it for tier C by the
 	// token's profile; the agent never chooses by tier (sem 2026-10-20 21:29).
