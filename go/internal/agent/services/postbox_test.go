@@ -203,13 +203,19 @@ func mkCert(t *testing.T, tmpl, parent *x509.Certificate, pub any, key any) *x50
 }
 
 func mkCA(t *testing.T, cn string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	return mkCAWithPathLen(t, cn, parent, parentKey, -1)
+}
+
+func mkCAWithPathLen(t *testing.T, cn string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, pathLen int) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if parentKey == nil {
 		parentKey = key
 	}
 	ca := mkCert(t, &x509.Certificate{
 		Subject: pkix.Name{CommonName: cn}, IsCA: true, BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign,
+		KeyUsage: x509.KeyUsageCertSign, MaxPathLen: pathLen, MaxPathLenZero: pathLen == 0,
 	}, parent, &key.PublicKey, parentKey)
 	return ca, key
 }
@@ -234,11 +240,11 @@ func newPBFixture(t *testing.T) *pbFixture {
 	t.Helper()
 	f := &pbFixture{t: t, tenant: uuid.NewString(), uuid: uuid.NewString(), dir: t.TempDir(), now: time.Now().Truncate(time.Second)}
 	f.uri = "spiffe://wendy.sh/tenant/" + f.tenant + "/device/" + f.uuid
-	f.root, f.rootKey = mkCA(t, "platform root", nil, nil)
-	customerCA, customerKey := mkCA(t, "customer intermediate", f.root, f.rootKey)
-	f.tenantCA, f.tenantCAKey = mkCA(t, "tenant intermediate", customerCA, customerKey)
-	f.deviceCA, f.deviceCAKey = mkCA(t, "device identity CA", f.tenantCA, f.tenantCAKey)
-	f.opCA, f.opCAKey = mkCA(t, "operator authority", f.tenantCA, f.tenantCAKey)
+	f.root, f.rootKey = mkCAWithPathLen(t, "platform root", nil, nil, 3)
+	customerCA, customerKey := mkCAWithPathLen(t, "customer intermediate", f.root, f.rootKey, 2)
+	f.tenantCA, f.tenantCAKey = mkCAWithPathLen(t, "tenant intermediate", customerCA, customerKey, 1)
+	f.deviceCA, f.deviceCAKey = mkCAWithPathLen(t, "device identity CA", f.tenantCA, f.tenantCAKey, 0)
+	f.opCA, f.opCAKey = mkCAWithPathLen(t, "operator authority", f.tenantCA, f.tenantCAKey, 0)
 
 	var err error
 	if f.keyPEM, err = certs.GenerateMLDSAKeyPair(); err != nil {
@@ -258,7 +264,7 @@ func newPBFixture(t *testing.T) *pbFixture {
 
 	// The platform TSA, as pki-core's: an ML-DSA signer under a platform
 	// intermediate that only the checkpoint x5c carries.
-	f.tsaCA, f.tsaCAKey = mkCA(t, "platform TSA intermediate", f.root, f.rootKey)
+	f.tsaCA, f.tsaCAKey = mkCAWithPathLen(t, "platform TSA intermediate", f.root, f.rootKey, 1)
 	if f.tsaKey, err = mldsa.GenerateKey(mldsa.MLDSA65()); err != nil {
 		t.Fatal(err)
 	}

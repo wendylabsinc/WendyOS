@@ -65,14 +65,21 @@ func postboxTrust(leaf *x509.Certificate, chain []*x509.Certificate, provisioned
 	if err != nil {
 		return nil, nil, fmt.Errorf("device certificate does not chain to a provisioned postbox platform root: %w", err)
 	}
-	if len(paths) != 1 || len(paths[0]) < 4 {
-		return nil, nil, fmt.Errorf("device certificate needs an unambiguous platform path through its Device Identity and tenant CAs")
+	// PKI's CA roles are stored in the issuer database. Certificates carry
+	// the corresponding BasicConstraints, not the database role identifiers.
+	// Require the CreateCustomerCA hierarchy: device leaf, Device Identity
+	// CA (pathLen=0), tenant Intermediate (1), Customer Intermediate (2),
+	// platform Root. This also excludes additional or omitted CA levels.
+	if len(paths) != 1 || len(paths[0]) != 5 || leaf.IsCA {
+		return nil, nil, fmt.Errorf("device certificate needs an unambiguous PKI device identity path")
 	}
 	path := paths[0]
+	if !path[1].MaxPathLenZero || path[2].MaxPathLen != 1 || path[3].MaxPathLen != 2 {
+		return nil, nil, fmt.Errorf("device certificate path has unexpected PKI CA constraints")
+	}
 	roots := x509.NewCertPool()
 	roots.AddCert(path[len(path)-1])
-	// Device → Device Identity CA → tenant CA → [Customer Intermediate] →
-	// platform Root. The Operator Authority CA is a sibling of Device
-	// Identity. Anchor operator verification at their common tenant CA.
+	// Device Identity and Operator Authority are siblings under the tenant
+	// Intermediate. Anchor operator verification at their common tenant CA.
 	return roots, []*x509.Certificate{path[2]}, nil
 }

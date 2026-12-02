@@ -1,6 +1,8 @@
 package services
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +65,52 @@ func TestPostboxRejectsEnrollmentSuppliedRoot(t *testing.T) {
 	var unknown x509.UnknownAuthorityError
 	if id != nil || !errors.As(err, &unknown) {
 		t.Fatalf("enrollment-supplied root gave identity %v, error %v", id, err)
+	}
+}
+
+// The PKI producer assigns explicit BasicConstraints to each CA tier.
+// Generic X.509 validity alone does not establish the postbox CA profile.
+func TestPostboxRequiresPKIIdentityHierarchy(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		pathLengths []int // root's children, in issuing order
+	}{
+		{"missing customer intermediate", []int{1, 0}},
+		{"extra CA level", []int{3, 2, 1, 0}},
+		{"unconstrained device CA", []int{2, 1, -1}},
+		{"unconstrained tenant CA", []int{2, -1, 0}},
+		{"unconstrained customer CA", []int{-1, 1, 0}},
+		{"incorrect tenant CA constraint", []int{2, 2, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, key := mkCA(t, "test platform root", nil, nil)
+			roots := x509.NewCertPool()
+			roots.AddCert(root)
+			issuer := root
+			var chain []*x509.Certificate
+			intermediates := x509.NewCertPool()
+			for i, pathLen := range tc.pathLengths {
+				issuer, key = mkCAWithPathLen(t, fmt.Sprintf("test CA %d", i), issuer, key, pathLen)
+				chain = append(chain, issuer)
+				intermediates.AddCert(issuer)
+			}
+			deviceKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaf := mkLeaf(t, "spiffe://wendy.sh/tenant/test/device/test", deviceKey.Public(), issuer, key)
+			now := time.Now()
+			if _, err := leaf.Verify(x509.VerifyOptions{
+				Roots: roots, Intermediates: intermediates, CurrentTime: now,
+				KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			}); err != nil {
+				t.Fatalf("fixture must have a generically valid certificate path: %v", err)
+			}
+			selected, anchors, err := postboxTrust(leaf, chain, roots, now)
+			if err == nil || selected != nil || len(anchors) != 0 {
+				t.Fatalf("unexpected CA hierarchy accepted: root=%v anchors=%v err=%v", selected != nil, len(anchors), err)
+			}
+		})
 	}
 }
 
