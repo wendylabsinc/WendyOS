@@ -152,25 +152,6 @@ with open({gate!r}, 'x'):
 """
 
 
-def release(app):
-    sys.path.insert(0, str(HERE.parents[2] / "swift/WendyE2ETests/Support"))
-    from mcp_stdio import session
-    with session() as call:
-        device = "127.0.0.1:50051"
-        call("device_connect", {"device": device})
-        status = call("wendy_status")
-        require(status["command_target"]["device"] == device and status["auth"] == "logged_out", "wrong MCP target")
-        result = call("container_exec", {"app_name": app + "_slow", "command": ["python3", "-c", release_program(app)],
-                                         "timeout_seconds": 10})
-        require(type(result["exit_code"]) is int and result["exit_code"] == 0
-                and result["truncated"] is False and result["stderr"] == "", result)
-        receipt = json.loads(result["stdout"])
-        require(receipt["app"] == app and receipt["service"] == "slow"
-                and 0 < receipt["released"] - receipt["started"] < 120_000_000_000, receipt)
-        call("device_disconnect")
-    return receipt
-
-
 def check_release(ready, receipt):
     require(max(ready[k]["at"] for k in ("fast", "group")) < receipt["released"] <= ready["slow"]["at"],
             "hook entered on the wrong side of sentinel release")
@@ -208,7 +189,9 @@ def run(project, fast, slow, image, command):
                 require(check.connect_ex(("127.0.0.1", slow)) == errno.ECONNREFUSED, "slow port was ready early")
             print("Before slow release: " + json.dumps(dict(tasks=pids, fast=fast_http, slowPortClosed=slow)),
                   file=sys.stderr, flush=True)
-            receipt = release(project.name)
+            # Swift performs the signed-out MCP exec once this driver has observed both early hooks.
+            print(json.dumps({"app": project.name, "program": release_program(project.name)}), flush=True)
+            receipt = json.loads(input())
             print("Container exec release: " + json.dumps(receipt), file=sys.stderr, flush=True)
             all_labels = {"fast", "group", "slow"}
             ready = wait_hooks(proc, project.name, journal, all_labels, 30)
