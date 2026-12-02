@@ -93,7 +93,7 @@ func TestSharedMode_ACameraSwappedAtThePathDoesNotInheritTheRules(t *testing.T) 
 		if row := h.reportOf("/dev/video0"); row["shared_with"] != "" {
 			t.Fatalf("the C920's row names the Brio's sharers: %#v", row)
 		}
-		h.s.SyncCameraShares(context.Background(), listed)
+		h.adopt(listed)
 		if refused(h) {
 			t.Fatal("after a sync, the C920 at /dev/video0 is still held to the Brio's mode")
 		}
@@ -102,7 +102,7 @@ func TestSharedMode_ACameraSwappedAtThePathDoesNotInheritTheRules(t *testing.T) 
 		h.mu.Lock()
 		h.cams["video0"] = csBrio()
 		h.mu.Unlock()
-		h.s.SyncCameraShares(context.Background(), listed)
+		h.adopt(listed)
 		if !refused(h) {
 			t.Fatal("the Brio came back, and after a sync 1920x1080 on it was admitted")
 		}
@@ -132,7 +132,7 @@ func TestSyncCameraShares_AnAdoptedNodeAtAnOldModeIsMadeAgain(t *testing.T) {
 			prepare(h)
 		}
 		h.s.loadCameraShares()
-		h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
+		h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
 		return h, today
 	}
 
@@ -200,12 +200,12 @@ func TestCoverCameraShares_AFailedStartCoverIsShownAndRetried(t *testing.T) {
 	h.setCoverErr("/dev/video0", nil)
 	h.setCovered(false)
 	listed := []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}}
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	if got := h.coverList(); len(got) != 0 {
 		t.Fatalf("a sync right after the start covered %+v; the start's own cover may still land", got)
 	}
 	h.ageNamespaces(cameraShareCoverRetryAge)
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	if got, want := h.coverList(), []csCover{{4242, "/dev/video255", "/dev/video0", cameraShareRecoverTimeout}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("covers = %+v, want %+v", got, want)
 	}
@@ -213,7 +213,7 @@ func TestCoverCameraShares_AFailedStartCoverIsShownAndRetried(t *testing.T) {
 	if got := h.reportOf("/dev/video0")["share_state"]; got != "cv-a [format pixels, stamp time] (idle)" {
 		t.Fatalf("share_state after the retry = %q, want cv-a [format pixels, stamp time] (idle)", got)
 	}
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	if n := len(h.coverList()); n != 1 {
 		t.Fatalf("%d covers after a third sync, want the retry's alone", n)
 	}
@@ -283,7 +283,7 @@ func TestRemoveShareNode_UnlinksItsEntryFirstAndRestoresItWhenRefused(t *testing
 	h.loop.mu.Lock()
 	h.loop.refuseRemove = false
 	h.loop.mu.Unlock()
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	want = append(want, "unlink 255 81:255", "remove 255")
 	if got := h.entryLog(); !reflect.DeepEqual(got, want) {
@@ -308,7 +308,7 @@ func TestRemoveShareNode_ARestoredEntryWhoseNodeWentIsRemoved(t *testing.T) {
 	h.loop.mu.Lock()
 	h.loop.refuseRemove = false
 	h.loop.mu.Unlock()
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	want := []string{"access /dev/video255", "unlink 255 81:255", "remove 255", "mknod 255 81:255", "access /dev/video255", "unlink 255 81:255"}
 	if got := h.entryLog(); !reflect.DeepEqual(got, want) {
@@ -339,7 +339,7 @@ func TestRemoveShareNode_ANodeLeftWithoutItsEntryIsStillRemoved(t *testing.T) {
 	h.loop.refuseRemove = false
 	h.loop.mu.Unlock()
 	h.setEntryErrs(nil, nil, nil)
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{255, 255}) {
 		t.Fatalf("CTL_REMOVE calls = %v, want 255 twice (refused, then taken)", got)
@@ -359,7 +359,7 @@ func TestRemoveShareNode_AnAgentThatDiedMidRemovalLeavesNothingBehind(t *testing
 	h.loop.setEntry(254, false)
 	h.s.loadCameraShares()
 
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{254}) {
 		t.Fatalf("CTL_REMOVE calls = %v, want 254", got)
@@ -413,14 +413,14 @@ func TestRemoveShareNode_ARestoredEntryIsTrackedAcrossAnAttemptThatStopsEarly(t 
 	h.drainRemovals()
 
 	h.setHeld("/dev/video255", deviceHolder{PID: 99, Comm: "wireplumber"})
-	h.s.SyncCameraShares(context.Background(), nil) // the holder stops it
+	h.adopt(nil) // the holder stops it
 	h.drainRemovals()
 	h.setHeld("/dev/video255")
 	h.loop.vanishKeepingEntry(255)
 	h.loop.mu.Lock()
 	h.loop.refuseRemove = false
 	h.loop.mu.Unlock()
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	log := h.entryLog()
 	if last := log[len(log)-1]; last != "unlink 255 81:255" || h.loop.hasEntry(255) {

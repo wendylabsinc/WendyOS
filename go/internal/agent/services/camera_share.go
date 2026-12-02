@@ -1597,8 +1597,10 @@ const cameraShareAdoptCheckBudget = 3 * time.Second
 // Shutdown, so Shutdown waits up to cameraShareAdoptCheckBudget instead.
 func (s *VideoService) checkAdoptedModeLater(containerID string, r *shareRecord) {
 	s.wg.Add(1)
+	s.shares.adoptChecks.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer s.shares.adoptChecks.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), cameraShareAdoptCheckBudget)
 		defer cancel()
 		s.checkAdoptedMode(ctx, containerID, r)

@@ -12,6 +12,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -496,8 +497,10 @@ func TestCameraShares_PicturesGivenUpAtRunTimeHoldCannotServeAndTheNextCreateSer
 			sfRecheckEvery(t, 5*time.Millisecond)
 			h := newCSHarness(t, csH264Cam())
 			hcCanDecode(h.s, "avdec_h264")
-			now := time.Unix(1_700_000_000, 0)
-			h.s.derivedFailures.now = func() time.Time { return now }
+			// The pumps read this clock while the test moves it.
+			var now atomic.Int64
+			now.Store(time.Unix(1_700_000_000, 0).UnixNano())
+			h.s.derivedFailures.now = func() time.Time { return time.Unix(0, now.Load()) }
 			fp := installFakeProducers(h.s)
 			h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 			records := h.records("cv-a")
@@ -541,7 +544,7 @@ func TestCameraShares_PicturesGivenUpAtRunTimeHoldCannotServeAndTheNextCreateSer
 				t.Errorf("share_state = %q, want cv-b's node to say %q", state, said)
 			}
 
-			now = now.Add(captureFailureRetryAfter + time.Second)
+			now.Add(int64(captureFailureRetryAfter + time.Second))
 			h.s.CreateCameraShares(context.Background(), "cv-c", "sh.wendy.cv-c", nil)
 			if later := h.records("cv-c"); len(later) != 1 || later[0].mode != tc.afterAWindow {
 				t.Fatalf("after %s the next container's record = %+v, want %+v", captureFailureRetryAfter, later, tc.afterAWindow)

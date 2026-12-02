@@ -575,6 +575,14 @@ func (h *csHarness) logged(substr string) int {
 	return n
 }
 
+// adopt syncs the shares with the containers that exist and waits for the
+// checks that follow the adoptions, which rewrite and remake records: a test
+// that reads a record afterwards reads one that has settled.
+func (h *csHarness) adopt(containers []CameraShareContainer) {
+	h.s.SyncCameraShares(context.Background(), containers)
+	h.s.shares.adoptChecks.Wait()
+}
+
 func (h *csHarness) records(containerID string) []*shareRecord {
 	h.s.shares.mu.Lock()
 	defer h.s.shares.mu.Unlock()
@@ -976,7 +984,7 @@ func TestSyncCameraShares_LeavesANodeLostInARebootForTheStart(t *testing.T) {
 		csStateRecord(csBrio(), "/dev/video0", testSharedMode, 254) + `]}}}`)
 	h.s.loadCameraShares()
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a"}})
 
 	if len(h.openedNodes()) != 0 || len(h.loop.shareCalls()) != 0 || len(h.loop.removedAux()) != 0 {
 		t.Errorf("sync acted on a node that is gone: opened %v, made %v, removed %v",
@@ -1002,7 +1010,7 @@ func TestSyncCameraShares_DropsContainersDeletedWhileAgentWasDown(t *testing.T) 
 		t.Fatalf("before the sync, 1920x1080 on /dev/video0 = %v, want the shared-mode refusal", err)
 	}
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 7}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 7}})
 	h.drainRemovals()
 
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{254}) {
@@ -1028,7 +1036,7 @@ func TestSyncCameraShares_KeepsSharesCreatedAfterItsListing(t *testing.T) {
 	h := newCSHarness(t, csBrio())
 	h.s.CreateCameraShares(context.Background(), "cv-new", "sh.wendy.cv-new", nil)
 	// A sync whose container listing was taken just before cv-new existed.
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	if n := len(h.records("cv-new")); n != 1 || len(h.loop.removedAux()) != 0 {
 		t.Errorf("sync dropped a container created after its listing: %d records, removed %v", n, h.loop.removedAux())
 	}
@@ -1282,7 +1290,7 @@ func TestRemoveShareNode_ProceedsAfterTheBound(t *testing.T) {
 		h.loop.addLiveAux(254, "Brio 101")
 		h.s.loadCameraShares()
 		t0 := h.clock.Now()
-		h.s.SyncCameraShares(context.Background(), nil)
+		h.adopt(nil)
 		h.drainRemovals()
 		if at, ok := h.removalTime(254); !ok || !at.Equal(t0) {
 			t.Errorf("removed at %v (%v), want at once, with no wait for its age", at.Sub(t0), ok)
@@ -1322,7 +1330,7 @@ func TestRemoveShareNode_HeldNodeIsLeftAndRetriedOnTheNextSync(t *testing.T) {
 	}
 
 	// Still held at the next sync: still there, and said once.
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-b", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-b", Running: true}})
 	h.drainRemovals()
 	if got := h.loop.removedAux(); len(got) != 0 || h.logged(line) != 1 {
 		t.Errorf("after a sync while held: removed %v, held line %d times", got, h.logged(line))
@@ -1330,7 +1338,7 @@ func TestRemoveShareNode_HeldNodeIsLeftAndRetriedOnTheNextSync(t *testing.T) {
 
 	// The holder lets go; the next sync removes it.
 	h.setHeld("/dev/video255")
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-b", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-b", Running: true}})
 	h.drainRemovals()
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{255}) {
 		t.Errorf("removed %v, want [255]", got)
@@ -1354,7 +1362,7 @@ func TestRemoveShareNode_ARemovalTheDriverRefusesIsRetried(t *testing.T) {
 	h.loop.mu.Unlock()
 	h.s.RemoveCameraShares("cv-a")
 	h.drainRemovals()
-	h.s.SyncCameraShares(context.Background(), nil) // refused again: said once
+	h.adopt(nil) // refused again: said once
 	h.drainRemovals()
 	if n := h.logged("camera share: left /dev/video255 in place: removing it did not take; it is removed later"); n != 1 {
 		t.Errorf("refusal line logged %d times, want 1; logs: %v", n, h.logs.All())
@@ -1366,7 +1374,7 @@ func TestRemoveShareNode_ARemovalTheDriverRefusesIsRetried(t *testing.T) {
 	h.loop.mu.Lock()
 	h.loop.refuseRemove = false
 	h.loop.mu.Unlock()
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	if got := h.loop.liveAux(); len(got) != 0 || len(h.pendingRemovals()) != 0 {
 		t.Errorf("live %v, pending %v; want the node gone", got, h.pendingRemovals())
@@ -1383,7 +1391,7 @@ func TestRemoveShareNode_NeverRemovedTwice(t *testing.T) {
 	h.s.loadCameraShares()
 	h.setHeld("/dev/video254", deviceHolder{PID: 99, Comm: "v4l_id"})
 
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	h.setHeld("/dev/video254")
 	var wg sync.WaitGroup
@@ -1391,7 +1399,7 @@ func TestRemoveShareNode_NeverRemovedTwice(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			h.s.SyncCameraShares(context.Background(), nil)
+			h.adopt(nil)
 			h.s.RemoveCameraShares("cv-gone")
 		}()
 	}
@@ -1526,7 +1534,7 @@ func TestCreateCameraShares_NeverTakesANumberAnotherShareHolds(t *testing.T) {
 	}
 	w := recs[0].node
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-x"}, {ID: "cv-w", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-x"}, {ID: "cv-w", Running: true}})
 	if n := h.opensOf("/dev/video255"); n > 1 {
 		t.Errorf("/dev/video255 opened %d times", n)
 	}
@@ -1556,8 +1564,8 @@ func TestSyncCameraShares_TwoRecordsOnOneNumberNeverShareANode(t *testing.T) {
 	h.s.loadCameraShares()
 
 	listed := []CameraShareContainer{{ID: "cv-w", Running: true}, {ID: "cv-x", Running: true}}
-	h.s.SyncCameraShares(context.Background(), listed)
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
+	h.adopt(listed)
 	if n := h.opensOf("/dev/video255"); n != 1 {
 		t.Errorf("/dev/video255 opened %d times, want once", n)
 	}
@@ -1646,7 +1654,7 @@ func TestShutdown_NothingIsStoredOrAdoptedAfterIt(t *testing.T) {
 	h.s.CreateCameraShares(context.Background(), "cv-a", "sh.wendy.cv-a", nil)
 	h.s.Shutdown()
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true}})
 	if n := h.opensOf("/dev/video255"); n != 1 {
 		t.Errorf("a sync after Shutdown opened the node again (%d opens)", n)
 	}
@@ -1774,7 +1782,7 @@ func TestRemoveShareNode_AStaleEntryNeverRemovesANewNode(t *testing.T) {
 		if recs := h.records("cv-b"); len(recs) != 1 || recs[0].node != 254 {
 			t.Fatalf("cv-b's records = %+v, want node 254", recs)
 		}
-		h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-b", Running: true}})
+		h.adopt([]CameraShareContainer{{ID: "cv-b", Running: true}})
 		h.drainRemovals()
 		if got := h.loop.removedAux(); len(got) != 0 {
 			t.Errorf("RemoveAuxNode called on %v", got)
@@ -1787,7 +1795,7 @@ func TestRemoveShareNode_AStaleEntryNeverRemovesANewNode(t *testing.T) {
 	t.Run("another kind of node took the number", func(t *testing.T) {
 		h := setup(t)
 		h.loop.addLiveAux(255, "Wendy IP camera 255") // as a network camera could
-		h.s.SyncCameraShares(context.Background(), nil)
+		h.adopt(nil)
 		h.drainRemovals()
 		if got := h.loop.removedAux(); len(got) != 0 {
 			t.Errorf("RemoveAuxNode called on %v", got)
@@ -1810,7 +1818,7 @@ func TestSyncCameraShares_ARecordWinsOverARemovalOfItsNumber(t *testing.T) {
 	h.loop.addLiveAux(255, "Brio 101")
 	h.s.loadCameraShares()
 
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true}})
 	h.drainRemovals()
 	if got := h.loop.removedAux(); len(got) != 0 {
 		t.Errorf("the record's node was removed: %v", got)
@@ -1833,7 +1841,7 @@ func TestRemoveShareNode_AHolderScanThatFailsKeepsTheNode(t *testing.T) {
 	h.setHolderErr(errors.New("open /proc: permission denied"))
 	h.s.RemoveCameraShares("cv-a")
 	h.drainRemovals()
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	line := "camera share: left /dev/video255 in place: what has it open could not be read (open /proc: permission denied); it is removed later"
 	if n := h.logged(line); n != 1 {
@@ -1843,7 +1851,7 @@ func TestRemoveShareNode_AHolderScanThatFailsKeepsTheNode(t *testing.T) {
 		t.Errorf("removed %v, pending %v; want nothing removed and 255 kept", got, h.pendingRemovals())
 	}
 	h.setHolderErr(nil)
-	h.s.SyncCameraShares(context.Background(), nil)
+	h.adopt(nil)
 	h.drainRemovals()
 	if got := h.loop.removedAux(); !reflect.DeepEqual(got, []int{255}) {
 		t.Errorf("removed %v once the scan works, want [255]", got)
@@ -1860,7 +1868,7 @@ func TestRemoveShareNode_RepeatedNotesAreLoggedOnce(t *testing.T) {
 	h.s.RemoveCameraShares("cv-a")
 	for i := 0; i < 3; i++ {
 		h.drainRemovals()
-		h.s.SyncCameraShares(context.Background(), nil)
+		h.adopt(nil)
 	}
 	h.drainRemovals()
 	for _, line := range []string{
@@ -2290,7 +2298,7 @@ func TestCoverCameraShares_RetainedNodeRequiresVerifiedFreshStart(t *testing.T) 
 			h.openErr["/dev/video254"] = tc.controlErr
 			h.mu.Unlock()
 			if tc.adopt {
-				h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
+				h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
 				if events := h.eventLog(); !slices.Contains(events, "open /dev/video254") || h.opensOf("/dev/video254") != 0 {
 					t.Fatal("expected failed writer adoption without an opened writer")
 				}
@@ -2623,7 +2631,7 @@ func TestCoverCameraShares_RecreationMeetsARemovalOrASync(t *testing.T) {
 		go func() { returned <- h.s.CoverCameraShares(context.Background(), "cv-a", 11) }()
 		<-entered
 		// The node is there now, a share node of the camera, without a writer.
-		h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 11}})
+		h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 11}})
 		close(release)
 		if errs := <-returned; len(errs) != 0 {
 			t.Fatalf("errors = %v", errs)
@@ -2888,7 +2896,7 @@ func TestSyncCameraShares_RecoversAReplugMissedWhileTheAgentWasDown(t *testing.T
 			h.setCovered(tc.covered)
 
 			listed := []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}}
-			h.s.SyncCameraShares(context.Background(), listed)
+			h.adopt(listed)
 			if got := h.coverList(); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("covers = %+v, want %+v", got, tc.want)
 			}
@@ -2897,7 +2905,7 @@ func TestSyncCameraShares_RecoversAReplugMissedWhileTheAgentWasDown(t *testing.T
 					t.Errorf("missed-replug line logged %d times; logs: %v", n, h.logs.All())
 				}
 			}
-			h.s.SyncCameraShares(context.Background(), listed)
+			h.adopt(listed)
 			if n := h.nsOpens(4242); n != 1 || !reflect.DeepEqual(h.coverList(), tc.want) {
 				t.Errorf("a second sync: %d namespaces opened, covers %+v", n, h.coverList())
 			}
@@ -2919,12 +2927,12 @@ func TestSyncCameraShares_ReleasesTheNamespaceOfAStoppedContainer(t *testing.T) 
 	}
 	stopped := []CameraShareContainer{{ID: "cv-a"}}
 	// A listing taken before this start says it is stopped: the namespace stays.
-	h.s.SyncCameraShares(context.Background(), stopped)
+	h.adopt(stopped)
 	if got := h.nsCloses(); len(got) != 0 {
 		t.Fatalf("a sync closed a namespace opened just now: %v", got)
 	}
 	h.ageNamespaces(cameraShareSyncGrace)
-	h.s.SyncCameraShares(context.Background(), stopped)
+	h.adopt(stopped)
 	if got := h.nsCloses(); !reflect.DeepEqual(got, []uint32{11}) {
 		t.Fatalf("closed = %v, want 11's", got)
 	}
@@ -3096,7 +3104,7 @@ func TestRecover_NeverPutsANodeThatIsNotTheSharesOverTheCamera(t *testing.T) {
 func TestSyncCameraShares_NeverPutsANodeThatIsNotTheSharesOverTheCamera(t *testing.T) {
 	h := csTakenNumber(t)
 	h.setCovered(false)
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 4242}})
 	noCoverFrom(t, h, "/dev/video254")
 	if got := h.coverList(); len(got) != 0 {
 		t.Errorf("covers = %+v, want none", got)
@@ -3115,12 +3123,12 @@ func TestSyncCameraShares_KeepsANamespaceAStartHeldJustNow(t *testing.T) {
 		t.Fatalf("errors: %v", errs)
 	}
 	listed := []CameraShareContainer{{ID: "cv-a", Running: true, PID: 99}} // the task before, its pid since reused
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	if n, closed := h.nsOpens(99), h.nsCloses(); n != 0 || len(closed) != 0 {
 		t.Fatalf("a sync opened %d namespaces through pid 99 and closed %v", n, closed)
 	}
 	h.ageNamespaces(cameraShareSyncGrace)
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	if n := h.nsOpens(99); n != 1 {
 		t.Errorf("an old namespace held through another pid: %d opened through 99, want 1", n)
 	}

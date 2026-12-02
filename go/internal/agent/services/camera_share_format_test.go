@@ -581,7 +581,7 @@ func TestCreateCameraShares_PinnedGap_ACameraPluggedInAfterTheCreateGetsNoNodeUn
 	h.waitLogged("camera share: /dev/video4 appeared; no running app shares it", 1)
 	atStart := []csCover{{pid: 11, src: "/dev/video255", dst: "/dev/video0"}}
 	stillNoNodeForTheC920("after the camera was plugged in", atStart)
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a", Running: true, PID: 11}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a", Running: true, PID: 11}})
 	stillNoNodeForTheC920("after a sync", atStart)
 	h.s.ReleaseCameraShares("cv-a")
 	if errs := h.s.CoverCameraShares(context.Background(), "cv-a", 12); len(errs) != 0 {
@@ -707,7 +707,7 @@ func TestCreateCameraShares_AnAskedFormatSurvivesAnAgentRestartInTheState(t *tes
 	h.loop.aux[255] = "Brio 101"
 	h.writeState(string(state))
 	h.s.loadCameraShares()
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a"}})
 	want := "cv-a [format pixels, stamp time] (idle; asked for native; serving pixels because " + sfCannotDerive + ")"
 	if got := h.reportOf("/dev/video0")["share_state"]; got != want {
 		t.Errorf("share_state = %q\nwant         %q", got, want)
@@ -1295,7 +1295,7 @@ func TestCameraShareState_Version2KeepsEachSharesSettingsAcrossAnAgentRestart(t 
 
 	// Adoption opens each node at its stored mode and serves it as stored,
 	// whatever a share made today would get.
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a"}})
 	for _, r := range h.records("cv-a") {
 		want := before[r.cameraName]
 		if r.pump == nil {
@@ -2215,7 +2215,7 @@ func TestCreateCameraShares_ADisagreementOfEntriesSurvivesAnAgentRestartInTheSta
 	h.loop.aux[255] = "Brio 101"
 	h.writeState(string(state))
 	h.s.loadCameraShares()
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a"}})
 	want := `cv-a [format pixels, stamp time] (idle; stamp falls back to time: the entries deciding for this camera disagree ` +
 		`(allowlist entry "/dev/video0" asks for frame, allowlist entry "v4l2:/dev/video0" asks for time))`
 	if got := h.reportOf("/dev/video0")["share_state"]; got != want {
@@ -2500,7 +2500,7 @@ func TestCameraShareReport_AnAdoptedH264NodeSaysOfItsEncoderWhatHoldsNow(t *test
 			h.loop.aux[255] = "C920"
 			h.writeState(string(state))
 			h.s.loadCameraShares()
-			h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+			h.adopt([]CameraShareContainer{{ID: "cv-a"}})
 			if got := h.reportOf("/dev/video4")["share_state"]; got != tc.want {
 				t.Errorf("share_state = %q\nwant         %q", got, tc.want)
 			}

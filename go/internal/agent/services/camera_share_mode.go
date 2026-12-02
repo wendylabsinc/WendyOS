@@ -72,6 +72,8 @@ type cameraShares struct {
 	// start's cover never takes it, because it must not wait: it claims a
 	// record it makes a node for with shareRecord.opening instead.
 	ops sync.Mutex
+	// adoptChecks counts the checks that follow adoptions and still run.
+	adoptChecks sync.WaitGroup
 	// fileMu orders state file writes; statePath is cameraSharesPath, read
 	// once under it. stateNewer, also under it, is set when the file was
 	// written by a newer agent in a version this one does not read: it is

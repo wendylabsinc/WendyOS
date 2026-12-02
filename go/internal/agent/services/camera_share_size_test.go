@@ -191,7 +191,7 @@ func TestCameraSize_ANodeMadeLargerForOtherAppsDoesNotKeepTheCaptureLargeOnceThe
 					h.loop.aux[first.node] = "Brio 101"
 					h.writeState(string(state))
 					h.s.loadCameraShares()
-					h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-p"}})
+					h.adopt([]CameraShareContainer{{ID: "cv-p"}})
 					h.create("cv-p", szEntitlement("native", ""))
 				}
 				for _, id := range []string{"cv-n", "cv-x", "cv-h"} {
@@ -268,7 +268,7 @@ func szRestarted(t *testing.T, state string, modes [][2]uint32, containers ...st
 	for _, id := range containers {
 		listed = append(listed, CameraShareContainer{ID: id})
 	}
-	h.s.SyncCameraShares(context.Background(), listed)
+	h.adopt(listed)
 	return h
 }
 
@@ -454,7 +454,7 @@ func TestCameraSize_PicturesOfASizeTheCameraDoesNotListAreScaledDownFromOneThatC
 	h.loop.aux[r.node] = "Brio 101"
 	h.writeState(string(state))
 	h.s.loadCameraShares()
-	h.s.SyncCameraShares(context.Background(), []CameraShareContainer{{ID: "cv-a"}})
+	h.adopt([]CameraShareContainer{{ID: "cv-a"}})
 	h.create("cv-a", szEntitlement("", "1280x720"))
 	adopted := h.onlyRecord(t, "cv-a")
 	if adopted.node != r.node || adopted.mode != sfPixelsMode || adopted.captureSize() != szFull || len(h.openedNodes()) != 1 {
@@ -615,7 +615,7 @@ func TestCameraSize_AnAgentRestartAdoptsTheSameNodes(t *testing.T) {
 			for _, id := range order {
 				listed = append(listed, CameraShareContainer{ID: id})
 			}
-			h.s.SyncCameraShares(context.Background(), listed)
+			h.adopt(listed)
 			for _, id := range order {
 				h.create(id, entitlements[id])
 			}
