@@ -125,8 +125,11 @@ reads the camera at its own path. It must be deployed again.
 `"mode": "direct"` still gives the real device.
 
 Sharing covers local USB cameras that produce MJPEG, H.264 or packed raw
-formats. These keep today's behavior and are not shared: CSI cameras, depth,
-infrared and thermal streams, metadata nodes, SensorLink, ROS 2 and network
+formats, and a camera paired over SensorLink that sends JPEG: its node has
+the one size its board sends, and an app created before the board has sent a
+frame since the agent started gets the real camera until it is created again.
+These keep today's behavior and are not shared: CSI cameras, depth,
+infrared and thermal streams, metadata nodes, ROS 2 and network
 cameras. A device without a compatible
 `v4l2loopback` module also gives the app the real camera.
 
