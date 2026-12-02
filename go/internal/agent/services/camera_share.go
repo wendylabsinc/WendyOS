@@ -357,8 +357,13 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 		preset = noPreset
 	}
 	if existing := s.shareOfCamera(containerID, id); existing != nil {
-		if existing.mode.asksWhat(decision.Mode) && existing.stamp == stamp && existing.preset == preset && existing.askedFormat == decision.AskedFormat &&
-			existing.appSize() == decision.Size && existing.askedSize == decision.AskedSize {
+		// The check that follows an adoption rewrites a record's sizes.
+		s.shares.mu.Lock()
+		same := existing.mode.asksWhat(decision.Mode) && existing.stamp == stamp && existing.preset == preset && existing.askedFormat == decision.AskedFormat &&
+			existing.appSize() == decision.Size && existing.askedSize == decision.AskedSize
+		was := describeShareNode(existing.mode, existing.stamp) + describeStatedPreset(existing.preset) + describeAppSize(existing.size, existing.sized)
+		s.shares.mu.Unlock()
+		if same {
 			return
 		}
 		// A record left from an earlier container of this name: this
@@ -368,7 +373,7 @@ func (s *VideoService) createCameraShare(ctx context.Context, containerID, appID
 			return
 		}
 		s.shareLogger().Info(fmt.Sprintf("camera share: %s was created again: its share of %s was %s and is made again as %s",
-			containerID, dev.GetName(), describeShareNode(existing.mode, existing.stamp)+describeStatedPreset(existing.preset)+describeAppSize(existing.size, existing.sized),
+			containerID, dev.GetName(), was,
 			describeShareNode(decision.Mode, stamp)+describeStatedPreset(preset)+describeAppSize(decision.Size, decision.Size != decision.Default)))
 	}
 
