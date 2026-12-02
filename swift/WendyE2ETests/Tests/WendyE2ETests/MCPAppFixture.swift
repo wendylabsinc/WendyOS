@@ -216,15 +216,14 @@
                 try #require(fd >= 0)
                 defer { _ = close(fd) }
                 var yes: Int32 = 1
-                try #require(
-                    setsockopt(
-                        fd,
-                        SOL_SOCKET,
-                        SO_REUSEADDR,
-                        &yes,
-                        socklen_t(MemoryLayout.size(ofValue: yes))
-                    ) == 0
+                let reuse = setsockopt(
+                    fd,
+                    SOL_SOCKET,
+                    SO_REUSEADDR,
+                    &yes,
+                    socklen_t(MemoryLayout<Int32>.size)
                 )
+                try #require(reuse == 0, "SO_REUSEADDR failed with errno \(errno)")
                 var address = sockaddr_in()
                 address.sin_family = sa_family_t(AF_INET)
                 address.sin_port = UInt16(port).bigEndian
