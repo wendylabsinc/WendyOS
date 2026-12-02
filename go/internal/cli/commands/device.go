@@ -753,8 +753,8 @@ func newDeviceEnrollCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Device name")
-	cmd.Flags().BoolVar(&offline, "offline", false, "Use this computer's internet connection to reach PKI over USB Ethernet")
-	cmd.Flags().Uint16("offline-proxy-port", 0, "USB enrollment proxy TCP port (0 picks a free port)")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Enroll a WendyOS device over USB Ethernet using this computer's internet connection")
+	cmd.Flags().Uint16("offline-proxy-port", 0, "Fixed TCP port for USB enrollment (requires --offline, 0 picks a free port)")
 	cmd.Flags().StringVar(&acmeDirectoryURL, "acme-directory-url", "", "ACME directory URL override for custom PKI deployments (OIDC accounts only)")
 	cmd.Flags().Int32Var(&orgID, "org", 0, "Organization ID override for legacy enrollment; OIDC enrollment uses the session's tenant")
 	cmd.Flags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud API endpoint of the saved sign-in to use")
