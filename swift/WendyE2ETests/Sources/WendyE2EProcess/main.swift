@@ -38,6 +38,13 @@ import Foundation
         }
         let lease = try SuiteLease.register()
         defer { if let lease { close(lease) } }
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--local-chat-holder" {
+            try LocalChatRoleEntry.hold(nonce: CommandLine.arguments[2])
+            exit(0)
+        }
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--local-chat-role" {
+            try LocalChatRoleEntry.run(requestPath: CommandLine.arguments[2])
+        }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--live" {
             signal(SIGPIPE, SIG_IGN)
             try runLiveSupervisor(

@@ -939,7 +939,7 @@ For a focused run in the isolated Ubuntu ARM64 coverage guest, set
 path of the reviewed CPU archive (SHA-256
 `b939da40455b5a12d33edb899fc964e287fe7bf655bd85867af7a16c192ea0f1`). It
 contains Ollama 0.40.13 and Qwen2.5:0.5b. The local root-operated test supervisor
-needs systemd, unshare, tcpdump with immediate delivery, iproute2, Python 3.12
+needs systemd, unshare, tcpdump with immediate delivery, iproute2, curl, zlib
 and the managed CLI on PATH. Run the two cases sequentially with per-test
 isolation. Each service has four CPUs, an 8 GiB memory cap and a 540-second
 lifetime. Each CLI turn has 180 seconds. The unprivileged model and CLI have
@@ -956,9 +956,8 @@ conversation. The wire observer compares the structured call, CLI result and
 subsequent provider request with that case's file value. Retain both first
 outcomes and per-case CLI and MCP-child counters.
 
-The interactive case additionally requires `WENDY_E2E_LOCAL_CHAT_INTERACTIVE=true`
-and the pinned pyte 0.8.2 and wcwidth 0.2.13 wheels beside the CPU archive.
-The test operator uses these wheels to read the isolated terminal screen.
+The interactive case additionally requires `WENDY_E2E_LOCAL_CHAT_INTERACTIVE=true`.
+Swift drives the real session PTY and observes its fixed 48-by-128 terminal screen.
 The interactive client starts with `completionPromptDismissed: true` in its
 private `~/.wendy/config.json`, the saved state after declining the optional
 post-command shell-completion installer. The operator submits a prompt with Enter and compares a growing assistant reply and the
