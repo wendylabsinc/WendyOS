@@ -28,9 +28,6 @@ func resolveLiteInstallEnrollment(ctx context.Context, cfg *config.Config, opts 
 		return nil, err
 	}
 	auth, err := selectEnrollmentAuth(cfg, opts.cloudGRPC, interactive)
-	if err == nil && auth != nil && opts.mode == preEnrollAuto {
-		printPreEnrollAnswer(auth)
-	}
 	if err == nil && auth != nil {
 		auth, err = prepareInstallEnrollmentAuth(ctx, auth)
 		if err == nil && auth == nil {
@@ -53,6 +50,9 @@ func resolveLiteInstallEnrollment(ctx context.Context, cfg *config.Config, opts 
 		return nil, ackContinueUnenrolled()
 	}
 	if auth != nil {
+		if opts.mode != preEnrollForced {
+			printCloudAccessAnswer(auth)
+		}
 		fmt.Println("Wendy Lite will enroll with Wendy Cloud over native USB after flashing and rebooting.")
 	}
 	return auth, nil

@@ -46,16 +46,17 @@ type t234InstallOptions struct {
 	Force         bool
 	WiFi          wifiCLIOptions
 	RequestedName string
-	PreEnroll     preEnrollOptions
+	PreEnroll     *preEnrollOptions
 	Agent         *localInstallAgent
 	// Nightly picks the agent seeded on /config from the same channel as the image.
 	Nightly bool
 }
 
 const (
-	preEnrollAuto   preEnrollMode = iota // prompt if interactive terminal + auth session exists
+	preEnrollAuto   preEnrollMode = iota // prompt for device access in a terminal
 	preEnrollForced                      // --pre-enroll explicitly set to true
-	preEnrollSkip                        // --pre-enroll explicitly set to false
+	preEnrollSkip                        // open or privately owned
+	preEnrollChosen                      // selected Cloud Enrolled in the access picker
 )
 
 var errESP32DeviceType = errors.New("--device-type does not support ESP32 targets; to build and flash Wendy Lite, use --device-type esp32 with --build-attr board=<board>, or the interactive picker")
@@ -68,6 +69,7 @@ func newOSInstallCmd() *cobra.Command {
 	var storageOverride string
 	var yesOverwriteInternal bool
 	var preEnroll bool
+	var closeDevice bool
 	var deviceType string
 	var versionFlag string
 	var driveFlag string
@@ -194,6 +196,20 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 				}
 			}
 
+			if closeDevice && len(args) == 2 {
+				return usageErrorf("--close cannot be combined with positional [image] [drive]; install, then run 'wendy device access close'")
+			}
+			// A desktop or Wendy Lite target named by --device-type is refused here,
+			// before --close asks for a name or says the device will start Closed.
+			if label, desktop := desktopMachineLabel(deviceType); closeDevice && desktop {
+				return errCloseUnsupported(label)
+			}
+			if closeDevice && deviceType == liteBuildDeviceType {
+				return errCloseUnsupported("Wendy Lite")
+			}
+			if closeDevice && deviceName == "" {
+				return usageErrorf("--close requires --device-name: the install finds the device by that name after first boot to check that it came up Closed")
+			}
 			if len(args) == 2 {
 				return runOSInstallDirect(cmd.Context(), args[0], args[1], force, yesOverwriteInternal, agent)
 			}
@@ -205,13 +221,30 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 					mode = preEnrollSkip
 				}
 			}
+			// --close keeps the device to this computer's key; enrolling it
+			// is the owner's later step ('wendy device enroll'), so it is
+			// neither combined nor offered.
+			if closeDevice && mode == preEnrollForced {
+				return usageErrorf("--close cannot be combined with --pre-enroll: a Closed device is enrolled by its owner afterwards with 'wendy device enroll'")
+			}
+			if closeDevice {
+				mode = preEnrollSkip
+			}
+			preOpts := preEnrollOptions{mode: mode, cloudGRPC: enrollCloudGRPC}
+			if closeDevice {
+				seed, err := buildOwnerKeysSeed(cmd.OutOrStdout())
+				if err != nil {
+					return err
+				}
+				preOpts.ownerKeys = seed
+			}
 			rootfsOnlyExplicit := cmd.Flags().Changed("rootfs-only")
 			// The alias lookup, the driver lookup and the device list all read the
 			// master manifest; they share one download of it.
 			ctx := withMainManifestMemo(cmd.Context())
 			// Map an alias first so driver lookup and the install checks see the device it stands for.
-			// The Wendy Lite build needs no manifest.
-			if deviceType != liteBuildDeviceType {
+			// The Wendy Lite build and a desktop target are not manifest devices, so they have no alias to look up.
+			if _, desktop := desktopMachineLabel(deviceType); !desktop && deviceType != liteBuildDeviceType {
 				var aliasErr error
 				if deviceType, storageOverride, aliasErr = resolveInstallDeviceType(ctx, deviceType, storageOverride, prNumber); aliasErr != nil {
 					return aliasErr
@@ -225,10 +258,16 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 			if prepared != nil {
 				versionFlag = prepared.version
 			}
-			if err := runOSInstall(ctx, nightly, deviceType, versionFlag, driveFlag, force, yesOverwriteInternal, noBmap, rootfsOnly, rootfsOnlyExplicit, storageOverride, opts, deviceName, preEnrollOptions{mode: mode, cloudGRPC: enrollCloudGRPC}, prNumber, agent, buildAttrs); err != nil {
+			if err := runOSInstall(ctx, nightly, deviceType, versionFlag, driveFlag, force, yesOverwriteInternal, noBmap, rootfsOnly, rootfsOnlyExplicit, storageOverride, opts, deviceName, &preOpts, prNumber, agent, buildAttrs); err != nil {
 				return err
 			}
-			return prepared.installAfterBoot(cmd.Context(), deviceName)
+			if err := prepared.installAfterBoot(cmd.Context(), deviceName); err != nil {
+				return err
+			}
+			if len(preOpts.ownerKeys) > 0 {
+				return verifyClosedAfterBoot(cmd.Context(), preOpts.closedDeviceName)
+			}
+			return nil
 		},
 	}
 
@@ -238,7 +277,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 	cmd.Flags().BoolVar(&rootfsOnly, "rootfs-only", false, "Write only the SD/NVMe rootfs image; does not update Jetson QSPI boot firmware")
 	cmd.Flags().StringVar(&storageOverride, "storage", "", "Force image storage variant: nvme or sd (default: auto-detect — real NVMe drives use nvme; a USB-attached drive uses the device's published image, SD for Raspberry Pi / NVMe for Jetson SSD enclosures). For jetson-agx-orin, emmc flashes the onboard eMMC over USB recovery instead of writing a drive")
 	cmd.Flags().BoolVar(&yesOverwriteInternal, "yes-overwrite-internal", false, "Required to wipe an internal (non-removable) drive in non-interactive mode")
-	cmd.Flags().StringVar(&deviceType, "device-type", "", "Device type from manifest (e.g. raspberry-pi-5), or esp32 to build Wendy Lite for an ESP32 board and flash it")
+	cmd.Flags().StringVar(&deviceType, "device-type", "", "Device type from manifest (e.g. raspberry-pi-5), linux-desktop, headless-mac, or esp32 to build Wendy Lite for an ESP32 board and flash it")
 	cmd.Flags().StringArrayVar(&buildAttrItems, "build-attr", nil, "Build attribute of Wendy Lite (--device-type esp32), as NAME=VALUE; answers that build question. Repeatable")
 	cmd.Flags().StringVar(&versionFlag, "version", "", "WendyOS version to install (interactive if omitted); with --device-type esp32 or the ESP32 platform entry, a Wendy Lite version (X.Y.Z), a wendy-lite branch or a commit hash; default: the latest release")
 	cmd.Flags().StringVar(&driveFlag, "drive", "", "Target drive path (e.g. /dev/disk4)")
@@ -248,6 +287,7 @@ or --no-wifi, pick the target with flags, and pass --force to skip confirmations
 	cmd.Flags().BoolVar(&noWifi, "no-wifi", false, "Install without WiFi (reach the device over Ethernet or USB); without a terminal, pass this or --wifi/--wifi-ssid")
 	cmd.Flags().StringVar(&deviceName, "device-name", "", "Set device name on first boot (e.g. brave-dolphin)")
 	cmd.Flags().BoolVar(&preEnroll, "pre-enroll", false, "Enroll with Wendy Cloud during imaging, or after reboot for ESP32 (requires 'wendy auth login')")
+	cmd.Flags().BoolVar(&closeDevice, "close", false, "Start the device Closed: only this computer's local key (as owner) and keys it adds get in. Needs --device-name; USB-flashed boards only, checked after first boot; see 'wendy device access'")
 	cmd.Flags().StringVar(&enrollCloudGRPC, "cloud-grpc", "", "Cloud gRPC endpoint of the auth session to use for pre-enrollment (optional when a default is set via 'wendy auth use')")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "Install the image built by wendyos-builder PR #N (debug build; mutually exclusive with --nightly, --version, and positional [image] [drive])")
 	cmd.Flags().StringVar(&binaryPath, "binary", "", "Path to a local Linux ELF wendy-agent binary to install instead of downloading the latest release; must match the image architecture")
@@ -500,12 +540,15 @@ func pickWendyLiteBoard(ctx context.Context, target string, nightly bool) (strin
 	return pickFromItems("Select your board model", items)
 }
 
-func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly, rootfsOnlyExplicit bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, prNumber int, agent *localInstallAgent, buildAttrs map[string]string) (retErr error) {
+func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly, rootfsOnlyExplicit bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts *preEnrollOptions, prNumber int, agent *localInstallAgent, buildAttrs map[string]string) (retErr error) {
 	ctx, finish := startActivationOperation(ctx, "install", "wendy install")
 	defer func() { finish(retErr) }()
 	// The Wendy Lite build clones its sources: no manifest is fetched.
-	liteOpts := liteBuildOptions{nightly: nightly, version: flagVersion, attrs: buildAttrs, wifi: wifi, deviceName: deviceName, preOpts: preOpts}
+	liteOpts := liteBuildOptions{nightly: nightly, version: flagVersion, attrs: buildAttrs, wifi: wifi, deviceName: deviceName, preOpts: *preOpts}
 	if flagDeviceType == liteBuildDeviceType {
+		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
+			return err
+		}
 		return runLiteBuildFn(ctx, liteOpts)
 	}
 	if agent != nil {
@@ -559,6 +602,13 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 			return err
 		}
 		return installDragonwing(ctx, board, flagVersion, nightly, force, prNumber, wifi, deviceName, preOpts, agent)
+	}
+
+	// Linux Desktop and Headless Mac print an agent.sh command, so they need no
+	// manifest. Not under --pr, where the picker does not offer them either: a
+	// PR builds no agent installer, and the device list below says so.
+	if label, ok := desktopMachineLabel(flagDeviceType); ok && prNumber == 0 {
+		return installDesktop(ctx, *preOpts, deviceName, label)
 	}
 	installNote(os.Stdout, "Fetching available devices...")
 
@@ -708,6 +758,9 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 	}
 
 	if o, ok := liteBuildOptionsFor(selected, liteOpts); ok {
+		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
+			return err
+		}
 		return runLiteBuildFn(ctx, o)
 	}
 	if len(buildAttrs) > 0 {
@@ -747,17 +800,20 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 	}
 
 	if selected == linuxDesktopValue {
-		return installDesktop(ctx, preOpts, deviceName, linuxDesktopMachineLabel)
+		return installDesktop(ctx, *preOpts, deviceName, linuxDesktopMachineLabel)
 	}
 
 	if selected == headlessMacValue {
-		return installDesktop(ctx, preOpts, deviceName, headlessMacMachineLabel)
+		return installDesktop(ctx, *preOpts, deviceName, headlessMacMachineLabel)
 	}
 
 	device := deviceMap[selected]
 
 	if device.IsESP32 {
-		return installESP32Firmware(ctx, nightly, flagVersion, device.ESP32Board, discovery.SerialPortInfo{}, wifi, deviceName, preOpts)
+		if err := refuseClose(*preOpts, "Wendy Lite"); err != nil {
+			return err
+		}
+		return installESP32Firmware(ctx, nightly, flagVersion, device.ESP32Board, discovery.SerialPortInfo{}, wifi, deviceName, *preOpts)
 	}
 	if storageOverride == "emmc" && selected != orinDeviceType {
 		return fmt.Errorf("--storage emmc is supported only for --device-type %s", orinDeviceType)
@@ -859,7 +915,7 @@ func runOSInstall(ctx context.Context, nightly bool, flagDeviceType, flagVersion
 			return err
 		}
 	}
-	return installLinuxImage(ctx, selected, device, nightly, flagVersion, flagDrive, force, yesOverwriteInternal, noBmap, rootfsOnly, storageOverride, wifi, deviceName, preOpts, agent)
+	return installLinuxImage(ctx, selected, device, nightly, flagVersion, flagDrive, force, yesOverwriteInternal, noBmap, rootfsOnly, storageOverride, wifi, deviceName, *preOpts, agent)
 }
 
 // loadPickedManifest reads the chosen device's own manifest when the rest of
@@ -983,6 +1039,9 @@ func chooseT234RootfsOnlyStorage(device, override string) (string, error) {
 // installLinuxImage handles the Linux device path: pick version → pick drive → download → write.
 // nightly, flagVersion, flagDrive, and force allow skipping the corresponding interactive prompts.
 func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevice, nightly bool, flagVersion, flagDrive string, force bool, yesOverwriteInternal bool, noBmap, rootfsOnly bool, storageOverride string, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, agent *localInstallAgent) error {
+	if len(preOpts.ownerKeys) > 0 {
+		return errCloseOnDrive
+	}
 	// Authenticate elevation up front so we don't pay for the multi-hundred-MB
 	// image download just to discover the user can't write to a raw disk. On
 	// Windows this offers a UAC re-launch when not elevated; on Unix it
@@ -1252,7 +1311,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	installDone(os.Stdout, "Image written", writtenDetail(writeTotal, time.Since(writeStart)))
 	analytics.TrackStage(ctx, "image_written", "wendy install", "completed", "", nil)
 	activationStep(ctx, "provision", nil)
-	hasProvisioningData := agent != nil || provisioningRequired(provCreds, provDeviceName, provisioningJSON)
+	hasProvisioningData := agent != nil || len(preOpts.ownerKeys) > 0 || provisioningRequired(provCreds, provDeviceName, provisioningJSON)
 	var provisionErr error
 	// The drive can drop off the bus during provisioning and come back under a
 	// new device path; provisionConfigWithRetry reports where it is now, or
@@ -1264,7 +1323,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		// agent download — paying 5–30s of network for a guaranteed-skipped
 		// step is the bug from WDY-1118.
 		if hasProvisioningData {
-			return errors.Join(fmt.Errorf("the OS image was written to %s, but --binary, --wifi, --device-name, and --pre-enroll cannot be applied on this platform: writing to the device's config partition is not supported here. Re-run on a platform that supports config-partition provisioning to apply provisioning, or omit those flags to image without provisioning", targetDrive.Name), ejectDisk(targetDrive))
+			return errors.Join(fmt.Errorf("the OS image was written to %s, but --binary, --wifi, --device-name, --pre-enroll and --close cannot be applied on this platform: writing to the device's config partition is not supported here. Re-run on a platform that supports config-partition provisioning to apply provisioning, or omit those flags to image without provisioning", targetDrive.Name), ejectDisk(targetDrive))
 		}
 		fmt.Println()
 		installWarn(os.Stdout, "First-boot settings can't be written on this platform. The device will run the agent in the image and update it after first boot.")
@@ -1275,7 +1334,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		// device still boots. It returns an error only when the user asked for
 		// provisioning and it was not applied — reported below, after the eject,
 		// so the drive is still safe to remove.
-		seed := agentSeed{local: agent, nightly: nightly, arch: installDeviceArchitecture(deviceKey)}
+		seed := agentSeed{local: agent, nightly: nightly, arch: installDeviceArchitecture(deviceKey), ownerKeys: preOpts.ownerKeys}
 		targetDrive, attached, provisionErr = provisionConfigWithRetry(ctx, targetDrive, provCreds, provDeviceName, provisioningJSON, hasProvisioningData, seed)
 	}
 
@@ -2791,7 +2850,7 @@ var promptDeviceName = func(prompt, hint string, validate tui.ValidateFunc) (str
 	return tui.PromptText(prompt, hint, validate)
 }
 
-func resolveDeviceName(flagName string) (string, error) {
+func resolveDeviceName(flagName string, required bool) (string, error) {
 	if flagName != "" {
 		if err := validateDeviceName(flagName); err != nil {
 			return "", fmt.Errorf("--device-name: %w", err)
@@ -2800,14 +2859,19 @@ func resolveDeviceName(flagName string) (string, error) {
 	}
 
 	if !isInteractiveTerminal() {
+		if required {
+			return "", errors.New("private ownership requires --device-name to verify the device after first boot")
+		}
 		return "", nil
 	}
 
-	name, err := promptDeviceName(
-		"Device name",
-		fmt.Sprintf("(a-z, 0-9 and hyphens, starts with a letter, 3–%d chars; empty = auto-generate)", maxDeviceNameLen),
-		optionalDeviceNameValidator,
-	)
+	validate := optionalDeviceNameValidator
+	hint := fmt.Sprintf("(a-z, 0-9 and hyphens, starts with a letter, 3–%d chars; empty = auto-generate)", maxDeviceNameLen)
+	if required {
+		validate = validateDeviceName
+		hint = "(required to check private ownership after first boot)"
+	}
+	name, err := promptDeviceName("Device name", hint, validate)
 	if err != nil {
 		if errors.Is(err, tui.ErrCancelled) {
 			return "", ErrUserCancelled
@@ -2858,21 +2922,31 @@ func resolveFirstBootChoices(ctx context.Context, deviceName string, preOpts pre
 	if plan != nil {
 		auth = plan.auth
 	}
+	if len(preOpts.ownerKeys) > 0 {
+		name, err := resolveDeviceName(deviceName, true)
+		return name, nil, err
+	}
 	name, err := resolveInstallDeviceName(ctx, deviceName, auth, true)
 	return name, plan, err
 }
 
 // settleRecoveryFirstBoot reserves the name in Cloud only after the flash is
 // confirmed, so a declined flash leaves nothing reserved.
-func settleRecoveryFirstBoot(ctx context.Context, c recoveryFlashConfirm, creds []wendyconf.WifiCredential, wifiAsked bool, requestedName string, preOpts preEnrollOptions, force bool) (string, []byte, error) {
+func settleRecoveryFirstBoot(ctx context.Context, c recoveryFlashConfirm, creds []wendyconf.WifiCredential, wifiAsked bool, requestedName string, preOpts *preEnrollOptions, force bool) (string, []byte, error) {
 	summary := !(wifiAsked && nameWillBeAsked(requestedName) && preOpts.mode != preEnrollForced)
-	name, plan, err := resolveFirstBootChoices(ctx, requestedName, preOpts)
+	if err := preOpts.chooseAccess(isInteractiveTerminal(), true); err != nil {
+		return "", nil, err
+	}
+	name, plan, err := resolveFirstBootChoices(ctx, requestedName, *preOpts)
 	if err != nil {
 		return "", nil, err
 	}
 	cloud := cloudNotEnrolled
 	if plan != nil {
 		cloud = cloudWillPreEnroll
+	}
+	if len(preOpts.ownerKeys) > 0 {
+		preOpts.closedDeviceName = name
 	}
 	if err := confirmRecoveryFlash(c, name, creds, cloud, summary, force); err != nil {
 		return "", nil, err
@@ -2886,7 +2960,7 @@ func settleRecoveryFirstBoot(ctx context.Context, c recoveryFlashConfirm, creds 
 // name another device in the organization holds, before anything is erased.
 func resolveInstallDeviceName(ctx context.Context, flagName string, auth *config.AuthConfig, required bool) (string, error) {
 	if auth == nil {
-		return resolveDeviceName(flagName)
+		return resolveDeviceName(flagName, false)
 	}
 	taken := newNameChecker(ctx, auth)
 	org := cachedCloudOrganizationName(auth)
@@ -3387,13 +3461,13 @@ func provisionConfigWithRetry(ctx context.Context, d drive, creds []wendyconf.Wi
 // for the image's channel, and returns the seeded agent's version.
 func provisionConfigPartition(d drive, creds []wendyconf.WifiCredential, deviceName string, provisioningJSON []byte, seed agentSeed) (string, error) {
 	if agent := seed.local; agent != nil {
-		return "local", writeConfigPartition(d, configAgent{data: agent.data, local: true}, creds, deviceName, provisioningJSON)
+		return "local", writeConfigPartition(d, configAgent{data: agent.data, local: true, ownerKeys: seed.ownerKeys}, creds, deviceName, provisioningJSON)
 	}
 	agentBinary, agentVer, err := seedAgent(seed)
 	if err != nil {
 		return "", fmt.Errorf("resolving agent binary: %w", err)
 	}
-	return agentVer, writeConfigPartition(d, configAgent{data: agentBinary}, creds, deviceName, provisioningJSON)
+	return agentVer, writeConfigPartition(d, configAgent{data: agentBinary, ownerKeys: seed.ownerKeys}, creds, deviceName, provisioningJSON)
 }
 
 // maxFlashAttempts bounds installESP32Firmware's retry loop so a permanently

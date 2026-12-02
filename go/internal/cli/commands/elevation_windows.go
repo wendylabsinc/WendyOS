@@ -207,4 +207,4 @@ func keepElevationAlive(_ context.Context) {}
 // requirement (WDY-1843) is a macOS/Linux concern — Windows elevates a helper
 // when either USB stage needs a driver install, so there is nothing to do
 // here. Provided so the cross-platform installThor flow compiles on Windows.
-func ensureThorRootAccess() error { return nil }
+func ensureThorRootAccess(bool) error { return nil }

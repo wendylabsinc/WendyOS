@@ -31,6 +31,7 @@ SUITES = (
     "plugin_pin_test.py",
     "tag-built-commit_test.py",
     "release_provenance_test.py",
+    "codesign_files_test.py",
     "release_policy_test.py",
     "artifact_registry_rehearsal_test.py",
     "repository_consumers_test.py",

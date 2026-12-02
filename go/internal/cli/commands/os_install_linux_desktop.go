@@ -37,6 +37,18 @@ const (
 	linuxDesktopNetworkAccessArgs = " -s -- --network-access network"
 )
 
+// desktopMachineLabel returns the machine label of a desktop install target,
+// which prints an agent.sh command instead of installing an image.
+func desktopMachineLabel(target string) (string, bool) {
+	switch target {
+	case linuxDesktopValue:
+		return linuxDesktopMachineLabel, true
+	case headlessMacValue:
+		return headlessMacMachineLabel, true
+	}
+	return "", false
+}
+
 // linuxDesktopCmdStyle renders the copyable install command in bold sky (the
 // same hue tui.Command uses for copyable commands), so it stands out from the
 // surrounding prose as the thing to copy. lipgloss strips styling on non-TTY
@@ -127,6 +139,9 @@ var linuxDesktopConfigLoad = config.Load
 // mints a short-lived enrollment token and prints the pre-enrollment
 // one-liner. It never writes a drive or downloads an image.
 func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, machineLabel string) error {
+	if err := refuseClose(preOpts, machineLabel); err != nil {
+		return err
+	}
 	interactive := isInteractiveTerminal()
 
 	cfg, err := linuxDesktopConfigLoad()
@@ -156,8 +171,13 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 				return fmt.Errorf("--pre-enroll: %w", aErr)
 			}
 			fmt.Fprintf(os.Stdout, "Cannot pre-enroll: %v\n", aErr)
-			// fall through to plain instructions
+			if err := ackContinueUnenrolled(); err != nil {
+				return err
+			}
 		} else if auth != nil {
+			if preOpts.mode != preEnrollForced {
+				printCloudAccessAnswer(auth)
+			}
 			org, oErr := resolveOrg(ctx, auth, false)
 			if oErr != nil {
 				if errors.Is(oErr, ErrUserCancelled) {
@@ -167,8 +187,11 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 					return fmt.Errorf("--pre-enroll: resolving organization: %w", oErr)
 				}
 				fmt.Fprintf(os.Stdout, "Cannot resolve organization: %v\n", oErr)
+				if err := ackContinueUnenrolled(); err != nil {
+					return err
+				}
 			} else {
-				provName, nErr := resolveDeviceName(deviceName)
+				provName, nErr := resolveDeviceName(deviceName, false)
 				if nErr != nil {
 					return nErr
 				}
@@ -178,6 +201,9 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 						return fmt.Errorf("--pre-enroll: creating enrollment token: %w", tErr)
 					}
 					fmt.Fprintf(os.Stdout, "Could not create enrollment token: %v\n", tErr)
+					if err := ackContinueUnenrolled(); err != nil {
+						return err
+					}
 				} else {
 					token, cloudHost, orgName, expiresAt = tok, auth.CloudGRPC, org.Name, exp
 				}

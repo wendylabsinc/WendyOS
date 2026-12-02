@@ -153,19 +153,24 @@ func buildSudoReexecArgs(self string, origArgs []string) []string {
 // already in thorSudoPreserveEnv, so sudo passes it through. Harmless on macOS,
 // where os.UserCacheDir() ignores XDG_CACHE_HOME.
 func pinCacheDirEnv(environ []string, cacheBase string) []string {
-	const key = "XDG_CACHE_HOME="
+	return pinEnv(environ, "XDG_CACHE_HOME", cacheBase)
+}
+
+// pinEnv returns environ with name set to value.
+func pinEnv(environ []string, name, value string) []string {
+	key := name + "="
 	out := make([]string, 0, len(environ)+1)
 	replaced := false
 	for _, e := range environ {
 		if strings.HasPrefix(e, key) {
-			out = append(out, key+cacheBase)
+			out = append(out, key+value)
 			replaced = true
 			continue
 		}
 		out = append(out, e)
 	}
 	if !replaced {
-		out = append(out, key+cacheBase)
+		out = append(out, key+value)
 	}
 	return out
 }
@@ -222,7 +227,7 @@ func errThorNeedsRoot() error {
 // it does not return in that case. It returns nil when the caller may proceed
 // (already root, or Linux udev access), or errThorNeedsRoot when elevation is
 // needed but impossible here.
-func ensureThorRootAccess() error {
+func ensureThorRootAccess(mayChoosePrivate bool) error {
 	switch thorElevationDecision(
 		runtime.GOOS,
 		os.Geteuid(),
@@ -248,6 +253,11 @@ func ensureThorRootAccess() error {
 	fmt.Println(thorElevationReason(runtime.GOOS))
 	fmt.Println("Re-running under sudo (you may be prompted for your password)…")
 
+	if mayChoosePrivate {
+		// sudo can read the user's owner key but cannot create it for them.
+		// Only a private install needs the key; choosing it reports any error.
+		_, _ = localOperatorKeyFn()
+	}
 	createElevatedRunDirs()
 	argv := append([]string{"sudo"}, buildSudoReexecArgs(self, os.Args[1:])...)
 	// Pin XDG_CACHE_HOME to this (unprivileged) user's cache base so the elevated
@@ -255,6 +265,12 @@ func ensureThorRootAccess() error {
 	env := thorTelemetryEnv(os.Environ())
 	if base, cerr := os.UserCacheDir(); cerr == nil {
 		env = pinCacheDirEnv(env, base)
+	}
+	// Pin the config dir the same way: the elevated run must load the local
+	// key this user already has (os install --close creates it before
+	// elevating), never look for one under /root.
+	if dir, cerr := config.ConfigDir(); cerr == nil {
+		env = pinEnv(env, "WENDY_CONFIG_DIR", dir)
 	}
 	// syscall.Exec replaces this process image; on success it never returns.
 	// Flush first so even a cancelled sudo prompt leaves a record of the attempt.

@@ -125,7 +125,7 @@ For Raspberry Pi and Orange Pi devices—and Orin with `--rootfs-only`, the inte
 1. **Resolve version** — `--version` if provided, otherwise latest (or nightly with `--nightly`).
 2. **Resolve drive** — `--drive` if provided, otherwise an interactive picker of external drives. Without a terminal, `--drive` is required. Internal drives require `--yes-overwrite-internal` in non-interactive mode; in interactive mode the user must type the device path to confirm.
 3. **Choose the image and check the drive** — the SD or NVMe image is picked for the drive (asking only when a USB drive could be either), and a drive too small for it is refused before any first-boot question.
-4. **Settle first boot, then confirm** — Wi-Fi comes from the flags or is asked for, then pre-enrollment, then the device name. A summary of what first boot will apply is printed, with the Cloud line `will pre-enroll` or `not enrolled`. Only then is the erase confirmed (`--force` skips the question).
+4. **Settle first boot, then confirm** — Wi-Fi comes from the flags or is asked for, then device access, then the device name. A summary of what first boot will apply is printed, with the Cloud line `will pre-enroll` or `not enrolled`. Only then is the erase confirmed (`--force` skips the question).
 5. **Pre-enroll** — only after the confirmation does Wendy Cloud reserve the device name and issue the enrollment credential, so a declined or refused install leaves no name reserved. If this fails, a run without a terminal stops; in a terminal you can continue without enrollment.
 6. **Download and verify the image.** Downloads are cached for reuse. When a manifest checksum is available, a mismatched cached image is downloaded again; a mismatched download stops the install. See [image caching](/docs/advanced/wendyos/flashing#caching).
 7. **Write the image.** Writes with elevated privileges and a progress bar, after checking the [drive size](/docs/advanced/wendyos/flashing#drive-size-check). If a block-map write fails, the CLI rechecks the cached image before attempting a full write. A checksum mismatch removes the file and stops the install; run it again to download a replacement. A failed full write also stops the install. See [flashing details](/docs/advanced/wendyos/flashing).
@@ -137,6 +137,10 @@ For Raspberry Pi and Orange Pi devices—and Orin with `--rootfs-only`, the inte
 > **Provisioning retry:** When the config-partition write fails on an interactive terminal, the CLI asks `Retry writing provisioning data to the config partition?` after each attempt. Answering yes re-attempts the write (download + config-partition write); answering no, or running non-interactively, prints guidance and stops retrying — the command then exits non-zero if provisioning was explicitly requested (`--binary`, `--wifi`, `--device-name`, `--pre-enroll`), and successfully otherwise. The OS image is already on the drive either way.
 >
 > If the drive drops off the bus during the write (a USB enclosure resetting shows up as `device not configured` on macOS, or the disk node disappearing), retrying the same device path cannot work, so the CLI says the drive disconnected and asks you to unplug it and plug it back in before answering the prompt. A retry then waits up to two minutes for the drive to reappear and finds it again by the identity it recorded right after imaging: its size, the GPT GUIDs of the image just written (the config partition's GUID on macOS and Linux, the disk GUID on Linux and Windows), and its serial number and model where the OS reports them. The drive may come back under a different device path (for example `/dev/disk9` instead of `/dev/disk8`). Provisioning data is written only when exactly one attached drive matches; if none does, the prompt is shown again, and if several do (two drives written from the same image and of the same size), the CLI names them and writes to none. If the identity could not be recorded before the disconnect, the CLI does not offer a retry at all. A drive that disconnected and was not found again is not ejected, since its old device path may by then belong to another disk.
+
+## Start the device Closed
+
+`--close` writes an access file to the config partition: at first start the device is Closed and this computer's local key ([`wendy auth local-key show`](../auth/local-key.md)) is its only owner (see [`wendy device access`](../device/access.md)). It needs `--device-name` and works on the boards flashed over USB (Jetson Orin full recovery, Thor, Dragonwing): after flashing, the install waits for first boot and fails unless the device reports Closed with this computer's key as owner, because an agent that predates access shapes ignores the file and boots Open. Drive installs (SD card, NVMe, Orin rootfs-only) refuse it, since this computer cannot see that first boot: install without `--close`, then run `wendy device access close` after first boot. Wendy Lite, Linux Desktop and Headless Mac installs refuse it, as does a direct `[image] [drive]` install. `--close` does not pre-enroll: it refuses `--pre-enroll` and skips the pre-enrollment offer; the owner enrolls the device later with `wendy device enroll`.
 
 ## Jetson Orin full recovery path
 
@@ -260,7 +264,7 @@ The `--wifi` flag accepts `key=value` pairs separated by commas. Keys: `ssid` (r
 wendy install --pre-enroll
 ```
 
-Pre-enrollment configures the device to join Wendy Cloud on first boot. In a terminal, the installer offers enrollment and prompts you to log in if needed, including when your session has expired. Declining continues without enrollment; `--pre-enroll=false` skips the prompt. You can enroll later with `wendy device enroll`.
+In a terminal, choose **Cloud Enrolled** to enroll in your Wendy Cloud organization, **Privately Owned** to use this computer's local owner key on supported USB flashes, or **Unsecured / Open** to allow anyone who can reach the device to connect. Cloud enrollment prompts for login when needed. `--pre-enroll=false` skips the access prompt.
 
 Without a terminal, run `wendy auth login` before using `--pre-enroll`. WendyOS images also require `--device-name`; interactive installs ask for it. With `--cloud-grpc`, log in to that Cloud endpoint beforehand.
 
@@ -314,7 +318,7 @@ Before anything is erased or flashed, the first-boot settings are on screen; pas
 
 ```text
 ? Wi-Fi: MyNetwork, Cafe (open)
-? Pre-enroll with Wendy Cloud: yes (Wendy Labs, Inc.)
+? Device access: Cloud Enrolled (Wendy Labs, Inc.)
 ? Device name: lab-pi
 ```
 
