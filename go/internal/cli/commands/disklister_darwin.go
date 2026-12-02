@@ -217,10 +217,8 @@ func unmountDarwinDisk(devPath string, run preparationCommand) error {
 // unmountBeforeWrite releases the disk before the progress bar starts, so a
 // hung unmount is reported as one instead of as a write stuck at 0%.
 func unmountBeforeWrite(d drive) error {
-	fmt.Printf("Preparing %s for writing...\n", d.DevicePath)
-	if err := stopTargetIndexing(d.DevicePath, runWithTimeout); err != nil {
-		fmt.Printf("Note: could not stop Spotlight on %s: %v\n", d.DevicePath, err)
-	}
+	// Best effort: Spotlight left running only slows the write down.
+	_ = stopTargetIndexing(d.DevicePath, runWithTimeout)
 	return unmountDisk(d.DevicePath)
 }
 
@@ -361,8 +359,11 @@ func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progr
 	return finishImageWrite(d, fit)
 }
 
-// ejectDisk ejects the disk so macOS shows the safe-to-remove notification.
-// Called by the caller after all post-flash operations are complete.
-func ejectDisk(d drive) {
-	exec.Command("diskutil", "eject", d.DevicePath).Run() //nolint:errcheck
+// ejectDisk ejects the disk once all post-flash operations are complete. A nil
+// error means every volume is unmounted and the drive is safe to remove.
+func ejectDisk(d drive) error {
+	diskutil := func(args ...string) ([]byte, error) {
+		return runWithTimeout(diskutilTimeout, "/usr/sbin/diskutil", args...)
+	}
+	return ejectWithDiskutil(d.DevicePath, diskutil, time.Sleep, func() bool { return drivePresent(d) }, os.Stdout)
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,7 +46,7 @@ func (s *firstBootWiFiProbe) ConnectToWiFi(_ context.Context, req *agentpb.Conne
 }
 
 func TestWiFiFirstBootSetup(t *testing.T) {
-	for _, selection := range []string{"explicit", "default", "picker"} {
+	for _, selection := range []string{"explicit", "env", "picker"} {
 		for _, state := range []string{"unprovisioned", "enrolled", "unknown", "error", "saved identity", "legacy pin"} {
 			t.Run(selection+"/"+state, func(t *testing.T) {
 				restoreDeviceGlobals(t)
@@ -77,8 +76,9 @@ func TestWiFiFirstBootSetup(t *testing.T) {
 				if state == "legacy pin" {
 					cfg.SetDevicePin(key, 2, "cloud.test:443", "", "")
 				}
-				if selection == "default" {
-					cfg.DefaultDevice = listener.Addr().String()
+				if selection == "env" {
+					t.Setenv(deviceEnvVar, listener.Addr().String())
+					applyDeviceEnv()
 				}
 				setTempConfig(t, cfg)
 				setPinCache(t)
@@ -145,7 +145,8 @@ func TestWiFiFirstBootSetup(t *testing.T) {
 					if service.connects.Load() != 1 {
 						t.Fatal("Wi-Fi credentials did not reach the setup device")
 					}
-					// A later ordinary command must not inherit the setup exception.
+					// A later ordinary command reaches the unenrolled device too,
+					// and its connection is still marked unverified.
 					ordinary, err := resolveTargetInner(ctx, func(c *resolveConfig) {
 						c.device = listener.Addr().String()
 						c.disableSessionBroker = true
@@ -154,8 +155,8 @@ func TestWiFiFirstBootSetup(t *testing.T) {
 					if ordinary != nil {
 						ordinary.Close()
 					}
-					if !errors.Is(err, certs.ErrExpectedDeviceIdentity) {
-						t.Fatalf("ordinary management inherited Wi-Fi setup: %v", err)
+					if err != nil || !ordinary.Agent.UnverifiedPlaintext() {
+						t.Fatalf("ordinary management of an unenrolled device: %v", err)
 					}
 				}
 				after, err := config.Load()
@@ -202,35 +203,29 @@ func closedLoopbackAddr(t *testing.T) string {
 // Every other outcome keeps the ordinary resolver's typed errors and fallbacks.
 func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		loggedIn  bool
-		state     string // "" means nothing listens
-		isDefault bool
-		check     func(*testing.T, *SelectedDevice, error)
+		name     string
+		loggedIn bool
+		state    string // "" means nothing listens
+		check    func(*testing.T, *SelectedDevice, error)
 	}{
 		{name: "logged in, unreachable", loggedIn: true, check: func(t *testing.T, _ *SelectedDevice, err error) {
-			if !errors.Is(err, certs.ErrExpectedDeviceIdentity) || !stopConnectionRecovery(err) {
-				t.Fatalf("unreachable device lost the typed identity refusal: %v", err)
+			if err == nil || errors.Is(err, certs.ErrExpectedDeviceIdentity) {
+				t.Fatalf("unreachable device: want a connection failure, got %v", err)
 			}
 		}},
 		{name: "logged in, enrolled", loggedIn: true, state: "enrolled", check: func(t *testing.T, _ *SelectedDevice, err error) {
-			if !errors.Is(err, certs.ErrExpectedDeviceIdentity) {
-				t.Fatalf("enrolled device lost the typed identity refusal: %v", err)
+			if !errors.Is(err, errEnrolledWithoutTLS) {
+				t.Fatalf("enrolled plaintext answer was not refused: %v", err)
 			}
 		}},
 		{name: "logged in, unknown state", loggedIn: true, state: "unknown", check: func(t *testing.T, _ *SelectedDevice, err error) {
-			if !errors.Is(err, certs.ErrExpectedDeviceIdentity) {
-				t.Fatalf("unknown state lost the typed identity refusal: %v", err)
+			if !errors.Is(err, errEnrolledWithoutTLS) {
+				t.Fatalf("unknown state was not refused: %v", err)
 			}
 		}},
 		{name: "logged out, unprovisioned", state: "unprovisioned", check: func(t *testing.T, target *SelectedDevice, err error) {
 			if err != nil || target == nil || target.unverifiedSetup {
 				t.Fatalf("logged-out Wi-Fi left the ordinary plaintext path: target=%+v err=%v", target, err)
-			}
-		}},
-		{name: "logged out, offline default", isDefault: true, check: func(t *testing.T, _ *SelectedDevice, err error) {
-			if err == nil || !strings.Contains(err.Error(), "is set but could not be reached") {
-				t.Fatalf("offline default lost its default-device error: %v", err)
 			}
 		}},
 		{name: "logged in, unprovisioned", loggedIn: true, state: "unprovisioned", check: func(t *testing.T, target *SelectedDevice, err error) {
@@ -250,17 +245,12 @@ func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 			if tc.loggedIn {
 				cfg.Auth = []config.AuthConfig{{Certificates: []config.CertificateInfo{selfSignedCLICert(t, 2)}}}
 			}
-			if tc.isDefault {
-				cfg.DefaultDevice = addr
-			}
 			setTempConfig(t, cfg)
 			setPinCache(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			target, err := resolveWifiTarget(ctx, func(c *resolveConfig) {
-				if !tc.isDefault {
-					c.device = addr
-				}
+				c.device = addr
 				c.disableSessionBroker, c.suppressUpdateCheck, c.nonInteractive = true, true, true
 			})
 			if target != nil {
@@ -427,7 +417,7 @@ func TestMCPWiFiDeviceReachesFirstBootDevice(t *testing.T) {
 				defer conn.Close()
 			}
 			if tc.wantIdentity {
-				if !errors.Is(err, certs.ErrExpectedDeviceIdentity) {
+				if !errors.Is(err, errEnrolledWithoutTLS) {
 					t.Fatalf("enrolled device: %v", err)
 				}
 				return
@@ -435,12 +425,14 @@ func TestMCPWiFiDeviceReachesFirstBootDevice(t *testing.T) {
 			if err != nil || conn == nil || unverified != tc.wantUnverified {
 				t.Fatalf("conn=%v unverified=%v err=%v", conn, unverified, err)
 			}
-			// device_connect keeps refusing the same device.
-			if session, err := connectMCPDevice(ctx, addr); !errors.Is(err, certs.ErrExpectedDeviceIdentity) {
-				if session != nil {
-					session.Close()
-				}
-				t.Fatalf("device_connect inherited the Wi-Fi setup exception: %v", err)
+			// device_connect reaches it too, still marked unverified so the
+			// Wi-Fi tools ask before sending a password over it.
+			session, err := connectMCPDevice(ctx, addr)
+			if session != nil {
+				defer session.Close()
+			}
+			if err != nil || !session.UnverifiedPlaintext() {
+				t.Fatalf("device_connect: unverified=%v err=%v", session.UnverifiedPlaintext(), err)
 			}
 		})
 	}

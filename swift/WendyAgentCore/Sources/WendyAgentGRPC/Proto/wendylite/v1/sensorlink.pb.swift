@@ -152,6 +152,30 @@ public nonisolated struct Wendylite_V1_SensorFormat: Sendable {
   public init() {}
 }
 
+/// Identity attached by a forwarding agent to a channel in its manifest.
+/// Absent on directly advertised channels and manifests from older agents.
+/// This describes the authenticated immediate upstream pairing, not an identity
+/// assertion supplied by the sensor itself. Receivers must not use it as a grant.
+public nonisolated struct Wendylite_V1_SensorSource: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Stable pairing key: device SPIFFE principal, or "asset:<id>" for legacy
+  /// numeric pairings. Display names and forwarded routing IDs are not identities.
+  public var pairingKey: String = String()
+
+  /// channel_id in the paired source's manifest; zero is valid
+  public var channelID: UInt32 = 0
+
+  /// input_id in the paired source's manifest; zero is valid
+  public var inputID: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct Wendylite_V1_SensorDescriptor: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -190,6 +214,18 @@ public nonisolated struct Wendylite_V1_SensorDescriptor: Sendable {
     set {format = .sensor(newValue)}
   }
 
+  /// The forwarding agent remaps channel_id/input_id for local routing, preserves
+  /// the display name and format, and sets source from the authenticated pairing.
+  /// It must replace any upstream-provided source rather than trusting it.
+  public var source: Wendylite_V1_SensorSource {
+    get {_source ?? Wendylite_V1_SensorSource()}
+    set {_source = newValue}
+  }
+  /// Returns true if `source` has been explicitly set.
+  public var hasSource: Bool {self._source != nil}
+  /// Clears the value of `source`. Subsequent reads from it will return its default value.
+  public mutating func clearSource() {self._source = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Format: Equatable, Sendable {
@@ -200,6 +236,8 @@ public nonisolated struct Wendylite_V1_SensorDescriptor: Sendable {
   }
 
   public init() {}
+
+  fileprivate var _source: Wendylite_V1_SensorSource? = nil
 }
 
 public nonisolated struct Wendylite_V1_SensorManifest: Sendable {
@@ -260,6 +298,10 @@ public nonisolated struct Wendylite_V1_SensorData: Sendable {
 
   public var chunkSeq: UInt32 = 0
 
+  /// When the first sample in the frame was taken, in microseconds on the
+  /// source's own clock. That clock need not be wall time: a Wendy Lite counts
+  /// from its boot. A source that does not stamp its frames leaves this zero.
+  /// A forwarding agent passes it through unchanged.
   public var tsUs: UInt64 = 0
 
   /// bit0 = keyframe, bit1 = last chunk in frame
@@ -267,21 +309,78 @@ public nonisolated struct Wendylite_V1_SensorData: Sendable {
 
   public var payload: Data = Data()
 
+  /// How far ts_us may be from the instant that sample was really taken, in
+  /// microseconds on the same clock: the sample was taken no earlier than
+  /// ts_us - ts_uncertainty_us and no later than ts_us + ts_uncertainty_us.
+  /// The source that took the sample measures it, for example as half the time
+  /// the read took. It says nothing about how the source's clock relates to any
+  /// other clock; a receiver that places the sample on its own clock adds the
+  /// uncertainty of doing so. Absent means the source makes no claim, which is
+  /// not the same as zero. Receivers read it from the first chunk of a frame,
+  /// as they do ts_us. A forwarding agent passes it through unchanged and never
+  /// adds one of its own.
+  public var tsUncertaintyUs: UInt32 {
+    get {_tsUncertaintyUs ?? 0}
+    set {_tsUncertaintyUs = newValue}
+  }
+  /// Returns true if `tsUncertaintyUs` has been explicitly set.
+  public var hasTsUncertaintyUs: Bool {self._tsUncertaintyUs != nil}
+  /// Clears the value of `tsUncertaintyUs`. Subsequent reads from it will return its default value.
+  public mutating func clearTsUncertaintyUs() {self._tsUncertaintyUs = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _tsUncertaintyUs: UInt32? = nil
 }
 
+/// A keep-alive, and the way one end relates the other's clock to its own.
+/// SensorData.ts_us is on the source's clock, and arrival time alone is late by
+/// however long the frame travelled. A ping and its reply bracket that time.
+///
+/// A peer that gets a Ping without rx_us sends it back with ts_us unchanged and
+/// rx_us and tx_us set. It never answers one that has rx_us, and an older peer
+/// answers nothing. The sender of the ping notes on its own clock when it sent
+/// (s) and when the reply arrived (r). The replier's clock is then ahead of its
+/// own by ((rx_us - s) + (tx_us - r)) / 2, known to within
+/// ((r - s) - (tx_us - rx_us)) / 2. A ping is between the two ends of one
+/// connection; a forwarding agent does not relay it.
 public nonisolated struct Wendylite_V1_Ping: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
+  /// the sender's choice, usually its send time; a reply returns it
   public var tsUs: UInt64 = 0
+
+  /// Set only on a reply: the replier's clock, the one its ts_us in SensorData
+  /// is on, in microseconds.
+  public var rxUs: UInt64 {
+    get {_rxUs ?? 0}
+    set {_rxUs = newValue}
+  }
+  /// Returns true if `rxUs` has been explicitly set.
+  public var hasRxUs: Bool {self._rxUs != nil}
+  /// Clears the value of `rxUs`. Subsequent reads from it will return its default value.
+  public mutating func clearRxUs() {self._rxUs = nil}
+
+  /// when the reply was sent
+  public var txUs: UInt64 {
+    get {_txUs ?? 0}
+    set {_txUs = newValue}
+  }
+  /// Returns true if `txUs` has been explicitly set.
+  public var hasTxUs: Bool {self._txUs != nil}
+  /// Clears the value of `txUs`. Subsequent reads from it will return its default value.
+  public mutating func clearTxUs() {self._txUs = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _rxUs: UInt64? = nil
+  fileprivate var _txUs: UInt64? = nil
 }
 
 /// Every message on the wire is an Envelope, so framing needs only one type.
@@ -474,9 +573,49 @@ nonisolated extension Wendylite_V1_SensorFormat: SwiftProtobuf.Message, SwiftPro
   }
 }
 
+nonisolated extension Wendylite_V1_SensorSource: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SensorSource"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}pairing_key\0\u{3}channel_id\0\u{3}input_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.pairingKey) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.channelID) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.inputID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.pairingKey.isEmpty {
+      try visitor.visitSingularStringField(value: self.pairingKey, fieldNumber: 1)
+    }
+    if self.channelID != 0 {
+      try visitor.visitSingularUInt32Field(value: self.channelID, fieldNumber: 2)
+    }
+    if self.inputID != 0 {
+      try visitor.visitSingularUInt32Field(value: self.inputID, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Wendylite_V1_SensorSource, rhs: Wendylite_V1_SensorSource) -> Bool {
+    if lhs.pairingKey != rhs.pairingKey {return false}
+    if lhs.channelID != rhs.channelID {return false}
+    if lhs.inputID != rhs.inputID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Wendylite_V1_SensorDescriptor: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SensorDescriptor"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}channel_id\0\u{3}input_id\0\u{1}name\0\u{1}video\0\u{1}audio\0\u{1}sensor\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}channel_id\0\u{3}input_id\0\u{1}name\0\u{1}video\0\u{1}audio\0\u{1}sensor\0\u{1}source\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -526,6 +665,7 @@ nonisolated extension Wendylite_V1_SensorDescriptor: SwiftProtobuf.Message, Swif
           self.format = .sensor(v)
         }
       }()
+      case 7: try { try decoder.decodeSingularMessageField(value: &self._source) }()
       default: break
       }
     }
@@ -560,6 +700,9 @@ nonisolated extension Wendylite_V1_SensorDescriptor: SwiftProtobuf.Message, Swif
     }()
     case nil: break
     }
+    try { if let v = self._source {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -568,6 +711,7 @@ nonisolated extension Wendylite_V1_SensorDescriptor: SwiftProtobuf.Message, Swif
     if lhs.inputID != rhs.inputID {return false}
     if lhs.name != rhs.name {return false}
     if lhs.format != rhs.format {return false}
+    if lhs._source != rhs._source {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -684,7 +828,7 @@ nonisolated extension Wendylite_V1_Unsubscribe: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Wendylite_V1_SensorData: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SensorData"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}channel_id\0\u{3}frame_seq\0\u{3}chunk_seq\0\u{3}ts_us\0\u{1}flags\0\u{1}payload\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}channel_id\0\u{3}frame_seq\0\u{3}chunk_seq\0\u{3}ts_us\0\u{1}flags\0\u{1}payload\0\u{3}ts_uncertainty_us\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -698,12 +842,17 @@ nonisolated extension Wendylite_V1_SensorData: SwiftProtobuf.Message, SwiftProto
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.tsUs) }()
       case 5: try { try decoder.decodeSingularUInt32Field(value: &self.flags) }()
       case 6: try { try decoder.decodeSingularBytesField(value: &self.payload) }()
+      case 7: try { try decoder.decodeSingularUInt32Field(value: &self._tsUncertaintyUs) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.channelID != 0 {
       try visitor.visitSingularUInt32Field(value: self.channelID, fieldNumber: 1)
     }
@@ -722,6 +871,9 @@ nonisolated extension Wendylite_V1_SensorData: SwiftProtobuf.Message, SwiftProto
     if !self.payload.isEmpty {
       try visitor.visitSingularBytesField(value: self.payload, fieldNumber: 6)
     }
+    try { if let v = self._tsUncertaintyUs {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 7)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -732,6 +884,7 @@ nonisolated extension Wendylite_V1_SensorData: SwiftProtobuf.Message, SwiftProto
     if lhs.tsUs != rhs.tsUs {return false}
     if lhs.flags != rhs.flags {return false}
     if lhs.payload != rhs.payload {return false}
+    if lhs._tsUncertaintyUs != rhs._tsUncertaintyUs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -739,7 +892,7 @@ nonisolated extension Wendylite_V1_SensorData: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Wendylite_V1_Ping: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Ping"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ts_us\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ts_us\0\u{3}rx_us\0\u{3}tx_us\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -748,20 +901,34 @@ nonisolated extension Wendylite_V1_Ping: SwiftProtobuf.Message, SwiftProtobuf._M
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularUInt64Field(value: &self.tsUs) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self._rxUs) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self._txUs) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.tsUs != 0 {
       try visitor.visitSingularUInt64Field(value: self.tsUs, fieldNumber: 1)
     }
+    try { if let v = self._rxUs {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._txUs {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Wendylite_V1_Ping, rhs: Wendylite_V1_Ping) -> Bool {
     if lhs.tsUs != rhs.tsUs {return false}
+    if lhs._rxUs != rhs._rxUs {return false}
+    if lhs._txUs != rhs._txUs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

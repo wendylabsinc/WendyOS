@@ -116,12 +116,12 @@ func TestDesktopModelRuntimeRefusesOccupiedPort(t *testing.T) {
 
 func TestDesktopModelRuntimeRecognizesLinuxDistributionIDs(t *testing.T) {
 	for _, name := range []string{"linux", "ubuntu", "debian", "wendyos", "qcom"} {
-		if desktopModelOS(name) != "linux" {
+		if agentPlatformOS(name) != "linux" {
 			t.Fatal("Linux distribution refused", name)
 		}
 	}
 	for _, name := range []string{"darwin", "windows", "", "freebsd"} {
-		if desktopModelOS(name) != name {
+		if agentPlatformOS(name) != name {
 			t.Fatal("non-Linux platform accepted", name)
 		}
 	}

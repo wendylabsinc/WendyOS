@@ -59,6 +59,7 @@ type devicePickerModel struct {
 }
 
 func newDevicePickerModel(ctx context.Context, local tui.PickerModel, auth *config.AuthConfig, defaultOrg int32, disableEnroll bool, active devicePickerTab) devicePickerModel {
+	local.Searchable = true
 	m := devicePickerModel{
 		purpose: devicePickerPurposeFromContext(ctx), local: local,
 		sim:          newSimulatorPickerModel(ctx),
@@ -243,14 +244,6 @@ func (m devicePickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "tab", "shift+tab":
-			if cfg, err := config.Load(); err == nil {
-				m.local.SetDefaultKey(cfg.DefaultDevice)
-				m.sim.picker.SetDefaultKey(cfg.DefaultDevice)
-				m.cloud.defaultDevice = cfg.DefaultDevice
-				if m.cloudAuth != nil {
-					m.cloud.refreshTable()
-				}
-			}
 			m.active = cycleTab(m.tabOrder(), m.active, tabCycleDelta(msg.String()))
 			// Latched rather than keyed off "arrived from Local": with
 			// wrap-around, Cloud is reachable from either neighbour and
@@ -265,7 +258,7 @@ func (m devicePickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "o":
-			if m.active == devicePickerCloudTab && m.cloudAuth != nil {
+			if m.active == devicePickerCloudTab && m.cloudAuth != nil && !m.cloud.search.Editing() {
 				m.action = devicePickerSwitchOrg
 				return m, tea.Quit
 			}
@@ -347,19 +340,24 @@ func (m devicePickerModel) viewContent() string {
 		return body.String()
 	}
 
-	body.WriteString(devicePickerOrgStyle.Render(deviceCloudOrgLabel(m.cloudAuth, m.cloudOrg, m.defaultOrg)))
+	body.WriteString(devicePickerOrgStyle.Render(m.cloud.orgLabel(m.cloudOrg, m.defaultOrg)))
 	body.WriteString("\n\n")
 	body.WriteString(m.cloud.View())
 	return body.String()
 }
 
-func deviceCloudOrgLabel(auth *config.AuthConfig, name string, defaultOrg int32) string {
+func (m cloudDiscoverModel) orgLabel(name string, defaultOrg int32) string {
+	auth := m.auth
+	shortcut := "  (o switch)"
+	if m.search.Editing() {
+		shortcut = ""
+	}
 	if auth != nil && len(auth.Certificates) > 0 {
 		if tenant := auth.Certificates[0].TenantUUID(); tenant != "" {
 			if name != "" {
-				return fmt.Sprintf("Organization: %s  (o switch)", name)
+				return "Organization: " + name + shortcut
 			}
-			return fmt.Sprintf("Organization: %s  (o switch)", tenant)
+			return "Organization: " + tenant + shortcut
 		}
 	}
 	orgID := cloudAuthOrgID(auth)
@@ -370,7 +368,7 @@ func deviceCloudOrgLabel(auth *config.AuthConfig, name string, defaultOrg int32)
 	if orgID != 0 && orgID == defaultOrg {
 		label += "  ✦ default"
 	}
-	return label + "  (o switch)"
+	return label + shortcut
 }
 
 // choice reports the confirmed selection. ok is false when the picker exited

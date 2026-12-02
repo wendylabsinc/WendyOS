@@ -14,14 +14,22 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
+
+// sudoNeedsPassword reports whether sudo would ask for a password right now.
+var sudoNeedsPassword = func() bool { return exec.Command("sudo", "-n", "true").Run() != nil }
+
+var sudoValidate = func() error { return exec.Command("sudo", "-v").Run() }
 
 // preAuthElevation pre-authenticates sudo so the password prompt appears
 // on the raw terminal before any TUI takes over.
 func preAuthElevation() error {
-	fmt.Println("You may be prompted for your password (sudo is required).")
-	if err := exec.Command("sudo", "-v").Run(); err != nil {
+	if hint := elevationHint(); hint != "" {
+		installNote(os.Stdout, "%s", hint)
+	}
+	if err := sudoValidate(); err != nil {
 		return fmt.Errorf("sudo authentication failed: %w", err)
 	}
 	return nil
@@ -45,7 +53,11 @@ func keepElevationAlive(ctx context.Context) {
 	}()
 }
 
+// elevationHint is empty when sudo will not ask for a password.
 func elevationHint() string {
+	if !sudoNeedsPassword() {
+		return ""
+	}
 	return "You may be prompted for your password (sudo is required)."
 }
 
@@ -61,8 +73,8 @@ const (
 )
 
 // wendyJetsonUdevRulePaths are the standard udev rules directories where the
-// 70-wendy-jetson.rules file (installed by the deb/rpm package, or by hand with
-// jetsonUdevRuleInstallHint) grants non-root access to the Jetson
+// 70-wendy-jetson.rules file (installed by the deb/rpm/AUR package, or by hand)
+// grants non-root access to the Jetson
 // recovery/flashing USB device.
 var wendyJetsonUdevRulePaths = []string{
 	"/etc/udev/rules.d/70-wendy-jetson.rules",
@@ -141,19 +153,24 @@ func buildSudoReexecArgs(self string, origArgs []string) []string {
 // already in thorSudoPreserveEnv, so sudo passes it through. Harmless on macOS,
 // where os.UserCacheDir() ignores XDG_CACHE_HOME.
 func pinCacheDirEnv(environ []string, cacheBase string) []string {
-	const key = "XDG_CACHE_HOME="
+	return pinEnv(environ, "XDG_CACHE_HOME", cacheBase)
+}
+
+// pinEnv returns environ with name set to value.
+func pinEnv(environ []string, name, value string) []string {
+	key := name + "="
 	out := make([]string, 0, len(environ)+1)
 	replaced := false
 	for _, e := range environ {
 		if strings.HasPrefix(e, key) {
-			out = append(out, key+cacheBase)
+			out = append(out, key+value)
 			replaced = true
 			continue
 		}
 		out = append(out, e)
 	}
 	if !replaced {
-		out = append(out, key+cacheBase)
+		out = append(out, key+value)
 	}
 	return out
 }
@@ -171,14 +188,6 @@ func thorTelemetryEnv(environ []string) []string {
 	return append(out, key+analytics.AttemptID(nil))
 }
 
-// jetsonUdevRuleInstallHint returns the shell commands that install the wendy
-// Jetson udev rule by hand — the same rule the deb/rpm packages ship — one per
-// line, each prefixed with indent.
-func jetsonUdevRuleInstallHint(indent string) string {
-	return indent + "echo '" + usbUdevRule + "' | sudo tee " + usbUdevRulePath + "\n" +
-		indent + "sudo udevadm control --reload-rules && sudo udevadm trigger"
-}
-
 // thorElevationReason is the explanation printed just before the sudo re-exec,
 // tailored per platform.
 func thorElevationReason(goos string) string {
@@ -186,8 +195,7 @@ func thorElevationReason(goos string) string {
 		return "Flashing a Jetson AGX Thor needs administrator access — it talks to the board's USB recovery device directly, which requires root on macOS."
 	}
 	return "Flashing a Jetson AGX Thor needs USB access to the board's recovery device.\n" +
-		"  Tip: install the udev rule once (the wendy deb/rpm packages include it) to skip sudo next time:\n" +
-		jetsonUdevRuleInstallHint("    ")
+		"  Tip: install wendy with its package to skip sudo next time: " + cliupdate.InstallCommand("linux")
 }
 
 // createElevatedRunDirs creates, as the user, the cache and log directories the
@@ -202,13 +210,12 @@ func createElevatedRunDirs() {
 
 // errThorNeedsRoot is returned when a Thor flash needs elevation but cannot obtain
 // it here (no interactive terminal to prompt on, or no sudo on PATH). It carries
-// the exact command to re-run, plus the Linux udev alternative.
+// the exact command to re-run, plus the Linux package alternative.
 func errThorNeedsRoot() error {
 	msg := "flashing a Jetson AGX Thor requires administrator access — it opens the board's USB recovery device directly, which needs root.\n" +
 		"  Re-run:  sudo wendy install --device-type " + thorDeviceType
 	if runtime.GOOS == "linux" {
-		msg += "\n  Or install the udev rule once (the wendy deb/rpm packages include it), then no sudo is needed:\n" +
-			jetsonUdevRuleInstallHint("    ")
+		msg += "\n  Or install wendy with its package, then no sudo is needed: " + cliupdate.InstallCommand("linux")
 	}
 	return errors.New(msg)
 }
@@ -220,7 +227,7 @@ func errThorNeedsRoot() error {
 // it does not return in that case. It returns nil when the caller may proceed
 // (already root, or Linux udev access), or errThorNeedsRoot when elevation is
 // needed but impossible here.
-func ensureThorRootAccess() error {
+func ensureThorRootAccess(mayChoosePrivate bool) error {
 	switch thorElevationDecision(
 		runtime.GOOS,
 		os.Geteuid(),
@@ -246,6 +253,11 @@ func ensureThorRootAccess() error {
 	fmt.Println(thorElevationReason(runtime.GOOS))
 	fmt.Println("Re-running under sudo (you may be prompted for your password)…")
 
+	if mayChoosePrivate {
+		// sudo can read the user's owner key but cannot create it for them.
+		// Only a private install needs the key; choosing it reports any error.
+		_, _ = localOperatorKeyFn()
+	}
 	createElevatedRunDirs()
 	argv := append([]string{"sudo"}, buildSudoReexecArgs(self, os.Args[1:])...)
 	// Pin XDG_CACHE_HOME to this (unprivileged) user's cache base so the elevated
@@ -253,6 +265,12 @@ func ensureThorRootAccess() error {
 	env := thorTelemetryEnv(os.Environ())
 	if base, cerr := os.UserCacheDir(); cerr == nil {
 		env = pinCacheDirEnv(env, base)
+	}
+	// Pin the config dir the same way: the elevated run must load the local
+	// key this user already has (os install --close creates it before
+	// elevating), never look for one under /root.
+	if dir, cerr := config.ConfigDir(); cerr == nil {
+		env = pinEnv(env, "WENDY_CONFIG_DIR", dir)
 	}
 	// syscall.Exec replaces this process image; on success it never returns.
 	// Flush first so even a cancelled sudo prompt leaves a record of the attempt.

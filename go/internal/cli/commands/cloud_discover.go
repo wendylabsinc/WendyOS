@@ -14,6 +14,7 @@ import (
 	bubbleTable "github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
@@ -75,6 +76,8 @@ type cloudScanMsg struct {
 }
 
 type cloudDiscoverModel struct {
+	search         tui.NameSearch
+	visible        []cloudDiscoveryDevice
 	purpose        devicePickerPurpose
 	ctx            context.Context
 	auth           *config.AuthConfig
@@ -95,7 +98,6 @@ type cloudDiscoverModel struct {
 	terminalHeight int // before the banner rows are subtracted
 	err            error
 	hasResults     bool
-	defaultDevice  string
 	certExpired    bool
 }
 
@@ -123,9 +125,6 @@ func newCloudDiscoverModel(ctx context.Context, auth *config.AuthConfig, brokerU
 	if initialAssets != nil {
 		m.devices = legacyDiscoveryDevices(initialAssets)
 		m.hasResults = true
-	}
-	if cfg, err := config.Load(); err == nil {
-		m.defaultDevice = cfg.DefaultDevice
 	}
 	m.refreshTable()
 	return m
@@ -175,51 +174,25 @@ func (m cloudDiscoverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, delayThen(cloudDiscoverRefreshInterval, m.scanCmd())
 
 	case tea.KeyMsg:
+		if m.search.HandleKey(msg, false) {
+			m.refreshTable()
+			return m, nil
+		}
 		switch msg.String() {
-		case "d":
-			cursor := m.table.Cursor()
-			if cursor < 0 || cursor >= len(m.devices) {
-				return m, nil
-			}
-			key, err := cloudDiscoveryDeviceDefault(m.auth, m.devices[cursor])
-			if err == nil && key == m.defaultDevice {
-				// A toggle, as on the other tabs: 'd' on the default clears it.
-				message, err := unsetPickerDefault()
-				m.flashIsError = err != nil
-				if err != nil {
-					m.flashMessage = err.Error()
-				} else {
-					m.defaultDevice, m.flashMessage = "", message
-					m.refreshTable()
-				}
-				return m, clearFlashAfter(3 * time.Second)
-			}
-			if err == nil {
-				err = saveDefaultDevice(key)
-			}
-			m.flashIsError = err != nil
-			if err != nil {
-				m.flashMessage = err.Error()
-			} else {
-				m.defaultDevice = key
-				m.flashMessage = fmt.Sprintf("Default device set to %s.", m.devices[cursor].GetName())
-				m.refreshTable()
-			}
-			return m, clearFlashAfter(3 * time.Second)
 		case "q", "ctrl+c":
 			m.quitting = true
 			return m, tea.Quit
 		case "enter":
 			cursor := m.table.Cursor()
-			if len(m.devices) == 0 || cursor < 0 || cursor >= len(m.devices) {
+			if cursor < 0 || cursor >= len(m.visible) {
 				return m, nil
 			}
 			if m.pickerMode {
-				m.selected = m.devices[cursor].legacy
-				m.selectedV2 = m.devices[cursor].v2
+				m.selected = m.visible[cursor].legacy
+				m.selectedV2 = m.visible[cursor].v2
 				return m, tea.Quit
 			}
-			info := m.devices[cursor].info(m.versions[m.devices[cursor].key])
+			info := m.visible[cursor].info(m.versions[m.visible[cursor].key])
 			m.flashMessage, m.flashIsError = copyDeviceJSON(info)
 			return m, clearFlashAfter(5 * time.Second)
 		case "a":
@@ -240,10 +213,10 @@ func (m cloudDiscoverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			cursor := m.table.Cursor()
-			if len(m.devices) == 0 || cursor < 0 || cursor >= len(m.devices) {
+			if cursor < 0 || cursor >= len(m.visible) {
 				return m, nil
 			}
-			asset := m.devices[cursor]
+			asset := m.visible[cursor]
 			m.updatingName = asset.GetName()
 			m.flashMessage = "Checking " + asset.GetName() + "..."
 			m.flashIsError = false
@@ -287,25 +260,24 @@ func (m cloudDiscoverModel) View() string {
 
 	var sb strings.Builder
 
+	action := "enter copy, a copy all"
 	if m.pickerMode {
 		sb.WriteString(m.purpose.fittedHeader(m.windowWidth, m.terminalHeight, 0))
 		sb.WriteString(m.viewLine(scanStyle.Render("⟳ Fetching cloud devices...")) + "\n")
-		hint := "  ↑/↓ navigate, enter select, d toggle default, u update, q quit"
-		if m.table.CanScroll() {
-			hint = "  ↑/↓ navigate, ←/→ scroll, enter select, d toggle default, u update, q quit"
-		}
-		sb.WriteString(m.viewLine(dimStyle.Render(hint)) + "\n")
+		action = "enter select"
 	} else {
 		sb.WriteString(m.viewLine(scanStyle.Render("⟳ Scanning for cloud devices...")) + "\n")
-		if m.updatingName != "" {
-			sb.WriteString(m.viewLine(dimStyle.Render("  working on "+m.updatingName+"... (q quit)")) + "\n")
-		} else {
-			hint := "  ↑/↓ navigate, enter copy, a copy all, d toggle default, u update, q quit"
-			if m.table.CanScroll() {
-				hint = "  ↑/↓ navigate, ←/→ scroll, enter copy, a copy all, d toggle default, u update, q quit"
-			}
-			sb.WriteString(m.viewLine(dimStyle.Render(hint)) + "\n")
+	}
+	if m.search.Editing() {
+		sb.WriteString(m.viewLine(m.search.Prompt()) + "\n")
+	} else if !m.pickerMode && m.updatingName != "" {
+		sb.WriteString(m.viewLine(dimStyle.Render("  working on "+m.updatingName+"... (q quit)")) + "\n")
+	} else {
+		hint := "  / search, ↑/↓ navigate"
+		if m.table.CanScroll() {
+			hint += ", ←/→ scroll"
 		}
+		sb.WriteString(m.viewLine(dimStyle.Render(hint+", "+action+", u update, q quit")) + "\n")
 	}
 
 	sb.WriteString("\n")
@@ -319,17 +291,13 @@ func (m cloudDiscoverModel) View() string {
 	if m.err != nil {
 		sb.WriteString(m.viewLine(fmt.Sprintf("Error: %v", m.err)) + "\n")
 	}
-	if len(m.devices) > 0 {
+	if len(m.visible) > 0 {
 		sb.WriteString(m.table.View() + "\n")
-		for _, asset := range m.devices {
-			if key, err := cloudDiscoveryDeviceDefault(m.auth, asset); err == nil && key == m.defaultDevice {
-				sb.WriteString(m.viewLine(dimStyle.Render("  ✦ default device")) + "\n")
-				break
-			}
-		}
-		if legend := tui.DeviceWarningLegend(cloudDiscoveryLegendItems(m.devices, m.versions)); legend != "" {
+		if legend := tui.DeviceWarningLegend(cloudDiscoveryLegendItems(m.visible, m.versions)); legend != "" {
 			sb.WriteString(m.viewLine(dimStyle.Render("  "+legend)) + "\n")
 		}
+	} else if m.search.Editing() && m.hasResults && len(m.devices) > 0 {
+		sb.WriteString(m.viewLine(dimStyle.Render("No matches.")) + "\n")
 	} else if m.err == nil && !m.certExpired {
 		if m.hasResults {
 			if m.all {
@@ -356,16 +324,24 @@ func (m cloudDiscoverModel) View() string {
 }
 
 func (m *cloudDiscoverModel) refreshTable() {
-	rows := cloudDiscoveryTableRows(m.devices, m.versions)
-	for i, asset := range m.devices {
-		if key, err := cloudDiscoveryDeviceDefault(m.auth, asset); err == nil && key == m.defaultDevice {
-			rows[i][0] = "✦"
-		}
+	cursor := m.table.Cursor()
+	var selectedKey string
+	if cursor >= 0 && cursor < len(m.visible) {
+		selectedKey = m.visible[cursor].key
 	}
+	m.visible = tui.FilterByName(m.devices, m.search, cloudDiscoveryDevice.GetName)
+	rows := cloudDiscoveryTableRows(m.visible, m.versions)
 	m.table.SetColumns(discoverTableColumns(rows))
 	m.table.SetRows(rows)
-	if len(rows) > 0 && m.table.Cursor() < 0 {
-		m.table.SetCursor(0)
+	if len(rows) > 0 {
+		cursor = min(max(0, cursor), len(rows)-1)
+		for i, device := range m.visible {
+			if device.key == selectedKey {
+				cursor = i
+				break
+			}
+		}
+		m.table.SetCursor(cursor)
 	}
 	m.table.SetWidth(discoverTableWidth(m.table.Columns()))
 	m.table.SetHeight(discoverTableHeight(len(rows), m.windowHeight, true))
@@ -410,7 +386,7 @@ func cloudDiscoveryTableRows(assets []cloudDiscoveryDevice, versions map[string]
 				devType = humanReadableOSType(v.GetOs(), v.GetCpuArchitecture())
 			}
 		}
-		rows = append(rows, bubbleTable.Row{"", a.GetName(), devType, ver})
+		rows = append(rows, bubbleTable.Row{a.GetName(), devType, ver})
 	}
 	return rows
 }
@@ -499,7 +475,7 @@ func (m cloudDiscoverModel) startCloudUpdateCmd(asset cloudDiscoveryDevice) tea.
 		}
 		osName := resp.GetOs()
 
-		binaryData, actualVer, _, err := resolveAgentArtifact(osName, arch, false)
+		binaryData, actualVer, _, err := resolveAgentArtifact(ctx, osName, arch, false)
 		if err != nil {
 			conn.Close()
 			return discoverUpdateDoneMsg{cloudAssetKey: id, deviceName: name, err: fmt.Errorf("resolving agent binary: %w", err)}
@@ -520,11 +496,19 @@ func (m cloudDiscoverModel) startCloudUpdateCmd(asset cloudDiscoveryDevice) tea.
 
 		newConn, err := asset.reconnect(ctx, auth, brokerURL)
 		if err != nil {
-			return discoverUpdateDoneMsg{cloudAssetKey: id, deviceName: name, err: fmt.Errorf("waiting for restart: %w", err)}
+			if resp.GetSupervision() == nil {
+				return discoverUpdateDoneMsg{cloudAssetKey: id, deviceName: name, err: fmt.Errorf("waiting for restart: %w", err)}
+			}
+			// A trial that never listens is replaced only at its deadline.
+			newConn = nil
 		}
+		reconnect := func(ctx context.Context) (*grpcclient.AgentConnection, error) {
+			return asset.reconnect(ctx, auth, brokerURL)
+		}
+		_, newConn, err = awaitAgentVerdict(ctx, newConn, reconnect, sha256Hash, func() {})
 		updatedVersion, _ := newConn.CachedAgentVersion()
 		newConn.Close()
-		return discoverUpdateDoneMsg{cloudAssetKey: id, deviceName: name, version: updatedVersion}
+		return discoverUpdateDoneMsg{cloudAssetKey: id, deviceName: name, version: updatedVersion, err: err}
 	}
 }
 
@@ -537,7 +521,7 @@ func cloudDiscoverJSON(ctx context.Context, auth *config.AuthConfig, all bool) e
 	for _, d := range devices {
 		// Consumers must retain the discovery session's endpoint and tenant,
 		// rather than resolve an asset ID against whichever login is current.
-		selector, err := cloudDiscoveryDeviceDefault(auth, d)
+		selector, err := cloudDiscoverySelector(auth, d)
 		if err != nil {
 			return fmt.Errorf("creating Cloud device selector: %w", err)
 		}

@@ -158,7 +158,7 @@ func TestOrinRecoveryGuidanceIsDeviceSpecific(t *testing.T) {
 	nano := t234InstallOptions{DeviceType: orinNanoDeviceType, DeviceName: "Jetson Orin Nano", Storage: "nvme"}
 	for name, text := range map[string]string{
 		"wait hint": orinRecoveryHints(nano).buttonLine,
-		"briefing":  orinRecoveryBriefingBox(nano),
+		"briefing":  orinRecoveryBriefingBox(nano, false),
 	} {
 		if strings.Contains(text, "Force Recovery") || strings.Contains(text, "Reset") {
 			t.Errorf("Nano %s mentions buttons the devkit does not have: %q", name, text)
@@ -171,7 +171,28 @@ func TestOrinRecoveryGuidanceIsDeviceSpecific(t *testing.T) {
 	if bl := orinRecoveryHints(agx).buttonLine; !strings.Contains(bl, "Force Recovery") {
 		t.Errorf("AGX wait hint lost its button sequence: %q", bl)
 	}
-	if b := orinRecoveryBriefingBox(agx); !strings.Contains(b, "Force Recovery") || strings.Contains(b, "FC REC") {
+	if b := orinRecoveryBriefingBox(agx, false); !strings.Contains(b, "Force Recovery") || strings.Contains(b, "FC REC") {
 		t.Errorf("AGX briefing shows the wrong recovery entry: %q", b)
+	}
+}
+
+// macOS may ask "Allow accessory to connect?" a second time mid-flash, when the
+// Jetson reconnects as its flashing gadget: the suspected, unconfirmed cause of
+// the flashpkg timeout in WDY-4295. The briefing warns about it on macOS only.
+func TestOrinBriefingWarnsAboutMacAccessoryPrompt(t *testing.T) {
+	previous := orinBriefingOS
+	t.Cleanup(func() { orinBriefingOS = previous })
+	opts := t234InstallOptions{DeviceType: orinNanoDeviceType, DeviceName: "Jetson Orin Nano", Storage: "nvme"}
+	for goos, want := range map[string]bool{"darwin": true, "linux": false, "windows": false} {
+		orinBriefingOS = goos
+		for _, detected := range []bool{false, true} {
+			b := orinRecoveryBriefingBox(opts, detected)
+			if got := strings.Contains(b, "Allow accessory to connect?"); got != want {
+				t.Errorf("%s briefing (recovery detected %v) mentions the accessory prompt = %v, want %v:\n%s", goos, detected, got, want, b)
+			}
+			if want && (!strings.Contains(b, "again during the flash") || !strings.Contains(b, "Choose Allow")) {
+				t.Errorf("%s briefing does not say the prompt can return mid-flash and to choose Allow:\n%s", goos, b)
+			}
+		}
 	}
 }

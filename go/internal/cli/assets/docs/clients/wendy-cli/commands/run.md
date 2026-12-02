@@ -221,19 +221,26 @@ See [ESP32 installation](/docs/installation/wendy-lite-esp32) for setup and a mi
 
 ## Headless Mac — supported project types
 
-Headless Mac (Darwin targets) currently runs native macOS apps only. When the selected agent reports `os: darwin`, `wendy run` rejects Linux/container deployment paths before any build, registry auth, or registry setup.
+Headless Mac (Darwin targets) runs two kinds of apps. Native macOS apps (`platform: "darwin"`) are built on your Mac and delivered by file sync. Linux container apps (`platform: "linux"`, `"linux/<arch>"` or `"wendyos"`) are built as images, pushed to the registry embedded in the Mac agent, and run through a Linux container runtime on the Mac: Apple `container` when it is installed, otherwise Docker (Docker Desktop or OrbStack). The agent picks the runtime when it starts.
 
 | Project type | Mac target support |
 |---|---|
-| Native SwiftPM (`Package.swift`, `platform: "darwin"`) | Supported |
-| Native Xcode (`.xcodeproj`, `platform: "darwin"`) | Supported |
-| Dockerfile / Containerfile / container image | Rejected |
-| Python container path | Rejected |
-| Docker Compose | Rejected |
-| Multi-service `wendy.json` (`services` map) | Rejected |
-| `platform: "linux/..."` or `platform: "wendyos"` | Rejected |
+| Native SwiftPM (`Package.swift`, `platform: "darwin"`) | Native macOS process |
+| Native Xcode (`.xcodeproj`, `platform: "darwin"`) | Native macOS process |
+| Dockerfile / Containerfile / container image | Linux container |
+| Python container path | Linux container |
+| Docker Compose | Linux containers |
+| Multi-service `wendy.json` (`services` map) | Linux containers |
+| Any other `platform` (for example `windows/amd64`) | Rejected |
 
-The error explains the project/target mismatch and tells you to set `platform: "darwin"` with a Mac-compatible native SwiftPM or Xcode project, or to target a Linux/WendyOS device. Linux container support on Mac is planned for a future release.
+When the selected agent reports `os: darwin`, `wendy run` checks the platform before any build, registry auth, or registry setup. A platform that is neither Darwin nor Linux/WendyOS is a project/target mismatch; the error tells you to set `platform: "darwin"` with a native SwiftPM or Xcode project, or to target a Linux/WendyOS device.
+
+Linux containers on a Mac target differ from a WendyOS device in a few ways:
+
+- The Mac agent only serves its registry when it found a Linux container runtime at startup. Without one, the push fails and `wendy run` asks you to install Docker, OrbStack, or Apple's `container` CLI on the Mac, or to set `platform: "darwin"` instead.
+- Every deploy pushes the image to the agent's registry. The build-input fingerprint fast path and chunk-diff (CDC) delivery are not used for Mac targets.
+- Only `network` (ports, `mode: "none"`) and `persist` volume entitlements apply to the container. Hardware entitlements (`gpu`, `npu`, `bluetooth`, `audio`, `video`, `camera`, `usb`, `i2c`, `gpio`) are logged as unavailable and ignored, because the containers run in a Linux VM.
+- `brewfile` is only accepted for native Darwin apps.
 
 ## Image build-args
 
@@ -316,13 +323,13 @@ See [Multi-Service Apps with `wendy.json`](../../../apps/wendy-services.md) for 
 
 > **Note:** Every multi-service run rebuilds and re-pushes each service — the push-skip optimisation is currently inactive for multi-service deployments. See [Push-skip content verification](#push-skip-content-verification) for why.
 
-> **Headless Mac:** Multi-service `wendy.json` projects are not supported when the selected target is Headless Mac. `wendy run` returns an error immediately. Target a Linux/WendyOS device for multi-service workloads.
+> **Headless Mac:** Multi-service `wendy.json` projects run on a Mac target as Linux containers through the Mac agent's container runtime. See [Headless Mac — supported project types](#headless-mac--supported-project-types).
 
 ## Compose projects
 
 If the current directory contains a `docker-compose.yml` (or `compose.yml`) but no `wendy.json`, `wendy run` automatically runs it as a multi-service compose project. Each service is built, pushed, and started on the device in dependency order. See [Multi-Service Apps with Docker Compose](../../../apps/compose.md) for full details.
 
-> **Headless Mac:** Compose projects are not supported when the selected target is Headless Mac. `wendy run` returns an error before performing any registry or Docker setup. To deploy a compose workload, target a Linux/WendyOS device. For Mac targets, use a native SwiftPM or Xcode project with `platform: "darwin"`.
+> **Headless Mac:** Compose projects run on a Mac target as Linux containers through the Mac agent's container runtime. See [Headless Mac — supported project types](#headless-mac--supported-project-types).
 
 ## Swift Package Manager projects (macOS)
 
@@ -696,6 +703,38 @@ environment, files, configuration, and restart policy. Unchanged running command
 remain running. Host hooks and browser opening wait for readiness.
 
 
+## Diagnosing a failed run
+
+Failures identify the run phase they belong to when it is known. Before a
+local image build, including Compose and multi-service projects, Wendy reports
+independent host disk, device disk, and applicable Docker Buildx problems
+together. Swift and Xcode builds use no image builder and report the two disks
+together. A Buildx check that times out does not block the build. Existing
+project, target, and builder-specific checks still apply. The no-build path
+does not require build tools.
+
+If the device returns an error before it confirms app start, Wendy reports
+that error and its gRPC code as the failure. Only a lost connection is reported
+as one, with the app state unknown.
+
+If an attached output stream of a single app fails after the device confirmed
+app start, Wendy makes a bounded, read-only app-state check. It distinguishes a running app, a
+confirmed crash, a clean exit, and an unknown or replaced app. A running app is
+left running; use the suggested `wendy device logs --app <app>` command with the
+same device to reconnect. The stream failure still exits nonzero and preserves
+its typed cause. A failed state check is not evidence of a crash.
+
+Compose and multi-service runs stream each service separately. A failed
+service stream is reported as a warning for that service, without this check
+or the saved output below, and the other services keep streaming.
+
+On an attached run failure, Wendy saves up to the last 32 KiB of stdout and
+32 KiB of stderr in a private local file and prints its path. The human view
+also repeats up to eight recent stderr lines. This is a bounded tail, not a
+complete recording. Cancellation does not create this file. Build failures
+continue to use the existing build summary and full build log. Runtime output
+is not uploaded as analytics.
+
 ## Diagnosing an interrupted log stream
 
 Quiet log subscriptions receive an empty transport heartbeat every 15 seconds.
@@ -710,18 +749,12 @@ that emits a new log after ten minutes. Check WiFi roaming, link loss, NAT/proxy
 idle limits, and HTTP/2 GOAWAY/keepalive diagnostics before assigning a cause.
 The original direct-WiFi failure has no confirmed transport root cause.
 
-## Cloud catalog registration
+## Cloud apps
 
-Before deploying to an enrolled device, `wendy run` registers each distinct
-`appId` in Cloud Apps using an operator session matching the device's Cloud
-endpoint and organization. Existing entries retain their metadata and grants.
-Multi-service and Compose deployments register shared app IDs only once.
-Registration does not enable notification permission; an owner or admin must
-grant it in Cloud app settings.
-
-Registration errors stop deployment. Use `--skip-cloud-registration` for an
-offline deployment, then deploy again without it to register later. Unenrolled
-devices skip registration automatically.
+`wendy run` creates and changes no app in Cloud. When you are signed in to the
+device's organization and a deployment put this app on the device, the run
+prints a notice that it replaces that app. Cloud shows the difference until
+that deployment's next change. `--skip-cloud-registration` has no effect.
 
 ## Recording a release
 

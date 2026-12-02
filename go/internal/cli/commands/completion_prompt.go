@@ -66,11 +66,12 @@ func completionPromptDue(cfg *config.Config, now time.Time) bool {
 }
 
 // completionExemptCmd reports whether cmd handles completions itself (the
-// `completion` command tree and `tour`) or is an internal command that should
-// never prompt.
+// `completion` command tree and `tour`), renders docs (`docs`), or is an
+// internal/shell-completion command that should never prompt.
 func completionExemptCmd(cmd *cobra.Command) bool {
 	switch cmd.Name() {
-	case "tour", "__ble-check", "__usb-setup", "open-browser":
+	case "tour", "docs", "__ble-check", "__usb-setup", "open-browser",
+		cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
 		return true
 	}
 	for c := cmd; c != nil; c = c.Parent() {

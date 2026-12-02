@@ -105,7 +105,7 @@ jobs:
 
       - name: Set up Go
         if: inputs.hostname == '' || inputs.jobs == 'all' || inputs.jobs == 'discover'
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -203,7 +203,7 @@ jobs:
       - uses: ./.github/actions/check-runner-disk
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -342,6 +342,7 @@ jobs:
           # here — see the note on WENDY_SECRET_STORE at the top of this file.
           export WENDY_SECRET_STORE=file
           cd "$WORKDIR"
+          export WENDY_CI_BUILDKIT_CONFIG="$WORKDIR/.github/ci-tests/buildkitd.toml"
           exec go/scripts/test-ci.sh "$@" -h "$HOSTNAME"
           REMOTE
           then
@@ -376,7 +377,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -458,4 +459,5 @@ jobs:
           trap cleanup_builders EXIT
 
           echo "==> Starting tests on $INPUT_HOSTNAME (builder: $BUILDER)"
+          export WENDY_CI_BUILDKIT_CONFIG="$WORKDIR/.github/ci-tests/buildkitd.toml"
           WENDY_BUILDX_BUILDER="$BUILDER" go/scripts/test-ci.sh "${TEST_ARGS[@]}" -h "$INPUT_HOSTNAME"

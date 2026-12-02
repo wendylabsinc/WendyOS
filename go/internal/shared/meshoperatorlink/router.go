@@ -28,6 +28,7 @@ const MaxRouterControl = (64 << 10) + 4
 // Only the routing queues are new: their contents remain opaque here and are
 // validated by the shared localmesh Node. No delegated route is installed.
 type RouterLink struct {
+	haveBatches bool
 	*Link
 	peer                meshid.Device
 	packets             chan []byte
@@ -38,6 +39,22 @@ type RouterLink struct {
 	transmitWake        chan struct{}
 	lastReceivedRouting atomic.Bool
 }
+
+// WithManifestHaveBatches opts a localmesh-capable consumer into compact
+// inventory negotiation. Raw RouterLink consumers retain singleton controls.
+func WithManifestHaveBatches(ctx context.Context) context.Context {
+	return context.WithValue(ctx, manifestHaveBatchesKey{}, true)
+}
+
+type manifestHaveBatchesKey struct{}
+
+func offerManifestHaveBatches(ctx context.Context) bool {
+	enabled, _ := ctx.Value(manifestHaveBatchesKey{}).(bool)
+	return enabled
+}
+
+// ManifestHaveBatches reports support advertised by both authenticated ends.
+func (l *RouterLink) ManifestHaveBatches() bool { return l.haveBatches }
 
 func (l *RouterLink) Peer() meshid.Device                  { return l.peer }
 func (l *RouterLink) ConnectionState() tls.ConnectionState { return l.conn.ConnectionState() }
@@ -85,7 +102,8 @@ func RouterClient(ctx context.Context, c *tls.Conn, cfg ClientConfig) (_ *Router
 	if len(c.ConnectionState().PeerCertificates) == 0 {
 		return nil, errors.New("missing router identity")
 	}
-	if err = writeControl(c, control{Kind: "operator-router-hello", Instance: cfg.Instance}); err != nil {
+	offeredWindow := agentWindowOffer(c)
+	if err = writeControl(c, control{Kind: "operator-router-hello", Instance: cfg.Instance, AgentWindow: offeredWindow, HaveBatches: offerManifestHaveBatches(ctx)}); err != nil {
 		return nil, err
 	}
 	reply, err := readControl(c)
@@ -95,6 +113,10 @@ func RouterClient(ctx context.Context, c *tls.Conn, cfg ClientConfig) (_ *Router
 	if reply.Kind != "operator-router-ready" {
 		return nil, errors.New("missing operator router readiness")
 	}
+	window, err := acceptAgentWindow(offeredWindow, reply.AgentWindow)
+	if err != nil {
+		return nil, err
+	}
 	peer, err := meshid.PeerFromPrincipal(cfg.Identity.Operator().Principal())
 	if err != nil {
 		return nil, err
@@ -103,10 +125,11 @@ func RouterClient(ctx context.Context, c *tls.Conn, cfg ClientConfig) (_ *Router
 	if err != nil {
 		return nil, err
 	}
-	l, err := routerReady(ctx, c, cfg.Router, self, false, minTime(expires, cfg.Identity.NotAfter()), nil)
+	l, err := routerReadyWithValidity(ctx, c, cfg.Router, self, false, minTime(expires, cfg.Identity.NotAfter()), nil, nil, nil, window)
 	if err != nil {
 		return nil, err
 	}
+	l.haveBatches = offerManifestHaveBatches(ctx) && reply.HaveBatches
 	ok = true
 	return l, nil
 }
@@ -226,17 +249,22 @@ func acceptRouter(ctx context.Context, c *tls.Conn, tenant meshid.Tenant, roots 
 	if err != nil {
 		return nil, err
 	}
-	if err = writeControl(c, control{Kind: "operator-router-ready"}); err != nil {
+	window, selectedWindow, err := selectAgentWindow(agentWindowOffer(c), hello.AgentWindow)
+	if err != nil {
+		return nil, err
+	}
+	if err = writeControl(c, control{Kind: "operator-router-ready", AgentWindow: selectedWindow, HaveBatches: offerManifestHaveBatches(ctx)}); err != nil {
 		return nil, err
 	}
 	var clock func() time.Time
 	if policy != nil {
 		clock = func() time.Time { return policy.BaseTime(policy.WallTime()) }
 	}
-	l, err := routerReadyWithValidity(ctx, c, peer, peer, true, identity.NotAfter(), clock, verifyExpiry, agent)
+	l, err := routerReadyWithValidity(ctx, c, peer, peer, true, identity.NotAfter(), clock, verifyExpiry, agent, window)
 	if err != nil {
 		return nil, err
 	}
+	l.haveBatches = offerManifestHaveBatches(ctx) && hello.HaveBatches
 	ok = true
 	return l, nil
 }
@@ -253,11 +281,11 @@ func routerReady(ctx context.Context, c *tls.Conn, peer, self meshid.Device, ser
 }
 
 func routerReadyWithClock(ctx context.Context, c *tls.Conn, peer, self meshid.Device, server bool, expires time.Time, clock func() time.Time, agent func(context.Context, net.Conn) error) (*RouterLink, error) {
-	return routerReadyWithValidity(ctx, c, peer, self, server, expires, clock, nil, agent)
+	return routerReadyWithValidity(ctx, c, peer, self, server, expires, clock, nil, agent, agentWindow)
 }
 
-func routerReadyWithValidity(ctx context.Context, c *tls.Conn, peer, self meshid.Device, server bool, expires time.Time, clock func() time.Time, verifyExpiry func() (time.Time, error), agent func(context.Context, net.Conn) error) (*RouterLink, error) {
-	base, err := readyWithValidity(ctx, c, self.MeshAddress(), server, expires, clock, verifyExpiry)
+func routerReadyWithValidity(ctx context.Context, c *tls.Conn, peer, self meshid.Device, server bool, expires time.Time, clock func() time.Time, verifyExpiry func() (time.Time, error), agent func(context.Context, net.Conn) error, window uint32) (*RouterLink, error) {
+	base, err := readyWithAgentWindow(ctx, c, self.MeshAddress(), server, expires, clock, verifyExpiry, window)
 	if err != nil {
 		return nil, err
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -106,5 +107,61 @@ func TestRegistryClientIntermediateChain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRegistryProxyUsesConnectedOrganization(t *testing.T) {
+	operator := func(ca *testCert) config.CertificateInfo {
+		leaf := generateTestLeaf(t, ca, x509.ExtKeyUsageClientAuth)
+		return config.CertificateInfo{PemCertificate: leaf.pemStr, PemCertificateChain: ca.pemStr, PemPrivateKey: marshalKeyPEM(t, leaf.key)}
+	}
+	other := operator(generateTestCA(t))
+	ca := generateTestCA(t)
+	selected := operator(ca)
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	if err := config.Save(&config.Config{Auth: []config.AuthConfig{
+		{Certificates: []config.CertificateInfo{other}},
+		{Certificates: []config.CertificateInfo{selected}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	leaf := generateTestLeaf(t, ca, x509.ExtKeyUsageServerAuth)
+	pair, err := tls.X509KeyPair([]byte(leaf.pemStr), []byte(marshalKeyPEM(t, leaf.key)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := startTestTLSServer(t, pair, ca)
+	host, portString, err := net.SplitHostPort(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"LAN", "tunnel"} {
+		t.Run(mode, func(t *testing.T) {
+			conn := &grpcclient.AgentConnection{Host: host, IsMTLS: true, CertInfo: &selected}
+			if mode == "tunnel" {
+				conn.RegistryDialer = func(ctx context.Context, port int) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+				}
+			}
+			addr, _, closeProxy, lastDialErr, err := resolveRegistryForSwiftAgent(t.Context(), conn, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeProxy()
+			client := &http.Client{Timeout: 5 * time.Second}
+			response, err := client.Get("http://" + addr + "/v2/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("registry returned %s: %v", response.Status, lastDialErr())
+			}
+		})
 	}
 }

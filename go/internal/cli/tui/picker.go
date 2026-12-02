@@ -122,7 +122,7 @@ type PickerItem struct {
 	AgentVersion string
 	OS           string // distro/OS name (e.g. "ubuntu"); shown alongside OSVersion
 	OSVersion    string
-	Provisioned  string // "Provisioned" or "Unprovisioned" when known, empty otherwise
+	Provisioned  string // "Provisioned", "Unprovisioned" or "Closed" when known, empty otherwise
 	Hint         string // optional footer text shown when this item is highlighted
 
 	// Probe reflects whether the agent version/OS probe for this row is in
@@ -294,9 +294,11 @@ type PickerModel struct {
 	// whose items are free-form text (e.g. WiFi SSIDs).
 	Filterable bool
 
-	filter  string
-	items   []PickerItem
-	seenIdx map[string]int // dedup key -> index in items
+	// Searchable enables / to filter a picker that also has letter shortcuts.
+	Searchable bool
+	search     NameSearch
+	items      []PickerItem
+	seenIdx    map[string]int // dedup key -> index in items
 	// rowItem maps each table row to its index in the visible-items slice, or
 	// -1 when the row is a non-selectable section header. When no item sets a
 	// Section this is the identity mapping, so behavior matches the headerless
@@ -442,6 +444,19 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.Filterable || m.Searchable {
+			search := m.search
+			if search.HandleKey(msg, m.Filterable) {
+				var cursorKey string
+				if !m.Filterable {
+					cursorKey = m.currentCursorKey()
+				}
+				m.search = search
+				m.table.SetCursor(0)
+				m.refreshTableWithCursorKey(cursorKey)
+				return m, nil
+			}
+		}
 		switch {
 		case key == "enter":
 			visible := m.visibleItems()
@@ -543,39 +558,9 @@ func (m PickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			return m, nil
-		case key == "esc" && m.Filterable && m.filter != "":
-			m.filter = ""
-			m.table.SetCursor(0)
-			m.refreshTable()
-			return m, nil
 		case key == "ctrl+c", key == "esc", key == "q" && !m.Filterable:
 			m.quitting = true
 			return m, tea.Quit
-		case key == "backspace" && m.Filterable:
-			if m.filter != "" {
-				runes := []rune(m.filter)
-				m.filter = string(runes[:len(runes)-1])
-				m.table.SetCursor(0)
-				m.refreshTable()
-			}
-			return m, nil
-		case (msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace) && m.Filterable:
-			// Pasted input can carry control characters; keep them out of
-			// the query (it is echoed back to the terminal verbatim), and
-			// cap its length so a large paste can't distort the layout.
-			if typed := StripControl(string(msg.Runes)); typed != "" {
-				const maxFilterLen = 64
-				if room := maxFilterLen - len([]rune(m.filter)); room > 0 {
-					runes := []rune(typed)
-					if len(runes) > room {
-						runes = runes[:room]
-					}
-					m.filter += string(runes)
-					m.table.SetCursor(0)
-					m.refreshTable()
-				}
-			}
-			return m, nil
 		default:
 			prev := m.table.Cursor()
 			var cmd tea.Cmd
@@ -772,10 +757,8 @@ func (m PickerModel) viewContent() string {
 	}
 	sb.WriteString("\n")
 
-	if m.Filterable && m.filter != "" {
-		// The query is sanitized as it is typed; strip again here so this
-		// render site is safe in isolation.
-		sb.WriteString(m.viewLine("  Filter: "+StripControl(m.filter)+pickerHint.Render("  (esc to clear)")) + "\n\n")
+	if m.search.editing || m.search.query != "" {
+		sb.WriteString(m.viewLine(m.search.Prompt()) + "\n\n")
 	}
 
 	if len(m.items) == 0 {
@@ -842,6 +825,8 @@ func (m PickerModel) keyHints() []string {
 	var keys []string
 	if m.Filterable {
 		keys = append(keys, "type to filter")
+	} else if m.Searchable && !m.search.editing {
+		keys = append(keys, "/ search")
 	}
 	keys = append(keys, "↑/↓ navigate")
 	if m.canScrollTable() {
@@ -851,6 +836,9 @@ func (m PickerModel) keyHints() []string {
 		keys = append(keys, "enter copy")
 	} else {
 		keys = append(keys, "enter select")
+	}
+	if m.search.editing {
+		return keys
 	}
 	if !m.Filterable {
 		if m.OnSetDefault != nil {
@@ -930,7 +918,7 @@ func (m PickerModel) viewLine(line string) string {
 }
 
 func (m PickerModel) tableView() string {
-	if !m.Filterable || m.filter == "" {
+	if m.search.query == "" {
 		return m.table.View()
 	}
 	// Highlight filter matches in the Name column. The cell layout is
@@ -939,14 +927,14 @@ func (m PickerModel) tableView() string {
 	cols := m.table.Columns()
 	nameIdx := 0
 	start := 1
-	if m.OnSetDefault != nil && len(cols) > 1 {
+	if len(cols) > 1 && cols[0].Title == "" {
 		nameIdx = 1
 		start += cols[0].Width + 2
 	}
 	if nameIdx >= len(cols) {
 		return m.table.View()
 	}
-	view := HighlightMatches(m.table.FullView(), m.filter, start, start+cols[nameIdx].Width)
+	view := HighlightMatches(m.table.FullView(), m.search.query, start, start+cols[nameIdx].Width)
 	if w := m.table.ViewportWidth(); w > 0 {
 		view = CropANSIView(view, m.table.ScrollOffset(), w)
 	}
@@ -970,12 +958,15 @@ const (
 
 	LegendOutdated = GlyphOutdated + " agent older than CLI"
 	LegendInsecure = GlyphInsecure + " not using mTLS"
+	// GlyphClosed marks an unenrolled device that only admits trusted keys.
+	GlyphClosed  = "◐"
+	LegendClosed = GlyphClosed + " closed (trusted keys only)"
 )
 
 // DeviceTableLegendBase documents the glyphs the device table always explains.
 // These are common enough that their absence from a row is itself informative,
 // so they stay listed whether or not any row carries them.
-const DeviceTableLegendBase = "● provisioned  ○ unprovisioned  ✦ default"
+const DeviceTableLegendBase = "● provisioned  ○ unprovisioned"
 
 // DeviceTableLegend documents the base glyphs plus each warning glyph that
 // items actually render, so a warning is never advertised when none is shown.
@@ -990,12 +981,16 @@ func DeviceTableLegend(items []PickerItem) string {
 // deviceLegendWarnings returns the legend entries for the warning glyphs items
 // render, in glyph order. Empty when no row carries one.
 func deviceLegendWarnings(items []PickerItem) []string {
-	var outdated, insecure bool
+	var closed, outdated, insecure bool
 	for _, item := range items {
+		closed = closed || item.Provisioned == "Closed"
 		outdated = outdated || itemShowsOutdated(item)
 		insecure = insecure || item.Insecure
 	}
 	var entries []string
+	if closed {
+		entries = append(entries, LegendClosed)
+	}
 	if outdated {
 		entries = append(entries, LegendOutdated)
 	}
@@ -1038,6 +1033,8 @@ func provisionedGlyph(provisioned string) string {
 		return "●"
 	case "Unprovisioned":
 		return "○"
+	case "Closed":
+		return GlyphClosed
 	}
 	return ""
 }
@@ -1137,17 +1134,7 @@ func newPickerTable() BubbleTable {
 // order. With no filter (or filtering disabled) it returns the full list, so
 // table cursor indexes always address this slice.
 func (m PickerModel) visibleItems() []PickerItem {
-	if !m.Filterable || m.filter == "" {
-		return m.items
-	}
-	query := strings.ToLower(m.filter)
-	out := make([]PickerItem, 0, len(m.items))
-	for _, item := range m.items {
-		if strings.Contains(strings.ToLower(item.Name), query) {
-			out = append(out, item)
-		}
-	}
-	return out
+	return FilterByName(m.items, m.search, func(item PickerItem) string { return item.Name })
 }
 
 func (m *PickerModel) currentCursorKey() string {
@@ -1280,6 +1267,9 @@ func (m *PickerModel) refreshTableWithCursorKey(cursorKey string) {
 		// The key hints sit on lines of their own under the title, and wrap
 		// on a narrow window: the table gives up that many rows.
 		height = max(1, height-len(pickerKeyHintLines(m.keyHints(), m.width)))
+	}
+	if height > 0 && m.deviceLegend {
+		height = max(1, height-1)
 	}
 	if hintHeight := PickerHintHeight(visible, m.width, "  "); height > 0 && hintHeight > 0 {
 		height = max(1, height-hintHeight-2)

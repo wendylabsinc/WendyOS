@@ -3,11 +3,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 )
 
 func TestRejectsUICertificateConnections(t *testing.T) {
@@ -32,7 +40,7 @@ func TestValidUntil(t *testing.T) {
 		``:                             60 * 24 * time.Hour,
 		`{}`:                           60 * 24 * time.Hour,
 		`{"validForSeconds":3600}`:     time.Hour,
-		`{"validForSeconds":31536000}`: 365 * 24 * time.Hour,
+		`{"validForSeconds":31536000}`: cloudrequest.MaxSigned,
 	} {
 		before := time.Now()
 		value, err := b.handle(request{Method: "valid-until", Params: json.RawMessage(params)})
@@ -101,5 +109,51 @@ func TestHeadAckVerify(t *testing.T) {
 	}
 	if _, err := call("never-acked-invalid", nil); err == nil || !strings.Contains(err.Error(), "never_acked") {
 		t.Fatalf("never acked: %v", err)
+	}
+}
+
+type recordingConn struct {
+	net.Conn
+	writes [][]byte
+	short  bool
+}
+
+func (c *recordingConn) Write(p []byte) (int, error) {
+	if c.short {
+		return 1, nil
+	}
+	c.writes = append(c.writes, append([]byte(nil), p...))
+	return len(p), nil
+}
+func TestHostedTransportBoundsMessages(t *testing.T) {
+	wire := &recordingConn{}
+	conn := &browserTransportConn{Conn: wire}
+	payload := bytes.Repeat([]byte("w"), (2<<20)+11)
+	n, err := conn.Write(payload)
+	if err != nil || n != len(payload) || len(wire.writes) != 3 {
+		t.Fatalf("write: %d %v, frames %d", n, err, len(wire.writes))
+	}
+	for _, frame := range wire.writes {
+		if len(frame) > 1<<20 {
+			t.Fatal("oversized frame")
+		}
+	}
+	if !bytes.Equal(bytes.Join(wire.writes, nil), payload) {
+		t.Fatal("byte stream changed")
+	}
+	wire.short = true
+	if n, err := conn.Write(payload); n != 1 || !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short write: %d %v", n, err)
+	}
+}
+func TestHostedDialRejectsUnexpectedTargetBeforeNetwork(t *testing.T) {
+	settings := browserauth.Settings{
+		AuthBase: "https://auth.example", ClientID: "cloud-login",
+		IdentityResource: "https://pki.example/identity", IdentityEndpoint: "https://identity.example/v1/identity/certificate",
+		CloudResource: "https://cloud.example/api", CloudGRPC: "api.example:443", RelayIssuer: "https://api.example",
+	}
+	b := &bridge{auth: &browserauth.Session{Settings: &settings}}
+	if conn, err := b.browserCloudDial(context.Background(), "localhost:443"); err == nil || conn != nil {
+		t.Fatal("unexpected target accepted")
 	}
 }

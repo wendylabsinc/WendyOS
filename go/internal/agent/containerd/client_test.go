@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/board"
 	"github.com/wendylabsinc/wendy/go/internal/agent/dbusproxy"
@@ -292,8 +294,8 @@ func TestBuildContainerBaseEnvMultiServiceNoDeviceHostname(t *testing.T) {
 }
 
 // TestBuildContainerBaseEnvIdentityVars documents the full env-var contract
-// for WENDY_HOSTNAME, WENDY_DEVICE_HOSTNAME, WENDY_APP_GROUP, and WENDY_APP_ID
-// across both app types.
+// for WENDY_HOSTNAME, WENDY_DEVICE_HOSTNAME, WENDY_APP_GROUP, WENDY_APP_ID,
+// WENDY_DEVICE_NAME, and WENDY_AGENT_VERSION across both app types.
 //
 // Single-container app  (serviceName == ""):
 //
@@ -308,11 +310,18 @@ func TestBuildContainerBaseEnvMultiServiceNoDeviceHostname(t *testing.T) {
 //	WENDY_DEVICE_HOSTNAME = device hostname          ← always the host mDNS name
 //	WENDY_APP_GROUP       = appID                   ← lets a service discover siblings
 //	WENDY_APP_ID          = appID
+//
+// Both app types, the same in every container on the device:
+//
+//	WENDY_DEVICE_NAME     = device name (e.g. "abc")
+//	WENDY_AGENT_VERSION   = version of the agent that created the container
 func TestBuildContainerBaseEnvIdentityVars(t *testing.T) {
 	const deviceHost = "wendyos-abc.local"
+	const deviceNameValue, agentVersionValue = "abc", "2026.11.13-120000"
 	old := deviceHostnameWithSuffix
 	t.Cleanup(func() { deviceHostnameWithSuffix = old })
 	deviceHostnameWithSuffix = func() string { return deviceHost }
+	stubAgentIdentity(t, agentVersionValue, deviceNameValue)
 
 	tests := []struct {
 		name               string
@@ -384,7 +393,150 @@ func TestBuildContainerBaseEnvIdentityVars(t *testing.T) {
 			if got := envMap["WENDY_APP_ID"]; got != tc.wantAppID {
 				t.Errorf("WENDY_APP_ID = %q, want %q", got, tc.wantAppID)
 			}
+			if got := envMap["WENDY_DEVICE_NAME"]; got != deviceNameValue {
+				t.Errorf("WENDY_DEVICE_NAME = %q, want %q", got, deviceNameValue)
+			}
+			if got := envMap["WENDY_AGENT_VERSION"]; got != agentVersionValue {
+				t.Errorf("WENDY_AGENT_VERSION = %q, want %q", got, agentVersionValue)
+			}
 		})
+	}
+}
+
+// stubAgentIdentity pins the two facts buildContainerBaseEnv reads from the
+// agent and the device, so a test does not depend on the machine it runs on.
+func stubAgentIdentity(t *testing.T, version, name string) {
+	t.Helper()
+	oldVersion, oldName := agentVersion, deviceName
+	t.Cleanup(func() { agentVersion, deviceName = oldVersion, oldName })
+	agentVersion = func() string { return version }
+	deviceName = func() string { return name }
+}
+
+// effectiveEnv resolves env the way the runtime does: the last assignment of a
+// key wins.
+func effectiveEnv(env []string) map[string]string {
+	out := make(map[string]string)
+	for _, kv := range env {
+		if key, value, ok := strings.Cut(kv, "="); ok {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// TestBuildContainerBaseEnvIncludesAgentVersionAndDeviceName covers both app
+// types: neither variable depends on the service, so every container of every
+// app reads the same two values.
+func TestBuildContainerBaseEnvIncludesAgentVersionAndDeviceName(t *testing.T) {
+	old := deviceHostnameWithSuffix
+	t.Cleanup(func() { deviceHostnameWithSuffix = old })
+	deviceHostnameWithSuffix = func() string { return "wendyos-orin-nano-pr319.local" }
+	stubAgentIdentity(t, "2026.11.13-120000", "orin-nano-pr319")
+
+	for _, serviceName := range []string{"", "api"} {
+		env, err := buildContainerBaseEnv("com.example.app", serviceName)
+		if err != nil {
+			t.Fatalf("serviceName %q: unexpected error: %v", serviceName, err)
+		}
+		got := effectiveEnv(env)
+		if got["WENDY_AGENT_VERSION"] != "2026.11.13-120000" {
+			t.Errorf("serviceName %q: WENDY_AGENT_VERSION = %q, want %q; env %v",
+				serviceName, got["WENDY_AGENT_VERSION"], "2026.11.13-120000", env)
+		}
+		if got["WENDY_DEVICE_NAME"] != "orin-nano-pr319" {
+			t.Errorf("serviceName %q: WENDY_DEVICE_NAME = %q, want %q; env %v",
+				serviceName, got["WENDY_DEVICE_NAME"], "orin-nano-pr319", env)
+		}
+	}
+}
+
+// An agent that cannot tell its version or the device's name leaves the
+// variable out. An app can tell "not set" from a name; it cannot tell an
+// invented name from a real one.
+func TestBuildContainerBaseEnvOmitsUnknownAgentVersionAndDeviceName(t *testing.T) {
+	stubAgentIdentity(t, "", "")
+
+	env, err := buildContainerBaseEnv("demo-app", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if envHasKey(env, "WENDY_AGENT_VERSION") || envHasKey(env, "WENDY_DEVICE_NAME") {
+		t.Errorf("env sets a variable the agent has no value for; got %v", env)
+	}
+}
+
+// TestBuildContainerBaseEnvOmitsUnsafeAgentVersionAndDeviceName is the same
+// defence-in-depth the app ID and service name get, with one difference: the
+// app ID comes from the deploy and is refused, while these two come from the
+// host, so a value that cannot be written safely is left out and the deploy
+// still goes ahead.
+func TestBuildContainerBaseEnvOmitsUnsafeAgentVersionAndDeviceName(t *testing.T) {
+	old := deviceHostnameWithSuffix
+	t.Cleanup(func() { deviceHostnameWithSuffix = old })
+	deviceHostnameWithSuffix = func() string { return "device.local" }
+
+	unsafe := map[string]string{
+		"NUL":             "robot\x00LD_PRELOAD",
+		"newline":         "robot\nLD_PRELOAD=/tmp/evil.so",
+		"carriage return": "robot\rLD_PRELOAD",
+		"equals sign":     "robot=LD_PRELOAD",
+		"tab":             "robot\tLD_PRELOAD",
+	}
+	for name, value := range unsafe {
+		t.Run(name, func(t *testing.T) {
+			stubAgentIdentity(t, value, value)
+
+			env, err := buildContainerBaseEnv("demo-app", "")
+			if err != nil {
+				t.Fatalf("an unusable host value must not fail the deploy: %v", err)
+			}
+			if envHasKey(env, "WENDY_AGENT_VERSION") || envHasKey(env, "WENDY_DEVICE_NAME") {
+				t.Errorf("env carries an unsafe value; got %q", env)
+			}
+			for _, kv := range env {
+				if strings.Contains(kv, "LD_PRELOAD") {
+					t.Errorf("unsafe value reached the env as %q", kv)
+				}
+			}
+			// The rest of the identity is unaffected.
+			if got := effectiveEnv(env)["WENDY_APP_ID"]; got != "demo-app" {
+				t.Errorf("WENDY_APP_ID = %q, want %q", got, "demo-app")
+			}
+		})
+	}
+}
+
+// TestContainerEnvAgentIdentityCannotBeOverridden pins the two rules that
+// keep WENDY_AGENT_VERSION and WENDY_DEVICE_NAME the agent's own: a deploy
+// that names either key is refused, and a value baked into the image loses
+// to the agent's, which comes later in the list.
+func TestContainerEnvAgentIdentityCannotBeOverridden(t *testing.T) {
+	for _, entry := range []string{"WENDY_AGENT_VERSION=9999.0.0", "WENDY_DEVICE_NAME=someone-else"} {
+		if err := validateUserEnv([]string{"LOG_LEVEL=info", entry}); err == nil {
+			t.Errorf("validateUserEnv accepted %q; the WENDY_ prefix is reserved", entry)
+		}
+	}
+
+	stubAgentIdentity(t, "2026.11.13-120000", "orin-nano-pr319")
+	wendyEnv, err := buildContainerBaseEnv("demo-app", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	imageEnv := []string{"WENDY_AGENT_VERSION=9999.0.0", "WENDY_DEVICE_NAME=someone-else", "PATH=/app/bin"}
+	userEnv := []string{"LOG_LEVEL=info"}
+
+	got := effectiveEnv(mergeContainerEnv(imageEnv, userEnv, wendyEnv))
+
+	if got["WENDY_AGENT_VERSION"] != "2026.11.13-120000" {
+		t.Errorf("WENDY_AGENT_VERSION = %q; the image's value overrode the agent's", got["WENDY_AGENT_VERSION"])
+	}
+	if got["WENDY_DEVICE_NAME"] != "orin-nano-pr319" {
+		t.Errorf("WENDY_DEVICE_NAME = %q; the image's value overrode the agent's", got["WENDY_DEVICE_NAME"])
+	}
+	// The values the agent does not own keep their existing precedence.
+	if got["PATH"] != "/app/bin" || got["LOG_LEVEL"] != "info" {
+		t.Errorf("image PATH or request env lost: PATH=%q LOG_LEVEL=%q", got["PATH"], got["LOG_LEVEL"])
 	}
 }
 
@@ -730,11 +882,18 @@ func stubBoard(t *testing.T, kind board.Kind) {
 	t.Cleanup(func() { boardDetect = prev })
 }
 
+func stubNVIDIAGPU(t *testing.T, present bool) {
+	t.Helper()
+	prev := hostHasNVIDIAGPU
+	hostHasNVIDIAGPU = func() bool { return present }
+	t.Cleanup(func() { hostHasNVIDIAGPU = prev })
+}
+
 // TestNeedsNvidiaCDIGPUOnly verifies the pre-existing trigger (gpu entitlement
-// alone) still applies CDI, so this change is additive. Board-independent: a
-// gpu entitlement asks for CDI/CSV provisioning on any host, and applyNvidiaCDI's
-// warnings when there is none are the intended outcome.
+// alone) still applies CDI wherever the GPU may be NVIDIA's, including a host
+// with no GPU at all, where applyNvidiaCDI's warnings are the intended outcome.
 func TestNeedsNvidiaCDIGPUOnly(t *testing.T) {
+	stubNVIDIAGPU(t, true)
 	cfg := &appconfig.AppConfig{
 		Entitlements: []appconfig.Entitlement{
 			{Type: appconfig.EntitlementGPU},
@@ -745,6 +904,22 @@ func TestNeedsNvidiaCDIGPUOnly(t *testing.T) {
 		if !needsNvidiaCDI(cfg) {
 			t.Errorf("gpu entitlement should trigger CDI application on board kind %v", kind)
 		}
+	}
+}
+
+// A Mali, Adreno, VideoCore or AMD GPU is granted by its own path; NVIDIA CDI
+// there only logs warnings about a driver the host never had.
+func TestNeedsNvidiaCDIGPUOnOtherVendor(t *testing.T) {
+	stubNVIDIAGPU(t, false)
+	stubBoard(t, board.Generic)
+	gpu := &appconfig.AppConfig{Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementGPU}}}
+	if needsNvidiaCDI(gpu) {
+		t.Error("gpu entitlement applied NVIDIA CDI on a host whose GPU is another vendor's")
+	}
+	stubBoard(t, board.Jetson)
+	display := &appconfig.AppConfig{Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementDisplay}}}
+	if !needsNvidiaCDI(display) {
+		t.Error("Jetson display entitlement lost its CDI injection")
 	}
 }
 
@@ -1018,33 +1193,53 @@ func TestStartPostStartAgentHookSkippedWhenExpansionEmpty(t *testing.T) {
 	}
 }
 
-func TestStartPostStartAgentHookStartErrorDoesNotLogCommand(t *testing.T) {
+// WDY-4398: a post-start host command runs as root on the host, so each run
+// leaves an audit record like a host shell session: who asked, the app, the
+// command, started or not, and the exit result.
+func TestStartPostStartAgentHookWritesAuditRecord(t *testing.T) {
 	old := startPostStartHookCommand
 	t.Cleanup(func() { startPostStartHookCommand = old })
+	startPostStartHookCommand = func(_ []string) (func() error, error) {
+		return exec.Command("sh", "-c", "exit 3").Run, nil
+	}
+	core, observed := observer.New(zap.InfoLevel)
+	client := &Client{logger: zap.New(core)}
+	caller := zap.String("entity_id", "operator-1")
+	const command = "/opt/hook ${WENDY_APP_ID}"
+	want := func(message string, fields map[string]any) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for observed.FilterMessage(message).Len() == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		logs := observed.FilterMessage(message).All()
+		if len(logs) != 1 {
+			t.Fatalf("%q records = %d; want 1", message, len(logs))
+		}
+		got := logs[0].ContextMap()
+		for key, value := range map[string]any{"app_name": "camera-app", "command": command, "entity_id": "operator-1"} {
+			fields[key] = value
+		}
+		for key, value := range fields {
+			if got[key] != value {
+				t.Fatalf("%q %s = %v; want %v (record %v)", message, key, got[key], value, got)
+			}
+		}
+	}
+
+	if !client.startPostStartAgentHook(command, "camera-app", caller) {
+		t.Fatal("hook did not start")
+	}
+	want("post-start host command started", map[string]any{})
+	want("post-start host command exited", map[string]any{"exit_code": int64(3)})
 
 	startPostStartHookCommand = func(_ []string) (func() error, error) {
 		return nil, errors.New("start failed")
 	}
-
-	core, observed := observer.New(zap.WarnLevel)
-	client := &Client{logger: zap.New(core)}
-	started := client.startPostStartAgentHook("echo secret-token-value", "camera-app")
-	if started {
-		t.Fatal("startPostStartAgentHook returned true after start error")
+	if client.startPostStartAgentHook(command, "camera-app", caller) {
+		t.Fatal("hook reported started after a start error")
 	}
-
-	logs := observed.FilterMessage("Failed to start postStart agent hook")
-	if logs.Len() != 1 {
-		t.Fatalf("warning log count = %d; want 1", logs.Len())
-	}
-	if observed.FilterMessageSnippet("secret-token-value").Len() != 0 {
-		t.Fatal("hook command leaked into warning message")
-	}
-	for _, field := range logs.All()[0].Context {
-		if field.Key == "command" {
-			t.Fatal("hook command leaked into warning fields")
-		}
-	}
+	want("post-start host command not started", map[string]any{"error": "start failed"})
 }
 
 func TestLayerMediaType_Zstd(t *testing.T) {

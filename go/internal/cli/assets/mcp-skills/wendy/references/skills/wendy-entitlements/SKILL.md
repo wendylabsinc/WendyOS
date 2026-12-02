@@ -29,6 +29,7 @@ Ask what the app actually touches, then choose the smallest entitlement set:
 - Raw USB devices: `usb`.
 - I2C bus devices: `i2c`.
 - GPIO chips: `gpio`.
+- Arduino UNO Q sketch (Modulinos): `arduino-bridge`, plus wendy.json `mcu`.
 - SPI devices: `spi`.
 - Serial ports (USB-serial adapters, servo buses): `serial`.
 - HID/input event devices: `input`.
@@ -47,17 +48,18 @@ capabilities and installed CLI validation:
 | --- | --- | --- | --- |
 | `network` | none | `mode` as `host` or `none` | Defaults to host networking when `mode` is empty; `host` removes the network namespace and mounts host DNS config. |
 | `http` | `port` | none | Declares the app's HTTP port for clients and VM forwarding; the app must listen on that port. It does not start a server or establish readiness. |
-| `gpu` | none | none | Jetson: adds NVIDIA device nodes, env vars, CDI wiring. Raspberry Pi: exposes `/dev/vcio` for board telemetry. |
+| `gpu` | none | none | Jetson: adds NVIDIA device nodes, env vars, CDI wiring. Raspberry Pi: exposes `/dev/vcio` for board telemetry. Adreno/Mali: DRM render node only. |
 | `display` | none | none | Grants `/dev/dri` (GPU render nodes) and the WendyOS compositor's Wayland socket; allows the container to present to a locally-attached monitor as a Wayland client. Requires a display-enabled WendyOS image; on headless images the socket is absent so nothing renders. On Jetson, GPU graphics userspace is injected from the host via CDI. At most one per app. |
 | `audio` | none | none | Adds audio group, mounts `/dev/snd`, allows sound devices, and mounts PipeWire/Pulse sockets when present. |
-| `camera` | none | `mode`, `allowlist` | Canonical V4L2/camera entitlement; allows major 81, bind-mounts host `/dev` for live camera hotplug, and bind-mounts `/run/udev` read-only for libcamera CSI enumeration. |
-| `video` | none | `mode`, `allowlist` | Deprecated compatibility alias for `camera`; prefer `camera` in new configs. |
+| `camera` | none | `mode`, `allowlist`, `format`, `stamp`, `preset`, `size` | V4L2 cameras, shared with other apps unless `"mode": "direct"` (exact) gives the real device. An `allowlist` entry names a camera by stable id (the one to write), device path or name. See [camera](references/camera.md). |
+| `video` | none | `mode`, `allowlist`, `format`, `stamp`, `preset`, `size` | Deprecated compatibility alias for `camera`; prefer `camera` in new configs. |
 | `persist` | `name`, `path` | none | Creates/binds `/var/lib/wendy/volumes/<name>` to the container `path`; volume names are shared across apps. Linux/WendyOS mounts are `noexec`. |
 | `bluetooth` | none | `mode` | Uses a filtered `xdg-dbus-proxy` socket for BlueZ. Do not assume unrestricted host D-Bus access. |
 | `nan` | none | none | Prepares an app-specific NDI and exposes only the `nan0` wpa_supplicant socket as `WENDY_NAN_SOCKET`; bind the client's local Unix datagram socket in `WENDY_NAN_CLIENT_DIR` for replies. Does not grant host networking. App owns its own NAN service/NDP handles, but shares radio-wide cluster state. |
 | `usb` | none | none | Mounts `/dev/bus/usb` and allows USB character devices. |
 | `i2c` | `device` | none | Binds `/dev/<device>` such as `/dev/i2c-1` and allows I2C devices. |
 | `gpio` | none | `pins` | Mounts existing `/dev/gpiochip0` through `/dev/gpiochip7`; `pins` are documentation/validation, access is chip-level. |
+| `arduino-bridge` | none | none | UNO Q only. Mounts `/run/arduino-router`, adds its group, sets `APP_SOCKET`. |
 | `spi` | none | none | Mounts existing `/dev/spidev*` nodes and adds the host `spi` group when present. |
 | `input` | none | none | Adds input group, mounts `/dev/input`, and allows input event devices. |
 | `serial` | `device` | none | Binds `/dev/<device>` (e.g. `/dev/ttyACM0`) and adds the `dialout` group. USB-only; on-board UARTs (`ttyAMA*`, `ttyS*`) are not supported. |

@@ -39,6 +39,11 @@ type USBDevice struct {
 	Hostname          string `json:"hostname,omitempty"`
 	AgentVersion      string `json:"agentVersion,omitempty"`
 	IsWendyDevice     bool   `json:"isWendyDevice"`
+	// NetworkInterface is the host interface this device's USB network link
+	// appears as (e.g. "en11", "enx02a1b2c3d4e5"), when the scan could tell.
+	// The link is point-to-point, so a LAN device seen on that interface is
+	// this same board.
+	NetworkInterface string `json:"networkInterface,omitempty"`
 }
 
 func (d USBDevice) HumanReadable() string {
@@ -84,6 +89,8 @@ type LANDevice struct {
 	// MeshName is the device's friendly mesh name from the `name` TXT record
 	// (e.g. "brave-dolphin"); empty when unadvertised or pre-mesh.
 	MeshName string `json:"meshName,omitempty"`
+	// CloudName is the optional Cloud label from the live LAN advertisement.
+	CloudName string `json:"cloudName,omitempty"`
 	// OrgID is the legacy cloud organization id from the `orgid` TXT record;
 	// 0 when absent, including devices enrolled directly with a PKI identity.
 	OrgID int32 `json:"orgId,omitempty"`
@@ -96,6 +103,10 @@ type LANDevice struct {
 	// record, or the legacy `sensorlink=true` TXT record it supersedes),
 	// meaning the device can act as a remote sensor source for pairing.
 	Sensorlink bool `json:"sensorlink,omitempty"`
+	// Access is the access shape of a device that is not enrolled, from the
+	// `access=` TXT record: "open", "closed" or "enrolled"; empty when an
+	// older agent does not advertise it.
+	Access string `json:"access,omitempty"`
 	// Caps is the device's advertised capability list from the `caps=`
 	// comma-separated TXT record (e.g. "sensors,foo"); nil when unadvertised.
 	Caps []string `json:"caps,omitempty"`

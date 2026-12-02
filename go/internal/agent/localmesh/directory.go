@@ -88,9 +88,20 @@ type SignedManifest struct {
 var ErrExpiredManifest = errors.New("expired wendy net manifest")
 var ErrStaleManifest = errors.New("stale wendy net manifest")
 
+// ErrConflictingManifest reports a validly signed body that differs from the
+// one already admitted at the same revision. The first body stays; callers drop
+// the second like a stale one, without failing the carrier that relayed it.
+var ErrConflictingManifest = errors.New("conflicting manifest revision")
+
 // ErrInvalidManifestSignature distinguishes a failed signature from malformed
 // or unauthorized manifests; certificate renewal may need an in-flight leaf.
 var ErrInvalidManifestSignature = errors.New("invalid manifest signature")
+
+// ErrSupersededManifest reports an envelope that predates the current leaf or
+// does not verify under it, at a revision its origin has already replaced, as
+// a neighbour relays after a fresh-key renewal. It is never authenticated:
+// callers drop it without a shared receipt or failing the relaying carrier.
+var ErrSupersededManifest = errors.New("superseded wendy net manifest")
 
 // ErrManifestOutlivesCertificate can await an explicitly advertised renewed
 // leaf, but normal admission still enforces the verified replacement lifetime.
@@ -365,16 +376,25 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 	// The selected path is independently trusted at the local verification
 	// clock. Static signed dates belong to the signing leaf's window; a newer
 	// issuer's NotBefore does not date an already-signed announcement.
+	// A revision below the admitted floor is refused whatever its date or
+	// signature. Only that outcome is renamed in the two checks below: a
+	// current or newer revision that fails either one is still rejected.
 	if time.UnixMilli(m.Issued).Before(leaf.NotBefore) {
+		if d.superseded(owner, m.Revision, now) {
+			return false, ErrSupersededManifest
+		}
 		return false, errors.New("manifest predates authenticating certificate")
 	}
 	if time.UnixMilli(m.Expires).After(leaf.NotAfter) || time.UnixMilli(m.Expires).After(id.NotAfter) {
 		return false, ErrManifestOutlivesCertificate
 	}
 	if !validManifestSignature(w, leaf) {
+		if d.superseded(owner, m.Revision, now) {
+			return false, ErrSupersededManifest
+		}
 		return false, ErrInvalidManifestSignature
 	}
-	binding := manifestSignatureBinding{leafHash: certificateHash(chain[0]), valid: true}
+	binding := manifestSignatureBinding{leafHash: certificateHash(chain[0]), valid: true, notBefore: leaf.NotBefore, notAfter: leaf.NotAfter}
 	hash := manifestHash(w.Body)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -388,7 +408,7 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 		}
 		if m.Revision == receipt.Revision {
 			if hash != receipt.Hash {
-				return false, errors.New("conflicting manifest revision")
+				return false, ErrConflictingManifest
 			}
 			// Compact history survives payload expiry and reconnect. An
 			// already-expunged body cannot establish another local lease.
@@ -403,7 +423,7 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 		}
 		if m.Revision == old.manifest.Revision {
 			if hash != old.hash {
-				return false, errors.New("conflicting manifest revision")
+				return false, ErrConflictingManifest
 			}
 			// An identical body can be re-signed by a renewed key. Replace only
 			// an old signature that no longer verifies with the current leaf;
@@ -452,6 +472,19 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 	return true, nil
 }
 
+// superseded reports whether Accept would refuse this revision as stale even
+// with a valid signature. It reads the same replay floor and admits nothing.
+func (d *Directory) superseded(owner string, revision uint64, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.expireLocked(now)
+	if receipt, ok := d.history[owner]; ok && revision < receipt.Revision {
+		return true
+	}
+	old, ok := d.entries[owner]
+	return ok && revision < old.manifest.Revision
+}
+
 // validManifestSignature is shared by admission and renewal revalidation so
 // both always use the same signature preimage and supported key algorithms.
 func validManifestSignature(w SignedManifest, leaf *x509.Certificate) bool {
@@ -475,11 +508,15 @@ func validManifestSignature(w SignedManifest, leaf *x509.Certificate) bool {
 type manifestSignatureBinding struct {
 	leafHash string
 	valid    bool
+	// Immutable syntax from the exact leaf, not a cached trust/path decision.
+	// Keeping just the dates avoids retaining a full parsed certificate.
+	notBefore, notAfter time.Time
 }
 
 func (b *manifestSignatureBinding) matches(leafHash string, verify func() bool) bool {
 	if b.leafHash != leafHash {
 		b.leafHash, b.valid = leafHash, verify()
+		b.notBefore, b.notAfter = time.Time{}, time.Time{}
 	}
 	return b.valid
 }
@@ -505,10 +542,15 @@ func (d *Directory) CurrentRecordChain(w SignedManifest, now time.Time) ([][]byt
 	if !ok || !bytes.Equal(w.Body, e.wire.Body) || !bytes.Equal(w.Signature, e.wire.Signature) {
 		return nil, false
 	}
-	return d.currentEntryChain(owner, e, now)
+	chain, ok := d.currentEntryChain(owner, e, now)
+	if !ok {
+		return nil, false
+	}
+	return cloneChain(chain), true
 }
 
-// currentEntryChain requires d.mu and updates only the entry's signature memo.
+// currentEntryChain requires d.mu and updates only syntax/signature memos.
+// Its chain is borrowed and must not be mutated or exported without a copy.
 // It never removes a replay floor, extends a lease, or renews retention.
 func (d *Directory) currentEntryChain(principal string, e directoryEntry, now time.Time) ([][]byte, bool) {
 	chain, _, ok := d.currentEntryIdentity(principal, e, now)
@@ -523,13 +565,26 @@ func (d *Directory) currentEntryIdentity(principal string, e directoryEntry, now
 	if !ok || id.Device.Principal() != e.wire.Principal || time.UnixMilli(e.manifest.Expires).After(id.NotAfter) {
 		return nil, Identity{}, false
 	}
-	leaf, err := x509.ParseCertificate(chain[0])
-	if err != nil || time.UnixMilli(e.manifest.Issued).Before(leaf.NotBefore) || time.UnixMilli(e.manifest.Expires).After(leaf.NotAfter) {
+	leafHash := certificateHash(chain[0])
+	notBefore, notAfter := e.signature.notBefore, e.signature.notAfter
+	var leaf *x509.Certificate
+	if e.signature.leafHash != leafHash || notAfter.IsZero() {
+		var err error
+		leaf, err = x509.ParseCertificate(chain[0])
+		if err != nil {
+			return nil, Identity{}, false
+		}
+		notBefore, notAfter = leaf.NotBefore, leaf.NotAfter
+	}
+	if time.UnixMilli(e.manifest.Issued).Before(notBefore) || time.UnixMilli(e.manifest.Expires).After(notAfter) {
 		return nil, Identity{}, false
 	}
-	valid := e.signature.matches(certificateHash(chain[0]), func() bool {
+	valid := e.signature.matches(leafHash, func() bool {
+		// A changed hash always parsed the current leaf above. An unchanged
+		// hash reuses only the exact signature result and never calls this.
 		return validManifestSignature(e.wire, leaf)
 	})
+	e.signature.notBefore, e.signature.notAfter = notBefore, notAfter
 	if valid {
 		e = d.restrictEntryCertificate(e, id, now)
 	}
@@ -614,6 +669,23 @@ func (d *Directory) hasCurrentOwner(owner string, now time.Time) bool {
 	}
 	_, ok = d.currentEntryChain(owner, e, now)
 	return ok
+}
+
+// manifestRecord borrows a retained, unexpired wire body. The caller still
+// checks the exact record and its current signing identity before exporting it.
+func (d *Directory) manifestRecord(owner string, now time.Time) (SignedManifest, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	e, ok := d.entries[owner]
+	if !ok {
+		return SignedManifest{}, false
+	}
+	instant := d.leaseNow(now)
+	if !e.activeUntil.After(instant) {
+		d.expireLocked(now)
+		return SignedManifest{}, false
+	}
+	return e.wire, e.deadline().After(instant)
 }
 
 func manifestHash(body []byte) string {

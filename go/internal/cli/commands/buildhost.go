@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -453,9 +454,6 @@ func runRemoteBuild(
 			return fmt.Errorf("connecting to %s: %w", name, err)
 		}
 		fleetConns = append(fleetConns, conn)
-		if err := registerCloudApps(ctx, conn, []string{appCfg.AppID}, opts.skipCloudRegistration); err != nil {
-			return fmt.Errorf("registering deployment on %s: %w", name, err)
-		}
 
 		// One build produces one image for one platform. A device of a different
 		// architecture cannot run it, and finding that out after delivery would
@@ -504,6 +502,13 @@ func runRemoteBuild(
 			spec.PushTarget = pushTargets[0]
 		} else {
 			spec.PushTargets = pushTargets
+		}
+		destinations := map[string]*grpcclient.AgentConnection{pushTargets[0].GetAssetUuid(): target}
+		for i, conn := range fleetConns {
+			destinations[pushTargets[i+1].GetAssetUuid()] = conn
+		}
+		if err := authorizeRemoteBuild(buildCtx, builder, spec, destinations); err != nil {
+			return err
 		}
 		buildResult, err = streamRemoteBuild(buildCtx, builder, spec, stream)
 		return err
@@ -574,18 +579,9 @@ func startAfterReportedDelivery(result *agentpbv2.BuildImageResult, assetID stri
 	return start()
 }
 
-// reportedDeliveryError returns the build host's failure for one target. An
-// empty delivery list is the legacy single-target contract: older build hosts
-// reported delivery failure through the stream status and success by EOF, so
-// there is no per-target result to inspect.
-//
-// Once a host sends any per-target results, absence is a failure. Failing
-// closed prevents the CLI from creating a container from an older image that
-// happens to remain registered under the same :latest name.
+// reportedDeliveryError requires the build host to confirm delivery to this
+// target before the CLI can launch an image by its mutable tag.
 func reportedDeliveryError(result *agentpbv2.BuildImageResult, assetID string) error {
-	if result == nil || len(result.GetDeliveries()) == 0 {
-		return nil
-	}
 	for _, delivery := range result.GetDeliveries() {
 		if delivery.GetAssetUuid() != assetID {
 			continue
@@ -722,7 +718,7 @@ func targetPushTargetBase(ctx context.Context, target *grpcclient.AgentConnectio
 	if err != nil {
 		return nil, err
 	}
-	agentPort, err := connectedTargetAgentPort(target)
+	agentPort, err := connectedTargetAgentPort(ctx, target)
 	if err != nil {
 		return nil, fmt.Errorf("determining the target device's agent port: %w", err)
 	}
@@ -770,20 +766,30 @@ func appRepository(appCfg *appconfig.AppConfig) string {
 }
 
 // connectedTargetAgentPort reports the mTLS endpoint the CLI actually used.
-// Direct and session-proxy connections retain that address in Addr. A cloud
-// connection is a pre-built gRPC channel with no network Addr; cloud tunnelling
-// currently reaches the standard provisioned-agent port, so use that default.
-func connectedTargetAgentPort(target *grpcclient.AgentConnection) (uint32, error) {
+// Direct connections and their session proxies retain that address in Addr.
+// Mesh connections retain a selector instead; resolve the advertised endpoint
+// through the same session broker. Cloud connections have no network Addr and
+// currently reach the standard provisioned-agent port, so use that default.
+func connectedTargetAgentPort(ctx context.Context, target *grpcclient.AgentConnection) (uint32, error) {
 	if target.Addr == "" {
 		return uint32(defaultAgentPort + agentMTLSPortOffset), nil
 	}
-	_, portText, err := net.SplitHostPort(target.Addr)
+	address := target.Addr
+	if _, matched, err := sessionbroker.ParseMeshSelector(address); err != nil {
+		return 0, err
+	} else if matched {
+		address, err = sessionbroker.ConnectedOperatorAgentAddress(ctx, target)
+		if err != nil {
+			return 0, fmt.Errorf("resolving connected mesh endpoint: %w", err)
+		}
+	}
+	_, portText, err := net.SplitHostPort(address)
 	if err != nil {
-		return 0, fmt.Errorf("parsing connected address %q: %w", target.Addr, err)
+		return 0, fmt.Errorf("parsing connected address %q: %w", address, err)
 	}
 	port, err := strconv.ParseUint(portText, 10, 16)
 	if err != nil || port == 0 {
-		return 0, fmt.Errorf("invalid port in connected address %q", target.Addr)
+		return 0, fmt.Errorf("invalid port in connected address %q", address)
 	}
 	return uint32(port), nil
 }
@@ -831,7 +837,7 @@ func consumeBuildProgress(recv func() (*agentpbv2.BuildImageProgress, error), ou
 	for {
 		msg, err := recv()
 		if err == io.EOF {
-			return nil, nil
+			return nil, fmt.Errorf("build host closed the stream before reporting a build result: %w", io.ErrUnexpectedEOF)
 		}
 		if err != nil {
 			return nil, err
