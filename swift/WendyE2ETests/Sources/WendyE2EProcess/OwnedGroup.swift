@@ -29,6 +29,7 @@ import Foundation
         cancelPath: String,
         tick: () -> Void = {}
     ) throws -> WendyOwnedExit {
+        let supervisorParent = getppid()
         var timedOut = false
         var observationFailed = false
         while true {
@@ -38,7 +39,11 @@ import Foundation
                 break
             }
             tick()
-            if access(cancelPath, F_OK) == 0 || getppid() == 1 { break }
+            if access(cancelPath, F_OK) == 0 || SuiteLease.revoked || getppid() != supervisorParent
+                || getppid() == 1
+            {
+                break
+            }
             if ContinuousClock.now >= deadline {
                 timedOut = true
                 break
@@ -78,7 +83,7 @@ import Foundation
             guard ContinuousClock.now < drainDeadline else { throw SupervisionFailure() }
             usleep(10_000)
         }
-        guard !observationFailed else { throw SupervisionFailure() }
+        guard !observationFailed && !SuiteLease.revoked else { throw SupervisionFailure() }
         return WendyOwnedExit(
             pid: pid,
             code: wendy_exit_code(status),
