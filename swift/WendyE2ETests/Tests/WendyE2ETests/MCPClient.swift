@@ -14,7 +14,7 @@
         let stream: WendyE2ELiveProcess
         let trace: FileHandle?
         private let rawStdout: FileHandle?
-        private let rawStderr: FileHandle?
+        private let stderrDrain: Task<Void, any Error>?
         private var buffer = Data()
         private var requestID = 0
         private var listChanges = 0
@@ -32,7 +32,28 @@
             rawStdout: FileHandle? = nil,
             rawStderr: FileHandle? = nil
         ) {
-            self.rawStderr = rawStderr
+            stderrDrain = rawStderr.map { file in
+                Task.detached {
+                    do {
+                        while !Task.isCancelled {
+                            let pending = try await stream.consumeReadyStderr()
+                            if !pending.isEmpty { try file.write(contentsOf: pending) }
+                            do {
+                                try await Task.sleep(for: .milliseconds(10))
+                            } catch is CancellationError { break }
+                        }
+                        // Join after EOF/reap to capture the final bytes.
+                        let tail = try await stream.consumeReadyStderr()
+                        if !tail.isEmpty { try file.write(contentsOf: tail) }
+                    } catch let failure {
+                        // Wake any request blocked on stdout if its evidence sink fails.
+                        do { try await stream.cleanup() } catch {
+                            throw MCPFailure("MCP stderr capture: \(failure); cleanup: \(error)")
+                        }
+                        throw failure
+                    }
+                }
+            }
             self.rawStdout = rawStdout
             self.stream = stream
             self.trace = trace
@@ -115,20 +136,17 @@
             }
         }
 
-        private func drainStderr() async throws {
-            if let rawStderr {
-                let pending = try await stream.consumeReadyStderr()
-                if !pending.isEmpty { try rawStderr.write(contentsOf: pending) }
-            }
-        }
+        deinit { stderrDrain?.cancel() }
 
         /// On an early error, preserve bytes the bounded live pipe already holds.
         func closeCapture() async throws {
-            try await drainStderr()
+            stderrDrain?.cancel()
+            let drain = await stderrDrain?.result
             if let rawStdout {
                 let pending = try await stream.stdoutSnapshot()
                 if !pending.isEmpty { try rawStdout.write(contentsOf: pending) }
             }
+            try drain?.get()
         }
 
         private func send(_ fields: [String: Any], until: ContinuousClock.Instant) async throws {
@@ -174,7 +192,6 @@
                     return nil
                 }
                 try rawStdout?.write(contentsOf: chunk)
-                try await drainStderr()
                 buffer.append(chunk)
             }
             throw MCPFailure("MCP frame deadline exceeded")

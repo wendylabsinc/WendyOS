@@ -469,6 +469,8 @@ struct `'wendy mcp serve'` {
             }
         }
 
+        // Keep the full function name on one line for the scenario recorder.
+        // swift-format-ignore
         /**
          Discovers the shipped RobotCompanion's tools on a live stdio session and changes its display
          message. Disconnecting withdraws the tools while the app still serves that message directly.
@@ -481,8 +483,7 @@ struct `'wendy mcp serve'` {
                     && ProcessInfo.processInfo.environment["WENDY_E2E_MCP_COMPANION_WHEELS"] != nil
             )
         )
-        func
-            `discovers app tools and preserves their state across a device reconnect until app removal`()
+        func `discovers app tools and preserves their state across a device reconnect until app removal`()
             async throws
         {
             let wheels = try #require(
