@@ -273,6 +273,16 @@ struct AppsDeploymentFixture: Sendable {
         _ command: String,
         timeoutSeconds: Int = 180
     ) async throws -> WendyE2EShellResult {
+        try await Self.command(cli, command, timeoutSeconds: timeoutSeconds)
+    }
+
+    // Shared by the instance consumers and local transport regression controls.
+    // These controls need no Cloud identity, target or fixture initialization.
+    static func command(
+        _ cli: WendyE2ESession,
+        _ command: String,
+        timeoutSeconds: Int = 180
+    ) async throws -> WendyE2EShellResult {
         try #require((1...600).contains(timeoutSeconds))
         // Bound each CLI call, including --wait. Kill only this command's group.
         let wrapper = """
