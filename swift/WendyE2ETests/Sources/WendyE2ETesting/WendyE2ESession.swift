@@ -200,7 +200,7 @@ public actor WendyE2ESession {
         }
         self.recorder?.record(
             session: self, command: safe(result.command), processID: result.processID,
-            status: String(describing: result.status), duration: result.duration,
+            status: "\(result.status); timedOut=\(result.timedOut)", duration: result.duration,
             standardOutput: safe(result.stdout), standardError: safe(result.stderr),
             harnessPrefix: hidden ? [] : prefix.map(safe), scriptShellName: "sh", omitDetails: hidden
         )
