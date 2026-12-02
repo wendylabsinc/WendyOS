@@ -13,12 +13,10 @@
         }
 
         static func reply(_ body: Data) throws -> Reply {
-            var frames = body.split(separator: 10).filter { $0.starts(with: Data("data:".utf8)) }
-                .map {
-                    String(decoding: $0.dropFirst(5), as: UTF8.self).trimmingCharacters(
-                        in: .whitespacesAndNewlines
-                    )
-                }
+            var frames = try body.split(separator: 10).filter {
+                $0.starts(with: Data("data:".utf8))
+            }
+            .map { try frameText(Data($0.dropFirst(5))) }
             try require(frames.popLast() == "[DONE]", "Workspace response is missing final DONE")
             var text = ""
             var finishes: [String] = []
@@ -39,7 +37,9 @@
                         JSONSerialization.data(withJSONObject: choice["delta"] as Any)
                     )
                     text += delta["content"] as? String ?? ""
-                    if let more = delta["tool_calls"] { calls += try objects(more) }
+                    if let more = delta["tool_calls"], !(more is NSNull) {
+                        calls += try objects(more)
+                    }
                     if let finish = choice["finish_reason"] as? String, !finish.isEmpty {
                         finishes.append(finish)
                     }
@@ -104,8 +104,12 @@
             let (initial, first) = exchanges[0]
             let (follow, last) = exchanges[1]
             try require(
-                initial["model"] as? String == "qwen2.5:0.5b" && initial["stream"] as? Bool == true,
+                initial["model"] as? String == "qwen2.5:0.5b" && isTrue(initial["stream"]),
                 "Wrong initial workspace model request"
+            )
+            try require(
+                isTrue((initial["stream_options"] as? [String: Any])?["include_usage"]),
+                "Workspace usage was not requested as a JSON boolean"
             )
             try require(
                 initial["tool_choice"] == nil && initial["max_tokens"] as? Int == 256,
@@ -166,8 +170,12 @@
             )
             try require(
                 follow["model"] as? String == initial["model"] as? String
-                    && follow["stream"] as? Bool == true && follow["tool_choice"] == nil,
+                    && isTrue(follow["stream"]) && follow["tool_choice"] == nil,
                 "Wrong follow-up model request"
+            )
+            try require(
+                isTrue((follow["stream_options"] as? [String: Any])?["include_usage"]),
+                "Workspace follow-up usage was not requested as a JSON boolean"
             )
             let history = try objects(follow["messages"])
             try require(

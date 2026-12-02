@@ -1,5 +1,6 @@
 #if os(Linux) || os(macOS)
     import Foundation
+    import CoreFoundation
 
     /// Independent observation of the real loopback capture; never supplies model responses.
     enum LocalChatWire {
@@ -42,6 +43,18 @@
                 throw Failure(description: "Expected a captured string")
             }
             return value
+        }
+
+        static func isTrue(_ value: Any?) -> Bool {
+            guard let number = value as? NSNumber else { return false }
+            return CFGetTypeID(number) == CFBooleanGetTypeID() && number.boolValue
+        }
+
+        static func frameText(_ data: Data) throws -> String {
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw Failure(description: "Invalid UTF-8 SSE frame")
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         static func same(_ lhs: Any?, _ rhs: Any?) -> Bool {
@@ -183,11 +196,36 @@
                     throw Failure(description: "Malformed captured HTTP header")
                 }
                 let key = line[..<colon].lowercased()
-                try require(headers[key] == nil, "Duplicate captured HTTP header")
-                headers[key] = line[line.index(after: colon)...].trimmingCharacters(
+                let value = line[line.index(after: colon)...].trimmingCharacters(
                     in: .whitespaces
                 )
                 .lowercased()
+                if let previous = headers[key] {
+                    try require(
+                        ![
+                            "content-length", "transfer-encoding", "content-encoding",
+                            "content-type",
+                        ].contains(key),
+                        "Duplicate captured HTTP framing header"
+                    )
+                    headers[key] = previous + ", " + value
+                } else {
+                    headers[key] = value
+                }
+            }
+            try require(
+                headers["content-length"] == nil || headers["transfer-encoding"] == nil,
+                "Ambiguous captured HTTP framing"
+            )
+            if let encoding = headers["transfer-encoding"] {
+                try require(encoding == "chunked", "Unsupported captured HTTP transfer encoding")
+            }
+            if let size = headers["content-length"] {
+                try require(
+                    !size.isEmpty && size.utf8.allSatisfy { (48...57).contains($0) }
+                        && Int(size) != nil,
+                    "Invalid captured HTTP content length"
+                )
             }
             var body = Data()
             var position = headerEnd
@@ -246,10 +284,15 @@
             let conversations = try conversations(capture)
             try require(conversations.count == 1, "Expected exactly one model conversation")
             let conversation = conversations[0]
-            let request = try object(entity(conversation.request, gunzip: gunzip).body)
-            try require(request["stream"] as? Bool == true, "Model request is not streaming")
+            let requestEntity = try entity(conversation.request, gunzip: gunzip)
+            try require(
+                requestEntity.consumed == conversation.request.count,
+                "Extra bytes after the single model request"
+            )
+            let request = try object(requestEntity.body)
+            try require(isTrue(request["stream"]), "Model request is not streaming")
             let options = request["stream_options"] as? [String: Any]
-            try require(options?["include_usage"] as? Bool == true, "Model usage was not requested")
+            try require(isTrue(options?["include_usage"]), "Model usage was not requested")
             let messages = try objects(request["messages"])
             try require(messages.count == 2, "Unexpected model conversation history")
             try require(
@@ -271,6 +314,10 @@
             )
             let response = try entity(conversation.response, partial: interrupted, gunzip: gunzip)
             try require(
+                response.consumed == conversation.response.count,
+                "Extra bytes after the single model response"
+            )
+            try require(
                 response.headers["content-type"]?.contains("text/event-stream") == true,
                 "Model did not return SSE"
             )
@@ -282,11 +329,7 @@
             for line in response.body.split(separator: 10, omittingEmptySubsequences: false)
                 .dropLast()
             where line.starts(with: Data("data:".utf8)) {
-                let frame = Data(
-                    String(decoding: line.dropFirst(5), as: UTF8.self).trimmingCharacters(
-                        in: .whitespacesAndNewlines
-                    ).utf8
-                )
+                let frame = Data(try frameText(Data(line.dropFirst(5))).utf8)
                 try require(!done, "Model emitted SSE after DONE")
                 if frame == Data("[DONE]".utf8) {
                     done = true

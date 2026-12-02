@@ -62,11 +62,13 @@
             prompt: String,
             workspaceRead: Bool = false
         ) async throws -> LocalChatGeneration {
+            let start = ContinuousClock.now
             let process = try await role(
                 "client",
                 label: kind.rawValue,
                 prompt: prompt,
-                workspaceRead: workspaceRead
+                workspaceRead: workspaceRead,
+                timeout: 180
             )
             let client = try await pin(
                 process,
@@ -79,7 +81,8 @@
                 client: client,
                 directory: directory,
                 label: kind.rawValue,
-                workspaceRead: workspaceRead
+                workspaceRead: workspaceRead,
+                start: start
             )
         }
 

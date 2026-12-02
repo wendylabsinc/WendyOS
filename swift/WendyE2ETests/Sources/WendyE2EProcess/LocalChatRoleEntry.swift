@@ -129,7 +129,8 @@ enum LocalChatRoleEntry {
                 )
                 guard
                     let tcpdump = ["/usr/bin/tcpdump", "/usr/sbin/tcpdump"].first(where: {
-                        access($0, X_OK) == 0
+                        (candidate: String) in
+                        candidate.withCString { access($0, X_OK) == 0 }
                     })
                 else {
                     throw Failure(description: "The qualified tcpdump executable is missing")

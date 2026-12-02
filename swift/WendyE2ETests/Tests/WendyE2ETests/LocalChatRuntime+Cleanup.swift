@@ -147,7 +147,7 @@
                 )
                 try LocalChatWire.require(
                     roles.path == roles.resolvingSymlinksInPath().path
-                        && roles.deletingLastPathComponent() == directory,
+                        && roles.deletingLastPathComponent().path == directory.path,
                     "Refusing redirected role retirement"
                 )
                 try FileManager.default.removeItem(at: roles)

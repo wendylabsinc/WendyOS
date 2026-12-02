@@ -16,8 +16,8 @@
         let directory: URL
         let label: String
         let workspaceRead: Bool
-        let start = ContinuousClock.now
-        var deadline = ContinuousClock.now.advanced(by: .seconds(200))
+        let start: ContinuousClock.Instant
+        var deadline: ContinuousClock.Instant
         var raw = Data()
         var pending = Data()
         var timeline = ""
@@ -32,7 +32,8 @@
             client: LocalChatRuntime.Pin,
             directory: URL,
             label: String,
-            workspaceRead: Bool
+            workspaceRead: Bool,
+            start: ContinuousClock.Instant
         ) {
             self.runtime = runtime
             self.process = process
@@ -40,6 +41,8 @@
             self.directory = directory
             self.label = label
             self.workspaceRead = workspaceRead
+            self.start = start
+            self.deadline = start.advanced(by: .seconds(180))
         }
 
         func persist() throws {
@@ -121,7 +124,7 @@
             try await runtime.signal(client, SIGINT)
             let stamp = LocalChatRuntime.seconds(start)
             signalAfter = stamp
-            deadline = .now.advanced(by: .seconds(10))
+            deadline = min(deadline, .now.advanced(by: .seconds(10)))
             timeline += "\(stamp) SIGINT \(client.pid)\n"
             try persist()
         }
