@@ -11,6 +11,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
+	"github.com/wendylabsinc/wendy/go/internal/shared/rpcauth"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
@@ -56,8 +57,8 @@ func TestEntitledStreamEndsAtCertificateExpiry(t *testing.T) {
 		close(canceled)
 		return ss.Context().Err()
 	})
-	if status.Code(err) != codes.DeadlineExceeded && err != context.DeadlineExceeded {
-		t.Fatalf("expiry=%v", err)
+	if !rpcauth.Is(err, rpcauth.EntitlementExpired) {
+		t.Fatalf("expiry=%v, want %s", err, rpcauth.EntitlementExpired)
 	}
 	select {
 	case <-canceled:

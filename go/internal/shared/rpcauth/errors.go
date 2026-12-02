@@ -39,13 +39,16 @@ func refusal(message string, info *errdetails.ErrorInfo) error {
 	return detailed.Err()
 }
 
-func IsIdentityDenied(err error) bool {
+func IsIdentityDenied(err error) bool { return Is(err, IdentityDenied) }
+
+// Is reports whether err is a PermissionDenied refusal for reason.
+func Is(err error, reason string) bool {
 	st, ok := status.FromError(err)
 	if !ok || st.Code() != codes.PermissionDenied {
 		return false
 	}
 	for _, detail := range st.Details() {
-		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.Domain == Domain && info.Reason == IdentityDenied {
+		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.Domain == Domain && info.Reason == reason {
 			return true
 		}
 	}

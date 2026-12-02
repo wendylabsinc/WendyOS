@@ -3,6 +3,7 @@ package interceptor
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -49,11 +50,15 @@ func checkOperatorRPC(ctx context.Context, p *operatorpermission.Policy, method 
 
 func UnaryOperatorPermissionInterceptor(p *operatorpermission.Policy) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if _, err := checkOperatorRPC(ctx, p, info.FullMethod); err != nil {
+		leaf, err := checkOperatorRPC(ctx, p, info.FullMethod)
+		if err != nil {
 			return nil, err
 		}
 		if err := checkOperatorRequest(ctx, p, info.FullMethod, req); err != nil {
 			return nil, err
+		}
+		if leaf != nil {
+			ctx = operatorpermission.WithCaller(ctx, p, leaf)
 		}
 		return handler(ctx, req)
 	}
@@ -98,14 +103,15 @@ func StreamOperatorPermissionInterceptor(p *operatorpermission.Policy) grpc.Stre
 		if leaf == nil {
 			return handler(srv, ss)
 		}
+		callerCtx := operatorpermission.WithCaller(ss.Context(), p, leaf)
 		if !p.Enforce {
-			return handler(srv, &permissionStream{ServerStream: ss, ctx: ss.Context(), policy: p, method: info.FullMethod})
+			return handler(srv, &permissionStream{ServerStream: ss, ctx: callerCtx, policy: p, method: info.FullMethod})
 		}
 		now := time.Now()
 		if p.Now != nil {
 			now = p.Now()
 		}
-		ctx, cancel := context.WithTimeout(ss.Context(), leaf.NotAfter.Sub(now))
+		ctx, cancel := context.WithTimeout(callerCtx, leaf.NotAfter.Sub(now))
 		defer cancel()
 		// Returning on expiry also terminates the underlying gRPC stream, including
 		// a handler blocked in RecvMsg. The child context cancels shell processes.
@@ -114,10 +120,14 @@ func StreamOperatorPermissionInterceptor(p *operatorpermission.Policy) grpc.Stre
 			done <- handler(srv, &permissionStream{ServerStream: ss, ctx: ctx, policy: p, method: info.FullMethod})
 		}()
 		select {
-		case err := <-done:
-			return err
+		case err = <-done:
 		case <-ctx.Done():
-			return status.FromContextError(ctx.Err()).Err()
+			err = status.FromContextError(ctx.Err()).Err()
 		}
+		// The certificate's end, not the client's own deadline or cancel.
+		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && ss.Context().Err() == nil {
+			return operatorpermission.Expired(operatorpermission.RPCPermission(info.FullMethod))
+		}
+		return err
 	}
 }

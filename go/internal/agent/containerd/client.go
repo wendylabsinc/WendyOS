@@ -61,6 +61,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/oomscore"
+	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -2542,6 +2543,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		c.hydrateIsolationLocked(appID, labels)
 	} else {
 		return nil, fmt.Errorf("reading container labels before start: %w", lerr)
+	}
+	if err := privilegedStartError(ctx, containerLabels); err != nil {
+		return nil, err
 	}
 	// The parsed name above can be ambiguous when app IDs contain underscores;
 	// repeat the check after authoritative labels resolve the actual app ID.
@@ -6272,6 +6276,16 @@ func deniedEntitlement(role trustedkeys.Role, cfg *appconfig.AppConfig) (string,
 		}
 	}
 	return "", trustedkeys.RoleNone, false
+}
+
+// privilegedStartError refuses an operator certificate call starting an app
+// that holds the admin or build entitlement without device:shell, the
+// permission deploying it needed. Starts without an operator call pass.
+func privilegedStartError(ctx context.Context, labels map[string]string) error {
+	if !operatorpermission.Privileged(parseEntitlementsFromAnnotations(labels)) {
+		return nil
+	}
+	return operatorpermission.CheckCaller(ctx, operatorpermission.DeviceShell, "start privileged app")
 }
 
 // ImageReplaceError refuses, on a Closed device, pointing imageName at new
