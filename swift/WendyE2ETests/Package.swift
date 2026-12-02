@@ -22,6 +22,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-system", from: "1.6.0"),
     ],
     targets: [
+        .systemLibrary(name: "CLocalChatPlatform", path: "Sources/CLocalChatPlatform"),
         .target(
             name: "WendyE2ETesting",
             dependencies: [
@@ -55,7 +56,7 @@ let package = Package(
         ),
         .testTarget(
             name: "WendyE2ETests",
-            dependencies: ["WendyE2ETesting"],
+            dependencies: ["WendyE2ETesting", "CLocalChatPlatform"],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings
         ),
