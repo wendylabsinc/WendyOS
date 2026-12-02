@@ -90,7 +90,10 @@ struct AuthModesInteractiveTests {
 
     /** Explicit terminal Yes establishes only this owned local key as owner.
      Cleanup disposes the private Closed Agent rather than reopening it. */
-    @Test(.timeLimit(.minutes(3)))
+    @Test(
+        .timeLimit(.minutes(3)),
+        .enabled(if: WendyE2EMachine.agent.isLocal, "Requires the local disposable Agent binary")
+    )
     func `A04 native terminal consent closes only the owned Agent`() async throws {
         #if os(Linux)
             let artifacts = URL(
