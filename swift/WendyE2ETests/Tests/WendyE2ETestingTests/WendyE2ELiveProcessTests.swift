@@ -465,5 +465,84 @@
             }
             absent(await child.pid)
         }
+
+        @Test
+        func `child stdout EOF is visible while stdin request and process remain live`()
+            async throws
+        {
+            let session = try await session()
+            try await session.withProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c", "printf ready; exec 1>&-; IFS= read -r done; test \"$done\" = finish",
+                ],
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05
+            ) { child in
+                #expect(
+                    String(decoding: try await until(child, contains: "ready"), as: UTF8.self)
+                        == "ready"
+                )
+                #expect(
+                    try await child.readStdout(deadline: .now.advanced(by: .milliseconds(300)))
+                        == nil
+                )
+                let pid = await child.pid
+                #expect(kill(pid, 0) == 0)
+                try await child.write(
+                    Array("finish\n".utf8),
+                    deadline: .now.advanced(by: .seconds(1))
+                )
+                #expect(try await child.wait(deadline: .now.advanced(by: .seconds(2))).isSuccess)
+                #expect(try await child.readStdout(deadline: .now) == nil)
+                absent(pid)
+            }
+        }
+
+        @Test
+        func `live supervisor reports a post spawn failure after closing its stdio`() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "wendy-live-error-\(UUID().uuidString)"
+            )
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let request = WendyLiveRequest(
+                arguments: ["/bin/sh", "-c", "sleep 20"],
+                timeoutSeconds: 0.2,
+                terminationGraceSeconds: 0.05,
+                controllingTTY: false
+            )
+            try JSONEncoder().encode(request).write(
+                to: directory.appendingPathComponent("request.json")
+            )
+            let supervisor = Process()
+            supervisor.executableURL = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+            supervisor.arguments = ["--live", directory.path]
+            supervisor.standardInput = FileHandle.nullDevice
+            supervisor.standardOutput = FileHandle.nullDevice
+            supervisor.standardError = FileHandle.nullDevice
+            try supervisor.run()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            let startedURL = directory.appendingPathComponent("started")
+            while !FileManager.default.fileExists(atPath: startedURL.path) {
+                try #require(supervisor.isRunning && .now < deadline)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let child = try JSONDecoder().decode(Int32.self, from: Data(contentsOf: startedURL))
+            // Our exact directory disappears after successful spawn. Publishing
+            // teardown metadata must fail without writing to closed stderr.
+            try FileManager.default.removeItem(at: directory)
+            while supervisor.isRunning {
+                try #require(.now < deadline)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(supervisor.terminationReason == .exit)
+            #expect(supervisor.terminationStatus == 125)
+            absent(child)
+        }
     }
 #endif

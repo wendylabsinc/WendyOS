@@ -10,6 +10,26 @@
 
     // Called only by the dedicated supervisor's --live entry point.
     func runLiveSupervisor(at directory: URL) throws {
+        do {
+            try superviseLiveProcess(at: directory)
+        } catch {
+            // Pipe mode closes this supervisor's stdio after spawn. Never try
+            // to diagnose a later failure through a closed FileHandle; report
+            // only sanitized metadata through the private control directory.
+            let failureURL = directory.appendingPathComponent("failure")
+            if !FileManager.default.fileExists(atPath: failureURL.path) {
+                try? JSONEncoder().encode(
+                    WendyLiveFailure(
+                        operation: "supervision",
+                        code: (error as? SupervisionFailure)?.number ?? EIO
+                    )
+                ).write(to: failureURL, options: .atomic)
+            }
+            exit(125)
+        }
+    }
+
+    private func superviseLiveProcess(at directory: URL) throws {
         let requestURL = directory.appendingPathComponent("request.json")
         let request: WendyLiveRequest
         do {
@@ -39,7 +59,13 @@
             throw SupervisionFailure()
         }
 
-        if !request.controllingTTY { close(STDIN_FILENO) }
+        if !request.controllingTTY {
+            // Only the child owns the pipe endpoints now. Keeping either
+            // output writer here hides EOF until the supervisor itself exits.
+            close(STDIN_FILENO)
+            close(STDOUT_FILENO)
+            close(STDERR_FILENO)
+        }
 
         let now = ContinuousClock.now
         let commandDeadline = now.advanced(by: .seconds(request.timeoutSeconds))
