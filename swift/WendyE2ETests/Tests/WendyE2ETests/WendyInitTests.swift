@@ -806,19 +806,33 @@ extension `'wendy init'` {
                 FirstAppFixture.manual + ["--language", "swift"]
             )
             #expect(try await LocalCLIAssertions.read(cli, path: "Package.swift") == package)
-            let source = try await FirstAppFixture.python(
-                cli,
-                """
-                from pathlib import Path
-                p = Path('Sources/first-app/main.swift')
-                print(p.read_text() if p.is_file() else 'MISSING_SOURCE', end='')
-                """
-            )
-            try source.requireSuccess()
+            let path = "Sources/first-app/main.swift"
+            let source = try await cli.sh(
+                posix: """
+                    for parent in Sources Sources/first-app; do
+                      if [ -e "$parent" ] || [ -L "$parent" ]; then
+                        [ -d "$parent" ] && [ -x "$parent" ] || exit 1
+                      fi
+                    done
+                    if [ ! -e \(path) ] && [ ! -L \(path) ]; then exit 3; fi
+                    test -f \(path) && cat \(path)
+                    """,
+                power: """
+                    $current = $PWD.Path
+                    foreach ($component in '\(path)'.Split('/')) {
+                      $entries = [IO.Directory]::GetFileSystemEntries($current, $component)
+                      if ($entries.Length -eq 0) { exit 3 }
+                      $current = $entries[0]
+                    }
+                    [Console]::Write([IO.File]::ReadAllText($current))
+                    """
+            ) { $0 }
+            let missing = source.status.exitCode == 3
+            if !missing { try source.requireSuccess() }
             withKnownIssue("Manual Swift init skips the missing source when Package.swift exists") {
-                #expect(source.normalizedStdout != "MISSING_SOURCE")
+                #expect(!missing)
             }
-            if source.normalizedStdout != "MISSING_SOURCE" {
+            if !missing {
                 #expect(source.normalizedStdout == "print(\"Hello from first-app!\")\n")
             }
         }

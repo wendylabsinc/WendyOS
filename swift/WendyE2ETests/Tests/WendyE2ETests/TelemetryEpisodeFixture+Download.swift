@@ -5,7 +5,9 @@ import WendyE2ETesting
 extension TelemetryEpisodeFixture {
     @discardableResult
     func inspect(_ cli: WendyE2ESession, episode: Episode) async throws -> Data {
-        let work = URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(name)
+        let work = URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(
+            name
+        )
         return try await cli.sh(command("inspect \(episode.id)")) { result in
             try result.requireSuccess()
             let contents = Data(result.stdout.utf8)
@@ -15,36 +17,170 @@ extension TelemetryEpisodeFixture {
     }
 
     func download(
-        _ cli: WendyE2ESession, episode: Episode, to destination: String, includesApplicationRecords: Bool = false
+        _ cli: WendyE2ESession,
+        episode: Episode,
+        to destination: String,
+        includesApplicationRecords: Bool = false
     ) async throws {
-        let work = URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(name)
+        let work = URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(
+            name
+        )
         let args = "download \(episode.id) --output \(destination)"
         try await cli.sh("cd \(name) && " + command(args)) { result in
             try result.requireSuccess()
             try Data(result.stdout.utf8).write(to: work.appendingPathComponent("download.json"))
         }
-        let verifier = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Support/episode_download.py")
-        let arguments = [verifier.path, destination, episode.id, episode.name].map(LocalCLIAssertions.quote)
-        try await cli.sh("cd \(name) && python3 -BI " + arguments.joined(separator: " "))
-        try await cli.sh("""
-            cd \(name) || exit 1
-            python3 -BI - '\(destination)' '\(includesApplicationRecords ? "campaign" : "manual")' <<'PY'
-            import json, pathlib, sys
-            root = pathlib.Path(sys.argv[1])
-            manifest = json.loads((root / "manifest.json").read_bytes())
-            samples = [json.loads(line) for line in (root / "telemetry.jsonl").read_text().splitlines()]
-            sources = manifest["sources"]
-            expected = ["applications", "telemetry"] if sys.argv[2] == "campaign" else ["telemetry"]
-            assert sorted(s["source"]["id"] for s in sources) == expected
-            source, = [s for s in sources if s["source"]["id"] == "telemetry"]
-            assert source["count"] == len(samples) > 0
-            assert all(s["values"]["memory_total_bytes"] > 0 and s["values"]["uptime_seconds"] >= 0 for s in samples)
-            if sys.argv[2] == "campaign":
-                timestamps = [s["episode_nanos"] for s in samples]
-                assert len(timestamps) >= 2 and timestamps == sorted(set(timestamps))
-            print(f"{manifest['id']} {len(samples)} telemetry samples; verified {len(manifest['files'])} payloads")
-            PY
-            """)
+        try await verifyDownload(
+            cli,
+            episode: episode,
+            to: destination,
+            includesApplicationRecords: includesApplicationRecords
+        )
+    }
+
+    func verifyDownload(
+        _ cli: WendyE2ESession,
+        episode: Episode,
+        to destination: String,
+        includesApplicationRecords: Bool
+    ) async throws {
+        struct Receipt: Decodable {
+            let episode, destination: String
+            let files: [String]
+            let bytes: Int
+        }
+        struct Manifest: Decodable {
+            struct File: Decodable {
+                let path, sha256: String
+                let size: Int
+            }
+            struct Source: Decodable {
+                struct Identity: Decodable { let id: String }
+                let source: Identity
+                let count: Int
+            }
+            let id, name, state: String
+            let files: [File]
+            let sources: [Source]
+        }
+        struct Sample: Decodable {
+            struct Values: Decodable { let memory_total_bytes, uptime_seconds: Double }
+            let values: Values
+            let episode_nanos: Int64?
+        }
+
+        try #require(cli.machine.isLocal)
+        let work = URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(
+            name
+        )
+        let root = work.appendingPathComponent(destination)
+        let fm = FileManager.default
+        var sizes: [String: Int] = [:]
+        func inventory(_ directory: URL, prefix: String) throws {
+            let attributes = try fm.attributesOfItem(atPath: directory.path)
+            try #require(attributes[.type] as? FileAttributeType == .typeDirectory)
+            for entry in try fm.contentsOfDirectory(atPath: directory.path) {
+                let url = directory.appendingPathComponent(entry)
+                let path = prefix + entry
+                let attributes = try fm.attributesOfItem(atPath: url.path)
+                if attributes[.type] as? FileAttributeType == .typeDirectory {
+                    try inventory(url, prefix: path + "/")
+                } else {
+                    try #require(
+                        attributes[.type] as? FileAttributeType == .typeRegular,
+                        "Unexpected entry: \(path)"
+                    )
+                    sizes[path] = try #require(attributes[.size] as? Int)
+                }
+            }
+        }
+        try inventory(root, prefix: "")
+        // The CLI and telemetry writer emit UTF-8. Foundation also accepts wide encodings
+        // and trailing commas, and typed decoding alone can skip malformed unknown fields.
+        func jsonObject(_ data: Data, in file: String) throws -> NSDictionary {
+            let isUTF8 = !data.contains(0) && String(validating: data, as: UTF8.self) != nil
+            try #require(isUTF8, "Expected UTF-8 JSON in \(file)")
+            var inString = false
+            var escaped = false
+            var previous: UInt8?
+            for byte in data {
+                if inString {
+                    if escaped {
+                        escaped = false
+                    } else if byte == UInt8(ascii: "\\") {
+                        escaped = true
+                    } else if byte == UInt8(ascii: "\"") {
+                        inString = false
+                    }
+                    continue
+                }
+                switch byte {
+                case 0x20, 0x09, 0x0A, 0x0D: continue
+                case UInt8(ascii: "\""): inString = true
+                case UInt8(ascii: "]"), UInt8(ascii: "}"):
+                    try #require(previous != UInt8(ascii: ","), "Trailing comma in \(file)")
+                default: break
+                }
+                previous = byte
+            }
+            return try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        }
+        let data = try Data(contentsOf: root.appendingPathComponent("manifest.json"))
+        let inspected = try Data(contentsOf: work.appendingPathComponent("inspected.json"))
+        let actual = try jsonObject(data, in: "manifest.json")
+        let expected = try jsonObject(inspected, in: "inspected.json")
+        try #require(actual == expected, "Downloaded manifest differs from inspect")
+        let manifest = try JSONDecoder().decode(Manifest.self, from: data)
+        try #require(
+            manifest.id == episode.id && manifest.name == episode.name
+                && manifest.state == "complete"
+        )
+
+        let receiptData = try Data(contentsOf: work.appendingPathComponent("download.json"))
+        _ = try jsonObject(receiptData, in: "download.json")
+        let receipt = try JSONDecoder().decode(Receipt.self, from: receiptData)
+        try #require(receipt.episode == episode.id && receipt.destination == destination)
+        let paths = (manifest.files.map(\.path) + ["manifest.json"]).sorted()
+        try #require(paths == receipt.files.sorted() && paths == sizes.keys.sorted())
+        try #require(receipt.bytes == sizes.values.reduce(0, +))
+        try #require(manifest.files.contains { $0.path == "telemetry.jsonl" })
+        for file in manifest.files {
+            try #require(sizes[file.path] == file.size, "Wrong payload size for \(file.path)")
+        }
+        // Streaming each file keeps binary records out of the command transcript.
+        let hashes = manifest.files.map { "sha256sum < " + LocalCLIAssertions.quote($0.path) }
+        try await cli.sh(
+            "cd " + LocalCLIAssertions.quote(root.path) + " && " + hashes.joined(separator: " && ")
+        ) { result in
+            try result.requireSuccess()
+            let digests = result.stdout.split(separator: "\n").map(String.init)
+            try #require(
+                digests == manifest.files.map { $0.sha256 + "  -" },
+                "Payload checksum mismatch"
+            )
+        }
+
+        let sources = manifest.sources.map(\.source.id).sorted()
+        try #require(
+            sources == (includesApplicationRecords ? ["applications", "telemetry"] : ["telemetry"])
+        )
+        let telemetry = try #require(manifest.sources.first { $0.source.id == "telemetry" })
+        let bytes = try Data(contentsOf: root.appendingPathComponent("telemetry.jsonl"))
+        var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        try #require(!lines.isEmpty && lines.count == telemetry.count)
+        let samples = try lines.map { line in
+            _ = try jsonObject(line, in: "telemetry.jsonl")
+            return try JSONDecoder().decode(Sample.self, from: line)
+        }
+        try #require(
+            samples.allSatisfy { $0.values.memory_total_bytes > 0 && $0.values.uptime_seconds >= 0 }
+        )
+        if includesApplicationRecords {
+            let timestamps = try samples.map { try #require($0.episode_nanos) }
+            try #require(
+                timestamps.count >= 2 && zip(timestamps, timestamps.dropFirst()).allSatisfy(<)
+            )
+        }
     }
 }
