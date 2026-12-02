@@ -20,8 +20,9 @@ The [Cloud bootstrap runbook, §13, Arming](https://github.com/wendylabsinc/saas
 identifies two authoritative exports: pki-core's GetCAChain and its
 EST cacerts response. [GetCACerts](https://github.com/wendylabsinc/pki-core/blob/6e5aaeed88197c88813ff5b9a2e8c030f4a9a47f/internal/ca/cacerts.go)
 walks from the tenant's CAs to the parentless platform Root.
-On December 2, 2026, authenticated HTTPS EST responses for two existing
-tenants in each environment returned the following exact DER certificates.
+The pins were exported on December 1, 2026. On December 2, authenticated
+HTTPS EST responses for two existing tenants in each environment returned
+the same exact DER certificates.
 Their self-signatures verified and both responses per environment matched
 the corresponding packaged PEM byte for byte after DER conversion.
 
@@ -38,7 +39,7 @@ corresponding packaged PEM. Use an OpenSSL version with ML-DSA support.
 curl --fail --silent --show-error --proto '=https' \
   "https://${est_host}/.well-known/est/${tenant_uuid}/cacerts" \
   -o cacerts.b64
-openssl base64 -d -A -in cacerts.b64 -out cacerts.der
+openssl enc -d -base64 -A -in cacerts.b64 -out cacerts.der
 openssl pkcs7 -inform DER -in cacerts.der -print_certs -out cacerts.pem
 ```
 
@@ -70,10 +71,11 @@ fingerprint, updated pin tests, and distribution in a signed Agent update.
 During a root transition, coordinate the signed update and device-certificate
 renewal with checkpoint and TSA signer changes. Stage both authorized roots
 if needed during the transition, and remove the old root in a subsequent
-signed build once migration is complete. Each identity must still verify
-to exactly one root. A checkpoint or enrollment response cannot provision
-a new root.
+signed build once migration is complete. Each identity must still have
+exactly one verified certificate path to a packaged root. A checkpoint or
+enrollment response cannot provision a new root.
 
 A malformed packaged root causes postbox identity loading to fail closed;
-the Agent logs the error in its postbox pull loop. Correct the package
-and distribute a signed build to recover.
+look for the Agent log message `postbox pull failed` with an error beginning
+`loading postbox platform roots:`, which includes the failing filename when
+available. Correct the package and distribute a signed build to recover.

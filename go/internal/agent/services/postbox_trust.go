@@ -12,7 +12,8 @@ import (
 )
 
 // Wendy's platform roots were exported from the PKI tenant EST cacerts
-// endpoints on 2026-12-01 at est.dev.pki.wendy.sh and est.pki.wendy.dev.
+// endpoints on 2026-12-01 at est.dev.pki.wendy.sh and est.pki.wendy.dev,
+// and independently re-verified against those endpoints on 2026-12-02.
 // SHA-256 of the Dev certificate: 8400e9a5a5a20122b45840cb7bba358d8871e1af7bb93327dbd8e78f9e90562d.
 // SHA-256 of the Prod certificate: df56c68a1ab885dc124454504eeb564697e448fc88665a1b529d3baf56fdb778.
 // Private distributions can package their independently provisioned platform

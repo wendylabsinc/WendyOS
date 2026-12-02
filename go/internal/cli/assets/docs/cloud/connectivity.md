@@ -37,3 +37,9 @@ resolution problem on the selected network; a certificate error needs the
 reported identity, certificate or clock problem corrected. Cloud registration
 can take time to recover, particularly after an ownership change; it is not an
 immediate takeover mechanism.
+
+If a device is reachable through Cloud but a deployed app never starts, check
+the Agent logs with `wendy cloud device logs --device DEVICE_SELECTOR --service wendy-agent`.
+For an older Agent reporting `checkpoint signature: chain to the platform root`
+because the platform root is missing, install a signed Agent release with the packaged trust roots
+using `wendy device update --device DEVICE_SELECTOR`.
