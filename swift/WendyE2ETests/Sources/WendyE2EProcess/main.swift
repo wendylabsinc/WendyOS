@@ -33,6 +33,11 @@ import Foundation
     }
 
     do {
+        if CommandLine.arguments.dropFirst().first == "--exec-environment" {
+            try execWithEnvironment(CommandLine.arguments.dropFirst(2))
+        }
+        let lease = try SuiteLease.register()
+        defer { if let lease { close(lease) } }
         guard CommandLine.arguments.count == 2 else { throw SupervisionFailure() }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let command = try JSONDecoder().decode(
