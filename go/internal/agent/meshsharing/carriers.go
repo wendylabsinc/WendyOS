@@ -10,6 +10,17 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
+func SaveNANSchedule(path string, schedule localmesh.NANSchedule) error {
+	if err := schedule.Validate(); err != nil {
+		return err
+	}
+	data, err := json.Marshal(schedule)
+	if err != nil {
+		return err
+	}
+	return atomicConfigFile(localmesh.NANSchedulePath(path), append(data, '\n'))
+}
+
 // SaveCarrierConfig persists carrier choices independently of participation.
 // An explicit all-off override prevents the defaults from taking effect.
 func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConfig) error {
@@ -28,6 +39,7 @@ func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConf
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	config.NANSchedule = nil
 	data, err := json.Marshal(config)
 	if err != nil {
 		return err

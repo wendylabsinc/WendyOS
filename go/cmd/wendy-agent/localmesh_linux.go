@@ -192,7 +192,7 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 			}()
 		}
 		if cfg.NAN {
-			provider := nanprovider.Provider{Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger}
+			provider := nanprovider.Provider{Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger, DataSchedule: cfg.NANSchedule}
 			start([]string{"nan"}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
 				provider.Status = status
 				return provider.Run(ctx)
