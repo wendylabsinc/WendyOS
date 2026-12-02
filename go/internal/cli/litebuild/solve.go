@@ -419,7 +419,7 @@ func BuildProfileLine(text string) string {
 // SdkconfigText returns the text of sdkconfig.wendy: the header comments,
 // the CONFIG_WENDY_BUILD_PROFILE line and the rule lines.
 func (m *Model) SdkconfigText(header []string, inputs map[string]any, sol *Solution) string {
-	lines := make([]string, 0, len(header)+1+len(sol.Sdkconfig))
+	var lines []string
 	lines = append(lines, header...)
 	lines = append(lines, BuildProfileLine(m.BuildProfile(inputs)))
 	lines = append(lines, sol.Sdkconfig...)

@@ -407,11 +407,8 @@ func wendyConfPayload(conf *litepb.WendyConf) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	payload := make([]byte, 8+len(pb))
-	copy(payload[0:4], "WYC0")
-	binary.LittleEndian.PutUint32(payload[4:8], uint32(len(pb)))
-	copy(payload[8:], pb)
-	return payload, nil
+	payload := binary.LittleEndian.AppendUint32([]byte("WYC0"), uint32(len(pb)))
+	return append(payload, pb...), nil
 }
 
 // pemBlockToDER decodes the first PEM block from s and returns its raw DER bytes.
