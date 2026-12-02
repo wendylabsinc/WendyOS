@@ -33,6 +33,11 @@ import Foundation
     }
 
     do {
+        if CommandLine.arguments.dropFirst().first == "--exec-environment" {
+            try execWithEnvironment(CommandLine.arguments.dropFirst(2))
+        }
+        let lease = try SuiteLease.register()
+        defer { if let lease { close(lease) } }
         if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--live" {
             signal(SIGPIPE, SIG_IGN)
             try runLiveSupervisor(

@@ -15,6 +15,14 @@ import Subprocess
         case pty(rows: UInt16, columns: UInt16, term: String = "xterm-256color")
     }
 
+    public enum WendyE2EProcessCapture: Sendable, Equatable {
+        /// Retain the complete transcript up to transcriptLimit (required for PTY).
+        case boundedTranscript
+        /// Pipes only: retain unconsumed stdout and stderr independently, each
+        /// bounded by transcriptLimit. The caller owns the delivered transcript.
+        case streaming
+    }
+
     public struct WendyE2EProcessExit: Sendable, Equatable {
         public let pid: Int32
         /// -1 when terminated by a signal.
@@ -37,6 +45,7 @@ import Subprocess
         case invalidConfiguration
         case deadlineExceeded(operation: String)
         case outputLimitExceeded(limit: Int)
+        case pendingOutputLimitExceeded(stream: String, limit: Int)
         case systemCall(operation: String, code: Int32)
         case supervisorFailed(code: Int32)
         case alreadyExited
@@ -84,27 +93,43 @@ import Subprocess
         }
 
         /// Stderr is continuously drained, independently of stdout consumption.
+        /// Diagnostic snapshots remain readable after a stream failure. Streaming
+        /// mode returns pending bytes, not a lifetime transcript.
         public func stderrSnapshot() async throws -> [UInt8] {
-            try await checkCancellation()
             try pump()
-            try checkFailure()
             return stderr
         }
 
         public func stdoutSnapshot() async throws -> [UInt8] {
-            try await checkCancellation()
             try pump()
-            try checkFailure()
-            return stdout
+            return capture == .streaming ? pending : stdout
+        }
+
+        /// Delivers stderr without consuming its complete transcript in bounded
+        /// mode. Streaming mode releases these bytes from its pending budget.
+        public func consumeReadyStderr() async throws -> [UInt8] {
+            try pump()
+            if capture == .streaming {
+                let bytes = stderr
+                stderr.removeAll(keepingCapacity: true)
+                return bytes
+            }
+            let bytes = Array(stderr.dropFirst(stderrDelivered))
+            stderrDelivered = stderr.count
+            return bytes
         }
 
         public func write(_ bytes: [UInt8], deadline: ContinuousClock.Instant) async throws {
-            guard let input else { throw WendyE2ELiveProcessError.stdinClosed }
+            guard input != nil else { throw WendyE2ELiveProcessError.stdinClosed }
             var offset = 0
             while offset < bytes.count {
                 try await checkCancellation()
                 try pump()
                 try checkFailure()
+                // Every suspension permits closeStdin or cleanup to close the
+                // handle. Borrow the current handle only for this synchronous
+                // write; neither a FileHandle nor its fd may span an await.
+                guard let input else { throw WendyE2ELiveProcessError.stdinClosed }
                 guard exitReceipt == nil else { throw WendyE2ELiveProcessError.alreadyExited }
                 guard .now < deadline else {
                     throw WendyE2ELiveProcessError.deadlineExceeded(operation: "write")
@@ -234,6 +259,7 @@ import Subprocess
             prefix: [String],
             environment: [String: String]?,
             mode: WendyE2EProcessMode,
+            capture: WendyE2EProcessCapture,
             timeoutSeconds: Double,
             terminationGraceSeconds: Double,
             transcriptLimit: Int,
@@ -251,6 +277,7 @@ import Subprocess
             self.environment = environment
             self.recording = recording
             self.transcriptLimit = transcriptLimit
+            self.capture = capture
             self.cleanupSeconds = terminationGraceSeconds + 5
             self.directory = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "wendy-live-\(UUID().uuidString)"
@@ -264,7 +291,13 @@ import Subprocess
             self.process = process
             process.executableURL = runnerURL
             process.arguments = ["--live", directory.path]
-            if let environment { process.environment = environment }
+            // The supervisor belongs to the outer suite even when the child
+            // requests an exact environment. A child-provided value must not
+            // replace or invent that suite's private lease.
+            var supervisorEnvironment = environment ?? ProcessInfo.processInfo.environment
+            supervisorEnvironment["WENDY_E2E_PROCESS_LEASE"] =
+                ProcessInfo.processInfo.environment["WENDY_E2E_PROCESS_LEASE"]
+            process.environment = supervisorEnvironment
             var parentHandles: [FileHandle] = []
             do {
                 switch mode {
@@ -284,7 +317,9 @@ import Subprocess
                         stderr.fileHandleForWriting,
                     ]
                 case .pty(let rows, let columns, let term):
-                    guard rows > 0, columns > 0, !term.isEmpty, !term.utf8.contains(0) else {
+                    guard capture == .boundedTranscript, rows > 0, columns > 0,
+                        !term.isEmpty, !term.utf8.contains(0)
+                    else {
                         throw WendyE2ELiveProcessError.invalidConfiguration
                     }
                     self.isPTY = true
@@ -303,9 +338,8 @@ import Subprocess
                     process.standardInput = slaveHandle
                     process.standardOutput = slaveHandle
                     process.standardError = slaveHandle
-                    var processEnvironment = environment ?? ProcessInfo.processInfo.environment
-                    processEnvironment["TERM"] = term
-                    process.environment = processEnvironment
+                    supervisorEnvironment["TERM"] = term
+                    process.environment = supervisorEnvironment
                 }
                 let request = WendyLiveRequest(
                     arguments: argv,
@@ -381,6 +415,7 @@ import Subprocess
         private let directory: URL
         private let process: Process
         private let transcriptLimit: Int
+        private let capture: WendyE2EProcessCapture
         private let cleanupSeconds: Double
         private var isPTY = false
         private var input: FileHandle?
@@ -391,6 +426,7 @@ import Subprocess
         private var pending: [UInt8] = []
         private var stdout: [UInt8] = []
         private var stderr: [UInt8] = []
+        private var stderrDelivered = 0
         private var stdoutEOF = false
         private var stderrEOF = false
         private var exitReceipt: WendyE2EProcessExit?
@@ -410,21 +446,7 @@ import Subprocess
                     from: Data(contentsOf: signalReceiptURL)
                 )
             }
-            do {
-                let out = try drain(output, terminal: isPTY)
-                stdoutEOF = stdoutEOF || out.eof
-                try retain(out.bytes, stderrStream: false)
-                if let errorOutput {
-                    let err = try drain(errorOutput, terminal: false)
-                    stderrEOF = stderrEOF || err.eof
-                    try retain(err.bytes, stderrStream: true)
-                } else {
-                    stderrEOF = true
-                }
-            } catch let error as WendyE2ELiveProcessError {
-                failure = failure ?? error
-                try requestTermination()
-            }
+            try drainStreams()
             if !process.isRunning && exitReceipt == nil {
                 if let slave {
                     do {
@@ -455,12 +477,7 @@ import Subprocess
                 // The owned group has been reaped. Drain its final queued bytes,
                 // then close transport independently of an escaped foreign writer.
                 // Such external services remain the caller's separate ownership.
-                do {
-                    try retain(drain(output, terminal: isPTY).bytes, stderrStream: false)
-                    if let errorOutput {
-                        try retain(drain(errorOutput, terminal: false).bytes, stderrStream: true)
-                    }
-                } catch let error as WendyE2ELiveProcessError { failure = failure ?? error }
+                try drainStreams()
                 stdoutEOF = true
                 stderrEOF = true
                 let exitURL = directory.appendingPathComponent("exit")
@@ -489,30 +506,44 @@ import Subprocess
             }
         }
 
-        private func drain(
-            _ handle: FileHandle?,
-            terminal: Bool
-        ) throws -> (bytes: [UInt8], eof: Bool) {
-            guard let handle else { return ([], true) }
-            var bytes: [UInt8] = []
+        private func drainStreams() throws {
+            // Drain the streams independently: a full stdout buffer must not
+            // prevent stderr diagnostics from reaching their separate budget.
+            for (handle, terminal, stderrStream) in [
+                (output, isPTY, false), (errorOutput, false, true),
+            ] {
+                do {
+                    let eof = try drain(handle, terminal: terminal, stderrStream: stderrStream)
+                    if stderrStream {
+                        stderrEOF = stderrEOF || eof
+                    } else {
+                        stdoutEOF = stdoutEOF || eof
+                    }
+                } catch let error as WendyE2ELiveProcessError {
+                    failure = failure ?? error
+                    if !finalized { try requestTermination() }
+                }
+            }
+        }
+
+        private func drain(_ handle: FileHandle?, terminal: Bool, stderrStream: Bool) throws -> Bool
+        {
+            guard let handle else { return true }
             var buffer = [UInt8](repeating: 0, count: 16_384)
             while true {
                 let count = buffer.withUnsafeMutableBytes {
                     read(handle.fileDescriptor, $0.baseAddress, $0.count)
                 }
                 if count > 0 {
-                    // A continuously writing child cannot starve the actor or allocate
-                    // beyond the transcript bound before retain() sees the bytes.
-                    if bytes.count + count > transcriptLimit {
-                        throw WendyE2ELiveProcessError.outputLimitExceeded(limit: transcriptLimit)
-                    }
-                    bytes.append(contentsOf: buffer.prefix(count))
+                    // Retain every chunk before the next read, keeping allocation
+                    // bounded even for a writer that never reaches EAGAIN.
+                    try retain(Array(buffer.prefix(count)), stderrStream: stderrStream)
                 } else if count == 0 || (count < 0 && terminal && errno == EIO) {
-                    return (bytes, true)
+                    return true
                 } else if errno == EINTR {
                     continue
                 } else if errno == EAGAIN || errno == EWOULDBLOCK {
-                    return (bytes, false)
+                    return false
                 } else {
                     throw WendyE2ELiveProcessError.systemCall(operation: "read", code: errno)
                 }
@@ -520,14 +551,26 @@ import Subprocess
         }
 
         private func retain(_ bytes: [UInt8], stderrStream: Bool) throws {
-            guard stdout.count + stderr.count + bytes.count <= transcriptLimit else {
-                throw WendyE2ELiveProcessError.outputLimitExceeded(limit: transcriptLimit)
-            }
+            let retained =
+                capture == .streaming
+                ? (stderrStream ? stderr.count : pending.count)
+                : stdout.count + stderr.count
+            let accepted = min(bytes.count, transcriptLimit - retained)
+            let prefix = bytes.prefix(accepted)
             if stderrStream {
-                stderr.append(contentsOf: bytes)
+                stderr.append(contentsOf: prefix)
             } else {
-                stdout.append(contentsOf: bytes)
-                pending.append(contentsOf: bytes)
+                if capture == .boundedTranscript { stdout.append(contentsOf: prefix) }
+                pending.append(contentsOf: prefix)
+            }
+            guard accepted == bytes.count else {
+                if capture == .streaming {
+                    throw WendyE2ELiveProcessError.pendingOutputLimitExceeded(
+                        stream: stderrStream ? "stderr" : "stdout",
+                        limit: transcriptLimit
+                    )
+                }
+                throw WendyE2ELiveProcessError.outputLimitExceeded(limit: transcriptLimit)
             }
         }
 
@@ -593,8 +636,12 @@ import Subprocess
                 processID: String(receipt.pid),
                 status: status,
                 duration: startedAt.duration(to: .now),
-                stdout: String(decoding: stdout, as: UTF8.self),
-                stderr: String(decoding: stderr, as: UTF8.self)
+                stdout: capture == .streaming
+                    ? "<streaming stdout transcript owned by caller; \(pending.count) bytes pending>"
+                    : String(decoding: stdout, as: UTF8.self),
+                stderr: capture == .streaming
+                    ? "<streaming stderr transcript owned by caller; \(stderr.count) bytes pending>"
+                    : String(decoding: stderr, as: UTF8.self)
             )
             result.timedOut = receipt.timedOut
             do { try FileManager.default.removeItem(at: directory) } catch {
