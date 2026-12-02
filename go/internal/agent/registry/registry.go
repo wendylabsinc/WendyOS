@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
+	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
 	"io"
 	"net"
 	"net/http"
@@ -125,6 +126,13 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 		backend = newAuthorizedRegistry(backend)
 	}
 	ociHandler := newOCIHandler(backend)
+	var policy *operatorpermission.Policy
+	if tlsConfig != nil && config.keys == nil {
+		if policy, err = operatorpermission.FromTLS(tlsConfig, logger); err != nil {
+			client.Close()
+			return nil, err
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/readyz", readyzHandler(client, logger))
@@ -134,7 +142,7 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	if config.keys != nil {
 		handler = trustedKeyMiddleware(config.keys)(handler)
 	} else if config.source != nil {
-		handler = authorizationMiddleware(config.source, config.mode)(handler)
+		handler = authorizationMiddleware(config.source, config.mode, policy)(handler)
 	}
 	handler = loggingMiddleware(logger)(securityHeadersMiddleware(handler))
 

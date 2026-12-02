@@ -2,11 +2,13 @@ package mtls
 
 import (
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"net"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -31,10 +33,22 @@ func startRemoteLogServer(t *testing.T) *remoteLogServer {
 	t.Helper()
 	now := time.Now()
 	root, rootKey := expiryTestCertificate(t, "remote log root", now, now.Add(24*time.Hour), nil, nil, true)
+	// Every leaf names a tenant principal: the operator permission policy
+	// needs the server's device identity, and the server then admits only
+	// peers of its own tenant.
 	leaf := func(name string, expiry time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {
-		return expiryTestCertificate(t, name, now, expiry, root, rootKey, false)
+		cert, key := expiryTestCertificate(t, name, now, expiry, root, rootKey, false)
+		cert.URIs = []*url.URL{{Scheme: "spiffe", Host: "wendy.sh", Path: "/tenant/11111111-1111-4111-8111-111111111111/" + strings.Replace(name, " ", "/", 1)}}
+		der, err := x509.CreateCertificate(rand.Reader, cert, root, key.Public(), rootKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cert, err = x509.ParseCertificate(der); err != nil {
+			t.Fatal(err)
+		}
+		return cert, key
 	}
-	serverCert, serverKey := leaf("remote log server", now.Add(time.Hour))
+	serverCert, serverKey := leaf("device remote-log-server", now.Add(time.Hour))
 	serverKeyDER, err := x509.MarshalECPrivateKey(serverKey)
 	if err != nil {
 		t.Fatal(err)
@@ -61,8 +75,8 @@ func startRemoteLogServer(t *testing.T) *remoteLogServer {
 		name   string
 		expiry time.Time
 	}{
-		{&fixture.valid, "valid client", now.Add(time.Hour)},
-		{&fixture.expired, "expired client", now.Add(-time.Hour)},
+		{&fixture.valid, "user valid-client", now.Add(time.Hour)},
+		{&fixture.expired, "user expired-client", now.Add(-time.Hour)},
 	} {
 		cert, key := leaf(client.name, client.expiry)
 		*client.into = tls.Certificate{Certificate: [][]byte{cert.Raw}, PrivateKey: key}
@@ -122,7 +136,7 @@ func TestServerRejectionLogNamesRemoteAddress(t *testing.T) {
 	}
 	// The address joins the existing line, not a second one the operator
 	// would have to match up with the reason.
-	if fields["subject"] != "expired client" {
+	if fields["subject"] != "user expired-client" {
 		t.Errorf("subject = %v, want the rejected certificate's", fields["subject"])
 	}
 	if reason, _ := fields["error"].(string); !strings.Contains(reason, "certificate expired") {

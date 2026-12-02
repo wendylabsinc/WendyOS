@@ -13,6 +13,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
 	_ "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"go.uber.org/zap"
@@ -25,8 +26,9 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
-// Every agent call has exactly one role, and the table names no call that
-// does not exist. A new agent RPC fails this test until it gets a role.
+// Every agent call has exactly one role in the Closed table and one entry in
+// the enrolled table, and neither table names a call that does not exist. A
+// new agent RPC fails this test until both tables classify it.
 func TestEveryAgentMethodHasARole(t *testing.T) {
 	agentMethods := map[string]bool{}
 	protoregistry.GlobalFiles.RangeFiles(func(fd protoreflect.FileDescriptor) bool {
@@ -52,6 +54,20 @@ func TestEveryAgentMethodHasARole(t *testing.T) {
 	for m := range methodRoles {
 		if !agentMethods[m] {
 			t.Errorf("methodRoles names %s, which no agent proto defines", m)
+		}
+	}
+	enrolled := map[string]bool{}
+	for m := range operatorpermission.Methods() {
+		enrolled[m] = true
+	}
+	for m := range agentMethods {
+		if !enrolled[m] {
+			t.Errorf("%s has no entry in the enrolled table (operatorpermission/methods.go): give it a permission or Denied", m)
+		}
+	}
+	for m := range enrolled {
+		if !agentMethods[m] {
+			t.Errorf("enrolled table names %s, which no agent proto defines", m)
 		}
 	}
 }

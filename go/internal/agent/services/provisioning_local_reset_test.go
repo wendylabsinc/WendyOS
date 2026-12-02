@@ -76,6 +76,11 @@ func TestLocalResetErasesCredentialsWithoutCloudEvidence(t *testing.T) {
 		}
 	}
 	assertLocalResetClean(t, svc)
+	record, err := os.ReadFile(filepath.Join(svc.configPath, localResetAuditFile))
+	var event localResetAuditEvent
+	if err != nil || json.Unmarshal(record, &event) != nil || event.Event != "local_reset_authorized" || event.Device != req.ExpectedPrincipalUri || event.Fingerprint != req.ExpectedCertificateSha256 || event.Operator == "" {
+		t.Fatalf("local reset left no audit record: %q, %v", record, err)
+	}
 	// A registration retry or a postbox pull in the cleanup window rewrites
 	// its file; the unenrolled restart removes it.
 	for _, name := range []string{deviceEncryptionKeyFile, postboxStateFile} {
@@ -112,7 +117,7 @@ func assertLocalResetClean(t *testing.T, svc *ProvisioningService) {
 }
 
 func TestLocalResetRequiresExactIdentityAndOperator(t *testing.T) {
-	for _, failure := range []string{"missing-operator", "unfinished-handshake", "other-tenant", "device-caller", "principal", "fingerprint", "empty-fingerprint", "cloud-evidence", "cancelled", "not-local"} {
+	for _, failure := range []string{"missing-operator", "unfinished-handshake", "other-tenant", "device-caller", "principal", "fingerprint", "empty-fingerprint", "cloud-evidence", "cancelled", "not-local", "audit-unwritable"} {
 		t.Run(failure, func(t *testing.T) {
 			svc, req, ctx := localResetFixture(t)
 			switch failure {
@@ -148,6 +153,10 @@ func TestLocalResetRequiresExactIdentityAndOperator(t *testing.T) {
 				cancel()
 			case "not-local":
 				req.LocalOnly = false
+			case "audit-unwritable":
+				if err := os.Mkdir(filepath.Join(svc.configPath, localResetAuditFile), 0700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			before, err := os.ReadFile(svc.statePath())
 			if err != nil {
@@ -162,6 +171,9 @@ func TestLocalResetRequiresExactIdentityAndOperator(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(svc.configPath, "device-key.pem")); err != nil || !svc.enrolled {
 				t.Fatal("rejected request removed enrollment", err)
+			}
+			if info, err := os.Stat(filepath.Join(svc.configPath, localResetAuditFile)); failure != "audit-unwritable" && err == nil {
+				t.Fatalf("rejected request recorded a reset: %v", info.Name())
 			}
 		})
 	}

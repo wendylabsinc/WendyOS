@@ -3,14 +3,17 @@ package bluetooth
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
 	"io"
 	"net"
 
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const maxFrameSize = 65536
@@ -18,6 +21,12 @@ const maxFrameSize = 65536
 // serveManagementStream is the production command loop, independent of the
 // radio socket adapter so its TLS admission and framing can be tested directly.
 func serveManagementStream(ctx context.Context, rawConn net.Conn, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config) {
+	policy, err := operatorpermission.FromTLS(tlsConfig, logger)
+	if err != nil {
+		logger.Error("BLE operator policy unavailable", zap.Error(err))
+		_ = rawConn.Close()
+		return
+	}
 	tlsConn := tls.Server(rawConn, tlsConfig)
 	defer tlsConn.Close()
 
@@ -56,6 +65,14 @@ func serveManagementStream(ctx context.Context, rawConn net.Conn, logger *zap.Lo
 			return
 		}
 
+		var leaf *x509.Certificate
+		if peers := tlsConn.ConnectionState().PeerCertificates; len(peers) > 0 {
+			leaf = peers[0]
+		}
+		if err := policy.Check(leaf, bluetoothPermission(&cmd), "ble:"+string(cmd.ProtoReflect().Descriptor().FullName())); err != nil {
+			writeErrFrameToConn(tlsConn, logger, err.Error())
+			continue
+		}
 		resp := d.Dispatch(ctx, &cmd)
 		respBytes, err := proto.Marshal(resp)
 		if err != nil {
@@ -107,4 +124,40 @@ func writeErrFrameToConn(w io.Writer, logger *zap.Logger, msg string) {
 			logger.Debug("l2cap write error frame failed", zap.Error(wErr))
 		}
 	}
+}
+
+// blePermissions classifies every BluetoothCommand oneof like the RPC it
+// mirrors in the enrolled table; setup (enrollment) is denied on an enrolled
+// device. Unknown oneofs are denied; the coverage test requires an entry.
+var blePermissions = map[protoreflect.Name]string{
+	"wifi_list":            operatorpermission.DeviceRead,
+	"wifi_status":          operatorpermission.DeviceRead,
+	"wifi_known_list":      operatorpermission.DeviceRead,
+	"apps_list":            operatorpermission.DeviceRead,
+	"agent_version":        operatorpermission.DeviceRead,
+	"hardware_list":        operatorpermission.DeviceRead,
+	"bluetooth_list":       operatorpermission.DeviceRead,
+	"wifi_connect":         operatorpermission.DeviceNetwork,
+	"wifi_disconnect":      operatorpermission.DeviceNetwork,
+	"wifi_set_priority":    operatorpermission.DeviceNetwork,
+	"wifi_reorder":         operatorpermission.DeviceNetwork,
+	"wifi_forget":          operatorpermission.DeviceNetwork,
+	"bluetooth_connect":    operatorpermission.DeviceNetwork,
+	"bluetooth_disconnect": operatorpermission.DeviceNetwork,
+	"bluetooth_forget":     operatorpermission.DeviceNetwork,
+	"apps_stop":            operatorpermission.DeploymentControlContainer,
+	"apps_remove":          operatorpermission.DeploymentCreate,
+	"setup_status":         operatorpermission.Denied,
+	"setup_enroll":         operatorpermission.Denied,
+	"setup_hello":          operatorpermission.Denied,
+	"setup_sealed":         operatorpermission.Denied,
+}
+
+func bluetoothPermission(cmd *agentpb.BluetoothCommand) string {
+	m := cmd.ProtoReflect()
+	field := m.WhichOneof(m.Descriptor().Oneofs().ByName("command"))
+	if field == nil {
+		return operatorpermission.Denied
+	}
+	return blePermissions[field.Name()]
 }
