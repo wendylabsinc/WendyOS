@@ -267,6 +267,46 @@ func TestLocalMeshAdminAuthorizationAndPartialUpdates(t *testing.T) {
 	}
 }
 
+func TestLocalMeshNANScheduleDefaultsAndPartialUpdates(t *testing.T) {
+	dir := t.TempDir()
+	tenant, device := adminTenant(t), adminDevice(t)
+	svc := NewLocalMeshAdminService(nil, dir, func() (meshid.Tenant, meshid.Device) { return tenant, device })
+	ctx := ctxWithIdentity(t, userPrincipal(adminTenantID, "alice"))
+
+	initial, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	low, high := initial.GetConfigured().GetNanLowBand(), initial.GetConfigured().GetNanHighBand()
+	if !low.GetEnabled() || low.GetChannel() != 6 || low.GetSlots() != 3 ||
+		!high.GetEnabled() || high.GetChannel() != 44 || high.GetSlots() != 20 {
+		t.Fatalf("unexpected initial schedule: %v, %v", low, high)
+	}
+	changed, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		NanHighBand: &pb.WiFiAwareDataBand{Channel: proto.Uint32(48), Slots: proto.Uint32(28)},
+	})
+	if err != nil || changed.GetConfigured().GetNanHighBand().GetSlots() != 28 {
+		t.Fatalf("saving a valid schedule: %v, %v", changed, err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{
+		NanLowBand: &pb.WiFiAwareDataBand{Slots: proto.Uint32(4)},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("accepted overlapping schedule: %v", err)
+	}
+	if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Nan: proto.Bool(false)}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.GetLocalMeshStatus(ctx, &pb.GetLocalMeshStatusRequest{})
+	if err != nil || saved.GetConfigured().GetNan() || saved.GetConfigured().GetNanLowBand().GetSlots() != 3 ||
+		saved.GetConfigured().GetNanHighBand().GetChannel() != 48 || saved.GetConfigured().GetNanHighBand().GetSlots() != 28 {
+		t.Fatalf("wrong persisted settings: %v, %v", saved, err)
+	}
+	base, err := os.ReadFile(svc.carrierPath)
+	if err != nil || strings.Contains(string(base), "nanSchedule") {
+		t.Fatalf("legacy carrier file contains schedule metadata: %s, %v", base, err)
+	}
+}
+
 func TestLocalMeshAdminCarrierUpdatePreservesConfiguredTCP(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "local-mesh.json")
