@@ -3,14 +3,17 @@ package services
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/acmeenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -21,10 +24,38 @@ func (s *ProvisioningServiceV2) StartACMEProvisioning(ctx context.Context, req *
 		DirectoryURL: req.GetDirectoryUrl(), DeviceID: req.GetDeviceId(),
 		EABKeyID: req.GetEabKeyId(), EABHMACKey: req.GetEabHmacKey(),
 	}
+	md, _ := metadata.FromIncomingContext(ctx)
+	if len(md.Get(enrollmentproxy.VersionHeader)) != 0 || len(md.Get(enrollmentproxy.PortHeader)) != 0 {
+		client, err := offlineEnrollmentClient(ctx, md)
+		if err != nil {
+			return nil, err
+		}
+		defer client.CloseIdleConnections()
+		cfg.HTTPClient = client
+		bake, err := s.readStagedACME(StagedACMEEnrollmentPath)
+		if err == nil {
+			if cfg.EABKeyID != "" || cfg.EABHMACKey != "" || cfg.DeviceID != bake.DeviceID ||
+				cfg.DirectoryURL != bake.DirectoryURL || req.GetCloudHost() != bake.CloudHost {
+				return nil, status.Error(codes.FailedPrecondition, "offline enrollment must use the existing staged device identity")
+			}
+			if err := probeOfflineACME(ctx, client, bake.DirectoryURL); err != nil {
+				return nil, err
+			}
+			bake.HTTPClient = client
+			return s.applyStagedACME(ctx, StagedACMEEnrollmentPath, bake)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return s.startACMEProvisioning(ctx, cfg, req.GetCloudHost())
+}
+
+func (s *ProvisioningServiceV2) startACMEProvisioning(ctx context.Context, cfg acmeenroll.Config, cloudHost string) (*agentpbv2.StartACMEProvisioningResponse, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid ACME enrollment config: %v", err)
 	}
-	if req.GetCloudHost() == "" {
+	if cloudHost == "" {
 		return nil, status.Error(codes.InvalidArgument, "cloud host is required")
 	}
 	svc := s.v1
@@ -47,11 +78,11 @@ func (s *ProvisioningServiceV2) StartACMEProvisioning(ctx context.Context, req *
 	if svc.enrolled {
 		return nil, status.Error(codes.FailedPrecondition, "agent is already provisioned")
 	}
-	tenant, issuerEndpoint := liteIssuerEndpoint(cfg.DirectoryURL)
+	tenant, issuerEndpoint := acmeenroll.LiteIssuerEndpoint(cfg.DirectoryURL)
 	var liteBundle string
 	if issuerEndpoint != nil {
 		var err error
-		liteBundle, err = fetchLiteIssuers(ctx, issuerEndpoint)
+		liteBundle, err = fetchLiteIssuers(ctx, issuerEndpoint, cfg.HTTPClient)
 		if err != nil {
 			svc.logger.Warn("Lite CA discovery unavailable during enrollment", zap.Error(err))
 		}
@@ -84,7 +115,7 @@ func (s *ProvisioningServiceV2) StartACMEProvisioning(ctx context.Context, req *
 		}
 	}
 	state := &provisioningState{
-		Enrolled: true, CloudHost: req.GetCloudHost(), CertPEM: leaf, ChainPEM: chain,
+		Enrolled: true, CloudHost: cloudHost, CertPEM: leaf, ChainPEM: chain,
 		PrincipalURI: principal, ACMEDirectoryURL: cfg.DirectoryURL, LitePeerIssuers: liteBundle,
 	}
 	complete, err := svc.persistProvisioning(state, keyPEM)

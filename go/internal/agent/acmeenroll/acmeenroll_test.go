@@ -643,14 +643,14 @@ func TestPKICertificateGETRestrictsDestination(t *testing.T) {
 	defer srv.Close()
 	directory := srv.URL + "/" + testTenantID + "/acme/directory"
 	for _, certURL := range []string{srv.URL + "/other/acme/cert/1", srv.URL + "/" + testTenantID + "/acme/order/1", srv.URL + "/" + testTenantID + "/acme/cert/1?secret=value", "https://other.example/" + testTenantID + "/acme/cert/1"} {
-		if _, err := fetchPKICertificate(context.Background(), directory, certURL); err == nil {
+		if _, err := fetchPKICertificate(context.Background(), directory, certURL, nil); err == nil {
 			t.Fatal("unexpected certificate destination accepted")
 		}
 	}
 	if calls != 0 {
 		t.Fatal("GET reached an untrusted certificate endpoint")
 	}
-	_, err := fetchPKICertificate(context.Background(), directory, srv.URL+"/"+testTenantID+"/acme/cert/1")
+	_, err := fetchPKICertificate(context.Background(), directory, srv.URL+"/"+testTenantID+"/acme/cert/1", nil)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 404") || calls != 1 {
 		t.Fatalf("missing certificate download error: %v", err)
 	}

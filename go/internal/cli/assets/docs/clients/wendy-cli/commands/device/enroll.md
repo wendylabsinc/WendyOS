@@ -41,11 +41,9 @@ Renaming it does not change that identity.
 ## Requirements and troubleshooting
 
 - You need a current agent and permission to enroll in the selected organization.
-- The device needs a route to the internet: it contacts the certificate service
-  itself to enroll. A device connected over USB alone has none. Set up Wi-Fi
-  first with [`wendy device wifi connect`](./wifi.md#unenrolled-devices), or
-  plug in Ethernet. When the device reports that it has no internet route, the
-  CLI stops before anything is reserved in Cloud.
+- By default, the device needs a route to the certificate service over
+  [Wi-Fi](./wifi.md#unenrolled-devices) or Ethernet. For USB-only setup, see
+  `--offline` below.
 - If enrollment fails after Cloud registered the device, its name stays
   reserved and enrolling again under that name is refused as taken. Run the
   `wendy cloud device unenroll --device ...` command the error prints to remove
@@ -63,6 +61,7 @@ Renaming it does not change that identity.
 | --- | --- |
 | `--device` | Address or selector of the device to enroll. Omit it to use normal device selection. |
 | `--name` | Device name. Defaults to the hostname when available. |
+| `--offline` | Use this computer's internet connection over WendyOS USB Ethernet and resume any enrollment staged during installation. |
 | `--cloud-grpc` | Select a saved sign-in by its Cloud endpoint. Use this for a self-hosted deployment. |
 | `--org` | Organization ID override for legacy enrollments only. Current sign-ins use their selected organization. |
 | `--acme-directory-url` | Custom certificate enrollment URL supplied by your administrator. Normally selected automatically. |

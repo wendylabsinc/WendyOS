@@ -50,6 +50,10 @@ const permanentIdentifier = "permanent-identifier"
 // Config is the enrollment material staged on the device. The JSON tags are the
 // on-disk shape written at provisioning time.
 type Config struct {
+	// HTTPClient scopes transport settings to this enrollment attempt.
+	// It is never written to the device's configuration.
+	HTTPClient *http.Client `json:"-"`
+
 	// DirectoryURL is the tenant's ACME directory,
 	// https://<host>/<tenant-uuid>/acme/directory. The tenant is a canonical
 	// lower-case UUID and rides inside this URL, so there is no tenant field.
@@ -199,7 +203,7 @@ func Enroll(ctx context.Context, cfg Config, accountKeyPath string, deviceKeyPEM
 	// certURL means finalization succeeded; never retry a finalize failure here.
 	var problem *acme.Error
 	if certURL != "" && errors.As(err, &problem) && (problem.StatusCode == http.StatusNotFound || problem.StatusCode == http.StatusMethodNotAllowed) {
-		ders, err = fetchPKICertificate(ctx, cfg.DirectoryURL, certURL)
+		ders, err = fetchPKICertificate(ctx, cfg.DirectoryURL, certURL, cfg.HTTPClient)
 	}
 	if err != nil {
 		if certURL != "" {
@@ -250,7 +254,7 @@ func createDeviceOrder(ctx context.Context, cfg Config, keyPath string, hmacKey 
 	if err != nil {
 		return nil, nil, err
 	}
-	client := &acme.Client{Key: key, DirectoryURL: cfg.DirectoryURL}
+	client := &acme.Client{Key: key, DirectoryURL: cfg.DirectoryURL, HTTPClient: cfg.HTTPClient}
 	account := &acme.Account{ExternalAccountBinding: &acme.ExternalAccountBinding{KID: cfg.EABKeyID, Key: hmacKey}}
 	if _, err := client.Register(ctx, account, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
 		return nil, nil, fmt.Errorf("registering ACME account: %w", err)
@@ -264,7 +268,7 @@ func createDeviceOrder(ctx context.Context, cfg Config, keyPath string, hmacKey 
 
 // fetchPKICertificate implements PKI's documented GET certificate endpoint.
 // Restrict the compatibility request to the selected tenant on the same origin.
-func fetchPKICertificate(ctx context.Context, directory, certURL string) ([][]byte, error) {
+func fetchPKICertificate(ctx context.Context, directory, certURL string, baseClient *http.Client) ([][]byte, error) {
 	dir, err := url.Parse(directory)
 	if err != nil {
 		return nil, errors.New("invalid ACME directory URL")
@@ -278,7 +282,11 @@ func fetchPKICertificate(ctx context.Context, directory, certURL string) ([][]by
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{}
+	if baseClient != nil {
+		client = *baseClient
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -391,4 +399,21 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// LiteIssuerEndpoint derives the public EST issuer lookup for a hosted ACME directory.
+func LiteIssuerEndpoint(directory string) (tenant string, endpoint *url.URL) {
+	u, err := url.Parse(directory)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return "", nil
+	}
+	host, ok := strings.CutPrefix(u.Hostname(), "acme.")
+	tenant, okPath := strings.CutSuffix(strings.TrimPrefix(u.Path, "/"), "/acme/directory")
+	parsedTenant, err := uuid.Parse(tenant)
+	if !ok || !okPath || host == "" || err != nil || parsedTenant.String() != tenant {
+		return "", nil
+	}
+	return tenant, &url.URL{Scheme: "https", Host: "est." + host,
+		Path:     "/.well-known/est/" + tenant + "/cacerts",
+		RawQuery: "chain_algorithm=ECDSA_P256&full_chain=true"}
 }

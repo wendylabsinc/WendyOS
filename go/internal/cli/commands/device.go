@@ -749,6 +749,7 @@ func newDeviceEnrollCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Device name")
+	cmd.Flags().Bool("offline", false, "Use this computer's internet connection to reach PKI over USB Ethernet")
 	cmd.Flags().StringVar(&acmeDirectoryURL, "acme-directory-url", "", "ACME directory URL override for custom PKI deployments (OIDC accounts only)")
 	cmd.Flags().Int32Var(&orgID, "org", 0, "Organization ID override for legacy enrollment; OIDC enrollment uses the session's tenant")
 	cmd.Flags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud API endpoint of the saved sign-in to use")
@@ -919,6 +920,9 @@ func runEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, auth
 	if next != nil && next != conn {
 		next.Close()
 	}
+	if err == nil && offlineEnrollmentRequested(ctx) {
+		fmt.Printf("Device enrolled over USB (identity: %s).\n", identity.Principal)
+	}
 	return err
 }
 
@@ -938,6 +942,9 @@ func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnecti
 	acmeDirectoryURL := ""
 	if len(acmeDirectoryURLs) > 0 {
 		acmeDirectoryURL = acmeDirectoryURLs[0]
+	}
+	if offlineEnrollmentRequested(ctx) && auth.OAuthIssuer == "" {
+		return nil, "", fmt.Errorf("--offline requires a current Wendy Cloud sign-in")
 	}
 	if auth.OAuthIssuer == "" && acmeDirectoryURL != "" {
 		return nil, "", fmt.Errorf("--acme-directory-url requires an OIDC login session")
