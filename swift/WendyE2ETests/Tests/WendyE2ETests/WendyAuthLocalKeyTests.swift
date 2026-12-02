@@ -5,39 +5,86 @@ import WendyE2ETesting
 @Suite(.serialized, .enabled(if: authModesLocalTestsSupported, "Requires a local POSIX CLI"))
 struct `'wendy auth local-key show'` {
     /** A01. Fresh signed-out CLI processes keep one public identity per config.
-     Private files remain 0600 and an unsafe mode never silently replaces a key.
+     Private bytes are compared only in memory; failures never render those bytes.
      Cloud sign-in preservation is recorded separately in the live lifecycle. */
     @Test
     func `A01 keeps one local key independently of Cloud sign-in`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("wendy auth local-key show --json > first.json")
-            try await cli.sh("wendy auth local-key show --json > second.json")
-            try await cli.sh(
-                "WENDY_CONFIG_DIR=\"$HOME/other-config\" wendy auth local-key show --json > other.json"
+            // perRun can share HOME with other suites. Only this unique private
+            // config is ever chmod'ed, and it is removed even on assertion errors.
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "auth-modes-a01-" + UUID().uuidString
             )
-            let script = #"""
-                import base64, hashlib, json, os, stat
-                a,b,c=[json.load(open(p)) for p in ('first.json','second.json','other.json')]
-                assert a == b and a['fingerprint'] != c['fingerprint']
-                der=base64.b64decode(''.join(a['publicKey'].splitlines()[1:-1]))
-                assert bytes.fromhex('0609608648016503040312') in der, 'ML-DSA-65 SPKI OID required'
-                assert a['fingerprint'] == 'sha256:'+hashlib.sha256(der).hexdigest()
-                assert stat.S_IMODE(os.stat(a['path']).st_mode) == 0o600
-                assert 'PRIVATE KEY' not in json.dumps(a)
-                # Only a public fingerprint is recorded. No private file is printed.
-                print(a['fingerprint'])
-                os.chmod(a['path'],0o644)
-                """#
-            try await cli.sh("python3 -c \(AuthModesFixture.quote(script))")
-            try await cli.sh("wendy auth local-key show --json") { result in
-                #expect(result.status.isFailure)
-                #expect(result.stderr.contains("chmod 600"))
-                #expect(!result.stdout.contains("PRIVATE KEY"))
+            try FileManager.default.createDirectory(
+                at: root,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer {
+                do { try FileManager.default.removeItem(at: root) } catch {
+                    Issue.record(error, "Could not remove the private A01 configs")
+                }
             }
-            try await cli.sh(
-                #"chmod 600 "$WENDY_CONFIG_DIR/local-operator-key.pem"; wendy auth local-key show --json > recovered.json"#
+            let config = root.appendingPathComponent("primary")
+            let first = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let second = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let sameJSON = first.fullJSON == second.fullJSON
+            #expect(sameJSON, "Fresh processes must return equal whole public JSON")
+            let other = try await AuthModesDirectCLI.identity(
+                cli,
+                configDirectory: root.appendingPathComponent("other")
             )
-            try await cli.sh("cmp first.json recovered.json")
+            #expect(first.fingerprint != other.fingerprint)
+            #expect(try AuthModesDirectCLI.mode(first) == 0o600)
+
+            let lines = first.publicKey.split(separator: "\n")
+            try #require(
+                lines.first == "-----BEGIN PUBLIC KEY-----"
+                    && lines.last == "-----END PUBLIC KEY-----"
+            )
+            let der = try #require(Data(base64Encoded: lines.dropFirst().dropLast().joined()))
+            let oid = Data([0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12])
+            #expect(der.range(of: oid) != nil, "ML-DSA-65 SPKI OID required")
+            let publicDER = root.appendingPathComponent("a01-public.der")
+            try der.write(to: publicDER)
+            defer {
+                do { try FileManager.default.removeItem(at: publicDER) } catch {
+                    Issue.record(error, "Could not remove the public DER fixture")
+                }
+            }
+            let digest = try await cli.sh(
+                "openssl dgst -sha256 \(AuthModesFixture.quote(publicDER.path))"
+            ) { result in
+                try result.requireSuccess()
+                try #require(result.stderr.isEmpty)
+                return try #require(result.stdout.split(whereSeparator: \.isWhitespace).last)
+                    .lowercased()
+            }
+            try #require(digest.count == 64 && digest.allSatisfy(\.isHexDigit))
+            #expect(first.fingerprint == "sha256:" + digest)
+
+            let privateURL = URL(fileURLWithPath: first.path)
+            let before = try Data(contentsOf: privateURL)
+            defer { AuthModesDirectCLI.restorePrivateMode(first) }
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o644],
+                ofItemAtPath: first.path
+            )
+            let refused = try await AuthModesDirectCLI.run(
+                cli,
+                ["auth", "local-key", "show", "--json"],
+                configDirectory: config
+            )
+            #expect(refused.result.status.isFailure)
+            #expect(refused.stdout.isEmpty)
+            #expect(WendyE2EShellResult.readableErrorText(refused.stderr).contains("chmod 600"))
+            AuthModesDirectCLI.restorePrivateMode(first)
+            let recovered = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let recoveredJSON = recovered.fullJSON == first.fullJSON
+            #expect(recoveredJSON, "Restored identity must retain whole public JSON")
+            let recoveredBytes = recovered.stdoutBytes == first.stdoutBytes
+            #expect(recoveredBytes, "Restored public stdout must match byte for byte")
+            try AuthModesDirectCLI.requireUnchanged(before, at: first.path)
         }
     }
 }

@@ -1018,7 +1018,8 @@ WDY-4446's explicit desktop-alias early-refusal assertion runs by default. Only
 the exact alias-not-found route after an otherwise successful manifest lookup is
 a known issue through unconditional strict `withKnownIssue`; a fixed result is an
 unexpected pass. Mixed alias outcomes, catalog warnings, setup/tool errors and
-changed identity stay red.
+changed identity stay red. Swift classifies the existing sanitized route records;
+the Python launch fixture retains its 20-second watchdog and identity checks.
 Agent-only Linux Desktop/Unitree installation previews remain no-write checks.
 
 An additional `WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE=/private/namespaces.json`
@@ -1064,8 +1065,9 @@ owner Yes consent. Navigation waits for the selected desktop row before Enter.
 Linux instructions must include `--network-access network`; Mac instructions
 must describe first-launch network consent. Both selected-machine headings and
 both actionable `--close` refusals are checked without running the printed command.
-`WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG=true` additionally checks the ordinary
-Pi drive `--close` refusal against an absent private path; it requires the catalog,
+`WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG=true` enables the non-flash installer
+validation case's optional Pi drive `--close` refusal against an absent private
+path; it requires the catalog,
 but never writes a destination or runs a physical first-boot route.
 
 The optional `WENDY_E2E_AUTH_MODES_LEGACY_FIXTURE=/private/legacy.json` schema is

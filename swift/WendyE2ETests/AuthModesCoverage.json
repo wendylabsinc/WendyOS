@@ -6,9 +6,9 @@
     {
       "id": "A01",
       "implementedLocalAssertions": [
-        "local ML-DSA-65 SPKI and independent SHA-256 fingerprint",
+        "Swift observes actual public JSON, ML-DSA-65 SPKI and independent SHA-256 fingerprint; local-key command streams stay in private temporary captures until checked, including failed commands",
         "fresh-process stability and distinct config identity",
-        "0600 mode, unsafe/unreadable refusal and identity preservation",
+        "0600 mode, unsafe-mode refusal and identity preservation in Swift; the unprivileged mode-000 Go case retains its text public command, restored fingerprint and 20-second watchdog",
         "complete public output accepted from file and stdin"
       ],
       "implementedLiveAssertions": [
@@ -739,7 +739,8 @@
         "seed-write failure cannot report success",
         "isolated desktop handler refuses before config/token work; public explicit desktop aliases execute the positive early-refusal assertion by default, with only both exact WDY-4446 manifest-route failures known through unconditional strict withKnownIssue; fixed or mixed outcomes remain red",
         "normal executable announces the existing owner fingerprint before an unsupported-storage refusal, preserving the same 0600 local key without model, manifest or disk selection",
-        "public no-write agent-only previews for Linux Desktop and Unitree G1 state their method, requirements and absence of image command/artifact; identity remains unchanged"
+        "Swift checks actual public plan fields for Linux Desktop and Unitree G1: method, requirements, non-flash scope and absence of image command/artifact; Python retains watchdog-bearing launches and identity checks",
+        "only with WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG=true, the non-flash installer-validation case checks Pi drive refusal: absent private destination stays absent and announced owner identity stays unchanged; not a physical first-boot proof"
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [],
@@ -769,12 +770,12 @@
         {
           "id": "WDY-4446",
           "assertion": "desktop --close must refuse before observable image-manifest fetching",
-          "matching": "both aliases have exact successful manifest lookup followed by alias-not-found; mixed results, catalog warnings, tool/setup errors and identity changes stay red",
+          "matching": "Swift classifies both actual desktopRoute exit/stdout/stderr records: exact successful manifest lookup followed by alias-not-found; Python retains per-command watchdog, pre-record sanitization and identity checks; mixed results, catalog warnings, tool/setup errors and identity changes stay red",
           "reporting": "unconditional strict withKnownIssue; both correct aliases are an unexpected pass; mixed aliases, command/setup/cleanup failures and unrelated stderr remain ordinary failures"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "opt-in PTY picker selects Linux Desktop and Headless Mac: selected-machine heading, Linux network-access one-liner, Mac first-launch consent, and both actionable --close refusals; optional catalog-backed Pi drive refusal leaves its absent destination absent and the announced owner unchanged"
+        "opt-in PTY picker selects Linux Desktop and Headless Mac: selected-machine heading, Linux network-access one-liner, Mac first-launch consent, and both actionable --close refusals"
       ],
       "implementedIsolatedIdentityAssertions": [
         "actual sudo installer --close refuses without creating a missing invoking-user identity; after ordinary creation, the same fingerprint is announced before deterministic unsupported-storage refusal without manifest fetch or disk selection"

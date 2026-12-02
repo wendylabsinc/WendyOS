@@ -239,11 +239,13 @@ struct `'Auth Modes isolated acceptance'` {
             try await cli.sh(
                 "python3 \(AuthModesFixture.quote(script)) --desktop-close-validation --artifacts \(AuthModesFixture.quote(artifacts)) --cli \"$(command -v wendy)\""
             ) { result in
-                try AuthModesKnownIssues.desktopClose(
+                let records = try AuthModesKnownIssues.records(
                     commandSucceeded: result.status.isSuccess,
                     stdout: result.stdout,
                     stderr: result.stderr
                 )
+                let (routes, fingerprint) = try AuthModesKnownIssues.desktopResults(records)
+                try AuthModesKnownIssues.desktopClose(routes, fingerprint: fingerprint)
             }
         }
     }
@@ -262,11 +264,35 @@ struct `'Auth Modes isolated acceptance'` {
             try await cli.sh(
                 "python3 \(AuthModesFixture.quote(script)) --installer-validation --artifacts \(AuthModesFixture.quote(artifacts)) --cli \"$(command -v wendy)\""
             ) { result in
-                #expect(result.status.isSuccess)
-                #expect(result.stderr.isEmpty)
-                #expect(
-                    result.stdout.contains("Installer refusal retained the same owner identity")
+                let records = try AuthModesKnownIssues.records(
+                    commandSucceeded: result.status.isSuccess,
+                    stdout: result.stdout,
+                    stderr: result.stderr
                 )
+                struct Plan: Decodable {
+                    let device_type: String
+                    let method: String
+                    let command: [String]?
+                    let artifact_url: String?
+                    let erase_scope: String
+                    let requirements: [String]
+                }
+                let previews = records.filter { $0.command?.prefix(2) == ["install", "plan"] }
+                try #require(previews.count == 2)
+                for (record, model) in zip(previews, ["linux-desktop", "unitree-g1"]) {
+                    try #require(record.exit == 0 && record.stderr == "")
+                    #expect(record.command == ["install", "plan", "--device-type", model])
+                    let plan = try JSONDecoder().decode(
+                        Plan.self,
+                        from: Data(#require(record.stdout).utf8)
+                    )
+                    #expect(plan.device_type == model)
+                    #expect(plan.method == "agent")
+                    #expect(plan.command?.isEmpty != false)
+                    #expect(plan.artifact_url?.isEmpty != false)
+                    #expect(plan.erase_scope.contains("No OS image write"))
+                    #expect(!plan.requirements.isEmpty)
+                }
             }
         }
     }

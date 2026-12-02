@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 import tempfile
@@ -42,42 +43,40 @@ class IssueBoundaryTests(unittest.TestCase):
                     patch.object(journey.subprocess, "run", side_effect=execute), \
                     contextlib.redirect_stdout(output):
                 journey.desktop_close_validation(root, Path("/inert/wendy"))
-            return output.getvalue().splitlines()[-1]
+            return [json.loads(line) for line in output.getvalue().splitlines()]
 
-    def test_desktop_known_and_correct_are_distinct(self):
-        for known, marker in ((True, "AUTH_MODES_DESKTOP_MANIFEST_ROUTE"),
-                              (False, "DESKTOP_CLOSE_CONTRACT_PASSED")):
-            self.assertEqual(self.desktop(iter(self.desktop_result(m, known)
-                                              for m in ("linux-desktop", "headless-mac"))), marker)
-
-    def test_desktop_clean_optional_owner_announcement_remains_correct(self):
-        results = [self.desktop_result(m, False) for m in ("linux-desktop", "headless-mac")]
-        for result in results:
-            result.stdout = self.seed
-        self.assertEqual(self.desktop(iter(results)), "DESKTOP_CLOSE_CONTRACT_PASSED")
-
-    def test_desktop_mixed_routes_remain_errors_in_both_orders(self):
-        for first in (False, True):
-            with self.assertRaisesRegex(AssertionError, "mixed"):
-                self.desktop(iter([self.desktop_result("linux-desktop", first),
-                                   self.desktop_result("headless-mac", not first)]))
-
-    def test_desktop_unrelated_stderr_and_timeouts_remain_errors(self):
+    def test_desktop_preserves_both_actual_records_for_swift_classification(self):
         for known in (False, True):
-            result = self.desktop_result("linux-desktop", known)
-            result.stderr += "warning: catalog unavailable\n"
-            with self.assertRaisesRegex(AssertionError, "unexpected desktop"):
-                self.desktop(iter([result]))
+            results = [self.desktop_result(m, known) for m in ("linux-desktop", "headless-mac")]
+            records = self.desktop(iter(results))
+            for record, model, result in zip(records, ("linux-desktop", "headless-mac"), results):
+                self.assertEqual(record, {"desktopRoute": model, "exit": result.returncode,
+                                          "stdout": result.stdout, "stderr": result.stderr})
+
+    def test_desktop_mixed_and_unrelated_public_results_are_not_hidden(self):
+        results = [self.desktop_result("linux-desktop", False), self.desktop_result("headless-mac", True)]
+        results[1].stderr += "warning: catalog unavailable\n"
+        records = self.desktop(iter(results))
+        self.assertEqual([r["exit"] for r in records], [2, 1])
+        self.assertEqual(records[1]["stderr"], results[1].stderr)
+        # Classification and strict expected-issue controls now belong to Swift.
+
+    def test_desktop_watchdog_and_identity_checks_remain_errors(self):
         with self.assertRaises(TimeoutExpired):
             self.desktop(iter([TimeoutExpired("inert command", 20)]))
-
-    def test_desktop_identity_changes_and_fetch_before_refusal_remain_errors(self):
         with self.assertRaisesRegex(AssertionError, "changed the local identity"):
             self.desktop(iter([self.desktop_result("linux-desktop", True)]), change_key=True)
-        result = self.desktop_result("linux-desktop", False)
-        result.stdout += "Fetching available devices...\n"
-        with self.assertRaisesRegex(AssertionError, "unexpected desktop"):
-            self.desktop(iter([result]))
+
+    def test_desktop_private_output_never_reaches_records_or_error_text(self):
+        for stream in ("stdout", "stderr"):
+            result = self.desktop_result("linux-desktop", True)
+            canary = "-----BEGIN PRIVATE KEY-----\ninert producer canary\n-----END PRIVATE KEY-----"
+            setattr(result, stream, getattr(result, stream) + canary)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), self.assertRaisesRegex(AssertionError, "private key") as raised:
+                self.desktop(iter([result]))
+            self.assertNotIn(canary, output.getvalue())
+            self.assertNotIn(canary, str(raised.exception))
 
     def test_discovery_known_and_correct_are_distinct(self):
         for glyph, legend, marker in (
