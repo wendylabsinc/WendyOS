@@ -698,6 +698,7 @@ func main() {
 	sensorFrames := services.NewSensorFrameFeed()
 	videoSvc.SetSensorFrameFeed(sensorFrames)
 	sensorSup := mcusource.NewSupervisor(logger, videoSvc.Loopback(), sensorTransportFor, sensorFrames.WrapWriters(ros2camera.NewFrameWriter), audioLoop)
+	sensorSup.SetCameraLensMount(calibratedFrameSvc.MountSensorLens)
 	genericSensorFeed := services.NewGenericSensorFeed(logger, filepath.Join(supervisor.RemoteSeenDir, "sensor-channel-ids"))
 	// A generic sensor channel (a temperature, an IMU) has no device to appear
 	// as. Apps read it from the sensor-read socket, and it is also published

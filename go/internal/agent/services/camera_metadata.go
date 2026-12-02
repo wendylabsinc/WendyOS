@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -22,9 +23,10 @@ import (
 // The store uses a gateway-local stable identity, with a separate pose for each
 // model revision. A persisted lens calibration alone never implies a site pose.
 type CameraMetadataStore struct {
-	mu    sync.Mutex
-	path  string
-	state cameraMetadataState
+	mu            sync.Mutex
+	path          string
+	state         cameraMetadataState
+	mountedLenses map[string]*pb.CameraMetadata // advertised by active SensorLink cameras, never written to disk
 }
 type cameraMetadataState struct {
 	Revision uint64                        `json:"revision"`
@@ -66,6 +68,43 @@ func OpenCameraMetadataStore(path string) (*CameraMetadataStore, error) {
 }
 
 func (s *CalibratedFrameService) SetMetadataStore(store *CameraMetadataStore) { s.metadata = store }
+
+// MountSensorLens converts a manufacturer's horizontal FOV into a centred
+// pinhole estimate for this stream. It has revision zero until a client saves a
+// calibration through the usual compare-and-set API.
+func (s *CalibratedFrameService) MountSensorLens(id string, video *sensorlinkpb.VideoFormat) func() {
+	store := s.metadata
+	degrees := float64(video.GetNominalHorizontalFovDeg())
+	if store == nil || !strings.HasPrefix(id, "sensorlink:") || !(degrees > 0 && degrees < 180) ||
+		video.GetCodec() != sensorlinkpb.VideoFormat_MJPEG {
+		return func() {}
+	}
+	w, h := video.GetWidth(), video.GetHeight()
+	fx := float32(float64(w) / (2 * math.Tan(degrees*math.Pi/360)))
+	// streamSensorLinkCamera feeds the native JPEG dimensions to the H.264
+	// encoder. The twin matches metadata to the delivered codec and dimensions.
+	record := &pb.CameraMetadata{StableId: id, CaptureMode: fmt.Sprintf("H.264 %dx%d", w, h),
+		CalibratedAtUnixMs: time.Now().UnixMilli(), DistortionModel: "none",
+		Intrinsics: &pb.CameraIntrinsics{Width: w, Height: h, Fx: fx, Fy: fx,
+			Cx: float32(w) / 2, Cy: float32(h) / 2, Provenance: pb.CameraIntrinsics_PROVENANCE_ASSUMED,
+			Note: fmt.Sprintf("Stock lens, nominal horizontal FOV %.2f degrees from SensorLink. Centred pinhole estimate.", degrees)}}
+	if validateCameraMetadata(record) != nil {
+		return func() {}
+	}
+	store.mu.Lock()
+	if store.mountedLenses == nil {
+		store.mountedLenses = make(map[string]*pb.CameraMetadata)
+	}
+	store.mountedLenses[id] = record
+	store.mu.Unlock()
+	return func() {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		if store.mountedLenses[id] == record {
+			delete(store.mountedLenses, id)
+		}
+	}
+}
 
 // refuseSharedByID refuses a "by-id:" identity that two connected cameras
 // share, with the error StreamVideo gives for it (see video_stable_id.go).
@@ -112,11 +151,32 @@ func (s *CalibratedFrameService) ListCameraMetadata(_ context.Context, req *pb.L
 	for key := range store.state.Cameras {
 		keys = append(keys, key)
 	}
+	for id := range store.mountedLenses {
+		if store.state.Cameras[id] == nil {
+			keys = append(keys, id)
+		}
+	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		if len(req.StableIds) == 0 || slices.Contains(req.StableIds, key) {
-			result.Cameras = append(result.Cameras, proto.Clone(store.state.Cameras[key]).(*pb.CameraMetadata))
+		if len(req.StableIds) != 0 && !slices.Contains(req.StableIds, key) {
+			continue
 		}
+		saved := store.state.Cameras[key]
+		hint := store.mountedLenses[key]
+		k := saved.GetIntrinsics()
+		// An older estimated fit may describe a stream mode the board no longer
+		// sends. Keep measured records so the twin can request recalibration.
+		if hint == nil || k != nil && (k.Provenance == pb.CameraIntrinsics_PROVENANCE_MEASURED ||
+			(saved.CaptureMode == hint.CaptureMode && k.Width == hint.Intrinsics.Width && k.Height == hint.Intrinsics.Height)) {
+			result.Cameras = append(result.Cameras, proto.Clone(saved).(*pb.CameraMetadata))
+			continue
+		}
+		m := proto.Clone(hint).(*pb.CameraMetadata)
+		m.Revision = saved.GetRevision()
+		if saved != nil && k == nil {
+			m.SitePoses = proto.Clone(saved).(*pb.CameraMetadata).SitePoses
+		}
+		result.Cameras = append(result.Cameras, m)
 	}
 	return result, nil
 }
