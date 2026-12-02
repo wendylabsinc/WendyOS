@@ -44,6 +44,63 @@ extension TelemetryEpisodeFixture {
         to destination: String,
         includesApplicationRecords: Bool
     ) async throws {
+        struct TelemetryManifest: Decodable {
+            struct Source: Decodable {
+                struct Identity: Decodable { let id: String }
+                let source: Identity
+                let count: Int
+            }
+            let sources: [Source]
+        }
+        struct Sample: Decodable {
+            struct Values: Decodable { let memory_total_bytes, uptime_seconds: Double }
+            let values: Values
+            let episode_nanos: Int64?
+        }
+
+        let work = URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(
+            name
+        )
+        let data = try await Self.verifyEnvelope(
+            cli,
+            work: work,
+            episodeID: episode.id,
+            name: episode.name,
+            destination: destination
+        )
+        let manifest = try JSONDecoder().decode(TelemetryManifest.self, from: data)
+        let root = work.appendingPathComponent(destination)
+        let sources = manifest.sources.map(\.source.id).sorted()
+        try #require(
+            sources == (includesApplicationRecords ? ["applications", "telemetry"] : ["telemetry"])
+        )
+        let telemetry = try #require(manifest.sources.first { $0.source.id == "telemetry" })
+        let bytes = try Data(contentsOf: root.appendingPathComponent("telemetry.jsonl"))
+        var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        try #require(!lines.isEmpty && lines.count == telemetry.count)
+        let samples = try lines.map { line in
+            _ = try Self.jsonObject(line, in: "telemetry.jsonl")
+            return try JSONDecoder().decode(Sample.self, from: line)
+        }
+        try #require(
+            samples.allSatisfy { $0.values.memory_total_bytes > 0 && $0.values.uptime_seconds >= 0 }
+        )
+        if includesApplicationRecords {
+            let timestamps = try samples.map { try #require($0.episode_nanos) }
+            try #require(
+                timestamps.count >= 2 && zip(timestamps, timestamps.dropFirst()).allSatisfy(<)
+            )
+        }
+    }
+
+    static func verifyEnvelope(
+        _ cli: WendyE2ESession,
+        work: URL,
+        episodeID: String,
+        name: String,
+        destination: String
+    ) async throws -> Data {
         struct Receipt: Decodable {
             let episode, destination: String
             let files: [String]
@@ -54,25 +111,10 @@ extension TelemetryEpisodeFixture {
                 let path, sha256: String
                 let size: Int
             }
-            struct Source: Decodable {
-                struct Identity: Decodable { let id: String }
-                let source: Identity
-                let count: Int
-            }
             let id, name, state: String
             let files: [File]
-            let sources: [Source]
         }
-        struct Sample: Decodable {
-            struct Values: Decodable { let memory_total_bytes, uptime_seconds: Double }
-            let values: Values
-            let episode_nanos: Int64?
-        }
-
         try #require(cli.machine.isLocal)
-        let work = URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(
-            name
-        )
         let root = work.appendingPathComponent(destination)
         let fm = FileManager.default
         var sizes: [String: Int] = [:]
@@ -95,36 +137,6 @@ extension TelemetryEpisodeFixture {
             }
         }
         try inventory(root, prefix: "")
-        // The CLI and telemetry writer emit UTF-8. Foundation also accepts wide encodings
-        // and trailing commas, and typed decoding alone can skip malformed unknown fields.
-        func jsonObject(_ data: Data, in file: String) throws -> NSDictionary {
-            let isUTF8 = !data.contains(0) && String(validating: data, as: UTF8.self) != nil
-            try #require(isUTF8, "Expected UTF-8 JSON in \(file)")
-            var inString = false
-            var escaped = false
-            var previous: UInt8?
-            for byte in data {
-                if inString {
-                    if escaped {
-                        escaped = false
-                    } else if byte == UInt8(ascii: "\\") {
-                        escaped = true
-                    } else if byte == UInt8(ascii: "\"") {
-                        inString = false
-                    }
-                    continue
-                }
-                switch byte {
-                case 0x20, 0x09, 0x0A, 0x0D: continue
-                case UInt8(ascii: "\""): inString = true
-                case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                    try #require(previous != UInt8(ascii: ","), "Trailing comma in \(file)")
-                default: break
-                }
-                previous = byte
-            }
-            return try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
-        }
         let data = try Data(contentsOf: root.appendingPathComponent("manifest.json"))
         let inspected = try Data(contentsOf: work.appendingPathComponent("inspected.json"))
         let actual = try jsonObject(data, in: "manifest.json")
@@ -132,18 +144,17 @@ extension TelemetryEpisodeFixture {
         try #require(actual == expected, "Downloaded manifest differs from inspect")
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         try #require(
-            manifest.id == episode.id && manifest.name == episode.name
+            manifest.id == episodeID && manifest.name == name
                 && manifest.state == "complete"
         )
 
         let receiptData = try Data(contentsOf: work.appendingPathComponent("download.json"))
         _ = try jsonObject(receiptData, in: "download.json")
         let receipt = try JSONDecoder().decode(Receipt.self, from: receiptData)
-        try #require(receipt.episode == episode.id && receipt.destination == destination)
+        try #require(receipt.episode == episodeID && receipt.destination == destination)
         let paths = (manifest.files.map(\.path) + ["manifest.json"]).sorted()
         try #require(paths == receipt.files.sorted() && paths == sizes.keys.sorted())
         try #require(receipt.bytes == sizes.values.reduce(0, +))
-        try #require(manifest.files.contains { $0.path == "telemetry.jsonl" })
         for file in manifest.files {
             try #require(sizes[file.path] == file.size, "Wrong payload size for \(file.path)")
         }
@@ -160,27 +171,43 @@ extension TelemetryEpisodeFixture {
             )
         }
 
-        let sources = manifest.sources.map(\.source.id).sorted()
-        try #require(
-            sources == (includesApplicationRecords ? ["applications", "telemetry"] : ["telemetry"])
-        )
-        let telemetry = try #require(manifest.sources.first { $0.source.id == "telemetry" })
-        let bytes = try Data(contentsOf: root.appendingPathComponent("telemetry.jsonl"))
-        var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true { lines.removeLast() }
-        try #require(!lines.isEmpty && lines.count == telemetry.count)
-        let samples = try lines.map { line in
-            _ = try jsonObject(line, in: "telemetry.jsonl")
-            return try JSONDecoder().decode(Sample.self, from: line)
+        return data
+    }
+
+    // The CLI and telemetry writer emit UTF-8. Foundation also accepts wide encodings
+    // and trailing commas, and typed decoding alone can skip malformed unknown fields.
+    static func jsonObject(_ data: Data, in file: String) throws -> NSDictionary {
+        let isUTF8 = !data.contains(0) && String(validating: data, as: UTF8.self) != nil
+        func invalid(_ reason: String) -> DecodingError {
+            .dataCorrupted(.init(codingPath: [], debugDescription: "\(file): \(reason)"))
         }
-        try #require(
-            samples.allSatisfy { $0.values.memory_total_bytes > 0 && $0.values.uptime_seconds >= 0 }
-        )
-        if includesApplicationRecords {
-            let timestamps = try samples.map { try #require($0.episode_nanos) }
-            try #require(
-                timestamps.count >= 2 && zip(timestamps, timestamps.dropFirst()).allSatisfy(<)
-            )
+        guard isUTF8 else { throw invalid("Expected UTF-8 JSON") }
+        var inString = false
+        var escaped = false
+        var previous: UInt8?
+        for byte in data {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    inString = false
+                }
+                continue
+            }
+            switch byte {
+            case 0x20, 0x09, 0x0A, 0x0D: continue
+            case UInt8(ascii: "\""): inString = true
+            case UInt8(ascii: "]"), UInt8(ascii: "}"):
+                guard previous != UInt8(ascii: ",") else { throw invalid("Trailing comma") }
+            default: break
+            }
+            previous = byte
         }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? NSDictionary else {
+            throw invalid("Expected a JSON object")
+        }
+        return object
     }
 }
