@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/roughtime"
@@ -168,6 +170,38 @@ func TestRunDirectBacksOffOnQueryError(t *testing.T) {
 	if len(h.waits) != 2 || h.waits[0] != backoffSchedule[0] || h.waits[1] != backoffSchedule[1] {
 		t.Errorf("waits = %v, want the backoff ladder", h.waits)
 	}
+}
+
+func TestRunDirectWakesAndRestartsBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(nil, "")
+		var queries atomic.Int32
+		m.query = func(context.Context, []roughtime.Server) (Consensus, error) {
+			queries.Add(1)
+			return Consensus{}, errors.New("offline")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go m.RunDirect(ctx)
+		synctest.Wait()
+		time.Sleep(backoffSchedule[0] + backoffSchedule[1])
+		synctest.Wait()
+		if got := queries.Load(); got != 3 {
+			t.Fatalf("queries = %d, want 3 before the minute backoff", got)
+		}
+
+		wokeAt := time.Now()
+		m.RequestDirectSync()
+		synctest.Wait()
+		if got := queries.Load(); got != 4 || time.Now() != wokeAt {
+			t.Fatalf("route change should wake one immediate query, got %d at %v", got, time.Since(wokeAt))
+		}
+		time.Sleep(backoffSchedule[0])
+		synctest.Wait()
+		if got := queries.Load(); got != 5 {
+			t.Fatalf("queries = %d after the first backoff interval, want 5", got)
+		}
+	})
 }
 
 func TestDisciplinesClock(t *testing.T) {

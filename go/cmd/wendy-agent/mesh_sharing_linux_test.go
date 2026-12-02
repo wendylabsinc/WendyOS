@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
+	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"go.uber.org/zap"
 )
 
@@ -62,5 +63,27 @@ func TestMeshParticipationDoesNotStartInternetSharing(t *testing.T) {
 	m.run(ctx, &localmesh.Node{})
 	if state := m.Status(); state.State != "disabled" || m.pendingCleanup != nil {
 		t.Fatalf("participation without Internet sharing opt-in: %+v", state)
+	}
+}
+
+func TestMeshSharingNotifiesWhenRoamingBecomesReady(t *testing.T) {
+	notifications := 0
+	m := &meshSharingManager{onRoamingReady: func() { notifications++ }}
+	for _, step := range []struct {
+		state, gateway string
+		want           int
+	}{
+		{"offline", "gateway-a", 0}, // A selected gateway can still be negotiating.
+		{"error", "gateway-a", 0},
+		{"roaming", "gateway-a", 1},
+		{"roaming", "gateway-a", 1},
+		{"roaming", "gateway-b", 2},
+		{"offline", "gateway-b", 2},
+		{"roaming", "gateway-b", 3},
+	} {
+		m.setState(services.LocalMeshRuntimeStatus{State: step.state, GatewayPrincipal: step.gateway})
+		if notifications != step.want {
+			t.Fatalf("state %q, gateway %q: got %d notifications, want %d", step.state, step.gateway, notifications, step.want)
+		}
 	}
 }

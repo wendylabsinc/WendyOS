@@ -47,81 +47,65 @@ func disciplinesClock(c Consensus) bool {
 	return c.Confidence == ConfidenceVerified || c.Confidence == ConfidenceDegraded
 }
 
-// RunDirect queries the baked-in Roughtime servers in a loop and disciplines the
-// clock from any result that reaches at least degraded confidence. A weaker
-// result is retried on the backoff schedule rather than waiting out the full
-// re-sync interval, because a device that reached only one server has not
-// synced and will not be helped by six hours of silence.
+// RequestDirectSync wakes RunDirect after an Internet path changes. Pending
+// requests coalesce, and a query already in flight is allowed to finish.
+func (m *Manager) RequestDirectSync() {
+	select {
+	case m.directWake <- struct{}{}:
+	default:
+	}
+}
+
+// RunDirect queries the baked-in Roughtime servers and disciplines the clock
+// from a quorum. Failures use the backoff schedule. A connectivity change
+// interrupts either wait and resets the backoff.
 // Blocks until ctx is cancelled. Call as a goroutine.
 func (m *Manager) RunDirect(ctx context.Context) {
 	attempt := 0
-	for {
-		qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		result, err := m.queryConsensus(qCtx, Servers)
-		cancel()
-		if err != nil {
-			if m.logger != nil {
-				m.logger.Warn("timesync: direct Roughtime query failed",
-					zap.Error(err), zap.Int("attempt", attempt))
-			}
-			if !m.waitBackoff(ctx, attempt) {
-				return
-			}
+	for ctx.Err() == nil {
+		delay := resyncInterval
+		if m.syncDirect(ctx, attempt) {
+			attempt = 0
+		} else {
+			delay = backoffSchedule[min(attempt, len(backoffSchedule)-1)]
 			attempt++
-			continue
 		}
-
-		m.RecordConsensus(result)
-		if !disciplinesClock(result) {
-			// Observed but not applied. Retrying soon is the point: this is a
-			// device that reached too few servers, and the servers it could
-			// not reach may be reachable in thirty seconds.
-			if m.logger != nil {
-				m.logger.Warn("timesync: Roughtime consensus too weak to set the clock; retrying",
-					zap.Int("quorum", result.Quorum),
-					zap.String("confidence", result.Confidence),
-					zap.Int("attempt", attempt))
-			}
-			if !m.waitBackoff(ctx, attempt) {
-				return
-			}
-			attempt++
-			continue
-		}
-
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return
-		}
-		observation := m.applyDirect(result)
-		// A verified query is not a successful clock discipline when the
-		// write or its observation failed. Retry those failures on the same
-		// bounded schedule instead of leaving recovery stalled for six hours.
-		if !observation.ApplyAttempted || observation.ApplyError != nil || observation.ObservationError != nil {
-			if !m.waitBackoff(ctx, attempt) {
-				return
-			}
-			attempt++
-			continue
-		}
-		attempt = 0
-
-		if !m.wait(ctx, resyncInterval) {
-			return
+		case <-m.directWake:
+			attempt = 0
+		case <-m.after(delay):
 		}
 	}
 }
 
-// waitBackoff sleeps the delay for attempt, reporting false when ctx ended.
-func (m *Manager) waitBackoff(ctx context.Context, attempt int) bool {
-	return m.wait(ctx, backoffSchedule[min(attempt, len(backoffSchedule)-1)])
-}
-
-// wait sleeps d, reporting false when ctx ended first.
-func (m *Manager) wait(ctx context.Context, d time.Duration) bool {
-	select {
-	case <-ctx.Done():
+func (m *Manager) syncDirect(ctx context.Context, attempt int) bool {
+	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	result, err := m.queryConsensus(qCtx, Servers)
+	cancel()
+	if err != nil {
+		if m.logger != nil {
+			m.logger.Warn("timesync: direct Roughtime query failed",
+				zap.Error(err), zap.Int("attempt", attempt))
+		}
 		return false
-	case <-m.after(d):
-		return true
 	}
+
+	m.RecordConsensus(result)
+	if !disciplinesClock(result) {
+		if m.logger != nil {
+			m.logger.Warn("timesync: Roughtime consensus too weak to set the clock; retrying",
+				zap.Int("quorum", result.Quorum),
+				zap.String("confidence", result.Confidence),
+				zap.Int("attempt", attempt))
+		}
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	observation := m.applyDirect(result)
+	// Keep retrying when reading or writing the clock fails after a quorum.
+	return observation.ApplyAttempted && observation.ApplyError == nil && observation.ObservationError == nil
 }
