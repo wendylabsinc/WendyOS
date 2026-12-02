@@ -23,10 +23,19 @@ type Policy struct {
 	Now        func() time.Time
 }
 
+// DefaultMode applies when WENDY_OPERATOR_PERMISSIONS is unset. A device
+// overrides it in its agent environment (/etc/default/wendy-agent); an
+// explicit value keeps winning when this default changes.
+const DefaultMode = "audit"
+
+// FromTLS refuses an unknown mode, so the listener it guards does not start.
 func FromTLS(cfg *tls.Config, logger *zap.Logger) (*Policy, error) {
 	mode := os.Getenv("WENDY_OPERATOR_PERMISSIONS")
-	if mode != "" && mode != "audit" && mode != "enforce" {
-		return nil, fmt.Errorf("WENDY_OPERATOR_PERMISSIONS must be audit or enforce")
+	if mode == "" {
+		mode = DefaultMode
+	}
+	if mode != "audit" && mode != "enforce" {
+		return nil, fmt.Errorf("WENDY_OPERATOR_PERMISSIONS is %q; set it to audit or enforce", mode)
 	}
 	if cfg == nil || len(cfg.Certificates) == 0 || len(cfg.Certificates[0].Certificate) == 0 {
 		return nil, fmt.Errorf("operator policy requires the device certificate")

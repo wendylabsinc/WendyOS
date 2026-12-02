@@ -1,10 +1,15 @@
 package operatorpermission
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"maps"
+	"math/big"
 	"net/url"
 	"strings"
 	"testing"
@@ -203,3 +208,36 @@ func TestPrivilegedAppConfiguration(t *testing.T) {
 type appConfigRequest struct{ data []byte }
 
 func (r *appConfigRequest) GetAppConfig() []byte { return r.data }
+
+func TestModes(t *testing.T) {
+	u, _ := url.Parse("spiffe://wendy.sh/tenant/" + tenant + "/device/" + device)
+	cfg := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{selfSigned(t, u)}}}}
+	for _, tc := range []struct {
+		env     string
+		enforce bool
+		ok      bool
+	}{{"", false, true}, {"audit", false, true}, {"enforce", true, true}, {"Enforce", false, false}, {"off", false, false}} {
+		t.Setenv("WENDY_OPERATOR_PERMISSIONS", tc.env)
+		p, err := FromTLS(cfg, nil)
+		if (err == nil) != tc.ok || (err == nil && p.Enforce != tc.enforce) {
+			t.Errorf("mode %q: policy %+v err %v", tc.env, p, err)
+		}
+	}
+	if DefaultMode != "audit" {
+		t.Error("enforcement is on by default; the switch-on is a release decision")
+	}
+}
+
+func selfSigned(t *testing.T, u *url.URL) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), URIs: []*url.URL{u}, NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
+}

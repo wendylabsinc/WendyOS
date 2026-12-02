@@ -46,12 +46,18 @@ func TestServerEnforcesOperatorPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	certPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Raw}))
+	chainPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: serverKeyDER}))
+	scope := certs.Scope{TenantUUID: tenant}
+	// An unknown mode keeps the listener down rather than guessing.
+	t.Setenv("WENDY_OPERATOR_PERMISSIONS", "enforced")
+	if _, err := NewServer(certPEM, chainPEM, keyPEM, zap.NewNop(), time.Time{}, scope, interceptor.OrgModeStrict); err == nil {
+		t.Fatal("server started with an unknown operator permission mode")
+	}
+	t.Setenv("WENDY_OPERATOR_PERMISSIONS", "enforce")
 	dispatched := 0
-	server, err := NewServer(
-		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverCert.Raw})),
-		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})),
-		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: serverKeyDER})),
-		zap.NewNop(), time.Time{}, certs.Scope{TenantUUID: tenant}, interceptor.OrgModeStrict,
+	server, err := NewServer(certPEM, chainPEM, keyPEM, zap.NewNop(), time.Time{}, scope, interceptor.OrgModeStrict,
 		grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
 			dispatched++
 			if err := stream.RecvMsg(&emptypb.Empty{}); err != nil {
