@@ -72,21 +72,6 @@ struct `'wendy os update'` {
     }
 
     /**
-     `--pr N` expects the device to report build `pr-N` after the update,
-     whatever version the pull request's manifest lists the image under.
-     The update succeeds on an image stamped `pr-N` when that manifest
-     entry also carries a release version.
-     */
-    @Test(
-        .disabled(
-            "WDY-1944: the pull-request build check needs a pull-request manifest fixture plus hosted update-capable WendyOS fixture."
-        )
-    )
-    func `expects the build named after the pull request`() async throws {
-        // TODO: enable with protected manifest and OTA fixtures (WDY-1944).
-    }
-
-    /**
      If the target device cannot be reached, the command stops any
      temporary local artifact server and exits with a clear diagnostic.
      */

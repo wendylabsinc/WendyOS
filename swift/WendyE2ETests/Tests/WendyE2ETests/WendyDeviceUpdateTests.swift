@@ -93,19 +93,6 @@ struct `'wendy device update'` {
     func `uploads a local binary when requested`() async throws {}
 
     /**
-     With `--binary` and `--pr`, the local agent binary is uploaded again
-     after the OS update whatever build the device reports. The build is
-     checked after that upload: a build other than the pull request's is
-     reported with a failure status, and the device runs the provided binary.
-     */
-    @Test(
-        .disabled(
-            "WDY-1952: re-applying around the pull-request build check needs a disposable update-capable WendyOS device and a pull-request manifest fixture."
-        )
-    )
-    func `re-applies a local binary before checking the pull-request build`() async throws {}
-
-    /**
      `--nightly` selects a prerelease agent build and reports that prerelease
      channel in output.
      */
