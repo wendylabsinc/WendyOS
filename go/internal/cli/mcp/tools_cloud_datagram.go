@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -103,13 +104,18 @@ func (s *mcpDatagramSession) close() { _ = s.stream.CloseSend() }
 
 // mcpDatagramOpenError maps the classic old-agent failure (the agent ignores
 // the protocol field, dials TCP, and never claims the session) to a helpful
-// hint. Mirrors commands.datagramOpenError.
+// hint. Mirrors commands.datagramOpenError. Its callers pass only the text
+// on, so it names the failed call's correlation id, as cloudErrDetail does.
 func mcpDatagramOpenError(err error, device string) error {
+	out := err
 	if s, ok := status.FromError(err); ok &&
 		(s.Code() == codes.DeadlineExceeded || s.Code() == codes.Unavailable) {
-		return fmt.Errorf("%s did not answer the datagram session (%v); the device may be offline or need a WendyOS update for UDP/ping tunnel support", device, err)
+		out = fmt.Errorf("%s did not answer the datagram session (%v); the device may be offline or need a WendyOS update for UDP/ping tunnel support", device, err)
 	}
-	return err
+	if id := cloudrequest.ErrorCorrelationID(err); id != "" {
+		out = fmt.Errorf("%w (correlation id: %s)", out, id)
+	}
+	return out
 }
 
 // mcpServeUDPForward pumps datagrams between a local UDP listener and a
