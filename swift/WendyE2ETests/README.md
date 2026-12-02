@@ -835,7 +835,9 @@ process group is owned through command completion, timeout or task cancellation.
 The foreground child has closed input. On normal exit the harness drains any
 remaining members of that group and returns the leader’s status. A deadline
 returns 124, sets `timedOut` and preserves partial stdout and stderr. Cancellation
-throws after cleanup. SSH and Windows sessions are rejected before launch.
+throws after cleanup. Under the stock suite watchdog, each supervisor also
+registers before spawning so it can drain its group on the outer suite deadline.
+SSH and Windows sessions are rejected before launch.
 
 Use `WendyE2ESession.with` for cleanup-safe lifetimes:
 

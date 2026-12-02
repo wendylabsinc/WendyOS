@@ -40,6 +40,17 @@
             return bytes
         }
 
+        private func exactly(_ child: WendyE2ELiveProcess, count: Int) async throws -> [UInt8] {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            var bytes: [UInt8] = []
+            while bytes.count < count {
+                let next = try #require(await child.readStdout(deadline: deadline))
+                bytes.append(contentsOf: next)
+            }
+            #expect(bytes.count == count)
+            return bytes
+        }
+
         private func absent(_ pid: Int32) {
             #expect(pid > 0)
             #expect(kill(pid, 0) == -1)
@@ -405,6 +416,386 @@
                 }
             } catch BodyFailure.expected {}
             absent(await identity.pid)
+        }
+
+        @Test
+        func `closing stdin during a blocked write reports stdin closed without aborting`()
+            async throws
+        {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", "printf ready; sleep 20"],
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05
+            )
+            _ = try await until(child, contains: "ready")
+            let writing = Task {
+                try await child.write(
+                    [UInt8](repeating: 65, count: 1024 * 1024),
+                    deadline: .now.advanced(by: .seconds(2))
+                )
+            }
+            // Far more than pipe capacity is queued without a child reader.
+            try await Task.sleep(for: .milliseconds(50))
+            try await child.closeStdin()
+            do {
+                try await writing.value
+                Issue.record("Closed stdin accepted an entire blocked write")
+            } catch let error as WendyE2ELiveProcessError { #expect(error == .stdinClosed) }
+            try await child.cleanup()
+            absent(await child.pid)
+        }
+
+        @Test
+        func `cleanup during a blocked write never uses a closed handle`() async throws {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", "printf ready; sleep 20"],
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05
+            )
+            _ = try await until(child, contains: "ready")
+            let writing = Task {
+                try await child.write(
+                    [UInt8](repeating: 65, count: 1024 * 1024),
+                    deadline: .now.advanced(by: .seconds(2))
+                )
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            try await child.cleanup()
+            do {
+                try await writing.value
+                Issue.record("Reaped child accepted an entire blocked write")
+            } catch let error as WendyE2ELiveProcessError {
+                #expect(
+                    error == .stdinClosed || error == .alreadyExited
+                        || error == .systemCall(operation: "write", code: EPIPE)
+                )
+            }
+            absent(await child.pid)
+        }
+
+        @Test
+        func `child stdout EOF is visible while stdin request and process remain live`()
+            async throws
+        {
+            let session = try await session()
+            try await session.withProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c", "printf ready; exec 1>&-; IFS= read -r done; test \"$done\" = finish",
+                ],
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05
+            ) { child in
+                #expect(
+                    String(decoding: try await until(child, contains: "ready"), as: UTF8.self)
+                        == "ready"
+                )
+                #expect(
+                    try await child.readStdout(deadline: .now.advanced(by: .milliseconds(300)))
+                        == nil
+                )
+                let pid = await child.pid
+                #expect(kill(pid, 0) == 0)
+                try await child.write(
+                    Array("finish\n".utf8),
+                    deadline: .now.advanced(by: .seconds(1))
+                )
+                #expect(try await child.wait(deadline: .now.advanced(by: .seconds(2))).isSuccess)
+                #expect(try await child.readStdout(deadline: .now) == nil)
+                absent(pid)
+            }
+        }
+
+        @Test
+        func `live supervisor reports a post spawn failure after closing its stdio`() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "wendy-live-error-\(UUID().uuidString)"
+            )
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let request = WendyLiveRequest(
+                arguments: ["/bin/sh", "-c", "sleep 20"],
+                timeoutSeconds: 0.2,
+                terminationGraceSeconds: 0.05,
+                controllingTTY: false
+            )
+            try JSONEncoder().encode(request).write(
+                to: directory.appendingPathComponent("request.json")
+            )
+            let supervisor = Process()
+            supervisor.executableURL = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+            supervisor.arguments = ["--live", directory.path]
+            supervisor.standardInput = FileHandle.nullDevice
+            supervisor.standardOutput = FileHandle.nullDevice
+            supervisor.standardError = FileHandle.nullDevice
+            try supervisor.run()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            let startedURL = directory.appendingPathComponent("started")
+            while !FileManager.default.fileExists(atPath: startedURL.path) {
+                try #require(supervisor.isRunning && .now < deadline)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let child = try JSONDecoder().decode(Int32.self, from: Data(contentsOf: startedURL))
+            // Our exact directory disappears after successful spawn. Publishing
+            // teardown metadata must fail without writing to closed stderr.
+            try FileManager.default.removeItem(at: directory)
+            while supervisor.isRunning {
+                try #require(.now < deadline)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(supervisor.terminationReason == .exit)
+            #expect(supervisor.terminationStatus == 125)
+            absent(child)
+        }
+
+        @Test
+        func `private recording distinguishes a zero exit after deadline from ordinary exits`()
+            async throws
+        {
+            let recorder = try WendyE2ERecorder(
+                filePath: #filePath,
+                function: #function,
+                line: #line
+            )
+            let previousRecord =
+                (try? String(contentsOfFile: recorder.recordPath, encoding: .utf8)) ?? ""
+            let session = try await WendyE2ESession.begin(for: .current, recorder: recorder)
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "trap 'printf private-timeout-sentinel; exit 0' TERM; printf ready; while :; do :; done",
+                ],
+                timeoutSeconds: 0.15,
+                terminationGraceSeconds: 1,
+                recording: .privateCommand
+            )
+            _ = try await until(child, contains: "ready")
+            let expired = try await child.wait(deadline: .now.advanced(by: .seconds(3)))
+            #expect(
+                expired.timedOut && expired.code == 0 && expired.signal == 0 && !expired.isSuccess
+            )
+            #expect(
+                String(decoding: try await child.stdoutSnapshot(), as: UTF8.self)
+                    == "readyprivate-timeout-sentinel"
+            )
+            for code in [0, 124] {
+                let ordinary = try await session.startProcess(
+                    executable: "/bin/sh",
+                    arguments: ["-c", "exit \(code)"],
+                    timeoutSeconds: 5,
+                    recording: .privateCommand
+                )
+                let exit = try await ordinary.wait(deadline: .now.advanced(by: .seconds(2)))
+                #expect(!exit.timedOut && exit.code == Int32(code))
+            }
+            let completeLog = try String(contentsOfFile: recorder.recordPath, encoding: .utf8)
+            #expect(completeLog.hasPrefix(previousRecord))
+            let log = String(completeLog.dropFirst(previousRecord.count))
+            let statuses = log.split(separator: "\n").filter {
+                $0.contains("- Termination status:")
+            }
+            #expect(statuses.count == 3)
+            #expect(statuses[0].contains("exited(0); timedOut=true"))
+            #expect(statuses[1].contains("exited(0); timedOut=false"))
+            #expect(statuses[2].contains("exited(124); timedOut=false"))
+            #expect(!log.contains("private-timeout-sentinel"))
+            #expect(!log.contains("trap '"))
+            #expect(
+                !FileManager.default.fileExists(
+                    atPath:
+                        URL(fileURLWithPath: recorder.recordPath).deletingPathExtension().path
+                        + ".sh.txt"
+                )
+            )
+        }
+
+        @Test
+        func `exact child environment cannot replace the supervisor suite lease`() async throws {
+            let missingChildLease = FileManager.default.temporaryDirectory
+                .appendingPathComponent("wendy-child-lease-\(UUID().uuidString)").path
+            #expect(!FileManager.default.fileExists(atPath: missingChildLease))
+            let session = try await session()
+            for mode in [WendyE2EProcessMode.pipes, .pty(rows: 45, columns: 140)] {
+                try await session.withProcess(
+                    executable: "/bin/sh",
+                    arguments: [
+                        "-c",
+                        "test \"$WENDY_E2E_PROCESS_LEASE\" = \"$EXPECTED_CHILD_LEASE\" && printf child-environment",
+                    ],
+                    environment: [
+                        "PATH": "/usr/bin:/bin", "WENDY_E2E_PROCESS_LEASE": missingChildLease,
+                        "EXPECTED_CHILD_LEASE": missingChildLease,
+                    ],
+                    mode: mode,
+                    timeoutSeconds: 5,
+                    recording: .privateCommand
+                ) { child in
+                    let output = try await all(child)
+                    let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+                    #expect(String(decoding: output, as: UTF8.self) == "child-environment")
+                    #expect(exit.isSuccess)
+                }
+            }
+        }
+
+        @Test
+        func `streaming delivers fifty two frames beyond the lifetime transcript limit`()
+            async throws
+        {
+            let session = try await session()
+            try await session.withProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "i=0; while test $i -lt 52; do IFS= read -r request || exit 3; dd if=/dev/zero bs=1024 count=64 2>/dev/null; printf e >&2; i=$((i+1)); done",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 15,
+                recording: .privateCommand
+            ) { child in
+                var received = 0
+                for _ in 0..<52 {
+                    try await child.write(
+                        Array("frame\n".utf8),
+                        deadline: .now.advanced(by: .seconds(1))
+                    )
+                    let frame = try await exactly(child, count: 64 * 1024)
+                    #expect(frame.allSatisfy { $0 == 0 })
+                    received += frame.count
+                }
+                #expect(received == 52 * 64 * 1024 && received > 2 * 1024 * 1024)
+                try await child.closeStdin()
+                let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+                #expect(exit.isSuccess)
+                #expect(try await child.stdoutSnapshot().isEmpty)
+                let stderr = try await child.stderrSnapshot()
+                #expect(stderr == [UInt8](repeating: 101, count: 52))
+                #expect(try await child.consumeReadyStderr() == stderr)
+                #expect(try await child.stderrSnapshot().isEmpty)
+            }
+        }
+
+        @Test
+        func `streaming stdout overflow keeps separate stderr diagnostics and reaps`() async throws
+        {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "printf ready; IFS= read -r request; printf diagnostic >&2; dd if=/dev/zero bs=2048 count=1 2>/dev/null; sleep 20",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05,
+                transcriptLimit: 1024
+            )
+            _ = try await until(child, contains: "ready")
+            try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+            let expected = WendyE2ELiveProcessError.pendingOutputLimitExceeded(
+                stream: "stdout",
+                limit: 1024
+            )
+            do {
+                _ = try await child.wait(deadline: .now.advanced(by: .seconds(3)))
+                Issue.record("Unread stdout overflow was hidden")
+            } catch let error as WendyE2ELiveProcessError { #expect(error == expected) }
+            #expect(try await child.stdoutSnapshot().count == 1024)
+            #expect(
+                String(decoding: try await child.stderrSnapshot(), as: UTF8.self) == "diagnostic"
+            )
+            do { try await child.cleanup() } catch let error as WendyE2ELiveProcessError {
+                #expect(error == expected)
+            }
+            absent(await child.pid)
+        }
+
+        @Test
+        func `streaming stdout and stderr have independent pending byte budgets`() async throws {
+            let session = try await session()
+            try await session.withProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "printf ready; IFS= read -r request; dd if=/dev/zero bs=900 count=1 2>/dev/null; dd if=/dev/zero bs=900 count=1 1>&2 2>/dev/null; IFS= read -r done",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 5,
+                transcriptLimit: 1024
+            ) { child in
+                _ = try await until(child, contains: "ready")
+                try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+                try await Task.sleep(for: .milliseconds(50))
+                let stdout = try await child.stdoutSnapshot()
+                let stderr = try await child.stderrSnapshot()
+                #expect(stdout.count == 900 && stderr.count == 900)
+                #expect(stdout.allSatisfy { $0 == 0 } && stderr.allSatisfy { $0 == 0 })
+                #expect(try await child.consumeReadyStdout() == stdout)
+                #expect(try await child.consumeReadyStderr() == stderr)
+                #expect(try await child.consumeReadyStderr().isEmpty)
+                try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+                let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+                #expect(exit.isSuccess)
+            }
+        }
+
+        @Test
+        func `streaming stderr overflow fails even after all stdout is consumed`() async throws {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    "dd if=/dev/zero bs=900 count=1 2>/dev/null; IFS= read -r request; dd if=/dev/zero bs=2048 count=1 1>&2 2>/dev/null; sleep 20",
+                ],
+                capture: .streaming,
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05,
+                transcriptLimit: 1024
+            )
+            #expect(try await exactly(child, count: 900).allSatisfy { $0 == 0 })
+            #expect(try await child.stdoutSnapshot().isEmpty)
+            try await child.write([10], deadline: .now.advanced(by: .seconds(1)))
+            let expected = WendyE2ELiveProcessError.pendingOutputLimitExceeded(
+                stream: "stderr",
+                limit: 1024
+            )
+            do {
+                _ = try await child.wait(deadline: .now.advanced(by: .seconds(3)))
+                Issue.record("Unread stderr overflow was hidden")
+            } catch let error as WendyE2ELiveProcessError { #expect(error == expected) }
+            let retained = try await child.stderrSnapshot()
+            #expect(retained.count == 1024 && retained.allSatisfy { $0 == 0 })
+            #expect(try await child.consumeReadyStderr() == retained)
+            #expect(try await child.stderrSnapshot().isEmpty)
+            do { try await child.cleanup() } catch let error as WendyE2ELiveProcessError {
+                #expect(error == expected)
+            }
+            absent(await child.pid)
+        }
+
+        @Test
+        func `streaming policy cannot weaken a terminal transcript bound`() async throws {
+            let session = try await session()
+            do {
+                _ = try await session.startProcess(
+                    executable: "/bin/sh",
+                    mode: .pty(rows: 45, columns: 140),
+                    capture: .streaming
+                )
+                Issue.record("PTY accepted a policy that discards its complete transcript")
+            } catch let error as WendyE2ELiveProcessError {
+                #expect(error == .invalidConfiguration)
+            }
         }
     }
 #endif
