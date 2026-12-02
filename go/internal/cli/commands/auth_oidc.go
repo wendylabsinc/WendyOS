@@ -99,14 +99,14 @@ func discoverOIDCIssuer(ctx context.Context, authBase, email string) (string, er
 		return "", fmt.Errorf("building realm discovery request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("discovering organization: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("organization discovery returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody)))
+		return "", cloudrequest.Correlate(resp, fmt.Errorf("organization discovery returned %d: %s", resp.StatusCode, strings.TrimSpace(string(responseBody))))
 	}
 	var result struct {
 		LoginURL string `json:"loginURL"`
@@ -188,6 +188,15 @@ func validateRealmIssuer(authority, issuer string) (string, error) {
 	return issuer, nil
 }
 
+// oidcHTTPClient sends the correlation id only to the issuer's own host: its
+// discovery document may name a token or JWKS endpoint anywhere.
+func oidcHTTPClient(issuer, endpoint string) *http.Client {
+	if sameIssuerOrigin(endpoint, issuer) {
+		return cloudrequest.HTTPClient
+	}
+	return http.DefaultClient
+}
+
 // sameIssuerOrigin reports whether two issuer URLs share scheme and host, i.e.
 // name realms on the same wendy-auth deployment. The RFC 9207 issuer on an
 // authorization response may switch realms (path) but must never move the code
@@ -231,7 +240,7 @@ func discoverOIDC(ctx context.Context, issuer string) (*oidcProviderMetadata, er
 	if err != nil {
 		return nil, fmt.Errorf("building discovery request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := cloudrequest.HTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching %s: %w", discoveryURL, err)
 	}
@@ -239,7 +248,7 @@ func discoverOIDC(ctx context.Context, issuer string) (*oidcProviderMetadata, er
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("discovery at %s returned %d: %s", discoveryURL, resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, cloudrequest.Correlate(resp, fmt.Errorf("discovery at %s returned %d: %s", discoveryURL, resp.StatusCode, strings.TrimSpace(string(body))))
 	}
 
 	var meta oidcProviderMetadata
@@ -395,7 +404,7 @@ func exchangeCodeForToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return exchangeDPoPToken(ctx, key, meta.TokenEndpoint, form)
+	return exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
 }
 
 func refreshOIDCToken(
@@ -411,13 +420,13 @@ func refreshOIDCToken(
 	if resource != "" {
 		form.Set("resource", resource)
 	}
-	return exchangeDPoPToken(ctx, key, meta.TokenEndpoint, form)
+	return exchangeDPoPToken(ctx, key, meta.Issuer, meta.TokenEndpoint, form)
 }
 
 func exchangeDPoPToken(
 	ctx context.Context,
 	key crypto.Signer,
-	tokenEndpoint string,
+	issuer, tokenEndpoint string,
 	form url.Values,
 ) (*oidcTokenResponse, error) {
 	htu, err := canonicalHTU(tokenEndpoint)
@@ -436,7 +445,7 @@ func exchangeDPoPToken(
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("DPoP", proof)
-		return http.DefaultClient.Do(req)
+		return oidcHTTPClient(issuer, tokenEndpoint).Do(req)
 	}
 
 	resp, err := doRequest("")
@@ -464,7 +473,7 @@ func exchangeDPoPToken(
 			defer func() { _ = retry.Body.Close() }()
 			return parseTokenResponse(retry)
 		}
-		return nil, oidcTokenFailure(http.StatusBadRequest, body)
+		return nil, cloudrequest.Correlate(resp, oidcTokenFailure(http.StatusBadRequest, body))
 	}
 
 	return parseTokenResponse(resp)
@@ -473,7 +482,7 @@ func exchangeDPoPToken(
 func parseTokenResponse(resp *http.Response) (*oidcTokenResponse, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, oidcTokenFailure(resp.StatusCode, body)
+		return nil, cloudrequest.Correlate(resp, oidcTokenFailure(resp.StatusCode, body))
 	}
 	var out oidcTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
