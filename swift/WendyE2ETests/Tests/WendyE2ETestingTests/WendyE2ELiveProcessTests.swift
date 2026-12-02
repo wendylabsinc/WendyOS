@@ -606,5 +606,34 @@
                 )
             )
         }
+
+        @Test
+        func `exact child environment cannot replace the supervisor suite lease`() async throws {
+            let missingChildLease = FileManager.default.temporaryDirectory
+                .appendingPathComponent("wendy-child-lease-\(UUID().uuidString)").path
+            #expect(!FileManager.default.fileExists(atPath: missingChildLease))
+            let session = try await session()
+            for mode in [WendyE2EProcessMode.pipes, .pty(rows: 45, columns: 140)] {
+                try await session.withProcess(
+                    executable: "/bin/sh",
+                    arguments: [
+                        "-c",
+                        "test \"$WENDY_E2E_PROCESS_LEASE\" = \"$EXPECTED_CHILD_LEASE\" && printf child-environment",
+                    ],
+                    environment: [
+                        "PATH": "/usr/bin:/bin", "WENDY_E2E_PROCESS_LEASE": missingChildLease,
+                        "EXPECTED_CHILD_LEASE": missingChildLease,
+                    ],
+                    mode: mode,
+                    timeoutSeconds: 5,
+                    recording: .privateCommand
+                ) { child in
+                    let output = try await all(child)
+                    let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+                    #expect(String(decoding: output, as: UTF8.self) == "child-environment")
+                    #expect(exit.isSuccess)
+                }
+            }
+        }
     }
 #endif

@@ -268,7 +268,13 @@ import Subprocess
             self.process = process
             process.executableURL = runnerURL
             process.arguments = ["--live", directory.path]
-            if let environment { process.environment = environment }
+            // The supervisor belongs to the outer suite even when the child
+            // requests an exact environment. A child-provided value must not
+            // replace or invent that suite's private lease.
+            var supervisorEnvironment = environment ?? ProcessInfo.processInfo.environment
+            supervisorEnvironment["WENDY_E2E_PROCESS_LEASE"] =
+                ProcessInfo.processInfo.environment["WENDY_E2E_PROCESS_LEASE"]
+            process.environment = supervisorEnvironment
             var parentHandles: [FileHandle] = []
             do {
                 switch mode {
@@ -307,9 +313,8 @@ import Subprocess
                     process.standardInput = slaveHandle
                     process.standardOutput = slaveHandle
                     process.standardError = slaveHandle
-                    var processEnvironment = environment ?? ProcessInfo.processInfo.environment
-                    processEnvironment["TERM"] = term
-                    process.environment = processEnvironment
+                    supervisorEnvironment["TERM"] = term
+                    process.environment = supervisorEnvironment
                 }
                 let request = WendyLiveRequest(
                     arguments: argv,
