@@ -256,7 +256,14 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A09 ends an actual stream when the isolated fixture honors restart"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A09 normal owner removal ends the owned operator stream"
         }
+      ],
+      "implementedIsolatedAgentAssertions": [
+        "real production Agent private telemetry stream delivers the fresh operator key-add event; exact live CLI PID/executable/birth checked before normal owner removal; stream ends within fifteen seconds without test signal/watchdog, followed by fingerprint-specific fresh-key refusal and independent owner access; this device-log proof does not replace the physical app-filtered stream or Go handler fixture"
       ]
     },
     {

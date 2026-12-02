@@ -490,4 +490,193 @@ struct AuthModesLocalRoleTests {
         #endif
     }
 
+    /** Prepared public stream journey. A fresh event in this Agent's private
+     telemetry establishes the operator stream before normal owner removal.
+     This does not substitute a stopped mock server for production revocation. */
+    @Test(.timeLimit(.minutes(3)))
+    func `A09 normal owner removal ends the owned operator stream`() async throws {
+        #if os(Linux)
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let agent = try AuthModesOwnedAgent(cli: cli, artifacts: artifacts)
+                try await agent.withCleanup { agent in
+                    let owner = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "stream-owner",
+                        address: agent.address
+                    )
+                    let operatorKey = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "stream-operator",
+                        address: agent.address
+                    )
+                    let identity = try Data(
+                        contentsOf: URL(fileURLWithPath: operatorKey.identity.path)
+                    )
+                    try await agent.start()
+                    _ = try await owner.success(["device", "access", "close", "--yes"])
+                    try await agent.restartAfterMutation()
+                    _ = try await owner.success([
+                        "device", "keys", "add", operatorKey.publicExport.path,
+                        "--role", "operator", "--label", operatorKey.name,
+                    ])
+                    try await operatorKey.access(shape: "closed", role: "operator")
+                    let binary =
+                        (WendyE2EEnvironment.cliBinDirectory
+                            ?? AuthModesFixture.root + "/go/bin") + "/wendy"
+                    struct StreamEnd: Encodable {
+                        let pid: Int32
+                        let exitCode, signal: Int32
+                        let timedOut: Bool
+                        let elapsedAfterRemovalSeconds: Double
+                        let freshEventObserved, liveImmediatelyBeforeRemoval: Bool
+                        let diagnosticFlags: [String: Bool]
+                    }
+                    let streamEnd = try await cli.withProcess(
+                        executable: binary,
+                        arguments: [
+                            "--json=false", "--device", agent.address,
+                            "device", "logs", "--tail", "100",
+                        ],
+                        environment: AuthModesDirectCLI.privateEnvironment(
+                            cli,
+                            configDirectory: operatorKey.directory
+                        ),
+                        mode: .pipes,
+                        timeoutSeconds: 40,
+                        recording: .privateCommand
+                    ) { stream in
+                        let streamPID = await stream.pid
+                        func streamBirth() throws -> String {
+                            let executable = try FileManager.default.destinationOfSymbolicLink(
+                                atPath: "/proc/\(streamPID)/exe"
+                            )
+                            try #require(
+                                executable
+                                    == URL(fileURLWithPath: binary).resolvingSymlinksInPath().path
+                            )
+                            let stat = try String(
+                                contentsOfFile: "/proc/\(streamPID)/stat",
+                                encoding: .utf8
+                            )
+                            let end = try #require(stat.lastIndex(of: ")"))
+                            let fields = stat[stat.index(after: end)...].split(
+                                whereSeparator: \.isWhitespace
+                            )
+                            try #require(
+                                fields.count > 19 && !["Z", "X", "x"].contains(String(fields[0]))
+                            )
+                            return String(fields[19])
+                        }
+                        let birth = try streamBirth()
+                        let evidenceDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+                        var evidence: [UInt8] = []
+                        var observed = false
+                        while let bytes = try await stream.readStdout(deadline: evidenceDeadline) {
+                            evidence += bytes
+                            try AuthModesDirectCLI.requirePublic(Data(evidence), Data())
+                            observed = String(decoding: evidence, as: UTF8.self)
+                                .split(whereSeparator: \.isNewline).contains {
+                                    $0.contains(operatorKey.identity.fingerprint)
+                                        && $0.contains("key added as operator")
+                                }
+                            if observed { break }
+                        }
+                        try #require(
+                            observed,
+                            "Stream must deliver this operator's fresh key-add event"
+                        )
+                        try await agent.requireRunning()
+                        try #require(
+                            try streamBirth() == birth,
+                            "The same actual stream child must still be live immediately before removal"
+                        )
+                        let removed = try await owner.success([
+                            "device", "keys", "remove", operatorKey.identity.fingerprint, "--yes",
+                        ])
+                        struct Removal: Decodable { let removed: String }
+                        #expect(
+                            try JSONDecoder().decode(Removal.self, from: removed.stdoutBytes)
+                                .removed
+                                == operatorKey.identity.fingerprint
+                        )
+                        // The guest has no external supervisor. Honor only the
+                        // acknowledged normal restart while observing the stream
+                        // concurrently, so its original 15-second bound holds.
+                        let acknowledged = ContinuousClock.now
+                        async let restarted: Void = agent.restartAfterMutation()
+                        let exit = try await stream.wait(
+                            deadline: acknowledged.advanced(by: .seconds(15))
+                        )
+                        let elapsed = acknowledged.duration(to: .now)
+                        try await restarted
+                        let stdout = Data(try await stream.stdoutSnapshot())
+                        let stderr = Data(try await stream.stderrSnapshot())
+                        try AuthModesDirectCLI.requirePublic(stdout, stderr)
+                        try #require(
+                            !exit.timedOut && exit.signal == 0 && elapsed <= .seconds(15),
+                            "Revoked stream must end without watchdog or test signal"
+                        )
+                        let noDeadlineError = !String(decoding: stdout + stderr, as: UTF8.self)
+                            .contains("context deadline exceeded")
+                        #expect(noDeadlineError)
+                        let diagnostic = String(decoding: stderr, as: UTF8.self).lowercased()
+                        let parts = elapsed.components
+                        return StreamEnd(
+                            pid: streamPID,
+                            exitCode: exit.code,
+                            signal: exit.signal,
+                            timedOut: exit.timedOut,
+                            elapsedAfterRemovalSeconds: Double(parts.seconds) + Double(
+                                parts.attoseconds
+                            ) / 1e18,
+                            freshEventObserved: observed,
+                            liveImmediatelyBeforeRemoval: true,
+                            diagnosticFlags: [
+                                "EOF": diagnostic.contains("eof"),
+                                "unavailable": diagnostic.contains("unavailable"),
+                                "trustRefusal": diagnostic.contains("does not trust"),
+                                "connectionClosed": diagnostic.contains("connection closed")
+                                    || diagnostic.contains("transport is closing"),
+                                "deadlineError": !noDeadlineError,
+                            ]
+                        )
+                    }
+                    try JSONEncoder().encode(streamEnd).write(
+                        to: artifacts.appendingPathComponent("auth-modes-stream-end.json"),
+                        options: .atomic
+                    )
+                    print(
+                        "Auth operator stream ended: exit=\(streamEnd.exitCode), signal=\(streamEnd.signal), timedOut=\(streamEnd.timedOut), secondsAfterRemoval=\(streamEnd.elapsedAfterRemovalSeconds)"
+                    )
+                    try await owner.access(shape: "closed", role: "owner")
+                    let refused = try await operatorKey.refused(
+                        ["device", "access"],
+                        diagnostic: "does not trust this computer's key"
+                    )
+                    let identifiesRemovedKey = WendyE2EShellResult.readableErrorText(refused.stderr)
+                        .contains(operatorKey.identity.fingerprint)
+                    #expect(
+                        identifiesRemovedKey,
+                        "Reconnect refusal must identify the removed computer's key"
+                    )
+                    let remaining = try await owner.keys()
+                    #expect(
+                        remaining.count == 1
+                            && remaining.first?.fingerprint == owner.identity.fingerprint
+                    )
+                    try AuthModesDirectCLI.requireUnchanged(identity, at: operatorKey.identity.path)
+                }
+            }
+        #endif
+    }
+
 }
