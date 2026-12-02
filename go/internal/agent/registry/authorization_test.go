@@ -25,6 +25,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
 	"github.com/wendylabsinc/wendy/go/internal/testutil/deliverypki"
 	"go.uber.org/zap"
 )
@@ -53,12 +54,18 @@ func newRegistryLab(t *testing.T) *registryLab {
 	}
 	t.Cleanup(func() { client.Close() })
 	reg := containerdRegistry{client: client, imagePrefix: "localhost:5000/", blobLeaseExpiration: time.Minute, manifestSizeLimit: maxManifestBody, deliverySource: manager.Get}
-	handler := authorizationMiddleware(manager.Get, interceptor.OrgModeStrict)(newOCIHandler(newAuthorizedRegistry(safeDeleteRegistry{Interface: reg})))
-	server := httptest.NewUnstartedServer(handler)
-	server.TLS, err = mtls.NewTLSConfig(f.Target.PEM, f.Chain, f.Target.Key, zap.NewNop(), time.Time{})
+	tlsConfig, err := mtls.NewTLSConfig(f.Target.PEM, f.Chain, f.Target.Key, zap.NewNop(), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// As Start does: the mode comes from WENDY_OPERATOR_PERMISSIONS (audit by default).
+	policy, err := operatorpermission.FromTLS(tlsConfig, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := authorizationMiddleware(manager.Get, interceptor.OrgModeStrict, policy)(newOCIHandler(newAuthorizedRegistry(safeDeleteRegistry{Interface: reg})))
+	server := httptest.NewUnstartedServer(handler)
+	server.TLS = tlsConfig
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	mkClient := func(c deliverypki.Credential) *http.Client {
@@ -376,4 +383,19 @@ func TestRegistryGrantExpiryClosesIdleUpload(t *testing.T) {
 		t.Fatal("expired upload retained blocked handler")
 	}
 	wantHTTP(t, l.request(t, l.builder, http.MethodHead, "/v2/idle/blobs/sha256:"+strings.Repeat("a", 64), session, nil), http.StatusForbidden)
+}
+
+// Enforced on an enrolled device: an operator's sign-in certificate passes the
+// API version check, but an upload needs deployment:create. The builder
+// (asset) path is decided by its delivery grant, not by this policy.
+func TestRegistryEnforcesOperatorPermissions(t *testing.T) {
+	t.Setenv("WENDY_OPERATOR_PERMISSIONS", "enforce")
+	lab := newRegistryLab(t)
+	wantHTTP(t, lab.request(t, lab.operator, http.MethodGet, "/v2/", "", nil), http.StatusOK)
+	resp := lab.request(t, lab.operator, http.MethodPost, "/v2/app/blobs/uploads/", "", nil)
+	wantHTTP(t, resp, http.StatusForbidden)
+	if body, _ := io.ReadAll(resp.Body); !strings.Contains(string(body), "entitled certificate for deployment:create") {
+		t.Errorf("refusal body = %q, want the entitlement text", body)
+	}
+	wantHTTP(t, lab.request(t, lab.builder, http.MethodGet, "/v2/", "", nil), http.StatusOK)
 }

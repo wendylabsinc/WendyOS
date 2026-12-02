@@ -8,6 +8,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
+	"google.golang.org/grpc/status"
 )
 
 func operatorAuthorization(policy *operatorpermission.Policy, next http.Handler) http.Handler {
@@ -22,15 +23,21 @@ func operatorAuthorization(policy *operatorpermission.Policy, next http.Handler)
 			http.Error(w, "operator identity required", http.StatusForbidden)
 			return
 		}
-		permission := ""
+		read := r.Method == http.MethodGet || r.Method == http.MethodHead
+		// The API version check and readiness probe reveal nothing: identity only.
+		if read && (r.URL.Path == "/v2/" || r.URL.Path == "/readyz") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		permission := operatorpermission.Denied
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
-			permission = "device:read"
+			permission = operatorpermission.DeviceRead
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			permission = "deployment:create"
+			permission = operatorpermission.DeploymentCreate
 		}
 		if err := policy.Check(leaf, permission, "registry:"+r.Method); err != nil {
-			http.Error(w, "operator permission denied", http.StatusForbidden)
+			http.Error(w, status.Convert(err).Message(), http.StatusForbidden)
 			return
 		}
 		if policy.Enforce && leaf != nil {

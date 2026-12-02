@@ -13,6 +13,7 @@ import (
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const maxFrameSize = 65536
@@ -125,22 +126,38 @@ func writeErrFrameToConn(w io.Writer, logger *zap.Logger, msg string) {
 	}
 }
 
-// Keep BLE commands aligned with the RPC policy. Unknown oneofs deny by default.
+// blePermissions classifies every BluetoothCommand oneof like the RPC it
+// mirrors in the enrolled table; setup (enrollment) is denied on an enrolled
+// device. Unknown oneofs are denied; the coverage test requires an entry.
+var blePermissions = map[protoreflect.Name]string{
+	"wifi_list":            operatorpermission.DeviceRead,
+	"wifi_status":          operatorpermission.DeviceRead,
+	"wifi_known_list":      operatorpermission.DeviceRead,
+	"apps_list":            operatorpermission.DeviceRead,
+	"agent_version":        operatorpermission.DeviceRead,
+	"hardware_list":        operatorpermission.DeviceRead,
+	"bluetooth_list":       operatorpermission.DeviceRead,
+	"wifi_connect":         operatorpermission.DeviceNetwork,
+	"wifi_disconnect":      operatorpermission.DeviceNetwork,
+	"wifi_set_priority":    operatorpermission.DeviceNetwork,
+	"wifi_reorder":         operatorpermission.DeviceNetwork,
+	"wifi_forget":          operatorpermission.DeviceNetwork,
+	"bluetooth_connect":    operatorpermission.DeviceNetwork,
+	"bluetooth_disconnect": operatorpermission.DeviceNetwork,
+	"bluetooth_forget":     operatorpermission.DeviceNetwork,
+	"apps_stop":            operatorpermission.DeploymentControlContainer,
+	"apps_remove":          operatorpermission.DeploymentCreate,
+	"setup_status":         operatorpermission.Denied,
+	"setup_enroll":         operatorpermission.Denied,
+	"setup_hello":          operatorpermission.Denied,
+	"setup_sealed":         operatorpermission.Denied,
+}
+
 func bluetoothPermission(cmd *agentpb.BluetoothCommand) string {
-	switch cmd.Command.(type) {
-	case *agentpb.BluetoothCommand_WifiList, *agentpb.BluetoothCommand_WifiStatus,
-		*agentpb.BluetoothCommand_AppsList, *agentpb.BluetoothCommand_AgentVersion,
-		*agentpb.BluetoothCommand_HardwareList, *agentpb.BluetoothCommand_BluetoothList:
-		return "device:read"
-	case *agentpb.BluetoothCommand_WifiConnect, *agentpb.BluetoothCommand_WifiDisconnect,
-		*agentpb.BluetoothCommand_BluetoothConnect, *agentpb.BluetoothCommand_BluetoothDisconnect,
-		*agentpb.BluetoothCommand_BluetoothForget:
-		return "device:network"
-	case *agentpb.BluetoothCommand_AppsStop:
-		return "deployment:control-container"
-	case *agentpb.BluetoothCommand_AppsRemove:
-		return "deployment:create"
-	default:
-		return ""
+	m := cmd.ProtoReflect()
+	field := m.WhichOneof(m.Descriptor().Oneofs().ByName("command"))
+	if field == nil {
+		return operatorpermission.Denied
 	}
+	return blePermissions[field.Name()]
 }

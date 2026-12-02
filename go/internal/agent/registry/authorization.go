@@ -11,6 +11,7 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	"github.com/wendylabsinc/wendy/go/internal/agent/delivery"
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
+	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -28,7 +29,9 @@ func bodyAccounted(ctx context.Context) bool {
 	return accounted
 }
 
-func authorizationMiddleware(source delivery.Source, mode interceptor.OrgMode) func(http.Handler) http.Handler {
+// policy, when set, is the enrolled device's operator permission policy; it
+// applies to operator certificates only, never to the builder (asset) path.
+func authorizationMiddleware(source delivery.Source, mode interceptor.OrgMode, policy *operatorpermission.Policy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			snapshot, err := source()
@@ -66,6 +69,10 @@ func authorizationMiddleware(source delivery.Source, mode interceptor.OrgMode) f
 			if !found || identity.EntityType != certs.EntityAsset {
 				if err = interceptor.CheckOperatorCertificate(leaf, snapshot.Scope, mode); err != nil {
 					_ = ociregistry.WriteError(w, ociregistry.ErrDenied)
+					return
+				}
+				if policy != nil {
+					operatorAuthorization(policy, next).ServeHTTP(w, r)
 					return
 				}
 				next.ServeHTTP(w, r)

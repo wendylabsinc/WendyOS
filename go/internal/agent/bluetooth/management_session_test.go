@@ -195,3 +195,21 @@ func TestManagementStreamRequiresOperatorBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+// A new BluetoothCommand oneof fails this test until blePermissions
+// classifies it; the table names no oneof that does not exist.
+func TestEveryBluetoothCommandIsClassified(t *testing.T) {
+	oneof := (&agentpb.BluetoothCommand{}).ProtoReflect().Descriptor().Oneofs().ByName("command")
+	fields := oneof.Fields()
+	for i := 0; i < fields.Len(); i++ {
+		if _, ok := blePermissions[fields.Get(i).Name()]; !ok {
+			t.Errorf("BluetoothCommand.%s has no permission in blePermissions", fields.Get(i).Name())
+		}
+	}
+	if len(blePermissions) != fields.Len() {
+		t.Errorf("blePermissions has %d entries, the command oneof %d fields", len(blePermissions), fields.Len())
+	}
+	if bluetoothPermission(&agentpb.BluetoothCommand{}) != operatorpermission.Denied {
+		t.Error("an empty command is not denied")
+	}
+}

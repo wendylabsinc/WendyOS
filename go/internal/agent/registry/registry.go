@@ -125,14 +125,13 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	if config.source != nil {
 		backend = newAuthorizedRegistry(backend)
 	}
-	var ociHandler http.Handler = newOCIHandler(backend)
+	ociHandler := newOCIHandler(backend)
+	var policy *operatorpermission.Policy
 	if tlsConfig != nil && config.keys == nil {
-		policy, err := operatorpermission.FromTLS(tlsConfig, logger)
-		if err != nil {
+		if policy, err = operatorpermission.FromTLS(tlsConfig, logger); err != nil {
 			client.Close()
 			return nil, err
 		}
-		ociHandler = operatorAuthorization(policy, ociHandler)
 	}
 
 	mux := http.NewServeMux()
@@ -143,7 +142,7 @@ func Start(ctx context.Context, containerdAddr, listenAddr string, logger *zap.L
 	if config.keys != nil {
 		handler = trustedKeyMiddleware(config.keys)(handler)
 	} else if config.source != nil {
-		handler = authorizationMiddleware(config.source, config.mode)(handler)
+		handler = authorizationMiddleware(config.source, config.mode, policy)(handler)
 	}
 	handler = loggingMiddleware(logger)(securityHeadersMiddleware(handler))
 
