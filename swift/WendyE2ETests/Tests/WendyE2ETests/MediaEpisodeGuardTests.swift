@@ -31,6 +31,17 @@
             #expect(throws: POSIXError(.EPIPE)) { try writer.advance(2) }
         }
 
+        @Test func rejectsMalformedCLIObjects() throws {
+            for malformed in [
+                #"{"id":"episode",}"#, #"{"episodes":[],"in_progress":[],}"#,
+                #"{"items":["sample",]}"#,
+            ] {
+                #expect(throws: DecodingError.self) { try MediaJSON.parse(Data(malformed.utf8)) }
+            }
+            let valid = try MediaJSON.parse(Data(#"{"items":[",]"]}"#.utf8))
+            #expect(valid["items"] == .array([.string(",]")]))
+        }
+
         @Test func everyPredictionMustIncludeDetections() throws {
             #expect(throws: MediaEvidenceError.self) {
                 try MediaEpisodeFixture.detectionRows(.object([:]))

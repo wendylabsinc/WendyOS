@@ -121,6 +121,15 @@
         }
 
         func binding(_ cli: WendyE2ESession) async throws -> MediaJSON {
+            #if arch(arm64)
+                try mediaRequire(
+                    Self.text("/proc/sys/kernel/hostname") == "lima-e2e-coverage-runtime"
+                        && Self.text("/proc/sys/kernel/osrelease") == "6.8.0-151-generic",
+                    "Wrong reserved camera guest or kernel"
+                )
+            #else
+                throw MediaEvidenceError("Reserved virtual camera requires the arm64 guest")
+            #endif
             let env = ProcessInfo.processInfo.environment
             try mediaRequire(
                 cli.machine.isLocal && cli.machine.os == .linux
@@ -143,8 +152,6 @@
             for (file, digest) in [
                 "packet.sha256": "60fe71db8139016fe6eba1623d903ae5b41b81f4c30487ca4e597af51c7ce1c9",
                 "v4l2-feed.py": "df9dcceb32408b91e2c097a58b70ae2b0b807e6067eea60900c787dfb198a74c",
-                "observe-capture.py":
-                    "17eb96e1eeb163170e83acc6fbed9680bfd67543177554391137da334f026d88",
                 "pixels.py": "b0e96f5d25aa27841425d96325a528a448fc9e7313c003914d96d5996acd0782",
             ] { try await Self.pin(cli, packet.appendingPathComponent(file), digest) }
             let journal = packet.appendingPathComponent("camera-owner.json")
@@ -171,15 +178,18 @@
             owner["agent"] = .integer(Int64(pid))
             owner["agentBirth"] = .integer(try Self.identity(pid).birth)
             owner["nodeInode"] = .integer(Int64(node.st_ino))
+            _ = try Self.verifiedNode(owner: .object(owner))
             return .object(owner)
         }
 
-        func idle(_ cli: WendyE2ESession) async throws {
-            try await run(
-                cli,
-                "/usr/bin/python3",
-                ["-BI", Self.packet.appendingPathComponent("observe-capture.py").path, "idle"]
-            )
+        func idle() async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while true {
+                let found = try Self.holders()
+                if found.isEmpty { return }
+                try mediaRequire(ContinuousClock.now < deadline, "Camera still held by \(found)")
+                try await Task.sleep(for: .milliseconds(100))
+            }
         }
 
         func before(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
@@ -191,7 +201,7 @@
             guard mkdir(work.path, 0o700) == 0 else {
                 throw POSIXError(.init(rawValue: errno) ?? .EIO)
             }
-            try await idle(cli)
+            try await idle()
             let list = try await data(cli, ["episodes"])
             try mediaRequire(
                 list["episodes"] == .array([]) && list["in_progress"] == .array([]),

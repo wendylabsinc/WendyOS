@@ -36,7 +36,7 @@ struct `'wendy data campaign inference'` {
                     let peerRevision = try await fixture.deploy(cli, name: peer, peer: true)
                     let revision = try await fixture.deploy(cli, name: name, peer: false)
                     var worker = try await fixture.ready(cli, revision: revision, owner: owner)
-                    var producer = try await fixture.producer(cli, owner: owner)
+                    var producer = try fixture.producer(owner: owner)
                     var episodes: [MediaEpisodeFixture.TriggeredEpisode] = []
                     for appearance in 1...3 {
                         let negative = try await photos.show("negative")
@@ -77,7 +77,7 @@ struct `'wendy data campaign inference'` {
                                 && disarmed["inference_status"]["state"] == .string("disarmed")
                         )
                         try fixture.requireWorkerExited(worker, owner: owner)
-                        let surviving = try await fixture.producer(cli, owner: owner)
+                        let surviving = try fixture.producer(owner: owner)
                         try #require(surviving == producer)
                         try fixture.event([
                             "disarmedWorker": worker.receipt,
@@ -94,7 +94,7 @@ struct `'wendy data campaign inference'` {
                             cli,
                             ["campaign", "trigger", peer, "--reason", "peer-check"]
                         )
-                        let peerProducer = try await fixture.producer(cli, owner: owner)
+                        let peerProducer = try fixture.producer(owner: owner)
                         try #require(peerProducer == producer)
                         let peerID = try await fixture.awaitEpisode(
                             cli,
@@ -129,11 +129,11 @@ struct `'wendy data campaign inference'` {
                         worker = replacement
                         // Rearm establishes the producer for the next detector lifetime. Removing
                         // that detector must leave this producer serving the peer campaign.
-                        producer = try await fixture.producer(cli, owner: owner)
+                        producer = try fixture.producer(owner: owner)
                     }
                     try await fixture.removeCampaign(cli, name: name, revision: revision)
                     try fixture.requireWorkerExited(worker, owner: owner)
-                    let remainingProducer = try await fixture.producer(cli, owner: owner)
+                    let remainingProducer = try fixture.producer(owner: owner)
                     try #require(remainingProducer == producer)
                     _ = try await fixture.inspectCampaign(
                         cli,

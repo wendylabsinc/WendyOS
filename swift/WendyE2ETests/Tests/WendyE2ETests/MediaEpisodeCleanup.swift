@@ -22,6 +22,16 @@
         }
 
         func after(_ cli: WendyE2ESession) async throws {
+            // The body may have been cancelled after it acquired the recording. Keep the
+            // recorder's task-local context, but give teardown its own cancellation state.
+            let cleanup = Task { try await self.restoreOwnedResources(cli) }
+            do { try await cleanup.value } catch {
+                Issue.record("Owned camera cleanup failed: \(error)")
+                throw error
+            }
+        }
+
+        private func restoreOwnedResources(_ cli: WendyE2ESession) async throws {
             guard FileManager.default.fileExists(atPath: marker.path) else { return }
             let owner = try await owner(cli)
             do {
@@ -30,12 +40,12 @@
                     try mediaRequire(workers(owner: owner).isEmpty, "Detector survived teardown")
                 }
             } catch {
-                do { try await idle(cli) } catch {
+                do { try await idle() } catch {
                     Issue.record("Camera cleanup also failed: \(error)")
                 }
                 throw error
             }
-            try await idle(cli)
+            try await idle()
             let result: MediaJSON =
                 inference
                 ? owner : .object(["episodes": .array([]), "holders": .array([]), "owner": owner])

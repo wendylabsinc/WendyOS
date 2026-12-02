@@ -178,7 +178,10 @@ extension TelemetryEpisodeFixture {
     // and trailing commas, and typed decoding alone can skip malformed unknown fields.
     static func jsonObject(_ data: Data, in file: String) throws -> NSDictionary {
         let isUTF8 = !data.contains(0) && String(validating: data, as: UTF8.self) != nil
-        try #require(isUTF8, "Expected UTF-8 JSON in \(file)")
+        func invalid(_ reason: String) -> DecodingError {
+            .dataCorrupted(.init(codingPath: [], debugDescription: "\(file): \(reason)"))
+        }
+        guard isUTF8 else { throw invalid("Expected UTF-8 JSON") }
         var inString = false
         var escaped = false
         var previous: UInt8?
@@ -197,11 +200,14 @@ extension TelemetryEpisodeFixture {
             case 0x20, 0x09, 0x0A, 0x0D: continue
             case UInt8(ascii: "\""): inString = true
             case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                try #require(previous != UInt8(ascii: ","), "Trailing comma in \(file)")
+                guard previous != UInt8(ascii: ",") else { throw invalid("Trailing comma") }
             default: break
             }
             previous = byte
         }
-        return try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        guard let object = try JSONSerialization.jsonObject(with: data) as? NSDictionary else {
+            throw invalid("Expected a JSON object")
+        }
+        return object
     }
 }

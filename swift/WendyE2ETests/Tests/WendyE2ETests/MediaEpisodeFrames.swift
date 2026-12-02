@@ -18,16 +18,14 @@
             }
             return Data(Array(repeating: line, count: 240).flatMap { $0 })
         }
-        static func openCamera(owner: MediaJSON, output: Bool) throws -> Int32 {
+        static func verifiedNode(owner: MediaJSON) throws -> stat {
             let path = "/sys/class/video4linux/video63"
             let dev = try text(path + "/dev")
             let label = try owner["label"].text
             let live = try nodeStat()
-            let registered = try status("/sys/dev/char/" + dev)
             try mediaRequire(
-                registered.st_ino == status(path).st_ino
-                    && String(wendy_camera_minor(UInt64(live.st_rdev)))
-                        == dev.split(separator: ":").last.map(String.init)
+                String(wendy_camera_minor(UInt64(live.st_rdev)))
+                    == dev.split(separator: ":").last.map(String.init)
                     && wendy_camera_major(UInt64(live.st_rdev)) == 81,
                 "Device numbers differ from sysfs"
             )
@@ -40,6 +38,11 @@
                     && UInt64(live.st_ino) == UInt64(try owner["nodeInode"].int),
                 "Camera no longer matches its owner"
             )
+            return live
+        }
+        static func openCamera(owner: MediaJSON, output: Bool) throws -> Int32 {
+            let live = try verifiedNode(owner: owner)
+            let label = try owner["label"].text
             let fd = wendy_open_episode_camera(
                 label,
                 UInt64(live.st_ino),
@@ -133,6 +136,9 @@
                         "writerPID": writer?.pid as Any? ?? NSNull(),
                         "exit": r.status.exitCode as Any? ?? r.status.description,
                     ])
+                } catch is CancellationError {
+                    // The owned runner joins its supervisor before returning cancellation.
+                    try event(["writerCancelled": true])
                 } catch { Issue.record("Feeder termination: \(error)") }
                 throw error
             }

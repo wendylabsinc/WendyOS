@@ -54,7 +54,7 @@ struct `'wendy data record'` {
             try await scenario.run(authenticated: false) { cli, _ in
                 let owner = try await fixture.owner(cli)
                 let label = try owner["label"].text
-                try await fixture.idle(cli)
+                try await fixture.idle()
                 var captures: [(id: String, directory: URL, manifest: MediaJSON)] = []
                 try await fixture.withPhaseFeeder(cli, owner: owner) { writer in
                     try await fixture.onlyHolders([writer.identity])
@@ -118,7 +118,7 @@ struct `'wendy data record'` {
                                 && start["state"] == .string("recording"),
                             "Incorrect start receipt"
                         )
-                        let producer = try await fixture.producer(cli, owner: owner)
+                        let producer = try fixture.producer(owner: owner)
                         try await fixture.onlyHolders([writer.identity, producer])
                         try await Task.sleep(for: .seconds(2))
                         try await fixture.onlyHolders([writer.identity, producer])
@@ -137,7 +137,7 @@ struct `'wendy data record'` {
                         captures.append((id, dest, manifest))
                     }
                 }
-                try await fixture.idle(cli)
+                try await fixture.idle()
                 try #require(captures.count == 2 && captures[0].id != captures[1].id)
                 let first = try await fixture.verifyBars(
                     cli,

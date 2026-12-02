@@ -166,28 +166,64 @@
             throw MediaEvidenceError("Producer failed to release its capture descriptor")
         }
 
-        func producer(_ cli: WendyE2ESession, owner: MediaJSON) async throws -> ProcessIdentity {
-            // Use the reserved fixture's read-only native pipeline and descriptor observation.
-            let module = Self.packet.appendingPathComponent("observe-capture.py")
-            let result = try await run(
-                cli,
-                "/usr/bin/python3",
-                [
-                    "-BI", "-c",
-                    "import json,runpy,sys; print(json.dumps(runpy.run_path(sys.argv[1])['producer_identity'](int(sys.argv[2]))))",
-                    module.path, String(try owner["agent"].int),
-                ]
+        func producer(owner: MediaJSON) throws -> ProcessIdentity {
+            let agent = try Int32(owner["agent"].int)
+            let agentID = try Self.identity(agent)
+            try mediaRequire(
+                agentID.birth == owner["agentBirth"].int,
+                "Managed Agent changed before producer observation"
             )
-            let pair = try JSONDecoder().decode([String].self, from: Data(result.utf8))
-            try mediaRequire(pair.count == 2, "Invalid native producer identity")
-            return ProcessIdentity(
-                pid: try #require(Int32(pair[0])),
-                birth: try #require(Int64(pair[1]))
+            var children = Set<Int32>()
+            for thread in try Self.children("/proc/\(agent)/task") {
+                do {
+                    for pid in try Self.text(thread + "/children").split(
+                        whereSeparator: \.isWhitespace
+                    ) {
+                        children.insert(try #require(Int32(pid)))
+                    }
+                } catch  where Self.missing(error) {}
+            }
+            let device = try Self.nodeStat().st_rdev
+            var producers: [ProcessIdentity] = []
+            for pid in children {
+                do {
+                    let before = try Self.identity(pid)
+                    guard try Self.sameFile("/proc/\(pid)/exe", "/usr/bin/gst-launch-1.0") else {
+                        continue
+                    }
+                    let argv = Set(try Self.args("/proc/\(pid)/cmdline"))
+                    guard argv.contains("device=/dev/video63") else { continue }
+                    try mediaRequire(
+                        Set(["v4l2src", "tee", "openh264enc", "h264parse", "fd=3"]).isSubset(
+                            of: argv
+                        ),
+                        "Unexpected native capture pipeline"
+                    )
+                    let ownsCamera = try Self.children("/proc/\(pid)/fd").contains { fd in
+                        do {
+                            let s = try Self.status(fd)
+                            return s.st_mode & S_IFMT == S_IFCHR && s.st_rdev == device
+                        } catch  where Self.missing(error) { return false }
+                    }
+                    try mediaRequire(
+                        ownsCamera && Self.parent(pid) == agent && Self.identity(pid) == before,
+                        "Native producer lost its identity or capture descriptor"
+                    )
+                    producers.append(before)
+                } catch  where Self.missing(error) {}
+            }
+            try mediaRequire(
+                producers.count == 1 && Self.identity(agent) == agentID,
+                "Expected one native producer owned by this live Agent, found \(producers)"
             )
+            return producers[0]
         }
 
         func workers(owner: MediaJSON) throws -> [ProcessIdentity] {
-            let project = try MediaJSON.read(work.appendingPathComponent("project.json")).text
+            let project = try JSONDecoder().decode(
+                String.self,
+                from: Data(contentsOf: work.appendingPathComponent("project.json"))
+            )
             let agent = try Int32(owner["agent"].int)
             var workers: [ProcessIdentity] = []
             for pid in try FileManager.default.contentsOfDirectory(atPath: "/proc").compactMap(

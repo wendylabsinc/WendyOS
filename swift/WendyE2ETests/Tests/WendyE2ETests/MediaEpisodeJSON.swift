@@ -83,7 +83,8 @@
         var optionalRows: [Self] { get throws { try self == .null ? [] : rows } }
 
         static func parse(_ data: Data) throws -> Self {
-            try JSONDecoder().decode(Self.self, from: data)
+            _ = try TelemetryEpisodeFixture.jsonObject(data, in: "media episode JSON")
+            return try JSONDecoder().decode(Self.self, from: data)
         }
         static func read(_ file: URL) throws -> Self { try parse(Data(contentsOf: file)) }
         static func lines(_ file: URL) throws -> [Self] {
@@ -93,7 +94,6 @@
             )
             if lines.last?.isEmpty == true { lines.removeLast() }
             return try lines.map { line in
-                _ = try TelemetryEpisodeFixture.jsonObject(line, in: file.lastPathComponent)
                 return try parse(line)
             }
         }
