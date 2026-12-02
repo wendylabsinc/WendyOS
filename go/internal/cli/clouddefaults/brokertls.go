@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/legacycertproof"
@@ -128,7 +129,7 @@ func DialBroker(auth *config.AuthConfig, brokerURL string, extra ...grpc.DialOpt
 			Timeout:             KeepaliveACKTimeout,
 			PermitWithoutStream: true,
 		}),
-	}, extra...)
+	}, append(cloudrequest.CorrelationIDDialOptions(), extra...)...)
 
 	conn, err := grpc.NewClient(brokerURL, opts...)
 	if err != nil {

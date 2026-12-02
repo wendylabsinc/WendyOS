@@ -7,7 +7,8 @@
 // The envelope is the operator one (internal/cli/cloudrequest): a SignedRequest
 // whose signature is an ML-DSA-65 JWS over the JCS claims, naming the leaf by
 // x5c only. A device that still holds a P-256 key is refused, never signed
-// with ES256: it switches to ML-DSA-65 at its next certificate renewal.
+// with ES256: renewal keeps the key, so it switches to ML-DSA-65 only when
+// it is re-enrolled.
 package devicesign
 
 import (
@@ -57,7 +58,7 @@ func New(certPEM, keyPEM string) (*Signer, error) {
 	}
 	key, ok := pair.PrivateKey.(*mldsa.PrivateKey)
 	if !ok || key.PublicKey().Parameters() != mldsa.MLDSA65() {
-		return nil, fmt.Errorf("%w, but this device holds %T; it switches at its next certificate renewal", ErrNotMLDSA, pair.PrivateKey)
+		return nil, fmt.Errorf("%w, but this device holds %T; it switches when it is re-enrolled", ErrNotMLDSA, pair.PrivateKey)
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0]) // normalized by TLSKeyPair
 	if err != nil {

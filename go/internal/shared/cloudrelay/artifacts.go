@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
 	"google.golang.org/grpc"
 )
@@ -189,6 +190,10 @@ func (v *Verifier) fetchKeys(ctx context.Context) (map[string]jwk, error) {
 	if client == nil {
 		client = &http.Client{Transport: grantKeyTransport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
+	// The keys come from the Cloud issuer, so the fetch carries a correlation id.
+	correlated := *client
+	correlated.Transport = cloudrequest.CorrelationIDTransport(client.Transport)
+	client = &correlated
 	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimSuffix(v.Issuer, "/")+"/.well-known/wendy-cloud-grants/jwks.json", nil)
 	if err != nil {
 		return nil, err
@@ -199,7 +204,7 @@ func (v *Verifier) fetchKeys(ctx context.Context) (map[string]jwk, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("Cloud grant JWKS returned HTTP %d", resp.StatusCode)
+		return nil, cloudrequest.Correlate(resp, fmt.Errorf("Cloud grant JWKS returned HTTP %d", resp.StatusCode))
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024+1))
 	if err != nil || len(raw) > 128*1024 {

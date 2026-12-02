@@ -52,9 +52,15 @@ func buildOwnerKeysSeed(out io.Writer) ([]byte, error) {
 // partition, rather than leaving the device Open without saying so.
 func refuseClose(preOpts preEnrollOptions, installType string) error {
 	if len(preOpts.ownerKeys) > 0 {
-		return usageErrorf("--close is not supported for %s installs: they write no config partition; install without --close, then run 'wendy device access close'", installType)
+		return errCloseUnsupported(installType)
 	}
 	return nil
+}
+
+// errCloseUnsupported is refuseClose's error, for a caller that knows the
+// install type before the seed is built.
+func errCloseUnsupported(installType string) error {
+	return usageErrorf("--close is not supported for %s installs: they write no config partition; install without --close, then run 'wendy device access close'", installType)
 }
 
 // errCloseOnDrive refuses --close where this computer cannot watch the first
