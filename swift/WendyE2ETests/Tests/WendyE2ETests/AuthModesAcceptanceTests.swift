@@ -9,14 +9,6 @@ import WendyE2ETesting
     .enabled(if: authModesLocalTestsSupported, "Requires a local POSIX CLI and Go fixture runner")
 )
 struct `'Auth Modes isolated acceptance'` {
-    @Test
-    func `A01 accepts whole public output by file and stdin`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/commands",
-            ["TestAuthModesA01PublicOutput"]
-        )
-    }
-
     @Test(
         .timeLimit(.minutes(2)),
         .enabled(if: authModesUnprivilegedFileTestsSupported, "Root can read mode-000 files")

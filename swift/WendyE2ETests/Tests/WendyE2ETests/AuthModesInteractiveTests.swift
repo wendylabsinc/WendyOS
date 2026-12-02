@@ -115,6 +115,30 @@ struct AuthModesInteractiveTests {
                     let before = try Data(contentsOf: URL(fileURLWithPath: owner.identity.path))
                     try await agent.start()
                     try await owner.access(shape: "open")
+                    do {
+                        let refused = try await AuthModesTerminal.call(
+                            owner,
+                            arguments: ["device", "access", "close"],
+                            prompt: #"\[y/N\]|\(y/n\)"#,
+                            answer: [110, 13],
+                            device: true,
+                            timeoutSeconds: 8
+                        )
+                        let declined =
+                            refused.exit.isSuccess
+                            && refused.text.contains("Aborted; nothing was changed.")
+                            && !refused.text.contains("Closed. This computer's key")
+                        #expect(declined, "Terminal No must leave the owned Agent unchanged")
+                        #expect(
+                            !FileManager.default.fileExists(
+                                atPath: agent.config.appendingPathComponent("trusted-keys.json")
+                                    .path
+                            )
+                        )
+                        try await agent.requireRunning()
+                        try await owner.access(shape: "open")
+                        try AuthModesDirectCLI.requireUnchanged(before, at: owner.identity.path)
+                    }
                     let result = try await AuthModesTerminal.call(
                         owner,
                         arguments: ["device", "access", "close"],

@@ -323,4 +323,113 @@ struct AuthModesLocalRoleTests {
             }
         #endif
     }
+    /** Whole public output from the actual CLI is the teammate exchange input.
+     Both text/JSON file import and subsequent stdin import use legitimate keys;
+     removing and re-adding the same key proves the changed role on the real Agent. */
+    @Test(.timeLimit(.minutes(3)))
+    func `A01 accepts whole public output by file and stdin`() async throws {
+        #if os(Linux)
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let agent = try AuthModesOwnedAgent(cli: cli, artifacts: artifacts)
+                try await agent.withCleanup { agent in
+                    let owner = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "exchange-owner",
+                        address: agent.address
+                    )
+                    try await agent.start()
+                    _ = try await owner.success(["device", "access", "close", "--yes"])
+                    try await agent.restartAfterMutation()
+                    try await owner.access(shape: "closed", role: "owner")
+                    for json in [false, true] {
+                        let computer = try await AuthModesComputer.create(
+                            cli: cli,
+                            root: agent.root,
+                            name: json ? "json-computer" : "text-computer",
+                            address: agent.address
+                        )
+                        let privateBefore = try Data(
+                            contentsOf: URL(fileURLWithPath: computer.identity.path)
+                        )
+                        if json {
+                            try computer.identity.stdoutBytes.write(to: computer.publicExport)
+                        }
+                        let added = try await owner.success(
+                            [
+                                "device", "keys", "add", computer.publicExport.path,
+                                "--role", "operator", "--label", computer.name,
+                            ],
+                            json: false
+                        )
+                        #expect(
+                            added.stdout == "Trusted " + computer.identity.fingerprint
+                                + " as operator.\n"
+                        )
+                        let fileEntries = try await owner.keys().filter {
+                            $0.fingerprint == computer.identity.fingerprint
+                        }
+                        try #require(fileEntries.count == 1)
+                        let entry = fileEntries[0]
+                        #expect(
+                            entry.role == "operator" && entry.label == computer.name
+                                && entry.addedBy == owner.identity.fingerprint
+                        )
+                        try await computer.access(shape: "closed", role: "operator", display: true)
+                        let removed = try await owner.success(
+                            [
+                                "device", "keys", "remove", computer.identity.fingerprint, "--yes",
+                            ],
+                            json: false
+                        )
+                        #expect(
+                            removed.stdout.contains("Removed")
+                                && removed.stdout.contains(computer.identity.fingerprint)
+                        )
+                        try await agent.restartAfterMutation()
+                        #expect(
+                            try await !owner.keys().contains {
+                                $0.fingerprint == computer.identity.fingerprint
+                            }
+                        )
+                        let imported = try await owner.addFromStdinOutput(
+                            computer,
+                            role: "viewer",
+                            label: computer.name,
+                            json: false,
+                            timeoutSeconds: 10
+                        )
+                        #expect(
+                            String(decoding: imported, as: UTF8.self) == "Trusted "
+                                + computer.identity.fingerprint + " as viewer.\n"
+                        )
+                        try await computer.access(shape: "closed", role: "viewer", display: true)
+                        let listed = try await owner.keys().filter {
+                            $0.fingerprint == computer.identity.fingerprint
+                        }
+                        #expect(
+                            listed.count == 1 && listed[0].role == "viewer"
+                                && listed[0].label == computer.name
+                                && listed[0].addedBy == owner.identity.fingerprint
+                                && !(listed[0].thisComputer ?? false)
+                        )
+                        try AuthModesDirectCLI.requireUnchanged(
+                            privateBefore,
+                            at: computer.identity.path
+                        )
+                    }
+                    #expect(try await owner.keys().count == 3)
+                    try await owner.access(shape: "closed", role: "owner")
+                }
+            }
+        #endif
+    }
+
 }

@@ -152,7 +152,30 @@ struct AuthModesComputer: Sendable {
         let thisComputer: Bool?
     }
 
-    func addFromStdin(_ teammate: Self, role: String, label: String) async throws -> Key {
+    func addFromStdin(
+        _ teammate: Self,
+        role: String,
+        label: String,
+        timeoutSeconds: Int = 20
+    ) async throws -> Key {
+        let stdout = try await addFromStdinOutput(
+            teammate,
+            role: role,
+            label: label,
+            json: true,
+            timeoutSeconds: timeoutSeconds
+        )
+        _ = try AuthModesJSON.object(String(decoding: stdout, as: UTF8.self))
+        return try JSONDecoder().decode(Key.self, from: stdout)
+    }
+
+    func addFromStdinOutput(
+        _ teammate: Self,
+        role: String,
+        label: String,
+        json: Bool,
+        timeoutSeconds: Int = 20
+    ) async throws -> Data {
         let input = try Data(contentsOf: teammate.publicExport)
         try AuthModesDirectCLI.requirePublic(input, Data())
         let binary =
@@ -160,24 +183,26 @@ struct AuthModesComputer: Sendable {
         return try await cli.withProcess(
             executable: binary,
             arguments: [
-                "--json", "--device", address, "device", "keys", "add", "-", "--role", role,
+                "--json=" + String(json), "--device", address, "device", "keys", "add", "-",
+                "--role", role,
                 "--label", label,
             ],
             environment: AuthModesDirectCLI.privateEnvironment(cli, configDirectory: directory),
             mode: .pipes,
-            timeoutSeconds: 20,
+            timeoutSeconds: Double(timeoutSeconds),
             recording: .privateCommand
         ) { process in
-            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(timeoutSeconds))
             try await process.write(Array(input), deadline: deadline)
             try await process.closeStdin()
             let exit = try await process.wait(deadline: deadline)
             let stdout = Data(try await process.stdoutSnapshot())
             let stderr = Data(try await process.stderrSnapshot())
             try AuthModesDirectCLI.requirePublic(stdout, stderr)
+            guard !exit.timedOut else { throw AuthModesDirectCLI.ObservationError.timeout }
             let expectedResult = exit.isSuccess && stderr.isEmpty
             try #require(expectedResult, "Public-key stdin import must succeed without diagnostics")
-            return try JSONDecoder().decode(Key.self, from: stdout)
+            return stdout
         }
     }
 
