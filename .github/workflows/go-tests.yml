@@ -960,7 +960,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Install CLI native dependencies
-        run: brew install libusb pkg-config
+        # Install only what is missing: parallel runners on one Mac share Homebrew.
+        run: for f in libusb pkg-config; do brew list --versions "$f" >/dev/null || brew install "$f"; done
       - name: Test direct and nested USB disk discovery
         shell: bash
         run: |
@@ -1041,7 +1042,8 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Install native build dependencies
-        run: brew install xcodegen pkg-config libusb cmake ninja
+        # Install only what is missing: parallel runners on one Mac share Homebrew.
+        run: for f in xcodegen pkg-config libusb cmake ninja; do brew list --versions "$f" >/dev/null || brew install "$f"; done
       - name: Download Linux bundles built from this commit
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

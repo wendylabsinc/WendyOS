@@ -342,10 +342,9 @@ jobs:
 
   build-go-macos:
     name: ${{ matrix.artifact-name }}
-    # GitHub-hosted, not the shared wendy-mac pool: the build takes ~3 min and
-    # waited a median 10.5 min for a pool Mac. build-macos-release-cli.sh builds
-    # libusb from pinned source, so the runner's macOS does not leak into it.
-    runs-on: macos-26
+    runs-on:
+      group: wendy-mac
+      labels: [self-hosted, macOS, ARM64]
     env:
       # Keep release binaries compatible with the Homebrew tap's baseline.
       MACOSX_DEPLOYMENT_TARGET: '26.0'
@@ -368,6 +367,8 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+
+      - uses: ./.github/actions/setup-macos-ci
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
