@@ -1978,8 +1978,8 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Renew the device certificate before it expires, with a fresh ML-DSA-65
-	// key. The renewed identity loads through the restart an update uses,
+	// Renew the device certificate before it expires, for the key the device
+	// already holds. The renewed identity loads through the restart an update uses,
 	// which stops Wendy Net before the agent exits.
 	// ponytail: restart per renewal (once per lifetime/3); swap in place if
 	// restarts start to hurt.
