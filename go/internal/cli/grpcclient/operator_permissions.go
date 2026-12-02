@@ -12,6 +12,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/operatorpermission"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // RequestOperatorCertificate is installed once by the CLI composition root. It
@@ -42,7 +44,9 @@ func (d *operatorPermissionDialer) connection(ctx context.Context, base *grpc.Cl
 	}
 	if !d.checked {
 		version, err := agentpb.NewWendyAgentServiceClient(base).GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
-		if err != nil {
+		// A server without the agent service (a build worker's delivery
+		// endpoint) advertises no enforcement: keep the login connection.
+		if err != nil && status.Code(err) != codes.Unimplemented {
 			return nil, err
 		}
 		d.supported = slices.Contains(version.GetFeatureset(), "operator-permissions-v1")
