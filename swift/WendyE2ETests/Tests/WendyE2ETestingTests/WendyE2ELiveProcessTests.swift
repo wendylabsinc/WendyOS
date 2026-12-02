@@ -406,5 +406,64 @@
             } catch BodyFailure.expected {}
             absent(await identity.pid)
         }
+
+        @Test
+        func `closing stdin during a blocked write reports stdin closed without aborting`()
+            async throws
+        {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", "printf ready; sleep 20"],
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05
+            )
+            _ = try await until(child, contains: "ready")
+            let writing = Task {
+                try await child.write(
+                    [UInt8](repeating: 65, count: 1024 * 1024),
+                    deadline: .now.advanced(by: .seconds(2))
+                )
+            }
+            // Far more than pipe capacity is queued without a child reader.
+            try await Task.sleep(for: .milliseconds(50))
+            try await child.closeStdin()
+            do {
+                try await writing.value
+                Issue.record("Closed stdin accepted an entire blocked write")
+            } catch let error as WendyE2ELiveProcessError { #expect(error == .stdinClosed) }
+            try await child.cleanup()
+            absent(await child.pid)
+        }
+
+        @Test
+        func `cleanup during a blocked write never uses a closed handle`() async throws {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", "printf ready; sleep 20"],
+                timeoutSeconds: 5,
+                terminationGraceSeconds: 0.05
+            )
+            _ = try await until(child, contains: "ready")
+            let writing = Task {
+                try await child.write(
+                    [UInt8](repeating: 65, count: 1024 * 1024),
+                    deadline: .now.advanced(by: .seconds(2))
+                )
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            try await child.cleanup()
+            do {
+                try await writing.value
+                Issue.record("Reaped child accepted an entire blocked write")
+            } catch let error as WendyE2ELiveProcessError {
+                #expect(
+                    error == .stdinClosed || error == .alreadyExited
+                        || error == .systemCall(operation: "write", code: EPIPE)
+                )
+            }
+            absent(await child.pid)
+        }
     }
 #endif

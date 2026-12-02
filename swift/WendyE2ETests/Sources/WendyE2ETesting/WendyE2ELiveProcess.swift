@@ -99,12 +99,16 @@ import Subprocess
         }
 
         public func write(_ bytes: [UInt8], deadline: ContinuousClock.Instant) async throws {
-            guard let input else { throw WendyE2ELiveProcessError.stdinClosed }
+            guard input != nil else { throw WendyE2ELiveProcessError.stdinClosed }
             var offset = 0
             while offset < bytes.count {
                 try await checkCancellation()
                 try pump()
                 try checkFailure()
+                // Every suspension permits closeStdin or cleanup to close the
+                // handle. Borrow the current handle only for this synchronous
+                // write; neither a FileHandle nor its fd may span an await.
+                guard let input else { throw WendyE2ELiveProcessError.stdinClosed }
                 guard exitReceipt == nil else { throw WendyE2ELiveProcessError.alreadyExited }
                 guard .now < deadline else {
                     throw WendyE2ELiveProcessError.deadlineExceeded(operation: "write")
