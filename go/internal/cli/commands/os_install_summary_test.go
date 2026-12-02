@@ -208,9 +208,9 @@ func stubDiskPreEnroll(t *testing.T, events *[]string) {
 		t.Fatal(err)
 	}
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) {
+	promptInstallAccess = func(bool) (string, error) {
 		*events = append(*events, "pre-enroll?")
-		return true, nil
+		return accessCloud, nil
 	}
 	promptDeviceName = func(_, _ string, validate tui.ValidateFunc) (string, error) {
 		if validate("") == nil {
@@ -261,7 +261,7 @@ func TestConfirmDiskInstallAnswersReplaceTheSummary(t *testing.T) {
 	if want := []string{"pre-enroll?", "required name?", "erase?"}; !slices.Equal(events, want) {
 		t.Fatalf("events %v; want %v, with nothing minted", events, want)
 	}
-	answers := "? Wi-Fi: none\n? Pre-enroll with Wendy Cloud: yes\n? Device name: lab-box\n"
+	answers := "? Wi-Fi: none\n? Device access: Cloud Enrolled\n? Device name: lab-box\n"
 	if !strings.Contains(out, answers) || strings.Contains(out, "› First boot:") {
 		t.Fatalf("output %q; want the three answers together and no summary", out)
 	}
@@ -368,7 +368,7 @@ func TestSettleDiskInstallReservesTheNameOnlyAfterTheEraseConfirm(t *testing.T) 
 			if settled.name != "lab-box" || !bytes.Contains(settled.provisioningJSON, []byte("11111111-1111-4111-8111-111111111111")) || settled.storage == "" || settled.imgInfo == nil {
 				t.Fatalf("settled %+v", settled)
 			}
-			if !strings.Contains(out, "? Pre-enroll with Wendy Cloud: yes") {
+			if !strings.Contains(out, "? Device access: Cloud Enrolled") {
 				t.Fatalf("output %q: want the planned enrollment among the answers", out)
 			}
 		})
@@ -633,7 +633,7 @@ func stubRecoveryEnroll(t *testing.T, events *[]string, flash bool) {
 	t.Helper()
 	stubEnrollPrompts(t)
 	saveOneSession(t)
-	confirmPreEnroll = func() (bool, error) { return true, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 	promptDeviceName = func(string, string, tui.ValidateFunc) (string, error) { return "lab-box", nil }
 	preEnrollACMEFn = func(_ context.Context, _ *config.AuthConfig, name string) (*acmeEnrollmentBake, error) {
 		*events = append(*events, "reserve "+name)
@@ -654,7 +654,7 @@ func TestRecoveryDeclineReservesNothing(t *testing.T) {
 	stubRecoveryEnroll(t, &events, false)
 	setInteractive(t, true)
 	_, err := captureCommandStdout(t, func() error {
-		_, _, err := settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, false, "", preEnrollOptions{mode: preEnrollAuto}, false)
+		_, _, err := settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, false, "", &preEnrollOptions{mode: preEnrollAuto}, false)
 		return err
 	})
 	if !errors.Is(err, ErrUserCancelled) || !slices.Equal(events, []string{"flash?"}) {
@@ -670,7 +670,7 @@ func TestRecoveryReservesAfterConfirm(t *testing.T) {
 	var provJSON []byte
 	out, err := captureCommandStdout(t, func() error {
 		var err error
-		name, provJSON, err = settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, false, "", preEnrollOptions{mode: preEnrollAuto}, false)
+		name, provJSON, err = settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, false, "", &preEnrollOptions{mode: preEnrollAuto}, false)
 		return err
 	})
 	if err != nil || name != "lab-box" || len(provJSON) == 0 || !slices.Equal(events, []string{"flash?", "reserve lab-box"}) {
@@ -686,7 +686,7 @@ func TestRecoveryForceReservesWithoutPrompt(t *testing.T) {
 	stubRecoveryEnroll(t, &events, false)
 	setInteractive(t, false)
 	_, _, err := settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, false, "lab-box",
-		preEnrollOptions{mode: preEnrollForced, cloudGRPC: "prod.example.com:443"}, true)
+		&preEnrollOptions{mode: preEnrollForced, cloudGRPC: "prod.example.com:443"}, true)
 	if err != nil || !slices.Equal(events, []string{"reserve lab-box"}) {
 		t.Fatalf("err %v, events %v; want one reservation and no flash question", err, events)
 	}
@@ -707,7 +707,7 @@ func TestRecoveryAnswersReplaceTheSummary(t *testing.T) {
 	stubRecoveryEnroll(t, &events, true)
 	setInteractive(t, true)
 	out, err := captureCommandStdout(t, func() error {
-		_, _, err := settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, true, "", preEnrollOptions{mode: preEnrollAuto}, false)
+		_, _, err := settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, true, "", &preEnrollOptions{mode: preEnrollAuto}, false)
 		return err
 	})
 	if err != nil || !strings.Contains(out, "? Device name: lab-box") || strings.Contains(out, "› First boot:") ||
