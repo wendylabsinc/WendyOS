@@ -273,6 +273,30 @@ func radioPeerKey(p radioPeer, active map[string]*radioLink) string {
 	return ""
 }
 
+func waitForNANCluster(ctx context.Context, control radioCommander) (string, error) {
+	const clusterTimeout = 15 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, clusterTimeout)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		status, err := control.command("NAN_STATUS")
+		if err != nil {
+			return "", fmt.Errorf("read NAN status: %w", err)
+		}
+		// Older supplicants may omit cluster_id. A reported all-zero ID
+		// explicitly means the radio has not joined or started a cluster.
+		if fields(status)["cluster_id"] != "00:00:00:00:00:00" {
+			return status, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("waiting for NAN cluster: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 // runRadio runs all NDP responses on a persistent local control socket so it
 // meets the firmware deadline. Discovery claims remain untrusted until QUIC TLS.
 func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPeer, health <-chan radioHealth, selection *localmesh.PeerSelection, sessionRecovery *nanRecovery, logger *zap.Logger, status func(localmesh.CarrierStatus)) error {
@@ -283,9 +307,9 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 	defer control.close()
 	// The management interface can exist only in nl80211. The supplicant
 	// reports the address it uses for peer discovery in either case.
-	nanStatus, err := control.command("NAN_STATUS")
+	nanStatus, err := waitForNANCluster(ctx, control)
 	if err != nil {
-		return fmt.Errorf("read NAN status: %w", err)
+		return err
 	}
 	localNMI := strings.ToLower(fields(nanStatus)["nmi"])
 	if !validMAC(localNMI) {
