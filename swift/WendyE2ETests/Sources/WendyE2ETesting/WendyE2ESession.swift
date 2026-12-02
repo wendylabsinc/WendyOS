@@ -160,6 +160,42 @@ public actor WendyE2ESession {
         return try await body(execution.result)
     }
 
+    /// Prepare argv using the same sandbox setup as sh. No user argument is shell code.
+    func prepareOwnedCommand(
+        executable: String, arguments: [String], environment: [String: String]?,
+        recording: WendyProcessRecording
+    ) throws -> (argv: [String], command: String, prefix: [String]) {
+        guard machine.isLocal, machine.os != .windows else { throw WendyOwnedProcessError.unsupportedMachine }
+        guard !executable.isEmpty, !executable.hasPrefix("-"),
+              ([executable] + arguments).allSatisfy({ !$0.utf8.contains(0) }),
+              (environment ?? [:]).allSatisfy({ Self.isValidEnvironmentKey($0.key) && !$0.value.utf8.contains(0) })
+        else { throw WendyOwnedProcessError.invalidArguments }
+        var target = [executable] + arguments
+        if let environment {
+            target = ["/usr/bin/env", "-i"] + environment.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" } + target
+        }
+        let prefix = self.harnessPrefix(resetDirectories: self.resetDirectoriesForNextCommand())
+        let script = self.wrapped("exec \"$@\"", harnessPrefix: prefix)
+        let display = recording == .privateCommand ? "<private command>" : target.map(Self.shellQuote).joined(separator: " ")
+        return (["/bin/sh", "-c", script, "wendy-e2e"] + target, display, prefix)
+    }
+
+    func recordOwned(
+        _ result: WendyE2EShellResult, prefix: [String], recording: WendyProcessRecording,
+        environment: [String: String]?
+    ) {
+        let hidden = recording == .privateCommand
+        func safe(_ text: String) -> String {
+            hidden ? "<private>" : WendyE2ERecorder.redactedRecordingText(text, environment: environment ?? [:])
+        }
+        self.recorder?.record(
+            session: self, command: safe(result.command), processID: result.processID,
+            status: String(describing: result.status), duration: result.duration,
+            standardOutput: safe(result.stdout), standardError: safe(result.stderr),
+            harnessPrefix: hidden ? [] : prefix.map(safe), scriptShellName: "sh", omitDetails: hidden
+        )
+    }
+
     public func pty(_ command: String) async throws {
         try await self.pty(posix: command, power: command)
     }
