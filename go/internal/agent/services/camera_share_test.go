@@ -239,8 +239,42 @@ func (h *csHarness) holdCameraListings() (release func()) {
 	return sync.OnceFunc(func() { close(held) })
 }
 
+// csLive are the harnesses whose services still run. What a harness and its
+// helpers stub are package variables that its pump goroutines read with no
+// lock, so they are written only while no harness is live.
+var csLive struct {
+	mu        sync.Mutex
+	harnesses []*csHarness
+}
+
+// csQuiesce shuts down every live harness and waits for its pumps. A new
+// harness calls it before it writes its stubs, so a test has one live harness
+// at a time and making another ends the one before, as an agent restart does;
+// a helper that puts a stub back calls it first with csRestoreStubs.
+func csQuiesce() {
+	csLive.mu.Lock()
+	live := csLive.harnesses
+	csLive.harnesses = nil
+	csLive.mu.Unlock()
+	for _, h := range live {
+		h.s.Shutdown()
+	}
+}
+
+// csRestoreStubs registers restore to run at the end of the test, once no
+// harness is live. A cleanup registered after a harness runs before the
+// harness's own, which is while its pumps still read the stubs.
+func csRestoreStubs(t *testing.T, restore func()) {
+	t.Helper()
+	t.Cleanup(func() {
+		csQuiesce()
+		restore()
+	})
+}
+
 func newCSHarness(t *testing.T, cams ...csCamera) *csHarness {
 	t.Helper()
+	csQuiesce()
 	sizes := brioSizes()
 	sizes[v4l2PixFmtH264] = sizes[v4l2PixFmtYUYV]
 	s := shareTestService(t, []uint32{v4l2PixFmtYUYV, v4l2PixFmtMJPEG}, sizes, []uint32{30})
@@ -428,7 +462,10 @@ func newCSHarness(t *testing.T, cams ...csCamera) *csHarness {
 		}
 		return out
 	}
-	t.Cleanup(s.Shutdown)
+	csLive.mu.Lock()
+	csLive.harnesses = append(csLive.harnesses, h)
+	csLive.mu.Unlock()
+	t.Cleanup(csQuiesce)
 	return h
 }
 

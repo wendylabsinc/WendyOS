@@ -382,7 +382,7 @@ func TestCameraSize_TheSizeAScaledShareIsCapturedAtIsNotASizeItsAppStates(t *tes
 func szCameraLists(t *testing.T, modes ...[2]uint32) {
 	t.Helper()
 	prevRaw, prevBest, prevMJPEG, prevCapture := enumerateRawFrameSizes, bestDefaultFrameSizeForDevice, deviceSupportsMJPEGSize, captureSizeFor
-	t.Cleanup(func() {
+	csRestoreStubs(t, func() {
 		enumerateRawFrameSizes, bestDefaultFrameSizeForDevice, deviceSupportsMJPEGSize, captureSizeFor = prevRaw, prevBest, prevMJPEG, prevCapture
 	})
 	usual := modes[0]
