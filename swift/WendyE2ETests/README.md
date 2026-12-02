@@ -176,8 +176,8 @@ python -m pip download --only-binary=:all: --require-hashes \
 The builder also needs the digest-pinned image in `Support/RobotCompanion/Dockerfile`.
 Port 8091 must be free. The before hook stages the shipped RobotCompanion under a
 unique app ID alongside a separate HTTP peer. One stdio session follows the app's
-tool catalog through deployment, disconnect, reconnect and removal. A direct SDK
-client reads its display message while disconnected, and the peer's HTTP response
+tool catalog through deployment, disconnect, reconnect and removal. A direct MCP HTTP
+request reads its display message while disconnected, and the peer's HTTP response
 identifies its process throughout. The recorder keeps the protocol and independent
 observations in `app-tools.jsonl`. Run the case from `swift/`.
 
