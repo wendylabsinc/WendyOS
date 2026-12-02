@@ -136,11 +136,18 @@ struct AuthModesLiveFixture: Sendable, Decodable {
         try await expect(cli, role: computer, contains: "Your role: " + role, "device access")
     }
 
-    func waitForApps(_ cli: WendyE2ESession, role: String, allowed: Bool) async throws {
-        let observer = AuthModesFixture.root + "/.github/ci-tests/auth-modes/readiness.py"
-        let expected = allowed ? "allowed" : "denied"
-        try await cli.sh(
-            "python3 \(AuthModesFixture.quote(observer)) --device \(AuthModesFixture.quote(device)) --config \(AuthModesFixture.quote(config(role))) --expect \(expected)"
+    func waitForApps(
+        _ cli: WendyE2ESession,
+        role: String,
+        allowed: Bool,
+        verifyTarget: @Sendable () async throws -> Void = {}
+    ) async throws {
+        try await AuthModesReadiness.wait(
+            cli,
+            device: device,
+            configuration: URL(fileURLWithPath: config(role)),
+            allowed: allowed,
+            verifyTarget: verifyTarget
         )
     }
 

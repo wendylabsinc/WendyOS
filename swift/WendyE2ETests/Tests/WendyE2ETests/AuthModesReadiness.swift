@@ -1,7 +1,7 @@
 import Foundation
 import WendyE2ETesting
 
-/// Classification only. The caller owns the bounded, read-only command and its
+/// Bounded, read-only readiness and classification. The caller owns the target's
 /// process lifetime; an authorization result never becomes a transport retry.
 enum AuthModesReadiness {
     struct Diagnostic: Decodable, Sendable {
@@ -83,13 +83,57 @@ enum AuthModesReadiness {
         allowed: Bool,
         verifyTarget: @Sendable () async throws -> Void
     ) async throws {
+        try await observe(allowed: allowed, verifyTarget: verifyTarget) {
+            try await computer.run(["device", "apps", "list"], timeoutSeconds: 10)
+        }
+    }
+
+    /// Native entry for the live caller. env applies the same two
+    /// overrides as the original Python child while preserving the session HOME,
+    /// PATH and native-counter environment; no credential/config copy is made.
+    static func wait(
+        _ cli: WendyE2ESession,
+        device: String,
+        configuration: URL,
+        allowed: Bool,
+        verifyTarget: @Sendable () async throws -> Void
+    ) async throws {
+        let binary =
+            (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin") + "/wendy"
+        try await observe(allowed: allowed, verifyTarget: verifyTarget) {
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: [
+                    "WENDY_CONFIG_DIR=" + configuration.path, "WENDY_RUN_NO_CLOUD_FALLBACK=1",
+                    binary, "--json", "--device", device, "device", "apps", "list",
+                ],
+                timeoutSeconds: 10,
+                recording: .privateCommand
+            )
+            let stdout = Data(result.stdout.utf8)
+            let stderr = Data(result.stderr.utf8)
+            try AuthModesDirectCLI.requirePublic(stdout, stderr)
+            guard !result.timedOut else { throw AuthModesDirectCLI.ObservationError.timeout }
+            return AuthModesDirectCLI.Output(
+                result: result,
+                stdoutBytes: stdout,
+                stderrBytes: stderr
+            )
+        }
+    }
+
+    private static func observe(
+        allowed: Bool,
+        verifyTarget: @Sendable () async throws -> Void,
+        read: @Sendable () async throws -> AuthModesDirectCLI.Output
+    ) async throws {
         let clock = ContinuousClock()
         let start = clock.now
         var barrier = Barrier(allowed: allowed)
         var attempts = 0
         while start.duration(to: clock.now) < .seconds(40) {
             try await verifyTarget()
-            let result = try await computer.run(["device", "apps", "list"], timeoutSeconds: 10)
+            let result = try await read()
             guard let code = result.result.status.exitCode else { throw Failure.unexpectedRefusal }
             let decision = try classify(
                 exit: code,

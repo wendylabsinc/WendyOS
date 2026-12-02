@@ -476,11 +476,16 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
           "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesReadinessTests.swift",
+          "name": "A18 A19 native read readiness preserves the selected caller environment"
         }
       ],
       "implementedIsolatedAgentAssertions": [
         "production Agent restarts into keyless on; all four trusted roles persist and an untrusted CLI reports no role through public GetAccess",
-        "normal CLI fresh no-role keyless caller deploys a distinct stopped app through plain-HTTP registry; owned-backend export verifies exact image marker; control image and trusted keys remain unchanged"
+        "normal CLI fresh no-role keyless caller deploys a distinct stopped app through plain-HTTP registry; owned-backend export verifies exact image marker; control image and trusted keys remain unchanged",
+        "native live-fixture waitForApps entry on a private production Agent and empty target store: keyless on permits valid empty inventory, off returns exact key refusal, two expected reads after six seconds, hard ten-second commands and forty-second barrier; original session environment and local identity/trusted roles preserved; no board or app lifecycle proof"
       ]
     },
     {
@@ -516,11 +521,16 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
           "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesReadinessTests.swift",
+          "name": "A18 A19 native read readiness preserves the selected caller environment"
         }
       ],
       "implementedIsolatedAgentAssertions": [
         "production Agent restarts into keyless off; all four trusted roles persist and the untrusted CLI is refused",
-        "owner removes the keyless app and switches keyless off through a real Agent restart; fresh keyless caller is refused while the owner remains usable; Open is restored"
+        "owner removes the keyless app and switches keyless off through a real Agent restart; fresh keyless caller is refused while the owner remains usable; Open is restored",
+        "native live-fixture waitForApps entry on a private production Agent and empty target store: keyless on permits valid empty inventory, off returns exact key refusal, two expected reads after six seconds, hard ten-second commands and forty-second barrier; original session environment and local identity/trusted roles preserved; no board or app lifecycle proof"
       ]
     },
     {
