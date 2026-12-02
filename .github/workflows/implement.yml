@@ -9,7 +9,7 @@ name: AI Implement Issue
 # PAT (WENDY_AI_IMPLEMENT_TOKEN, fallback WENDY_TEMPLATE_SYNC_TOKEN): fine-grained
 #   PAT scoped to 'contents:write' and 'pull-requests:write' on this repository.
 #   Org policy blocks GITHUB_TOKEN from creating PRs, so the PAT handles both push
-#   and PR creation. Rotation: 90 days (automated reminder via pat-rotation-reminder.yml).
+#   and PR creation. Rotation: 90 days.
 #   MITIGATION: Server-side branch ruleset restricts PAT to refs/heads/ai/**
 #   branches only — PAT cannot push to main, develop, or any other branch.
 #   Runtime check verifies this ruleset is active before every push attempt.

@@ -53,7 +53,7 @@ type thorDevice struct {
 // the device, then run download → stage-1 RCM boot → stage-2 partition flash as a
 // BuildKit-style step list. Stage-2 is the shared Go engine (flashengine) on all
 // platforms.
-func installThor(ctx context.Context, version string, nightly, force bool, wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, prNumber int, agent *localInstallAgent) error {
+func installThor(ctx context.Context, version string, nightly, force bool, wifi wifiCLIOptions, deviceName string, preOpts *preEnrollOptions, prNumber int, agent *localInstallAgent) error {
 	if err := agent.checkArchitecture("arm64"); err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func installThor(ctx context.Context, version string, nightly, force bool, wifi 
 	// failure never surprises the user mid-flash (WDY-1843). On a successful sudo
 	// re-exec this replaces the process and does not return. Windows elevates
 	// only the driver helper via UAC if either USB stage needs a binding repair.
-	if err := ensureThorRootAccess(); err != nil {
+	if err := ensureThorRootAccess(preOpts.mode == preEnrollAuto); err != nil {
 		return err
 	}
 
@@ -115,26 +115,21 @@ func installThor(ctx context.Context, version string, nightly, force bool, wifi 
 	// bad flag or failed enrollment aborts before anything is written. Written
 	// to the config image in stepProvision, then flashed like a disk install's
 	// config partition.
+	fmt.Println() // the first-boot questions start a new stage
+	wifiAsked := wifiWillBeAsked(wifi)
 	creds, err := resolveFirstBootWiFi(wifi)
 	if err != nil {
 		return err
 	}
-	name, err := resolveDeviceName(deviceName)
-	if err != nil {
-		return err
-	}
-	provJSON, err := resolveProvisioningJSON(ctx, preOpts, &name)
+	name, provJSON, err := settleRecoveryFirstBoot(ctx, recoveryFlashConfirm{
+		target:   dev.Label,
+		warning:  []string{tui.WarningMessage(thorEraseWarning)},
+		question: fmt.Sprintf("Flash %s?", dev.Label),
+	}, creds, wifiAsked, deviceName, preOpts, force)
 	if err != nil {
 		return err
 	}
 	enrolled := provJSON != nil
-	if err := confirmRecoveryFlash(recoveryFlashConfirm{
-		target:   dev.Label,
-		warning:  []string{tui.WarningMessage(thorEraseWarning)},
-		question: fmt.Sprintf("Flash %s?", dev.Label),
-	}, name, creds, enrolled, force); err != nil {
-		return err
-	}
 
 	// flashCtx aborts in-flight step work (the stage-2 engine) when the user
 	// confirms a ctrl+c cancel in the steps UI.
@@ -182,7 +177,7 @@ func installThor(ctx context.Context, version string, nightly, force bool, wifi 
 			if err != nil {
 				return false, err
 			}
-			return false, injectConfigPartition(runConfigImage, creds, name, provJSON, out, detail, agentSeed{local: agent, nightly: nightly, arch: "arm64"})
+			return false, injectConfigPartition(runConfigImage, creds, name, provJSON, out, detail, agentSeed{local: agent, nightly: nightly, arch: "arm64", ownerKeys: preOpts.ownerKeys})
 		}},
 		{id: stepStage1, label: "Stage 1  RCM boot", run: func(out io.Writer, _ func(string)) (bool, error) {
 			return false, thorStageOne(fp, dev, out)

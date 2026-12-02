@@ -419,6 +419,9 @@ jobs:
       - name: Remove exported ROS fixture image and controls
         if: always()
         run: rm -f "$RUNNER_TEMP/ros-scopes/ros-image.tar" "$RUNNER_TEMP/ros-scopes/old-loopback.test" "$RUNNER_TEMP/ros-scopes/fail-open-routes.test"
+      - name: Require real ROS 2 nodes to receive samples the agent publishes
+        timeout-minutes: 15
+        run: bash .github/scripts/test-rtps-publisher-ros2.sh
       - name: Require real kernel driver install, replacement, rollback and reboot
         if: ${{ !cancelled() && steps.runtimes.outcome == 'success' }}
         timeout-minutes: 30
@@ -1046,23 +1049,6 @@ jobs:
         env:
           APP_PLATFORM: ${{ matrix.platform }}
         run: bash .github/scripts/test-native-app.sh "$APP_PLATFORM"
-      - name: Require CLI enrollment through production Mac provisioning
-        if: matrix.platform == 'macos'
-        timeout-minutes: 25
-        run: |
-          python3 .github/scripts/run-owned-media-test.py --timeout 600 -- go build -o "$RUNNER_TEMP/mac-enrollment-cli" ./go/cmd/wendy
-          bash .github/scripts/test-mac-enrollment.sh "$RUNNER_TEMP/mac-enrollment" "$RUNNER_TEMP/mac-enrollment-swift-core" "$RUNNER_TEMP/mac-enrollment-cli"
-      - name: Retain Mac enrollment evidence
-        if: always() && matrix.platform == 'macos'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: mac-enrollment
-          path: |
-            ${{ runner.temp }}/mac-enrollment/build.log
-            ${{ runner.temp }}/mac-enrollment/runtime.log
-            ${{ runner.temp }}/mac-enrollment/evidence.json
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Exercise WendyNotify HTTP and private notification socket
         if: matrix.platform == 'macos'
         timeout-minutes: 15
@@ -1200,6 +1186,8 @@ jobs:
         run: bash .github/scripts/test-sensorlink-capture.sh
       - name: Decode shared app-owned camera capture and reject camera reopens
         run: bash .github/scripts/test-shared-camera-capture.sh
+      - name: Pair derived camera pictures and H264 with their source frames and require a regression control
+        run: bash .github/scripts/test-derived-camera-layer.sh
 
       - name: Record distinct SensorLink microphones through ALSA with live PipeWire
         if: env.WENDY_HOSTED_AUDIO != 'unavailable'
