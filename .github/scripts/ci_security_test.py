@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise workflow trust boundaries and reject unsafe artifact identifiers."""
 from pathlib import Path
+import json
 import os
 import re
 import subprocess
@@ -154,12 +155,12 @@ class WorkflowSecurityTests(unittest.TestCase):
     def test_security_failure_cannot_pass_go_aggregate(self):
         aggregate = job('go-tests.yml', 'test')
         self.assertIn('workflow-security', aggregate)
-        commands = re.search(r'(?m)^        run: \|\n((?:          .*\n)+)', aggregate)[1]
-        commands = '\n'.join(line[10:] for line in commands.splitlines())
-        names = re.findall(r'^          (\w+_RESULT):', aggregate, re.M)
+        self.assertIn('RESULTS: ${{ toJSON(needs.*.result) }}', aggregate)
+        command = re.search(r'(?m)^        run: (.+)$', aggregate)[1]
         for outcome in ['success', 'failure', 'cancelled', 'skipped']:
-            env = {**os.environ, **{name: 'success' for name in names}, 'WORKFLOW_SECURITY_RESULT': outcome}
-            result = subprocess.run(['bash', '-e', '-c', commands], env=env)
+            # The real toJSON output is pretty-printed; the command must not care.
+            env = {**os.environ, 'RESULTS': json.dumps(['success', outcome, 'success'], indent=2)}
+            result = subprocess.run(['bash', '-e', '-c', command], env=env, stdout=subprocess.DEVNULL)
             self.assertEqual(result.returncode == 0, outcome == 'success')
 
 
