@@ -144,6 +144,51 @@
             }
         }
 
+        /// One readiness acknowledgement proves only the first buffer was written. On a
+        /// reused node, wait for the qualified writer to refill the whole ring after S_FMT.
+        /// Its only writes between readiness and a phase change are complete YUYV frames.
+        func awaitFreshInput(from writer: ProcessIdentity) async throws {
+            let frameBytes = 153600
+            let count = try #require(
+                Int(try Self.text("/sys/module/v4l2loopback/parameters/max_buffers"))
+            )
+            try mediaRequire((1...32).contains(count), "Unexpected virtual camera buffer count")
+            func counters() throws -> (bytes: Int, calls: Int) {
+                try mediaRequire(
+                    Self.identity(writer.pid) == writer,
+                    "Phase writer identity changed"
+                )
+                var values: [String: Int] = [:]
+                for line in try Self.text("/proc/\(writer.pid)/io").split(separator: "\n") {
+                    let fields = line.split(whereSeparator: \.isWhitespace)
+                    if fields.count == 2 { values[String(fields[0])] = Int(fields[1]) }
+                }
+                return (try #require(values["wchar:"]), try #require(values["syscw:"]))
+            }
+            let start = try counters()
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                try await Task.sleep(for: .milliseconds(50))
+                let now = try counters()
+                let calls = now.calls - start.calls
+                let bytes = now.bytes - start.bytes
+                if calls > count && bytes / frameBytes == calls && bytes % frameBytes == 0 {
+                    try mediaRequire(
+                        Self.identity(writer.pid) == writer,
+                        "Phase writer changed during refill"
+                    )
+                    try event([
+                        "inputBufferCapacity": count, "freshFrameWrites": calls,
+                        "freshFrameBytes": bytes, "writer": writer.receipt,
+                    ])
+                    return
+                }
+            } while ContinuousClock.now < deadline
+            throw MediaEvidenceError(
+                "No complete fresh phase-zero input across the camera buffer ring"
+            )
+        }
+
         func observeRaw(
             _ cli: WendyE2ESession,
             owner: MediaJSON,

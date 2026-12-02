@@ -84,6 +84,7 @@ struct `'wendy data record'` {
                         ),
                         "Expected the native GStreamer capture path"
                     )
+                    try await fixture.awaitFreshInput(from: writer.identity)
                     for phase in 0...3 {
                         if phase > 0 {
                             try writer.advance(phase)
