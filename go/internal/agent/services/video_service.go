@@ -2538,9 +2538,9 @@ func (s *VideoService) runProducer(ctx context.Context, h *deviceHub, path strin
 }
 
 // captureSource captures the camera a hub key names, in its turn (holdCamera),
-// until ctx ends or the capture fails: a network camera's stream, a SensorLink
-// camera's feed, or a node, by the native sources in order
-// (nativeCaptureSources) and by GStreamer when none delivers. The device is
+// until ctx ends or the capture fails: a network camera's stream, or a local
+// camera, by the native sources in order (nativeCaptureSources) and by
+// GStreamer when none delivers. The device is
 // released when it returns. A hub that ends before its turn captures nothing.
 func (s *VideoService) captureSource(ctx context.Context, h *deviceHub, path string, req *agentpb.StreamVideoRequest) error {
 	release, held := s.holdCamera(ctx, path, &h.cameraWait)
@@ -2564,13 +2564,6 @@ func (s *VideoService) captureSource(ctx context.Context, h *deviceHub, path str
 	}
 	if strings.HasPrefix(path, producedHubKeyPrefix) {
 		return s.captureProducedSource(ctx, h, path)
-	}
-	if s.sensorFrames != nil && isSensorLinkCameraPath(path) {
-		err := s.streamSensorLinkCamera(ctx, broadcast, path, req, h)
-		if !errors.Is(err, errSensorFeedNotJPEG) {
-			return err
-		}
-		s.logger.Info("SensorLink camera sends H.264, reading its node", zap.String("device", path))
 	}
 	return s.captureNode(ctx, broadcast, path, req, h)
 }

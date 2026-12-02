@@ -68,7 +68,7 @@ type hubJoin func(kind frameKind) (*deviceHub, int, chan *videoFrame, error)
 // cameras runProducer and captureNode never give to those sources, whose
 // producer alone answers.
 func (s *VideoService) ownFramesForecast(hubKey string, req *agentpb.StreamVideoRequest) (own ownFrames, declined string, native, asked bool) {
-	if !strings.HasPrefix(hubKey, "/dev/video") || (s.sensorFrames != nil && isSensorLinkCameraPath(hubKey)) {
+	if !strings.HasPrefix(hubKey, "/dev/video") {
 		return ownFrames{}, "", false, false
 	}
 	if s.classifyTransport != nil {
@@ -85,8 +85,8 @@ func (s *VideoService) ownFramesForecast(hubKey string, req *agentpb.StreamVideo
 type videoForecast struct {
 	// softwareEncoder names the software element that encodes the video. It is
 	// "" for a camera whose video needs no encoder here, for one whose capture
-	// is known only once it runs (a SensorLink camera, a native source that
-	// cannot describe its frames), and for an encoder not known to be software.
+	// is known only once it runs (a native source that cannot describe its
+	// frames), and for an encoder not known to be software.
 	softwareEncoder string
 	// ownFrames says the capture also hands on the camera's own frames: a
 	// native source derives the video from them, and every other local camera
@@ -113,8 +113,8 @@ func (s *VideoService) forecastVideoOf(src videoSource) videoForecast {
 	if s.classifyTransport != nil {
 		transport, _ = s.classifyTransport(filepath.Base(src.key))
 	}
-	// A feed of JPEG frames and Argus are launched once, at the default preset.
-	unshaped := s.sensorFrames != nil && isSensorLinkCameraPath(src.key)
+	// Argus is launched once, at the default preset.
+	var unshaped bool
 	var forecast videoForecast
 	var encoder string
 	own, declined, native, asked := s.ownFramesForecast(src.key, &agentpb.StreamVideoRequest{})
@@ -132,10 +132,10 @@ func (s *VideoService) forecastVideoOf(src videoSource) videoForecast {
 			return videoForecast{}
 		}
 		encoder = chosen.element
-		if chosen.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 && !unshaped {
+		if chosen.codec == agentpb.VideoCodec_VIDEO_CODEC_H264 {
 			forecast.softwareEncoder = softwareEncoderAmong(encoder)
 		}
-		unshaped = unshaped || useArgusSource(transport, s.hostIsJetson(), available)
+		unshaped = useArgusSource(transport, s.hostIsJetson(), available)
 	}
 	switch {
 	case encoder == "":

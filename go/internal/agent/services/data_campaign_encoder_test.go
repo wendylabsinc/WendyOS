@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ipcam"
+	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -599,29 +601,89 @@ func TestCampaignDeploy_APresetThatWillNotBeAppliedIsWarnedOfAndNotStoredWithThe
 }
 
 // What cannot be listed among a device's cameras by path alone: a network
-// camera sends its own H.264, and a SensorLink camera's JPEG frames are
-// encoded by a pipeline that is not run in the shape its subscribers need.
+// camera sends its own H.264.
 func TestForecastVideoOf_SaysWhyAPresetIsNotAppliedToCamerasThatAreNotLocalWebcams(t *testing.T) {
 	h := encoderCameras(t, softwareEncoderElements...)
-	h.s.sensorFrames = &SensorFrameFeed{}
-	sensorLink := fmt.Sprintf("/dev/video%d", ipcam.MCUBandStart)
 	for name, tc := range map[string]struct {
 		src  videoSource
 		want string
 	}{
-		"a network camera":    {videoSource{kind: sourceIP, key: "ip:200"}, "the camera produces H.264 itself, so nothing is encoded"},
-		"a SensorLink camera": {videoSource{kind: sourceV4L2, key: sensorLink, path: sensorLink}, "this camera's pipeline always runs its encoder at the default preset, ultrafast"},
-		"a ROS 2 camera":      {videoSource{kind: sourceROS2, key: "ros2:300"}, ""},
-		"a webcam":            {videoSource{kind: sourceV4L2, key: "/dev/video4", path: "/dev/video4"}, ""},
+		"a network camera": {videoSource{kind: sourceIP, key: "ip:200"}, "the camera produces H.264 itself, so nothing is encoded"},
+		"a ROS 2 camera":   {videoSource{kind: sourceROS2, key: "ros2:300"}, ""},
+		"a webcam":         {videoSource{kind: sourceV4L2, key: "/dev/video4", path: "/dev/video4"}, ""},
 	} {
 		if got := h.s.forecastVideoOf(tc.src).presetNotApplied; got != tc.want {
 			t.Errorf("%s: presetNotApplied = %q, want %q", name, got, tc.want)
 		}
 	}
+}
+
+// A camera paired over SensorLink sends whole JPEG frames, and what a
+// recording of it is told is what a recording of a JPEG webcam is told: by
+// the same code, from what its capture source states.
+func TestSensorLinkCamera_IsForecastAndStoredLikeAJPEGWebcam(t *testing.T) {
 	stubV4L2NodeUsable(t, true)
+	h := encoderCameras(t, softwareEncoderElements...)
+	feed := NewSensorFrameFeed()
+	h.s.sensorFrames = feed
+	sensorLink := fmt.Sprintf("/dev/video%d", ipcam.MCUBandStart)
+	src := videoSource{kind: sourceV4L2, key: sensorLink, path: sensorLink}
+	webcam := videoSource{kind: sourceV4L2, key: "/dev/video4", path: "/dev/video4"}
+	atDefaults := &agentpb.StreamVideoRequest{}
+	refused := func(key string) error {
+		_, _, _, err := h.s.refusingOwnFramesKnownAbsent(key, atDefaults, func(frameKind) (*deviceHub, int, chan *videoFrame, error) {
+			return nil, 0, nil, nil
+		})(nativeFrames)
+		return err
+	}
+
+	// Before its board has sent a frame nothing is known of it, and nothing
+	// is refused or promised.
+	if got := h.s.forecastVideoOf(src); got != (videoForecast{}) {
+		t.Errorf("before a frame: forecast = %+v, want none", got)
+	}
+	if err := refused(sensorLink); err != nil {
+		t.Errorf("before a frame: a join for its own frames is turned away: %v", err)
+	}
+
+	frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+	frame.FrameRate = 15
+	feed.publish(sensorLink, frame)
+	own, declined, native, asked := h.s.ownFramesForecast(sensorLink, atDefaults)
+	if want := (ownFrames{codec: videoCodecMJPEG, width: 64, height: 48, framerate: 15}); !asked || !native || declined != "" || own != want {
+		t.Fatalf("own frames forecast = %+v (declined %q, native %v, asked %v), want %+v from its capture source", own, declined, native, asked, want)
+	}
+	if got, want := h.s.forecastVideoOf(src), h.s.forecastVideoOf(webcam); got != want || !got.ownFrames || got.softwareEncoder != "x264enc" || got.presetNotApplied != "" {
+		t.Errorf("forecast = %+v, want a JPEG webcam's %+v: its own frames, and video x264enc makes at the preset stated", got, want)
+	}
+	// store: frames and store: both subscribe to the camera's own frames.
+	if err := refused(sensorLink); err != nil {
+		t.Errorf("a join for its own frames is turned away: %v", err)
+	}
+	if h.s.ownFramesAreKnownToBeVideo(sensorLink, atDefaults) {
+		t.Error("its own frames are taken for video, so a snapshot of it would be refused")
+	}
+	h.putCameraAt(fmt.Sprintf("video%d", ipcam.MCUBandStart), csCamera{name: "bench:cam", formats: []uint32{v4l2PixFmtMJPEG}})
+	for _, store := range []string{"frames", "both", "video"} {
+		capture := []string{"store: " + store}
+		if store != "frames" {
+			capture = append(capture, "preset: medium")
+		}
+		got := deployWarningsOf(t, h, recording(cameraSource(sensorLink, capture...)))
+		want := deployWarningsOf(t, h, recording(cameraSource("/dev/video4", capture...)))
+		for i := range want {
+			want[i] = strings.ReplaceAll(want[i], "/dev/video4", sensorLink)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("store: %s: warnings = %q, want a JPEG webcam's %q", store, got, want)
+		}
+		if store != "frames" && len(got) == 0 {
+			t.Errorf("store: %s: no warning that its video is encoded in software", store)
+		}
+	}
+
 	hcCanDecode(h.s, "jpegdec", "nvv4l2h264enc")
-	if got, want := h.s.forecastVideoOf(videoSource{kind: sourceV4L2, key: sensorLink, path: sensorLink}).presetNotApplied,
-		"this device encodes with nvv4l2h264enc, which takes no preset"; got != want {
-		t.Errorf("a SensorLink camera on a device with a hardware encoder: presetNotApplied = %q, want %q", got, want)
+	if got, want := h.s.forecastVideoOf(src).presetNotApplied, "this device encodes with nvv4l2h264enc, which takes no preset"; got != want {
+		t.Errorf("on a device with a hardware encoder: presetNotApplied = %q, want %q", got, want)
 	}
 }
