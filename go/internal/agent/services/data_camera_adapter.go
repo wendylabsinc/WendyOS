@@ -1052,7 +1052,13 @@ func (c *cameraCapture) computeCanonicalTime(frame *videoFrame) (canonical, unce
 		mapError := (c.lastMapping.OffsetUpperNanos - c.lastMapping.OffsetLowerNanos + 1) / 2
 		// A wildly implausible driver timestamp is preserved but not promoted to
 		// canonical time. Receipt order remains valid.
-		if absCapture(mapped-receipt) <= int64(5*time.Second) {
+		plausible := absCapture(mapped-receipt) <= int64(5*time.Second)
+		if frame.nativeClock == producedFrameClock {
+			// A link holds a frame for as long as it takes, so a maker's time
+			// has no bound before the receipt; it cannot lie after it.
+			plausible = mapped-receipt <= mapError
+		}
+		if plausible {
 			canonical = mapped
 			uncertainty = mapError
 			mappingID = fmt.Sprintf("monotonic-boottime-%d", c.mappingNumber)

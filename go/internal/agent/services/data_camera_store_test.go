@@ -679,6 +679,41 @@ func TestBothRecordsOfOneSampleShareOneCaptureTimeAcrossAMappingRefresh(t *testi
 	}
 }
 
+// A frame its maker placed says when it was taken however long a link then
+// held it. A kernel's stamp that far from the receipt is a driver's mistake.
+func TestCanonicalTimeOfAPlacedFrameIsItsOwnHoweverLongItWaited(t *testing.T) {
+	const received = 20 * time.Second
+	for name, tc := range map[string]struct {
+		clock       string
+		takenBefore time.Duration
+		keepsItsOwn bool
+	}{
+		"placed 7s before its receipt":         {producedFrameClock, 7 * time.Second, true},
+		"placed after its receipt":             {producedFrameClock, -time.Millisecond, false},
+		"kernel-stamped 7s before its receipt": {kernelClock, 7 * time.Second, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newStoreTestCapture(t, &fakeReceipt{}, nil)
+			frame := jpegAt(1, received, testJPEG(1, 20))
+			frame.nativeClock = tc.clock
+			frame.nativeNs = int64(received - tc.takenBefore - scriptedBootMinusMonotonic)
+
+			canonical, _, mappingID, receipt, err := c.computeCanonicalTime(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantMapping := int64(received), "receipt-bracket-v1"
+			if tc.keepsItsOwn {
+				want, wantMapping = int64(received-tc.takenBefore), "monotonic-boottime-1"
+			}
+			if canonical != want || mappingID != wantMapping || receipt != int64(received) {
+				t.Fatalf("canonical time %s under %s (receipt %s), want %s under %s",
+					time.Duration(canonical), mappingID, time.Duration(receipt), time.Duration(want), wantMapping)
+			}
+		})
+	}
+}
+
 const gstreamerHasNoWholeFrames = "the camera is read through GStreamer, which delivers no whole frames"
 
 func TestFramesRefusedAtJoinRecordsVideoAndSaysWhy(t *testing.T) {
