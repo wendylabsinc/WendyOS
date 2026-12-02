@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct DeviceWiFiNetwork: Identifiable {
+struct DeviceWiFiNetwork: Identifiable, Sendable {
     let ssid: String
     let security: Int32
     let signal: Int?
@@ -441,6 +441,9 @@ struct WiFiJoinSheet: View {
     var skip: (() -> Void)? = nil
     var requestedNetwork: ((String) -> Void)? = nil
     let joined: () -> Void
+    var joinRequest: ((String, String, Int32, Bool) async throws -> Void)? = nil
+    var sessionIsCurrent: (() -> Bool)? = nil
+    private var currentSession: Bool { sessionIsCurrent?() ?? settingsSessionIsCurrent(model, session: session) }
     @Environment(\.dismiss) private var dismiss
     @State private var ssid = ""
     @State private var password = ""
@@ -468,7 +471,7 @@ struct WiFiJoinSheet: View {
                 Text("Join Wi-Fi").font(.headline)
                 Spacer()
                 Button("Join") { confirmingJoin = true }.keyboardShortcut(.defaultAction)
-                    .disabled(validation != nil || !settingsSessionIsCurrent(model, session: session))
+                    .disabled(validation != nil || !currentSession)
             }.padding().disabled(saving)
             Form {
                 if let explanation { Text(explanation).foregroundStyle(.secondary) }
@@ -519,12 +522,16 @@ struct WiFiJoinSheet: View {
         #endif
     }
     private func join() async {
-        guard !saving, !Task.isCancelled, validation == nil, settingsSessionIsCurrent(model, session: session) else { return }
+        guard !saving, !Task.isCancelled, validation == nil, currentSession else { return }
         saving = true; error = nil; defer { saving = false }
         do {
-            try await GoClient.shared.joinWiFi(session: session, ssid: ssid, password: password, security: security, hidden: hidden)
+            if let joinRequest {
+                try await joinRequest(ssid, password, security, hidden)
+            } else {
+                try await GoClient.shared.joinWiFi(session: session, ssid: ssid, password: password, security: security, hidden: hidden)
+            }
             password = ""
-            guard !Task.isCancelled, settingsSessionIsCurrent(model, session: session) else { return }
+            guard !Task.isCancelled, currentSession else { return }
             requestedNetwork?(ssid)
             joined(); dismiss()
         } catch {
