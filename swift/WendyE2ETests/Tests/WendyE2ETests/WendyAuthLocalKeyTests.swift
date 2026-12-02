@@ -7,7 +7,7 @@ struct `'wendy auth local-key show'` {
     /** A01. Fresh signed-out CLI processes keep one public identity per config.
      Private bytes are compared only in memory; failures never render those bytes.
      Cloud sign-in preservation is recorded separately in the live lifecycle. */
-    @Test
+    @Test(.timeLimit(.minutes(2)))
     func `A01 keeps one local key independently of Cloud sign-in`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
             // perRun can share HOME with other suites. Only this unique private
@@ -52,14 +52,21 @@ struct `'wendy auth local-key show'` {
                     Issue.record(error, "Could not remove the public DER fixture")
                 }
             }
-            let digest = try await cli.sh(
-                "openssl dgst -sha256 \(AuthModesFixture.quote(publicDER.path))"
-            ) { result in
-                try result.requireSuccess()
-                try #require(result.stderr.isEmpty)
-                return try #require(result.stdout.split(whereSeparator: \.isWhitespace).last)
-                    .lowercased()
-            }
+            let digestResult = try await cli.run(
+                executable: "/usr/bin/openssl",
+                arguments: ["dgst", "-sha256", publicDER.path],
+                timeoutSeconds: 20,
+                recording: .privateCommand
+            )
+            try AuthModesDirectCLI.requirePublic(
+                Data(digestResult.stdout.utf8),
+                Data(digestResult.stderr.utf8)
+            )
+            try digestResult.requireSuccess()
+            try #require(!digestResult.timedOut && digestResult.stderr.isEmpty)
+            let digest = try #require(
+                digestResult.stdout.split(whereSeparator: \.isWhitespace).last
+            ).lowercased()
             try #require(digest.count == 64 && digest.allSatisfy(\.isHexDigit))
             #expect(first.fingerprint == "sha256:" + digest)
 

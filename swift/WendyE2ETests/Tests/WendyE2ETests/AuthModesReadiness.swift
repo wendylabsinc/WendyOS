@@ -1,4 +1,5 @@
 import Foundation
+import WendyE2ETesting
 
 /// Classification only. The caller owns the bounded, read-only command and its
 /// process lifetime; an authorization result never becomes a transport retry.
@@ -13,6 +14,7 @@ enum AuthModesReadiness {
         case missingDiagnostic
         case invalidInventory
         case unexpectedRefusal
+        case deadline
     }
 
     enum Decision: String, Sendable {
@@ -103,6 +105,39 @@ enum AuthModesReadiness {
         if !allowed && isExpectedKeyRefusal(error) { return .denied }
         if isTransientTransport(error) { return .transportRetry }
         throw Failure.unexpectedRefusal
+    }
+
+    /// Repeats only the public read. Each command retains the original hard
+    /// ten-second watchdog; the overall forty-second barrier is not mutation retry.
+    static func wait(
+        for computer: AuthModesComputer,
+        allowed: Bool,
+        verifyTarget: @Sendable () async throws -> Void
+    ) async throws {
+        let clock = ContinuousClock()
+        let start = clock.now
+        var barrier = Barrier(allowed: allowed)
+        var attempts = 0
+        while start.duration(to: clock.now) < .seconds(40) {
+            try await verifyTarget()
+            let result = try await computer.run(["device", "apps", "list"], timeoutSeconds: 10)
+            guard let code = result.result.status.exitCode else { throw Failure.unexpectedRefusal }
+            let decision = try classify(
+                exit: code,
+                stdout: result.stdout,
+                stderr: result.stderr,
+                allowed: allowed
+            )
+            try await verifyTarget()
+            attempts += 1
+            let elapsed = start.duration(to: clock.now)
+            print(
+                "Auth app read: decision=\(decision.rawValue), attempt=\(attempts), elapsed=\(elapsed)"
+            )
+            if barrier.observe(decision, elapsed: elapsed) { return }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        throw Failure.deadline
     }
 
     /// Two expected observations after the restart's six-second grace period.

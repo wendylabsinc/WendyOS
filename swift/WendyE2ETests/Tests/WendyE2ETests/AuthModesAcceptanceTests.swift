@@ -17,12 +17,57 @@ struct `'Auth Modes isolated acceptance'` {
         )
     }
 
-    @Test(.enabled(if: authModesUnprivilegedFileTestsSupported, "Root can read mode-000 files"))
+    @Test(
+        .timeLimit(.minutes(2)),
+        .enabled(if: authModesUnprivilegedFileTestsSupported, "Root can read mode-000 files")
+    )
     func `A01 preserves an unreadable local identity`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/commands",
-            ["TestAuthModesA01UnreadableIdentity"]
-        )
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let root = try AuthModesInstallerFixture.privateRoot()
+            defer { AuthModesInstallerFixture.remove(root) }
+            let config = root.appendingPathComponent("computer")
+            let identity = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let key = URL(fileURLWithPath: identity.path)
+            let before = try Data(contentsOf: key)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: key.path)
+            defer {
+                do {
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o600],
+                        ofItemAtPath: key.path
+                    )
+                } catch {
+                    Issue.record(error, "Unreadable identity permissions could not be restored")
+                }
+            }
+            // Preserve the original public text command, including after recovery.
+            let unreadable = try await AuthModesDirectCLI.run(
+                cli,
+                ["--json=false", "auth", "local-key", "show"],
+                configDirectory: config
+            )
+            let expectedRefusal =
+                unreadable.result.status.isFailure
+                && (unreadable.stdout + unreadable.stderr).lowercased().contains("permission")
+            #expect(expectedRefusal, "Unreadable identity must refuse without replacement")
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: key.path
+            )
+            try AuthModesDirectCLI.requireUnchanged(before, at: key.path)
+            let recovered = try await AuthModesDirectCLI.run(
+                cli,
+                ["--json=false", "auth", "local-key", "show"],
+                configDirectory: config
+            )
+            try recovered.result.requireSuccess()
+            #expect(recovered.stderr.isEmpty && recovered.stdout.contains(identity.fingerprint))
+            let restored = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let sameJSON = restored.fullJSON == identity.fullJSON
+            let sameBytes = restored.stdoutBytes == identity.stdoutBytes
+            #expect(sameJSON && sameBytes)
+            #expect(try AuthModesDirectCLI.mode(restored) == 0o600)
+        }
     }
 
     @Test
@@ -230,70 +275,161 @@ struct `'Auth Modes isolated acceptance'` {
         )
     }
 
-    @Test
-    func `A28 refuses close on desktop routes before image lookup`() async throws {
-        let artifacts = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
-            .testDirectoryPath
+    @Test(.timeLimit(.minutes(2)))
+    func `A28 public CLI refuses incompatible installation arguments before discovery`()
+        async throws
+    {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            let script = AuthModesFixture.root + "/.github/ci-tests/auth-modes/agent_journey.py"
-            try await cli.sh(
-                "python3 \(AuthModesFixture.quote(script)) --desktop-close-validation --artifacts \(AuthModesFixture.quote(artifacts)) --cli \"$(command -v wendy)\""
-            ) { result in
-                let records = try AuthModesKnownIssues.records(
-                    commandSucceeded: result.status.isSuccess,
-                    stdout: result.stdout,
-                    stderr: result.stderr
+            let root = try AuthModesInstallerFixture.privateRoot()
+            defer { AuthModesInstallerFixture.remove(root) }
+            let config = root.appendingPathComponent("computer")
+            let identity = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let before = try Data(contentsOf: URL(fileURLWithPath: identity.path))
+            let image = root.appendingPathComponent("absent.img")
+            let drive = root.appendingPathComponent("absent-drive")
+            for (arguments, diagnostic) in [
+                (["install", "--close"], "--device-name"),
+                (
+                    ["install", "--close", "--pre-enroll", "--device-name", "auth-modes-inert"],
+                    "--pre-enroll"
+                ),
+                (["install", "--close", image.path, drive.path], "cannot be combined"),
+            ] {
+                let result = try await AuthModesDirectCLI.run(
+                    cli,
+                    ["--json=false"] + arguments,
+                    configDirectory: config
                 )
-                let (routes, fingerprint) = try AuthModesKnownIssues.desktopResults(records)
-                try AuthModesKnownIssues.desktopClose(routes, fingerprint: fingerprint)
+                let refused =
+                    result.result.status.isFailure
+                    && (result.stdout + result.stderr).contains(diagnostic)
+                #expect(refused, "Incompatible flags must produce the existing early refusal")
+                #expect(!result.stdout.contains("Fetching available devices"))
+                try AuthModesDirectCLI.requireUnchanged(before, at: identity.path)
+                #expect(
+                    !FileManager.default.fileExists(atPath: image.path)
+                        && !FileManager.default.fileExists(atPath: drive.path)
+                )
             }
         }
     }
 
-    /** The installer announces this computer's existing owner key before an
-     unsupported storage choice is refused, without fetching a model or selecting a disk. */
-    @Test
-    func `A28 keeps the announced owner through a non-flash installer refusal`() async throws {
-        let artifacts = try WendyE2ERecorder(
-            filePath: #filePath,
-            function: #function,
-            line: #line
-        ).testDirectoryPath
+    @Test(.timeLimit(.minutes(2)))
+    func `A28 refuses close on desktop routes before image lookup`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            let script = AuthModesFixture.root + "/.github/ci-tests/auth-modes/agent_journey.py"
-            try await cli.sh(
-                "python3 \(AuthModesFixture.quote(script)) --installer-validation --artifacts \(AuthModesFixture.quote(artifacts)) --cli \"$(command -v wendy)\""
-            ) { result in
-                let records = try AuthModesKnownIssues.records(
-                    commandSucceeded: result.status.isSuccess,
-                    stdout: result.stdout,
-                    stderr: result.stderr
+            let root = try AuthModesInstallerFixture.privateRoot()
+            defer { AuthModesInstallerFixture.remove(root) }
+            let config = root.appendingPathComponent("computer")
+            let identity = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let before = try Data(contentsOf: URL(fileURLWithPath: identity.path))
+            var routes: [AuthModesKnownIssues.DesktopResult] = []
+            for model in ["linux-desktop", "headless-mac"] {
+                let result = try await AuthModesDirectCLI.run(
+                    cli,
+                    [
+                        "--json=false", "install", "--close", "--device-name", "auth-modes-inert",
+                        "--no-wifi", "--device-type", model,
+                    ],
+                    configDirectory: config
                 )
-                struct Plan: Decodable {
-                    let device_type: String
-                    let method: String
-                    let command: [String]?
-                    let artifact_url: String?
-                    let erase_scope: String
-                    let requirements: [String]
-                }
-                let previews = records.filter { $0.command?.prefix(2) == ["install", "plan"] }
-                try #require(previews.count == 2)
-                for (record, model) in zip(previews, ["linux-desktop", "unitree-g1"]) {
-                    try #require(record.exit == 0 && record.stderr == "")
-                    #expect(record.command == ["install", "plan", "--device-type", model])
-                    let plan = try JSONDecoder().decode(
-                        Plan.self,
-                        from: Data(#require(record.stdout).utf8)
+                try AuthModesDirectCLI.requireUnchanged(before, at: identity.path)
+                routes.append(
+                    .init(
+                        model: model,
+                        exit: try #require(result.result.status.exitCode),
+                        stdout: result.stdout,
+                        stderr: result.stderr
                     )
-                    #expect(plan.device_type == model)
-                    #expect(plan.method == "agent")
-                    #expect(plan.command?.isEmpty != false)
-                    #expect(plan.artifact_url?.isEmpty != false)
-                    #expect(plan.erase_scope.contains("No OS image write"))
-                    #expect(!plan.requirements.isEmpty)
-                }
+                )
             }
+            try AuthModesKnownIssues.desktopClose(routes, fingerprint: identity.fingerprint)
+        }
+    }
+
+    /** Ordinary CLI refusals and previews. No disk is selected or written. */
+    @Test(.timeLimit(.minutes(3)))
+    func `A28 keeps the announced owner through a non-flash installer refusal`() async throws {
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let root = try AuthModesInstallerFixture.privateRoot()
+            defer { AuthModesInstallerFixture.remove(root) }
+            let config = root.appendingPathComponent("computer")
+            let identity = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            let before = try Data(contentsOf: URL(fileURLWithPath: identity.path))
+            let refused = try await AuthModesDirectCLI.run(
+                cli,
+                [
+                    "--json=false", "install", "--close", "--device-name", "auth-modes-inert",
+                    "--no-wifi", "--storage", "unsupported-storage",
+                ],
+                configDirectory: config
+            )
+            #expect(refused.result.status.isFailure)
+            #expect(refused.stderr.contains("invalid --storage \"unsupported-storage\""))
+            #expect(
+                refused.stdout.contains(
+                    "The device will start Closed; its owner is this computer's local key "
+                        + identity.fingerprint + "."
+                )
+            )
+            try AuthModesDirectCLI.requireUnchanged(before, at: identity.path)
+            #expect(try AuthModesDirectCLI.mode(identity) == 0o600)
+            let again = try await AuthModesDirectCLI.identity(cli, configDirectory: config)
+            #expect(again.fingerprint == identity.fingerprint)
+            struct Plan: Decodable {
+                let device_type: String
+                let method: String
+                let command: [String]?
+                let artifact_url: String?
+                let erase_scope: String
+                let requirements: [String]
+            }
+            for model in ["linux-desktop", "unitree-g1"] {
+                let result = try await AuthModesDirectCLI.run(
+                    cli,
+                    ["--json", "install", "plan", "--device-type", model],
+                    configDirectory: config
+                )
+                try result.result.requireSuccess()
+                try #require(result.stderr.isEmpty)
+                let plan = try JSONDecoder().decode(Plan.self, from: result.stdoutBytes)
+                #expect(plan.device_type == model && plan.method == "agent")
+                #expect(plan.command?.isEmpty != false && plan.artifact_url?.isEmpty != false)
+                #expect(
+                    plan.erase_scope.contains("No OS image write") && !plan.requirements.isEmpty
+                )
+            }
+            if ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG"]
+                == "true"
+            {
+                let destination = root.appendingPathComponent("absent-pi-target")
+                try #require(!FileManager.default.fileExists(atPath: destination.path))
+                defer {
+                    #expect(!FileManager.default.fileExists(atPath: destination.path))
+                    do { try AuthModesDirectCLI.requireUnchanged(before, at: identity.path) } catch
+                    { Issue.record(error, "Pi refusal must retain the owner identity") }
+                }
+                let pi = try await AuthModesDirectCLI.run(
+                    cli,
+                    [
+                        "--json=false", "install", "--close", "--device-type", "raspberry-pi-5",
+                        "--device-name", "auth-modes-pi-refusal", "--no-wifi", "--drive",
+                        destination.path,
+                    ],
+                    configDirectory: config
+                )
+                #expect(pi.result.status.isFailure)
+                #expect(pi.stderr.contains("--close is not supported when writing a drive"))
+                #expect(pi.stdout.contains(identity.fingerprint))
+            }
+            let keyless = try await AuthModesDirectCLI.run(
+                cli,
+                ["--json", "device", "access", "keyless", "perhaps"],
+                configDirectory: config
+            )
+            #expect(keyless.result.status.isFailure)
+            #expect(
+                WendyE2EShellResult.readableErrorText(keyless.stderr).contains("want on or off")
+            )
         }
     }
 

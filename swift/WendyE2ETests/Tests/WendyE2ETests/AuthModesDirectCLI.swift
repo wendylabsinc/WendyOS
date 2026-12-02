@@ -19,6 +19,7 @@ enum AuthModesDirectCLI {
     enum ObservationError: Error {
         case privateOutput
         case changedIdentity
+        case timeout
     }
 
     struct Output: Sendable {
@@ -29,53 +30,43 @@ enum AuthModesDirectCLI {
         var stderr: String { String(decoding: stderrBytes, as: UTF8.self) }
     }
 
-    // Only the pre-existing unbounded local-key spec uses this capture. The
-    // watchdog-bearing Python/Go launches remain there until the harness has a
-    // supported per-command deadline. This does not implement a process runner.
+    /// Auth commands always keep streams private at the runner boundary. Only
+    /// sanitized bytes reach scenario assertions, even after timeout or failure.
     static func run(
         _ cli: WendyE2ESession,
         _ arguments: [String],
-        configDirectory: URL
+        configDirectory: URL,
+        timeoutSeconds: Int = 20
     ) async throws -> Output {
         try #require(cli.machine.isLocal && WendyE2EEnvironment.isolation != .none)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "auth-modes-private-output-" + UUID().uuidString
+        let binary =
+            (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin") + "/wendy"
+        let environment = privateEnvironment(cli, configDirectory: configDirectory)
+        let result = try await cli.run(
+            executable: binary,
+            arguments: arguments,
+            environment: environment,
+            timeoutSeconds: timeoutSeconds,
+            recording: .privateCommand
         )
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: false,
-            attributes: [.posixPermissions: 0o700]
-        )
-        defer {
-            do { try FileManager.default.removeItem(at: directory) } catch {
-                Issue.record(error, "Could not remove private CLI capture")
-            }
-        }
-        let stdout = directory.appendingPathComponent("stdout")
-        let stderr = directory.appendingPathComponent("stderr")
-        for file in [stdout, stderr] {
-            try Data().write(to: file)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: file.path
-            )
-        }
-        let prefix = "env WENDY_CONFIG_DIR=" + AuthModesFixture.quote(configDirectory.path) + " "
-        // cli.sh records before calling its body. Redirect BOTH streams before
-        // that boundary, including failed commands. No raw file is an artifact.
-        let result = try await cli.sh(
-            prefix + "wendy " + arguments.map(AuthModesFixture.quote).joined(separator: " ")
-                + " > " + AuthModesFixture.quote(stdout.path)
-                + " 2> " + AuthModesFixture.quote(stderr.path)
-        ) { $0 }
-        let out = try Data(contentsOf: stdout)
-        let err = try Data(contentsOf: stderr)
+        let out = Data(result.stdout.utf8)
+        let err = Data(result.stderr.utf8)
         try requirePublic(out, err)
-        return Output(
-            result: result,
-            stdoutBytes: out,
-            stderrBytes: err
-        )
+        guard !result.timedOut else { throw ObservationError.timeout }
+        return Output(result: result, stdoutBytes: out, stderrBytes: err)
+    }
+
+    static func privateEnvironment(_ cli: WendyE2ESession, configDirectory: URL) -> [String: String]
+    {
+        var environment = [
+            "HOME": configDirectory.path,
+            "WENDY_CONFIG_DIR": configDirectory.path,
+            "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
+            "WENDY_ANALYTICS": "false",
+            "WENDY_RUN_NO_CLOUD_FALLBACK": "1",
+        ]
+        if let native = cli.env["GOCOVERDIR"] { environment["GOCOVERDIR"] = native }
+        return environment
     }
 
     static func requirePublic(_ stdout: Data, _ stderr: Data) throws {

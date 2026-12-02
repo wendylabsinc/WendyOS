@@ -25,15 +25,26 @@ enum AuthModesDiscovery {
         let instance: String
         let host: String
         let shape: Shape
+        let serviceType: String
 
-        init(instance: String, host: String, shape: Shape) throws {
+        init(
+            instance: String,
+            host: String,
+            shape: Shape,
+            serviceType: String = "_wendyos._udp"
+        ) throws {
             guard !instance.isEmpty, host.hasSuffix(".local"),
                 !instance.utf8.contains(where: { [0, 10, 13].contains($0) }),
-                !host.utf8.contains(where: { [0, 10, 13].contains($0) })
+                !host.utf8.contains(where: { [0, 10, 13].contains($0) }),
+                serviceType.range(
+                    of: #"^_[A-Za-z0-9-]+\._(?:udp|tcp)$"#,
+                    options: .regularExpression
+                ) != nil
             else { throw Failure.invalidTarget }
             self.instance = instance
             self.host = host
             self.shape = shape
+            self.serviceType = serviceType
         }
     }
 
@@ -78,10 +89,10 @@ enum AuthModesDiscovery {
         guard !answers.isEmpty else { return nil }
         guard answers.count == 1 else { throw Failure.ambiguousResponse }
         let index = answers[0]
-        let service = target.instance + "._wendyos._udp.local."
+        let service = target.instance + "." + target.serviceType + ".local."
         let expression = try NSRegularExpression(
-            pattern: #"(?:^|\s)"# + NSRegularExpression.escapedPattern(for: service)
-                + #"\s+can be reached at\s+([^\s:]+):([0-9]+)\s+\(interface ([0-9]+)\)(?:\s+Flags:\s*[0-9A-Fa-f]+)?\s*$"#,
+            pattern:
+                #"^(?:[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}\s+)?([^\s]+)\s+can be reached at\s+([^\s:]+):([0-9]+)\s+\(interface (-?[0-9]+)\)(?:\s+Flags:\s*[0-9A-Fa-f]+)?\s*$"#,
             options: [.caseInsensitive]
         )
         let line = lines[index]
@@ -90,14 +101,24 @@ enum AuthModesDiscovery {
                 in: line,
                 range: NSRange(line.startIndex..<line.endIndex, in: line)
             ),
-            let interfaceRange = Range(answer.range(at: 3), in: line),
-            UInt32(line[interfaceRange]) == interfaceIndex
+            let serviceRange = Range(answer.range(at: 1), in: line),
+            try presentationName(String(line[serviceRange])).lowercased() == service.lowercased(),
+            let interfaceRange = Range(answer.range(at: 4), in: line),
+            let signedIndex = Int32(line[interfaceRange]),
+            UInt32(bitPattern: signedIndex) == interfaceIndex
         else { throw Failure.unrelatedResponse }
         for preamble in lines[..<index] {
             let text = preamble.trimmingCharacters(in: .whitespaces)
+            let startup =
+                text.range(
+                    of: #"^[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}\s+\.\.\.STARTING\.\.\.$"#,
+                    options: .regularExpression
+                ) != nil
             guard
                 text == "Lookup " + service || text.hasPrefix("DATE:")
-                    || text.hasPrefix("Timestamp") || text == "Using interface \(interfaceIndex)"
+                    || text.hasPrefix("Timestamp")
+                    || text == "Using interface \(Int32(bitPattern: interfaceIndex))"
+                    || (interfaceIndex == UInt32.max && text == "Using LocalOnly") || startup
             else { throw Failure.unrelatedResponse }
         }
         let body = lines[(index + 1)...]
@@ -112,6 +133,40 @@ enum AuthModesDiscovery {
             host: target.host,
             shape: target.shape
         )
+    }
+
+    /// DNS-SD presentation uses decimal byte escapes (for example \032 for a
+    /// space), plus escaped literal punctuation. It is not URL or octal encoding.
+    private static func presentationName(_ text: String) throws -> String {
+        let bytes = Array(text.utf8)
+        var decoded: [UInt8] = []
+        var index = 0
+        while index < bytes.count {
+            guard bytes[index] == 92 else {
+                decoded.append(bytes[index])
+                index += 1
+                continue
+            }
+            index += 1
+            guard index < bytes.count else { throw Failure.unrelatedResponse }
+            if index + 2 < bytes.count
+                && bytes[index...index + 2].allSatisfy({ (48...57).contains($0) })
+            {
+                let number =
+                    Int(bytes[index] - 48) * 100 + Int(bytes[index + 1] - 48) * 10
+                    + Int(bytes[index + 2] - 48)
+                guard number <= 255 else { throw Failure.unrelatedResponse }
+                decoded.append(UInt8(number))
+                index += 3
+            } else {
+                decoded.append(bytes[index])
+                index += 1
+            }
+        }
+        guard let name = String(validating: decoded, as: UTF8.self) else {
+            throw Failure.unrelatedResponse
+        }
+        return name
     }
 
     enum ClosedDisplay: Equatable {

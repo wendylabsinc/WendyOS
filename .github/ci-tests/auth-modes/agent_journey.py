@@ -1205,50 +1205,6 @@ def legacy_journey(root, current_agent, cli_binary, receipt_root, fixture_path):
         require(records and not forced and records[0]["exit"] == 0, "legacy fixture did not finish normally")
 
 
-def installer_validation(root, cli_binary):
-    computer = Computer(root, "installer", cli_binary, "unused")
-    key = computer.directory / "local-operator-key.pem"
-    before = key.read_bytes()
-    announced = computer.call("install", "--close", "--device-name", "auth-modes-inert",
-                              "--no-wifi", "--storage", "unsupported-storage",
-                              device=False, as_json=False, refused='invalid --storage "unsupported-storage"')
-    require("The device will start Closed; its owner is this computer's local key "
-            + computer.fingerprint + "." in announced, "installer announced a different owner")
-    require(key.read_bytes() == before and key.stat().st_mode & 0o777 == 0o600,
-            "installer validation replaced or exposed the local identity")
-    again = computer.call("auth", "local-key", "show", device=False)
-    require(again["fingerprint"] == computer.fingerprint, "installer changed the public identity")
-    for model in ("linux-desktop", "unitree-g1"):
-        computer.call("install", "plan", "--device-type", model, device=False)
-    if os.environ.get("WENDY_E2E_AUTH_MODES_INSTALLER_CATALOG") == "true":
-        destination = root / "absent-pi-target"
-        require(not destination.exists(), "Pi refusal destination already exists")
-        try:
-            shown = computer.call("install", "--close", "--device-type", "raspberry-pi-5",
-                                  "--device-name", "auth-modes-pi-refusal", "--no-wifi", "--drive", str(destination),
-                                  device=False, as_json=False, refused="--close is not supported when writing a drive")
-            require(computer.fingerprint in shown, "Pi refusal announced a different owner")
-        finally:
-            require(not destination.exists() and key.read_bytes() == before,
-                    "Pi refusal touched its absent destination or changed the owner identity")
-    computer.call("device", "access", "keyless", "perhaps", device=False,
-                  refused="want on or off")
-
-
-def desktop_close_validation(root, cli_binary):
-    computer = Computer(root, "desktop-installer", cli_binary, "unused")
-    key = computer.directory / "local-operator-key.pem"
-    before = key.read_bytes()
-    for model in ("linux-desktop", "headless-mac"):
-        command = [str(cli_binary), "--json=false", "install", "--close", "--device-name",
-                   "auth-modes-inert", "--no-wifi", "--device-type", model]
-        result = subprocess.run(command, env=computer.environment, text=True, capture_output=True, timeout=20)
-        require("PRIVATE KEY" not in result.stdout + result.stderr, "private key in installer output")
-        require(key.read_bytes() == before, "desktop route changed the local identity")
-        print(json.dumps({"desktopRoute": model, "exit": result.returncode,
-                          "stdout": result.stdout, "stderr": result.stderr}), flush=True)
-
-
 def registry_listener(agent):
     inodes = set()
     for path in Path(f"/proc/{agent.process.pid}/fd").iterdir():
@@ -1678,11 +1634,9 @@ if __name__ == "__main__":
     parser.add_argument("--agent", type=Path)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--installer-validation", action="store_true")
     parser.add_argument("--seed", action="store_true")
     parser.add_argument("--recover-store", action="store_true")
     parser.add_argument("--interactive", action="store_true")
-    parser.add_argument("--desktop-close-validation", action="store_true")
     parser.add_argument("--registry-fixture", type=Path)
     parser.add_argument("--namespace-fixture", type=Path)
     parser.add_argument("--offline-enrolled", action="store_true")
@@ -1711,10 +1665,6 @@ if __name__ == "__main__":
                     require(args.agent is not None and os.environ.get("WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT") == "true",
                             "legacy compatibility requires the explicitly disposable guest")
                     legacy_journey(Path(directory), args.agent.resolve(), args.cli.resolve(), receipt_root, args.legacy_fixture)
-                elif args.desktop_close_validation:
-                    desktop_close_validation(Path(directory), args.cli.resolve())
-                elif args.installer_validation:
-                    installer_validation(Path(directory), args.cli.resolve())
                 else:
                     require(args.agent is not None, "provide the production Agent binary")
                     require(os.environ.get("WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT") == "true",

@@ -19,44 +19,6 @@ enum AuthModesKnownIssues {
         let stderr: String
     }
 
-    struct Record: Decodable {
-        let computer: String?
-        let command: [String]?
-        let desktopRoute: String?
-        let exit: Int?
-        let stdout: String?
-        let stderr: String?
-    }
-
-    static func records(commandSucceeded: Bool, stdout: String, stderr: String) throws -> [Record] {
-        guard commandSucceeded && stderr.isEmpty else { throw InvalidObservation.commandFailed }
-        return try stdout.split(separator: "\n").map {
-            try JSONDecoder().decode(Record.self, from: Data($0.utf8))
-        }
-    }
-
-    static func desktopResults(_ records: [Record]) throws -> ([DesktopResult], String) {
-        let identityRecord = try #require(
-            records.first {
-                $0.computer == "desktop-installer" && $0.command == ["auth", "local-key", "show"]
-            }
-        )
-        try #require(identityRecord.exit == 0 && identityRecord.stderr == "")
-        let identity = try JSONDecoder().decode(
-            AuthModesDirectCLI.PublicIdentity.self,
-            from: Data(#require(identityRecord.stdout).utf8)
-        )
-        let results = try records.filter { $0.desktopRoute != nil }.map { record in
-            DesktopResult(
-                model: try #require(record.desktopRoute),
-                exit: try #require(record.exit),
-                stdout: try #require(record.stdout),
-                stderr: try #require(record.stderr)
-            )
-        }
-        return (results, identity.fingerprint)
-    }
-
     private static func isSingleLine(_ text: String) -> Bool {
         let line = text.last?.isNewline == true ? text.dropLast() : text[...]
         return !line.isEmpty && !line.contains(where: \.isNewline)

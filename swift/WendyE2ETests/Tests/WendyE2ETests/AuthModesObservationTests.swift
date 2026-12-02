@@ -5,6 +5,59 @@ import Testing
 @Suite
 struct AuthModesObservationTests {
     @Test
+    func `terminal Enter requires the intended active row in a fresh frame`() {
+        #expect(
+            AuthModesTerminal.selected(
+                " Linux Desktop\n> Headless Mac install",
+                target: "Headless Mac"
+            )
+        )
+        for text in [
+            "Linux Desktop", "> Another device\n Linux Desktop", "> Linux DesktopExtra",
+            ">\nLinux Desktop",
+        ] {
+            #expect(!AuthModesTerminal.selected(text, target: "Linux Desktop"))
+        }
+    }
+
+    @Test
+    func `connection notice is optional only for explicitly selected calls`() {
+        let address = "127.0.0.1:50051"
+        let notice =
+            "127.0.0.1 is not enrolled: its identity was not verified against a saved device binding, and this connection is not encrypted.\n"
+        for optedIn in [false, true] {
+            #expect(
+                AuthModesComputer.acceptsDiagnostic("", connectionNotice: optedIn, address: address)
+            )
+            #expect(
+                AuthModesComputer.acceptsDiagnostic(
+                    notice,
+                    connectionNotice: optedIn,
+                    address: address
+                ) == optedIn
+            )
+            for unrelated in [
+                notice + "\n", notice + "warning\n", "warning\n",
+                notice.replacingOccurrences(of: "127.0.0.1", with: "127.0.0.2"),
+            ] {
+                #expect(
+                    !AuthModesComputer.acceptsDiagnostic(
+                        unrelated,
+                        connectionNotice: optedIn,
+                        address: address
+                    )
+                )
+            }
+        }
+        let logNotice = "Requesting up to 100 recent log batches from the device.\n"
+        #expect(
+            AuthModesComputer.acceptsDiagnostic(logNotice, expected: logNotice, address: address)
+        )
+        #expect(!AuthModesComputer.acceptsDiagnostic("", expected: logNotice, address: address))
+        #expect(!AuthModesComputer.acceptsDiagnostic(notice, expected: logNotice, address: address))
+    }
+
+    @Test
     func `readiness accepts an inventory or the explicitly selected refusal`() throws {
         #expect(
             try AuthModesReadiness.classify(exit: 0, stdout: "[]", stderr: "", allowed: true)
@@ -134,6 +187,45 @@ struct AuthModesObservationTests {
                 interfaceIndex: 5
             ) == nil
         )
+    }
+
+    /** Format from an owned macOS LocalOnly service; this is tooling evidence,
+     not a live LAN/Agent discovery assertion. Fixture names are normalized. */
+    @Test
+    func `TXT recognizes actual resolver startup and escaped service presentation`() throws {
+        let resolution = #"""
+            Using LocalOnly
+            Using interface -1
+            Lookup Auth Modes fixture._authmode-qa._udp.local.
+            DATE: ---Wed 02 Dec 2026---
+            13:09:38.837  ...STARTING...
+            13:09:38.837  Auth\032Modes\032fixture._authmode-qa._udp.local. can be reached at auth-modes-fixture.local.:9 (interface -1)
+             access=closed tls=true
+            """#.replacingOccurrences(of: "\n", with: "\r\n")
+        let target = try AuthModesDiscovery.Target(
+            instance: "Auth Modes fixture",
+            host: "auth-modes-fixture.local",
+            shape: .closed,
+            serviceType: "_authmode-qa._udp"
+        )
+        #expect(
+            try AuthModesDiscovery.resolvedTXT(
+                resolution,
+                target: target,
+                interfaceIndex: UInt32.max
+            )
+                == .init(resolvedHost: "auth-modes-fixture.local", access: .closed)
+        )
+        #expect(throws: AuthModesDiscovery.Failure.self) {
+            try AuthModesDiscovery.resolvedTXT(resolution, target: target, interfaceIndex: 5)
+        }
+        #expect(throws: AuthModesDiscovery.Failure.self) {
+            try AuthModesDiscovery.resolvedTXT(
+                resolution.replacingOccurrences(of: #"Auth\032Modes"#, with: #"Other\032Modes"#),
+                target: target,
+                interfaceIndex: UInt32.max
+            )
+        }
     }
 
     @Test
