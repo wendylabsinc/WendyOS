@@ -23,10 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const (
-	nmiName = "nan0"
-	ndiName = "wnanndi0"
-)
+const ndiName = "wnanndi0"
 
 type radioControl struct {
 	conn *net.UnixConn
@@ -118,7 +115,7 @@ type radioCandidate struct {
 func (c *radioCandidate) observe(peer meshid.Device, handle string, localNMI, peerNMI string, now time.Time) {
 	if c.device != peer {
 		c.firstAttempt = now
-		if localNMI >= strings.ToLower(peerNMI) {
+		if localNMI == "" || localNMI >= strings.ToLower(peerNMI) {
 			c.firstAttempt = now.Add(5*time.Second + rand.N(5*time.Second))
 		}
 	}
@@ -279,19 +276,22 @@ func radioPeerKey(p radioPeer, active map[string]*radioLink) string {
 // runRadio runs all NDP responses on a persistent local control socket so it
 // meets the firmware deadline. Discovery claims remain untrusted until QUIC TLS.
 func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPeer, health <-chan radioHealth, selection *localmesh.PeerSelection, sessionRecovery *nanRecovery, logger *zap.Logger, status func(localmesh.CarrierStatus)) error {
-	management, err := net.InterfaceByName(nmiName)
-	if err != nil {
-		return err
-	}
-	localNMI := management.HardwareAddr.String()
-	if !validMAC(localNMI) {
-		return fmt.Errorf("invalid NAN management MAC on %s", nmiName)
-	}
 	control, err := openRadio()
 	if err != nil {
 		return err
 	}
 	defer control.close()
+	// The management interface can exist only in nl80211. The supplicant
+	// reports the address it uses for peer discovery in either case.
+	nanStatus, err := control.command("NAN_STATUS")
+	if err != nil {
+		return fmt.Errorf("read NAN status: %w", err)
+	}
+	localNMI := strings.ToLower(fields(nanStatus)["nmi"])
+	if !validMAC(localNMI) {
+		localNMI = ""
+		logger.Warn("NAN management MAC unavailable; using a randomized initial delay")
+	}
 	events, err := openRadio()
 	if err != nil {
 		return err

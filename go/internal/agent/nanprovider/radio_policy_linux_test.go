@@ -90,7 +90,7 @@ func TestRadioRetryAndInputBounds(t *testing.T) {
 func TestRadioFirstAttemptUsesManagementMACAndDoesNotSlide(t *testing.T) {
 	const lower, higher = "02:00:00:00:00:09", "02:00:00:00:00:0a"
 	now := time.Unix(1_000, 0)
-	var preferred, delayed radioCandidate
+	var preferred, delayed, unknown radioCandidate
 	preferred.observe(testDevice(t, 2), "1", lower, "02:00:00:00:00:0A", now)
 	delayed.observe(testDevice(t, 1), "1", higher, lower, now)
 	if preferred.firstAttempt != now {
@@ -99,6 +99,10 @@ func TestRadioFirstAttemptUsesManagementMACAndDoesNotSlide(t *testing.T) {
 	deadline := delayed.firstAttempt
 	if deadline.Sub(now) < 5*time.Second || deadline.Sub(now) > 10*time.Second {
 		t.Fatalf("initial delay %v is outside 5–10 seconds", deadline.Sub(now))
+	}
+	unknown.observe(testDevice(t, 1), "1", "", lower, now)
+	if delay := unknown.firstAttempt.Sub(now); delay < 5*time.Second || delay > 10*time.Second {
+		t.Fatalf("missing management MAC delay = %v, want 5–10 seconds", delay)
 	}
 	refreshed := now.Add(time.Second)
 	delayed.observe(testDevice(t, 1), "2", higher, lower, refreshed)

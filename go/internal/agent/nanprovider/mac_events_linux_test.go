@@ -28,16 +28,11 @@ func TestRadioInvalidEventsIssueNoSetupCommands(t *testing.T) {
 			t.Fatalf("preserve pre-existing fixture path %s: %v", path, err)
 		}
 	}
-	for name, mac := range map[string]net.HardwareAddr{
-		nmiName: {2, 0, 0, 0, 0, 1},
-		ndiName: {2, 0, 0, 0, 0, 7},
-	} {
-		link := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: name, HardwareAddr: mac}}
-		if err := netlink.LinkAdd(link); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = netlink.LinkDel(link) })
+	ndi := &netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: ndiName, HardwareAddr: net.HardwareAddr{2, 0, 0, 0, 0, 7}}}
+	if err := netlink.LinkAdd(ndi); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = netlink.LinkDel(ndi) })
 	if err := os.MkdirAll(filepath.Dir(nanControlPath), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +74,8 @@ func TestRadioInvalidEventsIssueNoSetupCommands(t *testing.T) {
 				if err != nil {
 					t.Errorf("unexpected control command %q: %v", cmd, err)
 					reply = "FAIL"
+				} else if cmd == "NAN_STATUS" {
+					reply = "nan_started=1\nnmi=02:00:00:00:00:01\n" + reply
 				}
 			}
 			if _, err := server.WriteToUnix([]byte(reply), addr); err != nil {
