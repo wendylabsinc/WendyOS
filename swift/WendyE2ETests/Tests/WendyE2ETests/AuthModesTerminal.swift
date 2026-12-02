@@ -38,7 +38,8 @@ enum AuthModesTerminal {
         prompt: String,
         answer: [UInt8],
         target: String? = nil,
-        device: Bool = false
+        device: Bool = false,
+        timeoutSeconds: Int = 30
     ) async throws -> Result {
         let binary =
             (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin") + "/wendy"
@@ -55,11 +56,11 @@ enum AuthModesTerminal {
                 + arguments,
             environment: environment,
             mode: .pty(rows: 45, columns: 140, term: "xterm-256color"),
-            timeoutSeconds: 30,
+            timeoutSeconds: Double(timeoutSeconds),
             terminationGraceSeconds: 3,
             recording: .privateCommand
         ) { process in
-            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(timeoutSeconds))
             var transcript: [UInt8] = []
             var navigationOffset: Int?
             var answered = false

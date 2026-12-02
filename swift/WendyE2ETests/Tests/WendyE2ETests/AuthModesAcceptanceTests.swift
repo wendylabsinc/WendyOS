@@ -92,6 +92,45 @@ struct `'Auth Modes isolated acceptance'` {
         )
     }
 
+    /** Declining at the real public terminal prompt ends before device
+     connection. This off-board entry check asserts local identity preservation;
+     the separate owned-Agent case checks continuing Open state. */
+    @Test(.timeLimit(.minutes(2)))
+    func `A04 terminal No preserves the local identity`() async throws {
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let root = try AuthModesInstallerFixture.privateRoot()
+            defer { AuthModesInstallerFixture.remove(root) }
+            let computer = try await AuthModesComputer.create(
+                cli: cli,
+                root: root,
+                name: "declining-computer",
+                address: "127.0.0.1:9"
+            )
+            let before = try Data(contentsOf: URL(fileURLWithPath: computer.identity.path))
+            do {
+                let result = try await AuthModesTerminal.call(
+                    computer,
+                    arguments: ["device", "access", "close"],
+                    prompt: #"\[y/N\]|\(y/n\)"#,
+                    answer: [110, 13],
+                    device: true,
+                    timeoutSeconds: 8
+                )
+                let declined =
+                    result.exit.isSuccess && result.text.contains("Aborted; nothing was changed.")
+                    && !result.text.contains("Closed. This computer's key")
+                #expect(declined, "Terminal No must complete the normal cancellation path")
+                try AuthModesDirectCLI.requireUnchanged(before, at: computer.identity.path)
+                let identity = try await AuthModesDirectCLI.identity(
+                    cli,
+                    configDirectory: computer.directory
+                )
+                let samePublic = identity.stdoutBytes == computer.identity.stdoutBytes
+                #expect(samePublic && identity.fingerprint == computer.identity.fingerprint)
+            }
+        }
+    }
+
     @Test
     func `A05 refuses an untrusted key even with a stored Cloud certificate`() async throws {
         try await AuthModesFixture.isolated(

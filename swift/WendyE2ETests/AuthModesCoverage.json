@@ -94,7 +94,8 @@
       "implementedLocalAssertions": [
         "close/open/remove nonterminal consent from valid states",
         "real PTY No from all three valid states",
-        "explicit yes executes"
+        "explicit yes executes",
+        "native public CLI terminal No is observed before device connection and preserves complete public JSON/raw bytes and private identity bytes; retains the original eight-second terminal-decline watchdog; not continuing device-state proof"
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
@@ -116,6 +117,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesInteractiveTests.swift",
           "name": "A04 native terminal consent closes only the owned Agent"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
+          "name": "A04 terminal No preserves the local identity"
         }
       ],
       "implementedIsolatedAgentAssertions": [
