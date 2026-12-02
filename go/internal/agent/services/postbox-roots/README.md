@@ -79,6 +79,12 @@ signed build once migration is complete. Each identity must still have
 exactly one verified certificate path to a packaged root. A checkpoint or
 enrollment response cannot provision a new root.
 
+An Agent predating the packaged roots may log
+`postbox held: checkpoint not verified` with an error beginning
+`checkpoint signature: chain to the platform root:` when enrollment omits the
+root. A signed Agent build containing the correct pin supports the existing
+enrollment.
+
 A malformed packaged root causes postbox identity loading to fail closed;
 look for the Agent log message `postbox pull failed` with an error beginning
 `loading postbox platform roots:`, which includes the failing filename when

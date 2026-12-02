@@ -38,10 +38,13 @@ reported identity, certificate or clock problem corrected. Cloud registration
 can take time to recover, particularly after an ownership change; it is not an
 immediate takeover mechanism.
 
-If a device is reachable through Cloud but a deployed app never starts, check
-the Agent logs with `wendy cloud device logs --device DEVICE_SELECTOR --service wendy-agent`.
-On an Agent predating the packaged trust roots, `postbox held: checkpoint not verified`
-with a platform-root chain error can indicate a missing root. Install a
-signed Agent release containing the fix using the
-[device update command](/docs/advanced/clients/wendy-cli/commands/device/update).
+## Deployment not starting
+
+A Cloud-connected device holds a deployment when it cannot verify the
+checkpoint authorizing that deployment. An older Agent may be missing
+the platform root normally omitted from enrollment. A signed Agent update
+containing the packaged platform roots allows the device to use its existing
+enrollment. Private builds require their own independently provisioned root
+and the PKI certificate hierarchy.
+
 See [deployment troubleshooting](/docs/errors) for other app-start failures.
