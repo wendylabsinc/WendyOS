@@ -909,6 +909,10 @@ public struct WendyE2ERecorder: Sendable {
     ) -> String {
         var redacted = text
         for value in Self.sensitiveEnvironmentValues(environment) {
+            if value.contains("'") {
+                let quoted = value.replacingOccurrences(of: "'", with: "'\\''")
+                redacted = redacted.replacingOccurrences(of: quoted, with: Self.redactedValue)
+            }
             redacted = redacted.replacingOccurrences(of: value, with: Self.redactedValue)
         }
 
