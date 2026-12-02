@@ -82,7 +82,7 @@ func sidestepClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.Poin
 		return errors.New("An obstacle or drop overlaps the sidestep or its stopping area." + cells.HeightMessage())
 	}
 	if gap != nil {
-		return errors.New("LiDAR has not observed all the floor in the sidestep and its stopping area.")
+		return walkFloorGap{errors.New("LiDAR has not observed all the floor in the sidestep and its stopping area.")}
 	}
 	return errors.New("Invalid sidestep pose.")
 }

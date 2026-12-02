@@ -262,6 +262,58 @@ func TestCommandBackwardChecksRearSweepAndStoppingRoom(t *testing.T) {
 	}
 }
 
+func TestDriveFloorGapAllowsOnePositionSearchUnderOriginalOwner(t *testing.T) {
+	for _, mode := range []string{"drive", "walk only", "obstacle", "desktop stop", "chat stop", "epoch change"} {
+		t.Run(mode, func(t *testing.T) {
+			r, commands := readySiteRobot()
+			// Reproduce the drive panel's gap 2 cm ahead and 27 cm right.
+			r.observed.Pose.Position = sitenav.Point{X: .03, Y: .02}
+			cell := sitenav.Cell{X: 0, Y: -3}
+			delete(r.observed.Grid.Floor, cell)
+			if mode == "obstacle" {
+				r.observed.Grid.Obstacles[cell] = true
+			}
+			step := Command{Action: "forward", DistanceMeters: .25, LocalizeOnFloorGap: mode != "walk only"}
+			result := r.ExecuteCommand(t.Context(), step)
+			if result.State != "rejected" || len(commands.commands) != 0 {
+				t.Fatalf("unsafe step admitted: %+v", result)
+			}
+			start := result.BeginFloorGapLocalization
+			if mode == "walk only" || mode == "obstacle" {
+				if start != nil {
+					t.Fatal("unexpected localization permission")
+				}
+				return
+			}
+			if start == nil {
+				t.Fatal("missing floor did not allow localization")
+			}
+			switch mode {
+			case "desktop stop":
+				r.Stop(5)
+			case "chat stop":
+				r.ExecuteCommand(t.Context(), Command{Action: "stop"})
+			case "epoch change":
+				r.poseEpoch++
+			}
+			owner, err := start(t.Context())
+			if mode != "drive" {
+				if !errors.Is(err, ErrLocalizationSearchSuperseded) {
+					t.Fatalf("expected superseded owner, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner.Close()
+			if _, err := start(t.Context()); !errors.Is(err, ErrLocalizationSearchSuperseded) {
+				t.Fatalf("started the same fallback twice: %v", err)
+			}
+		})
+	}
+}
+
 func TestCommandSidestep(t *testing.T) {
 	for _, tc := range []struct {
 		action            string

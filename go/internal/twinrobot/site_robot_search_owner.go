@@ -26,16 +26,26 @@ type LocalizationSearchOwner struct {
 }
 
 func (r *SiteRobot) BeginLocalizationSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
-	return r.beginSearch(ctx, false)
+	return r.beginSearch(ctx, false, nil)
 }
 
 func (r *SiteRobot) BeginPositionSearch(ctx context.Context) (*LocalizationSearchOwner, error) {
-	return r.beginSearch(ctx, true)
+	return r.beginSearch(ctx, true, nil)
 }
 
-func (r *SiteRobot) beginSearch(ctx context.Context, positionSearch bool) (*LocalizationSearchOwner, error) {
+type driveStepOwner struct {
+	generation, sequence, epoch uint64
+	expires                     time.Time
+}
+
+func (r *SiteRobot) beginSearch(ctx context.Context, positionSearch bool, step *driveStepOwner) (*LocalizationSearchOwner, error) {
 	life, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	r.mu.Lock()
+	if step != nil && (r.intentGeneration != step.generation || r.commandSequence != step.sequence || r.poseEpoch != step.epoch || !time.Now().Before(step.expires)) {
+		r.mu.Unlock()
+		cancel()
+		return nil, ErrLocalizationSearchSuperseded
+	}
 	if err := r.passiveLocalizationReadyLocked(life); err != nil {
 		r.mu.Unlock()
 		cancel()

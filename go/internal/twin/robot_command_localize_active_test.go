@@ -129,6 +129,70 @@ func activeReceipt(session *robotSession, id string) twinrobot.CommandResult {
 	return session.commandReceipts[id].result
 }
 
+type blockedDriveRobot struct {
+	*setupTestRobot
+	attempts int
+}
+
+func (r *blockedDriveRobot) ExecuteCommand(ctx context.Context, q twinrobot.Command) twinrobot.CommandResult {
+	r.setupTestRobot.ExecuteCommand(ctx, q)
+	result := twinrobot.CommandResult{State: "rejected", Message: "Floor gap", Snapshot: r.Status()}
+	if q.LocalizeOnFloorGap {
+		result.BeginFloorGapLocalization = func(context.Context) (*twinrobot.LocalizationSearchOwner, error) {
+			r.attempts++
+			return nil, twinrobot.ErrLocalizationSearchSuperseded
+		}
+	}
+	return result
+}
+
+func TestDriveFloorGapUsesOriginalReceiptAndNeverReplaysStep(t *testing.T) {
+	s, session, owner, q, factory := activeFixture(t)
+	robot := &blockedDriveRobot{setupTestRobot: owner.robot}
+	session.robot = robot
+	q.Action, q.DistanceMeters = "forward", .25
+	raw, _ := json.Marshal(q)
+	for range 2 {
+		req := httptest.NewRequest(http.MethodPost, "/v1/robot/command?on_floor_gap=localize_active", bytes.NewReader(raw))
+		w := httptest.NewRecorder()
+		s.robotCommandUsingSearch(w, req, nil, factory, factory)
+		var result twinrobot.CommandResult
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.State != "rejected" || result.BlockedStep != "Floor gap" || result.LocalizationState != "rejected" {
+			t.Fatalf("unexpected receipt: %s", w.Body)
+		}
+	}
+	if robot.attempts != 1 || len(robot.recorded()) != 1 {
+		t.Fatalf("got %d attempts for %d drive commands", robot.attempts, len(robot.recorded()))
+	}
+}
+
+func TestDriveFloorGapSuccessfulLocalizationPreservesRejectedWalk(t *testing.T) {
+	s, session, owner, q, factory := activeFixture(t)
+	q.Action, q.DistanceMeters, q.LocalizeOnFloorGap = "forward", .25, true
+	if _, err := s.Store.savedCommand(q, true); err != nil {
+		t.Fatal(err)
+	}
+	session.commandReceipts = map[string]robotCommandReceipt{
+		q.RequestID: {store: s.Store, request: q, result: twinrobot.CommandResult{State: "running"}},
+	}
+	initial, launch := s.prepareActiveLocalization(t.Context(), session, q, owner.robot, factory)
+	if launch == nil {
+		t.Fatalf("localization setup failed: %s", initial.Message)
+	}
+	initial.BlockedStep = "Unobserved floor beside Go2."
+	updateActiveReceipt(session, q, initial)
+	launch()
+	waitSetupCondition(t, func() bool { return activeReceipt(session, q.RequestID).State != "running" })
+	record, err := s.Store.savedCommand(q, false)
+	if err != nil || record == nil {
+		t.Fatalf("receipt lookup failed: %v", err)
+	}
+	result := record.Result
+	if result.State != "rejected" || result.LocalizationState != "completed" || !result.Snapshot.Aligned || result.BlockedStep != initial.BlockedStep {
+		t.Fatalf("wrong terminal receipt: %+v", result)
+	}
+}
+
 func TestActiveLocalizationAcknowledgesThenConfirmsAndNeverReplays(t *testing.T) {
 	s, session, owner, q, factory := activeFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())

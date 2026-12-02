@@ -389,7 +389,11 @@ func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.
 		if left < 0 {
 			side = "right"
 		}
-		return fmt.Errorf("LiDAR has not observed all the floor in the movement and stopping area, including the safety margin. The nearest floor gap is %.2f m %s and %.2f m %s of Go2's body center.%s", math.Abs(forward), along, math.Abs(left), side, evidence.HeightMessage())
+		err := fmt.Errorf("LiDAR has not observed all the floor in the movement and stopping area, including the safety margin. The nearest floor gap is %.2f m %s and %.2f m %s of Go2's body center.%s", math.Abs(forward), along, math.Abs(left), side, evidence.HeightMessage())
+		if evidence.Occupied == nil {
+			return walkFloorGap{err}
+		}
+		return err
 	}
 	return errors.New("An obstacle or drop overlaps the movement or stopping area, including the safety margin." + evidence.HeightMessage())
 }

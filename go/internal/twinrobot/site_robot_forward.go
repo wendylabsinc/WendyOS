@@ -13,6 +13,9 @@ func validWalkDistance(distance float64) bool {
 	return !math.IsNaN(distance) && !math.IsInf(distance, 0) && distance >= .1 && distance <= 2
 }
 
+// Only an unobserved floor cell at admission can start a drive-panel localization.
+type walkFloorGap struct{ error }
+
 // walkStraightLocked starts a finite straight movement in live odometry. It shares
 // discovery's measured progress, drift, stopping horizon and command watchdog;
 // it neither needs a room alignment nor permits unobserved floor along the path.

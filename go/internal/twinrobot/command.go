@@ -19,9 +19,10 @@ type Command struct {
 	X              float64 `json:"x,omitempty"`
 	Z              float64 `json:"z,omitempty"`
 	// Object evidence is server-owned and cannot be injected through JSON.
-	ObjectView    *ObjectView `json:"-"`
-	ObjectBox     [4]float64  `json:"-"`
-	MeasuredFloor bool        `json:"-"` // Camera-recognized destination in the current map.
+	ObjectView         *ObjectView `json:"-"`
+	ObjectBox          [4]float64  `json:"-"`
+	MeasuredFloor      bool        `json:"-"` // Camera-recognized destination in the current map.
+	LocalizeOnFloorGap bool        `json:"-"`
 }
 
 // IsWalkAction identifies bounded translations in the robot's body frame.
@@ -40,6 +41,11 @@ type LocalizationCameraProgress struct {
 }
 
 type CommandResult struct {
+	// Available only in-process, before the rejected step's ownership expires.
+	BeginFloorGapLocalization func(context.Context) (*LocalizationSearchOwner, error) `json:"-"`
+
+	LocalizationState  string                      `json:"localization_state,omitempty"`
+	BlockedStep        string                      `json:"blocked_step,omitempty"`
 	LocalizationCamera *LocalizationCameraProgress `json:"localization_camera,omitempty"`
 	ObjectSearch       *ObjectSearchProgress       `json:"object_search,omitempty"`
 	State              string                      `json:"state"`
@@ -157,6 +163,16 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 			err = r.planRouteLocked(sitenav.Alignment{}, sitenav.Point{X: q.X, Y: -q.Z}, true, true, nil)
 		} else {
 			err = r.destinationWithPolicyLocked(q.Frame, q.X, q.Z, true, strictMeasuredFloor)
+		}
+		if walking && q.LocalizeOnFloorGap && errors.As(err, new(walkFloorGap)) {
+			expires, _ := ctx.Deadline()
+			step := driveStepOwner{generation: generation, sequence: sequence, epoch: r.poseEpoch, expires: expires}
+			r.mu.Unlock()
+			blocked := result("rejected", err.Error())
+			blocked.BeginFloorGapLocalization = func(ctx context.Context) (*LocalizationSearchOwner, error) {
+				return r.beginSearch(ctx, true, &step)
+			}
+			return blocked
 		}
 		r.mu.Unlock()
 		if err != nil {

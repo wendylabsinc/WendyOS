@@ -137,6 +137,16 @@ func (session *robotSession) recordCommandResult(q robotCommandRequest, result t
 		if old.result.State != "running" {
 			return old.result
 		}
+		if old.result.BlockedStep != "" {
+			result.BlockedStep = old.result.BlockedStep
+		}
+		if result.BlockedStep != "" {
+			// A successful search never completes the rejected keyboard step.
+			result.LocalizationState = result.State
+			if result.State == "completed" {
+				result.State = "rejected"
+			}
+		}
 		if err := old.store.finishCommand(q, result, diagnostics); err != nil {
 			log.Printf("could not save controller outcome: %v", err)
 			result = twinrobot.CommandResult{State: "unknown", Message: "The final command outcome could not be saved."}

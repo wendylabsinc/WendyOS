@@ -20,15 +20,16 @@ type robotCommander interface {
 }
 
 type robotCommandRequest struct {
-	Query          string  `json:"query,omitempty"`
-	Model          string  `json:"model,omitempty"`
-	EvidenceID     string  `json:"evidence_id,omitempty"`
-	Serial         string  `json:"serial"`
-	Action         string  `json:"action"`
-	RequestID      string  `json:"request_id,omitempty"`
-	Destination    string  `json:"destination,omitempty"`
-	Degrees        int     `json:"degrees,omitempty"`
-	DistanceMeters float64 `json:"distance_meters,omitempty"`
+	LocalizeOnFloorGap bool    `json:"localize_on_floor_gap,omitempty"`
+	Query              string  `json:"query,omitempty"`
+	Model              string  `json:"model,omitempty"`
+	EvidenceID         string  `json:"evidence_id,omitempty"`
+	Serial             string  `json:"serial"`
+	Action             string  `json:"action"`
+	RequestID          string  `json:"request_id,omitempty"`
+	Destination        string  `json:"destination,omitempty"`
+	Degrees            int     `json:"degrees,omitempty"`
+	DistanceMeters     float64 `json:"distance_meters,omitempty"`
 }
 
 // The chat transport reaches this through the selected agent's authenticated
@@ -47,6 +48,10 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 	var q robotCommandRequest
 	if !decode(w, r, &q, 4096) {
 		return
+	}
+	// Older gateways ignore this URL option and still handle the manual step.
+	if r.URL.Query().Get("on_floor_gap") == "localize_active" {
+		q.LocalizeOnFloorGap = true
 	}
 	if err := validateRobotCommand(q); err != nil {
 		respond(w, nil, err)
@@ -283,7 +288,7 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	command := twinrobot.Command{Action: q.Action, Degrees: q.Degrees, DistanceMeters: q.DistanceMeters}
+	command := twinrobot.Command{Action: q.Action, Degrees: q.Degrees, DistanceMeters: q.DistanceMeters, LocalizeOnFloorGap: q.LocalizeOnFloorGap}
 	if q.Action == "go_to_object" {
 		var err error
 		command, err = objectEvidenceCommand(session, q.EvidenceID)
@@ -337,7 +342,20 @@ func (s *Server) robotCommandUsingSearch(w http.ResponseWriter, r *http.Request,
 		}
 		command.Action, command.Frame, command.X, command.Z = "navigate", state.Frame, target.X, target.Z
 	}
-	finish(controller.ExecuteCommand(r.Context(), command))
+	result := controller.ExecuteCommand(r.Context(), command)
+	if q.LocalizeOnFloorGap && result.State == "rejected" && result.BeginFloorGapLocalization != nil {
+		begin := func(ctx context.Context, _ robotControl) (activeSearchOwner, error) {
+			return result.BeginFloorGapLocalization(ctx)
+		}
+		initial, launch := s.prepareActiveLocalization(r.Context(), session, q, controller, begin)
+		initial.BlockedStep = result.Message
+		finish(initial)
+		if launch != nil {
+			launch()
+		}
+		return
+	}
+	finish(result)
 }
 
 type robotCommandReceipt struct {
@@ -349,6 +367,9 @@ type robotCommandReceipt struct {
 // validateRobotCommand runs before opening subscriptions or preparing control.
 // Controller checks remain authoritative for live geometry and readiness.
 func validateRobotCommand(q robotCommandRequest) error {
+	if q.LocalizeOnFloorGap && !twinrobot.IsWalkAction(q.Action) {
+		return errors.New("floor-gap localization requires a manual walk")
+	}
 	if !unitree.ValidSerial(q.Serial) {
 		return errors.New("invalid robot serial")
 	}
