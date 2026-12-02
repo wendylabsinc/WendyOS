@@ -62,13 +62,15 @@ jobs:
           app-id: ${{ secrets.RENOVATE_APP_ID }}
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
           # Only what Renovate uses here: branches and commits (workflow files included),
-          # its PRs, the Dependency Dashboard issue, and reading PR check results.
+          # its PRs, the Dependency Dashboard issue, reading PR check results, and
+          # reading Dependabot alerts for advisory fixes.
           permission-contents: write
           permission-workflows: write
           permission-pull-requests: write
           permission-issues: write
           permission-checks: read
           permission-statuses: read
+          permission-vulnerability-alerts: read
 
       - name: Checkout
         if: steps.gate.outputs.ready == 'true'

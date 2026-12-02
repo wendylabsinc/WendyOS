@@ -27,11 +27,12 @@ were resolved through their upstream repositories; this change does not upgrade
 action major versions.
 
 Renovate (`renovate.json5`) opens version updates for the directories Dependabot
-covered and advisory fixes for every manifest in the repository. The repository
-setting "Dependabot security updates" stays on: Renovate opens no fix for Swift
-packages, for a dependency that appears only in a lockfile (transitive npm and uv
-dependencies), or for an Actions advisory. Expect a Dependabot and a Renovate PR
-for the same advisory on a direct dependency; merge one and close the other.
+covered and advisory fixes for every manifest in the repository, from the
+repository's Dependabot alerts and from OSV. It replaces Dependabot fully:
+"Dependabot security updates" is off and "Dependabot alerts" stays on as
+Renovate's data source. A weekly lockfile refresh covers npm and uv dependencies
+that appear only in a lockfile, within their allowed ranges. Renovate opens no
+fix for Swift packages: their advisories show as Dependabot alerts, fixed by hand.
 
 The pre-release `Local: Ubuntu 24` check audits all workflows and composite actions
 with zizmor 1.32.0, blocking high-severity, high-confidence findings. It runs the

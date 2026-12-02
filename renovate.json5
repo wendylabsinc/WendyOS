@@ -24,13 +24,18 @@
   // repo-wide, so: three ecosystems with version updates times 5.
   prConcurrentLimit: 15,
   prHourlyLimit: 0,
-  // Advisory fixes from OSV: Go, npm, PyPI and Maven (Gradle). Actions advisories come only
-  // from the repo's Dependabot alerts, which renovate.yml's token does not request yet.
+  // Advisory fixes, replacing Dependabot security updates (sem: "Make it full"):
+  // - the repo's Dependabot alerts (Go, npm, pip, Maven, Actions); renovate.yml's token
+  //   reads them, so "Dependabot alerts" stays on while "Dependabot security updates" is off.
+  // - OSV (Go, npm, PyPI, Maven), for advisories GitHub has not matched yet.
   // `enabled` is forced onto every advisory fix, so it reaches files whose version updates
-  // are disabled below. Renovate fixes no Swift packages and no dependency that appears only
-  // in a lockfile; Dependabot security updates stay on for those (CI_SECURITY.md).
+  // are disabled below. Renovate cannot fix Swift packages (no alert or OSV mapping) or a
+  // dependency that appears only in a lockfile; lockFileMaintenance below refreshes npm and
+  // uv lockfiles weekly so in-range fixes to those land (CI_SECURITY.md).
   osvVulnerabilityAlerts: true,
   vulnerabilityAlerts: { enabled: true },
+  // The preset's schedule is "before 4am on monday"; renovate.yml decides when this runs.
+  lockFileMaintenance: { enabled: true, schedule: ["at any time"] },
 
   customManagers: [
     {
@@ -56,6 +61,11 @@
       description: "Version updates only where Dependabot ran them; everywhere else advisory fixes only. ci_execution_test.py checks every go.mod is listed.",
       matchFileNames: ["!go.mod", "!go/babel/go.mod", "!screencast/**", "!.github/workflows/*.yml"],
       enabled: false,
+    },
+    {
+      description: "Lockfile refreshes in every directory: the only way Renovate reaches lockfile-only (transitive) dependencies.",
+      matchUpdateTypes: ["lockFileMaintenance"],
+      enabled: true,
     },
     // Labels as Dependabot set them: "dependencies" plus the ecosystem.
     { matchManagers: ["gomod"], addLabels: ["go"] },
