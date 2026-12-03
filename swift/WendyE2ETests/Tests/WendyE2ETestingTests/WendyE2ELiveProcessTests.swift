@@ -224,6 +224,71 @@
         }
 
         @Test
+        func `PTY resize changes the controlling terminal and delivers WINCH`() async throws {
+            let session = try await session()
+            let script =
+                "trap 'printf resized:; stty size < /dev/tty; exit 0' WINCH; stty size < /dev/tty; printf ready; while :; do sleep .02; done"
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", script],
+                mode: .pty(rows: 45, columns: 140),
+                timeoutSeconds: 4
+            )
+            do {
+                let before = String(
+                    decoding: try await until(child, contains: "ready"),
+                    as: UTF8.self
+                )
+                #expect(before.contains("45 140"))
+                try await child.resize(rows: 30, columns: 100)
+                let after = String(decoding: try await all(child), as: UTF8.self)
+                #expect(after.contains("resized:30 100"))
+                #expect(try await child.wait(deadline: .now.advanced(by: .seconds(2))).isSuccess)
+                await #expect(throws: WendyE2ELiveProcessError.alreadyExited) {
+                    try await child.resize(rows: 20, columns: 80)
+                }
+                absent(await child.pid)
+                try await child.cleanup()
+            } catch {
+                try await child.cleanup()
+                throw error
+            }
+        }
+
+        @Test
+        func `resize rejects pipes and zero dimensions without terminating the child`() async throws
+        {
+            let session = try await session()
+            try await session.withProcess(
+                executable: "/bin/cat",
+                mode: .pipes,
+                timeoutSeconds: 3
+            ) { child in
+                await #expect(throws: WendyE2ELiveProcessError.notPTY) {
+                    try await child.resize(rows: 20, columns: 80)
+                }
+                try await child.closeStdin()
+                #expect(try await child.wait(deadline: .now.advanced(by: .seconds(2))).isSuccess)
+            }
+            try await session.withProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", "printf ready; IFS= read -r line; stty size < /dev/tty"],
+                mode: .pty(rows: 45, columns: 140),
+                timeoutSeconds: 3
+            ) { child in
+                _ = try await until(child, contains: "ready")
+                for (rows, columns): (UInt16, UInt16) in [(0, 80), (20, 0)] {
+                    await #expect(throws: WendyE2ELiveProcessError.invalidConfiguration) {
+                        try await child.resize(rows: rows, columns: columns)
+                    }
+                }
+                try await child.write([13], deadline: .now.advanced(by: .seconds(1)))
+                #expect(String(decoding: try await all(child), as: UTF8.self).contains("45 140"))
+                #expect(try await child.wait(deadline: .now.advanced(by: .seconds(2))).isSuccess)
+            }
+        }
+
+        @Test
         func `PTY has a real controlling terminal geometry split prompts and restored termios`()
             async throws
         {
