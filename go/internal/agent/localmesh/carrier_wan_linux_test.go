@@ -30,7 +30,7 @@ func TestBorrowedWANOverNativeTCP(t *testing.T) {
 	if os.Getenv("WENDY_WAN_TCP_ISOLATED_TEST") != "1" {
 		t.Skip("requires isolated Linux network namespaces and CAP_NET_ADMIN")
 	}
-	run := func(binary string, args ...string) {
+	run := func(t testing.TB, binary string, args ...string) {
 		t.Helper()
 		if output, err := exec.Command(binary, args...).CombinedOutput(); err != nil {
 			t.Fatalf("%s %v: %v: %s", binary, args, err, output)
@@ -44,15 +44,15 @@ func TestBorrowedWANOverNativeTCP(t *testing.T) {
 	a := endpoint{ns: "wan-sender", link: "wan-s", underlay: "192.0.2.1", inner: "198.18.0.1", mesh: netip.MustParseAddr("fd99::1")}
 	b := endpoint{ns: "wan-borrower", link: "wan-b", underlay: "192.0.2.2", inner: "198.18.0.2", mesh: netip.MustParseAddr("fd99::2")}
 	for _, e := range []*endpoint{&a, &b} {
-		run("ip", "netns", "add", e.ns)
+		run(t, "ip", "netns", "add", e.ns)
 		t.Cleanup(func() { _ = exec.Command("ip", "netns", "del", e.ns).Run() })
-		run("ip", "-n", e.ns, "link", "set", "lo", "up")
+		run(t, "ip", "-n", e.ns, "link", "set", "lo", "up")
 	}
-	run("ip", "link", "add", a.link, "type", "veth", "peer", "name", b.link)
+	run(t, "ip", "link", "add", a.link, "type", "veth", "peer", "name", b.link)
 	for _, e := range []*endpoint{&a, &b} {
-		run("ip", "link", "set", e.link, "netns", e.ns)
-		run("ip", "-n", e.ns, "addr", "add", e.underlay+"/24", "dev", e.link)
-		run("ip", "-n", e.ns, "link", "set", e.link, "up")
+		run(t, "ip", "link", "set", e.link, "netns", e.ns)
+		run(t, "ip", "-n", e.ns, "addr", "add", e.underlay+"/24", "dev", e.link)
+		run(t, "ip", "-n", e.ns, "link", "set", e.link, "up")
 	}
 	payload := make([]byte, 2<<20)
 	for i := range payload {
@@ -71,18 +71,20 @@ func TestBorrowedWANOverNativeTCP(t *testing.T) {
 	for _, profile := range []struct {
 		name string
 		slot string
+		tun  bool
 	}{
 		{name: "steady"},
-		{name: "ack-bursts", slot: "80ms"},
+		{name: "reverse-bursts", slot: "80ms"},
+		{name: "inner-ack-bursts", slot: "80ms", tun: true},
 	} {
 		t.Run(profile.name, func(t *testing.T) {
 			for _, e := range []*endpoint{&a, &b} {
 				args := []string{"netns", "exec", e.ns, "tc", "qdisc", "replace", "dev", e.link,
 					"root", "netem", "delay", "18ms", "rate", "18Mbit", "limit", "1000"}
-				if profile.slot != "" && e.ns == b.ns {
+				if profile.slot != "" && !profile.tun && e.ns == b.ns {
 					args = append(args, "slot", profile.slot, profile.slot)
 				}
-				run("ip", args...)
+				run(t, "ip", args...)
 			}
 			for _, enabled := range []bool{false, true, true, false} {
 				t.Run(fmt.Sprintf("wait=%t", enabled), func(t *testing.T) {
@@ -91,8 +93,14 @@ func TestBorrowedWANOverNativeTCP(t *testing.T) {
 					for _, e := range []*endpoint{&a, &b} {
 						e.tun = openWANTestTUN(t, e.ns)
 						defer e.tun.Close()
-						run("ip", "-n", e.ns, "addr", "add", e.inner+"/24", "dev", "wan-inner")
-						run("ip", "-n", e.ns, "link", "set", "wan-inner", "mtu", fmt.Sprint(TunnelMTU-40), "up")
+						run(t, "ip", "-n", e.ns, "addr", "add", e.inner+"/24", "dev", "wan-inner")
+						run(t, "ip", "-n", e.ns, "link", "set", "wan-inner", "mtu", fmt.Sprint(TunnelMTU-40), "up")
+						if profile.tun && e.ns == b.ns {
+							// Delay only the packets entering Wendy from the borrower's TCP
+							// stack. QUIC's own ACKs still use the steady underlay.
+							run(t, "ip", "netns", "exec", e.ns, "tc", "qdisc", "replace", "dev", "wan-inner",
+								"root", "netem", "delay", "2ms", "slot", profile.slot, profile.slot)
+						}
 					}
 					udpA := carrierUDPAt(t, a.ns, "udp4", a.underlay+":0")
 					udpB := carrierUDPAt(t, b.ns, "udp4", b.underlay+":0")
