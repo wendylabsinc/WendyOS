@@ -131,6 +131,7 @@ type Node struct {
 	diagnostics      carrierDiagnostics
 	waitBorrowed     bool
 	waitNAN          bool
+	waitNANTrial     *nanQueueTrial
 	routeOrigins     map[RouteOrigin]bool
 	routeInput       routeInput
 	routeDiagnostics []routeTransition
@@ -253,6 +254,9 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 		return n.request(n.ctx, nodeEvent{services: &services})
 	}
 	n.view.Store(&NodeSnapshot{})
+	if path := os.Getenv("WENDY_NET_NAN_CARRIER_QUEUE_CONTROL"); path != "" {
+		n.waitNANTrial = startNANQueueTrial(n.ctx, path, n.waitNAN)
+	}
 	ok = true
 	return n, nil
 }
@@ -1205,7 +1209,7 @@ func (n *Node) readTUN(ctx context.Context, p *nodePeer) error {
 				var err error
 				// A WAN lease sends IPv4 or IPv6 inside a plain IPv6 tunnel.
 				borrowed := n.waitBorrowed && packet[0]>>4 == 6 && (packet[6] == 4 || packet[6] == 41)
-				if carrier, ok := stream.(*quicNodeLink); ok && p.transport == "nan" && (n.waitNAN || borrowed) {
+				if carrier, ok := stream.(*quicNodeLink); ok && p.transport == "nan" && (n.waitOnNAN() || borrowed) {
 					err = carrier.sendIP.sendIPWithAdmission(sequence, packet, func(frame []byte) error {
 						return carrier.sendIP.admitBorrowedIP(ctx, func() bool {
 							n.gate.RLock()
