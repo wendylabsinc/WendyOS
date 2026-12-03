@@ -179,6 +179,21 @@ func TestSharingNamespaceDonorProcess(t *testing.T) {
 		if commands.Text() != "withdraw" {
 			t.Fatalf("unknown donor command %q", commands.Text())
 		}
+		if policy.splitOrigin.IsValid() {
+			rules, err := command(context.Background(), "iptables", "-t", "nat", "-n", "-v", "-x", "-L", "PREROUTING")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var redirected int
+			for _, line := range strings.Split(rules, "\n") {
+				if strings.Contains(line, internetMarker) && strings.Contains(line, "dpt:443") {
+					_, _ = fmt.Sscan(line, &redirected)
+				}
+			}
+			if redirected == 0 {
+				t.Fatal("real gateway lease did not redirect the configured TCP origin")
+			}
+		}
 		if err := policy.SetSharing(context.Background(), "", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -231,6 +246,17 @@ func TestSharingNamespaceBorrowerProcess(t *testing.T) {
 		response.Body.Close()
 		if err != nil || response.StatusCode != http.StatusOK || string(body) != strings.Repeat("mesh Internet\n", 4096) {
 			t.Fatalf("dual-stack NAT failed at %s: status=%d body=%q err=%v", upstream, response.StatusCode, body, err)
+		}
+	}
+	if os.Getenv("WENDY_NET_SPLIT_TCP_ORIGIN") == splitTestOrigin {
+		response, err := client.Get("http://" + splitTestOrigin + ":443/download")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK || string(body) != "split lease payload\n" {
+			t.Fatalf("split TCP response: status=%d body=%q err=%v", response.StatusCode, body, err)
 		}
 	}
 	query := new(dns.Msg)
@@ -379,6 +405,22 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 				return
 			}
 			_, _ = io.WriteString(w, strings.Repeat("mesh Internet\n", 4096))
+		})}
+		t.Cleanup(func() { _ = server.Close() })
+		go server.Serve(listener)
+	}
+	if os.Getenv("WENDY_NET_SPLIT_TCP_ORIGIN") == splitTestOrigin {
+		listener, err := net.Listen("tcp4", splitTestOrigin+":443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			source, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if source != "10.201.0.2" {
+				http.Error(w, "unexpected donor uplink", http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, "split lease payload\n")
 		})}
 		t.Cleanup(func() { _ = server.Close() })
 		go server.Serve(listener)
