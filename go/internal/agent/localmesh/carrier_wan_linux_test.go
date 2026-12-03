@@ -70,19 +70,20 @@ func TestBorrowedWANOverNativeTCP(t *testing.T) {
 	}
 	for _, profile := range []struct {
 		name string
-		slot string
+		slot [2]string
 		tun  bool
 	}{
 		{name: "steady"},
-		{name: "reverse-bursts", slot: "80ms"},
-		{name: "inner-ack-bursts", slot: "80ms", tun: true},
+		{name: "reverse-bursts", slot: [2]string{"80ms", "80ms"}},
+		{name: "reverse-variable-delay", slot: [2]string{"60ms", "220ms"}},
+		{name: "inner-ack-bursts", slot: [2]string{"80ms", "80ms"}, tun: true},
 	} {
 		t.Run(profile.name, func(t *testing.T) {
 			for _, e := range []*endpoint{&a, &b} {
 				args := []string{"netns", "exec", e.ns, "tc", "qdisc", "replace", "dev", e.link,
 					"root", "netem", "delay", "18ms", "rate", "18Mbit", "limit", "1000"}
-				if profile.slot != "" && !profile.tun && e.ns == b.ns {
-					args = append(args, "slot", profile.slot, profile.slot)
+				if profile.slot[0] != "" && !profile.tun && e.ns == b.ns {
+					args = append(args, "slot", profile.slot[0], profile.slot[1])
 				}
 				run(t, "ip", args...)
 			}
@@ -99,7 +100,7 @@ func TestBorrowedWANOverNativeTCP(t *testing.T) {
 							// Delay only the packets entering Wendy from the borrower's TCP
 							// stack. QUIC's own ACKs still use the steady underlay.
 							run(t, "ip", "netns", "exec", e.ns, "tc", "qdisc", "replace", "dev", "wan-inner",
-								"root", "netem", "delay", "2ms", "slot", profile.slot, profile.slot)
+								"root", "netem", "delay", "2ms", "slot", profile.slot[0], profile.slot[1])
 						}
 					}
 					udpA := carrierUDPAt(t, a.ns, "udp4", a.underlay+":0")
