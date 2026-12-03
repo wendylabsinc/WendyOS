@@ -62,6 +62,26 @@ func TestProbeUSBDirectDevicesBuildsLANDevice(t *testing.T) {
 	}
 }
 
+// The picker and `wendy discover` render a probe-built device's version strings
+// as they are, so they are sanitised like the ones a LAN probe returns.
+func TestProbeUSBDirectDevicesSanitisesProbeStrings(t *testing.T) {
+	osVersion := "0.20.1\u009b0m"
+	withUSBDirectStubs(t,
+		[]discovery.USBDirectCandidate{{Interface: "enx001122334455", Zone: "enx001122334455"}},
+		func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
+			return false, &agentpb.GetAgentVersionResponse{Hostname: "wendy-orin", Version: "\x1b[31m1.2.3‮", Os: "linux\x07", OsVersion: &osVersion}, nil
+		})
+
+	devs := probeUSBDirectDevices(context.Background())
+	if len(devs) != 1 {
+		t.Fatalf("got %d devices, want 1", len(devs))
+	}
+	d := devs[0]
+	if d.AgentVersion != "1.2.3" || d.OS != "linux" || d.OSVersion != "0.20.10m" {
+		t.Fatalf("AgentVersion/OS/OSVersion = %q/%q/%q, want 1.2.3/linux/0.20.10m", d.AgentVersion, d.OS, d.OSVersion)
+	}
+}
+
 // A probe-built device is fed straight into the picker and the connect path, so
 // its Port must survive the mTLS→plaintext offset math in lanAgentAddresses and
 // land back on the port the probe actually reached the agent on.
