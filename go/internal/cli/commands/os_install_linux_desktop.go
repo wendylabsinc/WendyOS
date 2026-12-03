@@ -171,8 +171,13 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 				return fmt.Errorf("--pre-enroll: %w", aErr)
 			}
 			fmt.Fprintf(os.Stdout, "Cannot pre-enroll: %v\n", aErr)
-			// fall through to plain instructions
+			if err := ackContinueUnenrolled(); err != nil {
+				return err
+			}
 		} else if auth != nil {
+			if preOpts.mode != preEnrollForced {
+				printCloudAccessAnswer(auth)
+			}
 			org, oErr := resolveOrg(ctx, auth, false)
 			if oErr != nil {
 				if errors.Is(oErr, ErrUserCancelled) {
@@ -182,8 +187,11 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 					return fmt.Errorf("--pre-enroll: resolving organization: %w", oErr)
 				}
 				fmt.Fprintf(os.Stdout, "Cannot resolve organization: %v\n", oErr)
+				if err := ackContinueUnenrolled(); err != nil {
+					return err
+				}
 			} else {
-				provName, nErr := resolveDeviceName(deviceName)
+				provName, nErr := resolveDeviceName(deviceName, false)
 				if nErr != nil {
 					return nErr
 				}
@@ -193,6 +201,9 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 						return fmt.Errorf("--pre-enroll: creating enrollment token: %w", tErr)
 					}
 					fmt.Fprintf(os.Stdout, "Could not create enrollment token: %v\n", tErr)
+					if err := ackContinueUnenrolled(); err != nil {
+						return err
+					}
 				} else {
 					token, cloudHost, orgName, expiresAt = tok, auth.CloudGRPC, org.Name, exp
 				}

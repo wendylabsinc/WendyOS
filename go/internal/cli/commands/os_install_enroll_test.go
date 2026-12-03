@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,17 +30,17 @@ import (
 func stubEnrollPrompts(t *testing.T) {
 	t.Helper()
 	origSession := promptEnrollmentSession
-	origPreEnroll := confirmPreEnroll
+	origAccess := promptInstallAccess
+	promptInstallAccess = func(bool) (string, error) {
+		t.Fatal("unexpected access picker")
+		return "", nil
+	}
 	origContinue := confirmContinueUnenrolled
 	origEnroll := preEnrollDeviceFn
 	origResolveOrg := resolveOrgFn
 	promptEnrollmentSession = func([]tui.PickerItem) (string, error) {
 		t.Fatal("unexpected session picker")
 		return "", nil
-	}
-	confirmPreEnroll = func() (bool, error) {
-		t.Fatal("unexpected pre-enroll confirm")
-		return false, nil
 	}
 	confirmContinueUnenrolled = func() (bool, error) {
 		t.Fatal("unexpected continue-unenrolled confirm")
@@ -78,7 +79,7 @@ func stubEnrollPrompts(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		promptEnrollmentSession = origSession
-		confirmPreEnroll = origPreEnroll
+		promptInstallAccess = origAccess
 		confirmContinueUnenrolled = origContinue
 		preEnrollDeviceFn = origEnroll
 		preEnrollACMEFn = origACME
@@ -242,7 +243,7 @@ func TestResolvePreEnrollmentAutoNoSessions(t *testing.T) {
 
 func TestResolvePreEnrollmentAutoDeclined(t *testing.T) {
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) { return false, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessOpen, nil }
 	prov, err := resolvePreEnrollment(context.Background(), twoSessionConfig(), preEnrollOptions{mode: preEnrollAuto}, true, "dev")
 	if err != nil || prov != nil {
 		t.Fatalf("declining the pre-enroll offer must be a no-op, got %v / %v", prov, err)
@@ -251,7 +252,7 @@ func TestResolvePreEnrollmentAutoDeclined(t *testing.T) {
 
 func TestResolvePreEnrollmentSuccess(t *testing.T) {
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) { return true, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 	promptEnrollmentSession = func([]tui.PickerItem) (string, error) { return "0", nil }
 	preEnrollDeviceFn = func(_ context.Context, auth *config.AuthConfig, name string, _ int32, _ PreEnrollDialer) (*PreProvisionedState, error) {
 		if auth.CloudGRPC != "prod.example.com:443" {
@@ -274,7 +275,7 @@ func TestResolvePreEnrollmentSuccess(t *testing.T) {
 
 func TestResolvePreEnrollmentUserSkips(t *testing.T) {
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) { return true, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 	promptEnrollmentSession = func([]tui.PickerItem) (string, error) { return skipEnrollmentValue, nil }
 
 	prov, err := resolvePreEnrollment(context.Background(), twoSessionConfig(), preEnrollOptions{mode: preEnrollAuto}, true, "dev")
@@ -285,7 +286,7 @@ func TestResolvePreEnrollmentUserSkips(t *testing.T) {
 
 func TestResolvePreEnrollmentFailureAcknowledged(t *testing.T) {
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) { return true, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 	promptEnrollmentSession = func([]tui.PickerItem) (string, error) { return "0", nil }
 	preEnrollDeviceFn = func(context.Context, *config.AuthConfig, string, int32, PreEnrollDialer) (*PreProvisionedState, error) {
 		return nil, errors.New("cloud unreachable")
@@ -300,7 +301,7 @@ func TestResolvePreEnrollmentFailureAcknowledged(t *testing.T) {
 
 func TestResolvePreEnrollmentFailureDeclinedCancelsInstall(t *testing.T) {
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) { return true, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 	promptEnrollmentSession = func([]tui.PickerItem) (string, error) { return "0", nil }
 	preEnrollDeviceFn = func(context.Context, *config.AuthConfig, string, int32, PreEnrollDialer) (*PreProvisionedState, error) {
 		return nil, errors.New("cloud unreachable")
@@ -339,8 +340,7 @@ func TestResolvePreEnrollmentForcedNonInteractiveMultiSession(t *testing.T) {
 
 func TestResolvePreEnrollmentForcedSkipsConfirm(t *testing.T) {
 	stubEnrollPrompts(t)
-	// confirmPreEnroll stays at the t.Fatal stub: forced mode must never ask
-	// "Pre-enroll this device?".
+	// Forced enrollment bypasses the access picker.
 	promptEnrollmentSession = func([]tui.PickerItem) (string, error) { return "0", nil }
 	preEnrollDeviceFn = func(context.Context, *config.AuthConfig, string, int32, PreEnrollDialer) (*PreProvisionedState, error) {
 		return &PreProvisionedState{}, nil
@@ -378,7 +378,7 @@ func TestMapConfirmCancel(t *testing.T) {
 
 func TestResolvePreEnrollmentConfirmCancelled(t *testing.T) {
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) { return false, ErrUserCancelled }
+	promptInstallAccess = func(bool) (string, error) { return "", ErrUserCancelled }
 
 	_, err := resolvePreEnrollment(context.Background(), twoSessionConfig(), preEnrollOptions{mode: preEnrollAuto}, true, "dev")
 	if !errors.Is(err, ErrUserCancelled) {
@@ -391,7 +391,7 @@ func TestResolvePreEnrollmentAuthErrorInteractiveAsksToContinue(t *testing.T) {
 	// Single session without certificates: selection fails, user accepts
 	// continuing unenrolled.
 	cfg := &config.Config{Auth: []config.AuthConfig{{CloudGRPC: "prod.example.com:443"}}}
-	confirmPreEnroll = func() (bool, error) { return true, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 	confirmContinueUnenrolled = func() (bool, error) { return true, nil }
 
 	prov, err := resolvePreEnrollment(context.Background(), cfg, preEnrollOptions{mode: preEnrollAuto}, true, "dev")
@@ -487,8 +487,8 @@ func TestProvisioningJSONBlankNameReservesTheNameItBakes(t *testing.T) {
 	origInteractive := isInteractiveTerminalFn
 	t.Cleanup(func() { isInteractiveTerminalFn = origInteractive })
 	isInteractiveTerminalFn = func() bool { return true }
-	// The default interactive path: Enter at "Pre-enroll this device?".
-	confirmPreEnroll = func() (bool, error) { return true, nil }
+	// Select Cloud Enrolled in the access picker.
+	promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 	preEnrollACMEFn = preEnrollDeviceACME
 	promptDeviceName = func(_, _ string, validate tui.ValidateFunc) (string, error) {
 		if validate("") == nil {
@@ -546,7 +546,7 @@ func TestACMEPreEnrollmentForcedNonInteractiveBlankNameNeedsDeviceName(t *testin
 // first boot, as the prompt promised.
 func TestACMEPreEnrollmentDeclinedKeepsBlankName(t *testing.T) {
 	stubEnrollPrompts(t)
-	confirmPreEnroll = func() (bool, error) { return false, nil }
+	promptInstallAccess = func(bool) (string, error) { return accessOpen, nil }
 	name := ""
 	got, err := resolveACMEPreEnrollment(context.Background(), twoSessionConfig(),
 		preEnrollOptions{mode: preEnrollAuto}, true, &name)
@@ -658,7 +658,7 @@ func TestInstallEnrollmentChecksTheCertificateWhenChosen(t *testing.T) {
 			ack         bool  // the answer to "Continue installing without enrollment?"
 		}{
 			{name: "signed in again", mode: preEnrollAuto, interactive: true, signIn: true},
-			{name: "sign-in declined", mode: preEnrollAuto, interactive: true},
+			{name: "sign-in declined", mode: preEnrollAuto, interactive: true, ack: true},
 			{name: "sign-in failed", mode: preEnrollAuto, interactive: true, signIn: true, loginErr: errors.New("browser login cancelled"), ack: true},
 			{name: "forced without a terminal", mode: preEnrollForced},
 		} {
@@ -680,7 +680,7 @@ func TestInstallEnrollmentChecksTheCertificateWhenChosen(t *testing.T) {
 					fresh.Certificates[0].PemCertificate = freshPEM
 					return config.Save(&config.Config{Auth: []config.AuthConfig{fresh}})
 				})
-				confirmPreEnroll = func() (bool, error) { return true, nil }
+				promptInstallAccess = func(bool) (string, error) { return accessCloud, nil }
 				acks := 0
 				confirmContinueUnenrolled = func() (bool, error) {
 					acks++
@@ -702,6 +702,7 @@ func TestInstallEnrollmentChecksTheCertificateWhenChosen(t *testing.T) {
 						t.Fatalf("session = %v, error = %v; want the new certificate", got, err)
 					}
 				case "sign-in declined":
+					wantAcks = 1
 					if err != nil || got != nil {
 						t.Fatalf("session = %v, error = %v; want the install to go on without enrollment", got, err)
 					}
@@ -764,13 +765,26 @@ func TestInstallEnrollmentOffersLoginWhenLoggedOut(t *testing.T) {
 			{name: "login failed and the install is stopped", opts: preEnrollOptions{mode: preEnrollAuto}, interactive: true, login: &yes, loginErr: errors.New("browser login timed out"), ack: &no, wantErr: ErrUserCancelled},
 			{name: "no terminal", opts: preEnrollOptions{mode: preEnrollAuto}},
 			{name: "--pre-enroll without a terminal", opts: preEnrollOptions{mode: preEnrollForced}, wantErr: config.ErrNotLoggedIn},
-			{name: "--cloud-grpc names a session", opts: preEnrollOptions{mode: preEnrollAuto, cloudGRPC: "dev.example.com:443"}, interactive: true},
+			{name: "--cloud-grpc names a session", opts: preEnrollOptions{mode: preEnrollAuto, cloudGRPC: "dev.example.com:443"}, interactive: true, login: &no},
 		} {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				stubEnrollPrompts(t)
 				t.Setenv("WENDY_SECRET_STORE", "file")
 				setTempConfig(t, &config.Config{})
 				asked := 0
+				promptInstallAccess = func(bool) (string, error) {
+					asked++
+					if tc.cancelled {
+						return "", ErrUserCancelled
+					}
+					if tc.login == nil {
+						t.Fatal("unexpected access picker")
+					}
+					if *tc.login {
+						return accessCloud, nil
+					}
+					return accessOpen, nil
+				}
 				confirmInstallLogin = func() (bool, error) {
 					asked++
 					if tc.cancelled {
@@ -853,12 +867,56 @@ func saveOneSession(t *testing.T) {
 	}
 }
 
+func TestInstallAccessItems(t *testing.T) {
+	for _, tc := range []struct {
+		privateSupported bool
+		want             []string
+	}{
+		{true, []string{accessCloud, accessPrivate, accessOpen}},
+		{false, []string{accessCloud, accessOpen}},
+	} {
+		var names []string
+		for _, item := range installAccessItems(tc.privateSupported) {
+			names = append(names, item.Name)
+			if item.Value != item.Name || item.Description == "" {
+				t.Errorf("incomplete access option %+v", item)
+			}
+		}
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("private supported = %v: got %v, want %v", tc.privateSupported, names, tc.want)
+		}
+	}
+}
+
+func TestRecoveryPrivateOwnershipUsesPromptedName(t *testing.T) {
+	stubEnrollPrompts(t)
+	setInteractive(t, true)
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	promptInstallAccess = func(privateSupported bool) (string, error) {
+		if !privateSupported {
+			t.Fatal("missing private ownership option")
+		}
+		return accessPrivate, nil
+	}
+	promptDeviceName = func(_, _ string, validate tui.ValidateFunc) (string, error) {
+		if validate("") == nil {
+			t.Fatal("private install accepts an empty name")
+		}
+		return "lab-box", nil
+	}
+	opts := preEnrollOptions{}
+	name, cloud, err := settleRecoveryFirstBoot(context.Background(), recoveryTestConfirm, nil, false, "", &opts, true)
+	if err != nil || len(cloud) != 0 || name != "lab-box" || opts.closedDeviceName != name || len(opts.ownerKeys) == 0 {
+		t.Fatalf("name=%q, verify=%q, cloud=%t, owner key=%t, err=%v", name, opts.closedDeviceName, len(cloud) > 0, len(opts.ownerKeys) > 0, err)
+	}
+}
+
 func TestFirstBootChoicesAskEnrollBeforeName(t *testing.T) {
 	stubEnrollPrompts(t)
 	saveOneSession(t)
 	setInteractive(t, true)
 	var events []string
-	confirmPreEnroll = func() (bool, error) { events = append(events, "enroll"); return true, nil }
+	promptInstallAccess = func(bool) (string, error) { events = append(events, "enroll"); return accessCloud, nil }
 	promptDeviceName = func(string, string, tui.ValidateFunc) (string, error) {
 		events = append(events, "name")
 		return "lab-box", nil
