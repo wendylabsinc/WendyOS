@@ -44,6 +44,9 @@ type Agent struct {
 	MTLSPort     int
 	OnRegistered func() // the device is reachable through the relay again
 	OnLost       func() // the relay stayed down after a registration; the device is not reachable
+	// NetworkReady lets an installed WAN path interrupt the reconnect backoff.
+	// The sender coalesces notifications and keeps the channel open.
+	NetworkReady <-chan struct{}
 	// ApplicationDial reaches only the dedicated end-to-end authenticated app
 	// admission protocol. An absent callback refuses ApplicationService; it
 	// must never fall through to an administrative or arbitrary local socket.
@@ -94,6 +97,11 @@ func (a *Agent) Run(ctx context.Context) {
 	}
 	var downSince time.Time // a registered session ended and none came back yet
 	for ctx.Err() == nil {
+		// The attempt below already sees any route installed before it began.
+		select {
+		case <-a.NetworkReady:
+		default:
+		}
 		started := time.Now()
 		err := a.runOnce(ctx)
 		if ctx.Err() != nil {
@@ -123,10 +131,16 @@ func (a *Agent) Run(ctx context.Context) {
 				a.OnLost()
 			}
 		}
+		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(backoff):
+		case <-a.NetworkReady:
+			timer.Stop()
+			backoff = time.Second
+			continue
+		case <-timer.C:
 		}
 		backoff = min(backoff*2, time.Minute)
 	}

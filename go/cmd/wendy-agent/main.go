@@ -257,9 +257,16 @@ func main() {
 	var meshDNS *mesh.DNSServer
 	meshIngress := meshingress.NewRegistry()
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
+	cloudNetworkReady := make(chan struct{}, 1)
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
-	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, timesyncMgr.RequestDirectSync)
+	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, func() {
+		timesyncMgr.RequestDirectSync()
+		select {
+		case cloudNetworkReady <- struct{}{}:
+		default:
+		}
+	})
 	containerdAddr := os.Getenv("WENDY_CONTAINERD_ADDR")
 	if containerdAddr == "" {
 		containerdAddr = agentcontainerd.DefaultAddress
@@ -916,6 +923,7 @@ func main() {
 				client := &cloudrelay.Agent{Endpoint: endpoint, Verifier: &cloudrelay.Verifier{Issuer: issuer},
 					StateDir: filepath.Join(configPath, "cloud-relay"), Credentials: provisioningSvc.ProvisioningCerts,
 					Logger: logger, MTLSPort: mtlsPortNum, OnRegistered: cloudReachedMark(logger), OnLost: cloudLostMark(logger),
+					NetworkReady: cloudNetworkReady,
 					ApplicationDial: func(ctx context.Context) (net.Conn, error) {
 						applicationRelayMu.RLock()
 						listener := applicationRelayListener

@@ -917,6 +917,61 @@ func TestAgentThatNeverRegisteredReportsNoLoss(t *testing.T) {
 	}
 }
 
+func TestAgentRetriesWhenWANBecomesReady(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	agent, _ := relayHarness(t, false)
+	ready := make(chan struct{}, 1)
+	failed := make(chan struct{}, 8)
+	reachable := make(chan struct{})
+	registered := make(chan struct{}, 1)
+	agent.NetworkReady = ready
+	agent.OnRegistered = func() { registered <- struct{}{} }
+	dial := agent.dialCloud
+	agent.dialCloud = func(endpoint, cert, chain string, key []byte) (*grpc.ClientConn, error) {
+		select {
+		case <-reachable:
+			return dial(endpoint, cert, chain, key)
+		default:
+			failed <- struct{}{}
+			return nil, errors.New("WAN route is unavailable")
+		}
+	}
+	// This notification predates the first attempt and must not skip its delay.
+	ready <- struct{}{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		agent.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	select {
+	case <-failed:
+	case <-ctx.Done():
+		t.Fatal("initial dial did not fail")
+	}
+	select {
+	case <-failed:
+		t.Fatal("a stale notification bypassed the first backoff")
+	case <-time.After(300 * time.Millisecond):
+	}
+	select {
+	case <-failed:
+	case <-ctx.Done():
+		t.Fatal("normal retry did not run")
+	}
+	// The second failure would normally wait for two seconds.
+	close(reachable)
+	ready <- struct{}{}
+	select {
+	case <-registered:
+	case <-time.After(1250 * time.Millisecond):
+		t.Fatal("restored WAN did not interrupt the reconnect backoff")
+	}
+}
+
 func TestPresenceRotationKeepsTheConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
