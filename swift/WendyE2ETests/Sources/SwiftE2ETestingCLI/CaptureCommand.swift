@@ -14,6 +14,9 @@ struct CaptureCommand: ParsableCommand {
     @Option var runDir: String
     @Option var repo: String?
     @Option var control: String?
+    @Flag var scenarioAgent = false
+    @Flag var guestAgents = false
+    @Flag var binaryUpdate = false
     @Flag var managedAgent = false
     mutating func run() throws {
         let root = URL(fileURLWithPath: runDir)
@@ -24,7 +27,7 @@ struct CaptureCommand: ParsableCommand {
             )
         case .start:
             try GoCoverage(repo: CoverageIO.repository(repo), run: root).startCapture(
-                control: control
+                control: control, scenarioAgent: scenarioAgent, binaryUpdate: binaryUpdate, guestAgents: guestAgents
             )
         case .finish:
             let status = try GoCoverage(repo: CoverageIO.repository(repo), run: root).finishCapture(

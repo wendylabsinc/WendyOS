@@ -32,6 +32,48 @@
         }
       }
     },
+    "guestIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "generation", "boot", "channel", "pid", "startTicks", "executableSHA256", "sourceID"],
+      "properties": {
+        "role": {"enum": ["A", "B"]},
+        "generation": {"type": "string", "format": "uuid"},
+        "boot": {"type": "string", "format": "uuid"},
+        "channel": {"$ref": "#/$defs/sha256"},
+        "pid": {"type": "integer", "minimum": 2},
+        "startTicks": {"type": "integer", "minimum": 1},
+        "executableSHA256": {"$ref": "#/$defs/sha256"},
+        "sourceID": {"$ref": "#/$defs/sha256"}
+      }
+    },
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "guestReplies": {
+      "type": "array", "maxItems": 2,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["before", "after", "socketPID", "interval", "operation", "startedNs", "finishedNs", "files"],
+        "properties": {
+          "before": {"$ref": "#/$defs/guestIdentity"},
+          "after": {"$ref": "#/$defs/guestIdentity"},
+          "socketPID": {"type": "integer", "minimum": 2},
+          "interval": {"type": "string", "format": "uuid"},
+          "operation": {"enum": ["reset", "export"]},
+          "startedNs": {"type": "integer", "minimum": 1},
+          "finishedNs": {"type": "integer", "minimum": 1},
+          "files": {
+            "type": "object", "maxProperties": 2,
+            "additionalProperties": {
+              "type": "object", "additionalProperties": false, "required": ["bytes", "sha256"],
+              "properties": {
+                "bytes": {"type": "integer", "minimum": 1, "maximum": 67108864},
+                "sha256": {"$ref": "#/$defs/sha256"}
+              }
+            }
+          }
+        }
+      }
+    },
     "record": {
       "type": "object",
       "additionalProperties": false,
@@ -40,8 +82,13 @@
         "test": {"type": "string"},
         "sourceID": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
         "status": {"enum": ["collected", "incomplete", "no-data", "skipped"]},
+        "guestResets": {"$ref": "#/$defs/guestReplies"},
+        "guestExports": {"$ref": "#/$defs/guestReplies"},
         "agentPID": {"type": "integer", "minimum": 0},
         "agentExported": {"type": "boolean"},
+        "passingOnlyEligible": {"type": "boolean"},
+        "knownIssues": {"type": "integer", "minimum": 0},
+        "unexpectedPasses": {"type": "integer", "minimum": 0},
         "testExitStatus": {"type": "integer"},
         "directory": {"type": "string"},
         "cliInvocations": {"type": "integer", "minimum": 0},
@@ -227,6 +274,7 @@
         "sourceID": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
         "revision": {"type": "string", "pattern": "^[a-fA-F0-9]{40}$"},
         "counterMode": {"const": "atomic"},
+        "guestAgents": {"const": true},
         "capture": {
           "type": "object",
           "oneOf": [

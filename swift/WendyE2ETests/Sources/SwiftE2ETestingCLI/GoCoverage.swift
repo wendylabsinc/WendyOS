@@ -234,10 +234,37 @@ struct GoCoverage {
         try WendyE2ECoverage.agentControl(path, operation: operation, directory: directory)
     }
 
-    func startCapture(control: String?) throws {
+    func startCapture(
+        control: String?,
+        scenarioAgent: Bool = false,
+        binaryUpdate: Bool = false,
+        guestAgents: Bool = false
+    ) throws {
         var source = try CoverageIO.read(coverage.appendingPathComponent("source.json"))
         try Self.validateSource(source)
-        if (source["packages"] as? [String: Any])?["wendy-agent"] != nil && control == nil {
+        if scenarioAgent {
+            guard control == nil, (source["packages"] as? [String: Any])?["wendy-agent"] != nil
+            else {
+                throw ValidationError(
+                    "Scenario-owned lifetimes require a covered Agent without a suite control"
+                )
+            }
+            source["scenarioAgent"] = true
+        }
+        if guestAgents {
+            guard !scenarioAgent, !binaryUpdate, control == nil,
+                (source["packages"] as? [String: Any])?["wendy-agent"] != nil
+            else {
+                throw ValidationError(
+                    "Guest capture requires the prepared Agent and exclusive fixture ownership"
+                )
+            }
+            source["guestAgents"] = true
+            source["agent"] = "two fixture-owned Go Agents"
+        }
+        if !scenarioAgent, !guestAgents,
+            (source["packages"] as? [String: Any])?["wendy-agent"] != nil && control == nil
+        {
             throw ValidationError(
                 "Instrumented managed Agent requires its private coverage control"
             )
@@ -251,6 +278,29 @@ struct GoCoverage {
             }
             binaries[role] = ["sha256": try CoverageIO.sha256(file: binary), "buildInfo": info]
         }
+        if binaryUpdate {
+            let update = coverage.appendingPathComponent("update/wendy-agent")
+            let info = try CoverageIO.command(["go", "version", "-m", update.path])
+            let stamp = "\tbuild\t-ldflags=-buildid=wendy-e2e-update"
+            let lines = info.split(separator: "\n")
+            let settings = lines.dropFirst()
+            let sha = try CoverageIO.sha256(file: update)
+            guard scenarioAgent, let agent = binaries["wendy-agent"] as? [String: String],
+                let original = agent["buildInfo"], sha != agent["sha256"],
+                let compiler = lines.first?.split(whereSeparator: \.isWhitespace).last,
+                compiler
+                    == original.split(separator: "\n").first?.split(whereSeparator: \.isWhitespace)
+                    .last,
+                settings.filter({ $0 == stamp }).count == 1,
+                settings.filter({ $0 != stamp })
+                    == Array(original.split(separator: "\n").dropFirst())
+            else {
+                throw ValidationError(
+                    "Replacement must match the covered Agent build except for its build ID"
+                )
+            }
+            source["agentUpdateBinary"] = ["sha256": sha, "buildInfo": info]
+        }
         source["binaries"] = binaries
         source["capture"] = ["status": "running"]
         try CoverageIO.write(source, to: coverage.appendingPathComponent("source.json"))
@@ -260,6 +310,9 @@ struct GoCoverage {
     func finishCapture(control: String?) throws -> Int32 {
         let source = try CoverageIO.read(coverage.appendingPathComponent("source.json"))
         try Self.validateSource(source)
+        guard source["guestAgents"] as? Bool != true || control == nil else {
+            throw ValidationError("Guest capture cannot use a managed Agent control")
+        }
         var records = try CoverageIO.records(coverage.appendingPathComponent("tests.json"))
         var errors: [String] = []
         if CoverageIO.exists(run.appendingPathComponent("timeout.json")) {
@@ -305,6 +358,13 @@ struct GoCoverage {
                     )
                 }
                 let cases = try XMLDocument(data: data).nodes(forXPath: "//testcase")
+                let info = try CoverageIO.read(run.appendingPathComponent("attempt.json"))
+                let issueFile = run.appendingPathComponent(CoverageIssueSidecar.filename)
+                let capturedIssues = CoverageIO.exists(issueFile)
+                guard capturedIssues || info["nativeIssuesRequested"] as? Bool != true else {
+                    throw ValidationError("Native issue capture is incomplete")
+                }
+                let issues = try CoverageIssueSidecar.load(at: run)
                 var seen = Set<Int>()
                 for item in cases {
                     guard let test = item as? XMLElement,
@@ -315,17 +375,29 @@ struct GoCoverage {
                         normalizedClassname(classname) + "/" + normalizedTestName(name) + "()"
                     let skipped = try !test.nodes(forXPath: "skipped").isEmpty
                     let failed = try !test.nodes(forXPath: "failure|error").isEmpty
-                    if let i = records.firstIndex(where: { $0["test"] as? String == identity }) {
-                        seen.insert(i)
-                        records[i]["testExitStatus"] = failed ? 1 : 0
+                    let i: Int
+                    if let existing = records.firstIndex(where: {
+                        $0["test"] as? String == identity
+                    }) {
+                        i = existing
                     } else {
+                        i = records.count
                         records.append([
                             "test": identity, "sourceID": source["sourceID"]!,
                             "status": skipped ? "skipped" : "no-data",
                             "cli": "not invoked through the scenario harness",
-                            "testExitStatus": failed ? 1 : 0,
                         ])
-                        seen.insert(records.count - 1)
+                    }
+                    seen.insert(i)
+                    records[i]["testExitStatus"] = failed ? 1 : 0
+                    if capturedIssues {
+                        let rows = issues.cases(
+                            suite: normalizedClassname(classname),
+                            test: normalizedTestName(name)
+                        )
+                        records[i]["knownIssues"] = rows.reduce(0) { $0 + $1.knownIssues }
+                        records[i]["unexpectedPasses"] = rows.reduce(0) { $0 + $1.unexpectedPasses }
+                        records[i]["passingOnlyEligible"] = !failed && !skipped && rows.isEmpty
                     }
                 }
                 guard records.indices.allSatisfy({ seen.contains($0) }) else {
@@ -333,7 +405,6 @@ struct GoCoverage {
                         "Scenario capture missing from suite xUnit; suite may have been interrupted"
                     )
                 }
-                let info = try CoverageIO.read(run.appendingPathComponent("attempt.json"))
                 let failures = try cases.reduce(0) {
                     try $0 + ($1.nodes(forXPath: "failure|error").isEmpty ? 0 : 1)
                 }
@@ -341,6 +412,18 @@ struct GoCoverage {
                     throw ValidationError(
                         "Suite exited unsuccessfully without a recorded test failure; remaining tests may be unexecuted"
                     )
+                }
+                let mesh = source["guestAgents"] as? Bool == true
+                if mesh || source["scenarioAgent"] as? Bool == true {
+                    let receipts = mesh ? "guestExports" : "agentLifetimes"
+                    guard cases.count == 1, records.count == 1, records[0][receipts] != nil,
+                        records[0]["testExitStatus"] as? Int == 0,
+                        records[0]["status"] as? String == "collected",
+                        try cases[0].nodes(forXPath: "skipped").isEmpty, errors.isEmpty,
+                        info["exitStatus"] as? Int == 0
+                    else {
+                        throw ValidationError("Scenario-owned Agent case did not pass completely")
+                    }
                 }
                 updatedSource["capture"] = ["status": "completed", "cases": cases.count]
             } catch {
@@ -365,6 +448,27 @@ struct GoCoverage {
                     )
                 }
                 let native = try CoverageIO.evidence(directory + "/coverage/go", in: run)
+                if source["guestAgents"] as? Bool == true {
+                    guard errors.isEmpty, records.count == 1,
+                        records[i]["testExitStatus"] as? Int == 0
+                    else {
+                        throw ValidationError("Incomplete guest Agent interval")
+                    }
+                    try WendyE2ECoverage.validateMesh(
+                        record: records[i],
+                        source: source,
+                        native: native
+                    )
+                } else if source["scenarioAgent"] as? Bool == true {
+                    guard errors.isEmpty, records[i]["testExitStatus"] as? Int == 0 else {
+                        throw ValidationError("Incomplete Agent lifecycle")
+                    }
+                    try WendyE2ECoverage.validateLifetimes(
+                        record: records[i],
+                        source: source,
+                        native: native
+                    )
+                }
                 _ = try Self.checkCLICounters(native)
                 try Self.validateNative([native])
             } catch {
@@ -425,6 +529,11 @@ struct GoCoverage {
         if !compatible {
             errors.append("Source changed since coverage build; refusing to mix revisions")
         }
+        if source["guestAgents"] as? Bool == true,
+            records.count != 1 || records.first?["status"] as? String != "collected"
+        {
+            errors.append("Missing completed guest Agent scenario")
+        }
         for index in records.indices {
             var record = records[index]
             guard record["sourceID"] as? String == source["sourceID"] as? String else {
@@ -463,7 +572,27 @@ struct GoCoverage {
             var summary: [String: Any]?
             do {
                 guard compatible else { throw ValidationError("Incompatible coverage source") }
-                if state == "collected",
+                if source["guestAgents"] as? Bool == true {
+                    guard state == "collected", records.count == 1, errors.isEmpty,
+                        record["testExitStatus"] as? Int == 0,
+                        (source["capture"] as? [String: Any])?["status"] as? String == "completed"
+                    else { throw ValidationError("Incomplete guest Agent interval") }
+                    try WendyE2ECoverage.validateMesh(
+                        record: record,
+                        source: source,
+                        native: native
+                    )
+                } else if source["scenarioAgent"] as? Bool == true {
+                    guard state == "collected", record["testExitStatus"] as? Int == 0,
+                        errors.isEmpty,
+                        records.count == 1
+                    else { throw ValidationError("Incomplete Agent lifecycle") }
+                    try WendyE2ECoverage.validateLifetimes(
+                        record: record,
+                        source: source,
+                        native: native
+                    )
+                } else if state == "collected",
                     (source["packages"] as? [String: Any])?["wendy-agent"] != nil
                 {
                     guard record["agentPID"] is Int, record["agentExported"] as? Bool == true else {
@@ -557,4 +686,30 @@ struct GoCoverageBlock {
         self.statements = statements
         self.count = count
     }
+}
+
+// Historical attempt packages can include an issue sidecar alongside native counters.
+struct CoverageIssueCase: Codable, Sendable {
+    let suite: String
+    let test: String
+    let caseNumber: Int?
+    var knownIssues = 0
+    var unexpectedPasses = 0
+    var otherFailures = 0
+}
+
+struct CoverageIssueSidecar: Codable {
+    static let filename = "known-issues.json"
+    let cases: [CoverageIssueCase]
+
+    static func load(at attempt: URL) throws -> Self {
+        let url = attempt.appendingPathComponent(filename)
+        guard FileManager.default.fileExists(atPath: url.path) else { return Self(cases: []) }
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+
+    func cases(suite: String, test: String) -> [CoverageIssueCase] {
+        cases.filter { $0.suite == suite && $0.test == test }
+    }
+
 }

@@ -18,13 +18,16 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     func run<Result>(
         authenticated: Bool = true,
         useDeviceCache: Bool = false,
+        ownsAgentLifecycle: Bool = false,
+        mesh: (any MeshAgentCoverageAdapter)? = nil,
+        isolation: WendyE2EIsolation = WendyE2EEnvironment.isolation,
         filePath: String = #filePath,
         function: String = #function,
         line: Int = #line,
         _ body: @Sendable (_ cli: WendyE2ESession, _ agent: WendyE2ESession) async throws -> Result
     ) async throws -> Result {
         let recorder = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
-        let capture = try WendyE2ECoverage.begin(recorder: recorder)
+        let capture = try WendyE2ECoverage.begin(recorder: recorder, ownsAgentLifecycle: ownsAgentLifecycle, mesh: mesh)
         var result: Result?
         var primaryError: (any Error)?
 
@@ -32,6 +35,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             let (cli, agent) = try await self.setUp(
                 authenticated: authenticated,
                 useDeviceCache: useDeviceCache,
+                isolation: isolation,
                 recorder: recorder
             )
             do {
@@ -50,7 +54,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
             // setUp already tears down any partially created sessions.
             primaryError = primaryError ?? error
         }
-        do { try capture?.finish() } catch {
+        do { try capture?.finish(succeeded: primaryError == nil) } catch {
             FileHandle.standardError.write(Data("ERROR: E2E coverage: \(error)\n".utf8))
             primaryError = primaryError ?? error
         }
@@ -70,6 +74,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
     private func setUp(
         authenticated: Bool,
         useDeviceCache: Bool,
+        isolation: WendyE2EIsolation,
         recorder: WendyE2ERecorder
     ) async throws -> (cli: WendyE2ESession, agent: WendyE2ESession) {
         var cliSession: WendyE2ESession?
@@ -87,7 +92,6 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 testName
             )
             let fallbackTestDirectory = testDirectoryURL.path
-            let isolation = WendyE2EEnvironment.isolation
             let resetDirectoriesOnFirstCommand =
                 isolation == .perRun
                 && !WendyE2EEnvironment.parallel
@@ -385,7 +389,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         return environment
     }
 
-    private static func repositoryRootDirectoryURL() -> URL {
+    static func repositoryRootDirectoryURL() -> URL {
         URL(fileURLWithPath: #filePath, isDirectory: false)
             .deletingLastPathComponent()  // Tests/WendyE2ETests
             .deletingLastPathComponent()  // Tests
