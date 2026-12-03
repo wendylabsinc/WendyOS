@@ -7,6 +7,237 @@ struct `'wendy run'` {
     let scenario = CLIAndAgentScenario()
 
     /**
+     Runs a finite Dockerfile application attached to the local Docker target.
+     Its stdout and stderr retain their exact application lines and stream routing;
+     the inspected Wendy-managed container exits cleanly from the built ARM64 image.
+     Editing source and running again produces new output, image and container,
+     removes the previous owned container, and preserves the manifest, Dockerfile,
+     unrelated project content and a live HTTP sentinel's identity and process.
+     Requires the same private Linux daemon fixture as the direct LLB journey.
+     Natural completion is tested; provider cancellation has no cleanup guarantee.
+     */
+    @Test(.enabled(if: DockerTargetFixture.enabled, "Requires an isolated Linux Docker fixture"))
+    func `runs and replaces a finite app on the local Docker target`() async throws {
+        let fixture = DockerTargetFixture()
+        try await fixture.scenario.run(authenticated: false) { cli, _ in
+            try await fixture.run(cli, revision: "first")
+            try await fixture.editSource(cli)
+            try await fixture.run(cli, revision: "second")
+        }
+    }
+
+    /**
+     A Compose deployment builds each service with its own release value.
+     Redeploying the same inputs with repeated build arguments replaces both
+     images and serving processes with the last requested value.
+     */
+    @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
+    func `redeploys both Compose services with the last build argument`() async throws {
+        let resources = HTTPBuildResources()
+        try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
+            try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
+            try await cli.sh("""
+                test -z "${DOCKER_CONTEXT:-}${DOCKER_HOST:-}${DOCKER_CONFIG:-}" &&
+                test -z "${BUILDX_CONFIG:-}${BUILDX_BUILDER:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}" &&
+                test -z "${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${WENDY_AGENT_SOCKET:-}"
+                """)
+            try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
+                let original = try await peer.response(cli)
+                try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
+                    let port = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                    try await resources.claim(cli, app: app, project: .composeArguments(port))
+                    let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("compose_build_args.py").path
+                    let args = [driver, app.app, String(app.port), String(port), peer.app, String(peer.port),
+                                HTTPAppFixture.prebuiltImage].map(HTTPAppFixture.quote).joined(separator: " ")
+                    try await cli.sh("""
+                        env DOCKER_HOST=unix:///run/docker.sock WENDY_BUILDX_BUILDER=\(app.app) \
+                        XDG_CACHE_HOME="$HOME/cache-\(app.app)" python3 -IB \(args) \
+                        \(app.command) run --builder docker --detach --no-restart --skip-cloud-registration
+                        """)
+                }
+                try await resources.clean(cli)
+                let remaining = try await peer.response(cli, retryStartup: false)
+                try #require(remaining.instance == original.instance && remaining.requests > original.requests)
+            }
+        }
+    }
+
+    /**
+     An attached services-map deployment starts fast even while its dependency
+     slow is running with its readiness port closed. The fast and app-level CLI
+     hooks run exactly once before release. An exec into slow opens its gate,
+     then its own hook receives that service's HTTP identity. Ctrl-C reaps the
+     attached run and its still-running fast hook.
+     */
+    @Test(.enabled(if: managedHTTPAppTestsEnabled && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"))
+    func `isolates attached service readiness and app-level postStart hooks`() async throws {
+        #if os(Linux) || os(macOS)
+        let resources = HTTPBuildResources()
+        try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in try await resources.clean(cli) }) { cli, _ in
+            try #require(!WendyE2EEnvironment.parallel && cli.machine.os == .linux)
+            for key in [
+                "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG", "BUILDX_CONFIG",
+                "BUILDKIT_HOST", "WENDY_BUILDKIT_HOST",
+            ] {
+                try #require((ProcessInfo.processInfo.environment[key] ?? "").isEmpty, "Unexpected \(key)")
+            }
+            try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
+                let slow = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                try await resources.claim(cli, app: app, project: .serviceHooks(slow))
+                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("service_hooks.py").path
+                let run = "\(app.command) run --prefix \(app.app) --builder docker --skip-cloud-registration --no-restart"
+                let command = """
+                    env WENDY_BUILDX_BUILDER=\(app.app) DOCKER_HOST=unix:///run/docker.sock \
+                    XDG_CACHE_HOME="$HOME/cache-\(app.app)" python3 -I \(HTTPAppFixture.quote(driver)) \
+                    run \(app.app) \(app.port) \(slow) \(HTTPAppFixture.prebuiltImage) \(run)
+                    """
+                let receipt = try await cli.withProcess(
+                    executable: "/bin/sh", arguments: ["-c", "exec " + command],
+                    timeoutSeconds: 370, terminationGraceSeconds: 20
+                ) { hooks in
+                    // The fixture requests release only after observing both early hooks and the closed slow port.
+                    let deadline = ContinuousClock.now + .seconds(255)
+                    var request = Data()
+                    while request.last != 0x0a {
+                        guard let chunk = try await hooks.readStdout(deadline: deadline) else {
+                            throw MCPFailure("Hook driver exited before requesting release: " +
+                                String(decoding: try await hooks.stderrSnapshot(), as: UTF8.self))
+                        }
+                        request.append(contentsOf: chunk)
+                        try #require(request.count <= 16_384)
+                    }
+                    let gate = try MCPClient.frameObject(request)
+                    try #require(gate["app"] as? String == app.app)
+                    let program = try #require(gate["program"] as? String)
+                    try await withMCP(cli) { mcp, _ in
+                        try await mcp.connect(HTTPAppFixture.managedSelector)
+                        let exec = try await mcp.object("container_exec", [
+                            "app_name": app.app + "_slow", "command": ["python3", "-c", program],
+                            "timeout_seconds": 10,
+                        ])
+                        try #require(MCPClient.integer(exec["exit_code"]) == 0)
+                        try #require(MCPClient.boolean(exec["truncated"]) == false && exec["stderr"] as? String == "")
+                        let body = try #require(exec["stdout"] as? String)
+                        let release = try MCPClient.frameObject(Data(body.utf8))
+                        try #require(release["app"] as? String == app.app && release["service"] as? String == "slow")
+                        let started = try #require(MCPClient.integer(release["started"]))
+                        let released = try #require(MCPClient.integer(release["released"]))
+                        try #require(started > 0 && released > started && released - started < 120_000_000_000)
+                        let disconnected = try await mcp.text("device_disconnect")
+                        try #require(disconnected == "disconnected")
+                        var data = try JSONSerialization.data(withJSONObject: release)
+                        data.append(0x0a)
+                        try await hooks.write(Array(data), deadline: .now + .seconds(5))
+                    }
+                    try await hooks.closeStdin()
+                    let exit = try await hooks.wait(deadline: .now + .seconds(75))
+                    try #require(exit.isSuccess, "Service hook driver exit: \(exit)")
+                    let output = Data(try await hooks.stdoutSnapshot())
+                    let lines = output.split(separator: 0x0a)
+                    try #require(lines.count == 2)
+                    return try JSONDecoder().decode(ServiceHookReceipt.self, from: Data(lines[1]))
+                }
+                #expect(receipt.fast.app == app.app && receipt.slow.app == app.app)
+                #expect(receipt.fast.version == "fast" && receipt.slow.version == "slow")
+                #expect(receipt.fast.instance != receipt.slow.instance)
+                #expect(receipt.hooks["group"]?.service == "")
+                for name in ["fast", "slow"] { #expect(receipt.hooks[name]?.service == name) }
+                #expect(receipt.hooks["fast"]?.pid == receipt.fastHookPID)
+            }
+        }
+        #endif
+    }
+
+    /**
+     A named persistent volume keeps the bytes written by the running app.
+     Restarting the app and deploying a changed version each start a new
+     process that reads the original record without receiving it again.
+     */
+    @Test(.enabled(if: managedHTTPAppTestsEnabled))
+    func `keeps persisted data across app restart and replacement deployment`() async throws {
+        @Sendable func checkRecord(_ app: HTTPAppFixture, _ cli: WendyE2ESession) async throws {
+            let first = try await app.response(cli)
+            let bytes = try await app.writeFreshRecord(cli, process: first)
+            try await app.stop(cli, expectedVersion: nil)
+            try await app.start(cli)
+            let restarted = try await app.response(cli)
+            try #require(restarted.version == first.version && restarted.instance != first.instance)
+            try await app.requireRecord(cli, process: restarted, bytes: bytes)
+
+            try await app.setVersion(cli, "2.0.0")
+            try await app.deploy(cli, expectedVersion: "2.0.0")
+            let updated = try await app.response(cli, expectedVersion: "2.0.0")
+            try #require(
+                updated.version == "2.0.0" && updated.instance != first.instance
+                    && updated.instance != restarted.instance
+            )
+            try await app.requireRecord(cli, process: updated, bytes: bytes)
+        }
+        try await HTTPAppFixture.runDirect { cli, _ in
+            try await HTTPAppFixture.withPersistedDeployment(cli) {
+                try await checkRecord($0, cli)
+            }
+        }
+    }
+
+    /**
+     Editing one Compose service under a detached watcher replaces its HTTP
+     process. Its sibling keeps its running task, and both services continue
+     answering after Ctrl-C stops the watcher.
+     */
+    @Test(.enabled(if: managedHTTPAppTestsEnabled))
+    func `watches one Compose service change and leaves its sibling running`() async throws {
+        struct Service: Decodable {
+            let pid: Int
+            let http: HTTPAppFixture.Response
+        }
+        struct Pair: Decodable {
+            let web: Service
+            let sibling: Service
+        }
+        struct Journey: Decodable {
+            let before, updated, afterInterrupt: Pair
+        }
+        try await HTTPAppFixture.runDirect { cli, _ in
+            try await HTTPAppFixture.withProject(
+                cli: cli, imageMayBeImported: false, mode: .prebuiltCompose
+            ) { app in
+                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("watch_compose.py").path
+                let sibling = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
+                let watch = "\(app.command) run --watch --detach --prefix \(app.app) --skip-cloud-registration --no-restart"
+                let result = try await cli.sh(
+                    "python3 -I \(HTTPAppFixture.quote(driver)) \(app.app) \(app.port) \(sibling) \(watch)"
+                ) { result in
+                    try result.requireSuccess()
+                    return try JSONDecoder().decode(Journey.self, from: Data(result.stdout.utf8))
+                }
+                let first = result.before, updated = result.updated, last = result.afterInterrupt
+                for stage in [first, updated, last] {
+                    for service in [stage.web, stage.sibling] {
+                        try #require(service.http.app == app.app && UUID(uuidString: service.http.instance) != nil)
+                        try #require(service.pid > 0 && service.http.requests > 0)
+                    }
+                    #expect(stage.web.pid != stage.sibling.pid)
+                    #expect(stage.web.http.instance != stage.sibling.http.instance)
+                    #expect(stage.sibling.http.version == "sibling-v1")
+                    #expect(stage.sibling.pid == first.sibling.pid)
+                    #expect(stage.sibling.http.instance == first.sibling.http.instance)
+                }
+                #expect(first.web.http.version == "1.0.0")
+                #expect(updated.web.http.version == "2.0.0")
+                #expect(updated.web.http.instance != first.web.http.instance)
+                #expect(updated.web.pid != first.web.pid)
+                #expect(updated.sibling.http.requests > first.sibling.http.requests)
+                #expect(last.web.pid == updated.web.pid)
+                #expect(last.web.http.version == updated.web.http.version)
+                #expect(last.web.http.instance == updated.web.http.instance)
+                #expect(last.web.http.requests > updated.web.http.requests)
+                #expect(last.sibling.http.requests > updated.sibling.http.requests)
+            }
+        }
+    }
+
+    /**
      Redeploying a changed prebuilt Compose service applies its changed runtime
      environment: HTTP reports the new payload version from a new process.
      Exactly one entry remains for that app; an unrelated owned app retains its
@@ -14,9 +245,9 @@ struct `'wendy run'` {
      This checks the served version; the known companion inventory-version
      defect has a separate opt-in spec.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `redeploys changed HTTP content without replacing an unrelated app`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { other in
                 try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                     let before = try await app.response(cli)
@@ -52,9 +283,9 @@ struct `'wendy run'` {
      This is preflight preservation, not a promise of rollback after an image
      has been accepted or a replacement has started and then crashed.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `preserves the working HTTP app after invalid replacement configuration`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let before = try await app.response(cli)
                 let inventory = try await app.inventory(cli)
@@ -114,16 +345,16 @@ struct `'wendy run'` {
     /**
      A single prebuilt Compose service deploys and starts without a local
      builder. Detached JSON reports unchecked readiness and a usable HTTP
-     endpoint whose response identifies this app and version.
+     endpoint. The endpoint belongs to this app, matches the top-level URL,
+     and serves the requested app and version.
 
      The fixture pins a small public Python image by digest and removes its
      exact app afterward, retaining the shared public image cache.
      */
-    @Test(.enabled(if: httpAppTestsEnabled))
+    @Test(.enabled(if: directHTTPAppTestsEnabled))
     func `deploys a prebuilt HTTP service without a local builder`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
+        try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
-                _ = try await app.response(cli)
                 // Companion-version preservation has a separate disabled defect spec.
                 try await app.requireState(cli, "RUNNING", expectedVersion: nil)
             }
@@ -258,18 +489,91 @@ struct `'wendy run'` {
     }
 
     /**
-     Reads the project configuration, builds the application image,
-     deploys it over the selected direct device connection, and starts the
-     container. Success output makes the running app and target device
-     clear.
+     Initializes the Python simple-api template, validates and deploys it with
+     the local Docker builder, then changes the response in app.py and redeploys.
+     The managed Linux Agent serves the edited source at the reported endpoint.
+     An unrelated running app keeps its original process and response.
      */
-    @Test(
-        .disabled(
-            "WDY-1950: end-to-end build/deploy/start needs pinned sample projects, isolated image namespaces, and a disposable managed-agent target."
-        )
-    )
+    @Test(.enabled(if: SourceBuildFixture.enabled))
     func `builds, deploys, and starts the current project`() async throws {
-        // TODO: enable with isolated build and managed-deploy fixtures (WDY-1950).
+        let fixture = SourceBuildFixture()
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in try await fixture.prepare(cli, agent: agent) },
+            after: { cli, _ in try await fixture.cleanUp(cli) }
+        )
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exercise(cli)
+        }
+    }
+
+    /**
+     A source-only edit to the Stagefile tutorial app rebuilds the app layer
+     natively and serves the new message with the original dependency layers.
+     Changing the recipe environment requires the image builder again.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `redeploys a source edit using the warm Stagefile app layer`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .deployedRuntime)
+        }
+    }
+
+    /**
+     A source edit replaces the packaged and running app while reusing the
+     dependency layers. Editing the Stagefile environment invalidates that cache.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `reuses dependency layers for source edits and rebuilds after a Stagefile edit`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseNativeLayers(cli, contract: .layerReuse)
+        }
+    }
+
+    /**
+     Editing the tutorial’s HTTP message and redeploying replaces the running app.
+     A warm deployment reuses its dependency layers and leaves the peer serving.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `serves the edited Stagefile tutorial from a warm source redeployment`() async throws {
+        let fixture = SourceBuildFixture(project: .stagefileTutorial)
+        try await fixture.nativeLayerScenario().run(authenticated: false) { cli, _ in
+            try await fixture.exerciseTutorialSourceEdit(cli)
+        }
+    }
+
+    /**
+     A failing Dockerfile step reports the build error while the installed release
+     keeps serving. Repairing the input replaces that app and leaves its peer running.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `preserves the serving app after a Dockerfile build fails and deploys the repaired release`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .dockerfileRecovery)
+        let scenario = try fixture.managedBuildScenario()
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseBuildRecovery(cli)
+        }
+    }
+
+    /**
+     A detached `--keep-going` run starts the independent API when the backend build
+     fails. Wendy skips the dependent worker. Repairing the backend input and
+     running the same command starts the complete group while its peer keeps serving.
+     */
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
+    func `deploys healthy services with keep-going and completes the group after a build repair`()
+        async throws
+    {
+        let fixture = SourceBuildFixture(project: .serviceRecovery)
+        let scenario = try fixture.managedBuildScenario()
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseServiceRecovery(cli)
+        }
     }
 
     /**

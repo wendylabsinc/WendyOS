@@ -450,6 +450,16 @@ if [[ "$SCENARIO_AGENT" == true ]]; then
   fi
 fi
 
+if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
+  if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
+        -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
+        "$LIMITED_AUTH" == true || "$ISOLATION" != per-test || "$PARALLEL" == true ]]; then
+    echo "ERROR: managed container apps require a local Linux --managed-agent at 127.0.0.1:50051, serial per-test isolation, and no supplied credentials, socket override or LAN/Cloud opt-ins." >&2
+    exit 64
+  fi
+  python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/verify_managed_agent.py" --preflight
+fi
+
 if [[ "$COVERAGE" == "true" ]]; then
   if [[ "$PARALLEL" == "true" ]]; then
     echo "ERROR: --coverage requires sequential execution without --parallel." >&2
@@ -669,6 +679,10 @@ resolve_cli_auth_config_path() {
     return
   fi
 
+  if [[ "$LIMITED_AUTH" == true ]]; then
+    echo "ERROR: hardware specs require an explicit limited --cli-auth-config fixture." >&2
+    return 1
+  fi
   if [[ -n "$CLI_ADDRESS" ]]; then
     run_cli_command 'printf "%s/.wendy/config.json" "$HOME"'
   else
@@ -682,6 +696,7 @@ preflight_cli_auth_fixture() {
     CLI_DEVICE_CACHE_PATH="$CLI_RUN_DIR/device-cache.json"
     local cache_command
     cache_command="python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")"
+    if [[ "$LIMITED_AUTH" == true ]]; then cache_command+=" --limited-auth"; fi
     if ! AGENT_INFO_JSON="$(run_cli_command "$cache_command")"; then
       echo "ERROR: CLI device cache fixture cannot validate $DEVICE_ADDRESS." >&2
       exit 1
@@ -693,13 +708,20 @@ preflight_cli_auth_fixture() {
 
   echo "==> Checking CLI auth fixture"
 
-  local command
+  local command copy_auth=cp
+  if [[ "$LIMITED_AUTH" == true ]]; then
+    copy_auth="python3 -I $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py")"
+  fi
   IFS= read -r -d '' command <<EOF || true
 set -euo pipefail
 
 auth_config_path=$(shell_quote "$CLI_AUTH_CONFIG_PATH")
 wendy_path=$(shell_quote "$CLI_BIN_DIR/wendy")
 agent_address=$(shell_quote "$AGENT_ADDRESS")
+if [[ "$LIMITED_AUTH" == true && -n "\${WENDY_AGENT_SOCKET:-}" ]]; then
+  echo "ERROR: unset WENDY_AGENT_SOCKET for the device preflight." >&2
+  exit 1
+fi
 preflight_home="\${TMPDIR:-/tmp}/wendy-e2e-auth-preflight.\$\$"
 trap 'rm -rf "\$preflight_home"' EXIT
 
@@ -710,8 +732,8 @@ if [[ ! -f "\$auth_config_path" ]]; then
 fi
 
 mkdir -p "\$preflight_home/.wendy"
-cp "\$auth_config_path" "\$preflight_home/.wendy/config.json"
-HOME="\$preflight_home" "\$wendy_path" --json --device "\$agent_address" device info
+$copy_auth "\$auth_config_path" "\$preflight_home/.wendy/config.json"
+HOME="\$preflight_home" WENDY_CONFIG_DIR="\$preflight_home/.wendy" "\$wendy_path" --json --device "\$agent_address" device info
 EOF
 
   local agent_info_json
@@ -955,6 +977,11 @@ start_managed_agent() {
   else
     mkdir -p "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     chmod 700 "$managed_dir" "$config_dir" "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
+    local telemetry_dir=""
+    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
+      telemetry_dir="$config_dir/state/telemetry"
+      (umask 077; mkdir "$telemetry_dir")
+    fi
     (umask 077; : > "$pid_path")
     env -i \
       HOME="$config_dir/home" \
@@ -965,6 +992,7 @@ start_managed_agent() {
       WENDY_E2E_COVERAGE_SOCKET="$COVERAGE_CONTROL" \
       GOCOVERDIR="${GOCOVERDIR:-}" \
       WENDY_CONFIG_PATH="$config_dir" \
+      WENDY_TELEMETRY_DIR="$telemetry_dir" \
       XDG_CONFIG_HOME="$config_dir/xdg-config" \
       XDG_DATA_HOME="$config_dir/xdg-data" \
       WENDY_AGENT_PORT="$port" \
@@ -1362,7 +1390,11 @@ if [[ -z "$CLI_ADDRESS" ]]; then
     CLI_DEVICE_CACHE_FIXTURE="$(expand_local_path "$CLI_DEVICE_CACHE_FIXTURE")"
   fi
 fi
-prepare_managed_agent_auth_fixture
+if [[ "$LIMITED_AUTH" == true ]]; then
+  run_cli_command "python3 -I $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py") $(shell_quote "$CLI_AUTH_CONFIG_PATH")"
+else
+  prepare_managed_agent_auth_fixture
+fi
 
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()

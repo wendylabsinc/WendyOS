@@ -7,6 +7,8 @@ import WendyE2ETesting
 enum CloudReferenceFixture {
     static let enabled = ProcessInfo.processInfo.environment["WENDY_E2E_CLOUD_READ_ONLY"] == "true"
 
+    static let lanEnabled = ProcessInfo.processInfo.environment["WENDY_E2E_LAN_READ_ONLY"] == "true"
+
     struct Target: Sendable {
         let endpoint: String
         let tenant: String

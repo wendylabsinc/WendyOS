@@ -106,6 +106,9 @@ function Resolve-CLIAuthConfigPath {
 function Test-CLIAuthFixture {
     if (-not $script:AgentAddress) { return }
 
+    if ($script:LimitedAuth -and $env:WENDY_AGENT_SOCKET) {
+        throw 'Unset WENDY_AGENT_SOCKET for the device preflight.'
+    }
     Write-Output '==> Checking CLI auth fixture'
 
     if (-not (Test-Path -LiteralPath $script:CLIAuthConfigPath -PathType Leaf)) {
@@ -114,15 +117,23 @@ function Test-CLIAuthFixture {
 
     $preflightHome = Join-Path ([System.IO.Path]::GetTempPath()) ("wendy-e2e-auth-preflight.{0}" -f [System.Guid]::NewGuid().ToString('N'))
     $oldHome = $env:HOME
+    $oldConfigDirectory = $env:WENDY_CONFIG_DIR
     $oldUserProfile = $env:USERPROFILE
     $oldAppData = $env:APPDATA
     $oldLocalAppData = $env:LOCALAPPDATA
     try {
         $wendyDirectory = Join-Path $preflightHome '.wendy'
         New-Item -ItemType Directory -Force -Path $wendyDirectory | Out-Null
-        Copy-Item -LiteralPath $script:CLIAuthConfigPath -Destination (Join-Path $wendyDirectory 'config.json') -Force
+        $destination = Join-Path $wendyDirectory 'config.json'
+        if ($script:LimitedAuth) {
+            & python -I $script:LimitedAuthScript $script:CLIAuthConfigPath $destination
+            if ($LASTEXITCODE -ne 0) { throw 'Invalid limited device auth fixture.' }
+        } else {
+            Copy-Item -LiteralPath $script:CLIAuthConfigPath -Destination $destination -Force
+        }
 
         $env:HOME = $preflightHome
+        $env:WENDY_CONFIG_DIR = $wendyDirectory
         $env:USERPROFILE = $preflightHome
         $env:APPDATA = Join-Path $preflightHome 'AppData/Roaming'
         $env:LOCALAPPDATA = Join-Path $preflightHome 'AppData/Local'
@@ -137,6 +148,7 @@ function Test-CLIAuthFixture {
         }
     } finally {
         $env:HOME = $oldHome
+        $env:WENDY_CONFIG_DIR = $oldConfigDirectory
         $env:USERPROFILE = $oldUserProfile
         $env:APPDATA = $oldAppData
         $env:LOCALAPPDATA = $oldLocalAppData
@@ -347,6 +359,16 @@ $script:RunID = $RunID
 $script:CLIUser = $CLIUser
 $script:CLIAddress = $CLIAddress
 $script:CLIAuthConfigPath = if ($CLIAuthConfigPath) { if ($CLIAddress) { ConvertTo-RemotePath $CLIAuthConfigPath } else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CLIAuthConfigPath) } } else { $null }
+$script:LimitedAuth = $env:WENDY_E2E_CLOUD_READ_ONLY -ceq 'true' -or $env:WENDY_E2E_LAN_READ_ONLY -ceq 'true' -or $env:WENDY_E2E_HTTP_APP -ceq 'true'
+if ($script:LimitedAuth -and -not $script:CLIAuthConfigPath) {
+    [Console]::Error.WriteLine('Hardware specs require an explicit limited --cli-auth-config fixture.')
+    exit 64
+}
+if ($script:LimitedAuth -and -not $script:CLIAddress) {
+    $script:LimitedAuthScript = Join-Path $script:CLIRepoDir 'swift/Scripts/E2EReadOnlyAuth.py'
+    & python -I $script:LimitedAuthScript $script:CLIAuthConfigPath
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 $script:CLIOS = $CLIOS
 $script:AgentUser = $AgentUser
 $script:AgentAddress = $AgentAddress
