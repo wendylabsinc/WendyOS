@@ -151,6 +151,36 @@ func scanRowOn(device, ssid, security string) string {
 	return escaped + ":" + strings.ToUpper(hex.EncodeToString([]byte(ssid))) + ":" + security + ":" + device + "\n"
 }
 
+func TestNamedSSIDConnectDiscoversUncachedAccessPoint(t *testing.T) {
+	freshScan := strings.TrimSuffix(scanArgs, "no") + "yes"
+	for _, tc := range []struct {
+		security, password, activation string
+	}{
+		{"--", "", "device wifi connect NewNetwork"},
+		{"WPA3", "correct-passphrase", "connection up "},
+	} {
+		t.Run(tc.security, func(t *testing.T) {
+			path, log := writeFakeNMCLI(t, append(severalProfiles(),
+				reply{args: scanArgs},
+				reply{args: freshScan, out: scanRow("NewNetwork", tc.security)},
+				reply{args: activeArgs}, addOK,
+				reply{args: tc.activation, prefix: true},
+			)...)
+			err := connect(t, path, &agentpb.ConnectToWiFiRequest{Ssid: "NewNetwork", Password: tc.password})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := readCalls(t, log)
+			if len(callsWithPrefix(calls, freshScan)) != 1 || len(callsWithPrefix(calls, tc.activation)) != 1 {
+				t.Fatalf("expected one fresh scan and activation through %q; got %v", tc.activation, calls)
+			}
+			if tc.security == "WPA3" && !strings.Contains(strings.Join(calls, "\n"), "802-11-wireless-security.key-mgmt sae") {
+				t.Fatalf("newly discovered WPA3 AP lost its SAE configuration: %v", calls)
+			}
+		})
+	}
+}
+
 // connectVisible connects to ssid with the given saved profiles and scan
 // result, and reports the nmcli calls that changed or activated a profile.
 func connectVisible(t *testing.T, profiles []reply, ssid, password, scan string, upCode int) ([]string, error) {
