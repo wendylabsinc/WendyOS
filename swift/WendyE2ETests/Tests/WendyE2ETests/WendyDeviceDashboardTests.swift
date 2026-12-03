@@ -108,9 +108,9 @@ struct `'wendy device dashboard'` {
                           --builder docker --skip-cloud-registration --detach --no-restart --wait-ready
                         """
                     )
-                    let first = try await app.response(cli, retryStartup: false)
+                    let first = try await DashboardRuntime.request(app, using: cli)
                     try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
-                        let other = try await peer.response(cli, retryStartup: false)
+                        let other = try await DashboardRuntime.request(peer, using: cli)
                         try #require(first.instance != other.instance)
                         _ = try await peer.requireReplay(cli, containing: other)
                         let runtime = DashboardRuntime(

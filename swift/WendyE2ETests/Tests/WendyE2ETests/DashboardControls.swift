@@ -141,6 +141,82 @@
             }
         }
 
+        @Test func readinessRequiresHTTP200() throws {
+            let body =
+                #"{"app":"target","version":"1.0.0","requests":1,"instance":"00000000-0000-4000-8000-000000000001","burstBytesPerStream":0}"#
+            #expect(try DashboardRuntime.readyResponse(body + "\n200", for: "target").requests == 1)
+            for status in ["201", "302", "503", "", "2000"] {
+                #expect(throws: DashboardFailure.self) {
+                    try DashboardRuntime.readyResponse(body + "\n" + status, for: "target")
+                }
+            }
+        }
+
+        @Test func partialDismissalCannotAuthorizeAnAction() async throws {
+            let app = try HTTPAppFixture(
+                device: HTTPAppFixture.managedSelector,
+                mode: .sourceBuild,
+                managedPort: 18001
+            )
+            let peer = try HTTPAppFixture(
+                device: HTTPAppFixture.managedSelector,
+                mode: .prebuiltCompose,
+                managedPort: 18002
+            )
+            try await WendyE2ESession.with(.current) { cli in
+                let runtime = DashboardRuntime(
+                    cli: cli,
+                    app: app,
+                    peer: peer,
+                    instance: "target",
+                    peerInstance: "peer"
+                )
+                let script = #"""
+                    set -eu
+                    original=$(stty -g); stty raw -echo
+                    esc=$(printf '\033')
+                    rows() {
+                      printf '\033[H%s ● %s 1.0\033[K\r\n%s ● %s 1.0\033[K\r\n2 apps  ● 2 running  ○ 0 stopped\033[K' "$1" "$target" "$2" "$peer"
+                    }
+                    key() { dd bs=1 count="$1" 2>/dev/null; }
+                    target=$1; peer=$2
+                    rows '>' ' '
+                    test "$(key 1)" = r
+                    printf '\033[4;1H  Remove %s? [y/N]' "$target"
+                    test "$(key 1)" = n
+                    printf '\033[4;1H\033[K  Remove %s? [y/' "$target"
+                    stty min 0 time 2
+                    test -z "$(key 1)" || exit 71
+                    printf 'N]'
+                    test -z "$(key 1)" || exit 72
+                    stty min 1 time 0
+                    printf '\033[4;1H\033[K'
+                    test "$(key 3)" = "${esc}[B"; rows ' ' '>'
+                    test "$(key 3)" = "${esc}[A"; rows '>' ' '
+                    test "$(key 1)" = x
+                    printf '\033[5;1Haction accepted'
+                    test "$(key 1)" = q; stty "$original"
+                    """#
+                try await cli.withProcess(
+                    executable: "/bin/sh",
+                    arguments: ["-c", script, "control", app.app, peer.app],
+                    mode: .pty(rows: 22, columns: 360),
+                    timeoutSeconds: 10
+                ) { child in
+                    let terminal = try DashboardTerminal(
+                        child,
+                        forbidden: [],
+                        check: DashboardView.checkList
+                    )
+                    try await runtime.operate(terminal, running: true, key: "x")
+                    try await terminal.waitFor("action after completed dismissal") {
+                        $0.contains { $0.contains("action accepted") }
+                    }
+                    try await terminal.quit()
+                }
+            }
+        }
+
         /// The kernel PTY can deliver the final forbidden bytes after the CLI has
         /// already exited. Save the original tail and reject it even if erased.
         @Test func realTerminalTailExitAndCleanup() async throws {
@@ -151,7 +227,10 @@
             defer { try? FileManager.default.removeItem(at: dir) }
             let session = try await WendyE2ESession.begin(for: .current, workingDirectory: dir.path)
             do {
-                for mode in ["success", "late-peer", "late-list", "bad-exit", "raw", "missing"] {
+                for mode in [
+                    "success", "late-peer", "late-list", "erased-list", "bad-exit", "raw",
+                    "missing",
+                ] {
                     let file = dir.appendingPathComponent(mode + ".pty")
                     let script = """
                         initial=$(stty -g) || exit 5
@@ -161,6 +240,10 @@
                         test "$key" = q || exit 7
                         if test "$1" = late-peer; then printf 'app=forbidden-peer\\033[2J\\033[Hclean'; fi
                         if test "$1" = late-list; then printf '\\033[2J\\033[HError: late failure'; fi
+                        if test "$1" = erased-list; then
+                          printf '\\033[?1049h\\033[HError: late failure'
+                          sleep 0.15; printf '\\033[?1049l'
+                        fi
                         if test "$1" != raw; then stty "$initial"; fi
                         test "$1" != bad-exit
                         """
@@ -198,7 +281,7 @@
                             data.range(of: Data("app=forbidden-peer\u{1b}[2J\u{1b}[Hclean".utf8))
                                 != nil
                         )
-                    case "late-list":
+                    case "late-list", "erased-list":
                         #expect(
                             failure?.description.contains("App list reported a diagnostic") == true
                         )

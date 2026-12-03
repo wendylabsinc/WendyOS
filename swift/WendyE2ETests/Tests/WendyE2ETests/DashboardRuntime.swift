@@ -15,12 +15,45 @@
         let instance, peerInstance: String
         var names: Set<String> { [app.app, peer.app + "_web"] }
 
-        func request(
+        static func request(
             _ target: HTTPAppFixture,
+            using cli: WendyE2ESession,
             retry: Bool = false
         ) async throws -> HTTPAppFixture.Response {
-            let reply = try await target.response(cli, retryStartup: retry)
-            try #require(reply.app == target.app && reply.version == "1.0.0" && reply.requests > 0)
+            var arguments = [
+                "--disable", "--noproxy", "*", "--no-location", "--silent", "--show-error",
+                "--max-time", "2",
+            ]
+            if retry {
+                arguments += [
+                    "--retry", "20", "--retry-delay", "1", "--retry-connrefused",
+                    "--retry-max-time", "20",
+                ]
+            }
+            arguments += ["--write-out", "\n%{http_code}", target.url]
+            let result = try await cli.run(
+                executable: "curl",
+                arguments: arguments,
+                timeoutSeconds: retry ? 25 : 5
+            )
+            try result.requireSuccess()
+            return try Self.readyResponse(result.stdout, for: target.app)
+        }
+
+        static func readyResponse(
+            _ output: String,
+            for app: String
+        ) throws -> HTTPAppFixture.Response {
+            guard let separator = output.lastIndex(of: "\n"),
+                output[output.index(after: separator)...] == "200"
+            else {
+                throw DashboardFailure("Expected HTTP 200 from the serving app's /ready endpoint")
+            }
+            let reply = try JSONDecoder().decode(
+                HTTPAppFixture.Response.self,
+                from: Data(output[..<separator].utf8)
+            )
+            try #require(reply.app == app && reply.version == "1.0.0" && reply.requests > 0)
             try #require(
                 UUID(uuidString: reply.instance)?.uuidString.lowercased() == reply.instance
             )

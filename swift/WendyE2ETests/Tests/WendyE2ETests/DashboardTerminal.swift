@@ -36,7 +36,18 @@
                 throw DashboardFailure("Peer log token in dashboard transcript")
             }
             suffix = suffix.suffix(max(0, (forbidden.map(\.count).max() ?? 1) - 1))
-            let responses = try screen.feed(bytes)
+            // A single read can contain an error frame and the erase or alternate-screen
+            // exit that follows it. Inspect the displayed text before each control.
+            var start = bytes.startIndex
+            for end in bytes.indices where bytes[end] < 0x20 && end > start {
+                try await render(bytes[start..<end], reply: reply)
+                start = end
+            }
+            try await render(bytes[start...], reply: reply)
+        }
+
+        private func render(_ bytes: ArraySlice<UInt8>, reply: Bool) async throws {
+            let responses = try screen.feed(Array(bytes))
             try check(screen.display)
             if reply {
                 for response in responses {
@@ -93,7 +104,11 @@
             let active = try await child.terminalAttributes()
             guard !active.isCanonical else { throw DashboardFailure("CLI never entered raw mode") }
             try await send("q")
-            let exit = try await child.wait(deadline: .now.advanced(by: .seconds(5)))
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while let bytes = try await child.readStdout(deadline: deadline) {
+                try await consume(bytes, reply: false)
+            }
+            let exit = try await child.wait(deadline: deadline)
             guard exit.isSuccess else { throw DashboardFailure("q exited with \(exit)") }
             let restored = try await child.terminalAttributes()
             guard restored == original else {

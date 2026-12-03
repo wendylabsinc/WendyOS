@@ -59,13 +59,13 @@
             try #require(
                 after.removing(app.app) == unaffected && after.pids[app.app] != before.pids[app.app]
             )
-            let new = try await request(app, retry: true)
+            let new = try await Self.request(app, using: cli, retry: true)
             try #require(new.instance != instance)
             try await requireInstance(peer, peerInstance)
         }
 
         private func requireInstance(_ target: HTTPAppFixture, _ expected: String) async throws {
-            let reply = try await request(target)
+            let reply = try await Self.request(target, using: cli)
             try #require(reply.instance == expected)
         }
 
@@ -82,7 +82,7 @@
                 DashboardView.metrics
             )
             try await requireInstance(peer, peerInstance)
-            let chosen = try await request(app)
+            let chosen = try await Self.request(app, using: cli)
             try #require(chosen.instance == instance)
             let marker =
                 "app=\(app.app) instance=\(instance) version=1.0.0 request=\(chosen.requests)"
@@ -96,7 +96,7 @@
             }
             var last = chosen
             for _ in 0..<14 {
-                last = try await request(app)
+                last = try await Self.request(app, using: cli)
                 try #require(last.instance == instance)
             }
             let penultimate = last.requests - 1
@@ -137,7 +137,7 @@
                 && rows.allSatisfy { $0.running == ($0.name == peer.app || running) } ? rows : nil
         }
 
-        private func operate(_ term: DashboardTerminal, running: Bool, key: String) async throws {
+        func operate(_ term: DashboardTerminal, running: Bool, key: String) async throws {
             let rows = try await term.until("owned app rows") { validRows($0, running: running) }
             let index = try #require(rows.firstIndex { $0.name == app.app })
             if !rows[index].selected { try await term.send(index == 0 ? "\u{1b}[A" : "\u{1b}[B") }
@@ -147,13 +147,28 @@
             }
             try await term.waitFor("highlighted target", selected)
             try await term.send("r")
-            try await term.waitFor("full selected ID in confirmation") {
-                selected($0) && DashboardView.removalPrompts($0) == [app.app]
+            let promptRow = try await term.until("full selected ID in confirmation") {
+                lines -> Int? in
+                guard selected(lines), DashboardView.removalPrompts(lines) == [app.app] else {
+                    return nil
+                }
+                return lines.firstIndex {
+                    $0.trimmingCharacters(in: .whitespaces) == "Remove \(app.app)? [y/N]"
+                }
             }
             try await term.send("n")
-            try await term.waitFor("confirmation dismissed") {
-                selected($0) && DashboardView.removalPrompts($0).isEmpty
+            try await term.waitFor("confirmation row cleared") { lines in
+                selected(lines) && lines[promptRow].trimmingCharacters(in: .whitespaces).isEmpty
             }
+            // While confirming, the table ignores navigation. Observe a real round trip
+            // before sending a state-changing key, even if a redraw briefly erased the prompt.
+            try await term.send(index == 0 ? "\u{1b}[B" : "\u{1b}[A")
+            try await term.waitFor("peer selected after cancel") { lines in
+                validRows(lines, running: running)?.contains { $0.name == peer.app && $0.selected }
+                    == true
+            }
+            try await term.send(index == 0 ? "\u{1b}[A" : "\u{1b}[B")
+            try await term.waitFor("target reselected after cancel", selected)
             try await term.send(key)
         }
     }
