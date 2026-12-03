@@ -3,8 +3,6 @@
 
 /* Thin libc bindings; fixture policy and orchestration remain in Swift.
  * Feature-test macros stay in the C translation unit, outside Swift modules. */
-int local_chat_cell_width(uint32_t scalar);
-
 #ifdef __linux__
 #include <sys/mount.h>
 #include <sys/prctl.h>

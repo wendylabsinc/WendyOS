@@ -2,22 +2,8 @@
 #define _GNU_SOURCE
 #endif
 #include "shim.h"
-#include <errno.h>
-#include <locale.h>
-#include <wchar.h>
-
-int local_chat_cell_width(uint32_t scalar) {
-    locale_t utf8 = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t)0);
-    if (!utf8) utf8 = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", (locale_t)0);
-    if (!utf8) return -2;
-    locale_t previous = uselocale(utf8);
-    int result = wcwidth((wchar_t)scalar);
-    uselocale(previous);
-    freelocale(utf8);
-    return result;
-}
-
 #ifdef __linux__
+#include <errno.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>

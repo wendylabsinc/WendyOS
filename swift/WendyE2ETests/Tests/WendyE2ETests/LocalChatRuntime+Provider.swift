@@ -95,7 +95,7 @@
                 executable: roles.appendingPathComponent("client/bin/wendy").path,
                 uid: 45192
             )
-            return LocalChatComposer(process: process, directory: directory)
+            return try LocalChatComposer(process: process, directory: directory)
         }
 
         func observeWire(prompt: String, interrupted: Bool) async throws -> Data {

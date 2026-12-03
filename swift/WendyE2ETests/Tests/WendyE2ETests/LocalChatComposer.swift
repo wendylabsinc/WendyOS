@@ -8,7 +8,7 @@
         let directory: URL
         let start = ContinuousClock.now
         var deadline = ContinuousClock.now.advanced(by: .seconds(180))
-        var screen = LocalChatScreen()
+        var screen: WendyE2ETerminalScreen
         var raw = Data()
         var events = Data()
         var prompt: String?
@@ -16,7 +16,8 @@
         var answer: String?
         var quitting = false
 
-        init(process: WendyE2ELiveProcess, directory: URL) {
+        init(process: WendyE2ELiveProcess, directory: URL) throws {
+            self.screen = try WendyE2ETerminalScreen(rows: 48, columns: 128)
             self.process = process
             self.directory = directory
         }
@@ -45,7 +46,7 @@
         func frame(_ wanted: String, prompt: String) async throws -> String {
             while try await read() {
                 guard screen.x == 0 && screen.y == 47,
-                    let (label, text) = screen.phase(prompt: prompt),
+                    let (label, text) = screen.localChatPhase(prompt: prompt),
                     label == wanted
                 else { continue }
                 try Data((screen.display.joined(separator: "\n") + "\n").utf8).write(
