@@ -180,3 +180,123 @@ export: {annotation: cvat}
 	waitUntil(t, "the sensor pre-roll is armed again", func() bool { return adapter.armedFor("porch-alert") != nil })
 	adapter.Disarm("porch-alert")
 }
+
+// The sensor recorder is the last to start. A recorder ahead of it that takes
+// two seconds, as a camera waiting for its first frame may, costs the sensor
+// none of its buffer: the recording opens a buffer before the trigger.
+func TestCampaignSensorPreRollIsCountedFromTheTriggerNotFromTheRecordersStart(t *testing.T) {
+	manager, err := data.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewDataService(manager)
+	service.addAdapter(&slowStartAdapter{delay: 2 * time.Second, sources: []data.Source{
+		{ID: "v4l2:/dev/video0", Kind: "camera", ClockDomain: "FAKE_NATIVE", Healthy: true, Detail: "front test camera"},
+	}})
+	bridge, thermal, _ := porchBridge(t)
+	service.SetSensorBridge(bridge)
+	mustDeploy(t, service, `version: 1
+name: porch-alert
+sources:
+  - camera: front
+  - ros2: /sensorlink/porch/thermal
+capture:
+  buffer: 1s
+  drain: 0s
+  after_trigger: 30ms
+  triggers:
+    - event: too_hot
+upload: {when: wifi, destination: example-episodes}
+export: {annotation: cvat}
+`)
+	adapter := sensorAdapterOf(t, service)
+	waitUntil(t, "the sensor pre-roll is armed", func() bool { return adapter.armedFor("porch-alert") != nil })
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		grid := make([]byte, 1536)
+		for seq := uint32(0); ; seq++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				thermal.WriteFrame(&sensorlink.SensorFrame{Seq: seq, Payload: grid})
+			}
+		}
+	}()
+	defer func() { close(stop); <-stopped }()
+	time.Sleep(1200 * time.Millisecond)
+
+	episode, err := service.CampaignTrigger(context.Background(), &agentpbv2.DataCampaignTriggerRequest{Name: "porch-alert", Reason: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	manifest, _, err := manager.Inspect(episode.GetId(), false)
+	for (errors.Is(err, os.ErrNotExist) || manager.Status() != nil) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		manifest, _, err = manager.Inspect(episode.GetId(), false)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded *data.SourceStats
+	for i := range manifest.Sources {
+		if manifest.Sources[i].Source.ID == testThermalSourceID {
+			recorded = &manifest.Sources[i]
+		}
+	}
+	if recorded == nil {
+		t.Fatalf("the manifest has no %s: %+v", testThermalSourceID, manifest.Sources)
+	}
+	// A frame every 50 ms: the oldest one of the buffer arrived within a few
+	// frames of a second before the trigger. Counted from the recorder's
+	// start, it would be a second AFTER the trigger.
+	if reach := time.Duration(-recorded.ActualOffset); reach < 700*time.Millisecond || reach > 1050*time.Millisecond {
+		t.Fatalf("actual offset = %d: the recording reaches %s before the trigger, want the 1 s buffer", recorded.ActualOffset, reach)
+	}
+	if !strings.Contains(recorded.Source.Detail, "sensor pre-roll: requested 1s buffer, flushed ") || strings.Contains(recorded.Source.Detail, "shorter than requested") {
+		t.Fatalf("detail = %q", recorded.Source.Detail)
+	}
+	waitUntil(t, "the sensor pre-roll is armed again", func() bool { return adapter.armedFor("porch-alert") != nil })
+	adapter.Disarm("porch-alert")
+}
+
+// An episode a recorder ahead refuses to start leaves the campaign armed with
+// a ring that ages again, not one held for a trigger that came to nothing.
+func TestCampaignSensorPreRollIsLetGoWhenAnEarlierRecorderFailsToStart(t *testing.T) {
+	manager, err := data.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewDataService(manager)
+	service.addAdapter(failingAdapter{})
+	bridge, _, _ := porchBridge(t)
+	service.SetSensorBridge(bridge)
+	mustDeploy(t, service, `version: 1
+name: porch-alert
+sources:
+  - ros2: /sensorlink/porch/thermal
+capture:
+  buffer: 2s
+  drain: 0s
+  after_trigger: 30ms
+  triggers:
+    - event: too_hot
+upload: {when: wifi, destination: example-episodes}
+export: {annotation: cvat}
+`)
+	adapter := sensorAdapterOf(t, service)
+	waitUntil(t, "the sensor pre-roll is armed", func() bool { return adapter.armedFor("porch-alert") != nil })
+	armed := adapter.armedFor("porch-alert")
+	if _, err := service.CampaignTrigger(context.Background(), &agentpbv2.DataCampaignTriggerRequest{Name: "porch-alert", Reason: "manual"}); err == nil {
+		t.Fatal("the episode started although a recorder refused")
+	}
+	armed.mu.Lock()
+	held := armed.ring.held
+	armed.mu.Unlock()
+	if held || adapter.armedFor("porch-alert") != armed {
+		t.Fatalf("after the failed start the ring is held: %v, and still the campaign's: %v", held, adapter.armedFor("porch-alert") == armed)
+	}
+	adapter.Disarm("porch-alert")
+}

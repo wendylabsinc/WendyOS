@@ -47,8 +47,9 @@ type sensorPreRollRing struct {
 	bytes      int
 	// newest is the latest arrival seen, in nanoseconds since the epoch.
 	newest int64
-	// from, once held, is the earliest arrival still wanted: the trigger is
-	// known, and nothing after it ages out.
+	// from, while held, is the earliest arrival still wanted: an episode has
+	// been triggered, and nothing from its buffer on ages out until the ring
+	// is written into it. Only the byte cap bounds a held ring.
 	held bool
 	from int64
 	// cappedAt is the latest arrival the byte cap cost, zero when it cost none.
@@ -93,6 +94,13 @@ func (r *sensorPreRollRing) evict() {
 // opens at from.
 func (r *sensorPreRollRing) hold(from int64) {
 	r.held, r.from = true, from
+	r.evict()
+}
+
+// letGo ends a hold whose episode did not start: the ring keeps its buffer
+// again.
+func (r *sensorPreRollRing) letGo() {
+	r.held = false
 	r.evict()
 }
 
@@ -166,6 +174,35 @@ func (a *sensorROS2DataAdapter) Arm(campaignKey string, buffer time.Duration, se
 // Disarm stops keeping a campaign's pre-roll and lets go of what was kept.
 func (a *sensorROS2DataAdapter) Disarm(campaignKey string) {
 	a.takeArmed(campaignKey).release()
+}
+
+// HoldPreRoll is told of an episode's trigger before any recorder starts. The
+// recorders start one after another and this one's turn may come seconds
+// later, so from here the campaign's ring keeps everything back to the buffer
+// before that trigger, however long the wait, until Start writes it out.
+func (a *sensorROS2DataAdapter) HoldPreRoll(session data.CaptureSession) {
+	armed := a.armedFor(session.CampaignKey)
+	if armed == nil {
+		return
+	}
+	trigger, _ := triggerWallNanos(a.clock, session.RequestBootNanos)
+	armed.mu.Lock()
+	defer armed.mu.Unlock()
+	if !armed.released && armed.live == nil {
+		armed.ring.hold(trigger - armed.buffer.Nanoseconds())
+	}
+}
+
+// ReleasePreRoll is told that the episode HoldPreRoll announced did not
+// start. A ring still waiting for it keeps its buffer again.
+func (a *sensorROS2DataAdapter) ReleasePreRoll(campaignKey string) {
+	armed := a.armedFor(campaignKey)
+	if armed == nil {
+		return
+	}
+	armed.mu.Lock()
+	defer armed.mu.Unlock()
+	armed.ring.letGo()
 }
 
 // takeArmed removes and returns a campaign's pre-roll, nil when it has none.

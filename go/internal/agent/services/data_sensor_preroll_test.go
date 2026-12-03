@@ -144,17 +144,27 @@ func (f *preRollFixture) reading(after time.Duration) uint32 {
 	return f.number
 }
 
+// session is an episode of campaign triggered at the fixture's trigger.
+func (f *preRollFixture) session(t *testing.T, campaign string) data.CaptureSession {
+	t.Helper()
+	return data.CaptureSession{ID: "episode-test", Directory: t.TempDir(), RequestBootNanos: f.clock.boot(f.trigger), CampaignKey: campaign}
+}
+
 // start triggers campaign at the fixture's trigger; the recorder starts delay
 // later.
 func (f *preRollFixture) start(t *testing.T, campaign string, delay time.Duration, sources ...data.Source) (runningDataCapture, string) {
 	t.Helper()
+	return f.startSession(t, f.session(t, campaign), delay, sources...)
+}
+
+func (f *preRollFixture) startSession(t *testing.T, session data.CaptureSession, delay time.Duration, sources ...data.Source) (runningDataCapture, string) {
+	t.Helper()
 	f.clock.set(f.trigger.Add(delay))
-	episode := t.TempDir()
-	capture, err := f.adapter.Start(context.Background(), data.CaptureSession{ID: "episode-test", Directory: episode, RequestBootNanos: f.clock.boot(f.trigger), CampaignKey: campaign}, sources)
+	capture, err := f.adapter.Start(context.Background(), session, sources)
 	if err != nil || capture == nil {
 		t.Fatalf("Start = %v, %v", capture, err)
 	}
-	return capture, episode
+	return capture, session.Directory
 }
 
 type recordedSensorMessage struct {
@@ -565,6 +575,118 @@ func TestSensorPreRollTwoArmedCampaignsEachKeepTheirOwn(t *testing.T) {
 	if f.bridge.tapCount() != 0 {
 		t.Fatalf("%d taps are held after both episodes", f.bridge.tapCount())
 	}
+}
+
+func ringState(armed *armedSensorCampaign) (messages, bytes int, held bool) {
+	armed.mu.Lock()
+	defer armed.mu.Unlock()
+	return len(armed.ring.messages), armed.ring.bytes, armed.ring.held
+}
+
+// The sensor recorder starts after the recorders ahead of it, and a camera can
+// take seconds. Told of the trigger before any of them starts, the ring keeps
+// the buffer before the trigger, not the buffer before it is written out.
+func TestSensorPreRollHeldFromTheTriggerOutlastsALateStart(t *testing.T) {
+	f := newPreRollFixture(t)
+	f.adapter.Arm(testPreRollCampaign, 3*time.Second, []data.Source{f.thermal})
+	armed := f.adapter.armedFor(testPreRollCampaign)
+	for at := -5 * time.Second; at < 0; at += 500 * time.Millisecond {
+		f.reading(at)
+		armed.sampleClock()
+	}
+	session := f.session(t, testPreRollCampaign)
+	f.clock.set(f.trigger.Add(time.Millisecond))
+	f.adapter.HoldPreRoll(session)
+	// Four seconds pass before this recorder's turn, more than the buffer.
+	for at := 500 * time.Millisecond; at <= 4*time.Second; at += 500 * time.Millisecond {
+		f.reading(at)
+		armed.sampleClock()
+	}
+	capture, episode := f.startSession(t, session, 4100*time.Millisecond, f.thermal)
+	f.reading(4500 * time.Millisecond)
+	result := stopSensorCapture(t, capture, testThermalSourceID)
+
+	messages := readSensorBag(t, episode)
+	if got := numbersOn(messages, testThermalTopic); !sameNumbers(got, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19) {
+		t.Fatalf("recorded readings %v, want 5 to 10 from the 3 s before the trigger and every one since", got)
+	}
+	for i, m := range messages {
+		if i > 0 && m.log < messages[i-1].log {
+			t.Fatalf("message %d is logged before the one written ahead of it", i)
+		}
+	}
+	if want := -(3*time.Second + 20*time.Millisecond).Nanoseconds(); result.ActualOffset == nil || *result.ActualOffset != want {
+		t.Fatalf("actual offset = %v, want %d", result.ActualOffset, want)
+	}
+	if want := "(sensor pre-roll: requested 3s buffer, flushed 6 message(s) reaching 3.02s before the trigger)"; !strings.HasSuffix(result.SourceDetail, want) {
+		t.Fatalf("detail = %q\n  want it to end %q", result.SourceDetail, want)
+	}
+	// The clock samples kept reach back as far as the readings do.
+	raw, err := os.ReadFile(filepath.Join(episode, "ros2", safeCaptureName(sensorBridgeDomainID)+"-clock_samples.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first := strings.SplitN(string(raw), "\n", 2)[0]; !strings.Contains(first, `"episode_nanos":-4000000000,`) {
+		t.Fatalf("the clock samples open with %s, want the one a second before the buffer", first)
+	}
+}
+
+// A ring held for a trigger is still bounded by the byte cap, and the episode
+// says so when the cap cost it the buffer.
+func TestSensorPreRollHeldRingKeepsToItsByteCap(t *testing.T) {
+	f := newPreRollFixture(t)
+	f.adapter.preRollLimitBytes = 4 * sensorPreRollEntryBytes(ros2sensor.Message{Data: make([]byte, 4)})
+	f.adapter.Arm(testPreRollCampaign, 3*time.Second, []data.Source{f.thermal})
+	armed := f.adapter.armedFor(testPreRollCampaign)
+	f.reading(-time.Second)
+	f.reading(-500 * time.Millisecond)
+	session := f.session(t, testPreRollCampaign)
+	f.adapter.HoldPreRoll(session)
+	for at := 500 * time.Millisecond; at <= 1500*time.Millisecond; at += 500 * time.Millisecond {
+		f.reading(at)
+		if _, bytes, _ := ringState(armed); bytes > f.adapter.preRollLimitBytes {
+			t.Fatalf("the held ring holds %d bytes, over its cap of %d", bytes, f.adapter.preRollLimitBytes)
+		}
+	}
+	capture, episode := f.startSession(t, session, 2*time.Second, f.thermal)
+	result := stopSensorCapture(t, capture, testThermalSourceID)
+	if got := numbersOn(readSensorBag(t, episode), testThermalTopic); !sameNumbers(got, 4, 5) {
+		t.Fatalf("recorded readings %v, want the two the cap left room for", got)
+	}
+	if want := "but no reading was buffered before the trigger; the recording opens at the trigger; the 0 MiB pre-roll ring cap bounded the retained window below the requested buffer, so achieved pre-roll is shorter than requested)"; !strings.HasSuffix(result.SourceDetail, want) {
+		t.Fatalf("detail = %q\n  want it to end %q", result.SourceDetail, want)
+	}
+}
+
+// An episode that does not start after all, or a campaign disarmed meanwhile,
+// leaves no ring held: it goes back to keeping its buffer, or goes.
+func TestSensorPreRollHoldIsLetGoWhenTheEpisodeDoesNotStart(t *testing.T) {
+	f := newPreRollFixture(t)
+	f.adapter.Arm(testPreRollCampaign, 3*time.Second, []data.Source{f.thermal})
+	armed := f.adapter.armedFor(testPreRollCampaign)
+	f.reading(-2 * time.Second)
+	f.reading(-time.Second)
+	f.adapter.HoldPreRoll(f.session(t, testPreRollCampaign))
+	f.reading(5 * time.Second)
+	if messages, _, held := ringState(armed); messages != 6 || !held {
+		t.Fatalf("the held ring holds %d messages (held: %v), want the three frames since the buffer opened", messages, held)
+	}
+	f.adapter.ReleasePreRoll(testPreRollCampaign)
+	if messages, _, held := ringState(armed); messages != 2 || held {
+		t.Fatalf("let go, the ring holds %d messages (held: %v), want the frame of its last 3 s", messages, held)
+	}
+	if f.adapter.armedFor(testPreRollCampaign) != armed || f.bridge.tapCount() != 1 {
+		t.Fatal("letting go of the hold disarmed the campaign")
+	}
+
+	f.adapter.HoldPreRoll(f.session(t, testPreRollCampaign))
+	f.adapter.Disarm(testPreRollCampaign)
+	if kept, _, _ := ringState(armed); kept != 0 || f.bridge.tapCount() != 0 || f.adapter.armedFor(testPreRollCampaign) != nil {
+		t.Fatalf("disarmed while held, the campaign keeps %d taps and a ring", f.bridge.tapCount())
+	}
+	// Nothing armed: nothing to hold or let go.
+	f.adapter.HoldPreRoll(f.session(t, testPreRollCampaign))
+	f.adapter.ReleasePreRoll(testPreRollCampaign)
 }
 
 // A reader places a message on the episode's timeline through the clock

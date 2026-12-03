@@ -122,6 +122,19 @@ type dataArmingAdapter interface {
 	Disarm(campaignKey string)
 }
 
+// dataPreRollHoldingAdapter is the optional part of the capture-adapter
+// contract for an adapter whose pre-roll ages by the clock. The adapters of an
+// episode start one after another, and one of them may take seconds, so an
+// adapter that only learned of the trigger in its own Start would by then have
+// let go of part of the buffer before it. HoldPreRoll is called for every such
+// adapter, with the session whose RequestBootNanos is the trigger, before any
+// adapter starts; ReleasePreRoll is called when that episode then fails to
+// start. An adapter's own Start ends the hold for what it records.
+type dataPreRollHoldingAdapter interface {
+	HoldPreRoll(session data.CaptureSession)
+	ReleasePreRoll(campaignKey string)
+}
+
 // campaignArming is an adapter that keeps pre-roll and the rule that picks,
 // out of a campaign, the sources it is armed for.
 type campaignArming struct {
@@ -496,14 +509,25 @@ func (s *DataService) startCapture(ctx context.Context, opts data.StartOptions) 
 	for _, stats := range m.Sources {
 		selected = append(selected, stats.Source)
 	}
+	adapters := s.adapterSnapshot()
+	var holding []dataPreRollHoldingAdapter
+	for _, adapter := range adapters {
+		if adapter, ok := adapter.(dataPreRollHoldingAdapter); ok {
+			adapter.HoldPreRoll(session)
+			holding = append(holding, adapter)
+		}
+	}
 	var captures []runningDataCapture
-	for _, adapter := range s.adapterSnapshot() {
+	for _, adapter := range adapters {
 		capture, startErr := adapter.Start(ctx, session, selected)
 		if startErr == nil {
 			if capture != nil {
 				captures = append(captures, capture)
 			}
 			continue
+		}
+		for _, adapter := range holding {
+			adapter.ReleasePreRoll(key)
 		}
 		var results []data.CaptureResult
 		for i := len(captures) - 1; i >= 0; i-- {

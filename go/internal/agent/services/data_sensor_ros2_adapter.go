@@ -347,19 +347,23 @@ func clockSampleBootNanos(sample data.ClockSample) int64 {
 	return sample.BootBeforeNanos + (sample.BootAfterNanos-sample.BootBeforeNanos)/2
 }
 
+// triggerWallNanos places a trigger stamped on the episode's clock on the wall
+// clock that clock samples. known is false when it could only be taken as now.
+func triggerWallNanos(clock func() (data.ClockSample, error), requestBootNanos int64) (trigger int64, known bool) {
+	sample, err := clock()
+	if err != nil {
+		return time.Now().UnixNano(), false
+	}
+	if requestBootNanos <= 0 {
+		return sample.TargetNanos, false
+	}
+	return sample.TargetNanos - (clockSampleBootNanos(sample) - requestBootNanos), true
+}
+
 // placeTrigger works out where the episode's trigger stands on the wall clock
 // the messages are stamped on.
 func (c *sensorROS2Capture) placeTrigger() {
-	sample, err := c.clock()
-	if err != nil {
-		c.trigger = time.Now().UnixNano()
-		return
-	}
-	c.trigger = sample.TargetNanos
-	if c.session.RequestBootNanos > 0 {
-		c.trigger -= clockSampleBootNanos(sample) - c.session.RequestBootNanos
-		c.triggerKnown = true
-	}
+	c.trigger, c.triggerKnown = triggerWallNanos(c.clock, c.session.RequestBootNanos)
 }
 
 // writeClockSample adds one row to the clock samples. Only one goroutine
