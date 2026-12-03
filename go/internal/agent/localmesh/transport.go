@@ -3,10 +3,12 @@ package localmesh
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/google/uuid"
 	quic "github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/qlog"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -31,9 +33,13 @@ type LinkHello struct {
 const MaxQUICCryptoStreamSize = 64 << 10
 
 func QUICConfig() *quic.Config {
-	return &quic.Config{InitialPacketSize: 1200, MaxPacketSize: carrierPacketLimit, MaxCryptoStreamSize: MaxQUICCryptoStreamSize, EnableDatagrams: true, Allow0RTT: false, HandshakeIdleTimeout: 5 * time.Second, MaxIdleTimeout: 20 * time.Second, KeepAlivePeriod: 5 * time.Second,
+	config := &quic.Config{InitialPacketSize: 1200, MaxPacketSize: carrierPacketLimit, MaxCryptoStreamSize: MaxQUICCryptoStreamSize, EnableDatagrams: true, Allow0RTT: false, HandshakeIdleTimeout: 5 * time.Second, MaxIdleTimeout: 20 * time.Second, KeepAlivePeriod: 5 * time.Second,
 		MaxIncomingStreams: 1, MaxIncomingUniStreams: -1, InitialStreamReceiveWindow: MaxControlMessage + 4, MaxStreamReceiveWindow: 2 * MaxControlMessage,
 		InitialConnectionReceiveWindow: 2 * MaxControlMessage, MaxConnectionReceiveWindow: 2 * MaxControlMessage}
+	if os.Getenv("WENDY_NET_CARRIER_QLOG") == "1" {
+		config.Tracer = qlog.DefaultConnectionTracer
+	}
+	return config
 }
 
 // OpenControl binds the fresh protocol to the mutually authenticated identity.

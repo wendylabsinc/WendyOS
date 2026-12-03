@@ -198,9 +198,12 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 	ctx, cancel := context.WithCancel(parent)
 	n := &Node{controlHub: NewControlHub(cache.Certificates()), Credentials: credentials, kernel: kernel, cache: cache, directory: directory, bundleHints: newBundleHintCache(), store: store, state: state, peers: map[babel.LinkID]*nodePeer{}, events: make(chan nodeEvent, 256), ctx: ctx, cancel: cancel, started: now,
 		advertisement: Manifest{Version: ManifestVersionRoute, Device: credentials.Device.UUID(), Name: name, AgentPort: agentPort, AgentTransport: AgentMTLS, Platform: PlatformWendyOS, AppEndpoints: endpoints},
-		diagnostics:   carrierDiagnostics{enabled: os.Getenv("WENDY_NET_CARRIER_DIAGNOSTICS") == "1"},
-		waitBorrowed:  os.Getenv("WENDY_NET_BORROWED_QUEUE_WAIT") == "1",
-		waitNAN:       os.Getenv("WENDY_NET_NAN_CARRIER_QUEUE_WAIT") == "1"}
+		diagnostics: carrierDiagnostics{
+			enabled: os.Getenv("WENDY_NET_CARRIER_DIAGNOSTICS") == "1",
+			quic:    os.Getenv("WENDY_NET_CARRIER_QUIC_DIAGNOSTICS") == "1",
+		},
+		waitBorrowed: os.Getenv("WENDY_NET_BORROWED_QUEUE_WAIT") == "1",
+		waitNAN:      os.Getenv("WENDY_NET_NAN_CARRIER_QUEUE_WAIT") == "1"}
 	if credentials.Device.IsOperator() {
 		n.advertisement.Device = [16]byte{}
 		n.advertisement.Owner = &OperatorOwner{Principal: credentials.Device.Principal(), Instance: credentials.Device.UUID()}

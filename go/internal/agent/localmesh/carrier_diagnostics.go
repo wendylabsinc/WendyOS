@@ -12,6 +12,7 @@ import (
 
 const carrierDiagnosticInterval = 5 * time.Second
 const carrierStatsPrefix = "wendy net carrier stats="
+const carrierQUICPrefix = "wendy net carrier quic="
 const warmCarrierPrefix = "wendy net carrier readiness="
 
 // carrierDiagnostics belongs to the Node event loop. Diagnostics are opt-in at
@@ -19,6 +20,7 @@ const warmCarrierPrefix = "wendy net carrier readiness="
 // They expose no packet contents and do not add a goroutine or wire traffic.
 type carrierDiagnostics struct {
 	enabled  bool
+	quic     bool
 	next     time.Time
 	warmNext time.Time
 }
@@ -31,6 +33,22 @@ type carrierDiagnostic struct {
 	Link    babel.LinkID    `json:"link_id" cbor:"l"`
 	TX      CarrierIPStats  `json:"tx" cbor:"T"`
 	RX      IPAssemblyStats `json:"rx" cbor:"r"`
+}
+
+type carrierQUICDiagnostic struct {
+	Version         int          `json:"version"`
+	Time            time.Time    `json:"time"`
+	Link            babel.LinkID `json:"link_id"`
+	MinRTTUS        int64        `json:"min_rtt_us"`
+	LatestRTTUS     int64        `json:"latest_rtt_us"`
+	SmoothedRTTUS   int64        `json:"smoothed_rtt_us"`
+	RTTDeviationUS  int64        `json:"rtt_deviation_us"`
+	PacketsSent     uint64       `json:"packets_sent"`
+	PacketsReceived uint64       `json:"packets_received"`
+	PacketsLost     uint64       `json:"packets_lost"`
+	BytesSent       uint64       `json:"bytes_sent"`
+	BytesReceived   uint64       `json:"bytes_received"`
+	BytesLost       uint64       `json:"bytes_lost"`
 }
 
 func logCarrierDiagnostic(row []byte) { enqueueCarrierDiagnostic(carrierStatsPrefix, row) }
@@ -75,6 +93,19 @@ func (d *carrierDiagnostics) emit(now time.Time, self meshid.Device, peers map[b
 		})
 		if ok { // All fields are bounded, JSON-safe scalar values.
 			emit(row)
+		}
+		if d.quic && p.transport == "nan" && link.conn != nil {
+			stats := link.conn.ConnectionStats()
+			row, ok := encodeCarrierDiagnostic(carrierQUICPrefix, carrierQUICDiagnostic{
+				Version: 1, Time: now.UTC(), Link: id,
+				MinRTTUS: stats.MinRTT.Microseconds(), LatestRTTUS: stats.LatestRTT.Microseconds(),
+				SmoothedRTTUS: stats.SmoothedRTT.Microseconds(), RTTDeviationUS: stats.MeanDeviation.Microseconds(),
+				PacketsSent: stats.PacketsSent, PacketsReceived: stats.PacketsReceived, PacketsLost: stats.PacketsLost,
+				BytesSent: stats.BytesSent, BytesReceived: stats.BytesReceived, BytesLost: stats.BytesLost,
+			})
+			if ok {
+				enqueueCarrierDiagnostic(carrierQUICPrefix, row)
+			}
 		}
 	}
 }
