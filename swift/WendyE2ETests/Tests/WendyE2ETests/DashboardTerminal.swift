@@ -110,6 +110,7 @@
             }
             let exit = try await child.wait(deadline: deadline)
             guard exit.isSuccess else { throw DashboardFailure("q exited with \(exit)") }
+            try exit.requireCleanForegroundExit()
             let restored = try await child.terminalAttributes()
             guard restored == original else {
                 throw DashboardFailure("q did not restore terminal attributes")

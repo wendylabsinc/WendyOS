@@ -152,6 +152,32 @@
             }
         }
 
+        @Test func restartsRetryOnlyLoopbackConnectionRefusal() {
+            let refusal = "* connect to 127.0.0.1 port 43111 failed: Connection refused"
+            #expect(
+                DashboardRuntime.connectionRefused(
+                    exit: 7,
+                    output: "\n000",
+                    diagnostic: refusal,
+                    port: 43111
+                )
+            )
+            for (code, response, error) in [
+                (0, "\n503", ""), (0, "\n500", refusal), (28, "\n000", "Connection timed out"),
+                (7, "\n000", "* connect to 127.0.0.1 port 43112 failed: Connection refused"),
+                (7, "\n000", "* connect to 127.0.0.1 port 43111 failed: No route to host"),
+            ] {
+                #expect(
+                    !DashboardRuntime.connectionRefused(
+                        exit: code,
+                        output: response,
+                        diagnostic: error,
+                        port: 43111
+                    )
+                )
+            }
+        }
+
         @Test func partialDismissalCannotAuthorizeAnAction() async throws {
             let app = try HTTPAppFixture(
                 device: HTTPAppFixture.managedSelector,
@@ -228,7 +254,8 @@
             let session = try await WendyE2ESession.begin(for: .current, workingDirectory: dir.path)
             do {
                 for mode in [
-                    "success", "late-peer", "late-list", "erased-list", "bad-exit", "raw",
+                    "success", "late-peer", "late-list", "erased-list", "leaking-child", "bad-exit",
+                    "raw",
                     "missing",
                 ] {
                     let file = dir.appendingPathComponent(mode + ".pty")
@@ -243,6 +270,10 @@
                         if test "$1" = erased-list; then
                           printf '\\033[?1049h\\033[HError: late failure'
                           sleep 0.15; printf '\\033[?1049l'
+                        fi
+                        if test "$1" = leaking-child; then
+                          (trap '' HUP; exec sleep 15) </dev/null >/dev/null 2>&1 &
+                          leak=$!; sleep 0.15; kill -0 "$leak" || exit 8
                         fi
                         if test "$1" != raw; then stty "$initial"; fi
                         test "$1" != bad-exit
@@ -259,11 +290,14 @@
                         check: DashboardView.checkList
                     )
                     var failure: DashboardFailure?
+                    var neededDescendantCleanup = false
                     do {
                         try await terminal.waitFor("startup", seconds: 1) { lines in
                             lines[0].hasPrefix(mode == "missing" ? "unreachable" : "ready")
                         }
                         try await terminal.quit()
+                    } catch WendyE2ELiveProcessError.descendantCleanupRequired {
+                        neededDescendantCleanup = true
                     } catch let error as DashboardFailure { failure = error } catch {
                         try await child.cleanup()
                         throw error
@@ -272,8 +306,9 @@
                     do { try await terminal.save(file) } catch let error as DashboardFailure {
                         failure = error
                     }
+                    #expect(neededDescendantCleanup == (mode == "leaking-child"))
                     switch mode {
-                    case "success": #expect(failure == nil)
+                    case "success", "leaking-child": #expect(failure == nil)
                     case "late-peer":
                         #expect(failure?.description.contains("Peer log") == true)
                         let data = try Data(contentsOf: file)

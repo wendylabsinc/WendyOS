@@ -21,23 +21,47 @@
             retry: Bool = false
         ) async throws -> HTTPAppFixture.Response {
             var arguments = [
-                "--disable", "--noproxy", "*", "--no-location", "--silent", "--show-error",
-                "--max-time", "2",
+                "LC_ALL=C", "curl", "--disable", "--noproxy", "*", "--no-location", "--silent",
+                "--show-error", "--max-time", "2", "--write-out", "\n%{http_code}",
             ]
-            if retry {
-                arguments += [
-                    "--retry", "20", "--retry-delay", "1", "--retry-connrefused",
-                    "--retry-max-time", "20",
-                ]
+            if retry { arguments.append("--verbose") }
+            arguments.append(target.url)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while true {
+                let result = try await cli.run(
+                    executable: "/usr/bin/env",
+                    arguments: arguments,
+                    timeoutSeconds: 5
+                )
+                // A detached start can acknowledge before the process listens.
+                // An HTTP response already came from a listener and is conclusive.
+                if retry, .now < deadline,
+                    Self.connectionRefused(
+                        exit: result.status.exitCode,
+                        output: result.stdout,
+                        diagnostic: result.stderr,
+                        port: target.port
+                    )
+                {
+                    try await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                try result.requireSuccess()
+                return try Self.readyResponse(result.stdout, for: target.app)
             }
-            arguments += ["--write-out", "\n%{http_code}", target.url]
-            let result = try await cli.run(
-                executable: "curl",
-                arguments: arguments,
-                timeoutSeconds: retry ? 25 : 5
-            )
-            try result.requireSuccess()
-            return try Self.readyResponse(result.stdout, for: target.app)
+        }
+
+        static func connectionRefused(
+            exit: Int?,
+            output: String,
+            diagnostic: String,
+            port: Int
+        ) -> Bool {
+            exit == 7 && output == "\n000"
+                && diagnostic.split(separator: "\n").contains {
+                    $0.hasPrefix("* connect to 127.0.0.1 port \(port) ")
+                        && $0.hasSuffix("failed: Connection refused")
+                }
         }
 
         static func readyResponse(
