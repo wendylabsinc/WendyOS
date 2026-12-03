@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ type grantedTunnel struct {
 	tunnel       *internetTunnel
 	rules        []internetRule
 	routingRules []netlink.Rule
+	tcpRelay     *leaseTCPRelay
 	revoked      chan struct{}
 	revokeOnce   sync.Once
 }
@@ -86,6 +88,7 @@ type linuxTunnelPolicy struct {
 	sharing, upstream string
 	sharing6          bool
 	donorRouting      donorRouting
+	splitOrigin       netip.Addr
 	dns               *exec.Cmd
 	dnsDone           chan error
 	closed            bool
@@ -135,6 +138,7 @@ func newLinuxTunnelPolicy(ctx context.Context, credentials *localmesh.Credential
 		return nil, errors.New("Wendy Net Internet sharing requires credentials")
 	}
 	p = &linuxTunnelPolicy{credentials: credentials, grants: map[uint16]*grantedTunnel{}, resolver: &localmesh.HostPolicy{}, probeIPv6: probeUplinkIPv6}
+	p.splitOrigin = splitTCPOrigin(os.Getenv("WENDY_NET_SPLIT_TCP_ORIGIN"))
 	p.dialer.dial = func(ctx context.Context, gateway meshid.Device) (net.Conn, tunnelLease, error) {
 		return dialGatewayLease(ctx, credentials, gateway)
 	}
@@ -393,12 +397,31 @@ func (p *linuxTunnelPolicy) Grant(ctx context.Context, peer meshid.Device) (leas
 	if err = addDonorLeaseRules(grant.tunnel.link.Name, lease, &grant.routingRules); err != nil {
 		return lease, err
 	}
-	err = grantTunnelEgress(ctx, &grant.rules, grant.tunnel.link.Name, p.sharing, lease)
-	return lease, err
+	if err = grantTunnelEgress(ctx, &grant.rules, grant.tunnel.link.Name, p.sharing, lease); err != nil {
+		return lease, err
+	}
+	if p.splitOrigin.IsValid() {
+		relay, rules, splitErr := installLeaseTCPSplit(ctx, grant.tunnel.link.Name, p.sharing, lease.address4(), p.splitOrigin)
+		grant.rules = append(grant.rules, rules...)
+		grant.tcpRelay = relay
+		if splitErr != nil {
+			if len(rules) != 0 {
+				return lease, splitErr
+			}
+			if logger := p.logger.Load(); logger != nil {
+				asyncdiag.Log(logger, zap.WarnLevel, "Wendy Net split TCP unavailable for lease", zap.Error(splitErr))
+			}
+		}
+	}
+	return lease, nil
 }
 
 func (p *linuxTunnelPolicy) revokeLocked(ctx context.Context, grant *grantedTunnel) error {
 	grant.revokeOnce.Do(func() { close(grant.revoked) })
+	if grant.tcpRelay != nil {
+		grant.tcpRelay.close()
+		grant.tcpRelay = nil
+	}
 	// Delete the tunnel first, so new packets cannot race conntrack flushing.
 	if grant.tunnel != nil {
 		if err := grant.tunnel.close(); err != nil {

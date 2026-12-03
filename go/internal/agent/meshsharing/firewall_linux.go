@@ -48,7 +48,11 @@ func removeInternetRules(ctx context.Context, rules *[]internetRule) error {
 
 func reclaimInternetRules(ctx context.Context) error {
 	for _, family := range []string{"iptables", "ip6tables"} {
-		for _, target := range [][2]string{{"filter", "INPUT"}, {"filter", "FORWARD"}, {"nat", "POSTROUTING"}, {"mangle", "FORWARD"}} {
+		targets := [][2]string{{"filter", "INPUT"}, {"filter", "FORWARD"}, {"nat", "POSTROUTING"}, {"mangle", "FORWARD"}}
+		if family == "iptables" {
+			targets = append(targets, [2]string{"nat", "PREROUTING"})
+		}
+		for _, target := range targets {
 			out, err := command(ctx, family, "-w", "3", "-t", target[0], "-S", target[1])
 			if err != nil {
 				return err
