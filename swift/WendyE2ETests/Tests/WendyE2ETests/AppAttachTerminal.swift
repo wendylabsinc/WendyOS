@@ -73,7 +73,8 @@
             let argv = [
                 "WENDY_CONFIG_DIR=" + config.path, "WENDY_RUN_NO_CLOUD_FALLBACK=1", "wendy",
                 "--device", app.device,
-                "device", "attach", app.app, "--", "/bin/sh", "-c", "stty -echo && exec /bin/sh -i",
+                "device", "attach", app.app, "--", "/bin/sh", "-c",
+                #"stty -echo && printf '\nREADY %s\n' "$WENDY_APP_ID" && exec /bin/sh -i"#,
             ]
             try await cli.withProcess(
                 executable: "/usr/bin/env",
@@ -132,14 +133,13 @@
                     }
                     throw AppTerminalError("Remote terminal resize timed out")
                 }
-                let ready = ContinuousClock.now.advanced(by: .seconds(8))
-                while try await process.terminalAttributes().isCanonical {
-                    guard ContinuousClock.now < ready else {
-                        throw AppTerminalError("Attach did not enter raw mode")
-                    }
-                    try await feed(process.consumeReadyStdout(), deadline: ready)
-                    try await Task.sleep(for: .milliseconds(20))
-                }
+                // Terminal color/cursor probes can temporarily put the local CLI in raw mode
+                // before it is forwarding stdin. Synchronize on the app's own output.
+                _ = try await line(
+                    where: { $0 == "READY " + app.app },
+                    deadline: .now.advanced(by: .seconds(8))
+                )
+                try #require(try await !process.terminalAttributes().isCanonical)
                 try await send(#"trap 'printf "\nCLOSED %s\n" "$WENDY_APP_ID"' 0"#)
                 try await send(
                     #"test -t 0 && test -t 1 && test -t 2 && printf '\nTTY %s\n' "$WENDY_APP_ID""#
