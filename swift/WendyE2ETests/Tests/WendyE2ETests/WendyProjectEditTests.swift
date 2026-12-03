@@ -115,4 +115,67 @@ struct `'wendy project edit'` {
             }
         }
     }
+
+    /**
+     `camera --format` and `--stamp` change what an existing camera entry's
+     node carries. The summary reports each value before and after, and the
+     entry's other keys are kept. Moving an entry that states a preset away
+     from format `h264` is refused and leaves the manifest unchanged.
+     */
+    @Test
+    func `changes the format and stamp of a camera entry`() async throws {
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await FirstAppFixture.prepareProject(cli)
+            _ = try await FirstAppFixture.run(
+                cli,
+                [
+                    "project", "add", "camera", "--format", "h264", "--preset", "veryfast",
+                    "--json",
+                ]
+            )
+            let saved = try await FirstAppFixture.run(
+                cli,
+                ["project", "edit", "camera", "--format", "h264", "--stamp", "frame", "--json"]
+            )
+            let stampChange: [[String: Any]] = [
+                ["path": "/entitlements/1/stamp", "before": NSNull(), "after": "frame"]
+            ]
+            #expect(
+                try FirstAppFixture.editSummary(saved, saved: true, dryRun: false) as NSArray
+                    == stampChange as NSArray
+            )
+            let before = try await FirstAppFixture.snapshot(cli)
+            let refused = try await FirstAppFixture.run(
+                cli,
+                ["project", "edit", "camera", "--format", "native", "--json"],
+                succeeds: false
+            )
+            #expect(refused.stdout == "")
+            #expect(refused.readableStderr.contains("preset applies only to format"))
+            #expect(try await FirstAppFixture.snapshot(cli) == before)
+            let cleared = try await FirstAppFixture.run(
+                cli,
+                [
+                    "project", "edit", "camera", "--format", "native", "--stamp", "time",
+                    "--preset", "", "--json",
+                ]
+            )
+            let expectedChanges: [[String: Any]] = [
+                ["path": "/entitlements/1/format", "before": "h264", "after": "native"],
+                ["path": "/entitlements/1/preset", "before": "veryfast", "after": NSNull()],
+                ["path": "/entitlements/1/stamp", "before": "frame", "after": "time"],
+            ]
+            #expect(
+                try FirstAppFixture.editSummary(cleared, saved: true, dryRun: false) as NSArray
+                    == expectedChanges as NSArray
+            )
+            var expected = try FirstAppFixture.object(FirstAppFixture.project)
+            expected["entitlements"] = [
+                ["type": "network", "mode": "host"],
+                ["type": "camera", "format": "native", "stamp": "time"],
+            ]
+            try await FirstAppFixture.sameManifest(cli, expected)
+            try await FirstAppFixture.validate(cli)
+        }
+    }
 }

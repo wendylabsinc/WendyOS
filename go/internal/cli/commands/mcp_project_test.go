@@ -169,6 +169,44 @@ func TestMCPProjectOptionalHardwareEvidenceAndArchitecture(t *testing.T) {
 	}
 }
 
+// Linux Agents report their distribution ID as the OS, not "linux" (WDY-4442).
+func TestMCPProjectLinuxDistributionIsALinuxTarget(t *testing.T) {
+	platformCheck := func(t *testing.T, files map[string]string, deviceOS string) (bool, string) {
+		t.Helper()
+		result, err := validateMCPProject(context.Background(), wendymcp.ProjectValidationOptions{ProjectPath: mcpProjectFixture(t, files), Device: &agentpb.GetAgentVersionResponse{Os: deviceOS, CpuArchitecture: "arm64"}})
+		if err != nil || len(result.Compatibility.Checks) == 0 || result.Compatibility.Checks[0].Field != "platform" {
+			t.Fatalf("no platform check: %+v %v", result, err)
+		}
+		if check := result.Compatibility.Checks[0]; result.Valid != (check.Status == "compatible") || result.Compatibility.Status != check.Status {
+			t.Fatalf("verdict disagrees with the platform check: %+v", result)
+		}
+		return result.Valid, result.Compatibility.Checks[0].Message
+	}
+	linuxProject := map[string]string{"wendy.json": `{"appId":"x","version":"1.0.0","platform":"linux"}`, "Dockerfile": "FROM scratch\n"}
+	for _, tc := range []struct {
+		deviceOS string
+		valid    bool
+		message  string
+	}{
+		{"ubuntu", true, "Project linux/arm64 is supported by the linux/arm64 deployment path."},
+		{"debian", true, "Project linux/arm64 is supported by the linux/arm64 deployment path."},
+		{"wendyos", true, "Project linux/arm64 is supported by the linux/arm64 deployment path."},
+		{"darwin", true, "Project linux/arm64 is supported by the darwin/arm64 deployment path."},
+		{"windows", false, "Project resolves to linux/arm64; device reports windows/arm64."},
+	} {
+		t.Run(tc.deviceOS, func(t *testing.T) {
+			if valid, message := platformCheck(t, linuxProject, tc.deviceOS); valid != tc.valid || message != tc.message {
+				t.Fatalf("valid=%v message=%q, want valid=%v message=%q", valid, message, tc.valid, tc.message)
+			}
+		})
+	}
+	// A distribution is not a Mac: darwin projects stay refused there.
+	darwinProject := map[string]string{"wendy.json": `{"appId":"native","platform":"darwin","run":{"command":"/usr/bin/true"}}`}
+	if valid, message := platformCheck(t, darwinProject, "ubuntu"); valid || message != "Project resolves to darwin/arm64; device reports linux/arm64." {
+		t.Fatalf("darwin project on a Linux distribution: valid=%v message=%q", valid, message)
+	}
+}
+
 func TestMCPProjectInvalidStagefileAndAmbiguousBuildVariants(t *testing.T) {
 	for _, files := range []map[string]string{
 		{"wendy.json": `{"appId":"robot"}`, "build.stagefile.yaml": "not-valid: [\n"},

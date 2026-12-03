@@ -58,6 +58,22 @@ type GenericSink interface {
 	Mount(SensorPairing, []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func())
 }
 
+// ClockedGenericSink is a GenericSink that can place a source's samples by
+// the pings the source answered. MountClocked also returns the function that
+// takes those; the supervisor hands it to a transport that pings.
+type ClockedGenericSink interface {
+	GenericSink
+	MountClocked(SensorPairing, []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func(), func(sensorlink.ClockBracket))
+}
+
+func mountGeneric(sink GenericSink, p SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func(), func(sensorlink.ClockBracket)) {
+	if clocked, ok := sink.(ClockedGenericSink); ok {
+		return clocked.MountClocked(p, descriptors)
+	}
+	accepted, publish, release := sink.Mount(p, descriptors)
+	return accepted, publish, release, nil
+}
+
 // SetGenericSink must be called before starting pairings.
 func (s *Supervisor) SetGenericSink(sink GenericSink) { s.generic = sink }
 
@@ -176,15 +192,49 @@ func (s *Supervisor) releasePairing(p SensorPairing) {
 const (
 	backoffBase = 1 * time.Second
 	backoffCap  = 30 * time.Second
+	// idleBackoffCap bounds retries of a source that answers but offers
+	// nothing this device can mount: each retry costs the source a full
+	// handshake, and such a source rarely gains a channel soon.
+	idleBackoffCap  = 5 * time.Minute
+	maxBackoffLevel = 9
 )
 
-func backoffDelay(level int) time.Duration {
+// errNothingToMount reports a source that answered with no camera,
+// microphone or generic channel this device can mount.
+var errNothingToMount = errors.New("source offers no channel this device can mount")
+
+func backoffDelay(level int, idle bool) time.Duration {
+	limit := backoffCap
+	if idle {
+		limit = idleBackoffCap
+	}
 	d := backoffBase << level
-	if d > backoffCap || d <= 0 {
-		return backoffCap
+	if d > limit || d <= 0 {
+		return limit
 	}
 	return d
 }
+
+// retrySchedule gives an idle source its own level, so a streak of failures
+// does not make the first idle check wait the longest idle delay.
+type retrySchedule struct{ level, idleLevel int }
+
+func (r *retrySchedule) next(idle bool) time.Duration {
+	level := &r.level
+	if idle {
+		level = &r.idleLevel
+	} else {
+		r.idleLevel = 0
+	}
+	d := backoffDelay(*level, idle)
+	if *level < maxBackoffLevel {
+		*level++
+	}
+	return d
+}
+
+// reset follows a stream that delivered frames.
+func (r *retrySchedule) reset() { *r = retrySchedule{} }
 
 // RunPairing reconciles a single pairing until ctx is cancelled.
 //
@@ -201,7 +251,7 @@ func (s *Supervisor) RunPairing(ctx context.Context, p SensorPairing, addr strin
 }
 
 func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr string, pinned bool) error {
-	level := 0
+	var retry retrySchedule
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -223,10 +273,7 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
-				case <-time.After(backoffDelay(level)):
-				}
-				if level < 5 {
-					level++
+				case <-time.After(retry.next(false)):
 				}
 				continue
 			}
@@ -241,29 +288,33 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 		var err error
 		for _, dialAddr := range dialAddrs {
 			delivered, err = s.streamOnce(ctx, p, dialAddr)
-			if delivered || ctx.Err() != nil {
+			// A source with nothing to mount was reached; its other
+			// addresses lead to the same answer at the cost of a handshake.
+			if delivered || ctx.Err() != nil || errors.Is(err, errNothingToMount) {
 				break
 			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err != nil {
-			s.logger.Warn("sensor source stream ended", zap.String("source", p.Key()), zap.Error(err))
-		}
 		if delivered {
 			// A healthy stream delivered at least one frame before ending;
 			// don't let a brief drop after hours of good streaming pay the
 			// full climbed-up backoff (up to backoffCap) to reconnect.
-			level = 0
+			retry.reset()
+		}
+		idle := errors.Is(err, errNothingToMount)
+		delay := retry.next(idle)
+		if idle {
+			s.logger.Info("sensor source offers nothing to mount; checking again later",
+				zap.String("source", p.Key()), zap.Duration("retry_in", delay))
+		} else if err != nil {
+			s.logger.Warn("sensor source stream ended", zap.String("source", p.Key()), zap.Error(err))
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(backoffDelay(level)):
-		}
-		if level < 5 {
-			level++
+		case <-time.After(delay):
 		}
 	}
 }
@@ -332,7 +383,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		sort.Slice(mics, func(i, j int) bool { return mics[i].ChannelId < mics[j].ChannelId })
 	}
 	if len(cams) == 0 && len(mics) == 0 && len(generic) == 0 {
-		return false, nil // nothing to mount; caller backs off and retries
+		return false, errNothingToMount
 	}
 
 	// Assign a stable per-(source,channel) MCU-band node id to each camera
@@ -406,7 +457,11 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	if len(selectedGeneric) > 0 {
 		var accepted []uint32
 		var release func()
-		accepted, publishGeneric, release = genericSink.Mount(p, selectedGeneric)
+		var bracketed func(sensorlink.ClockBracket)
+		accepted, publishGeneric, release, bracketed = mountGeneric(genericSink, p, selectedGeneric)
+		if pinging, ok := tr.(clockTransport); ok && bracketed != nil {
+			pinging.setClockBrackets(bracketed)
+		}
 		subs = append(subs, accepted...)
 		defer release()
 		genericSamples = make(map[uint32]uint32, len(accepted))

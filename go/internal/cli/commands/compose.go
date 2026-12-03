@@ -952,9 +952,9 @@ func applyComposeCompanion(appCfg *appconfig.AppConfig, companion *appconfig.App
 	appCfg.ServiceName = serviceName
 	appCfg.Isolation = companion.Isolation
 	appCfg.Frameworks = companion.Frameworks
-	appCfg.Entitlements = append(appCfg.Entitlements, companion.Entitlements...)
-	if svc, ok := companion.Services[serviceName]; ok && svc != nil {
-		appCfg.Entitlements = append(appCfg.Entitlements, svc.Entitlements...)
+	svc := companion.Services[serviceName]
+	appCfg.Entitlements = append(appCfg.Entitlements, companion.ContainerEntitlements(svc)...)
+	if svc != nil {
 		if svc.Frameworks != nil {
 			appCfg.Frameworks = svc.Frameworks
 		}
@@ -1266,14 +1266,6 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 		// Compose supplies service values; the companion can override those,
 		// and global CLI values are applied last to every service.
 		serviceEnvs[name] = mergeEnvEntries(expandServiceEnv(companion, nil), composeEnv(svc), expandServiceEnv(nil, serviceConfig), opts.env)
-	}
-	var appIDs []string
-	for _, cfg := range svcCfgs {
-		appIDs = append(appIDs, cfg.AppID)
-	}
-	sort.Strings(appIDs)
-	if err := registerCloudApps(ctx, conn, appIDs, opts.skipCloudRegistration); err != nil {
-		return err
 	}
 	svcLifecycleCfgs := composeServiceLifecycleConfigs(svcCfgs, companion)
 	portConfigs := []*appconfig.AppConfig{companion}

@@ -145,7 +145,7 @@ func TestCLIUpdateDeclineSnoozesWithoutLosingReleaseOrConfig(t *testing.T) {
 	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) {
 		prompts++
 		err := config.Update(func(cfg *config.Config) (bool, error) {
-			cfg.DefaultDevice = "chosen-while-prompt-open"
+			cfg.DefaultBuildHost = "chosen-while-prompt-open"
 			return true, nil
 		})
 		if err != nil {
@@ -160,7 +160,7 @@ func TestCLIUpdateDeclineSnoozesWithoutLosingReleaseOrConfig(t *testing.T) {
 		t.Fatal("snoozed prompt repeated")
 	}
 	cfg, _ := config.Load()
-	if cfg.LatestCLIRelease != "2026.10.05-134249" || cfg.DefaultDevice != "chosen-while-prompt-open" {
+	if cfg.LatestCLIRelease != "2026.10.05-134249" || cfg.DefaultBuildHost != "chosen-while-prompt-open" {
 		t.Fatal("prompt lost release or concurrent config")
 	}
 	cfg.CLIUpdatePromptedAt = time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339)
@@ -218,6 +218,39 @@ func TestFailedCommandUpdateNoticeNeverPrompts(t *testing.T) {
 	FinishInvocation(cmd, errors.New("command failed"))
 	if !strings.Contains(stderr.String(), "wendy update") {
 		t.Fatal("failed command omitted update guidance")
+	}
+}
+
+func TestDocsCommandUpdateNoticeNeverOpensBlockingModal(t *testing.T) {
+	setupInteractiveCLIUpdate(t)
+	previous := confirmCLIUpdate
+	t.Cleanup(func() { confirmCLIUpdate = previous })
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) {
+		t.Fatal("wendy docs must not open a blocking CLI update modal")
+		return false, nil
+	}
+
+	root := NewRootCmd()
+	root.SetArgs([]string{"docs"})
+	var stdout, stderr bytes.Buffer
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	cmd, err := root.ExecuteC()
+	if err != nil {
+		t.Fatalf("wendy docs failed: %v", err)
+	}
+	FinishInvocation(cmd, err)
+	if !strings.Contains(stdout.String(), "Available doc topics") {
+		t.Fatalf("expected docs output, got %q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "wendy update") {
+		t.Fatalf("expected non-blocking update notice on stderr, got %q", stderr.String())
+	}
+	if !completionExemptCmd(cmd) {
+		t.Fatal("expected wendy docs to be exempt from ambient completion prompts")
+	}
+	if !completionExemptCmd(&cobra.Command{Use: cobra.ShellCompRequestCmd}) {
+		t.Fatal("expected __complete to be exempt from ambient completion prompts")
 	}
 }
 
