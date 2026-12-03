@@ -4,6 +4,7 @@ import WendyE2ETesting
 #if os(macOS)
     import Darwin
 #elseif os(Linux)
+    import CoreFoundation
     import Glibc
 #endif
 
