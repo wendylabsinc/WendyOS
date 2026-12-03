@@ -206,21 +206,29 @@
                 try await process.resize(rows: 37, columns: 117)
                 try screen.resize(rows: 37, columns: 117)
                 try await size("37 117", previous: "22 360")
-                let closed = "CLOSED " + app.app
-                func witnessedExits() async throws -> Int {
-                    let text = String(decoding: try await process.stdoutSnapshot(), as: UTF8.self)
-                    return text.split(whereSeparator: \.isNewline).filter { $0 == closed }.count
-                }
-                try #require(try await witnessedExits() == 0)
-                try #require(try await !process.terminalAttributes().isCanonical)
-                try await process.write([4], deadline: .now.advanced(by: .seconds(5)))
-                let exit = try await process.wait(deadline: .now.advanced(by: .seconds(5)))
-                try #require(exit.isSuccess)
-                try #require(try await process.terminalAttributes() == original)
-                try #require(try await witnessedExits() == 1)
+                try await finishShell(process, app: app.app, original: original)
             }
             let final = try await identity(cli, task: task)
             try #require(final == initial)
+        }
+
+        static func finishShell(
+            _ process: WendyE2ELiveProcess,
+            app: String,
+            original: WendyE2ETerminalAttributes
+        ) async throws {
+            let closed = "CLOSED " + app
+            func witnessedExits() async throws -> Int {
+                let text = String(decoding: try await process.stdoutSnapshot(), as: UTF8.self)
+                return text.split(whereSeparator: \.isNewline).filter { $0 == closed }.count
+            }
+            try #require(try await witnessedExits() == 0)
+            try #require(try await !process.terminalAttributes().isCanonical)
+            try await process.write([4], deadline: .now.advanced(by: .seconds(5)))
+            let exit = try await process.wait(deadline: .now.advanced(by: .seconds(5)))
+            try exit.requireCleanForegroundExit()
+            try #require(try await process.terminalAttributes() == original)
+            try #require(try await witnessedExits() == 1)
         }
     }
 #endif

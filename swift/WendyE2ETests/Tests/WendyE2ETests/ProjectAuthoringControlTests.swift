@@ -106,6 +106,62 @@
             }
         }
 
+        @Test
+        func `attach EOF rejects a successful leader that leaves a descendant and still reaps it`()
+            async throws
+        {
+            try await isolated { home, cli in
+                for leak in [false, true] {
+                    let childFile = home.appendingPathComponent("descendant")
+                    let shell = #"""
+                        set -eu
+                        original=$(stty -g)
+                        trap '' HUP
+                        if [ "$1" = leak ]; then sleep 30 </dev/null >/dev/null 2>&1 & echo "$!" > "$2"; fi
+                        stty -icanon -echo min 1 time 0
+                        printf 'READY\n'
+                        dd bs=1 count=1 of=/dev/null 2>/dev/null
+                        stty "$original"
+                        printf '\nCLOSED control\n'
+                        """#
+                    try await cli.withProcess(
+                        executable: "/bin/sh",
+                        arguments: [
+                            "-c", shell, "attach-control", leak ? "leak" : "clean", childFile.path,
+                        ],
+                        mode: .pty(rows: 22, columns: 360),
+                        timeoutSeconds: 6
+                    ) { process in
+                        var bytes: [UInt8] = []
+                        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+                        while !String(decoding: bytes, as: UTF8.self).contains("READY") {
+                            guard let chunk = try await process.readStdout(deadline: deadline)
+                            else { throw AppTerminalError("Missing control shell") }
+                            bytes += chunk
+                        }
+                        let original = try #require(await process.initialTerminalAttributes)
+                        do {
+                            try await AppAttachTerminal.finishShell(
+                                process,
+                                app: "control",
+                                original: original
+                            )
+                            #expect(!leak, "Clean foreground exit accepted a surviving descendant")
+                        } catch WendyE2ELiveProcessError.descendantCleanupRequired {
+                            try #require(leak)
+                        }
+                    }
+                    if leak {
+                        let text = try String(contentsOf: childFile, encoding: .utf8)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let pid = try #require(Int32(text))
+                        try #require(pid > 1)
+                        #expect(kill(pid, 0) == -1 && errno == ESRCH)
+                    }
+                }
+            }
+        }
+
         @Test func `remote size waits for the newline after a split dimension`() async throws {
             try await isolated { _, cli in
                 for (tail, expected) in [(" 360", "22 360"), ("0", "22 3600")] {
