@@ -148,6 +148,7 @@ type runningDataCapture interface {
 func NewDataService(m *data.Manager) *DataService {
 	s := &DataService{manager: m, activeCaptures: make(map[string][]runningDataCapture), autoStopCancel: make(map[string]context.CancelFunc), keyLocks: make(map[string]*sync.Mutex), adHocDrain: data.DefaultSealDrain}
 	m.SetSourceProvider(s.discoverAdapterSources)
+	m.SetPreRollSources(s.keepsPreRoll)
 	m.SetApplicationObserver(s.observeApplicationRecord)
 	return s
 }
@@ -249,6 +250,20 @@ func (s *DataService) armings() []campaignArming {
 		armings = append(armings, campaignArming{adapter: s.armingAdapter, sources: s.cameraSourcesFor})
 	}
 	return append(armings, s.sourceArming...)
+}
+
+// keepsPreRoll reports whether an adapter other than the camera's keeps the
+// pre-roll of one source of a campaign.
+func (s *DataService) keepsPreRoll(source data.CampaignSource) bool {
+	s.adapterMu.RLock()
+	armings := append([]campaignArming(nil), s.sourceArming...)
+	s.adapterMu.RUnlock()
+	for _, arming := range armings {
+		if len(arming.sources(data.Campaign{Sources: []data.CampaignSource{source}})) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // disarmPreRoll releases whatever pre-roll any adapter keeps for a campaign.

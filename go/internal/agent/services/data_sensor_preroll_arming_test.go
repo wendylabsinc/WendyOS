@@ -72,8 +72,18 @@ func TestCampaignArmsItsSensorSourcesForPreRoll(t *testing.T) {
 	service := NewDataService(manager)
 	bridge, _, _ := porchBridge(t)
 	service.SetSensorBridge(bridge)
-	mustDeploy(t, service, sensorPreRollCampaignYAML)
+	deployed := mustDeploy(t, service, sensorPreRollCampaignYAML)
 	check("on deploy", service)
+	// Of the three sources only the app's topic keeps no buffer.
+	var startAtTrigger string
+	for _, warning := range deployed.GetWarnings() {
+		if strings.Contains(warning, "start at the trigger") {
+			startAtTrigger = warning
+		}
+	}
+	if !strings.Contains(startAtTrigger, "ros2:/scan") || strings.Contains(startAtTrigger, "sensorlink") {
+		t.Fatalf("deploy warnings %q, want only the app's topic said to start at the trigger", deployed.GetWarnings())
+	}
 
 	if _, err := service.CampaignDisarm(context.Background(), &agentpbv2.DataCampaignDisarmRequest{Name: "porch-alert"}); err != nil {
 		t.Fatal(err)

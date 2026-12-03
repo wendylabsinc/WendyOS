@@ -115,8 +115,11 @@ type Manager struct {
 	preRollEvicted receiptHistory
 	downloads      map[string]int
 	sourceProvider func(context.Context) []Source
-	appObserver    func(string, ApplicationRecord)
-	warn           func(string)
+	// keepsPreRoll says whether this device keeps a pre-trigger buffer of a
+	// campaign's audio or ROS 2 source. See SetPreRollSources.
+	keepsPreRoll func(CampaignSource) bool
+	appObserver  func(string, ApplicationRecord)
+	warn         func(string)
 	// deferredWarnings holds warnings raised before a logger was attached.
 	// NewManager recovers crash-interrupted episodes, and quarantining or
 	// deleting one is precisely the kind of event an operator must see, but
@@ -199,6 +202,15 @@ func (m *Manager) SetSourceProvider(provider func(context.Context) []Source) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sourceProvider = provider
+}
+
+// SetPreRollSources tells the manager which audio and ROS 2 sources of a
+// campaign a capture adapter keeps a pre-trigger buffer of. A deploy warns
+// about the others. Application records and cameras are not asked about.
+func (m *Manager) SetPreRollSources(keeps func(CampaignSource) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keepsPreRoll = keeps
 }
 
 // Sources returns a fresh, stable snapshot of all built-in and adapter sources.

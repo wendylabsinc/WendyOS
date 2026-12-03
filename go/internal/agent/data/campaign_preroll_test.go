@@ -6,7 +6,8 @@ import (
 )
 
 // A camera source no longer deploy-warns that its pre-roll starts at the
-// trigger: camera pre-roll is honored. Audio and ROS 2 sources still do.
+// trigger: camera pre-roll is honored. An audio or ROS 2 source still does,
+// by name, unless the device says it keeps that source's pre-roll.
 func TestBufferWarningExcludesCameraButNotROS2(t *testing.T) {
 	manager, err := NewManager(t.TempDir())
 	if err != nil {
@@ -62,15 +63,26 @@ export:
 	}
 	var warned bool
 	for _, warning := range campaign.Warnings {
-		if strings.Contains(warning, "audio and ROS 2 streams start at the trigger") {
+		if strings.Contains(warning, "start at the trigger") {
 			warned = true
-			if strings.Contains(warning, "camera streams start at the trigger") {
-				t.Fatalf("warning wrongly claims camera starts at the trigger: %q", warning)
+			if !strings.Contains(warning, "ros2:/lidar/points") || strings.Contains(warning, "camera:front") {
+				t.Fatalf("warning names the wrong sources: %q", warning)
 			}
 		}
 	}
 	if !warned {
 		t.Fatalf("a buffered campaign with a ROS 2 source did not warn about trigger-start streams: %v", campaign.Warnings)
+	}
+
+	manager.SetPreRollSources(func(source CampaignSource) bool { return source.ROS2 == "/lidar/points" })
+	campaign, err = manager.DeployCampaign(withROS2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, warning := range campaign.Warnings {
+		if strings.Contains(warning, "start at the trigger") {
+			t.Fatalf("a source whose pre-roll the device keeps is still said to start at the trigger: %q", warning)
+		}
 	}
 }
 
