@@ -88,7 +88,7 @@ func TestBabelRetirementExpiresExactConfirmedLinkWithoutBlockingActor(t *testing
 		t.Fatal("retirement did not cancel attachment workers")
 	}
 	stop() // Shutdown must not make the actor call the blocked Close again.
-	runtime.retireExpiredBabelPeers(n.nodes[1].routing.Snapshot())
+	runtime.retireExpiredBabelPeers(n.now(), n.nodes[1].routing.Snapshot())
 	select {
 	case <-closed:
 		t.Fatal("fixture did not actually block Close")
@@ -122,7 +122,7 @@ func TestBabelRetirementPreservesInitialGraceAndProofGap(t *testing.T) {
 		if err := routing.Step(time.Minute, babel.Tick{}); err != nil {
 			t.Fatal(err)
 		}
-		runtime.retireExpiredBabelPeers(routing.Snapshot())
+		runtime.retireExpiredBabelPeers(time.Now(), routing.Snapshot())
 		if p.babelConfirmed || retirementSignalled(p) {
 			t.Fatal("unconfirmed startup acquired a new retirement deadline")
 		}
@@ -160,11 +160,45 @@ func TestBabelRetirementPreservesInitialGraceAndProofGap(t *testing.T) {
 				snapshot.Neighbours[i].LivenessExpired = false
 			}
 		}
-		runtime.retireExpiredBabelPeers(snapshot)
+		runtime.retireExpiredBabelPeers(n.now(), snapshot)
 		if retirementSignalled(p) {
 			t.Fatal("explicit unreachable IHU was treated as elapsed liveness")
 		}
 	})
+}
+
+func TestNANBabelRecoveryWindowPreservesTheExistingDataPath(t *testing.T) {
+	now := time.Unix(600, 0)
+	peer := &nodePeer{
+		id: 1, transport: "nan", device: selectionDevice(10), retire: make(chan struct{}),
+	}
+	node := &Node{peers: map[babel.LinkID]*nodePeer{1: peer}}
+	snapshot := babel.Snapshot{Neighbours: []babel.Neighbour{{Link: 1, Reachable: true}}}
+	node.retireExpiredBabelPeers(now, snapshot)
+
+	snapshot.Neighbours[0] = babel.Neighbour{Link: 1, LivenessExpired: true}
+	node.retireExpiredBabelPeers(now, snapshot)
+	node.retireExpiredBabelPeers(now.Add(nanBabelRecoveryWindow-time.Millisecond), snapshot)
+	if retirementSignalled(peer) {
+		t.Fatal("transient NAN liveness loss closed the data path before its recovery deadline")
+	}
+
+	snapshot.Neighbours[0] = babel.Neighbour{Link: 1, Reachable: true}
+	now = now.Add(nanBabelRecoveryWindow)
+	node.retireExpiredBabelPeers(now, snapshot)
+	if retirementSignalled(peer) || !peer.babelRetireAt.IsZero() {
+		t.Fatal("recovered liveness did not clear the NAN deadline")
+	}
+
+	snapshot.Neighbours[0] = babel.Neighbour{Link: 1, LivenessExpired: true}
+	node.retireExpiredBabelPeers(now, snapshot)
+	if retirementSignalled(peer) {
+		t.Fatal("a previous NAN expiration shortened the next recovery window")
+	}
+	node.retireExpiredBabelPeers(now.Add(nanBabelRecoveryWindow), snapshot)
+	if !retirementSignalled(peer) {
+		t.Fatal("a sustained NAN failure did not retire the expired data path")
+	}
 }
 
 func TestBabelRetirementCannotReviveFromLateTraffic(t *testing.T) {

@@ -25,9 +25,10 @@ import (
 )
 
 type nodePeer struct {
-	haveBatches     bool // Immutable, authenticated carrier capability.
-	babelConfirmed  bool // Actor-owned: this incarnation once had two-way Babel liveness.
-	babelRetiring   bool // Actor-owned: expiry already signalled the existing lifetime owner.
+	haveBatches     bool      // Immutable, authenticated carrier capability.
+	babelConfirmed  bool      // Actor-owned: this incarnation once had two-way Babel liveness.
+	babelRetiring   bool      // Actor-owned: expiry already signalled the existing lifetime owner.
+	babelRetireAt   time.Time // Actor-owned: expiry for an uninterrupted NAN recovery window.
 	retire          chan struct{}
 	retireOnce      sync.Once
 	capacityRetire  atomic.Bool      // Local cause survives asynchronous owned cleanup.
@@ -353,7 +354,7 @@ func (n *Node) refresh() {
 	}
 	devices, proofs := n.directory.SnapshotWithRoutes(now)
 	routing := n.routing.Snapshot()
-	n.retireExpiredBabelPeers(routing)
+	n.retireExpiredBabelPeers(now, routing)
 	links := make([]PeerLink, 0, len(n.peers))
 	for _, p := range n.peers {
 		link := PeerLink{ID: p.id, Device: p.device, Cost: p.cost, Transport: p.transport, Retiring: p.retiring(), assembler: &p.assembler}
