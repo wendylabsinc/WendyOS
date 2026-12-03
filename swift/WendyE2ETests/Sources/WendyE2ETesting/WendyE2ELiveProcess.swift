@@ -30,8 +30,9 @@ import Subprocess
         /// Zero for a normal exit.
         public let signal: Int32
         public let timedOut: Bool
-        /// Before supervisor cleanup, excluding its still-unreaped leader.
-        /// Nil is an indeterminate observation or a legacy receipt, never clean.
+        /// Natural-exit observation before supervisor intervention, excluding
+        /// the still-unreaped leader. Nil means indeterminate, intervened before
+        /// observing exit, or a legacy receipt; it never claims a clean exit.
         public internal(set) var descendantCleanupRequired: Bool? = nil
         public var isSuccess: Bool { code == 0 && signal == 0 && !timedOut }
 
