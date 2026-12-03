@@ -161,18 +161,26 @@ public actor WendyE2ESession {
 
     /// Prepare argv using the same sandbox setup as sh. No user argument is shell code.
     func prepareOwnedCommand(
-        executable: String, arguments: [String], environment: [String: String]?,
+        executable: String,
+        arguments: [String],
+        environment: [String: String]?,
         recording: WendyProcessRecording
     ) throws -> (argv: [String], command: String, prefix: [String]) {
-        guard machine.isLocal, machine.os != .windows else { throw WendyOwnedProcessError.unsupportedMachine }
+        guard machine.isLocal, machine.os != .windows else {
+            throw WendyOwnedProcessError.unsupportedMachine
+        }
         guard !executable.isEmpty, !executable.hasPrefix("-"),
-              ([executable] + arguments).allSatisfy({ !$0.utf8.contains(0) }),
-              (environment ?? [:]).allSatisfy({ Self.isValidEnvironmentKey($0.key) && !$0.value.utf8.contains(0) })
+            ([executable] + arguments).allSatisfy({ !$0.utf8.contains(0) }),
+            (environment ?? [:]).allSatisfy({
+                Self.isValidEnvironmentKey($0.key) && !$0.value.utf8.contains(0)
+            })
         else { throw WendyOwnedProcessError.invalidArguments }
         var target = [executable] + arguments
         if let environment {
-            target = [try Self.ownedRunnerURL().path, "--exec-environment", String(environment.count)]
-                + environment.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" } + target
+            target =
+                [try Self.ownedRunnerURL().path, "--exec-environment", String(environment.count)]
+                + environment.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" }
+                + target
         }
         let prefix = self.harnessPrefix(resetDirectories: self.resetDirectoriesForNextCommand())
         let script = self.wrapped("exec \"$@\"", harnessPrefix: prefix)
@@ -182,26 +190,43 @@ public actor WendyE2ESession {
         } else {
             // Redact the literal argument before quoting can split a secret into fragments.
             display = target.map { arg in
-                let safe = WendyE2ERecorder.redactedRecordingText(arg, environment: environment ?? [:])
-                return Self.shellQuote(WendyE2ERecorder.redactedRecordingText(safe, environment: env))
+                let safe = WendyE2ERecorder.redactedRecordingText(
+                    arg,
+                    environment: environment ?? [:]
+                )
+                return Self.shellQuote(
+                    WendyE2ERecorder.redactedRecordingText(safe, environment: env)
+                )
             }.joined(separator: " ")
         }
         return (["/bin/sh", "-c", script, "wendy-e2e"] + target, display, prefix)
     }
 
     func recordOwned(
-        _ result: WendyE2EShellResult, prefix: [String], recording: WendyProcessRecording,
+        _ result: WendyE2EShellResult,
+        prefix: [String],
+        recording: WendyProcessRecording,
         environment: [String: String]?
     ) {
         let hidden = recording == .privateCommand
         func safe(_ text: String) -> String {
-            hidden ? "<private>" : WendyE2ERecorder.redactedRecordingText(text, environment: environment ?? [:])
+            hidden
+                ? "<private>"
+                : WendyE2ERecorder.redactedRecordingText(text, environment: environment ?? [:])
         }
+        let descendants = result.descendantCleanupRequired.map { String($0) } ?? "indeterminate"
         self.recorder?.record(
-            session: self, command: safe(result.command), processID: result.processID,
-            status: "\(result.status); timedOut=\(result.timedOut)", duration: result.duration,
-            standardOutput: safe(result.stdout), standardError: safe(result.stderr),
-            harnessPrefix: hidden ? [] : prefix.map(safe), scriptShellName: "sh", omitDetails: hidden
+            session: self,
+            command: safe(result.command),
+            processID: result.processID,
+            status:
+                "\(result.status); timedOut=\(result.timedOut); descendantCleanupRequired=\(descendants)",
+            duration: result.duration,
+            standardOutput: safe(result.stdout),
+            standardError: safe(result.stderr),
+            harnessPrefix: hidden ? [] : prefix.map(safe),
+            scriptShellName: "sh",
+            omitDetails: hidden
         )
     }
 
