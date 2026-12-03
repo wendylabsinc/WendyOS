@@ -16,6 +16,9 @@
         private var cells: [[String]]
         private var savedCursor = (0, 0)
         private var mainScreen: [[String]]?
+        private var mainCursor: (Int, Int)?
+        // A full last cell defers wrapping; x remains the actual visible column.
+        private var pendingWrap = false
         private var region: (Int, Int)
         private var escape: [UInt8] = []
         private var utf8: [UInt8] = []
@@ -39,6 +42,7 @@
         /// and clamp current/saved cursors. This does not resize a process's PTY.
         public mutating func resize(rows: Int, columns: Int) throws {
             try Self.validate(rows: rows, columns: columns)
+            guard rows != self.rows || columns != self.columns else { return }
             func resized(_ source: [[String]]) -> [[String]] {
                 var result = Array(repeating: Array(repeating: " ", count: columns), count: rows)
                 for row in 0..<min(rows, self.rows) {
@@ -61,6 +65,10 @@
             x = min(x, columns - 1)
             y = min(y, rows - 1)
             savedCursor = (min(savedCursor.0, columns - 1), min(savedCursor.1, rows - 1))
+            if let cursor = mainCursor {
+                mainCursor = (min(cursor.0, columns - 1), min(cursor.1, rows - 1))
+            }
+            pendingWrap = false
             region = (0, rows - 1)
         }
 
@@ -101,13 +109,19 @@
                         try Self.require(escape.count == 2, "Invalid terminal escape")
                         switch byte {
                         case 55: savedCursor = (x, y)
-                        case 56: (x, y) = savedCursor
+                        case 56:
+                            (x, y) = savedCursor
+                            pendingWrap = false
                         case 68: newline()
                         case 69:
                             x = 0
                             newline()
                         case 77: reverseIndex()
-                        case 99: self = try Self(rows: rows, columns: columns)
+                        case 99:
+                            // Reset terminal state, not replies already produced by this feed.
+                            let generated = replies
+                            self = try Self(rows: rows, columns: columns)
+                            replies = generated
                         default:
                             throw WendyE2ETerminalScreenError(
                                 description: "Unsupported terminal escape \(byte)"
@@ -123,10 +137,16 @@
                 } else if byte < 32 || byte == 127 {
                     try Self.require(utf8.isEmpty, "Terminal control interrupted UTF-8")
                     switch byte {
-                    case 8: x = max(0, x - 1)
-                    case 9: x = min(columns - 1, (x / 8 + 1) * 8)
+                    case 8:
+                        x = max(0, x - 1)
+                        pendingWrap = false
+                    case 9:
+                        x = min(columns - 1, (x / 8 + 1) * 8)
+                        pendingWrap = false
                     case 10, 11, 12: newline()
-                    case 13: x = 0
+                    case 13:
+                        x = 0
+                        pendingWrap = false
                     case 0, 7, 127: break
                     default:
                         throw WendyE2ETerminalScreenError(
@@ -176,10 +196,14 @@
                 "Unsupported/nonprinting terminal scalar"
             )
             if width == 0 {
-                if x > 0 { cells[y][min(x - 1, columns - 1)] += text }
+                if pendingWrap {
+                    cells[y][x] += text
+                } else if x > 0 {
+                    cells[y][x - 1] += text
+                }
                 return
             }
-            if x + width > columns {
+            if pendingWrap || x + width > columns {
                 if wrap {
                     x = 0
                     newline()
@@ -189,10 +213,12 @@
             }
             cells[y][x] = text
             if width == 2 { cells[y][x + 1] = "" }
-            x += width
+            pendingWrap = x + width == columns
+            x = min(columns - 1, x + width)
         }
 
         private mutating func newline() {
+            pendingWrap = false
             if y == region.1 {
                 cells.remove(at: region.0)
                 cells.insert(Array(repeating: " ", count: columns), at: region.1)
@@ -202,6 +228,7 @@
         }
 
         private mutating func reverseIndex() {
+            pendingWrap = false
             if y == region.0 {
                 cells.remove(at: region.1)
                 cells.insert(Array(repeating: " ", count: columns), at: region.0)
@@ -211,7 +238,15 @@
         }
 
         private mutating func csi(_ bytes: [UInt8], final: UInt8) throws {
-            let parameters = String(decoding: bytes, as: UTF8.self)
+            let parameterBytes = bytes.prefix { (0x30...0x3f).contains($0) }
+            let intermediates = Array(bytes.dropFirst(parameterBytes.count))
+            // Space-q is the existing cursor-style control. No other intermediate
+            // is implemented; in particular CSI 2 SP J is not ordinary ED 2.
+            try Self.require(
+                intermediates.isEmpty || (final == 113 && intermediates == [32]),
+                "Unsupported terminal CSI intermediate"
+            )
+            let parameters = String(decoding: parameterBytes, as: UTF8.self)
             let isPrivate = parameters.hasPrefix("?")
             try Self.require(
                 !isPrivate || [UInt8(104), 108, 110, 99].contains(final),
@@ -221,7 +256,7 @@
                 !parameters.hasPrefix(">") && !parameters.hasPrefix("!"),
                 "Unsupported terminal CSI modifier"
             )
-            let numeric = parameters.trimmingCharacters(in: CharacterSet(charactersIn: "? >!"))
+            let numeric = isPrivate ? String(parameters.dropFirst()) : parameters
             let values = try numeric.split(separator: ";", omittingEmptySubsequences: false).map {
                 field -> Int in
                 if field.isEmpty { return 0 }
@@ -237,7 +272,13 @@
             func value(_ index: Int = 0, default fallback: Int = 1) -> Int {
                 index < values.count && values[index] != 0 ? values[index] : fallback
             }
-            switch Character(Unicode.Scalar(final)) {
+            let command = Character(Unicode.Scalar(final))
+            switch command {
+            case "H", "f", "A", "B", "e", "C", "a", "D", "E", "F", "G", "`", "d", "u", "r":
+                pendingWrap = false
+            default: break
+            }
+            switch command {
             case "H", "f":
                 y = min(rows - 1, max(0, value() - 1))
                 x = min(columns - 1, max(0, value(1) - 1))
@@ -256,7 +297,8 @@
             case "J":
                 let mode = values.first ?? 0
                 try Self.require((0...3).contains(mode), "Invalid terminal erase mode")
-                if mode >= 2 {
+                // Mode 3 clears scrollback only; this observer stores no scrollback.
+                if mode == 2 {
                     cells = Array(repeating: Array(repeating: " ", count: columns), count: rows)
                 } else if mode == 0 {
                     for row in y..<rows {
@@ -264,7 +306,7 @@
                             cells[row][column] = " "
                         }
                     }
-                } else {
+                } else if mode == 1 {
                     for row in 0...y {
                         for column in 0..<(row == y ? min(x + 1, columns) : columns) {
                             cells[row][column] = " "
@@ -306,17 +348,23 @@
                     case 7: wrap = enabled
                     case 47, 1047, 1049:
                         if enabled {
-                            if mainScreen == nil { mainScreen = cells }
+                            guard mainScreen == nil else { continue }
+                            mainScreen = cells
+                            mainCursor = mode == 1049 ? (x, y) : nil
                             cells = Array(
                                 repeating: Array(repeating: " ", count: columns),
                                 count: rows
                             )
+                            x = 0
+                            y = 0
+                            pendingWrap = false
                         } else if let saved = mainScreen {
                             cells = saved
                             mainScreen = nil
+                            (x, y) = mode == 1049 ? (mainCursor ?? (0, 0)) : (0, 0)
+                            mainCursor = nil
+                            pendingWrap = false
                         }
-                        x = 0
-                        y = 0
                     case 25, 1000, 1002, 1003, 1004, 1006, 2004: break
                     default:
                         throw WendyE2ETerminalScreenError(
