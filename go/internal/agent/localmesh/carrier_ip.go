@@ -1,8 +1,10 @@
 package localmesh
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"time"
 
 	quic "github.com/quic-go/quic-go"
 )
@@ -11,7 +13,11 @@ const (
 	// WholeIPDatagramLimit fits a complete tunnel packet and its carrier header.
 	WholeIPDatagramLimit = TunnelMTU + fragmentHeader
 	carrierPacketLimit   = 1400
+	borrowedQueueWait    = 32 * time.Millisecond
+	borrowedQueueRetry   = 2 * time.Millisecond
 )
+
+var errBorrowedRouteChanged = errors.New("borrowed packet no longer uses the selected route")
 
 // carrierDatagrams is the nonblocking admission and current-capacity contract.
 // Accepted payloads can still be lost after admission; none is a wire receipt.
@@ -43,6 +49,7 @@ type CarrierIPStats struct {
 	// WholeFallbacks counts size-refused whole attempts that try fixed form.
 	// PartialDrops is the subset of final IP refusals after an admitted piece.
 	QueueDrops, SizeDrops, WholeFallbacks, PartialDrops uint64
+	QueueWaits, QueueWaitAccepted                       uint64
 }
 
 type carrierIPSender struct {
@@ -81,6 +88,12 @@ func (s *carrierIPSender) add(update func(*CarrierIPStats)) {
 // whole enqueue refusal has sent nothing; once any fallback piece is admitted
 // this attempt never restarts or changes its layout.
 func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
+	return s.sendIPWithAdmission(id, packet, func(frame []byte) error {
+		return s.sender.TrySendDatagram(frame)
+	})
+}
+
+func (s *carrierIPSender) sendIPWithAdmission(id uint32, packet []byte, admit func([]byte) error) error {
 	if !validIP(packet) {
 		return errors.New("invalid carrier IP packet")
 	}
@@ -93,7 +106,7 @@ func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
 	if len(packet)+fragmentHeader <= s.negotiated && int64(len(packet)+fragmentHeader) <= capacity && len(packet) > DatagramLimit-fragmentHeader {
 		whole := s.frame[:fragmentHeader+len(packet)]
 		writeIPFragment(whole, id, packet, 0)
-		err = s.sender.TrySendDatagram(whole)
+		err = admit(whole)
 		if err == nil {
 			s.add(func(c *CarrierIPStats) { c.WholePackets++; c.Fragments++; c.Bytes += uint64(len(whole)) })
 			return nil
@@ -111,7 +124,7 @@ func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
 		n := min(DatagramLimit-fragmentHeader, len(packet)-offset)
 		fragment := s.frame[:fragmentHeader+n]
 		writeIPFragment(fragment, id, packet, offset)
-		if err = s.sender.TrySendDatagram(fragment); err != nil {
+		if err = admit(fragment); err != nil {
 			return s.refusal(err, offset > 0)
 		}
 		s.add(func(c *CarrierIPStats) {
@@ -128,6 +141,41 @@ func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
 		offset += n
 	}
 	return nil
+}
+
+// admitBorrowedIP allows a congested per-peer TUN to retain its backpressure
+// for a short interval. It does not wait while holding the node's route lock.
+// Check routing again after each delay before handing any frame to QUIC.
+func (s *carrierIPSender) admitBorrowedIP(ctx context.Context, selected func() bool, data []byte) error {
+	err := s.sender.TrySendDatagram(data)
+	if !errors.Is(err, quic.ErrDatagramQueueFull) {
+		return err
+	}
+	s.add(func(c *CarrierIPStats) { c.QueueWaits++ })
+	deadline := time.NewTimer(borrowedQueueWait)
+	defer deadline.Stop()
+	retry := time.NewTicker(borrowedQueueRetry)
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return errBorrowedRouteChanged
+		case <-deadline.C:
+			return quic.ErrDatagramQueueFull
+		case <-retry.C:
+			if !selected() {
+				return errBorrowedRouteChanged
+			}
+			err = s.sender.TrySendDatagram(data)
+			if err == nil {
+				s.add(func(c *CarrierIPStats) { c.QueueWaitAccepted++ })
+				return nil
+			}
+			if !errors.Is(err, quic.ErrDatagramQueueFull) {
+				return err
+			}
+		}
+	}
 }
 
 func (s *carrierIPSender) refusal(err error, partial bool) error {

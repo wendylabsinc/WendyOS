@@ -2,6 +2,7 @@ package localmesh
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"sync"
@@ -10,6 +11,31 @@ import (
 
 	quic "github.com/quic-go/quic-go"
 )
+
+func TestBorrowedIPWaitsForQueueCredit(t *testing.T) {
+	wire := &admissionFixture{outcomes: []error{quic.ErrDatagramQueueFull}}
+	sender := &carrierIPSender{sender: wire}
+	frame := []byte("fixture")
+	if err := sender.admitBorrowedIP(context.Background(), func() bool { return true }, frame); err != nil {
+		t.Fatal(err)
+	}
+	stats := sender.snapshot()
+	if stats.QueueWaits != 1 || stats.QueueWaitAccepted != 1 || len(wire.accepted) != 1 ||
+		!bytes.Equal(wire.accepted[0], frame) {
+		t.Fatalf("wrong queue recovery: %+v and %q", stats, wire.accepted)
+	}
+}
+
+func TestBorrowedIPWaitStopsWhenRouteIsNoLongerSelected(t *testing.T) {
+	wire := &admissionFixture{outcomes: []error{quic.ErrDatagramQueueFull}}
+	sender := &carrierIPSender{sender: wire}
+	if err := sender.admitBorrowedIP(context.Background(), func() bool { return false }, []byte("fixture")); !errors.Is(err, errBorrowedRouteChanged) {
+		t.Fatalf("wanted changed-route result, got %v", err)
+	}
+	if len(wire.calls) != 1 || len(wire.accepted) != 0 {
+		t.Fatalf("stale frame was offered again: %q", wire.calls)
+	}
+}
 
 type admissionFixture struct {
 	mu              sync.Mutex
