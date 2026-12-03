@@ -113,7 +113,10 @@ That measures the round trip, and so gives the offset between the clocks
 without the time a frame spends on the link. A source that does not answer
 that way is placed from its fastest frames, as above: a Wendy Lite whose
 firmware predates the ping reply, and every agent-hosted source for now. The
-agent stops pinging such a Wendy Lite for the rest of the connection.
+agent stops pinging a Wendy Lite for the rest of the connection when its
+firmware refuses the ping or answers without those readings. A Wendy Lite that
+does not answer at all keeps being pinged, and is placed from its fastest
+frames until it answers again.
 
 Each channel has a second topic, `/sensorlink/<source>/<channel>/timing`, that
 says how that time is known. It carries one
