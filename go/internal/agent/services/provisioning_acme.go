@@ -9,6 +9,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/acmeenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
+	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"go.uber.org/zap"
@@ -26,7 +27,11 @@ func (s *ProvisioningServiceV2) StartACMEProvisioning(ctx context.Context, req *
 	}
 	md, _ := metadata.FromIncomingContext(ctx)
 	if len(md.Get(enrollmentproxy.VersionHeader)) != 0 || len(md.Get(enrollmentproxy.PortHeader)) != 0 {
-		client, err := offlineEnrollmentClient(ctx, md)
+		dialer, remote, err := offlineUSBPeer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		client, err := offlineEnrollmentClient(dialer, remote, md)
 		if err != nil {
 			return nil, err
 		}
@@ -81,7 +86,7 @@ func (s *ProvisioningServiceV2) startACMEProvisioning(ctx context.Context, cfg a
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	tenant, issuerEndpoint := acmeenroll.LiteIssuerEndpoint(cfg.DirectoryURL)
+	tenant, issuerEndpoint := estcacerts.LiteIssuerEndpoint(cfg.DirectoryURL)
 	var liteBundle string
 	if issuerEndpoint != nil {
 		var err error

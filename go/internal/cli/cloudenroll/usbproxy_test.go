@@ -12,11 +12,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 )
 
 func TestUSBEnrollmentProxyForwardsTLSAndRestrictsDestinations(t *testing.T) {
 	const directory = "https://acme.test.example/11111111-1111-4111-8111-111111111111/acme/directory"
-	allowed, err := proxyAuthorities(directory)
+	allowed, err := enrollmentproxy.Authorities(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/acmeenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 	"go.uber.org/zap"
@@ -75,7 +74,7 @@ func (s *ProvisioningService) refreshLiteIssuers(ctx context.Context) (bool, err
 	enrolled, directory, ownCert, chain := s.enrolled && s.resetRecoveryErr == nil,
 		s.acmeDirectoryURL, s.certPEM, s.chainPEM
 	s.mu.Unlock()
-	tenant, endpoint := acmeenroll.LiteIssuerEndpoint(directory)
+	tenant, endpoint := estcacerts.LiteIssuerEndpoint(directory)
 	if !enrolled || endpoint == nil || chain == "" {
 		return false, nil
 	}

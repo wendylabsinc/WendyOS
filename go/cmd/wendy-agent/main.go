@@ -1665,7 +1665,7 @@ func main() {
 			defer wg.Done()
 			logger.Info("closed device: trusted-key TLS server listening",
 				zap.Int("port", mtlsPortNum), zap.Int("keys", len(accessKeys.List())), zap.Bool("keyless_apps", accessKeys.KeylessApps()))
-			if err := srv.Serve(lis); err != nil {
+			if err := srv.Serve(usbgadget.ObserveIngress(lis)); err != nil {
 				logger.Error("closed-device TLS server error", zap.Error(err))
 			}
 		}()
@@ -1759,7 +1759,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			logger.Info("Agent gRPC server listening", zap.String("port", agentPort))
-			if err := agentServer.Serve(agentLis); err != nil {
+			if err := agentServer.Serve(usbgadget.ObserveIngress(agentLis)); err != nil {
 				logger.Error("Agent gRPC server error", zap.Error(err))
 			}
 		}()

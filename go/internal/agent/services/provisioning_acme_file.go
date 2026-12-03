@@ -94,18 +94,30 @@ func (s *ProvisioningServiceV2) applyStagedACME(ctx context.Context, path string
 			s.finishStagedACME()
 		}
 	}()
-	cfg.BeforeAccountRegistration = func(ctx context.Context) error {
+	cfg.BeforeAccountRegistration = func(ctx context.Context) (func() error, error) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		if !claimed {
-			claimErr = s.claimStagedACME(ctx, principal)
-			if claimErr != nil {
-				return claimErr
+		if claimed {
+			return nil, nil
+		}
+		claimErr = s.claimStagedACME(ctx, principal)
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		claimed = true
+		return func() error {
+			// The transport established that no signed payload escaped. Both
+			// this removal and the exclusive claim run under the provisioning lock.
+			if err := os.Remove(s.stagedAttemptPath()); err != nil {
+				return status.Error(codes.Internal, "cannot release unsent staged enrollment attempt")
 			}
-			claimed = true
-		}
-		return nil
+			if err := fsyncDir(s.v1.configPath); err != nil {
+				return status.Error(codes.Internal, "cannot persist release of unsent staged enrollment attempt")
+			}
+			claimed = false
+			return nil
+		}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

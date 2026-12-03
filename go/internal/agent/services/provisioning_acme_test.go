@@ -28,7 +28,7 @@ func stubACMEEnroll(t *testing.T, fn func(context.Context, acmeenroll.Config, st
 	old := acmeEnrollDevice
 	acmeEnrollDevice = func(ctx context.Context, cfg acmeenroll.Config, account string, key []byte) (string, string, error) {
 		if cfg.BeforeAccountRegistration != nil {
-			if err := cfg.BeforeAccountRegistration(ctx); err != nil {
+			if _, err := cfg.BeforeAccountRegistration(ctx); err != nil {
 				return "", "", err
 			}
 		}

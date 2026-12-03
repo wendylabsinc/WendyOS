@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/acmeenroll"
+	"github.com/wendylabsinc/wendy/go/internal/agent/usbgadget"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 	"golang.org/x/crypto/acme"
 	"google.golang.org/grpc"
@@ -23,39 +24,23 @@ import (
 // offlineUSBPeer accepts only a direct link-local TCP connection to the USB
 // gadget. The caller supplies a port only, so it cannot redirect the agent to
 // a different proxy address.
-func offlineUSBPeer(ctx context.Context) (local, remote *net.TCPAddr, err error) {
+func offlineUSBPeer(ctx context.Context) (*net.Dialer, *net.TCPAddr, error) {
 	p, ok := peer.FromContext(ctx)
 	if !ok {
 		return nil, nil, status.Error(codes.PermissionDenied, "offline enrollment requires a direct USB connection")
 	}
-	local, _ = p.LocalAddr.(*net.TCPAddr)
-	remote, _ = p.Addr.(*net.TCPAddr)
-	if local == nil || remote == nil || !local.IP.IsLinkLocalUnicast() || !remote.IP.IsLinkLocalUnicast() {
-		return nil, nil, status.Error(codes.PermissionDenied, "offline enrollment requires a link-local USB connection")
+	remote, ok := p.Addr.(*net.TCPAddr)
+	if !ok {
+		return nil, nil, status.Error(codes.PermissionDenied, "offline enrollment requires a USB Ethernet peer")
 	}
-	iface, err := net.InterfaceByName("usb0")
+	dialer, err := usbgadget.EnrollmentDialer(p.LocalAddr, remote)
 	if err != nil {
-		return nil, nil, status.Error(codes.PermissionDenied, "offline enrollment requires the device's USB Ethernet interface")
+		return nil, nil, status.Error(codes.PermissionDenied, err.Error())
 	}
-	matches := func(zone string) bool {
-		return zone == "" || zone == iface.Name || zone == strconv.Itoa(iface.Index)
-	}
-	if !matches(local.Zone) || !matches(remote.Zone) {
-		return nil, nil, status.Error(codes.PermissionDenied, "offline enrollment must arrive over USB Ethernet")
-	}
-	addrs, err := iface.Addrs()
-	if err != nil {
-		return nil, nil, status.Error(codes.Unavailable, "could not inspect the device's USB Ethernet interface")
-	}
-	for _, addr := range addrs {
-		if ip, ok := addr.(*net.IPNet); ok && ip.IP.Equal(local.IP) {
-			return local, remote, nil
-		}
-	}
-	return nil, nil, status.Error(codes.PermissionDenied, "offline enrollment must arrive over USB Ethernet")
+	return dialer, remote, nil
 }
 
-func offlineEnrollmentClient(ctx context.Context, md metadata.MD) (*http.Client, error) {
+func offlineEnrollmentClient(dialer *net.Dialer, remote *net.TCPAddr, md metadata.MD) (*http.Client, error) {
 	versions := md.Get(enrollmentproxy.VersionHeader)
 	ports := md.Get(enrollmentproxy.PortHeader)
 	if len(versions) != 1 || versions[0] != enrollmentproxy.Version || len(ports) != 1 {
@@ -65,19 +50,7 @@ func offlineEnrollmentClient(ctx context.Context, md metadata.MD) (*http.Client,
 	if err != nil || port == 0 {
 		return nil, status.Error(codes.InvalidArgument, "invalid offline enrollment proxy port")
 	}
-	local, remote, err := offlineUSBPeer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// USB gadget Ethernet is usb0 on the agent. IPv6 link-local socket
-	// addresses need the local interface's scope for a new outgoing connection.
-	source := net.TCPAddr{IP: local.IP}
-	target := net.TCPAddr{IP: remote.IP, Port: int(port)}
-	if remote.IP.To4() == nil {
-		source.Zone = "usb0"
-		target.Zone = "usb0"
-	}
-	dialer := &net.Dialer{LocalAddr: &source, Timeout: 10 * time.Second}
+	target := net.TCPAddr{IP: remote.IP, Port: int(port), Zone: dialer.LocalAddr.(*net.TCPAddr).Zone}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: target.String()})
 	transport.DialContext = dialer.DialContext
@@ -96,7 +69,8 @@ func (s *ProvisioningServiceV2) offlineEnrollmentPreflight(ctx context.Context) 
 	if len(versions) != 1 || versions[0] != enrollmentproxy.Version {
 		return status.Error(codes.InvalidArgument, "unsupported offline enrollment transport")
 	}
-	if _, _, err := offlineUSBPeer(ctx); err != nil {
+	dialer, remote, err := offlineUSBPeer(ctx)
+	if err != nil {
 		return err
 	}
 	headers := metadata.Pairs(enrollmentproxy.VersionHeader, enrollmentproxy.Version)
@@ -114,7 +88,7 @@ func (s *ProvisioningServiceV2) offlineEnrollmentPreflight(ctx context.Context) 
 		if bake != nil && dirs[0] != bake.DirectoryURL {
 			return status.Error(codes.FailedPrecondition, "staged enrollment belongs to a different ACME directory")
 		}
-		client, err := offlineEnrollmentClient(ctx, md)
+		client, err := offlineEnrollmentClient(dialer, remote, md)
 		if err != nil {
 			return err
 		}
@@ -138,8 +112,12 @@ func probeOfflineACME(ctx context.Context, client *http.Client, directory string
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	ac := &acme.Client{DirectoryURL: directory, HTTPClient: client}
-	if _, err := ac.Discover(ctx); err != nil {
+	endpoints, err := ac.Discover(ctx)
+	if err != nil {
 		return status.Errorf(codes.Unavailable, "cannot reach the ACME directory through the USB proxy: %v", err)
+	}
+	if err := enrollmentproxy.CheckDirectory(directory, endpoints); err != nil {
+		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 	return nil
 }

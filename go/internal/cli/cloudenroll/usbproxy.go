@@ -7,13 +7,13 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/acmeenroll"
+	"github.com/wendylabsinc/wendy/go/internal/cli/linklocal"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 )
 
 // StartUSBProxy limits the listener to the exact link-local address and peer
@@ -24,16 +24,22 @@ func StartUSBProxy(ctx context.Context, local, device *net.TCPAddr, directory st
 		return nil, fmt.Errorf("offline enrollment requires a link-local USB Ethernet connection")
 	}
 	ip, _ := netip.AddrFromSlice(device.IP)
-	allowed, err := proxyAuthorities(directory)
+	allowed, err := enrollmentproxy.Authorities(directory)
 	if err != nil {
 		return nil, err
 	}
-	bind, err := usbProxyBindAddress(local, device)
+	iface, err := usbProxyInterface(local, device)
 	if err != nil {
 		return nil, err
 	}
-	bind.Port = int(port)
-	listener, err := net.ListenTCP("tcp", bind)
+	bind := &net.TCPAddr{IP: local.IP, Port: int(port)}
+	var listener net.Listener
+	if local.IP.To4() != nil {
+		listener, err = linklocal.ListenIPv4OnInterface(ctx, *iface, bind.String())
+	} else {
+		bind.Zone = strconv.Itoa(iface.Index)
+		listener, err = net.ListenTCP("tcp6", bind)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("starting the USB enrollment proxy on %s: %w", bind, err)
 	}
@@ -45,7 +51,8 @@ func StartUSBProxy(ctx context.Context, local, device *net.TCPAddr, directory st
 	return listener.Addr().(*net.TCPAddr), nil
 }
 
-func usbProxyBindAddress(local, device *net.TCPAddr) (*net.TCPAddr, error) {
+func usbProxyInterface(local, device *net.TCPAddr) (*net.Interface, error) {
+	var selected *net.Interface
 	for _, candidate := range discovery.USBDirectCandidates() {
 		iface, err := net.InterfaceByName(candidate.Interface)
 		if err != nil {
@@ -67,32 +74,17 @@ func usbProxyBindAddress(local, device *net.TCPAddr) (*net.TCPAddr, error) {
 			if !ok || !assigned.IP.Equal(local.IP) {
 				continue
 			}
-			bind := &net.TCPAddr{IP: local.IP}
-			if local.IP.To4() == nil {
-				bind.Zone = candidate.Zone
+			if selected != nil {
+				return nil, fmt.Errorf("multiple USB interfaces own %s; select the device's scoped IPv6 address", local.IP)
 			}
-			return bind, nil
+			selected = iface
+			break
 		}
 	}
-	return nil, fmt.Errorf("the enrollment connection is not on a Wendy USB Ethernet interface")
-}
-
-func proxyAuthorities(directory string) (map[string]string, error) {
-	u, err := url.Parse(directory)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-		return nil, fmt.Errorf("offline enrollment requires an HTTPS ACME directory")
+	if selected == nil {
+		return nil, fmt.Errorf("the enrollment connection is not on a Wendy USB Ethernet interface")
 	}
-	port := u.Port()
-	if port == "" {
-		port = "443"
-	}
-	authority := net.JoinHostPort(u.Hostname(), port)
-	allowed := map[string]string{strings.ToLower(authority): authority}
-	if _, est := acmeenroll.LiteIssuerEndpoint(directory); est != nil {
-		authority = net.JoinHostPort(est.Hostname(), "443")
-		allowed[strings.ToLower(authority)] = authority
-	}
-	return allowed, nil
+	return selected, nil
 }
 
 type enrollmentCONNECTProxy struct {

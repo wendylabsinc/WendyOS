@@ -10,8 +10,10 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
 type offlineEnrollmentKey struct{}
@@ -61,6 +63,9 @@ func prepareOfflineEnrollment(ctx context.Context, agent agentpbv2.WendyProvisio
 	_, current, err := offlineEnrollmentStatus(ctx, agent,
 		enrollmentproxy.PortHeader, port, enrollmentproxy.DirectoryHeader, directory)
 	if err != nil {
+		if status.Code(err) != codes.Unavailable {
+			return nil, err
+		}
 		device := &net.IPAddr{IP: remote.IP, Zone: remote.Zone}
 		err = fmt.Errorf("USB proxy at %s for device %s: %w", bind, device, err)
 		return nil, withNextSteps(err, "If the host firewall blocks the USB connection, allow that device to reach the proxy over TCP. Set --offline-proxy-port to use a fixed port.")

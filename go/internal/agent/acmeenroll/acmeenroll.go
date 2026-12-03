@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -54,9 +55,9 @@ type Config struct {
 	// It is never written to the device's configuration.
 	HTTPClient *http.Client `json:"-"`
 
-	// BeforeAccountRegistration runs before sending a registration POST. Public
-	// directory and nonce requests can fail without invoking it.
-	BeforeAccountRegistration func(context.Context) error `json:"-"`
+	// BeforeAccountRegistration claims a staged attempt before sending a POST.
+	// Its optional undo releases a new claim only on a proven pre-payload failure.
+	BeforeAccountRegistration func(context.Context) (undo func() error, err error) `json:"-"`
 
 	// DirectoryURL is the tenant's ACME directory,
 	// https://<host>/<tenant-uuid>/acme/directory. The tenant is a canonical
@@ -287,19 +288,67 @@ func createDeviceOrder(ctx context.Context, cfg Config, keyPath string, hmacKey 
 
 type accountRegistrationTransport struct {
 	base   http.RoundTripper
-	before func(context.Context) error
+	before func(context.Context) (func() error, error)
 }
 
 func (t accountRegistrationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == http.MethodPost {
-		if err := t.before(req.Context()); err != nil {
-			if req.Body != nil {
-				_ = req.Body.Close()
+	if req.Method != http.MethodPost {
+		return t.base.RoundTrip(req)
+	}
+	undo, err := t.before(req.Context())
+	if err != nil {
+		_ = req.Body.Close()
+		return nil, err
+	}
+	if undo == nil {
+		// A previous POST on this attempt may have spent the credential.
+		return t.base.RoundTrip(req)
+	}
+	// The marker is durable before even the POST headers. PKI cannot redeem
+	// the EAB until the transport reads its signed JWS body. Synchronize the
+	// first read with rollback: a late asynchronous read must fail if the
+	// transport already returned a pre-send error and the claim was released.
+	var once sync.Once
+	var reading bool
+	allowRead := func() error {
+		once.Do(func() { reading = true })
+		if !reading {
+			return io.ErrClosedPipe
+		}
+		return nil
+	}
+	post := req.Clone(req.Context())
+	post.Body = registrationBody{req.Body, allowRead}
+	if req.GetBody != nil {
+		post.GetBody = func() (io.ReadCloser, error) {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
 			}
-			return nil, err
+			return registrationBody{body, allowRead}, nil
 		}
 	}
-	return t.base.RoundTrip(req)
+	resp, err := t.base.RoundTrip(post)
+	if err != nil {
+		var undoErr error
+		once.Do(func() { undoErr = undo() })
+		if undoErr != nil {
+			return nil, undoErr
+		}
+	}
+	return resp, err
+}
+
+type registrationBody struct {
+	io.ReadCloser
+	allowRead func() error
+}
+
+func (b registrationBody) Read(p []byte) (int, error) {
+	if err := b.allowRead(); err != nil {
+		return 0, err
+	}
+	return b.ReadCloser.Read(p)
 }
 
 // fetchPKICertificate implements PKI's documented GET certificate endpoint.
@@ -435,21 +484,4 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
-}
-
-// LiteIssuerEndpoint derives the public EST issuer lookup for a hosted ACME directory.
-func LiteIssuerEndpoint(directory string) (tenant string, endpoint *url.URL) {
-	u, err := url.Parse(directory)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
-		return "", nil
-	}
-	host, ok := strings.CutPrefix(u.Hostname(), "acme.")
-	tenant, okPath := strings.CutSuffix(strings.TrimPrefix(u.Path, "/"), "/acme/directory")
-	parsedTenant, err := uuid.Parse(tenant)
-	if !ok || !okPath || host == "" || err != nil || parsedTenant.String() != tenant {
-		return "", nil
-	}
-	return tenant, &url.URL{Scheme: "https", Host: "est." + host,
-		Path:     "/.well-known/est/" + tenant + "/cacerts",
-		RawQuery: "chain_algorithm=ECDSA_P256&full_chain=true"}
 }

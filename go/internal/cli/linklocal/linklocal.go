@@ -203,6 +203,12 @@ func Listen(ctx context.Context, address string) (net.Listener, error) {
 	return lc.Listen(ctx, "tcp", address)
 }
 
+// ListenIPv4OnInterface pins a callback listener to an already identified
+// link. A caller that requires that specific link must receive any bind error.
+func ListenIPv4OnInterface(ctx context.Context, iface net.Interface, address string) (net.Listener, error) {
+	return listenOnLink(ctx, link{ifi: iface}, address)
+}
+
 // listenPinned listens on address pinned to l, or unpinned where l cannot be
 // pinned.
 func listenPinned(ctx context.Context, l link, address string) (net.Listener, error) {

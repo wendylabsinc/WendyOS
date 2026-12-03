@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
+	"github.com/wendylabsinc/wendy/go/internal/agent/usbgadget"
+	"github.com/wendylabsinc/wendy/go/internal/cli/linklocal"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollmentproxy"
@@ -52,7 +54,7 @@ func TestOfflineEnrollmentCommandOverUSB(t *testing.T) {
 			runOfflineEnrollmentCommand(t, ns, "169.254.240.2", "169.254.240.2", false)
 		})
 		t.Run("staged IPv6", func(t *testing.T) {
-			runOfflineEnrollmentCommand(t, ns, "fe80::b%usb0", "fe80::b%usbhost0", true)
+			runOfflineEnrollmentCommand(t, ns, "fe80::b%boardgadget7", "fe80::b%usbhost0", true)
 		})
 		return
 	}
@@ -83,21 +85,35 @@ for attempt in $(seq 1 50); do
 	fi
 	sleep 0.05
 done
-ip link add usb0 type veth peer name usbhost0
-ip link set usb0 netns "$board"
+ip link add boardgadget7 type veth peer name usbhost0
+ip link set boardgadget7 netns "$board"
 ip link set usbhost0 up
-ip address add 169.254.240.1/24 dev usbhost0
+ip address add 169.254.240.1/16 dev usbhost0 noprefixroute
+ip link add otherhost type veth peer name otherpeer
+ip link set otherhost up
+ip link set otherpeer up
+ip address add 169.254.241.1/16 dev otherhost noprefixroute
+ip route add 169.254.0.0/16 dev otherhost src 169.254.241.1 metric 10
+ip route add 169.254.0.0/16 dev usbhost0 src 169.254.240.1 metric 20
+echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter
+echo 0 > /proc/sys/net/ipv4/conf/usbhost0/rp_filter
 ip -6 address add fe80::a/64 dev usbhost0 nodad
 nsenter -t "$board" -n ip link set lo up
-nsenter -t "$board" -n ip link set usb0 up
-nsenter -t "$board" -n ip address add 169.254.240.2/24 dev usb0
-nsenter -t "$board" -n ip -6 address add fe80::b/64 dev usb0 nodad
+nsenter -t "$board" -n ip link set boardgadget7 up
+nsenter -t "$board" -n ip address add 169.254.240.2/24 dev boardgadget7
+nsenter -t "$board" -n ip -6 address add fe80::b/64 dev boardgadget7 nodad
 mkdir -p "$2/class" "$2/wendy/1:1.0/net/usbhost0"
 printf '%s\n' 1d6b > "$2/wendy/idVendor"
 printf '%s\n' 0104 > "$2/wendy/idProduct"
 printf '%s\n' 'Wendy Labs Inc' > "$2/wendy/manufacturer"
 ln -s "$2/wendy/1:1.0/net/usbhost0" "$2/class/usbhost0"
 mount --bind "$2/class" /sys/class/net
+gadget="$2/configfs/usb_gadget/wendyos_device"
+mkdir -p "$gadget/functions/ncm.setup" "$gadget/configs/c.1"
+echo fixture-udc > "$gadget/UDC"
+echo boardgadget7 > "$gadget/functions/ncm.setup/ifname"
+ln -s ../../functions/ncm.setup "$gadget/configs/c.1/ncm.setup"
+mount --bind "$2/configfs" /sys/kernel/config
 export WENDY_OFFLINE_ENROLLMENT_NAMESPACE="/proc/$board/ns/net"
 "$1" -test.run '^TestOfflineEnrollmentCommandOverUSB$' -test.v
 `
@@ -172,7 +188,9 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 	}
 	defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
 	for {
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort(hostTarget, "50051"), 100*time.Millisecond)
+		probe, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+		conn, err := linklocal.Dial(probe, net.JoinHostPort(hostTarget, "50051"))
+		stop()
 		if err == nil {
 			conn.Close()
 			break
@@ -184,9 +202,26 @@ func runOfflineEnrollmentCommand(t *testing.T, ns, board, hostTarget string, sta
 		}
 	}
 
-	cmd := NewRootCmd()
-	cmd.SetArgs(args)
-	if err := cmd.ExecuteContext(ctx); err != nil {
+	enroll := func() error {
+		cmd := NewRootCmd()
+		cmd.SetArgs(args)
+		return cmd.ExecuteContext(ctx)
+	}
+	// A custom directory alias can be reachable while advertising operations
+	// on a different host. Reject it before reserving a name or claiming EAB.
+	if err := enroll(); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "canonical ACME directory URL") {
+		t.Fatalf("directory alias preflight = %v", err)
+	}
+	if cloudFixture.req != nil || cloudFixture.registered != 0 {
+		t.Fatal("directory alias created a Cloud reservation")
+	}
+	if _, err := os.Stat(filepath.Join(state, "acme-first-boot-attempt.json")); !os.IsNotExist(err) {
+		t.Fatalf("directory alias consumed the staged attempt: %v", err)
+	}
+	pki.mu.Lock()
+	pki.directoryAlias = false
+	pki.mu.Unlock()
+	if err := enroll(); err != nil {
 		t.Fatal(err)
 	}
 	cloud.GracefulStop()
@@ -239,7 +274,7 @@ func serveOfflineEnrollmentAgent(t *testing.T, state string) {
 		t.Fatal("board can reach PKI outside the CONNECT proxy")
 	}
 	address := os.Getenv("WENDY_OFFLINE_ENROLLMENT_ADDRESS")
-	listener, err := net.Listen("tcp", net.JoinHostPort(address, "50051"))
+	listener, err := net.Listen("tcp", ":50051")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +323,7 @@ func serveOfflineEnrollmentAgent(t *testing.T, state string) {
 	agentpbv2.RegisterWendyDeviceInfoServiceServer(plain, &acmeProvisioningServer{info: &agentpbv2.GetDeviceInfoResponse{}})
 	agentpbv2.RegisterWendyProvisioningServiceServer(plain, agent)
 	go agent.ApplyACMEEnrollmentFile(t.Context(), handoff)
-	if err := plain.Serve(listener); err != nil {
+	if err := plain.Serve(usbgadget.ObserveIngress(listener)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -300,9 +335,10 @@ type offlineEnrollmentPKI struct {
 	serverTrust []byte
 	directory   string
 
-	mu       sync.Mutex
-	accounts int
-	deviceID string
+	directoryAlias bool
+	mu             sync.Mutex
+	accounts       int
+	deviceID       string
 }
 
 func startOfflineEnrollmentPKI(t *testing.T) *offlineEnrollmentPKI {
@@ -321,7 +357,7 @@ func startOfflineEnrollmentPKI(t *testing.T) *offlineEnrollmentPKI {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pki := &offlineEnrollmentPKI{ca: ca, key: key, caPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}
+	pki := &offlineEnrollmentPKI{directoryAlias: true, ca: ca, key: key, caPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}
 	tenant := "/" + testOperatorTenant + "/acme/"
 	var chain string
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -337,6 +373,9 @@ func startOfflineEnrollmentPKI(t *testing.T) *offlineEnrollmentPKI {
 		base := "https://" + r.Host + tenant
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, tenant) {
 		case "GET directory":
+			if pki.directoryAlias {
+				base = strings.Replace(base, "127.0.0.1", "localhost", 1)
+			}
 			reply(200, map[string]string{"newNonce": base + "nonce", "newAccount": base + "account", "newOrder": base + "order"})
 		case "HEAD nonce":
 			w.WriteHeader(http.StatusOK)
