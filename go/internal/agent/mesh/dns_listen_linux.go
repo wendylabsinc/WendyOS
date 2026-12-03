@@ -15,9 +15,11 @@ import (
 // listenGateway binds the DNS listener for one app bridge, to the gateway
 // address and to the bridge interface that owns it. The address alone is not
 // enough: it is a local address of the host, so the host accepts a query for
-// it from any interface, including another app's bridge and the host network.
-// Bound to the device, the listener hears only its own bridge, which is what
-// lets a per-bridge limit stand for a per-app one.
+// it from any interface, including another app's bridge. Bound to the device,
+// the listener does not hear another bridge, which is what lets a per-bridge
+// limit stand for a per-app one. A process in the host network namespace is
+// still answered, and spends this bridge's budget: the kernel treats its query
+// to a local address as arriving on the interface that owns the address.
 func listenGateway(gatewayIP string, port int) (net.PacketConn, error) {
 	device, err := interfaceOwning(gatewayIP)
 	if err != nil {
