@@ -172,7 +172,7 @@ func TestRunDirectBacksOffOnQueryError(t *testing.T) {
 	}
 }
 
-func TestRunDirectWakesAndRestartsBackoff(t *testing.T) {
+func TestRunDirectWakesOnceAndRestartsBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := NewManager(nil, "")
 		var queries atomic.Int32
@@ -191,15 +191,57 @@ func TestRunDirectWakesAndRestartsBackoff(t *testing.T) {
 		}
 
 		wokeAt := time.Now()
-		m.RequestDirectSync()
+		m.RequestDirectSyncOnce()
 		synctest.Wait()
 		if got := queries.Load(); got != 4 || time.Now() != wokeAt {
 			t.Fatalf("route change should wake one immediate query, got %d at %v", got, time.Since(wokeAt))
 		}
-		time.Sleep(backoffSchedule[0])
+		for i, delay := range []time.Duration{5 * time.Second, 30 * time.Second, time.Minute, time.Minute} {
+			wantQueries := int32(4 + i)
+			m.RequestDirectSyncOnce()
+			time.Sleep(delay - time.Nanosecond)
+			synctest.Wait()
+			if got := queries.Load(); got != wantQueries {
+				t.Fatalf("queries before %v backoff elapsed = %d, want %d", delay, got, wantQueries)
+			}
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			if got := queries.Load(); got != wantQueries+1 {
+				t.Fatalf("queries after %v backoff = %d, want %d", delay, got, wantQueries+1)
+			}
+		}
+	})
+}
+
+func TestRunDirectWakesOnceAfterSuccessfulSync(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(nil, "")
+		m.boot = func() (int64, error) { return 0, nil }
+		m.apply = func(time.Time) {}
+		var queries atomic.Int32
+		m.query = func(context.Context, []roughtime.Server) (Consensus, error) {
+			queries.Add(1)
+			return consensusResult(ConfidenceVerified, 3).consensus, nil
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go m.RunDirect(ctx)
 		synctest.Wait()
-		if got := queries.Load(); got != 5 {
-			t.Fatalf("queries = %d after the first backoff interval, want 5", got)
+		m.RequestDirectSyncOnce()
+		synctest.Wait()
+		if got := queries.Load(); got != 2 {
+			t.Fatalf("queries after first roaming wake = %d, want 2", got)
+		}
+		m.RequestDirectSyncOnce()
+		time.Sleep(resyncInterval - time.Nanosecond)
+		synctest.Wait()
+		if got := queries.Load(); got != 2 {
+			t.Fatalf("queries before scheduled resync = %d, want 2", got)
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if got := queries.Load(); got != 3 {
+			t.Fatalf("queries after scheduled resync = %d, want 3", got)
 		}
 	})
 }

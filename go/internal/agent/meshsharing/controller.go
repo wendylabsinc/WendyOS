@@ -211,6 +211,7 @@ func (c *Controller) Step(ctx context.Context, config Config) (Decision, error) 
 	} else if err != nil {
 		return decision, err
 	}
+	decision.RoamingReady = decision.Mode == "roaming"
 	return decision, errors.Join(config.Validate(), discoveryErr)
 }
 

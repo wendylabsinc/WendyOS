@@ -20,6 +20,7 @@ type Manager struct {
 	latest         *Consensus
 	directObserver func(DirectSyncObservation)
 	directWake     chan struct{}
+	directWakeOnce sync.Once
 
 	// Injection points for tests of time-sync loops. Nil means use the real
 	// network, clock write and retry timer, so a zero-value Manager still behaves.

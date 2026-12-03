@@ -57,14 +57,8 @@ func (m *meshSharingManager) Status() services.LocalMeshRuntimeStatus {
 
 func (m *meshSharingManager) setState(state services.LocalMeshRuntimeStatus) {
 	m.mu.Lock()
-	previous := m.state
 	m.state = state
 	m.mu.Unlock()
-	// A successful roaming step installs both the default route and DNS.
-	if m.onRoamingReady != nil && state.State == "roaming" &&
-		(previous.State != "roaming" || previous.GatewayPrincipal != state.GatewayPrincipal) {
-		m.onRoamingReady()
-	}
 }
 
 func (m *meshSharingManager) Activate(parent context.Context, node *localmesh.Node) {
@@ -183,6 +177,9 @@ func (m *meshSharingManager) run(ctx context.Context, node *localmesh.Node) {
 			sharingConfig.Participate = sharingEnabled
 			decision, stepErr := controller.Step(stepCtx, sharingConfig)
 			cancel()
+			if decision.RoamingReady && m.onRoamingReady != nil {
+				m.onRoamingReady()
+			}
 			if stepErr != nil && !errors.Is(stepErr, context.Canceled) {
 				m.logger.Warn("Wendy Net Internet sharing reconciliation failed", zap.Error(stepErr))
 			}

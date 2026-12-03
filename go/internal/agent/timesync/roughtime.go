@@ -47,18 +47,17 @@ func disciplinesClock(c Consensus) bool {
 	return c.Confidence == ConfidenceVerified || c.Confidence == ConfidenceDegraded
 }
 
-// RequestDirectSync wakes RunDirect after an Internet path changes. Pending
-// requests coalesce, and a query already in flight is allowed to finish.
-func (m *Manager) RequestDirectSync() {
-	select {
-	case m.directWake <- struct{}{}:
-	default:
+// RequestDirectSyncOnce interrupts one scheduled wait during this Manager's
+// lifetime. A query already in flight finishes before the extra attempt.
+func (m *Manager) RequestDirectSyncOnce() {
+	if m.directWake != nil {
+		m.directWakeOnce.Do(func() { m.directWake <- struct{}{} })
 	}
 }
 
 // RunDirect queries the baked-in Roughtime servers and disciplines the clock
-// from a quorum. Failures use the backoff schedule. A connectivity change
-// interrupts either wait and resets the backoff.
+// from a quorum. The first roaming wake resets the backoff. If that query
+// fails, it follows the same retry schedule as any other failed query.
 // Blocks until ctx is cancelled. Call as a goroutine.
 func (m *Manager) RunDirect(ctx context.Context) {
 	attempt := 0
