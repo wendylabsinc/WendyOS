@@ -136,8 +136,14 @@ func TestOSUpdateOutcomeUsesPinnedCloudConnection(t *testing.T) {
 			reconnects := 0
 			prior := &grpcclient.AgentConnection{
 				Host: "cloud-display-name.invalid",
-				Reconnect: func(context.Context) (*grpcclient.AgentConnection, error) {
+				Reconnect: func(ctx context.Context) (*grpcclient.AgentConnection, error) {
 					reconnects++
+					if reconnects == 1 {
+						deadline, ok := ctx.Deadline()
+						if remaining := time.Until(deadline); !ok || remaining < 10*time.Second || remaining > 15*time.Second {
+							t.Errorf("Cloud outcome dial has %s remaining; want time for the relay to reconnect", remaining)
+						}
+					}
 					return &grpcclient.AgentConnection{AgentService: client, DriverService: drivers}, nil
 				},
 			}

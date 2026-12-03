@@ -730,6 +730,9 @@ func dialOSUpdateAgent(ctx context.Context, prior *grpcclient.AgentConnection) (
 	return conn, err
 }
 
+// A pinned Cloud reconnect includes relay admission and agent authentication.
+const osUpdateCloudReconnectTimeout = 15 * time.Second
+
 // pollDeviceOnline blocks until the same device responds to GetAgentVersion or
 // the context deadline is reached.
 func pollDeviceOnline(ctx context.Context, prior *grpcclient.AgentConnection) error {
@@ -744,7 +747,7 @@ func pollDeviceOnline(ctx context.Context, prior *grpcclient.AgentConnection) er
 		if isCloudConnection(prior) {
 			// The pinned Cloud reconnect waits for the relay and agent. Bound
 			// each attempt and retry within the OS reboot's ten-minute budget.
-			attemptTimeout = 15 * time.Second
+			attemptTimeout = osUpdateCloudReconnectTimeout
 		}
 		probeCtx, probeCancel := context.WithTimeout(ctx, attemptTimeout)
 		conn, err := dialOSUpdateAgent(probeCtx, prior)
@@ -868,8 +871,12 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 	// from a rollback by comparing their version strings.
 	// The delegated wendyos-update commit can take up to 60 seconds.
 	deadline := time.Now().Add(75 * time.Second)
+	reconnectTimeout := 5 * time.Second
+	if isCloudConnection(prior) {
+		reconnectTimeout = osUpdateCloudReconnectTimeout
+	}
 	for {
-		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, reconnectTimeout)
 		conn, err := dialOSUpdateAgent(callCtx, prior)
 		cancel()
 		postUpdateOSVersion, postUpdateOSBuild = "", osBuild{}
