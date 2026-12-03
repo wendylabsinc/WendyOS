@@ -1,4 +1,5 @@
 #if os(macOS) || os(Linux)
+    import Foundation
     import Testing
     import WendyE2ETesting
 
@@ -103,6 +104,60 @@
             }
             var tiny = try WendyE2ETerminalScreen(rows: 1, columns: 1)
             #expect(throws: WendyE2ETerminalScreenError.self) { try tiny.feed(Array("界".utf8)) }
+        }
+        /// Replay private, retained evidence without committing runtime artifacts.
+        @Test(
+            .enabled(
+                if: ProcessInfo.processInfo.environment["WENDY_E2E_TERMINAL_REPLAY_DIRECTORY"]
+                    != nil
+            ),
+            arguments: ["dashboard.pty", "app-list.pty", "device-attach.pty"]
+        )
+        func `saved real terminal output has identical whole and streamed rendering`(
+            name: String
+        ) throws {
+            let root = try #require(
+                ProcessInfo.processInfo.environment["WENDY_E2E_TERMINAL_REPLAY_DIRECTORY"]
+            )
+            let data = try Data(contentsOf: URL(fileURLWithPath: root).appendingPathComponent(name))
+            #expect(!data.isEmpty)
+            // Use the recorded initial geometry for syntax replay. Transport resize
+            // timing is exercised separately by live controls and consumers.
+            var streamed = try WendyE2ETerminalScreen(rows: 22, columns: 360)
+            var replies: [[UInt8]] = []
+            var sawVisibleFrame = false
+            for (offset, byte) in data.enumerated() {
+                do { replies += try streamed.feed([byte]) } catch {
+                    Issue.record("\(name) byte \(offset): \(error)")
+                    throw error
+                }
+                sawVisibleFrame =
+                    sawVisibleFrame || streamed.text.contains(where: { !$0.isWhitespace })
+            }
+            var whole = try WendyE2ETerminalScreen(rows: 22, columns: 360)
+            #expect(try whole.feed(Array(data)) == replies)
+            #expect(
+                whole.display == streamed.display && whole.x == streamed.x && whole.y == streamed.y
+            )
+            #expect(sawVisibleFrame)
+            if let output = ProcessInfo.processInfo.environment[
+                "WENDY_E2E_TERMINAL_REPLAY_RESULT_DIRECTORY"
+            ] {
+                try FileManager.default.createDirectory(
+                    atPath: output,
+                    withIntermediateDirectories: true
+                )
+                let result: [String: Any] = [
+                    "input": name, "bytes": data.count, "replies": replies.count,
+                    "wholeAndStreamedEqual": true, "sawVisibleFrame": sawVisibleFrame,
+                    "cursorX": whole.x, "cursorY": whole.y,
+                ]
+                try JSONSerialization.data(
+                    withJSONObject: result,
+                    options: [.sortedKeys, .prettyPrinted]
+                )
+                .write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".json"))
+            }
         }
     }
 #endif
