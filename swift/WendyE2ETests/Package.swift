@@ -24,6 +24,11 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CLocalChatPlatform",
+            path: "Sources/CLocalChatPlatform",
+            publicHeadersPath: "."
+        ),
+        .target(
             name: "WendyE2ETesting",
             dependencies: [
                 .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
@@ -38,6 +43,7 @@ let package = Package(
             name: "WendyE2EProcess",
             dependencies: [
                 "WendyE2ETesting",
+                .target(name: "CLocalChatPlatform", condition: .when(platforms: [.linux, .macOS])),
                 .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
             ],
             swiftSettings: swiftSettings
@@ -64,9 +70,14 @@ let package = Package(
             path: "Tests/SwiftE2ETestingCLITests",
             swiftSettings: swiftSettings
         ),
+        .target(name: "CameraDevice", path: "Tests/CameraDevice"),
         .testTarget(
             name: "WendyE2ETests",
-            dependencies: ["WendyE2ETesting"],
+            dependencies: [
+                "WendyE2ETesting",
+                .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
+                .target(name: "CLocalChatPlatform", condition: .when(platforms: [.linux, .macOS])),
+            ],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings
         ),

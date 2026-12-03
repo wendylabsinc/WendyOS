@@ -450,7 +450,8 @@ if [[ "$SCENARIO_AGENT" == true ]]; then
   fi
 fi
 
-if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
+if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ||
+        "${WENDY_E2E_MANAGED_ROS2:-}" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
         -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
         "$LIMITED_AUTH" == true || "$ISOLATION" != per-test || "$PARALLEL" == true ]]; then
@@ -458,6 +459,18 @@ if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
     exit 64
   fi
   python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/verify_managed_agent.py" --preflight
+fi
+
+
+# The Agent injects the configured gRPC port into host-networked apps.
+managed_otel_port=0
+if [[ -n "${WENDY_E2E_TELEMETRY_SDK_ARCHIVE:-}" ]]; then
+  if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" != true ]]; then
+    echo "ERROR: the telemetry SDK fixture requires managed HTTP isolation." >&2
+    exit 64
+  fi
+  managed_otel_port=$(python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/managed_port.py" 50051)
+  export WENDY_E2E_TELEMETRY_GRPC_PORT="$managed_otel_port"
 fi
 
 if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
@@ -987,7 +1000,8 @@ start_managed_agent() {
     mkdir -p "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     chmod 700 "$managed_dir" "$config_dir" "$config_dir/home" "$config_dir/state" "$config_dir/xdg-config" "$config_dir/xdg-data"
     local telemetry_dir=""
-    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
+    if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true || "${WENDY_E2E_APPLICATION_RECORDING:-}" == true ||
+        "${WENDY_E2E_MANAGED_ROS2:-}" == true ]]; then
       telemetry_dir="$config_dir/state/telemetry"
       (umask 077; mkdir "$telemetry_dir")
     fi
@@ -1002,10 +1016,11 @@ start_managed_agent() {
       GOCOVERDIR="${GOCOVERDIR:-}" \
       WENDY_CONFIG_PATH="$config_dir" \
       WENDY_TELEMETRY_DIR="$telemetry_dir" \
+      WENDY_DATA_DIR="$config_dir/episodes" \
       XDG_CONFIG_HOME="$config_dir/xdg-config" \
       XDG_DATA_HOME="$config_dir/xdg-data" \
       WENDY_AGENT_PORT="$port" \
-      WENDY_OTEL_PORT=0 \
+      WENDY_OTEL_PORT="$managed_otel_port" \
       WENDY_OTEL_HTTP_PORT=0 \
       WENDY_REGISTRY_ADDR=127.0.0.1:0 \
       "$agent_path" >"$stdout_path" 2>"$stderr_path" &
@@ -1425,6 +1440,7 @@ fi
 preflight_cli_auth_fixture
 
 SWIFT_TEST_ENV=(
+  "WENDY_E2E_MANAGED_DATA_PID=$MANAGED_AGENT_PID"
   "WENDY_E2E_RUN_ID=$RUN_ID"
   "WENDY_E2E_RUN_DIR=$RUN_DIR"
   "WENDY_E2E_CLI_RUN_DIR=$CLI_RUN_DIR"
