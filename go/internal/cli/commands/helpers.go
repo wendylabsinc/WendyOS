@@ -900,10 +900,12 @@ func resolveLANVersion(ctx context.Context, dev models.LANDevice) (models.LANDev
 	if err != nil {
 		return dev, false, err
 	}
-	dev.AgentVersion = resp.GetVersion()
+	// The probe may have been answered in plaintext by any host on the network,
+	// and these three strings are rendered as they are.
+	dev.AgentVersion = discovery.SanitiseDisplayName(resp.GetVersion())
 	dev.DeviceType = resp.GetDeviceType()
-	dev.OS = resp.GetOs()
-	dev.OSVersion = resp.GetOsVersion()
+	dev.OS = discovery.SanitiseDisplayName(resp.GetOs())
+	dev.OSVersion = discovery.SanitiseDisplayName(resp.GetOsVersion())
 	dev.CPUArchitecture = resp.GetCpuArchitecture()
 	return dev, isMTLS, nil
 }

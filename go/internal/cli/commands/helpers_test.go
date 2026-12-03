@@ -376,6 +376,26 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 	}
 }
 
+// A probe can be answered by any host on the network, and the picker, `wendy
+// discover` and MCP render what it says, so the strings it supplies are
+// sanitised where they are read.
+func TestResolveLANVersionSanitisesProbeStrings(t *testing.T) {
+	orig := getAgentVersionAtAddress
+	defer func() { getAgentVersionAtAddress = orig }()
+	osVersion := "0.20.1\u009b0m"
+	getAgentVersionAtAddress = func(context.Context, string) (bool, *agentpb.GetAgentVersionResponse, error) {
+		return false, &agentpb.GetAgentVersionResponse{Version: "\x1b[31m1.2.3\u202e", Os: "linux\x07", OsVersion: &osVersion}, nil
+	}
+
+	dev, _, err := resolveLANVersion(context.Background(), models.LANDevice{IPAddress: "192.168.1.50", Port: defaultAgentPort})
+	if err != nil {
+		t.Fatalf("resolveLANVersion() error = %v", err)
+	}
+	if dev.AgentVersion != "1.2.3" || dev.OS != "linux" || dev.OSVersion != "0.20.10m" {
+		t.Fatalf("AgentVersion/OS/OSVersion = %q/%q/%q, want 1.2.3/linux/0.20.10m", dev.AgentVersion, dev.OS, dev.OSVersion)
+	}
+}
+
 // TestResolveLANAgentVersionAllowsMTLSHandshakeTime guards against the
 // nested-timeout inversion that left provisioned devices stuck on the failure
 // glyph in the discover picker: the per-address probe budget

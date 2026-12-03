@@ -5,6 +5,7 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
@@ -33,18 +34,46 @@ func USBNetworkInterfaceNames() ([]string, error) {
 // ansiEscapeRE matches ANSI/VT100 escape sequences (e.g. colour codes).
 var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
-// SanitiseDisplayName sanitises a device name or version string sourced from
-// the network (mDNS, TXT records) before it is rendered in the terminal.
-func SanitiseDisplayName(s string) string { return sanitiseNetworkString(s, 64) }
+// maxDisplayNameLen is the longest device name or version string kept from the
+// network. A WendyOS device name is at most 63 characters.
+const maxDisplayNameLen = 64
 
-// sanitiseNetworkString strips ANSI escape sequences and C0/C1/DEL control
-// characters from a string sourced from the network, then truncates to maxLen
-// runes. This prevents terminal injection from rogue mDNS/DNS-SD advertisers.
+// SanitiseDisplayName sanitises a device name or version string sourced from
+// the network (mDNS, TXT records, an agent probe) before it is rendered in the
+// terminal or returned to an MCP client.
+func SanitiseDisplayName(s string) string { return sanitiseNetworkString(s, maxDisplayNameLen) }
+
+// IsPlainLabel reports whether s has the shape of the names and versions Wendy
+// agents publish: WendyOS title-cases a device name it validated as a lowercase
+// DNS label ("brave-dolphin" becomes "Brave Dolphin"), and the desktop and
+// macOS agents publish the host name. That is ASCII letters, digits, spaces,
+// hyphens and dots, led by a letter or digit, at most maxDisplayNameLen long.
+func IsPlainLabel(s string) bool {
+	if s == "" || len(s) > maxDisplayNameLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case i > 0 && (c == ' ' || c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// sanitiseNetworkString strips ANSI escape sequences, C0/C1/DEL control
+// characters and Unicode format characters (category Cf: bidirectional
+// overrides, zero-width characters) from a string sourced from the network,
+// then truncates to maxLen runes. This prevents terminal injection from rogue
+// mDNS/DNS-SD advertisers. The rule is tui.StripControl's, which this package
+// cannot import.
 func sanitiseNetworkString(s string, maxLen int) string {
 	s = ansiEscapeRE.ReplaceAllString(s, "")
 	var b strings.Builder
 	for _, r := range s {
-		if r >= 0x20 && r != 0x7f {
+		if !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
 			b.WriteRune(r)
 		}
 	}
