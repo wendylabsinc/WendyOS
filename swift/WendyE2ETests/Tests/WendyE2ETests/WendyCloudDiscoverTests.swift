@@ -30,21 +30,35 @@ struct `'wendy cloud discover'` {
     }
 
     /**
-     Lists the enrolled compute devices in the explicitly selected Cloud v2
-     tenant. Each JSON row preserves its UUID and a selector containing the
-     endpoint, tenant and asset. The owned fixture appears with its expected
-     name and PKI identity; no fleet size or IP address is assumed.
-
-     Requires `WENDY_E2E_CLOUD_READ_ONLY=true`, a single-tenant auth fixture,
-     and the explicit `WENDY_E2E_CLOUD_*` target variables. No LAN discovery
-     or device tunnel is needed. Credentials and saved selections are preserved.
+     Selecting a saved sign-in determines the tenant for subsequent commands.
+     A fresh Cloud discovery process lists the owned device under that tenant
+     without an endpoint override, even when another saved entry comes first.
      */
     @Test(.enabled(if: CloudReferenceFixture.enabled))
-    func `lists enrolled cloud devices`() async throws {
+    func `lists enrolled devices using the context chosen by auth use`() async throws {
         let target = try CloudReferenceFixture.target()
+        let context = "device-access"
         try await CloudReferenceFixture.scenario().run { cli, _ in
-            try await CloudReferenceFixture.prepare(cli, target: target)
-            let rows = try await CloudReferenceFixture.roster(cli, target: target, all: true)
+            try await CloudReferenceFixture.prepare(cli, target: target, selectableAs: context)
+            let refused = try await LocalCLIAssertions.run(
+                cli,
+                ["cloud", "discover", "--json"],
+                exit: 1
+            )
+            try LocalCLIAssertions.error(
+                refused,
+                code: "error",
+                exit: 1,
+                message: "127.0.0.1:1 has no certificates or API token",
+                precedingLines: [LocalCLIAssertions.legacyDefaultDeviceNotice]
+            )
+            _ = try await LocalCLIAssertions.run(cli, ["auth", "use", context], exit: 0)
+            let rows = try await CloudReferenceFixture.roster(
+                cli,
+                target: target,
+                all: true,
+                useCurrentContext: true
+            )
             try CloudReferenceFixture.selected(rows, target: target)
             try await CloudReferenceFixture.preserved(cli)
         }

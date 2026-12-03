@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -82,15 +83,57 @@ struct `'wendy device update'` {
     func `updates the device agent from the latest release`() async throws {}
 
     /**
-     `--binary` skips release download and uploads the provided local agent
-     binary after validating that it is readable.
+     Upload a local Agent binary to a disposable Linux device. The device installs
+     and runs the uploaded executable, and the CLI reconnects successfully. The
+     app and its peer keep serving from their original processes. The app retains
+     its volume bytes and its reported inventory version across the update and a
+     subsequent ordinary app stop/start.
+     JSON mode completes the Agent update without starting an OS update.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: local binary upload needs an architecture fixture and disposable agent restart/reconnect target."
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_AGENT_BINARY_UPDATE"] == "true"))
+    func `uploads a local binary when requested`() async throws {
+        let agent = AgentLifecycleFixture(binaryUpdate: true)
+        let scenario = CLIAndAgentScenario(
+            before: { cli, _ in try await agent.prepare(cli) },
+            after: { cli, _ in try await agent.clean(cli) }
         )
-    )
-    func `uploads a local binary when requested`() async throws {}
+        try await scenario.run(authenticated: false, ownsAgentLifecycle: true) { cli, _ in
+            try await agent.start(cli)
+            try await HTTPAppFixture.withPersistedDeployment(cli) { app in
+                let original = try await app.response(cli)
+                let bytes = try await app.writeFreshRecord(cli, process: original)
+                try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
+                    let appTask = try await agent.servingTask(app, on: cli)
+                    let peerTask = try await agent.servingTask(peer, on: cli)
+                    let before = try await app.inventory(cli)
+                    let owned = before.filter { $0.name == app.app }
+                    try #require(owned.count == 1, "Exactly one owned app must be listed before the update")
+                    let inventoryVersion = try #require(owned[0].version)
+                    try #require(!inventoryVersion.isEmpty)
+                    try await app.requireVolumeOwners(cli, owners: [app.app])
+
+                    try await agent.uploadAndReconnect(cli)
+
+                    try await app.requireRestoredApps(cli, before)
+                    let running = try await app.response(cli, retryStartup: false)
+                    try #require(running.instance == original.instance && running.requests > original.requests)
+                    try await app.requireRecord(cli, process: running, bytes: bytes)
+                    try await app.requireVolumeOwners(cli, owners: [app.app])
+                    try #require(try await agent.servingTask(app, on: cli) == appTask)
+                    try #require(try await agent.servingTask(peer, on: cli) == peerTask)
+
+                    try await app.stop(cli, expectedVersion: inventoryVersion)
+                    try await app.start(cli)
+                    let started = try await app.response(cli)
+                    try await app.requireState(cli, "RUNNING", expectedVersion: inventoryVersion)
+                    try #require(started.instance != original.instance)
+                    try await app.requireRecord(cli, process: started, bytes: bytes)
+                    try #require(try await agent.servingTask(peer, on: cli) == peerTask)
+                }
+            }
+            try await agent.stop(cli)
+        }
+    }
 
     /**
      `--nightly` selects a prerelease agent build and reports that prerelease

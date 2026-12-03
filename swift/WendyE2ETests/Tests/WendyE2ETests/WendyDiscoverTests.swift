@@ -85,6 +85,80 @@ struct `'wendy discover'` {
     }
 
     /**
+     A bounded LAN scan advertises a provisioned device to a signed-out user.
+     Its tenant and device principal identify the expected sighting. Passing the
+     returned address to device info still requires an authorized sign-in.
+     */
+    @Test(.enabled(if: CloudReferenceFixture.lanEnabled))
+    func `discovers an enrolled LAN device without granting access`() async throws {
+        let target = try CloudReferenceFixture.target()
+        try await CloudReferenceFixture.scenario().run(authenticated: false) { cli, _ in
+            let address = try await Self.discoveredAddress(cli, target: target)
+            let result = try await LocalCLIAssertions.run(
+                cli,
+                ["device", "info", "--read-only", "--device", address, "--json"],
+                exit: 3
+            )
+            try LocalCLIAssertions.error(
+                result,
+                code: "device_auth_required",
+                exit: 3,
+                message: "Unauthorized",
+                nextStepContaining: "wendy auth login"
+            )
+        }
+    }
+
+    /**
+     An authorized operator can use the address returned by a LAN scan to read
+     the enrolled device’s hardware, software versions and organization. The
+     device is selected by its independently configured principal and address.
+     */
+    @Test(.enabled(if: CloudReferenceFixture.lanEnabled && CloudReferenceFixture.enabled))
+    func `reads the enrolled device at its discovered LAN address`() async throws {
+        let target = try CloudReferenceFixture.target()
+        try await CloudReferenceFixture.scenario().run { cli, _ in
+            try await CloudReferenceFixture.prepare(cli, target: target)
+            let address = try await Self.discoveredAddress(cli, target: target)
+            try await CloudReferenceFixture.requireLANBinding(cli, address: address, target: target)
+            let info = try await LocalCLIAssertions.run(
+                cli,
+                ["device", "info", "--read-only", "--device", address, "--json"],
+                exit: 0
+            )
+            #expect(info.stderr.isEmpty)
+            _ = try CloudReferenceFixture.info(info, target: target)
+            try await CloudReferenceFixture.preserved(cli)
+        }
+    }
+
+    private static func discoveredAddress(
+        _ cli: WendyE2ESession,
+        target: CloudReferenceFixture.Target
+    ) async throws -> String {
+        let reservedAddress = try #require(WendyE2EEnvironment.deviceAddress)
+        let result = try await LocalCLIAssertions.run(
+            cli,
+            ["discover", "--type", "lan", "--timeout", "5s", "--json"],
+            exit: 0
+        )
+        let snapshot = try #require(
+            try JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any]
+        )
+        let rows = try #require(snapshot["lanDevices"] as? [[String: Any]])
+        // mDNS supplies a hint. Only dial the independently reserved route.
+        let row = try #require(
+            rows.first {
+                $0["principalUri"] as? String == target.principal
+                    && $0["ipAddress"] as? String == reservedAddress
+            },
+            "Expected the reserved LAN address to advertise the enrolled device principal"
+        )
+        #expect(row["tenantUuid"] as? String == target.tenant)
+        return try #require(row["ipAddress"] as? String)
+    }
+
+    /**
      A completed physical scan with no matching devices prints a concise
      no-devices result and succeeds.
      */

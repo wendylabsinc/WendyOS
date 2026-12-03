@@ -570,6 +570,45 @@ entrypoint and packaged source. The scenario after hook removes its own tags,
 inspection containers, builder, cache volume and temporary project and verifies
 that pre-existing image tags still point to the original image IDs.
 
+### Run the generic simulator lifecycle
+
+On an exclusive ARM64 Ubuntu host, stage the released vm-arm64 0.21.0
+`.wic.zst` (SHA-256 `f4237e58fbded13f661d9c053680ef3622fc0525a7f9fb76df13bb9354e3d762`).
+The ordinary test user needs QEMU, 64 MiB AAVMF firmware, 6 GiB available RAM,
+10 GiB free under `/tmp`, and free non-ephemeral loopback ports 25151–25152.
+Image creation reads the public release manifests. QEMU uses user networking
+and may forward the registry on port 5000. The two boots and shutdowns can
+take several minutes each with software emulation.
+
+```sh
+WENDY_E2E_SIMULATOR=true WENDY_E2E_SIMULATOR_IMAGE=/absolute/path/to/image.wic.zst \
+  bash Scripts/E2ETest.sh --no-managed-agent --coverage --no-parallel \
+    --isolation per-test --test-timeout 1320 --filter 'restarts and removes a released generic simulator'
+```
+
+The scenario verifies both booted Agents by name, using a fresh private VM
+store for the case. Coverage comes from the outer CLI. The guest runs the
+Agent shipped in the image. With `--managed-agent --coverage`, the scenario
+also verifies the wrapper's local Agent process and listener before setup.
+Both device-info calls still select the named simulator. Only the outer CLI
+and the wrapper's private Agent contribute native counters.
+
+### Run the app network isolation specs
+
+`WENDY_E2E_NETWORK_APP=true` enables two serial `wendy run` cases on a private
+managed Linux ARM64 runtime at `127.0.0.1:50051`. The API/worker case checks
+service-name HTTP delivery before and after restart. The single-service case
+checks loopback connectivity in explicit `none` and `host` modes.
+
+Preload the HTTP fixture's digest-pinned Python image in the private containerd
+store. Launch the wrapper inside a separate PID, mount and network namespace
+with private state and only loopback up. The PID namespace's init process
+retains the guest procfs and mount view for ownership checks. Use per-test
+isolation, `--managed-agent`, and `--no-parallel`. Preflight checks containment
+before Agent startup. The recorder captures the live tasks, addresses, peer
+responses and cleanup. The CNI subprocess environment omits `GOCOVERDIR`, so
+child-only bridge and IPAM execution supplies no native coverage counters.
+
 ### Redeploy the Stagefile tutorial after a source edit
 
 Run the following `wendy run` cases with `WENDY_E2E_NATIVE_LAYER_DOCKER_ROOT`
@@ -631,6 +670,9 @@ range. The same selection applies to the second service in paired projects.
 Select `watches one Compose service change` to exercise a detached watcher.
 This case uses two HTTP ports and the private runtime's `ctr` to check service
 task PIDs before the edit, after redeployment and after Ctrl-C.
+Select `inspects grouped HTTP services` for JSON and piped plain `device top`
+snapshots across a group stop and restart. This case reads both task PIDs and
+their cgroup v2 counters in the private guest.
 With `WENDY_E2E_SOURCE_BUILD=true` as well, select `isolates attached service readiness`
 for a native two-service build. The fast and group CLI hooks run while the slow
 port is closed. A signed-out MCP exec releases the slow process. The journal,
@@ -639,6 +681,23 @@ With the same opt-ins, select `redeploys both Compose services with the last bui
 Two Dockerfile services expose their baked release bytes and a third HTTP app
 stays live through both deployments. The recording includes CLI arguments, input
 hashes, task identities, service responses and containerd image digests.
+
+With the same managed HTTP and source-build flags, select `diagnoses a serving project`
+in the `wendy doctor` suite. It checks a prebuilt Compose project against the
+private Docker socket and the explicitly selected Agent. The case exercises
+manifest repair, a disconnected Docker socket, a held unreachable endpoint and
+a diagnostic deadline, then checks that the original app still serves.
+
+For the local device dashboard journey, also set `WENDY_E2E_DASHBOARD_PYTHON`
+to the absolute Python executable in a guest virtual environment with
+`pyte==0.8.2` and `wcwidth==0.2.13`. Select the local dashboard suite's
+`shows a live device dashboard` case. It uses a real PTY, a single-container
+HTTP app for the Agent's CPU and memory sampler, and a second prebuilt HTTP
+app. Both CLI processes inherit the scenario's normal coverage environment.
+
+The same Python and managed HTTP opt-ins enable `diagnoses and restarts a service group in interactive top`.
+It uses the prebuilt two-service project and a peer. The PTY transcript records
+the host refresh, selected ports and logs, and the service-row stop and restart.
 
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \
@@ -697,6 +756,33 @@ Other Compose cases leave that assertion to the disabled defect spec. To replay
 that known failure, explicitly set both `WENDY_E2E_REPLAY_KNOWN_DEFECTS=true` and
 `WENDY_E2E_HTTP_APP=true` and filter `preserves the companion version`.
 The replay retains the original `1.0.0` assertion.
+
+To observe a running app from a separate Cloud CLI home, enable both
+`WENDY_E2E_HTTP_APP` and `WENDY_E2E_CLOUD_READ_ONLY`, supply the enrolled-device
+fixture described below, and select `lists a running HTTP app deployed over LAN`.
+The reserved LAN address must already be pinned to the Cloud asset's principal.
+The LAN CLI and Cloud observer share one scenario recording and coverage interval.
+The Cloud-selected inventory must identify the deployed app, running state and
+HTTP port. The command recording shows which transport the CLI selected.
+
+For a broker-only observer on a local Mac, also set
+`WENDY_E2E_CLOUD_BROKER_ONLY=true`. Select the same three populated reads
+with repeated filters:
+
+```sh
+--filter "lists a running HTTP app deployed over LAN" \
+--filter "replays recent errors from the selected HTTP app" \
+--filter "lists the same populated volume and owning app as the LAN device"
+```
+
+Before deployment the fixture verifies the process sandbox, the pinned target
+and the target's live Bonjour service port. This profile supports direct Agent
+ports 50051 and 50052 and their TLS successors (through 50053), and a Cloud
+endpoint on port 443. It requires a principal-bearing Bonjour advertisement.
+Only the populated observer command runs under the port restriction. Its exit
+status must be zero and its entire route output must be the selected device's
+tunnel notice. The ordinary fixture allows the CLI's usual LAN/tunnel race.
+Other CLI platforms explicitly skip the broker-only selection.
 
 The everyday update/log batch uses the same prebuilt service. Select the exact
 test-name filters `replays owned stdout`, `limits stored replay`,
@@ -778,6 +864,58 @@ sandbox. Prefer a dedicated E2E fixture config instead of your live
 `~/.wendy/config.json`; do not commit fixture configs, and avoid putting
 credential-related values directly in shell history. If the variable is not set,
 the runner uses the current CLI user's `~/.wendy/config.json` where possible.
+
+For the enrolled-device discovery specs, supply the owned target through
+`WENDY_E2E_CLOUD_ENDPOINT`, `WENDY_E2E_CLOUD_TENANT_UUID`, `WENDY_E2E_CLOUD_ASSET_ID`,
+`WENDY_E2E_CLOUD_DEVICE_NAME`, `WENDY_E2E_CLOUD_PKI_DEVICE_NAME`, `WENDY_E2E_CLOUD_DEVICE_TYPE`,
+`WENDY_E2E_CLOUD_OS` and `WENDY_E2E_CLOUD_CPU_ARCHITECTURE`. Enable
+`WENDY_E2E_LAN_READ_ONLY=true` and set `WENDY_E2E_DEVICE_ADDRESS` to the
+device’s reserved LAN IP to check discovery and signed-out device info. Enable
+`WENDY_E2E_CLOUD_READ_ONLY=true` for authenticated Cloud checks. With both
+enabled, the tests also inspect the discovered LAN device using its existing
+principal binding. When the Cloud-selected device is reachable on the LAN, set
+`WENDY_E2E_CLOUD_LAN_ROUTE` to its expected route (for example
+`192.0.2.1:50052`) to validate the notice for whichever route that call uses.
+A call that selects LAN does not exercise the broker relay. Use per-test isolation and a single-tenant auth fixture
+with a fresh access token, operator certificate and matching device pin.
+For either read-only opt-in, pass a dedicated limited file explicitly with
+`--cli-auth-config` or `WENDY_E2E_CLI_AUTH_CONFIG_PATH`. A signed-out-only
+run may supply an empty JSON object. Exclude refresh and registry credentials
+before supplying the file to the runner.
+
+The single disposable Dev enrollment case requires a separately authorized,
+isolated Ubuntu ARM64 allocation. Enable `WENDY_E2E_DEV_ENROLLMENT=true` and select
+only `wendy device enroll../.enrolls the selected device with Wendy Cloud`.
+Use the ordinary covered local CLI + managed Agent, serial per-test isolation,
+and an explicit limited `--cli-auth-config`. This opt-in uses the same protected
+auth-copy path as the read-only fixtures. Its single Dev context contains fresh
+access/certificate/proof-key fields, no refresh/registry authority or secret-store
+references, and **empty initial device pins**. Only the original dedicated owner
+may refresh/reissue; the test never signs in or maintains a copied session.
+Initial admission requires more than35minutes of access/certificate validity.
+Subsequent bounded commands require more than1,025seconds: the product's maximum
+15-minute certificate-renewal window plus the120-second command and5-second drain
+bounds (also exceeding the90-second access-refresh threshold). Copies never refresh.
+
+The case starts its own fresh production Agent using the runner's exact binary
+and native capture. It requires genuine `containerd` and `ctr` on PATH and starts
+an empty private runtime on a short owned socket before enrollment; reset cleanup
+must be able to inspect that runtime. Neither process receives operator credentials.
+One unique name and normal CLI-issued UUID bind the actual Cloud row, installed
+public leaf and direct authenticated retirement. Revocation is required in the normal CLI result
+for that exact leaf; Cloud absence and restarted Open state/key removal are
+separate observations. This is not a cryptographic implementation audit.
+No existing physical target, arbitrary CA, copied device identity or second
+automatic enrollment is allowed. `dev-cloud-enrollment.json` records ownership
+before enrollment and retains the exact asset, leaf, command exits and private
+Agent/runtime recovery paths as they become known. Nonzero CLI diagnostics are
+bounded and checked for credential material before retention. A local pre-dispatch
+refusal leaves the one cleanup dispatch available; an actual retirement dispatch
+is never repeated. Failed/uncertain retirement keeps private Agent/runtime state
+for reconciliation and earns no coverage. Do not retire the outer
+allocation or export private inputs while its `cloudMayExist` is true. Operator
+copies are removed independently of other cleanup. Local guard controls run with
+`python3 -BI Scripts/Fixtures/dev-cloud-enrollment/controls.py` from `swift/`.
 
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or

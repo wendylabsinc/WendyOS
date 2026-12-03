@@ -44,10 +44,7 @@ struct `'wendy device info'` {
                 let stderr = result.stderr
 
                 #expect(result.status.isSuccess)
-                #expect(stdout.contains("\"version\""))
-                #expect(stdout.contains("\"os\""))
-                #expect(stdout.contains("\"cpuArchitecture\""))
-                #expect(stdout.contains("\"cliVersion\""))
+                try Self.expectDeviceInfo(stdout)
                 #expect(stderr == "")
                 #expect(!stdout.contains("Select a device"))
                 #expect(!stderr.contains("Select a device"))
@@ -69,10 +66,7 @@ struct `'wendy device info'` {
                 let stdout = result.stdout
 
                 #expect(result.status.isSuccess)
-                #expect(stdout.contains("\"version\""))
-                #expect(stdout.contains("\"os\""))
-                #expect(stdout.contains("\"cpuArchitecture\""))
-                #expect(stdout.contains("\"cliVersion\""))
+                try Self.expectDeviceInfo(stdout)
                 // The implicit target is never invisible: JSON mode names it in
                 // one plain stderr line, keeping stdout pure JSON.
                 #expect(
@@ -142,22 +136,8 @@ struct `'wendy device info'` {
                 #expect(result.status.isSuccess)
                 #expect(result.stderr == "")
                 #expect(!stdout.contains("Select a device"))
-                #expect(!stdout.localizedCaseInsensitiveContains("update"))
 
-                let json = try #require(
-                    try JSONSerialization.jsonObject(with: Data(stdout.utf8))
-                        as? [String: Any]
-                )
-                let version = try #require(json["version"] as? String)
-                let os = try #require(json["os"] as? String)
-                let cpuArchitecture = try #require(json["cpuArchitecture"] as? String)
-                let cliVersion = try #require(json["cliVersion"] as? String)
-
-                #expect(!version.isEmpty)
-                #expect(!os.isEmpty)
-                #expect(!cpuArchitecture.isEmpty)
-                #expect(!cliVersion.isEmpty)
-                #expect(json["hasGpu"] is Bool)
+                try Self.expectDeviceInfo(stdout)
             }
         }
     }
@@ -181,20 +161,7 @@ struct `'wendy device info'` {
                 )
                 #expect(!result.stdout.contains("Select a device"))
 
-                let json = try #require(
-                    try JSONSerialization.jsonObject(with: Data(result.stdout.utf8))
-                        as? [String: Any]
-                )
-                let version = try #require(json["version"] as? String)
-                let os = try #require(json["os"] as? String)
-                let cpuArchitecture = try #require(json["cpuArchitecture"] as? String)
-                let cliVersion = try #require(json["cliVersion"] as? String)
-
-                #expect(!version.isEmpty)
-                #expect(!os.isEmpty)
-                #expect(!cpuArchitecture.isEmpty)
-                #expect(!cliVersion.isEmpty)
-                #expect(json["hasGpu"] is Bool)
+                try Self.expectDeviceInfo(result.stdout)
             }
         }
     }
@@ -258,24 +225,21 @@ struct `'wendy device info'` {
      */
     @Test
     func `'--device' reports an unreachable device`() async throws {
-        try await self.scenario.run { cli, _ in
-            try await cli.sh(
-                "wendy --device definitely-not-a-wendy-device.invalid device info --json"
-            ) { result in
-                let stderr = result.stderr
-
-                #expect(!result.status.isSuccess)
-                #expect(result.stdout == "")
-                // A name that does not resolve is its own failure class (exit 5),
-                // named for the device rather than in the resolver's words.
-                #expect(stderr.contains("\"code\":\"device_not_resolved\""))
-                #expect(
-                    result.readableStderr.contains(
-                        "Could not resolve device host definitely-not-a-wendy-device.invalid."
-                    )
-                )
-                #expect(!stderr.contains("Select a device"))
-            }
+        try await self.scenario.run(authenticated: false, isolation: .perTest) { cli, _ in
+            let host = "definitely-not-a-wendy-device.invalid"
+            let result = try await LocalCLIAssertions.run(
+                cli,
+                ["--device", host, "device", "info", "--read-only", "--json"],
+                exit: 5
+            )
+            try LocalCLIAssertions.error(
+                result,
+                code: "device_not_resolved",
+                exit: 5,
+                message: "Could not resolve device host \(host).",
+                precedingLines: [],
+                nextStepContaining: "IP address"
+            )
         }
     }
 
@@ -404,6 +368,20 @@ struct `'wendy device info'` {
         }
     }
 
+    private static func expectDeviceInfo(_ stdout: String) throws {
+        let info = try #require(
+            try JSONSerialization.jsonObject(with: Data(stdout.utf8)) as? [String: Any]
+        )
+        for field in ["version", "os", "cpuArchitecture", "cliVersion"] {
+            let value = try #require(info[field] as? String, "Missing device info field \(field)")
+            #expect(!value.isEmpty)
+        }
+        _ = try JSONDecoder().decode(DeviceInfoHardwareFlags.self, from: Data(stdout.utf8))
+        // A saved osUpdate outcome can appear without an Agent release check.
+        #expect(info["latestVersion"] == nil)
+        #expect(info["updateAvailable"] == nil)
+    }
+
     /// The command with `WENDY_DEVICE` set to `device` for that command only.
     private static func withWendyDevice(
         _ device: String,
@@ -436,4 +414,11 @@ struct `'wendy device info'` {
         }
         return entries.joined(separator: ",")
     }
+}
+
+
+/// JSONDecoder distinguishes JSON booleans from numeric zero and one.
+struct DeviceInfoHardwareFlags: Decodable {
+    let hasGpu: Bool
+    let hasNpu: Bool
 }

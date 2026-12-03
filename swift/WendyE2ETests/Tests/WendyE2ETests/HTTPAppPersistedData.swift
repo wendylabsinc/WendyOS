@@ -135,6 +135,34 @@ extension HTTPAppFixture {
         }
     }
 
+    static func withPersistedApp(
+        brokerOnly: Bool = false,
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        _ body:
+            @Sendable (
+                HTTPAppFixture, WendyE2ESession, WendyE2ESession, CloudReferenceFixture.Target
+            ) async throws -> Void
+    ) async throws {
+        let target = try CloudReferenceFixture.target()
+        try await scenario().runWithCloudObserver(
+            filePath: filePath,
+            function: function,
+            line: line
+        ) { cli, observer in
+            try await CloudReferenceFixture.prepareLANObserver(
+                observer,
+                target: target,
+                brokerOnly: brokerOnly
+            )
+            try await withPersistedDeployment(cli) { fixture in
+                try await body(fixture, cli, observer, target)
+            }
+            try await CloudReferenceFixture.preserved(observer)
+        }
+    }
+
     static func withPersistedDeployment(
         _ cli: WendyE2ESession,
         deferredCleanup: DeferredVolumeCleanup? = nil,
