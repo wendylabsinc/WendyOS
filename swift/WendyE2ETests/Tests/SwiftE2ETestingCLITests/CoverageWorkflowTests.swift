@@ -252,7 +252,7 @@ struct `stock Bash coverage lifecycle` {
             let lines = rest.components(separatedBy: "\n")
             let end = try #require(lines.firstIndex { $0.contains("_capture --phase " + phase) })
             let script = lines[0...end].joined(separator: "\n")
-            for enabled in [false, true] {
+            for (managed, guests) in [(false, false), (true, false), (false, true)] {
                 let root = try CoverageIO.temporaryDirectory()
                 defer { try? FileManager.default.removeItem(at: root) }
                 let tool = root.appendingPathComponent("swift-e2e-testing")
@@ -278,9 +278,10 @@ struct `stock Bash coverage lifecycle` {
                 environment["PATH"] = root.path + ":" + environment["PATH", default: ""]
                 environment["CLI_REPO_DIR"] = root.path
                 environment["RUN_DIR"] = root.path
-                environment["MANAGED_AGENT"] = enabled ? "true" : "false"
+                environment["MANAGED_AGENT"] = String(managed)
+                environment["GUEST_AGENTS"] = String(guests)
                 environment["COVERAGE_CONTROL"] =
-                    enabled ? root.appendingPathComponent("socket with spaces").path : ""
+                    managed ? root.appendingPathComponent("socket with spaces").path : ""
                 environment["ARGV_FILE"] = argv.path
                 let result = try CoverageIO.execute(
                     ["/bin/bash", "-euo", "pipefail", "-c", script],
@@ -293,7 +294,7 @@ struct `stock Bash coverage lifecycle` {
                 #expect(arguments.contains(phase))
                 #expect(
                     arguments.contains(phase == "prepare" ? "--managed-agent" : "--control")
-                        == enabled
+                        == (phase == "prepare" ? managed || guests : managed)
                 )
             }
         }
