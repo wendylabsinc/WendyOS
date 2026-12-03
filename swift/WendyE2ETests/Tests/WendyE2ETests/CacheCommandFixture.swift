@@ -4,6 +4,9 @@ import WendyE2ETesting
 
 /// Tiny, private-to-the-specs cache trees; no downloads, builders or global cache state.
 enum CacheCommandFixture {
+    static let knownDefectsEnabled =
+        ProcessInfo.processInfo.environment["WENDY_E2E_KNOWN_CACHE_DEFECTS"] == "1"
+
     static func restoringPermissions(for directory: String) -> CLIAndAgentScenario {
         CLIAndAgentScenario(after: { cli, _ in
             try await cli.sh(
@@ -11,7 +14,7 @@ enum CacheCommandFixture {
                 \(try environment(cli))
                 locked="$cache/\(directory)"
                 if [ -d "$locked" ] && [ ! -L "$locked" ]; then
-                  chmod -R u+rwX "$locked"
+                  chmod 700 "$locked"
                 fi
                 """
             )

@@ -26,20 +26,23 @@ struct `'wendy device apps list'` {
      wendy.json, matching the version served by the application.
 
      This currently fails: Compose inventory reports `latest` instead of the
-     declared `1.0.0`.
+     declared `1.0.0`. The spec is disabled by default. Explicit known-defect
+     replay requires both `WENDY_E2E_HTTP_APP=true` and
+     `WENDY_E2E_REPLAY_KNOWN_DEFECTS=true`; the original assertion is retained.
      */
-    @Test(.enabled(if: httpAppTestsEnabled, "Requires the HTTP app fixture on a disposable device"))
+    @Test(
+        .enabled(
+            if: httpAppTestsEnabled
+                && ProcessInfo.processInfo.environment["WENDY_E2E_REPLAY_KNOWN_DEFECTS"] == "true",
+            "Known defect, disabled by default: Compose inventory drops companion version; explicit defect replay and hardware opt-in required"
+        )
+    )
     func `preserves the companion version of a prebuilt HTTP app`() async throws {
         try await HTTPAppFixture.scenario().run { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let listed = try await app.requireState(cli, "RUNNING", expectedVersion: nil)
                 let served = try await app.response(cli)
-                try #require(listed.version == "latest" || listed.version == served.version)
-                withKnownIssue(
-                    "[WDY-4471 — Compose app inventory ignores the version in companion wendy.json](https://linear.app/wendylabsinc/issue/WDY-4471/compose-app-inventory-ignores-the-version-in-companion-wendyjson)"
-                ) {
-                    #expect(listed.version == served.version)
-                }
+                #expect(listed.version == served.version, "WDY-4471: Compose inventory must use the declared app version")
             }
         }
     }

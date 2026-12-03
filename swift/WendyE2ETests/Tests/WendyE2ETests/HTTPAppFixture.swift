@@ -18,7 +18,6 @@ struct HTTPAppFixture: Sendable {
     let volume: VolumeCleanup?
     let mountPath: String
     let mode: ProjectMode
-    let configDirectory: String?
     let allowKeylessInventoryWarning: Bool
 
     enum ProjectMode: Sendable { case sourceBuild, prebuiltCompose, telemetryCompose }
@@ -37,7 +36,6 @@ struct HTTPAppFixture: Sendable {
         persistedData: Bool = false,
         sharedVolume: VolumeCleanup? = nil,
         managedPort: Int? = nil,
-        configDirectory: String? = nil,
         allowKeylessInventoryWarning: Bool = false
     ) throws {
         if let managedPort {
@@ -53,7 +51,6 @@ struct HTTPAppFixture: Sendable {
         self.mode = mode
         volume = sharedVolume ?? (persistedData ? VolumeCleanup(name: app + "-data") : nil)
         mountPath = sharedVolume == nil ? "/data" : "/mnt/shared"
-        self.configDirectory = configDirectory
         self.allowKeylessInventoryWarning = allowKeylessInventoryWarning
     }
 
@@ -84,9 +81,8 @@ struct HTTPAppFixture: Sendable {
     var command: String { command(json: true) }
 
     func command(json: Bool) -> String {
-        let config = configDirectory.map { " WENDY_CONFIG_DIR=\(Self.quote($0))" } ?? ""
         return
-            "env WENDY_RUN_NO_CLOUD_FALLBACK=1\(config) wendy \(json ? "--json" : "--json=false") --device \(Self.quote(device))"
+            "env WENDY_RUN_NO_CLOUD_FALLBACK=1 wendy \(json ? "--json" : "--json=false") --device \(Self.quote(device))"
     }
     var buildHostArgument: String { "--build-host=\(Self.quote(device))" }
     var url: String { "http://\(httpHost):\(port)/ready" }
@@ -210,9 +206,7 @@ struct HTTPAppFixture: Sendable {
     static func withComposeApp(
         cli: WendyE2ESession,
         telemetry: Bool = false,
-        configDirectory: String? = nil,
         allowKeylessInventoryWarning: Bool = false,
-        recordApp: (@Sendable (String) async throws -> Void)? = nil,
         body: @Sendable (HTTPAppFixture) async throws -> Void
     ) async throws {
         // The immutable public image is shared cache content, not an app-owned
@@ -221,9 +215,7 @@ struct HTTPAppFixture: Sendable {
             cli: cli,
             imageMayBeImported: false,
             mode: telemetry ? .telemetryCompose : .prebuiltCompose,
-            configDirectory: configDirectory,
-            allowKeylessInventoryWarning: allowKeylessInventoryWarning,
-            recordApp: recordApp
+            allowKeylessInventoryWarning: allowKeylessInventoryWarning
         ) {
             fixture in
             try await fixture.deploy(cli, waitReady: false)
@@ -231,13 +223,20 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    static func allocateManagedPort(_ cli: WendyE2ESession, excluding: Int? = nil) async throws -> Int {
-        try #require(managedHTTPAppTestsEnabled && WendyE2EEnvironment.deviceAddress == managedSelector)
+    static func allocateManagedPort(
+        _ cli: WendyE2ESession,
+        excluding: Int? = nil
+    ) async throws -> Int {
+        try #require(
+            managedHTTPAppTestsEnabled && WendyE2EEnvironment.deviceAddress == managedSelector
+        )
         let script = supportDirectory.appendingPathComponent("managed_port.py").path
         let excluded = excluding.map { " " + String($0) } ?? ""
         return try await cli.sh("python3 -I \(quote(script))\(excluded)") { result in
             try result.requireSuccess()
-            let port = try #require(UInt16(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)))
+            let port = try #require(
+                UInt16(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
+            )
             try #require(port >= 1024 && Int(port) != excluding)
             return Int(port)
         }
@@ -250,9 +249,7 @@ struct HTTPAppFixture: Sendable {
         persistedData: Bool = false,
         sharingWith owner: HTTPAppFixture? = nil,
         deferredCleanup: DeferredVolumeCleanup? = nil,
-        configDirectory: String? = nil,
         allowKeylessInventoryWarning: Bool = false,
-        recordApp: (@Sendable (String) async throws -> Void)? = nil,
         body: @Sendable (HTTPAppFixture) async throws -> Output
     ) async throws -> Output {
         let device = try #require(WendyE2EEnvironment.deviceAddress)
@@ -274,7 +271,6 @@ struct HTTPAppFixture: Sendable {
             persistedData: persistedData,
             sharedVolume: sharedVolume,
             managedPort: managedPort,
-            configDirectory: configDirectory,
             allowKeylessInventoryWarning: allowKeylessInventoryWarning
         )
         let before = try await fixture.inventory(cli)
@@ -298,7 +294,6 @@ struct HTTPAppFixture: Sendable {
             try #require(!before.contains { $0.httpPort == fixture.port })
             initialVolumes = volumes
         }
-        if let recordApp { try await recordApp(fixture.app) }
         // A pre-existing listener must never be mistaken for this service's readiness.
         try await cli.sh(
             "python3 -c \(quote("import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex((\(String(reflecting: fixture.httpHost)), \(fixture.port))) != 0, 'fixture port already in use'"))"
@@ -558,7 +553,8 @@ struct HTTPAppFixture: Sendable {
             let compose: [String: Any] = [
                 "services": [
                     "web": [
-                        "image": mode == .telemetryCompose ? "localhost/e2e-telemetry-sdk:1.45.2" : Self.prebuiltImage,
+                        "image": mode == .telemetryCompose
+                            ? "localhost/e2e-telemetry-sdk:1.45.2" : Self.prebuiltImage,
                         "network_mode": "host",
                         "command": ["python3", "-u", "-c", payload],
                         "restart": "no",

@@ -542,7 +542,7 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         return environment
     }
 
-    private static func repositoryRootDirectoryURL() -> URL {
+    static func repositoryRootDirectoryURL() -> URL {
         URL(fileURLWithPath: #filePath, isDirectory: false)
             .deletingLastPathComponent()  // Tests/WendyE2ETests
             .deletingLastPathComponent()  // Tests

@@ -23,13 +23,14 @@ enum DevCloudEnrollmentFixture {
         let artifacts = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
             .testDirectoryPath
         let script =
-            AuthModesFixture.root + "/swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py"
+            CLIAndAgentScenario.repositoryRootDirectoryURL()
+            .appendingPathComponent("swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py").path
         let command =
             [
                 "python3", "-IB", script, "--agent", directory + "/wendy-agent", "--artifacts",
                 artifacts,
             ]
-            .map(AuthModesFixture.quote).joined(separator: " ")
+            .map(LocalCLIAssertions.quote).joined(separator: " ")
             + " --cli \"$(command -v wendy)\""
         try await CLIAndAgentScenario().run(
             filePath: filePath,

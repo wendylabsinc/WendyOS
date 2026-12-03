@@ -178,11 +178,9 @@ private struct ReportTestObservation {
 extension E2ERunOverviewStatus {
     fileprivate var statusClass: String {
         switch self {
-        case .knownIssue:
-            return "known-issue"
         case .passed:
             return "pass"
-        case .failed, .unexpectedPass:
+        case .failed:
             return "fail"
         case .skipped:
             return "skipped"
@@ -193,12 +191,8 @@ extension E2ERunOverviewStatus {
 
     fileprivate var statusText: String {
         switch self {
-        case .knownIssue:
-            return "Known issue"
         case .passed:
             return "Passed"
-        case .unexpectedPass:
-            return "Unexpected pass"
         case .failed:
             return "Failed"
         case .skipped:
@@ -211,7 +205,6 @@ extension E2ERunOverviewStatus {
 }
 
 private struct ReportTargetOutcomeCounts {
-    var knownIssue = 0
     var passed = 0
     var flaked = 0
     var skipped = 0
@@ -219,13 +212,12 @@ private struct ReportTargetOutcomeCounts {
     var unknown = 0
 
     var isEmpty: Bool {
-        knownIssue == 0 && passed == 0 && flaked == 0 && skipped == 0 && failed == 0 && unknown == 0
+        passed == 0 && flaked == 0 && skipped == 0 && failed == 0 && unknown == 0
     }
 
     var primaryStatusClass: String {
         if failed > 0 { return "fail" }
         if flaked > 0 { return "flaked" }
-        if knownIssue > 0 { return "known-issue" }
         if skipped > 0 { return "skipped" }
         if passed > 0 { return "pass" }
         return "unknown"
@@ -233,7 +225,6 @@ private struct ReportTargetOutcomeCounts {
 
     var filterStatusClasses: [String] {
         var classes: [String] = []
-        if knownIssue > 0 { classes.append("known-issue") }
         if passed > 0 { classes.append("pass") }
         if flaked > 0 { classes.append("flaked") }
         if failed > 0 { classes.append("fail") }
@@ -244,8 +235,6 @@ private struct ReportTargetOutcomeCounts {
 
     mutating func add(_ outcome: E2ERunOverviewOutcome) {
         switch outcome {
-        case .knownIssue:
-            knownIssue += 1
         case .passed:
             passed += 1
         case .flaked:
@@ -264,8 +253,6 @@ private struct ReportTargetOutcomeCounts {
 extension E2ERunOverviewOutcome {
     fileprivate var statusClass: String {
         switch self {
-        case .knownIssue:
-            return "known-issue"
         case .passed:
             return "pass"
         case .flaked:
@@ -281,8 +268,6 @@ extension E2ERunOverviewOutcome {
 
     fileprivate var statusText: String {
         switch self {
-        case .knownIssue:
-            return "Known issue"
         case .passed:
             return "Passed"
         case .flaked:
@@ -494,7 +479,6 @@ private func targetOverviewOutcome(for counts: ReportTargetOutcomeCounts) -> E2E
     if counts.failed > 0 { return .failed }
     if counts.unknown > 0 { return .unknown }
     if counts.flaked > 0 { return .flaked }
-    if counts.knownIssue > 0 { return .knownIssue }
     if counts.passed > 0 { return .passed }
     if counts.skipped > 0 { return .skipped }
     return .unknown
@@ -723,7 +707,7 @@ private func parseTests(
             )
             for group in Dictionary(grouping: observations, by: \.target).values {
                 tests[testIndex].targetOutcomes.add(
-                    overviewOutcome(for: group.map(\.result))
+                    overviewOutcome(for: group.map(\.result.status))
                 )
             }
 
@@ -878,10 +862,10 @@ private func buildTargetOverview(
             row.route = row.route ?? observations.first?.route
             row.attempts.formUnion(observations.map(\.attempt))
             failedAttemptsByTarget[target, default: []].formUnion(
-                observations.filter { $0.result.isFailure }.map(\.attempt)
+                observations.filter { $0.result.status == .failed }.map(\.attempt)
             )
             row.tests += 1
-            row.counts.add(overviewOutcome(for: observations.map(\.result)))
+            row.counts.add(overviewOutcome(for: observations.map(\.result.status)))
             rowsByTarget[target] = row
         }
     }
@@ -1040,7 +1024,6 @@ private func renderReport(
     )
     let runLinks = coverage.links(directory: coverage.root, icons: false)
     let runCounts = ReportTargetOutcomeCounts(
-        knownIssue: outcomeCounts.filter { $0.knownIssue > 0 }.count,
         passed: passed,
         flaked: flaked,
         skipped: skipped,
@@ -1054,10 +1037,9 @@ private func renderReport(
     )
     let testCards = renderCards(files: files)
 
-    let nativeIssues = try renderNativeIssues(run: runURL)
     template.replaceSubrange(
         start.lowerBound..<footerStart.lowerBound,
-        with: nativeIssues.html + reviewHTML + testCards + "\n\n"
+        with: reviewHTML + testCards + "\n\n"
     )
 
     let replacements: [String: String] = [
@@ -1118,7 +1100,6 @@ private func renderReport(
     print(outputURL.path)
     print(
         "tests=\(total) passed=\(passed) flaked=\(flaked) skipped=\(skipped) failed=\(failed) unknown=\(unknown) commands=\(commandCount)"
-            + " knownIssueTests=\(runCounts.knownIssue) knownAssertions=\(nativeIssues.known) unexpectedPassAssertions=\(nativeIssues.unexpected)"
     )
 }
 
@@ -1360,12 +1341,11 @@ private func displayOutcomeCounts(for test: ReportTestCase) -> ReportTargetOutco
 }
 
 private func outcomePill(_ counts: ReportTargetOutcomeCounts, labeled: Bool) -> String {
-    var segments = [
+    let segments = [
         ("pass", "passed", counts.passed), ("flaked", "flaked", counts.flaked),
         ("fail", "failed", counts.failed), ("skipped", "skipped", counts.skipped),
         ("unknown", "unknown", counts.unknown),
     ]
-    if counts.knownIssue > 0 { segments.append(("known-issue", "known issue", counts.knownIssue)) }
     let description = segments.map { "\($0.2) \($0.1)" }.joined(separator: ", ")
     let badges = segments.map { style, label, count in
         let caption = labeled ? "<span>\(label)</span>" : ""
@@ -1435,29 +1415,8 @@ private func renderTargetOverview(
         """
 }
 
-private func renderNativeIssues(run: URL) throws -> (html: String, known: Int, unexpected: Int) {
-    let attempts = try NativeIssueAttempt.load(run: run)
-    guard !attempts.isEmpty else { return ("", 0, 0) }
-    let cases = attempts.flatMap(\.cases)
-    let known = cases.reduce(0) { $0 + $1.knownIssues }
-    let unexpected = cases.reduce(0) { $0 + $1.unexpectedPasses }
-    let items = attempts.flatMap { attempt in
-        attempt.cases.map { row in
-            let identity =
-                "\(attempt.target) / \(attempt.attempt) · \(row.suite) › \(row.test)"
-                + (row.caseNumber.map { " [case \($0)]" } ?? "")
-            return
-                "<li>\(escapeHTML(identity)) — \(row.knownIssues) known, \(row.unexpectedPasses) unexpected passes, \(row.otherFailures) other failures</li>"
-        }
-    }.joined()
-    let html =
-        "<details><summary>Swift Testing assertions · \(known) known issues · \(unexpected) unexpected passes</summary><ul>\(items)</ul></details>"
-    return (html, known, unexpected)
-}
-
 private func renderTargetOutcomeBadges(_ counts: ReportTargetOutcomeCounts) -> String {
     let buckets: [(className: String, label: String, count: Int)] = [
-        ("known-issue", "Known issue", counts.knownIssue),
         ("pass", "Passed", counts.passed),
         ("flaked", "Flaked", counts.flaked),
         ("fail", "Failed", counts.failed),

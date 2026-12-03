@@ -145,10 +145,6 @@ private func readNativeCases(
         options: [.nodeLoadExternalEntitiesNever]
     )
     var cases: [RunTestKey: E2ERunOverviewIssueAttempt] = [:]
-    let nativeIssues = try NativeIssues.load(at: url.deletingLastPathComponent())
-    let issuesByKey = Dictionary(grouping: nativeIssues.cases) {
-        RunTestKey(suite: $0.suite, function: $0.test)
-    }
     for node in try document.nodes(forXPath: "//testcase") {
         guard let test = node as? XMLElement,
             let classname = test.attribute(forName: "classname")?.stringValue,
@@ -169,25 +165,12 @@ private func readNativeCases(
             return [message, body == message ? nil : body].compactMap { $0 }.filter { !$0.isEmpty }
         }
         let duration = test.attribute(forName: "time")?.stringValue.flatMap(Double.init)
-        let issues = issuesByKey[key, default: []]
-        let unexpectedPasses = issues.reduce(0) { $0 + $1.unexpectedPasses }
-        let status: E2ERunOverviewStatus
-        if unexpectedPasses > 0 {
-            status = issues.contains { $0.otherFailures > 0 } ? .failed : .unexpectedPass
-        } else if !failures.isEmpty {
-            status = .failed
-        } else if !skips.isEmpty {
-            status = .skipped
-        } else {
-            status = issues.contains { $0.knownIssues > 0 } ? .knownIssue : .passed
-        }
         cases[key] = E2ERunOverviewIssueAttempt(
             attempt: url.deletingLastPathComponent().lastPathComponent,
-            status: status,
+            status: !failures.isEmpty ? .failed : !skips.isEmpty ? .skipped : .passed,
             durationSeconds: duration.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
             detail: details.isEmpty ? nil : details.joined(separator: "\n"),
-            artifacts: artifacts,
-            unexpectedPasses: unexpectedPasses > 0 ? unexpectedPasses : nil
+            artifacts: artifacts
         )
     }
     return cases

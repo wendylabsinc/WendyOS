@@ -776,7 +776,7 @@ private func appendRunOverviewReportFocus(
     )
     lines.append("")
     lines.append(
-        "- Summary: tests=\(overview.summary.tests), test-targets=\(overview.summary.testTargets), attempts=\(overview.summary.attemptResults), passed=\(overview.summary.passed), flaked=\(overview.summary.flaked), failed=\(overview.summary.failed), skipped=\(overview.summary.skipped), unknown=\(overview.summary.unknown), known-issue tests=\(overview.summary.knownIssueTests ?? 0), known assertions=\(overview.summary.knownIssues ?? 0), unexpected passes=\(overview.summary.unexpectedPasses ?? 0), commands=\(overview.summary.commands)"
+        "- Summary: tests=\(overview.summary.tests), test-targets=\(overview.summary.testTargets), attempts=\(overview.summary.attemptResults), passed=\(overview.summary.passed), flaked=\(overview.summary.flaked), failed=\(overview.summary.failed), skipped=\(overview.summary.skipped), unknown=\(overview.summary.unknown), commands=\(overview.summary.commands)"
     )
     lines.append("- Target overview:")
     for target in overview.targets {

@@ -111,11 +111,11 @@ struct CLIOnlyCoverageTests {
         let knownNative = try peer.native(knownDirectory + "/coverage/go")
         try #require(try peer.invoke(knownNative, "fail") == 7)
         let known = try peer.record("suite/known()", directory: knownDirectory)
-        let issues = NativeIssues(cases: [
-            NativeIssueCase(suite: "suite", test: "known", caseNumber: nil, knownIssues: 1)
+        let issues = CoverageIssueSidecar(cases: [
+            CoverageIssueCase(suite: "suite", test: "known", caseNumber: nil, knownIssues: 1)
         ])
         try JSONEncoder().encode(issues).write(
-            to: peer.run.appendingPathComponent(NativeIssues.filename)
+            to: peer.run.appendingPathComponent(CoverageIssueSidecar.filename)
         )
         try peer.records([pass, red, interrupted, known])
         try peer.attempt(exit: 1)
@@ -266,7 +266,7 @@ struct CLIOnlyCoverageTests {
         #expect(failedPass.passingNatives.isEmpty)
         try originalXML.write(to: xml)
 
-        let sidecar = cli.appendingPathComponent(NativeIssues.filename)
+        let sidecar = cli.appendingPathComponent(CoverageIssueSidecar.filename)
         let storedIssues = try Data(contentsOf: sidecar)
         try CoverageIO.remove(sidecar)
         let missingSidecar = try AggregateCoverageAttempt(input: cli, repo: f.repo)

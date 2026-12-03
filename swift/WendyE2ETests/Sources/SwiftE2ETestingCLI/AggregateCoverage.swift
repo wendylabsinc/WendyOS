@@ -16,7 +16,7 @@ private struct PassingIssueRecord: Decodable {
         attempt: [String: Any],
         records: [[String: Any]]
     ) -> Set<String>? {
-        let sidecar = input.appendingPathComponent(NativeIssues.filename)
+        let sidecar = input.appendingPathComponent(CoverageIssueSidecar.filename)
         let hasSidecar = CoverageIO.exists(sidecar)
         let issueAware =
             hasSidecar || attempt["nativeIssuesRequested"] != nil
@@ -26,7 +26,7 @@ private struct PassingIssueRecord: Decodable {
             }
         // Historical captures predate all three issue artifacts. Their exit/status checks are applied below.
         guard issueAware else { return nil }
-        guard hasSidecar, let issues = try? NativeIssues.load(at: input),
+        guard hasSidecar, let issues = try? CoverageIssueSidecar.load(at: input),
             let data = try? Data(contentsOf: input.appendingPathComponent("test-results.xml"))
         else { return [] }
         let parser = XMLParser(data: data)
