@@ -1,6 +1,9 @@
 #pragma once
 #include <sys/types.h>
 #include <stddef.h>
+#include <stdint.h>
+
+int wendy_terminal_cell_width(uint32_t scalar);
 
 int wendy_live_openpty(int *master, int *slave, unsigned short rows, unsigned short columns);
 // TIOCSWINSZ notifies the controlling terminal's foreground group (SIGWINCH).
