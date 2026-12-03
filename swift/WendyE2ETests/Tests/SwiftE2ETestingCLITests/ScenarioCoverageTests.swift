@@ -225,10 +225,12 @@ private func scenarioPackage(_ f: GoCoverageFixture, request: URL) throws -> URL
         at: package.appendingPathComponent("Sources"),
         withIntermediateDirectories: true
     )
-    try FileManager.default.copyItem(
-        at: original.appendingPathComponent("Sources/WendyE2ETesting"),
-        to: package.appendingPathComponent("Sources/WendyE2ETesting")
-    )
+    for target in ["WendyE2ETesting", "CWendyProcess"] {
+        try FileManager.default.copyItem(
+            at: original.appendingPathComponent("Sources/" + target),
+            to: package.appendingPathComponent("Sources/" + target)
+        )
+    }
     try FileManager.default.copyItem(
         at: original.appendingPathComponent("Tests/WendyE2ETests/CLIAndAgentScenario.swift"),
         to: tests.appendingPathComponent("CLIAndAgentScenario.swift")
@@ -241,7 +243,8 @@ private func scenarioPackage(_ f: GoCoverageFixture, request: URL) throws -> URL
         .package(path: \(String(reflecting: original.appendingPathComponent(".build/checkouts/swift-subprocess").path))),
         .package(path: \(String(reflecting: original.appendingPathComponent(".build/checkouts/swift-system").path)))
     ], targets: [
-        .target(name: "WendyE2ETesting", dependencies: [.product(name: "Subprocess", package: "swift-subprocess"), .product(name: "SystemPackage", package: "swift-system")], swiftSettings: settings),
+        .target(name: "CWendyProcess"),
+        .target(name: "WendyE2ETesting", dependencies: [.target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])), .product(name: "Subprocess", package: "swift-subprocess"), .product(name: "SystemPackage", package: "swift-system")], swiftSettings: settings),
         .testTarget(name: "ScenarioFixtures", dependencies: ["WendyE2ETesting"], swiftSettings: settings)
     ])
     """.write(
