@@ -36,19 +36,22 @@ type carrierDiagnostic struct {
 }
 
 type carrierQUICDiagnostic struct {
-	Version         int          `json:"version"`
-	Time            time.Time    `json:"time"`
-	Link            babel.LinkID `json:"link_id"`
-	MinRTTUS        int64        `json:"min_rtt_us"`
-	LatestRTTUS     int64        `json:"latest_rtt_us"`
-	SmoothedRTTUS   int64        `json:"smoothed_rtt_us"`
-	RTTDeviationUS  int64        `json:"rtt_deviation_us"`
-	PacketsSent     uint64       `json:"packets_sent"`
-	PacketsReceived uint64       `json:"packets_received"`
-	PacketsLost     uint64       `json:"packets_lost"`
-	BytesSent       uint64       `json:"bytes_sent"`
-	BytesReceived   uint64       `json:"bytes_received"`
-	BytesLost       uint64       `json:"bytes_lost"`
+	Version                  int          `json:"version"`
+	Time                     time.Time    `json:"time"`
+	Link                     babel.LinkID `json:"link_id"`
+	MinRTTUS                 int64        `json:"min_rtt_us"`
+	LatestRTTUS              int64        `json:"latest_rtt_us"`
+	SmoothedRTTUS            int64        `json:"smoothed_rtt_us"`
+	RTTDeviationUS           int64        `json:"rtt_deviation_us"`
+	PacketsSent              uint64       `json:"packets_sent"`
+	PacketsReceived          uint64       `json:"packets_received"`
+	PacketsLost              uint64       `json:"packets_lost"`
+	BytesSent                uint64       `json:"bytes_sent"`
+	BytesReceived            uint64       `json:"bytes_received"`
+	BytesLost                uint64       `json:"bytes_lost"`
+	DatagramFramesReceived   uint64       `json:"datagram_frames_received"`
+	DatagramFramesDropped    uint64       `json:"datagram_frames_dropped"`
+	DatagramReceiveQueuePeak int          `json:"datagram_receive_queue_peak"`
 }
 
 func logCarrierDiagnostic(row []byte) { enqueueCarrierDiagnostic(carrierStatsPrefix, row) }
@@ -102,6 +105,8 @@ func (d *carrierDiagnostics) emit(now time.Time, self meshid.Device, peers map[b
 				SmoothedRTTUS: stats.SmoothedRTT.Microseconds(), RTTDeviationUS: stats.MeanDeviation.Microseconds(),
 				PacketsSent: stats.PacketsSent, PacketsReceived: stats.PacketsReceived, PacketsLost: stats.PacketsLost,
 				BytesSent: stats.BytesSent, BytesReceived: stats.BytesReceived, BytesLost: stats.BytesLost,
+				DatagramFramesReceived: stats.DatagramFramesReceived, DatagramFramesDropped: stats.DatagramFramesDropped,
+				DatagramReceiveQueuePeak: stats.DatagramReceiveQueuePeak,
 			})
 			if ok {
 				enqueueCarrierDiagnostic(carrierQUICPrefix, row)
