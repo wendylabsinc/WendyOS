@@ -39,26 +39,39 @@ enum FirstAppFixture {
     ) async throws -> WendyE2EShellResult {
         let home = try #require(cli.env["HOME"], "Requires per-test sandbox HOME")
         try #require(cli.workingDirectory?.hasPrefix(home) == true)
-        // An absent answer must fail rather than read the agent's terminal.
-        // A timeout is always an assertion failure, including in negative specs.
-        let script = """
-            import os, shutil, subprocess, sys
-            keep = ['HOME', 'PATH', 'GOCOVERDIR', 'TMPDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot']
-            env = {k: os.environ[k] for k in keep if k in os.environ}
-            env.update(WENDY_CONFIG_DIR=os.path.join(env['HOME'], '.wendy'), WENDY_ANALYTICS='false',
-                       WENDY_NO_UPDATE_CHECK='1', WENDY_SECRET_STORE='file', CI='1', NO_COLOR='1')
-            try:
-                result = subprocess.run([shutil.which('wendy')] + sys.argv[1:], env=env,
-                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-            except subprocess.TimeoutExpired:
-                sys.stderr.write('FIRST_APP_COMMAND_TIMED_OUT')
-                sys.exit(124)
-            sys.stdout.buffer.write(result.stdout)
-            sys.stderr.buffer.write(result.stderr)
-            sys.exit(result.returncode)
-            """
-        let result = try await python(cli, script, arguments: arguments)
-        #expect(!result.stderr.contains("FIRST_APP_COMMAND_TIMED_OUT"))
+        let result: WendyE2EShellResult
+        if cli.machine.isLocal && cli.machine.os != .windows {
+            // The owned runner provides closed stdin and separately captured stdout and stderr.
+            let command =
+                #"exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" GOCOVERDIR="${GOCOVERDIR-}" TMPDIR="${TMPDIR:-/tmp}" WENDY_CONFIG_DIR="$HOME/.wendy" WENDY_ANALYTICS=false WENDY_NO_UPDATE_CHECK=1 WENDY_SECRET_STORE=file CI=1 NO_COLOR=1 wendy "$@""#
+            result = try await cli.run(
+                executable: "/bin/sh",
+                arguments: ["-c", command, "first-app"] + arguments,
+                timeoutSeconds: 15
+            )
+            try #require(!result.timedOut && result.status.exitCode != nil)
+        } else {
+            // An absent answer must fail rather than read the agent's terminal.
+            // A timeout is always an assertion failure, including in negative specs.
+            let script = """
+                import os, shutil, subprocess, sys
+                keep = ['HOME', 'PATH', 'GOCOVERDIR', 'TMPDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot']
+                env = {k: os.environ[k] for k in keep if k in os.environ}
+                env.update(WENDY_CONFIG_DIR=os.path.join(env['HOME'], '.wendy'), WENDY_ANALYTICS='false',
+                           WENDY_NO_UPDATE_CHECK='1', WENDY_SECRET_STORE='file', CI='1', NO_COLOR='1')
+                try:
+                    result = subprocess.run([shutil.which('wendy')] + sys.argv[1:], env=env,
+                                            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+                except subprocess.TimeoutExpired:
+                    sys.stderr.write('FIRST_APP_COMMAND_TIMED_OUT')
+                    sys.exit(124)
+                sys.stdout.buffer.write(result.stdout)
+                sys.stderr.buffer.write(result.stderr)
+                sys.exit(result.returncode)
+                """
+            result = try await python(cli, script, arguments: arguments)
+            #expect(!result.stderr.contains("FIRST_APP_COMMAND_TIMED_OUT"))
+        }
         #expect(result.status.isSuccess == succeeds, "\(arguments): \(result.readableStderr)")
         #expect(!result.stderr.contains("could not open a new TTY"))
         #expect(!result.stdout.contains("\u{1B}"))

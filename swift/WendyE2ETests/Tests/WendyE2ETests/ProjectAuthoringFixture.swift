@@ -21,29 +21,16 @@ enum ProjectAuthoringFixture {
         }
     }
 
-    static let script = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent(".github/ci-tests/project-authoring/pty_driver.py").path
-
-    static func scenario(kind: String) -> CLIAndAgentScenario {
-        CLIAndAgentScenario(
+    static func scenario(kind: String, directory: AuthoringDirectory) -> CLIAndAgentScenario {
+        return CLIAndAgentScenario(
             before: { cli, _ in
                 try #require(supported, "\(prerequisite)")
                 if kind == "init" { try await FirstAppFixture.requirePythonScaffoldTools(cli) }
-                try await cli.sh("python3 -I \(LocalCLIAssertions.quote(script)) prepare \(kind)")
+                try await cli.sh(":")  // Materialize the scenario sandbox before opening it locally.
+                try await directory.prepare(cli, kind: kind)
             },
-            after: { cli, _ in
-                try await cli.sh("python3 -I \(LocalCLIAssertions.quote(script)) cleanup")
-            }
+            after: { _, _ in try await directory.remove() }
         )
-    }
-
-    static func state(_ cli: WendyE2ESession) async throws -> (root: String, appID: String) {
-        let state = try FirstAppFixture.object(
-            try await LocalCLIAssertions.read(cli, path: "authoring-state.json")
-        )
-        return (try #require(state["root"] as? String), try #require(state["appId"] as? String))
     }
 
     static func terminal(
@@ -55,42 +42,64 @@ enum ProjectAuthoringFixture {
         arguments: [String],
         steps: [Step]
     ) async throws -> String {
-        let plan: [String: Any] = [
-            "argv": launcher + ["wendy"] + arguments, "cwd": workingDirectory ?? root + "/project",
-            "receipt": root + "/\(name).process.json",
-            "steps": steps.map { step -> [String: Any] in
-                var value: [String: Any] = ["expect": step.expected]
-                if let input = step.input { value["send"] = input }
-                return value
-            },
-        ]
-        let planPath = root + "/\(name).plan.json"
-        let text = String(decoding: try JSONSerialization.data(withJSONObject: plan), as: UTF8.self)
-        try await LocalCLIAssertions.write(cli, path: planPath, text: text)
-        let result = try await cli.sh(
-            "cat \(LocalCLIAssertions.quote(planPath)); python3 -I \(LocalCLIAssertions.quote(script)) drive \(LocalCLIAssertions.quote(planPath))"
-        ) { $0 }
-        let receipt = try FirstAppFixture.object(
-            try await LocalCLIAssertions.read(cli, path: root + "/\(name).process.json")
-        )
-        #expect(receipt["reaped"] as? Bool == true)
-        #expect(receipt["groupGone"] as? Bool == true)
-        #expect(receipt["timedOut"] as? Bool == false)
-        #expect(receipt["exit"] as? Int == 0)
-        #expect(receipt["steps"] as? Int == steps.filter { $0.input != nil }.count)
-        try #require(
-            result.status.isSuccess,
-            "PTY driver failed; inspect the recorded terminal output and receipt"
-        )
-        return result.stdout
+        #if os(macOS) || os(Linux)
+            let config = URL(fileURLWithPath: root).appendingPathComponent(
+                "config-" + UUID().uuidString
+            )
+            try AuthoringDirectory.createConfig(config)
+            defer {
+                do { try FileManager.default.removeItem(at: config) } catch { Issue.record(error) }
+            }
+            let argv = [
+                "-u", "CI", "NO_COLOR=1", "COLORFGBG=15;0", "WENDY_ANALYTICS=false",
+                "WENDY_NO_UPDATE_CHECK=1", "WENDY_CONFIG_DIR=" + config.path, "/bin/sh",
+                "-c", #"cd "$1" && shift && exec "$@""#, name,
+                workingDirectory ?? root + "/project",
+            ]
+            return try await cli.withProcess(
+                executable: "/usr/bin/env",
+                arguments: argv + launcher + ["wendy"] + arguments,
+                mode: .pty(rows: 44, columns: 140),
+                timeoutSeconds: 40
+            ) { process in
+                var screen = try WendyE2ETerminalScreen(rows: 44, columns: 140)
+                for step in steps {
+                    let end = ContinuousClock.now.advanced(by: .seconds(8))
+                    var fresh = [UInt8]()
+                    while true {
+                        guard let chunk = try await process.readStdout(deadline: end) else {
+                            throw AppTerminalError(
+                                "CLI exited before " + step.expected.joined(separator: ", ")
+                            )
+                        }
+                        fresh += chunk
+                        for reply in try screen.feed(chunk) {
+                            try await process.write(reply, deadline: end)
+                        }
+                        let visible = String(decoding: fresh, as: UTF8.self).replacingOccurrences(
+                            of: #"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))"#,
+                            with: "",
+                            options: .regularExpression
+                        )
+                        if step.expected.allSatisfy({ visible.contains($0) }) { break }
+                    }
+                    if let input = step.input {
+                        try await process.write(Array(input.utf8), deadline: end)
+                    }
+                }
+                let exit = try await process.wait(deadline: .now.advanced(by: .seconds(40)))
+                guard exit.isSuccess else {
+                    throw AppTerminalError("Interactive CLI exited \(exit)")
+                }
+                return String(decoding: try await process.stdoutSnapshot(), as: UTF8.self)
+            }
+        #else
+            throw AppTerminalError("Interactive authoring requires a POSIX session")
+        #endif
     }
 
     static func observe(_ cli: WendyE2ESession, root: String) async throws -> [String: Any] {
-        let result = try await cli.sh(
-            "python3 -I \(LocalCLIAssertions.quote(script)) observe \(LocalCLIAssertions.quote(root + "/project"))"
-        ) { $0 }
-        try result.requireSuccess()
-        return try FirstAppFixture.object(result.stdout)
+        try AuthoringDirectory.observe(URL(fileURLWithPath: root + "/project"))
     }
 
     static func storageSteps(namespace: String, ending: String) -> [Step] {

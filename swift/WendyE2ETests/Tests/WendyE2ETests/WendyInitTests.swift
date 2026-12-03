@@ -259,10 +259,13 @@ struct `'wendy init'` {
      */
     @Test(.enabled(if: ProjectAuthoringFixture.supported, ProjectAuthoringFixture.prerequisite))
     func `runs the interactive project wizard`() async throws {
-        try await ProjectAuthoringFixture.scenario(kind: "init").run(authenticated: false) {
+        let directory = AuthoringDirectory()
+        try await ProjectAuthoringFixture.scenario(kind: "init", directory: directory).run(
+            authenticated: false
+        ) {
             cli,
             _ in
-            let state = try await ProjectAuthoringFixture.state(cli)
+            let state = try await directory.state()
             _ = try await ProjectAuthoringFixture.terminal(
                 cli,
                 root: state.root,
@@ -303,25 +306,18 @@ struct `'wendy init'` {
                 #expect(result.status.isSuccess)
                 #expect(result.normalizedStdout == "Hello from \(state.appID)!\n")
             }
-            let parsed = try await FirstAppFixture.python(
-                cli,
-                """
-                import json, pathlib, re, sys, tomllib
-                root = pathlib.Path(sys.argv[1])
-                metadata = tomllib.loads((root / 'pyproject.toml').read_text())
-                docker = (root / 'Dockerfile').read_text()
-                instructions = {}
-                for line in docker.splitlines():
-                    match = re.match(r'^\\s*([A-Za-z]+)\\s+(.+)$', line)
-                    if match:
-                        instructions.setdefault(match[1].upper(), []).append(match[2])
-                print(json.dumps({'metadata': metadata, 'docker': instructions}))
-                """,
-                arguments: [state.root + "/project"]
+            // The generated Python package metadata is parsed by its own standard library.
+            let parsed = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: [
+                    "python3", "-I", "-c",
+                    "import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], 'rb'))))",
+                    state.root + "/project/pyproject.toml",
+                ],
+                timeoutSeconds: 5
             )
             try parsed.requireSuccess()
-            let scaffold = try FirstAppFixture.object(parsed.stdout)
-            let metadata = try #require(scaffold["metadata"] as? [String: Any])
+            let metadata = try FirstAppFixture.object(parsed.stdout)
             let project = try #require(metadata["project"] as? [String: Any])
             #expect(project["name"] as? String == state.appID)
             #expect(project["version"] as? String == "0.1.0")
@@ -331,7 +327,17 @@ struct `'wendy init'` {
             let build = try #require(metadata["build-system"] as? [String: Any])
             #expect(build["requires"] as? [String] == ["hatchling"])
             #expect(build["build-backend"] as? String == "hatchling.build")
-            let docker = try #require(scaffold["docker"] as? [String: [String]])
+            let contents = try String(
+                contentsOfFile: state.root + "/project/Dockerfile",
+                encoding: .utf8
+            )
+            var docker = [String: [String]]()
+            for line in contents.split(whereSeparator: \.isNewline) {
+                let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+                if fields.count == 2, fields[0].allSatisfy(\.isLetter) {
+                    docker[fields[0].uppercased(), default: []].append(String(fields[1]))
+                }
+            }
             let commands = try #require(docker["CMD"])
             #expect(commands.count == 1)
             for command in commands {
