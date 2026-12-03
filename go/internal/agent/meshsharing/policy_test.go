@@ -127,8 +127,7 @@ func TestSignedGatewayConvergesOnOneDonor(t *testing.T) {
 	lateView.Devices[0].Expires += (5 * time.Minute).Milliseconds()
 	view.Devices = append(view.Devices, lateView.Devices...)
 	view.Routes = append(view.Routes, lateView.Routes...)
-	// The donor with the longer combined lease wins, so every host holding
-	// the same records picks the same gateway.
+	// Equal-cost donors are ordered by their combined lease expiry.
 	if got := SignedGateway(self, view, offers, now); got.Device != late {
 		t.Fatalf("converged selection picked %+v, want the longer-lived donor", got.Device)
 	}
@@ -140,6 +139,14 @@ func TestSignedGatewayConvergesOnOneDonor(t *testing.T) {
 	}
 	if got := SignedGateway(self, view, []meshcatalog.Record{gatewayOffer(donor, now), same}, now); got.Device != donor {
 		t.Fatalf("record order changed the resolved gateway: %+v", got)
+	}
+	view.Routes[0].Metric, view.Routes[1].Metric = 512, 1024
+	if got := SignedGateway(self, view, offers, now); got.Device != donor {
+		t.Fatalf("selected gateway %s, want lower-cost donor %s", got.Device.Principal(), donor.Principal())
+	}
+	view.Routes[0].Unreachable = true
+	if got := SignedGateway(self, view, offers, now); got.Device != late {
+		t.Fatalf("selected gateway %s, want routed fallback %s", got.Device.Principal(), late.Principal())
 	}
 }
 
