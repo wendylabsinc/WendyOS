@@ -1580,6 +1580,11 @@ func main() {
 	}
 	if meshDNS != nil {
 		meshDNS.SetResolver(meshResolver)
+		// A device-<uuid> name pins a new VIP only for this device itself or
+		// one the Cloud roster or the signed directory lists.
+		meshDNS.SetKnownDevices(func(device meshid.Device) bool {
+			return meshDialer.IsSelf(device) || meshResolver.Known(device)
+		})
 		if meshVIPs != nil && meshTenant != (meshid.Tenant{}) {
 			meshDNS.SetMeshIdentity(meshTenant, meshVIPs)
 		}

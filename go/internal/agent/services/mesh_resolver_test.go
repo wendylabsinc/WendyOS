@@ -181,3 +181,40 @@ func TestLegacyResolverKeepsConfirmedLANNamesAtDeadline(t *testing.T) {
 		t.Fatal("the new Cloud TXT field displaced the local legacy name")
 	}
 }
+
+// TestResolverKnownDevices proves a device is known only on authenticated
+// evidence: a Cloud roster entry or a currently admitted signed manifest.
+func TestResolverKnownDevices(t *testing.T) {
+	roster := provisionedRoster(t)
+	r := NewMeshResolver(zaptest.NewLogger(t), roster, func(context.Context) ([]models.LANDevice, error) {
+		t.Fatal("a LAN sighting must not make a device known")
+		return nil, nil
+	})
+	inRoster, inDirectory := mustDevice(t, rosterTenant, rosterDevice), mustDevice(t, rosterTenant, rosterDeviceB)
+	if r.Known(inRoster) || r.Known(inDirectory) {
+		t.Fatal("device known without a roster entry or signed manifest")
+	}
+
+	roster.applyResponse(roster.generation, &cloudpbv2.GetMeshRosterResponse{
+		Entries: []*cloudpbv2.MeshRosterEntry{{Name: "jetson", AssetId: rosterDevice}},
+	})
+	// The manifest carries no name: being known does not depend on one.
+	snapshot := namedMeshSnapshot(t, map[string]string{rosterDeviceB: ""})
+	r.SetMeshSnapshot(func() localmesh.NodeSnapshot { return snapshot })
+	if !r.Known(inRoster) {
+		t.Fatal("Cloud roster device is not known")
+	}
+	if !r.Known(inDirectory) {
+		t.Fatal("signed directory device is not known")
+	}
+	for _, foreign := range []string{rosterDevice, rosterDeviceB} {
+		if r.Known(mustDevice(t, rosterOtherTenant, foreign)) {
+			t.Fatalf("device %s of another tenant is known", foreign)
+		}
+	}
+
+	snapshot.Devices[0].Withdraw = true
+	if r.Known(inDirectory) {
+		t.Fatal("withdrawn manifest still makes its device known")
+	}
+}

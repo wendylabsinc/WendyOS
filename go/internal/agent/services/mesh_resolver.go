@@ -69,8 +69,19 @@ func (r *MeshResolver) Resolve(name string) (meshid.Device, bool) {
 	if lan.ambiguous {
 		return meshid.Device{}, false
 	}
-	result := r.resolveMesh(name, false)
+	result := r.resolveMesh(func(m localmesh.Manifest) bool { return nameMatches(m.Name, name, false) })
 	return result.device, result.found && !result.ambiguous
+}
+
+// Known reports whether the authenticated Cloud roster or a currently admitted
+// signed mesh manifest lists device. Those are the sources that can bind a
+// short name; an unauthenticated LAN sighting never makes a device known.
+func (r *MeshResolver) Known(device meshid.Device) bool {
+	if _, listed := r.roster.LookupDevice(device); listed {
+		return true
+	}
+	result := r.resolveMesh(func(m localmesh.Manifest) bool { return m.Device == device.UUID() })
+	return result.found && result.device == device
 }
 
 // ResolveExact preserves valid device labels, including repeated hyphens. It
@@ -83,7 +94,7 @@ func (r *MeshResolver) ResolveExact(name string) (meshid.Device, bool) {
 	}
 	// Only the signed directory and authenticated roster can bind a short
 	// name. Comparing both also catches conflicting claims during a rename.
-	result := r.resolveMesh(name, true)
+	result := r.resolveMesh(func(m localmesh.Manifest) bool { return nameMatches(m.Name, name, true) })
 	entry, found, ambiguous := r.roster.lookupExact(name)
 	if found {
 		device, valid := entry.Device()
@@ -118,7 +129,9 @@ func nameMatches(raw, name string, exact bool) bool {
 	return valid && label == name
 }
 
-func (r *MeshResolver) resolveMesh(name string, exact bool) nameResolution {
+// resolveMesh collects the devices whose currently admitted signed manifest
+// satisfies match.
+func (r *MeshResolver) resolveMesh(match func(localmesh.Manifest) bool) nameResolution {
 	var result nameResolution
 	own, ok := r.roster.OwnTenant()
 	if !ok {
@@ -139,7 +152,7 @@ func (r *MeshResolver) resolveMesh(name string, exact bool) nameResolution {
 		// Directory snapshots contain verified manifests. The current signed
 		// origin additionally excludes expired, withdrawn or conflicting claims;
 		// operator display names cannot become device DNS entries.
-		if manifest.Owner != nil || manifest.Withdraw || manifest.LeaseRemaining(now) <= 0 || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] || !nameMatches(manifest.Name, name, exact) {
+		if manifest.Owner != nil || manifest.Withdraw || manifest.LeaseRemaining(now) <= 0 || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] || !match(manifest) {
 			continue
 		}
 		device := meshid.NewDevice(own, manifest.Device)

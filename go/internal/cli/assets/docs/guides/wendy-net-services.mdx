@@ -200,11 +200,11 @@ allocation. Existing apps can keep using the two older spellings or the older
 org-qualified friendly aliases.
 
 An unenrolled client gets NXDOMAIN for both short hostname forms. An enrolled
-client can get a virtual address for a well-formed UUID even when no device
-has that UUID. A friendly-name lookup returns NXDOMAIN if neither the signed
-directory nor the Cloud roster knows the name, or if the sources tie it to
-more than one device. Use `device-<uuid>.wendy.internal` to select one device
-explicitly.
+client gets a virtual address for a UUID once the signed directory or the
+Cloud roster lists that device. A friendly-name lookup returns NXDOMAIN if
+neither the signed directory nor the Cloud roster knows the name, or if the
+sources tie it to more than one device. Use `device-<uuid>.wendy.internal` to
+select one device explicitly.
 
 ### Select a device in the CLI
 
@@ -254,7 +254,7 @@ getent ahostsv4 "device-${DEVICE_UUID}.wendy.internal"
 ```
 
 Expect an address in `10.99.0.0/16`. The resolver allocates a virtual
-address for a well-formed UUID even if no device has that UUID. Verify the
+address once the signed directory or Cloud roster lists the device. Verify the
 device in the inventory and connect to the published port to confirm
 reachability. If the lookup returns no address, check client enrollment,
 network mode, and short DNS support in the [WendyOS release notes](https://github.com/wendylabsinc/WendyOS/releases).
