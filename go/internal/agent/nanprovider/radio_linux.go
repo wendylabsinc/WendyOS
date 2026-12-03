@@ -505,7 +505,7 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 					if !coldRecovery.hadRX {
 						return fmt.Errorf("%w: %w", errSoftNANRecovery, errNoRXNANRecovery)
 					}
-					return errSoftNANRecovery
+					return fmt.Errorf("NAN repeatedly connected without an authenticated data path: %w", errSoftNANRecovery)
 				}
 			}
 			if time.Since(lastProbe) >= 5*time.Second {

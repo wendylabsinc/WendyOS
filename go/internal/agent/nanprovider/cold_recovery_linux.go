@@ -10,7 +10,7 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-var errSoftNANRecovery = errors.New("NAN repeatedly connected without an authenticated data path")
+var errSoftNANRecovery = errors.New("NAN private-interface recovery requested")
 var errNoRXNANRecovery = errors.New("NAN NDI transmitted but received no packets")
 
 type ndiTraffic struct {
