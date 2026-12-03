@@ -35,6 +35,7 @@ type AudioLoop interface {
 // Supervisor runs one reconcile goroutine per pairing: dial the source, mount
 // its camera, microphone and generic channels, and pump frames with backoff.
 type Supervisor struct {
+	mountLens     func(string, *sensorlinkpb.VideoFormat) func()
 	generic       GenericSink
 	logger        *zap.Logger
 	lb            Loopback
@@ -72,6 +73,11 @@ func mountGeneric(sink GenericSink, p SensorPairing, descriptors []*sensorlinkpb
 	}
 	accepted, publish, release := sink.Mount(p, descriptors)
 	return accepted, publish, release, nil
+}
+
+// SetCameraLensMount exposes nominal lenses only while their camera is mounted.
+func (s *Supervisor) SetCameraLensMount(mount func(string, *sensorlinkpb.VideoFormat) func()) {
+	s.mountLens = mount
 }
 
 // SetGenericSink must be called before starting pairings.
@@ -420,6 +426,10 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		}
 		path, _ := s.lb.NodePath(id)
 		writers[ch.ChannelId] = s.newWriter(path)
+		if s.mountLens != nil {
+			release := s.mountLens(fmt.Sprintf("sensorlink:%s:%d", p.Key(), ch.ChannelId), ch.GetVideo())
+			defer release()
+		}
 		subs = append(subs, ch.ChannelId)
 		usedInputs[ch.InputId] = true
 	}
