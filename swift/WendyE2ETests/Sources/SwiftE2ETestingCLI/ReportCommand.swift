@@ -206,7 +206,7 @@ private enum ReportTestStatus {
     var statusClass: String {
         switch self {
         case .knownIssue:
-            return "known-issue"
+            return "known"
         case .passed:
             return "pass"
         case .failed, .unexpectedPass:
@@ -277,7 +277,7 @@ private struct ReportTargetOutcomeCounts {
     var primaryStatusClass: String {
         if failed > 0 { return "fail" }
         if flaked > 0 { return "flaked" }
-        if knownIssue > 0 { return "known-issue" }
+        if knownIssue > 0 { return "known" }
         if skipped > 0 { return "skipped" }
         if passed > 0 { return "pass" }
         return "unknown"
@@ -285,7 +285,7 @@ private struct ReportTargetOutcomeCounts {
 
     var filterStatusClasses: [String] {
         var classes: [String] = []
-        if knownIssue > 0 { classes.append("known-issue") }
+        if knownIssue > 0 { classes.append("known") }
         if passed > 0 { classes.append("pass") }
         if flaked > 0 { classes.append("flaked") }
         if failed > 0 { classes.append("fail") }
@@ -340,7 +340,7 @@ private enum ReportTargetOutcome {
     var statusClass: String {
         switch self {
         case .knownIssue:
-            return "known-issue"
+            return "known"
         case .passed:
             return "pass"
         case .flaked:
@@ -737,7 +737,7 @@ private func targetOutcome(for statuses: [ReportTestStatus]) -> ReportTargetOutc
     let skipped = statuses.contains { $0.statusClass == "skipped" }
     let unknown = statuses.contains { $0.statusClass == "unknown" }
 
-    if statuses.contains(where: { $0.statusClass == "known-issue" }) {
+    if statuses.contains(where: { $0.statusClass == "known" }) {
         if failed { return .failed }
         if unknown { return .unknown }
         return .knownIssue
@@ -1696,7 +1696,7 @@ private func outcomePill(_ counts: ReportTargetOutcomeCounts, labeled: Bool) -> 
         ("fail", "failed", counts.failed), ("skipped", "skipped", counts.skipped),
         ("unknown", "unknown", counts.unknown),
     ]
-    if counts.knownIssue > 0 { segments.append(("known-issue", "known issue", counts.knownIssue)) }
+    if counts.knownIssue > 0 { segments.append(("known", "known issue", counts.knownIssue)) }
     let description = segments.map { "\($0.2) \($0.1)" }.joined(separator: ", ")
     let badges = segments.map { style, label, count in
         let caption = labeled ? "<span>\(label)</span>" : ""
@@ -1788,7 +1788,7 @@ private func renderNativeIssues(run: URL) throws -> (html: String, known: Int, u
 
 private func renderTargetOutcomeBadges(_ counts: ReportTargetOutcomeCounts) -> String {
     let buckets: [(className: String, label: String, count: Int)] = [
-        ("known-issue", "Known issue", counts.knownIssue),
+        ("known", "Known issue", counts.knownIssue),
         ("pass", "Passed", counts.passed),
         ("flaked", "Flaked", counts.flaked),
         ("fail", "Failed", counts.failed),

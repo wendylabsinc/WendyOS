@@ -503,7 +503,7 @@
       vertical-align: 1px;
     }
 
-    .badge.known-issue { color: var(--text); border-style: dashed; }
+    .badge.known { color: var(--text); border-style: dashed; }
 
     .badge.pass {
       color: var(--green);
@@ -1385,7 +1385,7 @@
 
     The filter bar expects every test details row to have data-test-status set
     to its primary status, and data-test-statuses set to all matching statuses:
-    pass, flaked, skipped, fail, or unknown. Rows with generated AI reports that
+    known, pass, flaked, skipped, fail, or unknown. Rows with generated AI reports that
     need human review should set data-has-ai-review to true and render the inline
     TEST_AI_FILTER_ANALYSIS block. Activating the AI filter reveals that inline
     Markdown report verbatim under each matching test line. The search field filters
@@ -1426,7 +1426,7 @@
         <span class="filter-label" id="outcome-label">Filter by outcome:</span>
         <div class="filter-options" title="Command-click or Ctrl-click to select multiple filters">
           <button class="filter-button" type="button" data-filter="all" aria-pressed="true">All</button>
-          <button class="filter-button" type="button" data-filter="known-issue" aria-pressed="false">Known issue</button>
+          <button class="filter-button" type="button" data-filter="known" aria-pressed="false">Known</button>
           <button class="filter-button" type="button" data-filter="pass" aria-pressed="false">Passed</button>
           <button class="filter-button" type="button" data-filter="flaked" aria-pressed="false">Flaked</button>
           <button class="filter-button" type="button" data-filter="fail" aria-pressed="false">Failed</button>
