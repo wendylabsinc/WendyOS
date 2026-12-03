@@ -61,6 +61,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/registry"
 	"github.com/wendylabsinc/wendy/go/internal/agent/robotarm"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
@@ -698,7 +699,19 @@ func main() {
 	videoSvc.SetSensorFrameFeed(sensorFrames)
 	sensorSup := mcusource.NewSupervisor(logger, videoSvc.Loopback(), sensorTransportFor, sensorFrames.WrapWriters(ros2camera.NewFrameWriter), audioLoop)
 	genericSensorFeed := services.NewGenericSensorFeed(logger, filepath.Join(supervisor.RemoteSeenDir, "sensor-channel-ids"))
-	sensorSup.SetGenericSink(genericSensorFeed)
+	// A generic sensor channel (a temperature, an IMU) has no device to appear
+	// as. Apps read it from the sensor-read socket, and it is also published
+	// as a ROS 2 topic inside the running ROS 2 apps.
+	genericSensorSinks := []mcusource.GenericSink{genericSensorFeed}
+	if rosGraphs := videoSvc.ROS2Graphs(); rosGraphs != nil {
+		sensorBridge := ros2sensor.New(logger, discoveryPool, rosGraphs)
+		go sensorBridge.Run(ctx)
+		genericSensorSinks = append(genericSensorSinks, sensorBridge)
+		// A campaign records the bridge's topics from the bridge itself, so
+		// a sensor is recordable with no ROS 2 app running.
+		dataSvc.SetSensorBridge(sensorBridge)
+	}
+	sensorSup.SetGenericSink(mcusource.GenericSinks(genericSensorSinks...))
 	videoSvc.SetSensorCameraIdentities(sensorSup.CameraIdentities)
 	resolveSensorSource := mcusource.NewSourceResolver(meshCatalog.SensorSources)
 	sensorSup.SetSourceResolver(resolveSensorSource)
@@ -911,6 +924,18 @@ func main() {
 							return nil, net.ErrClosed
 						}
 						return listener.Dial(ctx)
+					},
+					// A multiplexed forward admits the operators the
+					// management TLS admits, with the device's current identity.
+					ForwardTLS: func() (*tls.Config, error) {
+						certPEM, chainPEM, keyData := provisioningSvc.ProvisioningCerts()
+						defer clear(keyData)
+						cfg, err := mtls.NewOperatorTLSConfig(certPEM, chainPEM, string(keyData), logger, certNotBeforeFloor(certPEM), orgMode)
+						if err != nil {
+							return nil, err
+						}
+						cfg.NextProtos = []string{"h2"}
+						return cfg, nil
 					}}
 				client.Run(ctx)
 				return
@@ -1966,8 +1991,8 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Renew the device certificate before it expires, with a fresh ML-DSA-65
-	// key. The renewed identity loads through the restart an update uses,
+	// Renew the device certificate before it expires, for the key the device
+	// already holds. The renewed identity loads through the restart an update uses,
 	// which stops Wendy Net before the agent exits.
 	// ponytail: restart per renewal (once per lifetime/3); swap in place if
 	// restarts start to hurt.
@@ -2099,15 +2124,19 @@ func main() {
 	// and gating on it would silently leave every sealed episode unuploaded
 	// until the quota evicted it.
 	dataTransferWorker := services.NewDataTransferWorker(logger, dataManager, provisioningSvc)
-	// WENDY_DATA_INGEST_URL names the DataIngestService endpoint episode uploads
-	// dial (ingest.data.wendy.sh in dev). There is no fallback: the enrolled
-	// cloud host does not serve DataIngestService. Unset disables uploads, the
-	// worker says so once, and sealed episodes stay queued on the device.
-	// Identity is the enrolled device certificate presented in the TLS
-	// handshake; no request header carries it.
+	// By default a device uploads NOTHING: an episode leaves the device only
+	// when its campaign names a destination (upload.destination), so data is not
+	// sent to the cloud without intent. A campaign opts in to Wendy Cloud with
+	// the alias `upload.destination: wendy`, or names a host for a staging or
+	// self-hosted platform. WENDY_DATA_INGEST_URL sets a device-wide DEFAULT
+	// destination for dev and test (a host or the `wendy` alias) that applies to
+	// campaigns that name none; a campaign destination still wins per episode.
+	// There is no fallback to the enrolled cloud host: it does not serve
+	// DataIngestService. Identity is the enrolled device certificate presented in
+	// the TLS handshake; no request header carries it.
 	if v := os.Getenv("WENDY_DATA_INGEST_URL"); v != "" {
 		dataTransferWorker.SetIngestEndpoint(v)
-		logger.Info("data transfer worker: ingest endpoint", zap.String("url", v))
+		logger.Info("data transfer worker: device-wide default upload destination set", zap.String("url", v))
 	}
 	wg.Add(1)
 	go func() {

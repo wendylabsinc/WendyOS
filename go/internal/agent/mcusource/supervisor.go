@@ -58,6 +58,22 @@ type GenericSink interface {
 	Mount(SensorPairing, []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func())
 }
 
+// ClockedGenericSink is a GenericSink that can place a source's samples by
+// the pings the source answered. MountClocked also returns the function that
+// takes those; the supervisor hands it to a transport that pings.
+type ClockedGenericSink interface {
+	GenericSink
+	MountClocked(SensorPairing, []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func(), func(sensorlink.ClockBracket))
+}
+
+func mountGeneric(sink GenericSink, p SensorPairing, descriptors []*sensorlinkpb.SensorDescriptor) ([]uint32, func(*sensorlink.SensorFrame) bool, func(), func(sensorlink.ClockBracket)) {
+	if clocked, ok := sink.(ClockedGenericSink); ok {
+		return clocked.MountClocked(p, descriptors)
+	}
+	accepted, publish, release := sink.Mount(p, descriptors)
+	return accepted, publish, release, nil
+}
+
 // SetGenericSink must be called before starting pairings.
 func (s *Supervisor) SetGenericSink(sink GenericSink) { s.generic = sink }
 
@@ -441,7 +457,11 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	if len(selectedGeneric) > 0 {
 		var accepted []uint32
 		var release func()
-		accepted, publishGeneric, release = genericSink.Mount(p, selectedGeneric)
+		var bracketed func(sensorlink.ClockBracket)
+		accepted, publishGeneric, release, bracketed = mountGeneric(genericSink, p, selectedGeneric)
+		if pinging, ok := tr.(clockTransport); ok && bracketed != nil {
+			pinging.setClockBrackets(bracketed)
+		}
 		subs = append(subs, accepted...)
 		defer release()
 		genericSamples = make(map[uint32]uint32, len(accepted))
