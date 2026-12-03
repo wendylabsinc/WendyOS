@@ -16,6 +16,10 @@ actor AuthoringDirectory {
     private var root: URL?
     private var identity: [UInt64] = []
 
+    static func config(in root: String) -> URL {
+        URL(fileURLWithPath: root).appendingPathComponent("authoring-config")
+    }
+
     func state() throws -> (root: String, appID: String) {
         guard let root else { throw AppTerminalError("Missing authoring project") }
         return (root.path, root.lastPathComponent)
@@ -27,10 +31,14 @@ actor AuthoringDirectory {
                 work == home + "/work", ["init", "services"].contains(kind)
             else { throw AppTerminalError("Expected scenario-owned HOME/work") }
             for (path, dir) in [
-                (home, true), (home + "/.wendy", true), (home + "/.wendy/config.json", false),
+                (home, true), (work, true), (home + "/.wendy", true),
+                (home + "/.wendy/config.json", false),
             ] {
                 var info = stat()
-                if lstat(path, &info) == -1 && errno == ENOENT && path != home { continue }
+                if lstat(path, &info) != 0 {
+                    if errno == ENOENT && path != home && path != work { continue }
+                    throw AppTerminalError("Cannot inspect authoring directory or config")
+                }
                 guard info.st_uid == getuid(), info.st_mode & 0o022 == 0,
                     info.st_mode & S_IFMT == (dir ? S_IFDIR : S_IFREG), dir || info.st_nlink == 1
                 else { throw AppTerminalError("Unsafe authoring config path") }
@@ -43,6 +51,7 @@ actor AuthoringDirectory {
             }
             self.root = url
             self.identity = try Self.directoryIdentity(url)
+            try Self.createConfig(Self.config(in: url.path))
             let project = url.appendingPathComponent("project")
             if kind == "init" {
                 try FileManager.default.createDirectory(

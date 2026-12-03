@@ -37,18 +37,25 @@ enum ProjectAuthoringFixture {
         _ cli: WendyE2ESession,
         root: String,
         name: String,
+        configDirectory: URL? = nil,
         workingDirectory: String? = nil,
         launcher: [String] = [],
         arguments: [String],
         steps: [Step]
     ) async throws -> String {
         #if os(macOS) || os(Linux)
-            let config = URL(fileURLWithPath: root).appendingPathComponent(
-                "config-" + UUID().uuidString
-            )
-            try AuthoringDirectory.createConfig(config)
+            let config =
+                configDirectory
+                ?? URL(fileURLWithPath: root).appendingPathComponent(
+                    "config-" + UUID().uuidString
+                )
+            if configDirectory == nil { try AuthoringDirectory.createConfig(config) }
             defer {
-                do { try FileManager.default.removeItem(at: config) } catch { Issue.record(error) }
+                if configDirectory == nil {
+                    do { try FileManager.default.removeItem(at: config) } catch {
+                        Issue.record(error)
+                    }
+                }
             }
             let argv = [
                 "-u", "CI", "NO_COLOR=1", "COLORFGBG=15;0", "WENDY_ANALYTICS=false",
@@ -137,12 +144,14 @@ enum ProjectAuthoringFixture {
         expected: [String: Any]
     ) async throws {
         let path = root + "/project/wendy.json"
+        let config = AuthoringDirectory.config(in: root)
         let show = try await FirstAppFixture.run(
             cli,
-            ["project", "show", "--file", path, "--json"]
+            ["project", "show", "--file", path, "--json"],
+            configDirectory: config
         )
         let summary = try FirstAppFixture.object(show.stdout)
         #expect(summary["manifest"] as? NSDictionary == expected as NSDictionary)
-        try await FirstAppFixture.validate(cli, path: path)
+        try await FirstAppFixture.validate(cli, path: path, configDirectory: config)
     }
 }

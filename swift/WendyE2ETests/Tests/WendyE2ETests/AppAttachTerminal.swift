@@ -51,6 +51,46 @@
             return TaskIdentity(pid: pid, startTicks: birth, processes: processes)
         }
 
+        static func readSize(
+            _ process: WendyE2ELiveProcess,
+            screen: inout WendyE2ETerminalScreen,
+            tag: String,
+            deadline: ContinuousClock.Instant
+        ) async throws -> String {
+            // The screen pads the active row with blanks. Wait for the remote newline so
+            // "22 3" or even "22 360" cannot be mistaken for the final dimensions.
+            var pending: [UInt8] = []
+            let prefix = Array((tag + " ").utf8)
+            while let chunk = try await process.readStdout(deadline: deadline) {
+                for reply in try screen.feed(chunk) {
+                    try await process.write(reply, deadline: deadline)
+                }
+                for byte in chunk {
+                    if byte != 10 {
+                        pending.append(byte)
+                        continue
+                    }
+                    while pending.last == 13 { pending.removeLast() }
+                    if pending.starts(with: prefix) {
+                        let row = String(decoding: pending, as: UTF8.self)
+                        guard
+                            screen.display.contains(where: {
+                                $0.replacingOccurrences(
+                                    of: #" +$"#,
+                                    with: "",
+                                    options: .regularExpression
+                                ) == row
+                            })
+                        else { throw AppTerminalError("Remote size row is not visible") }
+                        return row
+                    }
+                    pending.removeAll(keepingCapacity: true)
+                }
+            }
+            throw AppTerminalError("Attach exited before a complete remote size line")
+
+        }
+
         static func inspect(_ cli: WendyE2ESession, app: HTTPAppFixture) async throws {
             let task = app.app + "_web"
             let initial = try await identity(cli, task: task)
@@ -121,8 +161,10 @@
                     while ContinuousClock.now < end {
                         let tag = "winsize-" + UUID().uuidString.prefix(12)
                         try await send("printf '\\n\(tag) '; stty size")
-                        let observed = try await line(
-                            where: { $0.hasPrefix(tag + " ") },
+                        let observed = try await readSize(
+                            process,
+                            screen: &screen,
+                            tag: tag,
                             deadline: end
                         )
                         if observed == tag + " " + expected { return }

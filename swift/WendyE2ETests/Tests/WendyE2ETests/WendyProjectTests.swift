@@ -29,6 +29,7 @@ struct `'wendy project'` {
                     cli,
                     root: state.root,
                     name: ending,
+                    configDirectory: AuthoringDirectory.config(in: state.root),
                     arguments: ["project"],
                     steps: ProjectAuthoringFixture.storageSteps(
                         namespace: namespace,
@@ -48,6 +49,7 @@ struct `'wendy project'` {
                 cli,
                 root: state.root,
                 name: "save",
+                configDirectory: AuthoringDirectory.config(in: state.root),
                 arguments: ["project"],
                 steps: ProjectAuthoringFixture.storageSteps(namespace: namespace, ending: "save")
             )

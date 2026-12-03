@@ -24,16 +24,184 @@
                 do { try FileManager.default.removeItem(at: home) } catch { Issue.record(error) }
             }
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
+            var environment = ["HOME": home.path]
+            if let binaryDirectory = WendyE2EEnvironment.cliBinDirectory {
+                environment["PATH"] = binaryDirectory + ":$PATH"
+            }
             let cli = try await WendyE2ESession.begin(
                 for: .cli,
                 workingDirectory: work.path,
-                env: ["HOME": home.path]
+                env: environment
             )
             do { try await body(home, cli) } catch {
                 try await cli.end()
                 throw error
             }
             try await cli.end()
+        }
+
+        @Test func `authoring rejects a redirected work directory before staging any project`()
+            async throws
+        {
+            try await isolated { home, cli in
+                let outside = FileManager.default.temporaryDirectory.appendingPathComponent(
+                    "outside-authoring-" + UUID().uuidString
+                )
+                try FileManager.default.createDirectory(
+                    at: outside,
+                    withIntermediateDirectories: false
+                )
+                defer {
+                    do { try FileManager.default.removeItem(at: outside) } catch {
+                        Issue.record(error)
+                    }
+                }
+                let work = home.appendingPathComponent("work")
+                try FileManager.default.removeItem(at: work)
+                try FileManager.default.createSymbolicLink(at: work, withDestinationURL: outside)
+                let directory = AuthoringDirectory()
+                await #expect(throws: AppTerminalError.self) {
+                    try await directory.prepare(cli, kind: "services")
+                }
+                #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+                try await directory.remove()
+            }
+        }
+
+        @Test
+        func
+            `attach requires valid UTF8 on each stream and accepts a literal replacement character`()
+            async throws
+        {
+            try await isolated { _, cli in
+                for (command, stream, code) in [
+                    (#"printf '\377'"#, "stdout", 0), (#"printf '\377' >&2"#, "stderr", 0),
+                    (#"printf '\377' >&2; exit 7"#, "stderr", 7),
+                ] {
+                    do {
+                        _ = try await cli.run(
+                            executable: "/bin/sh",
+                            arguments: ["-c", command],
+                            timeoutSeconds: 2,
+                            requireUTF8: true
+                        )
+                        Issue.record("Expected invalid UTF-8 in \(stream)")
+                    } catch WendyOwnedProcessError.invalidUTF8(
+                        let actual,
+                        let exit,
+                        let signal,
+                        let timedOut
+                    ) {
+                        #expect(actual == stream && exit == code && signal == 0 && !timedOut)
+                    }
+                }
+                let result = try await cli.run(
+                    executable: "/bin/sh",
+                    arguments: ["-c", "printf '�'; printf '�' >&2; exit 7"],
+                    timeoutSeconds: 2,
+                    requireUTF8: true
+                )
+                #expect(result.stdout == "�" && result.stderr == "�")
+                #expect(result.status.exitCode == 7 && !result.timedOut)
+            }
+        }
+
+        @Test func `remote size waits for the newline after a split dimension`() async throws {
+            try await isolated { _, cli in
+                for (tail, expected) in [(" 360", "22 360"), ("0", "22 3600")] {
+                    let prefix = tail == "0" ? "22 360" : "22"
+                    try await cli.withProcess(
+                        executable: "/bin/sh",
+                        arguments: [
+                            "-c",
+                            #"printf 'stale 22 360\nprobe %s' "$1"; sleep 0.12; printf '%s\n' "$2""#,
+                            "size", prefix, tail,
+                        ],
+                        mode: .pty(rows: 22, columns: 360)
+                    ) { child in
+                        var screen = try WendyE2ETerminalScreen(rows: 22, columns: 360)
+                        let row = try await AppAttachTerminal.readSize(
+                            child,
+                            screen: &screen,
+                            tag: "probe",
+                            deadline: .now.advanced(by: .seconds(2))
+                        )
+                        #expect(row == "probe " + expected)
+                        try #require(
+                            try await child.wait(deadline: .now.advanced(by: .seconds(2))).isSuccess
+                        )
+                    }
+                }
+            }
+        }
+
+        @Test func `remote size rejects stale rows and incomplete zero exit`() async throws {
+            try await isolated { _, cli in
+                try await cli.withProcess(
+                    executable: "/bin/sh",
+                    arguments: ["-c", #"printf 'older 37 117\nprobe 22 360'"#],
+                    mode: .pty(rows: 22, columns: 360)
+                ) { child in
+                    var screen = try WendyE2ETerminalScreen(rows: 22, columns: 360)
+                    _ = try screen.feed(Array("probe 22 360\r\n".utf8))
+                    do {
+                        _ = try await AppAttachTerminal.readSize(
+                            child,
+                            screen: &screen,
+                            tag: "probe",
+                            deadline: .now.advanced(by: .seconds(2))
+                        )
+                        Issue.record("Accepted a previous row or an unterminated probe")
+                    } catch is AppTerminalError {}
+                    try #require(
+                        try await child.wait(deadline: .now.advanced(by: .seconds(2))).isSuccess
+                    )
+                }
+            }
+        }
+
+        @Test(
+            .enabled(
+                if: ProcessInfo.processInfo.environment["WENDY_E2E_CLI_BIN_DIR"] != nil
+                    && ProjectAuthoringFixture.supported
+            )
+        )
+        func `fresh project commands preserve existing non JSON config after interactive success`()
+            async throws
+        {
+            try await isolated { home, cli in
+                let original = home.appendingPathComponent(".wendy")
+                try AuthoringDirectory.createConfig(original)
+                let file = original.appendingPathComponent("config.json")
+                let bytes = Data("private existing config which is not JSON".utf8)
+                try bytes.write(to: file)
+                let directory = AuthoringDirectory()
+                try await directory.prepare(cli, kind: "services")
+                let root = try await directory.state().root
+                let before = try await ProjectAuthoringFixture.observe(cli, root: root)
+                let manifest = try #require(before["manifest"] as? [String: Any])
+                _ = try await ProjectAuthoringFixture.terminal(
+                    cli,
+                    root: root,
+                    name: "discard",
+                    configDirectory: AuthoringDirectory.config(in: root),
+                    arguments: ["project"],
+                    steps: [
+                        .init("Edit project (app defaults)", send: "Discard changes and exit\r")
+                    ]
+                )
+                try await ProjectAuthoringFixture.inspectInFreshProcesses(
+                    cli,
+                    root: root,
+                    expected: manifest
+                )
+                try await directory.remove()
+                #expect(try Data(contentsOf: file) == bytes)
+                #expect(
+                    try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions]
+                        as? Int == 0o600
+                )
+            }
         }
 
         @Test func `authoring uses a private config and preserves prior bytes and permissions`()
@@ -56,6 +224,7 @@
                     cli,
                     root: root,
                     name: "private-config",
+                    configDirectory: AuthoringDirectory.config(in: root),
                     launcher: [
                         "/bin/sh", "-c",
                         #"test "$WENDY_CONFIG_DIR" != "$HOME/.wendy" && cat "$WENDY_CONFIG_DIR/config.json""#,
@@ -64,9 +233,12 @@
                     steps: [.init("completionPromptDismissed")]
                 )
                 #expect(!transcript.contains("private existing bytes"))
-                #expect(try FileManager.default.contentsOfDirectory(atPath: root) == ["project"])
-                let retained = home.appendingPathComponent("config-control")
-                try AuthoringDirectory.createConfig(retained)
+                #expect(
+                    try Set(FileManager.default.contentsOfDirectory(atPath: root)) == [
+                        "project", "authoring-config",
+                    ]
+                )
+                let retained = AuthoringDirectory.config(in: root)
                 for (path, mode) in [
                     (retained.path, 0o700), (retained.path + "/config.json", 0o600),
                 ] {

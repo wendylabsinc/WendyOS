@@ -270,6 +270,7 @@ struct `'wendy init'` {
                 cli,
                 root: state.root,
                 name: "init",
+                configDirectory: AuthoringDirectory.config(in: state.root),
                 arguments: [
                     "init", "--here", "--app-id", state.appID, "--target", "wendyos", "--assistant",
                     "skip", "--git-init", "no",

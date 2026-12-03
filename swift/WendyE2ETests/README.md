@@ -114,7 +114,8 @@ The authoring specs drive the CLI through the session's 44-by-140 PTY. Each prom
 must appear in fresh output within eight seconds. The session records the transcript,
 bounds the child at forty seconds, and reaps its process group on success, failure
 and cancellation. The terminal screen supplies replies to color and cursor queries.
-Each command uses a private config directory (0700) and file (0600). The fixture
+The wizard, editor and fresh project commands share one private scenario config
+directory (0700) and file (0600). The fixture
 checks the existing sandbox config for unsafe ownership, links and shared write access
 and leaves its contents and permissions intact. The saved manifest must be an owned
 single-link regular file. The observer compares the complete tree and exact file bytes.

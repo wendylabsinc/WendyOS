@@ -115,7 +115,8 @@ struct `'wendy device attach'` {
                 "WENDY_RUN_NO_CLOUD_FALLBACK=1", "wendy", "--json", "--device", app.device,
                 "device", "attach", app.app, "--", "python3", "-c", python,
             ],
-            timeoutSeconds: 30
+            timeoutSeconds: 30,
+            requireUTF8: true
         )
         try #require(!result.timedOut)
         return AttachResult(

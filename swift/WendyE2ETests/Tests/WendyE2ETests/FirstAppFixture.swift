@@ -35,7 +35,8 @@ enum FirstAppFixture {
     static func run(
         _ cli: WendyE2ESession,
         _ arguments: [String],
-        succeeds: Bool = true
+        succeeds: Bool = true,
+        configDirectory: URL? = nil
     ) async throws -> WendyE2EShellResult {
         let home = try #require(cli.env["HOME"], "Requires per-test sandbox HOME")
         try #require(cli.workingDirectory?.hasPrefix(home) == true)
@@ -43,14 +44,16 @@ enum FirstAppFixture {
         if cli.machine.isLocal && cli.machine.os != .windows {
             // The owned runner provides closed stdin and separately captured stdout and stderr.
             let command =
-                #"exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" GOCOVERDIR="${GOCOVERDIR-}" TMPDIR="${TMPDIR:-/tmp}" WENDY_CONFIG_DIR="$HOME/.wendy" WENDY_ANALYTICS=false WENDY_NO_UPDATE_CHECK=1 WENDY_SECRET_STORE=file CI=1 NO_COLOR=1 wendy "$@""#
+                #"config=$1; shift; exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" GOCOVERDIR="${GOCOVERDIR-}" TMPDIR="${TMPDIR:-/tmp}" WENDY_CONFIG_DIR="$config" WENDY_ANALYTICS=false WENDY_NO_UPDATE_CHECK=1 WENDY_SECRET_STORE=file CI=1 NO_COLOR=1 wendy "$@""#
             result = try await cli.run(
                 executable: "/bin/sh",
-                arguments: ["-c", command, "first-app"] + arguments,
+                arguments: ["-c", command, "first-app", configDirectory?.path ?? home + "/.wendy"]
+                    + arguments,
                 timeoutSeconds: 15
             )
             try #require(!result.timedOut && result.status.exitCode != nil)
         } else {
+            try #require(configDirectory == nil, "Authoring config is local to the POSIX CLI")
             // An absent answer must fail rather than read the agent's terminal.
             // A timeout is always an assertion failure, including in negative specs.
             let script = """
@@ -123,8 +126,16 @@ enum FirstAppFixture {
         return result.stdout
     }
 
-    static func validate(_ cli: WendyE2ESession, path: String = "wendy.json") async throws {
-        let result = try await run(cli, ["project", "validate", path, "--json"])
+    static func validate(
+        _ cli: WendyE2ESession,
+        path: String = "wendy.json",
+        configDirectory: URL? = nil
+    ) async throws {
+        let result = try await run(
+            cli,
+            ["project", "validate", path, "--json"],
+            configDirectory: configDirectory
+        )
         let summary = try object(result.stdout)
         try result.requireSuccess()
         try #require(summary["valid"] as? Bool == true && summary["error"] == nil)
