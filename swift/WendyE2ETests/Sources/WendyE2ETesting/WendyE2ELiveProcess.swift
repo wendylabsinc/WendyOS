@@ -212,6 +212,24 @@ import Subprocess
             }
         }
 
+        /// Changes this PTY's actual geometry. The kernel delivers SIGWINCH to
+        /// its foreground process group; callers observe the resulting repaint.
+        public func resize(rows: UInt16, columns: UInt16) throws {
+            guard isPTY else { throw WendyE2ELiveProcessError.notPTY }
+            guard rows > 0, columns > 0 else {
+                throw WendyE2ELiveProcessError.invalidConfiguration
+            }
+            try pump()
+            try checkFailure()
+            guard exitReceipt == nil, let output else {
+                throw WendyE2ELiveProcessError.alreadyExited
+            }
+            let error = wendy_live_resize(output.fileDescriptor, rows, columns)
+            guard error == 0 else {
+                throw WendyE2ELiveProcessError.systemCall(operation: "resize", code: error)
+            }
+        }
+
         /// Returns actual slave state, including the final state retained after reap.
         public func terminalAttributes() throws -> WendyE2ETerminalAttributes {
             guard isPTY else { throw WendyE2ELiveProcessError.notPTY }
