@@ -232,6 +232,12 @@ func (c *WendyLiteClient) ConnectToSerial(device string) error {
 
 // ConnectToSerialContext allows cancellation of the serial WendyCom handshake.
 func (c *WendyLiteClient) ConnectToSerialContext(ctx context.Context, device string) error {
+	return c.connectToSerial(ctx, device, func(device string) (io.ReadWriteCloser, error) {
+		return serial.Open(device, &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+	})
+}
+
+func (c *WendyLiteClient) connectToSerial(ctx context.Context, device string, open func(string) (io.ReadWriteCloser, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -239,18 +245,12 @@ func (c *WendyLiteClient) ConnectToSerialContext(ctx context.Context, device str
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrSerialPortUnavailable, err)
 	}
-	mode := &serial.Mode{
-		BaudRate: 115200,
-		DataBits: 8,
-		Parity:   serial.NoParity,
-		StopBits: serial.OneStopBit,
-	}
-	port, err := serial.Open(device, mode)
+	port, err := open(device)
 	if err != nil {
 		lock.Release()
 		return fmt.Errorf("%w: open serial: %w", ErrSerialPortUnavailable, err)
 	}
-	link := newSerialLink(port)
+	link := newSerialLinkConn(port)
 	c.link = link
 	c.serialLock = lock
 	if err := c.handshakeSerialContext(ctx, link); err != nil {
@@ -1182,13 +1182,17 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 		return fmt.Errorf("handshake id: %w", err)
 	}
 	id := binary.BigEndian.Uint32(b[:])
+	minor := uint32(versionMinor)
+	if link, ok := c.link.(*directLink); ok && link.isSerial {
+		minor = 1 // Category 1 mesh streams are local to the serial transport.
+	}
 	reply, err := c.roundTrip(&wendypb.WendyComMessage{
 		Msg: &wendypb.WendyComMessage_Handshake{
 			Handshake: &wendypb.WendyComHandshake{
 				HandshakeId: id,
 				Version: &wendypb.WendyComProtocolVersion{
 					Major: versionMajor,
-					Minor: versionMinor,
+					Minor: minor,
 				},
 			},
 		},
