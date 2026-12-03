@@ -42,6 +42,8 @@ public struct WendyE2EShellStatus: Sendable, CustomStringConvertible {
 public struct WendyE2EShellResult: Sendable {
     /// Distinguishes a harness deadline from a program that returned 124 itself.
     public internal(set) var timedOut = false
+    /// Original-group observation before cleanup; nil is not a clean-exit claim.
+    public internal(set) var descendantCleanupRequired: Bool? = nil
     public let machine: WendyE2EMachine
     public let command: String
     public let processID: String?

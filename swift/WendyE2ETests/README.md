@@ -110,26 +110,16 @@ The init flow supplies the target explicitly and chooses the remaining options t
 the real wizard; it uses the manual scaffold without fetching a template catalog.
 Neither spec requires auth, a device, or a running Agent.
 
-The session's capture-only PTY method has no interactive input callback.
-`.github/ci-tests/project-authoring/pty_driver.py` supplies prompt-driven input
-with a 44-by-140 terminal, eight-second prompt bounds, and a forty-second child
-deadline. It retains the scenario environment (including coverage), records the
-actual exit, and terminates/reaps its own child on failure or cancellation.
-It answers the CLI's background-color/cursor queries as they arrive. Completion
-requires the actual exit and generated files, without a final output-banner wait.
-Cleanup terminates the owned process group on every path, escalates to KILL within
-two seconds, and requires both leader reaping and group disappearance. Scenario
-teardown verifies those receipts and removes its unique project tree. Prior sandbox
-config bytes stay in a private backup; recorded state contains only mode/hash metadata.
-Before fixture writes, setup rejects redirected, multiply linked, foreign-owned,
-or shared-writable config paths. Saved manifests must remain regular owned files;
-only their content digest is exempted from the full type/owner/link/mode comparison.
-Manifest observation checks the opened file's type, owner and single link before
-reading any bytes. A rejected path stops the scenario before fresh CLI inspection.
-New fixture config directories/files use 0700/0600, including with a 0002 umask;
-accepted pre-existing config modes are preserved.
-Its process controls run independently of product behavior with
-`python3 ../.github/ci-tests/project-authoring/pty_driver_test.py` from `swift/`.
+The authoring specs drive the CLI through the session's 44-by-140 PTY. Each prompt
+must appear in fresh output within eight seconds. The session records the transcript,
+bounds the child at forty seconds, and reaps its process group on success, failure
+and cancellation. The terminal screen supplies replies to color and cursor queries.
+The wizard, editor and fresh project commands share one private scenario config
+directory (0700) and file (0600). The fixture
+checks the existing sandbox config for unsafe ownership, links and shared write access
+and leaves its contents and permissions intact. The saved manifest must be an owned
+single-link regular file. The observer compares the complete tree and exact file bytes.
+Run the fixture controls with `swift test --package-path swift/WendyE2ETests --filter ProjectAuthoringControlTests`.
 
 The first-app Python scaffold checks (default parsed build settings and optional
 installation) require Python 3.11+ on the CLI machine. They check this prerequisite
@@ -801,14 +791,14 @@ gRPC receiver port. Scenario hooks import and remove the private image.
 Each app serves real digest requests while a CLI observer verifies its logs,
 server spans and cumulative metrics. Both observers exit before app cleanup.
 
-For the local device dashboard journey, also set `WENDY_E2E_DASHBOARD_PYTHON`
-to the absolute Python executable in a guest virtual environment with
-`pyte==0.8.2` and `wcwidth==0.2.13`. Select the local dashboard suite's
-`shows a live device dashboard` case. It uses a real PTY, a single-container
-HTTP app for the Agent's CPU and memory sampler, and a second prebuilt HTTP
-app. Both CLI processes inherit the scenario's normal coverage environment.
+For the local dashboard, also set `WENDY_E2E_DASHBOARD=true` and select
+`shows a live device dashboard`. The Swift scenario drives a real terminal and
+checks the selected app and its peer through HTTP and private containerd tasks.
+It also accepts the existing dashboard Python opt-in for older launchers.
 
-The same Python and managed HTTP opt-ins enable `diagnoses and restarts a service group in interactive top`.
+For `diagnoses and restarts a service group in interactive top`, set
+`WENDY_E2E_DASHBOARD_PYTHON` to the guest Python executable with
+`pyte==0.8.2` and `wcwidth==0.2.13`, alongside the managed HTTP opt-in.
 It uses the prebuilt two-service project and a peer. The PTY transcript records
 the host refresh, selected ports and logs, and the service-row stop and restart.
 
