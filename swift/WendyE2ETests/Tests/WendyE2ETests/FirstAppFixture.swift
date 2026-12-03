@@ -35,30 +35,46 @@ enum FirstAppFixture {
     static func run(
         _ cli: WendyE2ESession,
         _ arguments: [String],
-        succeeds: Bool = true
+        succeeds: Bool = true,
+        configDirectory: URL? = nil
     ) async throws -> WendyE2EShellResult {
         let home = try #require(cli.env["HOME"], "Requires per-test sandbox HOME")
         try #require(cli.workingDirectory?.hasPrefix(home) == true)
-        // An absent answer must fail rather than read the agent's terminal.
-        // A timeout is always an assertion failure, including in negative specs.
-        let script = """
-            import os, shutil, subprocess, sys
-            keep = ['HOME', 'PATH', 'GOCOVERDIR', 'TMPDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot']
-            env = {k: os.environ[k] for k in keep if k in os.environ}
-            env.update(WENDY_CONFIG_DIR=os.path.join(env['HOME'], '.wendy'), WENDY_ANALYTICS='false',
-                       WENDY_NO_UPDATE_CHECK='1', WENDY_SECRET_STORE='file', CI='1', NO_COLOR='1')
-            try:
-                result = subprocess.run([shutil.which('wendy')] + sys.argv[1:], env=env,
-                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-            except subprocess.TimeoutExpired:
-                sys.stderr.write('FIRST_APP_COMMAND_TIMED_OUT')
-                sys.exit(124)
-            sys.stdout.buffer.write(result.stdout)
-            sys.stderr.buffer.write(result.stderr)
-            sys.exit(result.returncode)
-            """
-        let result = try await python(cli, script, arguments: arguments)
-        #expect(!result.stderr.contains("FIRST_APP_COMMAND_TIMED_OUT"))
+        let result: WendyE2EShellResult
+        if cli.machine.isLocal && cli.machine.os != .windows {
+            // The owned runner provides closed stdin and separately captured stdout and stderr.
+            let command =
+                #"config=$1; shift; exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" GOCOVERDIR="${GOCOVERDIR-}" TMPDIR="${TMPDIR:-/tmp}" WENDY_CONFIG_DIR="$config" WENDY_ANALYTICS=false WENDY_NO_UPDATE_CHECK=1 WENDY_SECRET_STORE=file CI=1 NO_COLOR=1 wendy "$@""#
+            result = try await cli.run(
+                executable: "/bin/sh",
+                arguments: ["-c", command, "first-app", configDirectory?.path ?? home + "/.wendy"]
+                    + arguments,
+                timeoutSeconds: 15
+            )
+            try #require(!result.timedOut && result.status.exitCode != nil)
+        } else {
+            try #require(configDirectory == nil, "Authoring config is local to the POSIX CLI")
+            // An absent answer must fail rather than read the agent's terminal.
+            // A timeout is always an assertion failure, including in negative specs.
+            let script = """
+                import os, shutil, subprocess, sys
+                keep = ['HOME', 'PATH', 'GOCOVERDIR', 'TMPDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot']
+                env = {k: os.environ[k] for k in keep if k in os.environ}
+                env.update(WENDY_CONFIG_DIR=os.path.join(env['HOME'], '.wendy'), WENDY_ANALYTICS='false',
+                           WENDY_NO_UPDATE_CHECK='1', WENDY_SECRET_STORE='file', CI='1', NO_COLOR='1')
+                try:
+                    result = subprocess.run([shutil.which('wendy')] + sys.argv[1:], env=env,
+                                            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+                except subprocess.TimeoutExpired:
+                    sys.stderr.write('FIRST_APP_COMMAND_TIMED_OUT')
+                    sys.exit(124)
+                sys.stdout.buffer.write(result.stdout)
+                sys.stderr.buffer.write(result.stderr)
+                sys.exit(result.returncode)
+                """
+            result = try await python(cli, script, arguments: arguments)
+            #expect(!result.stderr.contains("FIRST_APP_COMMAND_TIMED_OUT"))
+        }
         #expect(result.status.isSuccess == succeeds, "\(arguments): \(result.readableStderr)")
         #expect(!result.stderr.contains("could not open a new TTY"))
         #expect(!result.stdout.contains("\u{1B}"))
@@ -110,8 +126,16 @@ enum FirstAppFixture {
         return result.stdout
     }
 
-    static func validate(_ cli: WendyE2ESession, path: String = "wendy.json") async throws {
-        let result = try await run(cli, ["project", "validate", path, "--json"])
+    static func validate(
+        _ cli: WendyE2ESession,
+        path: String = "wendy.json",
+        configDirectory: URL? = nil
+    ) async throws {
+        let result = try await run(
+            cli,
+            ["project", "validate", path, "--json"],
+            configDirectory: configDirectory
+        )
         let summary = try object(result.stdout)
         try result.requireSuccess()
         try #require(summary["valid"] as? Bool == true && summary["error"] == nil)

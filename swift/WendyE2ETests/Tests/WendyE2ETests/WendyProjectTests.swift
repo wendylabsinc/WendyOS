@@ -14,10 +14,13 @@ struct `'wendy project'` {
      */
     @Test(.enabled(if: ProjectAuthoringFixture.supported, ProjectAuthoringFixture.prerequisite))
     func `discards then reviews and saves a service capability interactively`() async throws {
-        try await ProjectAuthoringFixture.scenario(kind: "services").run(authenticated: false) {
+        let directory = AuthoringDirectory()
+        try await ProjectAuthoringFixture.scenario(kind: "services", directory: directory).run(
+            authenticated: false
+        ) {
             cli,
             _ in
-            let state = try await ProjectAuthoringFixture.state(cli)
+            let state = try await directory.state()
             let before = try await ProjectAuthoringFixture.observe(cli, root: state.root)
             let original = try #require(before["manifest"] as? [String: Any])
             let namespace = state.appID + "-data"
@@ -26,6 +29,7 @@ struct `'wendy project'` {
                     cli,
                     root: state.root,
                     name: ending,
+                    configDirectory: AuthoringDirectory.config(in: state.root),
                     arguments: ["project"],
                     steps: ProjectAuthoringFixture.storageSteps(
                         namespace: namespace,
@@ -45,6 +49,7 @@ struct `'wendy project'` {
                 cli,
                 root: state.root,
                 name: "save",
+                configDirectory: AuthoringDirectory.config(in: state.root),
                 arguments: ["project"],
                 steps: ProjectAuthoringFixture.storageSteps(namespace: namespace, ending: "save")
             )
@@ -68,8 +73,8 @@ struct `'wendy project'` {
             try #require(manifestAfter["links"] as? Int == 1)
             // Only the saved content may change; retain path type, owner,
             // link count, and all permission bits in the tree comparison.
-            manifestBefore.removeValue(forKey: "sha256")
-            manifestAfter.removeValue(forKey: "sha256")
+            manifestBefore.removeValue(forKey: "contents")
+            manifestAfter.removeValue(forKey: "contents")
             filesBefore["wendy.json"] = manifestBefore
             filesAfter["wendy.json"] = manifestAfter
             try #require(filesAfter as NSDictionary == filesBefore as NSDictionary)

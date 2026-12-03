@@ -16,6 +16,7 @@ extension WendyE2ESession {
         arguments: [String] = [],
         environment: [String: String]? = nil,
         timeoutSeconds: Int,
+        requireUTF8: Bool = false,
         recording: WendyProcessRecording = .publicCommand
     ) async throws -> WendyE2EShellResult {
         #if os(macOS) || os(Linux)
@@ -51,8 +52,8 @@ extension WendyE2ESession {
                     .path(FilePath(runner.path)),
                     arguments: Arguments([directory.path]),
                     input: .array(Array(data)),
-                    output: StringOutput<UTF8>.string(limit: .max),
-                    error: StringOutput<UTF8>.string(limit: .max)
+                    output: BytesOutput.bytes(limit: .max),
+                    error: BytesOutput.bytes(limit: .max)
                 )
             }
             let output = try await withTaskCancellationHandler {
@@ -66,7 +67,32 @@ extension WendyE2ESession {
                     from: Data(contentsOf: directory.appendingPathComponent("exit"))
                 )
             else { throw WendyOwnedProcessError.supervisionFailed }
-            var stderr = output.standardError ?? ""
+            let stdout: String
+            var stderr: String
+            if requireUTF8 {
+                guard let text = String(validating: output.standardOutput, as: UTF8.self) else {
+                    throw WendyOwnedProcessError.invalidUTF8(
+                        stream: "stdout",
+                        code: receipt.code,
+                        signal: receipt.signal,
+                        timedOut: receipt.timedOut
+                    )
+                }
+                guard let diagnostics = String(validating: output.standardError, as: UTF8.self)
+                else {
+                    throw WendyOwnedProcessError.invalidUTF8(
+                        stream: "stderr",
+                        code: receipt.code,
+                        signal: receipt.signal,
+                        timedOut: receipt.timedOut
+                    )
+                }
+                stdout = text
+                stderr = diagnostics
+            } else {
+                stdout = String(decoding: output.standardOutput, as: UTF8.self)
+                stderr = String(decoding: output.standardError, as: UTF8.self)
+            }
             if receipt.timedOut {
                 if !stderr.isEmpty && !stderr.hasSuffix("\n") { stderr += "\n" }
                 stderr += "E2E command timed out after \(timeoutSeconds) seconds\n"
@@ -79,7 +105,7 @@ extension WendyE2ESession {
                 processID: String(receipt.pid),
                 status: WendyE2EShellStatus(receipt.timedOut ? .exited(124) : termination),
                 duration: start.duration(to: .now),
-                stdout: output.standardOutput ?? "",
+                stdout: stdout,
                 stderr: stderr
             )
             result.timedOut = receipt.timedOut

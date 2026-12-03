@@ -78,26 +78,19 @@ struct `'wendy device attach'` {
      Sending EOF returns the user to the original terminal while the same HTTP
      app process continues serving requests.
      */
-    @Test(
-        .enabled(
-            if: managedHTTPAppTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"] != nil
-        )
-    )
+    @Test(.enabled(if: managedHTTPAppTestsEnabled))
     func `uses an interactive terminal in the serving app`() async throws {
         try await HTTPAppFixture.runDirect { cli, _ in
-            let python = try #require(
-                ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"]
-            )
-            try #require(python.hasPrefix("/") && !WendyE2EEnvironment.parallel)
+            try #require(!WendyE2EEnvironment.parallel)
             try await HTTPAppFixture.withComposeApp(cli: cli) { app in
                 let before = try await app.response(cli, retryStartup: false)
-                let recording = try #require(cli.recorder?.testDirectoryPath)
-                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent(
-                    "interactive_attach.py"
-                ).path
-                let args = [python, "-I", driver, app.app, before.instance, recording]
-                try await cli.sh(args.map(HTTPAppFixture.quote).joined(separator: " "))
+                #if os(macOS) || os(Linux)
+                    try await AppAttachTerminal.inspect(cli, app: app)
+                #else
+                    throw AppTerminalError(
+                        "Managed interactive attach requires a Linux CLI and Agent"
+                    )
+                #endif
                 let after = try await app.response(cli, retryStartup: false)
                 #expect(after.instance == before.instance)
                 #expect(after.requests > before.requests)
@@ -105,7 +98,7 @@ struct `'wendy device attach'` {
         }
     }
 
-    private struct AttachResult: Decodable {
+    private struct AttachResult {
         let exitCode: Int
         let stdout: String
         let stderr: String
@@ -116,26 +109,20 @@ struct `'wendy device attach'` {
         app: HTTPAppFixture,
         python: String
     ) async throws -> AttachResult {
-        // The CLI allocates the app-side PTY. Only a completed child supplies
-        // an exit code and output. subprocess.run kills and reaps it on timeout.
-        // Text mode normalizes the remote terminal's line endings.
-        let bounded = """
-            import json, subprocess, sys
-            result = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, timeout=30,
-                                    capture_output=True, encoding='utf-8')
-            if result.returncode < 0:
-                sys.exit(f'attach CLI terminated by signal {-result.returncode}')
-            print(json.dumps(dict(exitCode=result.returncode, stdout=result.stdout, stderr=result.stderr)))
-            """
-        let args = [
-            "wendy", "--json", "--device", app.device, "device", "attach", app.app, "--", "python3",
-            "-c", python,
-        ]
-        let command = ([bounded] + args).map(LocalCLIAssertions.quote).joined(separator: " ")
-        return try await cli.sh("env WENDY_RUN_NO_CLOUD_FALLBACK=1 python3 -I -c " + command) {
-            wrapper in
-            try wrapper.requireSuccess()
-            return try JSONDecoder().decode(AttachResult.self, from: Data(wrapper.stdout.utf8))
-        }
+        let result = try await cli.run(
+            executable: "/usr/bin/env",
+            arguments: [
+                "WENDY_RUN_NO_CLOUD_FALLBACK=1", "wendy", "--json", "--device", app.device,
+                "device", "attach", app.app, "--", "python3", "-c", python,
+            ],
+            timeoutSeconds: 30,
+            requireUTF8: true
+        )
+        try #require(!result.timedOut)
+        return AttachResult(
+            exitCode: try #require(result.status.exitCode),
+            stdout: result.normalizedStdout,
+            stderr: result.normalizedStderr
+        )
     }
 }
