@@ -105,9 +105,7 @@ func (s *DataService) disarmCampaign(name string) (data.Campaign, bool, *agentpb
 	}
 	// Unconditionally, so a ring left behind by any earlier race is released
 	// by disarming again.
-	if arming := s.arming(); arming != nil {
-		arming.Disarm(name)
-	}
+	s.disarmPreRoll(name)
 	var recording *agentpbv2.DataEpisode
 	if session, ok := s.manager.ActiveSession(name); ok {
 		recording = &agentpbv2.DataEpisode{Id: session.ID, Name: name, State: "recording", BootId: session.BootID}
@@ -163,9 +161,7 @@ func (s *DataService) removeCampaign(ctx context.Context, name string, force boo
 	if err != nil {
 		return data.Campaign{}, nil, campaignLookupError(name, err)
 	}
-	if arming := s.arming(); arming != nil {
-		arming.Disarm(name)
-	}
+	s.disarmPreRoll(name)
 	var sealed *agentpbv2.DataEpisode
 	if recording {
 		episode, err := s.stopCaptureLocked(ctx, name)
@@ -187,9 +183,7 @@ func (s *DataService) removeCampaign(ctx context.Context, name string, force boo
 	}
 	// Release the ring once more, for a re-arm that was already in flight
 	// when the plan went.
-	if arming := s.arming(); arming != nil {
-		arming.Disarm(name)
-	}
+	s.disarmPreRoll(name)
 	return removed, sealed, nil
 }
 
