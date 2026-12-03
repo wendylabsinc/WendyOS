@@ -146,7 +146,8 @@
                 pid: receipt.pid,
                 code: receipt.code,
                 signal: receipt.signal,
-                timedOut: timedOut || receipt.timedOut
+                timedOut: timedOut || receipt.timedOut,
+                descendantCleanupRequired: receipt.descendantCleanupRequired
             )
         ).write(to: directory.appendingPathComponent("exit"), options: .atomic)
     }
