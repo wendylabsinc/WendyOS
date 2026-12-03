@@ -38,8 +38,8 @@ const (
 	// wendycomPingTimeout bounds the wait for a board's answer to one ping.
 	// An answer that takes longer says nothing useful of its clock.
 	wendycomPingTimeout = 2 * time.Second
-	// wendycomPingsUnanswered is how many pings in a row may go unanswered
-	// before the transport stops pinging on a connection.
+	// wendycomPingsUnanswered is how many pings in a row go unanswered
+	// before the transport says so. It keeps pinging.
 	wendycomPingsUnanswered = 3
 )
 
@@ -261,11 +261,19 @@ var errNoClockFromPings = errors.New("mcusource: wendycom ping answer has no clo
 // loop, so no frame waits for a ping or its answer.
 //
 // It stops for the rest of the connection, saying so once, when the board
-// refuses a peer's ping (firmware from before the ping reply), when it
-// answers without readings, or when it leaves pings unanswered: the board's
-// frames are then placed by their arrival, as they were before.
+// refuses a peer's ping (firmware from before the ping reply) or answers
+// without readings: the board's frames are then placed by their arrival, as
+// they were before.
+//
+// It does not stop for pings left unanswered. Firmware that gives no clock
+// still answers, so silence means a link that is slow or lossy now, and that
+// can change while the connection lasts; a silent board costs one ping per
+// period. One line says when wendycomPingsUnanswered in a row went
+// unanswered, and one when the board answers: the first time, and again
+// after such a run.
 func (t *wendycomTransport) pingClock(ctx context.Context, c wendycomClient, bracketed func(sensorlink.ClockBracket)) {
 	const placedByArrival = "; its samples are placed by their arrival"
+	answered := false
 	unanswered := 0
 	sensorlink.RunPings(ctx, func() error {
 		ping, err := c.ClockPing(ctx, wendycomPingTimeout)
@@ -276,25 +284,33 @@ func (t *wendycomTransport) pingClock(ctx context.Context, c wendycomClient, bra
 			t.logger.Info("sensor source refuses a ping from this device, as firmware from before the ping reply does" + placedByArrival)
 			return err
 		case err != nil:
-			if unanswered++; unanswered < wendycomPingsUnanswered {
-				return nil
+			if unanswered++; unanswered == wendycomPingsUnanswered {
+				t.logger.Info("sensor source leaves pings unanswered; it is still pinged"+placedByArrival+" until it answers again",
+					zap.Int("pings", unanswered), zap.Error(err))
 			}
-			t.logger.Info("sensor source leaves pings unanswered; pinging stops for this connection"+placedByArrival,
-				zap.Int("pings", unanswered), zap.Error(err))
-			return err
+			return nil
 		}
-		unanswered = 0
 		// The answer's own ts_us is not used: the command carries no time,
 		// and this end kept when it sent it.
 		var readings sensorlinkpb.Ping
 		if reply := ping.Reply; reply != nil {
 			readings.RxUs, readings.TxUs = reply.RxUs, reply.TxUs
 		}
-		bracket, ok := sensorlink.Bracket(&readings, ping.Sent, ping.Received.Sub(ping.Sent))
+		roundTrip := ping.Received.Sub(ping.Sent)
+		bracket, ok := sensorlink.Bracket(&readings, ping.Sent, roundTrip)
 		if !ok {
 			t.logger.Info("sensor source answers a ping without its clock's readings" + placedByArrival)
 			return errNoClockFromPings
 		}
+		switch {
+		case !answered:
+			t.logger.Info("sensor source answers pings with readings of its clock; its samples are placed by them",
+				zap.Duration("round_trip", roundTrip))
+		case unanswered >= wendycomPingsUnanswered:
+			t.logger.Info("sensor source answers pings again; its samples are placed by the readings of its clock",
+				zap.Duration("round_trip", roundTrip), zap.Int("unanswered", unanswered))
+		}
+		answered, unanswered = true, 0
 		bracketed(bracket)
 		return nil
 	})

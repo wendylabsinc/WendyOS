@@ -3,6 +3,7 @@ package mcusource
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +40,59 @@ func answersWithoutItsClock(context.Context) (liteclient.ClockPing, error) {
 	sent := time.Now()
 	return liteclient.ClockPing{Sent: sent, Received: sent.Add(time.Millisecond)}, nil
 }
+
+// answering answers the pings its script says to, in order, and leaves the
+// others unanswered as a slow or lossy link does. It answers every ping past
+// the script's end.
+func (b boardClock) answering(script ...bool) func(context.Context) (liteclient.ClockPing, error) {
+	var mu sync.Mutex
+	return func(ctx context.Context) (liteclient.ClockPing, error) {
+		mu.Lock()
+		answers := len(script) == 0 || script[0]
+		if len(script) > 0 {
+			script = script[1:]
+		}
+		mu.Unlock()
+		if !answers {
+			return liteclient.ClockPing{}, errors.New("timeout waiting for response to request 9")
+		}
+		return b.answer(ctx)
+	}
+}
+
+// unansweredStreak is as many pings in a row as the transport says of that
+// they went unanswered.
+func unansweredStreak() []bool { return make([]bool, wendycomPingsUnanswered) }
+
+// messages are the log lines so far, in the order they were written.
+func messages(logs *observer.ObservedLogs) []string {
+	var said []string
+	for _, e := range logs.All() {
+		said = append(said, e.Message)
+	}
+	return said
+}
+
+// requireSaid fails unless the log lines so far are one for each of want, in
+// that order, each holding its piece of text.
+func requireSaid(t *testing.T, logs *observer.ObservedLogs, want ...string) {
+	t.Helper()
+	said := messages(logs)
+	if len(said) != len(want) {
+		t.Fatalf("log lines = %q, want %d that say %q", said, len(want), want)
+	}
+	for i, piece := range want {
+		if !strings.Contains(said[i], piece) {
+			t.Fatalf("log line %d = %q, want it to say %q (all lines: %q)", i, said[i], piece, said)
+		}
+	}
+}
+
+const (
+	saysUnanswered   = "leaves pings unanswered"
+	saysAnswers      = "answers pings with readings of its clock"
+	saysAnswersAgain = "answers pings again"
+)
 
 // keptBrackets is where a transport hands its brackets on.
 type keptBrackets struct {
@@ -113,8 +167,10 @@ func TestWendycomTransportHandsOnABracketForEachPingTheBoardAnswered(t *testing.
 			t.Fatalf("the board had the ping from %s to %s; this end sent it at %s and had the answer at %s", b.PeerRx, b.PeerTx, sent, received)
 		}
 	}
-	if n := logs.Len(); n != 0 {
-		t.Fatalf("%d log lines for pings that were answered: %v", n, logs.All())
+	// One line for all of them, with how long the first took there and back.
+	requireSaid(t, logs, saysAnswers)
+	if roundTrip, _ := logs.All()[0].ContextMap()["round_trip"].(time.Duration); roundTrip < 2*time.Millisecond || roundTrip > time.Second {
+		t.Fatalf("the line gives the ping's round trip as %v (%v), want the two milliseconds it took or a little more", roundTrip, logs.All()[0].ContextMap())
 	}
 }
 
@@ -173,9 +229,6 @@ func TestWendycomTransportStopsPingingABoardThatGivesNoClock(t *testing.T) {
 			rx, sent := uint64(7), time.Now()
 			return liteclient.ClockPing{Sent: sent, Received: sent.Add(time.Millisecond), Reply: &sensorlinkpb.Ping{RxUs: &rx}}, nil
 		}, 1, "answers a ping without its clock's readings"},
-		"leaves its pings unanswered": {func(context.Context) (liteclient.ClockPing, error) {
-			return liteclient.ClockPing{}, errors.New("timeout waiting for response to request 9")
-		}, wendycomPingsUnanswered, "leaves pings unanswered"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newFakeWendycomClient()
@@ -202,6 +255,73 @@ func TestWendycomTransportStopsPingingABoardThatGivesNoClock(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// Silence says the link is slow or lossy now, not that the firmware is old:
+// the board keeps being pinged, one log line says so, and the frames go on.
+func TestWendycomTransportKeepsPingingABoardThatLeavesPingsUnanswered(t *testing.T) {
+	c := newFakeWendycomClient()
+	c.ping = newBoardClock().answering(make([]bool, 64)...)
+	frames, _, kept, logs := pingedStream(t, c)
+
+	waitFor(t, "more pings are sent than the transport says went unanswered", func() bool {
+		return c.pingCount() >= wendycomPingsUnanswered+3
+	})
+	requireSaid(t, logs, saysUnanswered)
+	if fields := logs.All()[0].ContextMap(); fields["pings"] != int64(wendycomPingsUnanswered) || fields["error"] == nil {
+		t.Errorf("the line's fields are %v, want the %d pings and the last one's error", fields, wendycomPingsUnanswered)
+	}
+	if got := kept.all(); len(got) != 0 {
+		t.Errorf("brackets handed on: %v", got)
+	}
+	c.send(wholeFrame(1, 41))
+	requireFrame(t, frames, 41)
+	select {
+	case <-c.Done():
+		t.Error("the connection was closed")
+	default:
+	}
+}
+
+// A board that answers after a silence has its brackets handed on again. A
+// ping or two lost between answers is not worth a line. The script is as long
+// as the opening burst of pings.
+func TestWendycomTransportHandsOnBracketsOnceASilentBoardAnswers(t *testing.T) {
+	c := newFakeWendycomClient()
+	script := append(unansweredStreak(), false, true, false, true, true)
+	c.ping = newBoardClock().answering(script...)
+	_, _, kept, logs := pingedStream(t, c)
+
+	waitFor(t, "the board has answered three pings", func() bool { return len(kept.all()) >= 3 })
+	if got := c.pingCount(); got < len(script) {
+		t.Errorf("%d pings sent, want the %d it took", got, len(script))
+	}
+	requireSaid(t, logs, saysUnanswered, saysAnswers)
+	if roundTrip, _ := logs.All()[1].ContextMap()["round_trip"].(time.Duration); roundTrip < 2*time.Millisecond {
+		t.Errorf("the line gives the ping's round trip as %v, want the two milliseconds it took or a little more", roundTrip)
+	}
+}
+
+// What the board's clock rests on is said when it changes, not once a ping:
+// at the first answer, once for each run of unanswered pings, and when
+// answers resume. The script is as long as the opening burst of pings.
+func TestWendycomTransportSaysOnceWhenPingsStopAndStartBeingAnswered(t *testing.T) {
+	c := newFakeWendycomClient()
+	script := append([]bool{true}, unansweredStreak()...)
+	script = append(append(script, true), unansweredStreak()...)
+	c.ping = newBoardClock().answering(script...)
+	_, _, kept, logs := pingedStream(t, c)
+
+	waitFor(t, "the board has left its pings unanswered a second time", func() bool { return logs.Len() >= 4 })
+	requireSaid(t, logs, saysAnswers, saysUnanswered, saysAnswersAgain, saysUnanswered)
+	for _, i := range []int{0, 2} {
+		if roundTrip, _ := logs.All()[i].ContextMap()["round_trip"].(time.Duration); roundTrip < 2*time.Millisecond {
+			t.Errorf("log line %d gives the ping's round trip as %v, want the two milliseconds it took or a little more", i, roundTrip)
+		}
+	}
+	if got := len(kept.all()); got != 2 {
+		t.Errorf("%d brackets handed on, want one for each of the two pings answered", got)
 	}
 }
 
