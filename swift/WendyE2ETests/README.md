@@ -688,14 +688,14 @@ private Docker socket and the explicitly selected Agent. The case exercises
 manifest repair, a disconnected Docker socket, a held unreachable endpoint and
 a diagnostic deadline, then checks that the original app still serves.
 
-For the local device dashboard journey, also set `WENDY_E2E_DASHBOARD_PYTHON`
-to the absolute Python executable in a guest virtual environment with
-`pyte==0.8.2` and `wcwidth==0.2.13`. Select the local dashboard suite's
-`shows a live device dashboard` case. It uses a real PTY, a single-container
-HTTP app for the Agent's CPU and memory sampler, and a second prebuilt HTTP
-app. Both CLI processes inherit the scenario's normal coverage environment.
+For the local dashboard, also set `WENDY_E2E_DASHBOARD=true` and select
+`shows a live device dashboard`. The Swift scenario drives a real terminal and
+checks the selected app and its peer through HTTP and private containerd tasks.
+It also accepts the existing dashboard Python opt-in for older launchers.
 
-The same Python and managed HTTP opt-ins enable `diagnoses and restarts a service group in interactive top`.
+For `diagnoses and restarts a service group in interactive top`, set
+`WENDY_E2E_DASHBOARD_PYTHON` to the guest Python executable with
+`pyte==0.8.2` and `wcwidth==0.2.13`, alongside the managed HTTP opt-in.
 It uses the prebuilt two-service project and a peer. The PTY transcript records
 the host refresh, selected ports and logs, and the service-row stop and restart.
 
