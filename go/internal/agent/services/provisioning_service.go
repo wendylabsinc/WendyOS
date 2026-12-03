@@ -43,6 +43,7 @@ type provisioningState struct {
 	KeyPEM           string             `json:"keyPem,omitempty"` // read-only: migration only; never written
 	CertPEM          string             `json:"certPem,omitempty"`
 	ChainPEM         string             `json:"chainPem,omitempty"`
+	LitePeerIssuers  string             `json:"litePeerIssuers,omitempty"`
 	PrincipalURI     string             `json:"principalURI,omitempty"`
 	ACMEDirectoryURL string             `json:"acmeDirectoryURL,omitempty"`
 	Unenrollment     *unenrollmentState `json:"unenrollment,omitempty"`
@@ -147,6 +148,7 @@ type ProvisioningService struct {
 	keyPEM              []byte // stored as []byte so it can be zeroed on rotation/shutdown
 	certPEM             string
 	chainPEM            string
+	litePeerIssuers     string
 	principalURI        string
 	acmeDirectoryURL    string
 	CloudDialer         CloudDialer
@@ -172,8 +174,11 @@ func NewProvisioningService(logger *zap.Logger, configPath string, clock ...*tim
 			// The registry encryption key belongs to an enrollment. A registration
 			// retry during a reset's cleanup window can write it again after
 			// clearCredentialFiles; an unenrolled start removes that orphan.
-			if err := os.Remove(filepath.Join(configPath, deviceEncryptionKeyFile)); err != nil && !os.IsNotExist(err) {
-				logger.Error("Removing the device encryption key of a past enrollment failed", zap.Error(err))
+			// A postbox pull finishing in that window can rewrite its state.
+			for _, f := range []string{deviceEncryptionKeyFile, postboxStateFile} {
+				if err := os.Remove(filepath.Join(configPath, f)); err != nil && !os.IsNotExist(err) {
+					logger.Error("Removing a file of a past enrollment failed", zap.String("file", f), zap.Error(err))
+				}
 			}
 		}
 	} else {
@@ -399,6 +404,7 @@ func (s *ProvisioningService) persistProvisioning(state *provisioningState, keyP
 	s.keyPEM = keyPEM
 	s.certPEM = state.CertPEM
 	s.chainPEM = state.ChainPEM
+	s.litePeerIssuers = state.LitePeerIssuers
 
 	s.logger.Info("Provisioning completed successfully",
 		zap.Int32("org_id", s.orgID),
@@ -502,6 +508,7 @@ func (s *ProvisioningService) unprovision(expectedPrincipal, expectedFingerprint
 	s.keyPEM = nil
 	s.certPEM = ""
 	s.chainPEM = ""
+	s.litePeerIssuers = ""
 
 	s.logger.Info("Device unprovisioned; agent will restart into unprovisioned mode")
 
@@ -560,6 +567,8 @@ func (s *ProvisioningService) clearCredentialFiles() error {
 		filepath.Join(s.configPath, "ca.pem"),
 		filepath.Join(s.configPath, ".provisioned"),
 		filepath.Join(s.configPath, "acme-account-key.pem"),
+		// Held deployment statements, config values in plaintext included.
+		filepath.Join(s.configPath, postboxStateFile),
 	}
 	for _, f := range files {
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
@@ -610,6 +619,7 @@ func (s *ProvisioningService) loadState() {
 	s.acmeDirectoryURL = state.ACMEDirectoryURL
 	s.certPEM = state.CertPEM
 	s.chainPEM = state.ChainPEM
+	s.litePeerIssuers = state.LitePeerIssuers
 
 	// Load the private key from device-key.pem.  Fall back to the legacy
 	// KeyPEM field in provisioning.json for one-time migration of existing

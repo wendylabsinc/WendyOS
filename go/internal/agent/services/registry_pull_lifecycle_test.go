@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -727,7 +729,7 @@ func crashedResume(t *testing.T, f *pbFixture, rec *importRecorder, base *cloudp
 	rec.arts.materialErr = func(int) error { return status.Error(codes.Unavailable, "registry unreachable") }
 	f.assignEntry(next)
 	f.cycleWithin(5 * time.Second)
-	f.p.stopPull(next.GetDeploymentId())
+	f.p.stopPull(next.GetDeploymentId(), false)
 	rec.app = left(next)
 	f.p.now = func() time.Time { return f.now.Add(2 * time.Hour) }
 	n := len(rec.starts)
@@ -816,5 +818,146 @@ func TestPutBackRunsAnAppThatWasOnlyDown(t *testing.T) {
 	f.revision(rec, base, 2, "b")
 	if last := rec.starts[len(rec.starts)-1]; !slices.Equal(last.Env, []string{"MODE=a"}) || !last.Run {
 		t.Fatalf("last start %+v: want revision 1 put back running", last)
+	}
+}
+
+// M6: the start step's budget covers containerd's 30-minute unpack lease,
+// and a start that ran its budget out still puts the last applied app back
+// under a short budget of its own (a stuck start holds the device's
+// removals and reset at most 35 + 5 minutes, not 35 + 35).
+func TestRegistryPullStartBudgetCoversTheUnpackAndThePutBack(t *testing.T) {
+	if startStepTimeout <= 30*time.Minute {
+		t.Fatalf("startStepTimeout %v: a healthy 30-minute unpack would fail", startStepTimeout)
+	}
+	f := newPBFixture(t)
+	r := f.release(t)
+	r.assign.DesiredState = cloudpbv2.Running_RUNNING
+	rec := f.withArtifacts(&fakeArtifacts{r: r})
+	f.assignEntry(r.assign)
+	f.cycle()
+	f.p.waitPulls()
+	rec.present = map[string]bool{r.assign.GetAppReleaseId(): true}
+	next := proto.Clone(r.assign).(*cloudpbv2.DeviceAssignment)
+	next.Revision, next.ConfigJson = 2, `{"MODE":"b"}`
+	rec.startErr = func(s ReleaseStart) error {
+		if slices.Contains(s.Env, "MODE=b") {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	// Held as applyAssignment holds it: revision 1 is the one put back.
+	prev, err := proto.Marshal(r.assign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.p.commit(func(st *postboxState) {
+		h := *st.Assignments[next.GetDeploymentId()]
+		h.Previous = prev
+		st.Assignments = maps.Clone(st.Assignments)
+		st.Assignments[next.GetDeploymentId()] = &h
+	}); err != nil {
+		t.Fatal(err)
+	}
+	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := f.p.startRelease(context.Background(), spent, next); err == nil {
+		t.Fatal("want the start that ran out its budget to fail")
+	}
+	last := len(rec.starts) - 1
+	if len(rec.starts[last].Env) != 0 || rec.startCtx[last] != nil || !rec.app.running {
+		t.Fatalf("last start %+v (ctx %v), app %+v: want the previous app put back under a live budget", rec.starts[last], rec.startCtx[last], rec.app)
+	}
+	if left := rec.startLeft[last]; left <= 0 || left > 5*time.Minute {
+		t.Fatalf("put-back budget %v: want at most 5 minutes", left)
+	}
+}
+
+// M6: a removal cuts a start stuck in containerd, and its put-back, instead
+// of waiting out their budgets (up to 40 minutes), then removes the app's
+// container and releases.
+func TestRemovalCutsAStuckStart(t *testing.T) {
+	f, rec, base := runningRelease(t)
+	began := make(chan struct{})
+	rec.hang = began
+	next := proto.Clone(base).(*cloudpbv2.DeviceAssignment)
+	next.Revision, next.ConfigJson = 2, `{"MODE":"b"}`
+	f.assignEntry(next)
+	f.cycleWithin(5 * time.Second)
+	select {
+	case <-began:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the start never began")
+	}
+	f.unassignEntry(base.GetDeploymentId())
+	f.cycleWithin(5 * time.Second)
+	for i := 2; i < len(rec.starts); i++ { // 0: revision 1, 1: the stuck one
+		if rec.startCtx[i] == nil {
+			t.Fatalf("start %d %+v: want no put-back past the cut", i, rec.starts[i])
+		}
+	}
+	if n := len(rec.removed); n == 0 || rec.removed[n-1].prune || rec.removed[n-1].app != base.GetAppId() {
+		t.Fatalf("removals %+v: want the app's container and releases removed", rec.removed)
+	}
+}
+
+// M6: an ABSENT revision and a reset cut a start stuck in containerd, as a
+// removal does, and its put-back, then remove the app's container and
+// releases (a reset: every app's).
+func TestAbsentAndResetCutAStuckStart(t *testing.T) {
+	stuck := func(t *testing.T) (*pbFixture, *importRecorder, *cloudpbv2.DeviceAssignment) {
+		f, rec, base := runningRelease(t)
+		began := make(chan struct{})
+		rec.hang = began
+		next := proto.Clone(base).(*cloudpbv2.DeviceAssignment)
+		next.Revision, next.ConfigJson = 2, `{"MODE":"b"}`
+		f.assignEntry(next)
+		f.cycleWithin(5 * time.Second)
+		select {
+		case <-began:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the start never began")
+		}
+		return f, rec, base
+	}
+	noPutBack := func(t *testing.T, rec *importRecorder) {
+		for i := 2; i < len(rec.starts); i++ { // 0: revision 1, 1: the stuck one
+			if rec.startCtx[i] == nil {
+				t.Fatalf("start %d %+v: want no put-back past the cut", i, rec.starts[i])
+			}
+		}
+	}
+	t.Run("absent", func(t *testing.T) {
+		f, rec, base := stuck(t)
+		gone := proto.Clone(base).(*cloudpbv2.DeviceAssignment)
+		gone.Revision, gone.DesiredState = 3, cloudpbv2.Running_ABSENT
+		f.assignEntry(gone)
+		f.cycleWithin(5 * time.Second)
+		noPutBack(t, rec)
+		if n := len(rec.removed); n == 0 || rec.removed[n-1].prune || rec.removed[n-1].app != base.GetAppId() {
+			t.Fatalf("removals %+v: want the app's container and releases removed", rec.removed)
+		}
+	})
+	for _, imagesOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reset imagesOnly=%v", imagesOnly), func(t *testing.T) {
+			f, rec, _ := stuck(t)
+			done := make(chan error, 1)
+			go func() { done <- f.p.RemoveAllReleases(context.Background(), imagesOnly) }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the reset waited for the stuck start")
+			}
+			noPutBack(t, rec)
+			want := removal{app: ""}
+			if imagesOnly {
+				want = removal{app: "images"}
+			}
+			if n := len(rec.removed); n == 0 || !rec.removed[n-1].equal(want) {
+				t.Fatalf("removals %+v: want every release removed (%+v)", rec.removed, want)
+			}
+		})
 	}
 }

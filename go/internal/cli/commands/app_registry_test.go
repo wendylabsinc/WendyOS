@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,7 +28,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -95,41 +95,46 @@ type signedCall struct {
 // input: payload types, signed resources, manifest digest, unique blobs,
 // promised digest and size on upload, write-once releases and wrap slots.
 type fakeRegistry struct {
+	report func(*cloudpb.AssetApp) // edits each reported row of ListAppDeviceStates
 	cloudpb.UnimplementedArtifactRegistryServiceServer
 	cloudpb.UnimplementedDeploymentServiceServer
 	cloudpb.UnimplementedKeyDirectoryServiceServer
 	cloudpb.UnimplementedAssetServiceServer
 
-	t          *testing.T
-	mu         sync.Mutex
-	keys       []*cloudpb.RecipientKey
-	calls      []signedCall
-	missing    func([]string) []string // which ciphertext digests to ask for; nil = all
-	releases   map[string]*cloudpb.ArtifactManifest
-	blobs      map[string][]byte // ciphertext digest -> stored bytes
-	wraps      []*cloudpb.KeyWrap
-	sealed     []*cloudpb.SealedContentKey
-	deploys    map[string]*cloudpb.Deployment
-	assigned   []*cloudpb.DeviceAssignment
-	removed    []*cloudpb.UnassignDeviceRequest
-	detached   []*cloudpb.DetachDeviceRequest
-	sel        map[string]*cloudpb.DeviceSelection // deployment -> current selection
-	defaults   map[string]string                   // release -> default_config_json
-	required   map[string][]string                 // release -> required_config_names
-	extra      []*cloudpb.PendingDeviceStatement   // rows cloud adds to to_sign
-	history    map[string][]*cloudpb.DeploymentRevision
-	revDevices map[string][]string // "<deployment>/<revision>" -> devices
-	pending    map[string][]*cloudpb.PendingDeviceStatement
-	tamper     func(*cloudpb.Deployment) // cloud records something else
-	assets     []*cloudpb.Asset
-	sites      []*cloudpb.Site
-	sitesErr   error // ListSites fails with it
-	lifecycle  *cloudpb.LifecycleSettings
-	online     map[string]bool
-	states     []*cloudpb.AppDeviceState
-	apps       map[string]*cloudpb.App // app id -> app
-	users      map[string]string       // member user id -> email
-	noNotify   bool                    // the caller may not turn notifications on
+	t            *testing.T
+	mu           sync.Mutex
+	keys         []*cloudpb.RecipientKey
+	calls        []signedCall
+	missing      func([]string) []string // which ciphertext digests to ask for; nil = all
+	releases     map[string]*cloudpb.ArtifactManifest
+	blobs        map[string][]byte // ciphertext digest -> stored bytes
+	wraps        []*cloudpb.KeyWrap
+	sealed       []*cloudpb.SealedContentKey
+	deploys      map[string]*cloudpb.Deployment
+	assigned     []*cloudpb.DeviceAssignment
+	removed      []*cloudpb.UnassignDeviceRequest
+	detached     []*cloudpb.DetachDeviceRequest
+	sel          map[string]*cloudpb.DeviceSelection // deployment -> current selection
+	defaults     map[string]string                   // release -> default_config_json
+	required     map[string][]string                 // release -> required_config_names
+	extra        []*cloudpb.PendingDeviceStatement   // rows cloud adds to to_sign
+	history      map[string][]*cloudpb.DeploymentRevision
+	revDevices   map[string][]string // "<deployment>/<revision>" -> devices
+	pending      map[string][]*cloudpb.PendingDeviceStatement
+	tamper       func(*cloudpb.Deployment) // cloud records something else
+	assets       []*cloudpb.Asset
+	sites        []*cloudpb.Site
+	sitesErr     error // ListSites fails with it
+	lifecycle    *cloudpb.LifecycleSettings
+	policyErr    error
+	online       map[string]bool
+	states       []*cloudpb.AppDeviceState
+	apps         map[string]*cloudpb.App // app id -> app
+	users        map[string]string       // member user id -> email
+	noNotify     bool                    // the caller may not turn notifications on
+	keyCalls     []int                   // principals asked for by each GetRecipientKeys
+	rejectAssign string                  // device whose assignment Cloud refuses
+	wrapsErr     error                   // AddWraps fails with it
 }
 
 func newFakeRegistry(t *testing.T, keys ...*cloudpb.RecipientKey) *fakeRegistry {
@@ -144,8 +149,8 @@ func newFakeRegistry(t *testing.T, keys ...*cloudpb.RecipientKey) *fakeRegistry 
 		}}
 }
 
-// appRoleIDs are the fake's built-in app role ids, by name.
-var appRoleIDs = map[string]string{"App owner": "r-owner", "App developer": "r-dev", "App operator": "r-op", "App viewer": "r-view"}
+// appRoleIDs are the fake's built-in app role ids, by Cloud's role name.
+var appRoleIDs = map[string]string{"app-owner": "r-owner", "app-developer": "r-dev", "app-operator": "r-op", "app-viewer": "r-view"}
 
 // fakeApps serves AppService, AccessService, RoleService, members and users
 // from the same fake.
@@ -157,6 +162,7 @@ type fakeApps struct {
 	cloudpb.UnimplementedRoleServiceServer
 	cloudpb.UnimplementedOrganizationServiceServer
 	cloudpb.UnimplementedUserServiceServer
+	cloudpb.UnimplementedOrganizationRealmGroupRoleServiceServer
 }
 
 func (f fakeApps) GetApp(_ context.Context, in *cloudpb.GetAppRequest) (*cloudpb.App, error) {
@@ -220,6 +226,15 @@ func (f fakeApps) ListRoles(context.Context, *cloudpb.ListRolesRequest) (*cloudp
 	return resp, nil
 }
 
+func (f fakeApps) ListOrganizationRealmGroups(_ context.Context, req *cloudpb.ListOrganizationRealmGroupsRequest) (*cloudpb.ListOrganizationRealmGroupsResponse, error) {
+	if req.GetOrganizationId() != testOperatorTenant {
+		return nil, status.Error(codes.NotFound, "unknown organization")
+	}
+	return &cloudpb.ListOrganizationRealmGroupsResponse{Groups: []*cloudpb.OrganizationRealmGroup{
+		{Name: "Operations", GroupName: "https://issuer.example#ops"},
+	}}, nil
+}
+
 func (f fakeApps) ListMembers(context.Context, *cloudpb.ListMembersRequest) (*cloudpb.ListMembersResponse, error) {
 	resp := &cloudpb.ListMembersResponse{}
 	for id := range f.users {
@@ -245,10 +260,16 @@ func (f fakeDeployments) AssignDevice(_ context.Context, in *cloudpb.SignedReque
 	if err := f.accept(cloudpb.DeploymentService_AssignDevice_FullMethodName, in, &a); err != nil {
 		return nil, err
 	}
+	if a.GetDevice() == f.rejectAssign {
+		return nil, status.Error(codes.FailedPrecondition, "device assignment refused")
+	}
 	d := f.deploys[a.GetDeploymentId()]
 	if d == nil || a.GetRevision() != d.GetRevision() || a.GetAppReleaseId() != d.GetAppReleaseId() || a.GetConfigJson() != d.GetConfigJson() || a.GetDesiredState() != d.GetDesiredState() {
 		return nil, status.Error(codes.FailedPrecondition, "the statement does not match the deployment's current revision")
 	}
+	f.pending[d.GetId()] = slices.DeleteFunc(f.pending[d.GetId()], func(r *cloudpb.PendingDeviceStatement) bool {
+		return r.GetDevice() == a.GetDevice() && r.GetRevision() == a.GetRevision()
+	})
 	f.assigned = append(f.assigned, &a)
 	return &cloudpb.DeviceStatementResponse{PostboxEntryId: int64(len(f.assigned))}, nil
 }
@@ -302,9 +323,15 @@ func (f *fakeRegistry) signed(method string) []signedCall {
 }
 
 func (f *fakeRegistry) GetRecipientKeys(_ context.Context, in *cloudpb.GetRecipientKeysRequest) (*cloudpb.GetRecipientKeysResponse, error) {
+	f.mu.Lock()
+	f.keyCalls = append(f.keyCalls, len(in.GetPrincipals()))
+	f.mu.Unlock()
+	if len(in.GetPrincipals()) > 500 {
+		return nil, status.Error(codes.InvalidArgument, "at most 500 principals per call")
+	}
 	resp := &cloudpb.GetRecipientKeysResponse{}
 	for _, k := range f.keys {
-		for _, p := range in.GetPrincipals() {
+		for _, p := range slices.Compact(slices.Sorted(slices.Values(in.GetPrincipals()))) { // as Cloud: duplicates dropped
 			if k.GetPrincipal() == p {
 				resp.Keys = append(resp.Keys, k)
 			}
@@ -407,6 +434,9 @@ func (f *fakeRegistry) PutBlob(stream grpc.ClientStreamingServer[cloudpb.PutBlob
 func (f *fakeRegistry) AddWraps(_ context.Context, in *cloudpb.SignedRequest) (*cloudpb.AddWrapsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.wrapsErr != nil {
+		return nil, f.wrapsErr
+	}
 	var req cloudpb.AddWrapsRequest
 	if err := f.accept(cloudpb.ArtifactRegistryService_AddWraps_FullMethodName, in, &req); err != nil {
 		return nil, err
@@ -500,6 +530,7 @@ func (f *fakeRegistry) CreateDeploymentV2(_ context.Context, in *cloudpb.SignedR
 	d := &cloudpb.Deployment{
 		Id: uuid.NewString(), OrganizationId: req.GetOrganizationId(), AppReleaseId: req.GetAppReleaseId(), AppId: "sh.wendy.example",
 		Name: req.GetName(), ConfigJson: req.GetConfigJson(), DesiredState: req.GetRunning(), Revision: 1, TargetDeviceIds: req.GetTargetDeviceIds(),
+		Validity: req.GetValidity(),
 	}
 	devices := f.resolve(&cloudpb.DeviceSelection{TargetDeviceIds: req.GetTargetDeviceIds(), TargetTags: req.GetTargetTags(), TargetSiteIds: req.GetTargetSiteIds()}) // tags resolve at create
 	rows := f.rows(d, cloudpb.PendingDeviceStatement_KIND_ASSIGN, devices)
@@ -516,6 +547,7 @@ func (f *fakeRegistry) CreateDeploymentV2(_ context.Context, in *cloudpb.SignedR
 	f.deploys[d.Id] = d
 	f.sel[d.Id] = &cloudpb.DeviceSelection{TargetDeviceIds: req.GetTargetDeviceIds(), TargetTags: req.GetTargetTags(), TargetSiteIds: req.GetTargetSiteIds()}
 	f.record(d, devices)
+	f.pending[d.GetId()] = slices.Clone(rows)
 	return &cloudpb.DeploymentChangeResponse{Deployment: d, ToSign: append(rows, f.extraRows(d)...)}, nil
 }
 
@@ -523,7 +555,7 @@ func (f *fakeRegistry) CreateDeploymentV2(_ context.Context, in *cloudpb.SignedR
 func (f *fakeRegistry) record(d *cloudpb.Deployment, devices []string) {
 	f.history[d.GetId()] = append(f.history[d.GetId()], &cloudpb.DeploymentRevision{
 		DeploymentId: d.GetId(), Revision: d.GetRevision(), AppReleaseId: d.GetAppReleaseId(), ConfigJson: d.GetConfigJson(),
-		DesiredState: d.GetDesiredState(), Selection: f.sel[d.GetId()], DeviceCount: int32(len(devices)),
+		DesiredState: d.GetDesiredState(), Selection: f.sel[d.GetId()], DeviceCount: int32(len(devices)), Validity: d.GetValidity(),
 	})
 	f.revDevices[fmt.Sprint(d.GetId(), "/", d.GetRevision())] = devices
 }
@@ -557,6 +589,13 @@ func (f *fakeRegistry) ListDeployments(in *cloudpb.ListDeploymentsRequest, strea
 		}
 	}
 	f.mu.Unlock()
+	// As Cloud: newest first.
+	slices.SortStableFunc(page.Deployments, func(a, b *cloudpb.Deployment) int {
+		if c := b.GetCreatedAt().AsTime().Compare(a.GetCreatedAt().AsTime()); c != 0 {
+			return c
+		}
+		return strings.Compare(a.GetId(), b.GetId())
+	})
 	page.Total = int32(len(page.Deployments))
 	return stream.Send(page)
 }
@@ -609,6 +648,9 @@ func (f *fakeRegistry) UpdateDeployment(_ context.Context, in *cloudpb.SignedReq
 	if req.DesiredState != nil {
 		d.DesiredState = req.GetDesiredState()
 	}
+	if req.Validity != nil {
+		d.Validity = req.GetValidity()
+	}
 	sel, devices := f.sel[d.Id], f.revDevices[fmt.Sprint(d.Id, "/", old.GetRevision())]
 	if req.GetDevices() != nil {
 		sel, devices = req.GetDevices(), f.resolve(req.GetDevices())
@@ -629,7 +671,7 @@ func (f *fakeRegistry) RollbackDeployment(_ context.Context, in *cloudpb.SignedR
 	}
 	to := f.history[old.Id][req.GetToRevision()-1]
 	d := proto.Clone(old).(*cloudpb.Deployment)
-	d.AppReleaseId, d.ConfigJson, d.DesiredState = to.GetAppReleaseId(), to.GetConfigJson(), to.GetDesiredState()
+	d.AppReleaseId, d.ConfigJson, d.DesiredState, d.Validity = to.GetAppReleaseId(), to.GetConfigJson(), to.GetDesiredState(), to.GetValidity()
 	return f.next(d, to.GetSelection(), f.revDevices[fmt.Sprint(old.Id, "/", to.GetRevision())]), nil
 }
 
@@ -655,7 +697,7 @@ func (f *fakeRegistry) RemoveDeployment(_ context.Context, in *cloudpb.SignedReq
 }
 
 func (a fakeApps) GetLifecycleSettings(context.Context, *cloudpb.GetLifecycleSettingsRequest) (*cloudpb.LifecycleSettings, error) {
-	return a.lifecycle, nil
+	return a.lifecycle, a.policyErr
 }
 
 func (a fakeApps) ListSites(context.Context, *cloudpb.ListSitesRequest) (*cloudpb.ListSitesResponse, error) {
@@ -740,6 +782,7 @@ func registryFixture(t *testing.T, keys ...*cloudpb.RecipientKey) (*registryOp, 
 		cloudpb.RegisterRoleServiceServer(srv, apps)
 		cloudpb.RegisterOrganizationServiceServer(srv, apps)
 		cloudpb.RegisterUserServiceServer(srv, apps)
+		cloudpb.RegisterOrganizationRealmGroupRoleServiceServer(srv, apps)
 		cloudpb.RegisterSiteServiceServer(srv, apps)
 	})
 	reg := serve(func(srv *grpc.Server) { cloudpb.RegisterArtifactRegistryServiceServer(srv, fake) })
@@ -851,9 +894,19 @@ func TestPutBlobRefusedOnDigestMismatch(t *testing.T) {
 	}
 }
 
-func testPlan(releaseID, digest, name string, devices []string) deployPlan {
-	return deployPlan{appID: "sh.wendy.example", releaseID: releaseID, digest: digest, name: name, config: `{"LOG_LEVEL":"info"}`,
+func testDeploy(ctx context.Context, op *registryOp, releaseID, digest, name string, devices []string) (*cloudpb.Deployment, error) {
+	m, key, err := op.openRelease(ctx, releaseID, digest)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	keys, err := op.deviceKeys(ctx, devices, nil)
+	if err != nil {
+		return nil, err
+	}
+	p := deployPlan{appID: "sh.wendy.example", releaseID: releaseID, name: name, config: `{"LOG_LEVEL":"info"}`,
 		desired: cloudpb.Running_RUNNING, validity: 60 * 24 * time.Hour, deviceIDs: devices, devices: devices}
+	return op.deploy(ctx, p, m, key, keys)
 }
 
 func deployErr(_ *cloudpb.Deployment, err error) error { return err }
@@ -867,7 +920,7 @@ func deployFixture(t *testing.T) (*registryOp, *fakeRegistry, string, *cloudpb.A
 	op, fake := registryFixture(t, deviceKey)
 	releaseID, m := publishFixture(t, op)
 	fake.defaults[releaseID] = `{"LOG_LEVEL":"info"}`
-	if err := deployErr(op.deploy(context.Background(), testPlan(releaseID, m.GetManifestDigest(), "line-3", []string{vectorDevice}))); err != nil {
+	if err := deployErr(testDeploy(context.Background(), op, releaseID, m.GetManifestDigest(), "line-3", []string{vectorDevice})); err != nil {
 		t.Fatal(err)
 	}
 	var depID string
@@ -885,7 +938,7 @@ func TestDeploySignsRevisionOneThroughDeploymentService(t *testing.T) {
 	v := loadRecipientVectors(t)
 	_, deviceKeyID := vectorRecipientKey(t, v, "recipient-key-valid")
 	op, fake, releaseID, m, depID := deployFixture(t)
-	if err := deployErr(op.deploy(context.Background(), testPlan(releaseID, "sha256:"+strings.Repeat("0", 64), "other", []string{vectorDevice}))); err == nil {
+	if err := deployErr(testDeploy(context.Background(), op, releaseID, "sha256:"+strings.Repeat("0", 64), "other", []string{vectorDevice})); err == nil {
 		t.Fatal("a release whose digest is not the pinned one was deployed")
 	}
 	created := fake.signed(cloudpb.DeploymentService_CreateDeploymentV2_FullMethodName)
@@ -928,7 +981,7 @@ func TestDeployRefusesStatementsNotAskedFor(t *testing.T) {
 		{Kind: cloudpb.PendingDeviceStatement_KIND_ASSIGN, Device: certs.DeviceSPIFFEURI(testOperatorTenant, vectorOtherDevice), Revision: 1},
 		{Kind: cloudpb.PendingDeviceStatement_KIND_ASSIGN, Device: certs.DeviceSPIFFEURI(testOperatorTenant, vectorDevice), Revision: 1, ReplacesDeploymentId: uuid.NewString(), ReplacesRevision: 4},
 	}
-	err := deployErr(op.deploy(context.Background(), testPlan(releaseID, m.GetManifestDigest(), "line-3", []string{vectorDevice})))
+	err := deployErr(testDeploy(context.Background(), op, releaseID, m.GetManifestDigest(), "line-3", []string{vectorDevice}))
 	if err == nil || !strings.Contains(err.Error(), "Cloud asked to give it the deployment, which was not asked for") || !strings.Contains(err.Error(), "Cloud asked to move it from deployment") {
 		t.Fatalf("an unasked-for statement: %v", err)
 	}
@@ -937,23 +990,48 @@ func TestDeployRefusesStatementsNotAskedFor(t *testing.T) {
 	}
 }
 
-// A device with no verifiable key (unregistered, or a registration that does
-// not verify) refuses the whole deploy before anything is created.
-func TestDeployRefusesUnverifiedDevicesBeforeCreating(t *testing.T) {
-	v := loadRecipientVectors(t)
-	valid, _ := vectorRecipientKey(t, v, "recipient-key-valid")
-	substituted, _ := vectorRecipientKey(t, v, "recipient-key-substituted-key-invalid")
-	substituted.Principal = certs.DeviceSPIFFEURI(testOperatorTenant, vectorOtherDevice)
-	op, fake := registryFixture(t, valid, substituted)
-	releaseID, m := publishFixture(t, op)
-	for _, devices := range [][]string{{vectorDevice, vectorOtherDevice}, {vectorDevice, uuid.NewString()}} {
-		err := deployErr(op.deploy(context.Background(), testPlan(releaseID, m.GetManifestDigest(), "line-3", devices)))
-		if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
-			t.Fatalf("%v: %v", devices, err)
-		}
+// Once device keys are verified, a failed assignment leaves only that device
+// pending. Resume can deliver it without re-sending the other four.
+func TestDeployResumesOneFailedAssignmentOfFive(t *testing.T) {
+	op, fake, releaseID := stepsFixture(t)
+	ctx := context.Background()
+	m, key, err := op.openRelease(ctx, releaseID, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(fake.deploys) != 0 || len(fake.assigned) != 0 || len(fake.sealed) != 0 {
-		t.Fatal("a refused deploy changed something")
+	defer clear(key)
+	devices := []string{vectorDevice}
+	recipients, err := op.deviceKeys(ctx, devices, fake.assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		id := uuid.NewString()
+		deviceKey, err := registrycrypto.KEM.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		devices = append(devices, id)
+		recipients.verified[certs.DeviceSPIFFEURI(op.org, id)] = deviceKey.PublicKey().Bytes()
+	}
+	plan := deployPlan{appID: "sh.wendy.example", releaseID: releaseID, name: "line-3",
+		desired: cloudpb.Running_RUNNING, deviceIDs: devices, devices: devices, config: "{}"}
+	fake.rejectAssign = certs.DeviceSPIFFEURI(op.org, vectorDevice)
+	d, err := op.deploy(ctx, plan, m, key, recipients)
+	if err == nil || !strings.Contains(err.Error(), "device assignment refused") || len(fake.assigned) != 4 {
+		t.Fatalf("assigned %d of five devices: %v", len(fake.assigned), err)
+	}
+	pending := fake.pending[d.GetId()]
+	if len(pending) != 1 || pending[0].GetDevice() != fake.rejectAssign {
+		t.Fatalf("pending assignments: %v", pending)
+	}
+	pendingDevice := fake.rejectAssign
+	fake.rejectAssign = ""
+	if err := runResume(ctx, op, plan.appID, plan.name, changeFlags{yes: true}, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.assigned) != 5 || fake.assigned[4].GetDevice() != pendingDevice || len(fake.pending[d.GetId()]) != 0 {
+		t.Fatalf("resume left %d assignments and %d pending", len(fake.assigned), len(fake.pending[d.GetId()]))
 	}
 }
 
@@ -975,7 +1053,7 @@ func TestRotateResignsAtTheCurrentRevisionWithTheNewKey(t *testing.T) {
 	if len(fake.assigned) != 2 || fake.assigned[1].GetDeploymentKeyId() != fake.sealed[1].GetDeploymentKeyId() || fake.assigned[1].GetRevision() != 1 {
 		t.Fatalf("rotation re-signed %v", fake.assigned)
 	}
-	kd, err := op.current(ctx, depID)
+	kd, err := op.current(ctx, depID, false)
 	if err != nil || registrycrypto.KeyID(kd.key) != fake.sealed[1].GetDeploymentKeyId() {
 		t.Fatalf("current key after rotation: %v", err)
 	}
@@ -984,39 +1062,73 @@ func TestRotateResignsAtTheCurrentRevisionWithTheNewKey(t *testing.T) {
 // The registry refuses a session whose cloud has no pinned custodian key,
 // rather than publishing without the custodian.
 func TestRegistryRefusesWithoutCustodianPin(t *testing.T) {
-	session := tenantOperatorSession(t, "cloud.example:443")
-	if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || !strings.Contains(err.Error(), "custodian") {
-		t.Fatalf("no custodian pin: %v", err)
+	for _, cloud := range []string{"cloud.example:443"} {
+		session := tenantOperatorSession(t, cloud)
+		if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || err.Error() != "this version of wendy cannot use the app registry on "+cloud+"; update wendy and try again" {
+			t.Fatalf("%s, no custodian pin: %v", cloud, err)
+		}
 	}
-	session = tenantOperatorSession(t, defaultDevCloudGRPC)
-	if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || !strings.Contains(err.Error(), "CA chain") {
-		t.Fatalf("no chain: %v", err)
+	for _, cloud := range []string{defaultDevCloudGRPC, "api.dev.wendy.dev:443", defaultProdCloudGRPC} {
+		session := tenantOperatorSession(t, cloud)
+		if _, err := newRegistryOp(context.Background(), nil, &session); err == nil || !strings.Contains(err.Error(), "CA chain") {
+			t.Fatalf("%s, no chain: %v", cloud, err)
+		}
 	}
 }
 
 // The digest signed is the manifest of the release the deployment uses now:
 // a change Cloud recorded before its key (release B, newest key sealed for
-// A) is refused and nothing is signed.
+// A) is refused by rotate, and nothing is signed or made.
 func TestSigningRefusesAKeyForAnotherRelease(t *testing.T) {
 	op, fake, _, _, depID := deployFixture(t)
 	releaseB, _ := publishFixture(t, op)
 	fake.deploys[depID].AppReleaseId = releaseB
-	n := len(fake.assigned)
+	n, sealed := len(fake.assigned), len(fake.sealed)
 	err := op.rotate(context.Background(), depID, "sh.wendy.example", []string{vectorDevice})
-	if err == nil || !strings.Contains(err.Error(), "nothing was signed") || len(fake.assigned) != n {
-		t.Fatalf("a key for another release: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "nothing was signed") || len(fake.assigned) != n || len(fake.sealed) != sealed {
+		t.Fatalf("a key for another release: %v, %d signed", err, len(fake.assigned)-n)
 	}
 }
 
-// A statement's validity is the stated default, not what Cloud echoes.
-func TestStatementValidityIsNotCloudsEcho(t *testing.T) {
-	op, fake, _, _, depID := deployFixture(t)
-	fake.deploys[depID].Validity = durationpb.New(365 * 24 * time.Hour)
-	if err := op.rotate(context.Background(), depID, "sh.wendy.example", []string{vectorDevice}); err != nil {
-		t.Fatal(err)
+// M17: device keys are fetched in batches, so neither gRPC's 4 MiB reply
+// limit nor Cloud's 500 principals per call is reached on a large fleet.
+func TestDeviceKeysFetchInBatches(t *testing.T) {
+	v := loadRecipientVectors(t)
+	deviceKey, _ := vectorRecipientKey(t, v, "recipient-key-valid")
+	op, fake := registryFixture(t, deviceKey)
+	devices := slices.Repeat([]string{vectorDevice}, 300)
+	keys, err := op.deviceKeys(context.Background(), devices, nil)
+	if err != nil || len(keys.verified) != 1 || len(keys.blocked) != 0 {
+		t.Fatalf("deviceKeys for 300 entries: %d verified, blocked %v, error %v", len(keys.verified), keys.problems(), err)
 	}
-	last := fake.assigned[len(fake.assigned)-1]
-	if last.GetExpiresAt().AsTime().After(time.Now().Add(61 * 24 * time.Hour)) {
-		t.Fatalf("expires %v", last.GetExpiresAt().AsTime())
+	if len(fake.keyCalls) != 5 || slices.Max(fake.keyCalls) > recipientKeyBatch {
+		t.Fatalf("calls %v: want 5 batches of at most %d", fake.keyCalls, recipientKeyBatch)
+	}
+}
+
+// M13: when an update's key upload failed, Cloud names the new release but
+// this machine's key is for the old one. Rotate refuses and names resume,
+// which makes the key; rotate then works.
+func TestRotateRefusalNamesACommandThatWorks(t *testing.T) {
+	op, fake, _, _, depID := deployFixture(t)
+	ctx := context.Background()
+	releaseB, _ := publishFixture(t, op)
+	fake.wrapsErr = errors.New("registry down")
+	if err := runUpdate(ctx, op, "sh.wendy.example", "line-3", changeFlags{release: releaseB, yes: true}, io.Discard, false); err == nil {
+		t.Fatal("setup: update with a failed key upload succeeded")
+	}
+	fake.wrapsErr = nil
+	err := op.rotate(ctx, depID, "sh.wendy.example", []string{vectorDevice})
+	const advice = "wendy app deployment resume sh.wendy.example/line-3"
+	if err == nil || !strings.Contains(err.Error(), advice) {
+		t.Fatalf("rotate's refusal: %v", err)
+	}
+	device := certs.DeviceSPIFFEURI(testOperatorTenant, vectorDevice)
+	fake.pending[depID] = []*cloudpb.PendingDeviceStatement{{Kind: cloudpb.PendingDeviceStatement_KIND_ASSIGN, DeploymentId: depID, Device: device, Revision: fake.deploys[depID].GetRevision()}}
+	if err := runResume(ctx, op, "sh.wendy.example", "line-3", changeFlags{yes: true}, io.Discard, false); err != nil {
+		t.Fatalf("%s: %v", advice, err)
+	}
+	if err := op.rotate(ctx, depID, "sh.wendy.example", []string{vectorDevice}); err != nil {
+		t.Fatalf("rotate after resume: %v", err)
 	}
 }

@@ -165,3 +165,49 @@ func TestSealLeavesUnclaimedFileWithoutASource(t *testing.T) {
 		t.Errorf("events.jsonl source_id %q, want applications", events.SourceID)
 	}
 }
+
+// The sensor bridge's recorder writes its bag under the bridge's own key, the
+// way rosbag2's is written under a domain's. Its files belong to the bridge
+// topic sources the campaign selected.
+func TestSensorBridgeBagIsAttributedToItsTopicSources(t *testing.T) {
+	thermal := ROS2TopicSourceID("sensorlink", 0, "/sensorlink/porch/thermal")
+	other := ROS2TopicSourceID("rmw_cyclonedds_cpp", 42, "/scan")
+	key := safeName(ROS2DomainSourceID("sensorlink", 0))
+	files := []File{{Path: "ros2/" + key + "/" + key + "_0.mcap"}, {Path: "ros2/" + key + "/metadata.yaml"}, {Path: "ros2/" + key + "-clock_samples.jsonl"}}
+	associateFileSources(files, []SourceStats{{Source: Source{ID: other, Kind: "ros2"}}, {Source: Source{ID: thermal, Kind: "ros2"}}})
+	for _, file := range files {
+		if file.SourceID != thermal || len(file.AdditionalSourceIDs) != 0 {
+			t.Fatalf("%s is attributed to %q %v, want %s", file.Path, file.SourceID, file.AdditionalSourceIDs, thermal)
+		}
+	}
+	if format, mediaType := payloadFormat(files[0].Path); format != "mcap" || mediaType != "application/vnd.mcap" {
+		t.Fatalf("bag format = %s (%s)", format, mediaType)
+	}
+}
+
+// A sensor source that stores a picture has a camera-style recording under
+// cameras/<safeName(source identifier)>/. It belongs to that one topic, not
+// to every topic selected on its domain as the domain's bag does.
+func TestCameraStyleRecordingOfAROS2TopicBelongsToThatTopicAlone(t *testing.T) {
+	thermal := ROS2TopicSourceID("sensorlink", 0, "/sensorlink/porch/thermal")
+	other := ROS2TopicSourceID("sensorlink", 0, "/sensorlink/porch/temperature")
+	bagKey := safeName(ROS2DomainSourceID("sensorlink", 0))
+	files := []File{
+		{Path: "cameras/" + safeName(thermal) + "/index.jsonl"},
+		{Path: "cameras/" + safeName(thermal) + "/segment-000001.h264"},
+		{Path: "ros2/" + bagKey + "/" + bagKey + "_0.mcap"},
+		{Path: "cameras/v4l2__dev_video0/index.jsonl"},
+	}
+	associateFileSources(files, []SourceStats{{Source: Source{ID: other}}, {Source: Source{ID: thermal}}, {Source: Source{ID: "v4l2:/dev/video0"}}})
+	for _, file := range files[:2] {
+		if file.SourceID != thermal || len(file.AdditionalSourceIDs) != 0 {
+			t.Errorf("%s belongs to %q and %v, want %s alone", file.Path, file.SourceID, file.AdditionalSourceIDs, thermal)
+		}
+	}
+	if bag := files[2]; bag.SourceID != other || !slices.Equal(bag.AdditionalSourceIDs, []string{thermal}) {
+		t.Errorf("the bag belongs to %q and %v, want both topics as before", bag.SourceID, bag.AdditionalSourceIDs)
+	}
+	if camera := files[3]; camera.SourceID != "v4l2:/dev/video0" {
+		t.Errorf("a camera's recording belongs to %q", camera.SourceID)
+	}
+}

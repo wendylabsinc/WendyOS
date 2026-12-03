@@ -6,9 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
@@ -18,6 +19,64 @@ import (
 type preEnrollOptions struct {
 	mode      preEnrollMode
 	cloudGRPC string // --cloud-grpc: auth session to enroll with when several exist
+	// ownerKeys (--close) is the access file the config partition carries:
+	// the device starts Closed with this computer's local key as its owner.
+	ownerKeys        []byte
+	closedDeviceName string // name to verify after a private install
+}
+
+const (
+	accessCloud   = "Cloud Enrolled"
+	accessPrivate = "Privately Owned"
+	accessOpen    = "Unsecured / Open"
+)
+
+func installAccessItems(privateSupported bool) []tui.PickerItem {
+	items := []tui.PickerItem{{Name: accessCloud, Value: accessCloud, Description: "Your Wendy Cloud organization manages access."}}
+	if privateSupported {
+		items = append(items, tui.PickerItem{Name: accessPrivate, Value: accessPrivate, Description: "This computer owns the device and can add trusted keys."})
+	}
+	return append(items, tui.PickerItem{Name: accessOpen, Value: accessOpen, Description: "Anyone who can reach the device can use it."})
+}
+
+var promptInstallAccess = func(privateSupported bool) (string, error) {
+	title := "Choose device access"
+	if !privateSupported {
+		title += " (Privately Owned requires a supported USB flash)"
+	}
+	return pickFromItems(title, installAccessItems(privateSupported))
+}
+
+func (opts *preEnrollOptions) chooseAccess(interactive, privateSupported bool) error {
+	if opts.mode != preEnrollAuto || !interactive {
+		return nil
+	}
+	choice, err := promptInstallAccess(privateSupported)
+	if err != nil {
+		return err
+	}
+	switch choice {
+	case accessCloud:
+		opts.mode = preEnrollChosen
+	case accessPrivate:
+		if !privateSupported {
+			return errors.New("private ownership is unavailable for this install")
+		}
+		seed, err := buildOwnerKeysSeed(alsoOnPromptTerminal(os.Stdout))
+		if err != nil {
+			return err
+		}
+		opts.ownerKeys = seed
+		opts.mode = preEnrollSkip
+	case accessOpen:
+		opts.mode = preEnrollSkip
+	default:
+		return fmt.Errorf("unknown device access choice %q", choice)
+	}
+	if choice != accessCloud {
+		printAnswer(alsoOnPromptTerminal(os.Stdout), "Device access", choice, false)
+	}
+	return nil
 }
 
 // skipEnrollmentValue is the picker value for the explicit skip option.
@@ -39,11 +98,13 @@ var (
 	promptEnrollmentSession = func(items []tui.PickerItem) (string, error) {
 		return pickFromItems("Select the Wendy Cloud session to use for enrollment", items)
 	}
-	confirmPreEnroll = func() (bool, error) {
-		return mapConfirmCancel(tui.ConfirmDefaultYes("Pre-enroll this device with Wendy Cloud?"))
-	}
 	confirmContinueUnenrolled = func() (bool, error) {
-		return mapConfirmCancel(tui.Confirm("Continue installing without enrollment?"))
+		return mapConfirmCancel(tui.Confirm("Continue installing with Unsecured / Open access?"))
+	}
+	// confirmInstallLogin asks a person whose CLI holds no Wendy Cloud login
+	// whether to log in now, so the install can enroll the device.
+	confirmInstallLogin = func() (bool, error) {
+		return mapConfirmCancel(tui.ConfirmDefaultYes("Log in now and enroll this device?"))
 	}
 	preEnrollDeviceFn = preEnrollDevice
 	preEnrollACMEFn   = preEnrollDeviceACME
@@ -83,7 +144,7 @@ func selectEnrollmentAuth(cfg *config.Config, cloudGRPC string, interactive bool
 		items = append(items, tui.PickerItem{Name: name, Description: desc, Value: strconv.Itoa(i)})
 	}
 	items = append(items, tui.PickerItem{
-		Name:        "Skip enrollment",
+		Name:        "Use " + accessOpen,
 		Description: "continue installing without enrolling this device",
 		Value:       skipEnrollmentValue,
 	})
@@ -118,20 +179,14 @@ func authEntryWithCerts(a *config.AuthConfig) (*config.AuthConfig, error) {
 // acknowledged failure). The install must not proceed past a failed
 // enrollment without explicit user acknowledgement (WDY-1476).
 func resolvePreEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool, deviceName string) (*PreProvisionedState, error) {
-	switch opts.mode {
-	case preEnrollSkip:
+	if opts.mode == preEnrollAuto && len(cfg.Auth) == 0 {
 		return nil, nil
-	case preEnrollAuto:
-		if !interactive || len(cfg.Auth) == 0 {
-			return nil, nil
-		}
-		ok, err := confirmPreEnroll()
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, nil
-		}
+	}
+	if err := opts.chooseAccess(interactive, false); err != nil {
+		return nil, err
+	}
+	if opts.mode == preEnrollAuto || opts.mode == preEnrollSkip {
+		return nil, nil
 	}
 
 	auth, err := selectEnrollmentAuth(cfg, opts.cloudGRPC, interactive)
@@ -146,7 +201,7 @@ func resolvePreEnrollment(ctx context.Context, cfg *config.Config, opts preEnrol
 		return nil, ackContinueUnenrolled()
 	}
 	if auth == nil {
-		fmt.Println("Skipping enrollment. The device will boot unenrolled; run 'wendy device enroll' after first boot.")
+		fmt.Println(skippingInstallEnrollmentMessage)
 		return nil, nil
 	}
 
@@ -175,6 +230,77 @@ func resolvePreEnrollment(ctx context.Context, cfg *config.Config, opts preEnrol
 	return nil, ackContinueUnenrolled()
 }
 
+// skippingInstallEnrollmentMessage is what an install says when it goes on
+// without enrolling the device by the person's choice.
+const skippingInstallEnrollmentMessage = "Skipping enrollment. The device will boot unenrolled; run 'wendy device enroll' after first boot."
+
+// A declined sign-in can only lead to an Open install with the user's agreement.
+func prepareInstallEnrollmentAuth(ctx context.Context, auth *config.AuthConfig) (*config.AuthConfig, error) {
+	fresh, err := prepareEnrollmentAuth(ctx, auth)
+	if errors.As(err, new(enrollmentSignInDeclinedError)) {
+		return nil, ackContinueUnenrolled()
+	}
+	return fresh, err
+}
+
+func printCloudAccessAnswer(auth *config.AuthConfig) {
+	answer := accessCloud
+	if org := strings.TrimSpace(tui.StripControl(cachedCloudOrganizationName(auth))); org != "" {
+		answer += " (" + org + ")"
+	}
+	printAnswer(alsoOnPromptTerminal(os.Stdout), "Device access", answer, false)
+}
+
+// Recovery installs have already chosen access so they can seed the owner key.
+func chooseInstallEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool) (*config.Config, error) {
+	if err := opts.chooseAccess(interactive, false); err != nil {
+		return nil, err
+	}
+	if opts.mode == preEnrollSkip || opts.mode == preEnrollAuto {
+		return nil, nil
+	}
+	if len(cfg.Auth) == 0 {
+		return loginForInstallEnrollment(ctx, cfg, opts, interactive)
+	}
+	return cfg, nil
+}
+
+// The Cloud picker choice requests login. An explicit --pre-enroll flag
+// still offers to log in before starting the browser flow.
+func loginForInstallEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool) (*config.Config, error) {
+	if !interactive || opts.cloudGRPC != "" {
+		return cfg, nil
+	}
+	fmt.Println("Log in to Wendy Cloud to enroll this device.")
+	if opts.mode != preEnrollChosen {
+		ok, err := confirmInstallLogin()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ackContinueUnenrolled()
+		}
+	}
+	err := relogin(ctx, nil)
+	if ctx.Err() != nil {
+		// Ctrl+C during the login stops the install, not just the enrollment.
+		return nil, ErrUserCancelled
+	}
+	if err != nil {
+		fmt.Printf("Login failed: %v\n", err)
+		return nil, ackContinueUnenrolled()
+	}
+	fresh, err := config.Load()
+	if err == nil && len(fresh.Auth) == 0 {
+		err = errors.New("the login did not save a session")
+	}
+	if err != nil {
+		fmt.Printf("Cannot pre-enroll: %v\n", err)
+		return nil, ackContinueUnenrolled()
+	}
+	return fresh, nil
+}
+
 // ackContinueUnenrolled pauses for explicit confirmation before continuing an
 // install whose enrollment step failed. Returns ErrUserCancelled when the
 // user declines, nil when they accept.
@@ -200,45 +326,16 @@ func ackContinueUnenrolled() error {
 // settled before the mint and written back, so the device is given the name
 // Cloud reserved.
 func resolveACMEPreEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool, deviceName *string) (*acmeEnrollmentBake, error) {
-	plan, err := planACMEPreEnrollment(cfg, opts, interactive, deviceName)
+	plan, err := planACMEPreEnrollment(ctx, cfg, opts, interactive)
 	if err != nil || plan == nil {
 		return nil, err
 	}
-	return plan.mint(ctx, deviceName)
-}
-
-// nameTakenError is the short refusal of a taken name without a terminal to
-// ask on.
-type nameTakenError string
-
-func (e nameTakenError) Error() string { return string(e) }
-
-// retryTakenDeviceName calls enroll with *name until it succeeds or fails for
-// another reason. When Cloud finds the name taken it says so and asks for
-// another one, which it writes back to *name; without a terminal it ends with
-// the short message and the flag to pass. Stopping at the prompt returns
-// tui.ErrCancelled.
-func retryTakenDeviceName(name *string, interactive bool, flag string, enroll func(string) error) error {
-	err := enroll(*name)
-	for errors.Is(err, cloudenroll.ErrDeviceNameTaken) {
-		if !interactive {
-			return nameTakenError(deviceNameTakenMessage(*name) + " Pass a different name with " + flag + ".")
-		}
-		fmt.Println(deviceNameTakenMessage(*name))
-		next, perr := promptDeviceName("Another device name",
-			fmt.Sprintf("(a-z, 0-9 and hyphens, starts with a letter, 3–%d chars; Esc to stop)", maxDeviceNameLen), validateDeviceName)
-		if perr != nil {
-			return perr
-		}
-		*name = next
-		err = enroll(*name)
+	name, err := resolveInstallDeviceName(ctx, *deviceName, plan.auth, true)
+	if err != nil {
+		return nil, err
 	}
-	return err
-}
-
-// deviceNameTakenMessage says name is taken, in the person's terms.
-func deviceNameTakenMessage(name string) string {
-	return fmt.Sprintf("The name %s is already used by another device in this organization. Names are unique per organization, regardless of upper and lower case. Choose another name.", name)
+	*deviceName = name
+	return plan.mint(ctx, deviceName)
 }
 
 // acmePreEnrollPlan is a settled choice to pre-enroll with auth; nothing has
@@ -248,27 +345,22 @@ type acmePreEnrollPlan struct {
 	interactive bool
 }
 
-// planACMEPreEnrollment asks everything resolveACMEPreEnrollment asks and
-// settles a blank *deviceName, reading only the local config: Cloud is not
-// contacted. A nil plan means nothing will be baked.
-func planACMEPreEnrollment(cfg *config.Config, opts preEnrollOptions, interactive bool, deviceName *string) (*acmePreEnrollPlan, error) {
-	switch opts.mode {
-	case preEnrollSkip:
-		return nil, nil
-	case preEnrollAuto:
-		if !interactive || len(cfg.Auth) == 0 {
-			return nil, nil
-		}
-		ok, err := confirmPreEnroll()
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, nil
-		}
+// planACMEPreEnrollment asks whether to pre-enroll and with which session.
+// Before the image is written, the person may log in or replace an expired
+// certificate. Nothing is reserved in Cloud; a nil plan bakes nothing.
+func planACMEPreEnrollment(ctx context.Context, cfg *config.Config, opts preEnrollOptions, interactive bool) (*acmePreEnrollPlan, error) {
+	cfg, err := chooseInstallEnrollment(ctx, cfg, opts, interactive)
+	if err != nil || cfg == nil {
+		return nil, err
 	}
 
 	auth, err := selectEnrollmentAuth(cfg, opts.cloudGRPC, interactive)
+	if err == nil && auth != nil {
+		auth, err = prepareInstallEnrollmentAuth(ctx, auth)
+		if err == nil && auth == nil {
+			return nil, nil
+		}
+	}
 	if err != nil {
 		if errors.Is(err, ErrUserCancelled) {
 			return nil, err
@@ -280,30 +372,11 @@ func planACMEPreEnrollment(cfg *config.Config, opts preEnrollOptions, interactiv
 		return nil, ackContinueUnenrolled()
 	}
 	if auth == nil {
-		fmt.Println("Skipping enrollment. The device will boot unenrolled; run 'wendy device enroll' after first boot.")
+		fmt.Println(skippingInstallEnrollmentMessage)
 		return nil, nil
 	}
-
-	// Cloud reserves the device under its name and refuses a blank one
-	// (WDY-3016), so a blank name cannot wait for the device to name itself on
-	// first boot. The caller writes the name settled here to the config
-	// partition, so the device's hostname and its Cloud row agree.
-	if *deviceName == "" {
-		if !interactive {
-			return nil, fmt.Errorf("--pre-enroll requires --device-name: Wendy Cloud registers the device under that name")
-		}
-		name, err := promptDeviceName(
-			"Device name",
-			fmt.Sprintf("(required to pre-enroll; a-z, 0-9 and hyphens, starts with a letter, 3–%d chars)", maxDeviceNameLen),
-			validateDeviceName,
-		)
-		if err != nil {
-			if errors.Is(err, tui.ErrCancelled) {
-				return nil, ErrUserCancelled
-			}
-			return nil, fmt.Errorf("device-name prompt: %w", err)
-		}
-		*deviceName = name
+	if opts.mode != preEnrollForced {
+		printCloudAccessAnswer(auth)
 	}
 	return &acmePreEnrollPlan{auth: auth, interactive: interactive}, nil
 }
@@ -313,9 +386,10 @@ func planACMEPreEnrollment(cfg *config.Config, opts preEnrollOptions, interactiv
 // continue unenrolled, which returns nil. A name another device holds is asked
 // again, and the new name is written back to *deviceName.
 func (p *acmePreEnrollPlan) mint(ctx context.Context, deviceName *string) (*acmeEnrollmentBake, error) {
-	fmt.Println("Pre-enrolling device with Wendy Cloud...")
+	asked := *deviceName
 	var state *acmeEnrollmentBake
-	enrollErr := retryTakenDeviceName(deviceName, p.interactive, "--device-name", func(name string) (err error) {
+	retry := nameRetry{interactive: p.interactive, noTTYHint: noTTYHintInstall, validate: validateDeviceName, maxLen: maxDeviceNameLen, org: cachedCloudOrganizationName(p.auth)}
+	enrollErr := retryTakenDeviceName(deviceName, retry, func(name string) (err error) {
 		state, err = preEnrollACMEFn(ctx, p.auth, name)
 		return err
 	})
@@ -326,7 +400,10 @@ func (p *acmePreEnrollPlan) mint(ctx context.Context, deviceName *string) (*acme
 		return nil, enrollErr
 	}
 	if enrollErr == nil {
-		fmt.Println("Cloud enrollment reserved; credential staged for first boot. Automatic ACME enrollment requires an image with a compatible agent; device enrollment and Cloud presence are not yet verified.")
+		if *deviceName != asked {
+			printNameAnswer(*deviceName)
+		}
+		installDone(os.Stdout, "Cloud enrollment reserved")
 		return state, nil
 	}
 	if !p.interactive {

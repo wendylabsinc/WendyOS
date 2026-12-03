@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -262,49 +261,6 @@ func TestPostboxDuplicateRemovalIsANoOp(t *testing.T) {
 	f.cycle()
 	if m := f.mark(dep); m == nil || !m.Removed || m.Revision != 3 || f.p.refusals["revision"] != 1 {
 		t.Fatalf("mark %+v, refusals %v: want the duplicate consumed without a refusal", m, f.p.refusals)
-	}
-}
-
-func TestCheckConfig(t *testing.T) {
-	for config, ok := range map[string]bool{
-		`{}`:                   true,
-		` {"A":"1"} `:          true,
-		`{"WENDY_DEVICE":"x"}`: false, // reserved: the agent's own
-		`{"LD_PRELOAD":"x"}`:   false,
-		``:                     false,
-		`null`:                 false,
-		`[]`:                   false,
-		`"x"`:                  false,
-		`{} {}`:                false,
-		`{"a":1`:               false,
-		`{"a":"` + strings.Repeat("x", maxConfigSize) + `"}`: false,
-		`{"a":{"a":1},"b":[{"a":1},{"a":2}]}`:                false, // named values only
-		`{"A":"x","B":1.5,"C":true}`:                         true,
-		`{"A":null}`:                                         false,
-		`{"bad-name":"x"}`:                                   false,
-		`{"a":1,"a":2}`:                                      false,
-		`{"b":{"a":1,"a":2}}`:                                false,
-		`{"c":[{"a":1,"a":2}]}`:                              false,
-		`{"a":}`:                                             false,
-		`{"env":1,"ENV":2}`:                                  false,
-		`{"k":1,"\u212a":2}`:                                 false, // Kelvin sign folds to k
-		`{"a":{"env":1},"b":{"ENV":1}}`:                      false, // nested: not a named value
-		`{"a":1e400}`:                                        true,
-		`{"a":123456789012345678901234567890}`:               true,
-		// As strict as the runtime: the agent's own variables, a linker's,
-		// and values the runtime would refuse.
-		`{"ROS_DOMAIN_ID":"7"}`:                          false,
-		`{"otel_service_name":"x"}`:                      false,
-		`{"RMW_IMPLEMENTATION":"x"}`:                     false,
-		`{"CYCLONEDDS_URI":"x"}`:                         false,
-		`{"ld_preload":"x"}`:                             false,
-		`{"PEM":"a\nb"}`:                                 false,
-		`{"BIG":"` + strings.Repeat("x", 33*1024) + `"}`: false,
-		`{"ROSETTA":"ok","OTELX":"ok"}`:                  true,
-	} {
-		if err := checkConfig(config); (err == nil) != ok {
-			t.Errorf("checkConfig(%.30q) = %v, want ok %v", config, err, ok)
-		}
 	}
 }
 
@@ -722,5 +678,43 @@ func TestPostboxRefusalReporting(t *testing.T) {
 		if h := f.held(dep); h == nil || h.EntryID != held.EntryID || f.mark(dep).Revision != 2 || len(rec.imported) != 1 || len(rec.removed) != 1 {
 			t.Errorf("%s: held %+v, mark %+v, imports %d, removals %v: want the running deployment untouched", name, h, f.mark(dep), len(rec.imported), rec.removed)
 		}
+	}
+}
+
+// M4: a rotation copy of an applied statement is not pulled or started
+// again after a later entry (a Cloud stop) took the app's outcome, so the
+// stopped app stays stopped; a committed copy settles as applied.
+func TestPostboxRotationAfterAStopKeepsTheAppStopped(t *testing.T) {
+	f := newPBFixture(t)
+	assign, rec := f.pulledRelease(1)
+	f.control("web", cloudpbv2.ContainerAction_CONTAINER_ACTION_STOP, nil)
+	f.cycle()
+	if f.outcome("web").EntryID == f.held(assign.GetDeploymentId()).EntryID {
+		t.Fatal("setup: the stop did not take the app's outcome")
+	}
+	starts := len(rec.starts)
+	rot := proto.Clone(assign).(*cloudpbv2.DeviceAssignment)
+	rot.DeploymentKeyId = "k2"
+	rot.ExpiresAt = timestamppb.New(f.now.Add(2 * time.Hour))
+	f.assignEntry(rot)
+	f.cycle()
+	f.p.waitPulls()
+	if len(rec.starts) != starts || len(rec.imported) != 1 {
+		t.Fatalf("starts %d→%d, imports %d: want the rotation copy held, not started again", starts, len(rec.starts), len(rec.imported))
+	}
+	if h := f.held(assign.GetDeploymentId()); !h.Pulled || !h.Applied {
+		t.Fatalf("held pulled %v applied %v: want the copy held as pulled and applied", h.Pulled, h.Applied)
+	}
+
+	g := newPBFixture(t)
+	if err := g.p.load(g.uri); err != nil {
+		t.Fatal(err)
+	}
+	g.p.mu.Lock()
+	g.p.state.Assignments = map[string]*postboxAssignment{"d": {AppID: "web", EntryID: 3, Pulled: true, Applied: true, DesiredState: cloudpbv2.Running_RUNNING.String()}}
+	g.p.state.Outcomes = map[string]*postboxOutcome{"web": {EntryID: 2, Outcome: cloudpbv2.ApplyOutcome_APPLY_OUTCOME_PULL_REFUSED}}
+	g.p.mu.Unlock()
+	if o, _, _ := g.p.settleCommitted(context.Background(), &postboxPending{EntryID: 3, AppID: "web", Committed: true}); o != cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED {
+		t.Fatalf("settled %v, want APPLIED for a copy held as applied", o)
 	}
 }

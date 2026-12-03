@@ -154,7 +154,7 @@ type postboxState struct {
 	// deployment id.
 	Marks map[string]*postboxMark `json:"marks,omitempty"`
 	// Detached are the apps a detach left running as direct runs, each with
-	// the statement it runs, stripped of every key (applyDetach). A removal
+	// the statement it runs, retaining encrypted secrets for restart (applyDetach). A removal
 	// of one only prunes images no container uses, until a new deployment of
 	// the app is accepted.
 	Detached map[string][]byte `json:"detached,omitempty"`
@@ -211,7 +211,12 @@ const (
 	// does at accept. A request's own 30 s expiry and its iat window bind the
 	// call to cloud only and are not checked here (reqsig README, WDY-4015).
 	postboxPlatformCap = 365 * 24 * time.Hour
-	postboxAudience    = "https://cloud.wendy.sh/broker"
+	// postboxCapTolerance is how far over the cap the device still accepts:
+	// valid_until comes from the operator's clock, the signing time from
+	// Cloud's (sem 2026-11-24 14:48, #3054 high 1). Cloud's accept check
+	// has none.
+	postboxCapTolerance = 5 * time.Minute
+	postboxAudience     = "https://cloud.wendy.sh/broker"
 )
 
 // postboxOperations maps each postbox-relayed method (the descriptor's
@@ -418,7 +423,7 @@ func (p *Postbox) cycle(ctx context.Context) error {
 
 	for {
 		hwm := p.snapshot().HighWater
-		resp, err := client.PullChanges(ctx, &cloudpbv2.PullChangesRequest{AfterEntryId: hwm, Limit: postboxPageSize, AcceptedOperations: postboxAccepted})
+		resp, err := client.PullChanges(ctx, &cloudpbv2.PullChangesRequest{AfterEntryId: hwm, Limit: postboxPageSize, AcceptedOperations: postboxAccepted, AcceptedFields: p.acceptedSecretFields()})
 		if err != nil {
 			return fmt.Errorf("pulling postbox: %w", err)
 		}
@@ -644,7 +649,7 @@ func postboxValidity(req proto.Message, signedAt time.Time, now time.Time) (stri
 	switch {
 	case vu == nil:
 		return "validity_missing", errors.New("instruction carries no valid_until")
-	case vu.AsTime().Sub(signedAt) > postboxPlatformCap:
+	case vu.AsTime().Sub(signedAt) > postboxPlatformCap+postboxCapTolerance:
 		return "above_platform_cap", fmt.Errorf("valid_until %s is more than the platform cap after the signing time %s", vu.AsTime(), signedAt)
 	case !now.Before(vu.AsTime()):
 		return "stale", fmt.Errorf("instruction expired at %s (trusted now %s)", vu.AsTime(), now)
@@ -1138,6 +1143,11 @@ func (p *Postbox) settleCommitted(ctx context.Context, pend *postboxPending) (cl
 		default:
 			// A rotation copy of a pull that ended: the outcome that pull
 			// recorded, never "applied" for an app that was not started.
+			// Held as applied, it was: the app's last outcome may be a later
+			// container stop's or a refused newer revision's.
+			if a.Applied {
+				return cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED, "", nil
+			}
 			if o := st.Outcomes[a.AppID]; o != nil {
 				return o.Outcome, "", nil
 			}

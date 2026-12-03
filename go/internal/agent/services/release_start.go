@@ -41,11 +41,12 @@ func ReleaseImageRef(appID, releaseID, manifestDigest string) string {
 
 // AppContainerState is the app's container as the runtime holds it.
 type AppContainerState struct {
-	Image         string   // the image name the container was created from
-	Env           []string // its process environment
-	Present       bool     // a container exists for the app
-	Running       bool     // its task runs
-	StoppedByUser bool     // stopped explicitly (a user, or install only)
+	SecretContentID string   // digest of sealed secret values only
+	Image           string   // the image name the container was created from
+	Env             []string // its process environment
+	Present         bool     // a container exists for the app
+	Running         bool     // its task runs
+	StoppedByUser   bool     // stopped explicitly (a user, or install only)
 }
 
 // AppConfigLabel is the image config label that carries a release's app
@@ -61,54 +62,12 @@ var ErrNoAppDefinition = errors.New("this release has no app definition; publish
 
 // ReleaseStart is one start of a deployed app.
 type ReleaseStart struct {
+	Secrets          *cloudpbv2.DeviceAssignment // verified, encrypted; never plaintext
 	AppID, ReleaseID string
 	ManifestDigest   string   // the signed digest the release image must have
 	AppConfig        []byte   // the release's app definition
 	Env              []string // the deployment's configuration, KEY=value
 	Run              bool     // false: install only, left stopped
-}
-
-// configEnv turns a configuration (checked by checkConfig) into environment
-// entries, sorted by name.
-func configEnv(config string) ([]string, error) {
-	dec := json.NewDecoder(strings.NewReader(config))
-	dec.UseNumber()
-	var values map[string]any
-	if err := dec.Decode(&values); err != nil {
-		return nil, err
-	}
-	env := make([]string, 0, len(values))
-	for name, v := range values {
-		// Checked here as well: ValidateEnvEntries reads a name only up to its
-		// first "=", so "A=B" would pass there as A.
-		if !appconfig.IsEnvVarName(name) {
-			return nil, fmt.Errorf("configuration name %q is not a valid environment variable name", name)
-		}
-		var text string
-		switch v := v.(type) {
-		case string:
-			text = v
-		case json.Number:
-			text = v.String()
-		case bool:
-			text = fmt.Sprint(v)
-		default:
-			return nil, fmt.Errorf("the configuration may hold only named values (text, numbers, true or false); %q holds more", name)
-		}
-		if appconfig.IsAgentEnvName(name) {
-			return nil, fmt.Errorf("configuration name %q is set by the agent itself", name)
-		}
-		env = append(env, name+"="+text)
-	}
-	slices.Sort(env)
-	// At least as strict as the runtime, so a statement is refused when it
-	// arrives rather than failing at start: no reserved names (the agent's
-	// own or the linkers'), no NUL, CR or LF, entries of at most
-	// 32 KiB, at most 512 of them.
-	if err := appconfig.ValidateEnvEntries(env); err != nil {
-		return nil, fmt.Errorf("the configuration cannot be applied: %w", err)
-	}
-	return env, nil
 }
 
 // releaseStart builds the start of statement a: the app definition from its
@@ -122,12 +81,20 @@ func (p *Postbox) releaseStart(ctx context.Context, a *cloudpbv2.DeviceAssignmen
 	if err := checkAppDefinition(def, a.GetAppId()); err != nil {
 		return ReleaseStart{}, err
 	}
-	env, err := configEnv(a.GetConfigJson())
+	env, err := appconfig.DeploymentConfigEnv(a.GetConfigJson())
 	if err != nil {
 		return ReleaseStart{}, pullFailed("config", err)
 	}
+	if err := p.checkAppSecrets(a); err != nil {
+		return ReleaseStart{}, err
+	}
+	var secrets *cloudpbv2.DeviceAssignment
+	if len(a.GetSecrets()) > 0 {
+		secrets = a
+	}
 	return ReleaseStart{
-		AppID: a.GetAppId(), ReleaseID: a.GetAppReleaseId(), ManifestDigest: a.GetManifestDigest(), AppConfig: def, Env: env,
+		Secrets: secrets,
+		AppID:   a.GetAppId(), ReleaseID: a.GetAppReleaseId(), ManifestDigest: a.GetManifestDigest(), AppConfig: def, Env: env,
 		Run: a.GetDesiredState() == cloudpbv2.Running_RUNNING,
 	}, nil
 }
@@ -170,8 +137,10 @@ func checkAppDefinition(def []byte, app string) error {
 // startRelease starts a's app. If that fails after this attempt replaced the
 // app's container, and what it replaced was the last applied statement's
 // app, that app is put back. Nothing is put back when nothing was replaced,
-// and a directly run app is never replaced by a restore.
-func (p *Postbox) startRelease(ctx context.Context, a *cloudpbv2.DeviceAssignment) error {
+// and a directly run app is never replaced by a restore. ctx holds the start
+// step's budget; base (its parent) bounds the put-back, which gets a budget
+// of its own.
+func (p *Postbox) startRelease(base, ctx context.Context, a *cloudpbv2.DeviceAssignment) error {
 	before := p.control.AppState(ctx, a.GetAppId())
 	s, err := p.releaseStart(ctx, a)
 	if err != nil {
@@ -188,7 +157,11 @@ func (p *Postbox) startRelease(ctx context.Context, a *cloudpbv2.DeviceAssignmen
 	}
 	// The state the user wanted: running (as the statement asks), unless
 	// the user had stopped it, not the instant it was observed in.
-	if perr := p.restart(ctx, prev, !before.StoppedByUser); perr != nil {
+	// The put-back has its own short budget: the failed start may have
+	// spent ctx's, and the previous release needs no unpack.
+	pctx, cancel := context.WithTimeout(base, putBackTimeout)
+	defer cancel()
+	if perr := p.restart(pctx, prev, !before.StoppedByUser); perr != nil {
 		return errors.Join(err, fmt.Errorf("putting back the previous release: %w", perr))
 	}
 	return err
@@ -231,9 +204,9 @@ func (p *Postbox) expiredResume(ctx context.Context, a *cloudpbv2.DeviceAssignme
 // removed). The rest of the environment (image and agent variables) is not
 // the configuration's.
 func (p *Postbox) runsStatement(st AppContainerState, a *cloudpbv2.DeviceAssignment) bool {
-	env, err := configEnv(a.GetConfigJson())
+	env, err := appconfig.DeploymentConfigEnv(a.GetConfigJson())
 	if err != nil || !st.Present || st.Image != ReleaseImageName(a.GetAppId(), a.GetAppReleaseId()) ||
-		st.Running != (a.GetDesiredState() == cloudpbv2.Running_RUNNING) {
+		st.Running != (a.GetDesiredState() == cloudpbv2.Running_RUNNING) || st.SecretContentID != SecretContentID(a) {
 		return false
 	}
 	for _, kv := range env {
@@ -242,7 +215,7 @@ func (p *Postbox) runsStatement(st AppContainerState, a *cloudpbv2.DeviceAssignm
 		}
 	}
 	if prev := p.previous(a); prev != nil {
-		old, err := configEnv(prev.GetConfigJson())
+		old, err := appconfig.DeploymentConfigEnv(prev.GetConfigJson())
 		if err != nil {
 			return false
 		}
@@ -328,6 +301,13 @@ type releaseReader interface {
 // is true once the create was attempted: from then on the old container may
 // be gone.
 func (c containerControl) StartRelease(ctx context.Context, s ReleaseStart) (bool, error) {
+	if len(s.Secrets.GetSecrets()) > 0 && !c.SupportsAppSecrets() {
+		return false, errors.New("container runtime does not support app secret mounts")
+	}
+	ctx, err := secretStartContext(ctx, s)
+	if err != nil {
+		return false, err
+	}
 	release := s.ReleaseID
 	req := &agentpb.CreateContainerRequest{
 		ImageName: ReleaseImageRef(s.AppID, s.ReleaseID, s.ManifestDigest), AppName: s.AppID, AppConfig: s.AppConfig, Env: s.Env,

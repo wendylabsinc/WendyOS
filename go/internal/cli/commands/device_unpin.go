@@ -15,6 +15,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
 // The two stores an unpin can clear, as they are named in its report. They are
@@ -87,12 +88,24 @@ func newDeviceUnpinCmd() *cobra.Command {
 				// identity is.
 				if identity, urnErr := certs.ParseIdentityURN(target); urnErr == nil {
 					cleared = clearPinsForIdentity(cfg, identity)
+				} else if alias, matched, err := parsePrivateDeviceAlias(target); matched {
+					if err != nil {
+						return false, err
+					}
+					_, tenant, err := alias.authScope(cfg)
+					if err != nil {
+						// Without an organization, an explicitly named legacy
+						// hostname can still be cleared from the config store.
+						if _, found := cfg.DevicePinFor(alias.host); alias.tenant.IsValid() || !found {
+							return false, err
+						}
+					}
+					cleared = clearPrivateAliasPins(cfg, alias, tenant)
 				} else {
 					// The pin key, not the raw argument: a pin recorded via
 					// `--device host.local:50051` files under "host.local" (the port
 					// stripped), and a user unpinning must be able to hand back exactly
-					// what they used to connect. This is the same bug fixed in
-					// set-default in Task 6 — do not reintroduce it here.
+					// what they used to connect.
 					cleared = clearPinsGoverning(cfg, pinKey)
 				}
 				return true, nil
@@ -113,6 +126,37 @@ func newDeviceUnpinCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// clearPrivateAliasPins clears the selected organization's binding and the
+// exact legacy host key if it has no known owner or belongs to that organization.
+// Without a selected organization, only the exact legacy config key is cleared.
+func clearPrivateAliasPins(cfg *config.Config, alias privateDeviceAlias, tenant meshid.Tenant) []clearedPin {
+	var cleared []clearedPin
+	var identityKeys []string
+	keys := []string{alias.host}
+	if tenant.IsValid() {
+		keys = []string{alias.pinKey(tenant), alias.host}
+	}
+	for _, key := range keys {
+		pin, ok := cfg.DevicePinFor(key)
+		if !ok {
+			continue
+		}
+		identity := expectedIdentityForPin(pin)
+		inTenant := tenant.IsValid() && identity != nil && identity.TenantUUID == tenant.String()
+		hasOwner := identity != nil && identity.TenantUUID != ""
+		if key == alias.host && tenant.IsValid() && !inTenant && (alias.tenant.IsValid() || hasOwner) {
+			continue
+		}
+		cfg.ClearDevicePin(key)
+		identityKey := configPinIdentityKey(pin)
+		cleared = append(cleared, clearedPin{store: clearedConfigPin, key: key, identity: identityKey})
+		if inTenant && identity.EntityType == certs.EntityAsset {
+			identityKeys = append(identityKeys, identityKey)
+		}
+	}
+	return append(cleared, removeSPKIPins(identityKeys)...)
 }
 
 // unpinPinKey is the pin key `wendy device unpin <target>` clears: the key a
@@ -302,6 +346,10 @@ func clearPinsGoverning(cfg *config.Config, pinKey string) []clearedPin {
 	if key := cachedIdentityKey(pinKey); key != "" && (!pinned || key == configPinIdentityKey(governing)) {
 		identityKeys = append(identityKeys, key)
 	}
+
+	// A Closed device's key is pinned under the name itself: its
+	// certificate carries no identity to file it under.
+	identityKeys = append(identityKeys, devicepin.LocalPinKey(pinKey))
 
 	return append(cleared, removeSPKIPins(identityKeys)...)
 }

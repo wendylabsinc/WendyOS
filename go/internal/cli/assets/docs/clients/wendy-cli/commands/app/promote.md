@@ -17,6 +17,13 @@ app and platform, so it does not build again. If there is none (no
 Container), promote stops: run the app with `wendy run` first, or publish it
 with `wendy app publish`.
 
+Before it publishes, promote checks the deploy answers: the device must
+exist and, without a terminal, every answer must be given and every required
+setting must have a value. If the deploy fails after the publish, the error
+names the release. When the deployment was made (a device failed, or
+`--wait` ran out), it points to `wendy app deployment show`; when nothing
+was made, it gives the `wendy app deploy` command with your answers.
+
 The device replaces the running app with the published release. It does not
 keep the running container yet.
 
@@ -25,6 +32,6 @@ keep the running container yet.
 | `--device` | The device you ran the app on: its name or id. Asked when missing in a terminal |
 | `--tag` | Release tag: the version you give this release, for example `1.0.0`. Asked when missing in a terminal |
 | `--untagged` | Name the release `<git branch>@<manifest digest>` instead of a tag |
-| `--platform` | Platform of the run's image (default `linux/arm64`) |
-| `--name`, `--move`, `--config`, `--config-file`, `--run`, `--install-only`, `--keep-trying`, `--note`, `--yes`, `--wait` | The remaining deploy questions, as in [`wendy app deploy`](./deploy.md) |
+| `--platform` | Platform of the run's image. By default the device's architecture (`linux/arm64` when Cloud lists none), with the OS or platform of `wendy.json` when it sets one |
+| `--name`, `--move`, `--config`, `--config-file`, `--remove-config`, `--run`, `--install-only`, `--keep-trying`, `--note`, `--yes`, `--wait`, `--wait-timeout` | The remaining deploy questions, as in [`wendy app deploy`](./deploy.md) |
 | `--cloud-grpc` | Cloud gRPC endpoint of the session to use |

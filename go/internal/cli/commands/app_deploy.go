@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,10 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -25,9 +30,10 @@ import (
 
 type deployAnswers struct {
 	app, release, digest, name, configFile, keepTrying, note, cloudGRPC string
-	devices, tags, sites, config                                        []string
+	devices, tags, sites, config, remove                                []string
 	required                                                            []string // settings the release requires; filled from the release
 	run, installOnly, move, yes, wait                                   bool
+	waitTimeout                                                         time.Duration
 }
 
 // deployPoll is how often progress is read; tests shorten it.
@@ -37,7 +43,17 @@ var keepTryingChoices = map[string]time.Duration{
 	"7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour, "60d": 60 * 24 * time.Hour, "1y": 365 * 24 * time.Hour,
 }
 
-var keepTryingWords = map[string]string{"7d": "7 days", "30d": "30 days", "60d": "60 days", "1y": "1 year"}
+// keepTryingFor is how long a statement valid for v is signed for, in words:
+// 0 is the stated default, and 1y is signed a day short (cloudrequest.MaxSigned).
+func keepTryingFor(v time.Duration) string {
+	if v == 0 {
+		v = cloudrequest.DefaultValidity
+	}
+	if v = min(v, cloudrequest.MaxSigned); v%(24*time.Hour) == 0 {
+		return plural(int(v/(24*time.Hour)), "day")
+	}
+	return v.String()
+}
 
 func newAppDeployCmd() *cobra.Command {
 	var a deployAnswers
@@ -85,12 +101,14 @@ func (a *deployAnswers) bindSteps(cmd *cobra.Command) {
 	f.BoolVar(&a.move, "move", false, "3  Move chosen devices that run the app in another deployment into this one")
 	f.StringArrayVar(&a.config, "config", nil, "4  What configuration? NAME=VALUE (repeatable)")
 	f.StringVar(&a.configFile, "config-file", "", "4  What configuration? A JSON object of named values")
+	f.StringArrayVar(&a.remove, "remove-config", nil, "4  What configuration? Leave a setting out, by name (repeatable)")
 	f.BoolVar(&a.run, "run", false, "5  Run it now")
 	f.BoolVar(&a.installOnly, "install-only", false, "5  Install only, keep it stopped")
 	f.StringVar(&a.keepTrying, "keep-trying", "", "5  How long offline devices keep trying: 7d, 30d, 60d (default) or 1y")
 	f.StringVar(&a.note, "note", "", "6  Note for the history")
 	f.BoolVarP(&a.yes, "yes", "y", false, "6  Deploy without asking for confirmation")
 	f.BoolVar(&a.wait, "wait", false, "7  Stay until every device is done")
+	f.DurationVar(&a.waitTimeout, "wait-timeout", 30*time.Minute, "7  With --wait, stop waiting after this long, e.g. 45m or 2h")
 }
 
 func (a *deployAnswers) checkSteps() error {
@@ -100,6 +118,9 @@ func (a *deployAnswers) checkSteps() error {
 	if _, ok := keepTryingChoices[a.keepTrying]; !ok && a.keepTrying != "" {
 		return usageErrorf("--keep-trying must be 7d, 30d, 60d or 1y.")
 	}
+	if a.wait && a.waitTimeout <= 0 {
+		return usageErrorf("--wait-timeout must be longer than 0, e.g. 30m.")
+	}
 	return nil
 }
 
@@ -107,6 +128,9 @@ func (a *deployAnswers) checkSteps() error {
 func missing(what, flag, verb string) error {
 	return usageErrorf("No %s. Add %s, or run in a terminal to %s.", what, flag, verb)
 }
+
+var pickDeployItem = pickFromItems
+var pickDeployTargets = runDeployTargetPicker
 
 func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writer, interactive bool) error {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
@@ -121,18 +145,33 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 			return missing("app chosen", "--app <id>", "pick one")
 		}
 		say("1/7  Which app do you want to deploy?")
+		if len(apps) == 0 {
+			return usageErrorf("No apps in this organization. Create one with wendy app create.")
+		}
+		var items []tui.PickerItem
 		for _, app := range apps {
 			rels, err := op.releases(ctx, app.GetId())
 			if err != nil {
 				return err
 			}
+			id, name := app.GetId(), cmp.Or(app.GetName(), app.GetId())
+			details := plural(len(rels), "release")
+			order := "0"
 			if len(rels) == 0 {
-				say("     %s  No release yet. Publish one from the project first.", app.GetId())
-				continue
+				details, order = "No release yet. Publish one from the project first.", "1"
 			}
-			say("     %s  %s", app.GetId(), plural(len(rels), "release"))
+			if name != id {
+				details = id + " · " + details
+			}
+			items = append(items, tui.PickerItem{
+				Name:        tui.StripControl(name),
+				Description: tui.StripControl(details),
+				DedupKey:    id,
+				SortKey:     order + strings.ToLower(name) + id,
+				Value:       id,
+			})
 		}
-		if a.app, err = askText("App", "Type its id. A new app? Create it with wendy app create.", "", nil); err != nil {
+		if a.app, err = pickDeployItem("App", items); err != nil {
 			return err
 		}
 	}
@@ -161,26 +200,41 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 			return missing("release chosen", "--release <version>", "pick one")
 		}
 		say("2/7  Which release of %s?", a.app)
-		for _, r := range rels {
+		var items []tui.PickerItem
+		for i, r := range rels {
 			kind := "Tagged"
 			if strings.Contains(r.GetName(), "@sha256:") {
 				kind = "Untagged"
 			}
-			line := fmt.Sprintf("     %s  Published %s · %s", r.GetName(), r.GetCreatedAt().AsTime().Local().Format("2 Jan"), kind)
+			details := fmt.Sprintf("Published %s · %s", r.GetCreatedAt().AsTime().Local().Format("2 Jan"), kind)
 			if n := countRows(states, func(s *cloudpb.AppDeviceState) bool { return s.GetState().GetReportedReleaseId() == r.GetId() }); n > 0 {
-				line += " · running on " + plural(n, "device")
+				details += " · running on " + plural(n, "device")
 			}
-			say("%s", line)
+			items = append(items, tui.PickerItem{
+				Name:        tui.StripControl(r.GetName()),
+				Description: details,
+				DedupKey:    r.GetId(),
+				SortKey:     fmt.Sprintf("%010d", i),
+				Value:       r.GetId(),
+			})
 		}
-		if a.release, err = askText("Release", "Newest first.", rels[0].GetName(), nil); err != nil {
+		if a.release, err = pickDeployItem("Release", items); err != nil {
 			return err
 		}
 	}
-	ri := slices.IndexFunc(rels, func(r *cloudpb.AppRelease) bool { return r.GetName() == a.release || r.GetId() == a.release })
+	ri := slices.IndexFunc(rels, func(r *cloudpb.AppRelease) bool { return r.GetId() == a.release })
+	if ri < 0 {
+		ri = slices.IndexFunc(rels, func(r *cloudpb.AppRelease) bool { return r.GetName() == a.release })
+	}
 	if ri < 0 {
 		return usageErrorf("%s has no release %s. Publish it first with wendy app publish.", a.app, a.release)
 	}
 	rel := rels[ri]
+	manifest, contentKey, err := op.openRelease(ctx, rel.GetId(), a.digest)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", a.app, cmp.Or(rel.GetName(), a.release), err)
+	}
+	defer clear(contentKey)
 
 	// 3  Which devices?
 	assets, online, err := op.devices(ctx)
@@ -196,31 +250,40 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		if sites, err = op.sites(ctx); err != nil {
 			say("     Sites could not be loaded; choose tags or devices.")
 		}
-		say("     Choose sites, tags, single devices, or any mix.")
+		if len(assets) == 0 {
+			return usageErrorf("No compute devices available for this deployment.")
+		}
+		var items deployTargetLists
+		for _, d := range assets {
+			items[deployDevices] = append(items[deployDevices], tui.ChecklistItem{
+				Label:       tui.StripControl(assetName(d)),
+				Description: tui.StripControl(deviceNote(d, online, states, a.app) + " · " + d.GetId()),
+				Value:       d.GetId(),
+			})
+		}
 		for _, s := range sites {
-			say("     site %s  %s", s.GetName(), plural(len(inSite(assets, s.GetId())), "device"))
+			if count := len(inSite(assets, s.GetId())); count > 0 {
+				items[deploySites] = append(items[deploySites], tui.ChecklistItem{
+					Label:       tui.StripControl(cmp.Or(s.GetName(), s.GetId())),
+					Description: tui.StripControl(s.GetId()) + " · " + plural(count, "device"),
+					Value:       s.GetId(),
+				})
+			}
 		}
 		for _, tag := range allTags(assets) {
-			say("     tag %s  %s", tag, plural(len(withTag(assets, tag)), "device"))
+			items[deployTags] = append(items[deployTags], tui.ChecklistItem{
+				Label:       tui.StripControl(tag),
+				Description: plural(len(withTag(assets, tag)), "device"),
+				Value:       tag,
+			})
 		}
-		for _, d := range assets {
-			say("     %s  %s", assetName(d), deviceNote(d, online, states, a.app))
-		}
-		answer, err := askText("Devices", "Device names, site:<site> and tag:<tag>, separated by commas.", "", nil)
+		chosen, err := pickDeployTargets(items)
 		if err != nil {
 			return err
 		}
-		for _, item := range strings.Split(answer, ",") {
-			if item = strings.TrimSpace(item); strings.HasPrefix(item, "tag:") {
-				a.tags = append(a.tags, strings.TrimPrefix(item, "tag:"))
-			} else if strings.HasPrefix(item, "site:") {
-				a.sites = append(a.sites, strings.TrimPrefix(item, "site:"))
-			} else if item != "" {
-				a.devices = append(a.devices, item)
-			}
-		}
+		a.devices, a.sites, a.tags = chosen[deployDevices], chosen[deploySites], chosen[deployTags]
 	}
-	plan := deployPlan{appID: a.app, releaseID: rel.GetId(), digest: a.digest, tags: a.tags}
+	plan := deployPlan{appID: a.app, releaseID: rel.GetId(), tags: a.tags}
 	for _, name := range a.devices {
 		id, err := assetID(assets, name)
 		if err != nil {
@@ -249,6 +312,13 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		plan.siteIDs = append(plan.siteIDs, s.GetId())
 	}
 	plan.devices = resolveSelection(assets, &cloudpb.DeviceSelection{TargetDeviceIds: plan.deviceIDs, TargetTags: plan.tags, TargetSiteIds: plan.siteIDs})
+	keys, err := op.deviceKeys(ctx, plan.devices, assets)
+	if err != nil {
+		return err
+	}
+	if len(keys.verified) == 0 && len(keys.blocked) > 0 {
+		return fmt.Errorf("None of the selected devices can receive this release yet.\n%w", keys.problems())
+	}
 	if plan.moves, err = op.confirmMoves(ctx, a.app, "", plan.devices, assets, a.move, interactive); err != nil {
 		return err
 	}
@@ -268,7 +338,11 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	if err != nil {
 		return err
 	}
-	if err := checkRequired(config, a.required); err != nil {
+	if err := checkDeployConfig(config, a.required, func(name string) string {
+		b := a
+		b.remove = append(slices.Clone(a.remove), name)
+		return "Leave it out with: " + deployCommand(b)
+	}); err != nil {
 		return err
 	}
 	plan.config = config
@@ -279,11 +353,14 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 			return missing("run state chosen", "--run or --install-only", "choose")
 		}
 		say("5/7  Should it run now?")
-		answer, err := askText("Run it now, or install only?", "run: each device starts the app as soon as it is installed. install: it stays stopped until someone starts it.", "run", nil)
+		answer, err := pickDeployItem("Run it now, or install only?", []tui.PickerItem{
+			{Name: "Run now", Description: "Start the app after installation.", SortKey: "0", Value: "run"},
+			{Name: "Install only", Description: "Keep the app stopped until you start it.", SortKey: "1", Value: "install-only"},
+		})
 		if err != nil {
 			return err
 		}
-		a.installOnly = strings.HasPrefix(strings.ToLower(strings.TrimSpace(answer)), "install")
+		a.installOnly = answer == "install-only"
 	}
 	for a.keepTrying == "" || keepTryingChoices[a.keepTrying] == 0 {
 		if !interactive {
@@ -305,7 +382,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	// 6  Review
 	offline := 0
 	for _, id := range plan.devices {
-		if !online[id] {
+		if !online[id] && keys.verified[certs.DeviceSPIFFEURI(op.org, id)] != nil {
 			offline++
 		}
 	}
@@ -313,9 +390,13 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	say("     %s: %s %s to %s, %s, %s.", plan.name, a.app, rel.GetName(), plural(len(plan.devices), "device"), runWords, plural(changed, "value")+" changed")
 	say("     Devices: %s", deviceNames(assets, plan.devices))
 	if offline > 0 {
-		say("     %s offline. Offline devices keep trying for %s.", plural(offline, "device is", "devices are"), keepTryingWords[a.keepTrying])
+		say("     %s offline. Offline devices keep trying for %s.", plural(offline, "device is", "devices are"), keepTryingFor(plan.validity))
 	} else {
-		say("     Offline devices keep trying for %s.", keepTryingWords[a.keepTrying])
+		say("     Offline devices keep trying for %s.", keepTryingFor(plan.validity))
+	}
+	if len(keys.blocked) > 0 {
+		say("     Ready to send instructions to %s. %s will need a retry.", plural(len(keys.verified), "device"), plural(len(keys.blocked), "device"))
+		say("     %v", keys.problems())
 	}
 	if len(plan.moves) > 0 {
 		say("     %s from another deployment of %s.", plural(len(plan.moves), "device moves", "devices move"), a.app)
@@ -330,22 +411,82 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		usageErrorf("Not confirmed. Add --yes to deploy without a terminal."), errors.New("nothing was deployed")); err != nil {
 		return err
 	}
-	d, err := op.deploy(ctx, plan)
+	op.sent = make(map[string]int64) // Follow only the instructions sent by this deploy.
+	d, sendErr := op.deploy(ctx, plan, manifest, contentKey, keys)
 	if d == nil {
-		return err
+		return sendErr
 	}
-	if err != nil {
-		say("Some devices did not get their instruction: %v", err)
+	if sendErr != nil {
+		say("Sent instructions to %d of %s.", len(op.sent), plural(len(plan.devices), "device"))
 		say("Send them later with: wendy app deployment resume %s/%s", a.app, plan.name)
+		if len(op.sent) == 0 {
+			return &deployedError{a.app, plan.name, sendErr}
+		}
 	}
 
 	// 7  Progress
 	say("7/7  Progress")
-	if err := op.progress(ctx, d, rel.GetName(), online, interactive || a.wait, say); err != nil {
-		return err
+	timeout := time.Duration(0) // an offline device is a normal state: only --wait gives up
+	if a.wait {
+		timeout = a.waitTimeout
+	}
+	failed, err := op.progress(ctx, d, rel.GetName(), online, op.sent, interactive || a.wait, timeout, say)
+	if err != nil {
+		return &deployedError{a.app, plan.name, errors.Join(err, sendErr)}
+	}
+	if failed > 0 {
+		return &deployedError{a.app, plan.name, errors.Join(fmt.Errorf("%s failed. Check the reason shown for each device, then update the deployment", plural(failed, "device")), sendErr)}
 	}
 	say("Follow it later with: wendy app deployment show %s/%s", a.app, plan.name)
-	return err
+	if sendErr != nil {
+		return &deployedError{a.app, plan.name, sendErr}
+	}
+	return nil
+}
+
+// deployedError is a deploy error after the deployment app/name was
+// created: a caller must not suggest deploying again.
+type deployedError struct {
+	app, name string
+	err       error
+}
+
+func (e *deployedError) Error() string { return e.err.Error() }
+func (e *deployedError) Unwrap() error { return e.err }
+
+// deployCommand is the wendy app deploy command line for a's answers, so it
+// works without a terminal when they were all given as flags.
+func deployCommand(a deployAnswers) string {
+	args := []string{"wendy", "app", "deploy", "--app", a.app, "--release", a.release}
+	add := func(flag string, values ...string) {
+		for _, v := range values {
+			if v != "" {
+				args = append(args, flag, shellQuoteArg(v))
+			}
+		}
+	}
+	add("--device", a.devices...)
+	add("--tag", a.tags...)
+	add("--site", a.sites...)
+	add("--name", a.name)
+	add("--config", a.config...)
+	add("--config-file", a.configFile)
+	add("--remove-config", a.remove...)
+	add("--keep-trying", a.keepTrying)
+	add("--note", a.note)
+	add("--digest", a.digest)
+	for _, f := range []struct {
+		flag string
+		on   bool
+	}{{"--move", a.move}, {"--run", a.run}, {"--install-only", a.installOnly}, {"--yes", a.yes}, {"--wait", a.wait}} {
+		if f.on {
+			args = append(args, f.flag)
+		}
+	}
+	if a.wait {
+		add("--wait-timeout", a.waitTimeout.String())
+	}
+	return strings.Join(args, " ")
 }
 
 // deployConfig resolves question 4: the release's defaults, overridden by
@@ -377,6 +518,12 @@ func deployConfig(defaults string, a deployAnswers, interactive bool, say func(s
 		}
 		values[name], _ = json.Marshal(value)
 	}
+	for _, name := range a.remove {
+		if _, ok := values[name]; !ok {
+			return "", 0, usageErrorf("There is no setting %s to remove. The settings are: %s.", name, strings.Join(slices.Sorted(maps.Keys(values)), ", "))
+		}
+		delete(values, name)
+	}
 	if interactive && len(a.config) == 0 && a.configFile == "" && len(base) > 0 {
 		say("4/7  What configuration should it use?")
 		say("     The release comes with defaults. Change only what this deployment needs.")
@@ -401,7 +548,7 @@ func deployConfig(defaults string, a deployAnswers, interactive bool, say func(s
 			}
 		}
 	}
-	changed := 0
+	changed := len(a.remove)
 	for name, v := range values {
 		if string(base[name]) != string(v) {
 			changed++
@@ -409,6 +556,50 @@ func deployConfig(defaults string, a deployAnswers, interactive bool, say func(s
 	}
 	text, err := json.Marshal(values)
 	return string(text), changed, err
+}
+
+// checkDeployConfig refuses a configuration that leaves a required setting
+// empty or that a device would refuse, naming the setting, the rule and
+// fix(setting): a command that leaves it out.
+func checkDeployConfig(config string, required []string, fix func(string) string) error {
+	if err := checkRequired(config, required); err != nil {
+		return err
+	}
+	name, err := refusedSetting(config)
+	switch {
+	case err == nil:
+		return nil
+	case name == "":
+		return usageErrorf("Devices refuse this configuration: %v. Leave settings out with --remove-config NAME.", err)
+	}
+	return usageErrorf("Devices refuse the setting %s: %v. %s", name, err, fix(name))
+}
+
+// removeConfigFix is the advice for a refused setting name when the
+// command that refused it takes --remove-config.
+func removeConfigFix(name string) string {
+	return fmt.Sprintf("Add --remove-config %s to the same command to leave it out, or change it with --config %s=VALUE.", name, name)
+}
+
+// refusedSetting runs the device's check of config (appconfig.
+// CheckDeploymentConfig). When one setting alone breaks the rule, it returns
+// that setting's name with its refusal; a rule about the whole configuration
+// (its size, its number of settings) has no name.
+func refusedSetting(config string) (string, error) {
+	err := appconfig.CheckDeploymentConfig(config)
+	if err == nil {
+		return "", nil
+	}
+	var values map[string]json.RawMessage
+	if json.Unmarshal([]byte(config), &values) == nil {
+		for _, name := range slices.Sorted(maps.Keys(values)) {
+			one, _ := json.Marshal(map[string]json.RawMessage{name: values[name]})
+			if e := appconfig.CheckDeploymentConfig(string(one)); e != nil {
+				return name, e
+			}
+		}
+	}
+	return "", err
 }
 
 // releaseRequired is the settings rel requires (wendy.json requiredEnv,
@@ -441,50 +632,98 @@ func emptyRequired(config string, required []string) (string, error) {
 }
 
 // progress shows each device's state in the dashboard's words; with follow
-// it stays until every device is done, printing changes.
-func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, follow bool, say func(string, ...any)) error {
+// it stays until every device is done, printing changes, or until timeout
+// (above 0) has passed, which is an error naming the devices not done.
+// Ctrl-C leaves it: the deployment goes on. It returns how many devices
+// failed; whether that is a command failure is the caller's to say.
+func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]int64, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
 	shown := map[string]string{}
+	deadline := time.Now().Add(timeout)
+	left := func(err error) (int, error) {
+		if !interruptedByUser(ctx) {
+			return 0, err
+		}
+		say("Stopped following. The deployment continues; follow it with: wendy app deployment show %s/%s", d.GetAppId(), d.GetName())
+		return 0, nil
+	}
 	for {
 		rows, err := op.appDeviceStates(ctx, d.GetAppId(), d.GetId())
 		if err != nil {
-			return err
+			return left(err)
 		}
-		counts, done := map[string]int{}, true
+		counts := map[string]int{}
+		unreported := maps.Clone(sent)
+		total := 0
+		var notDone []string
 		for _, r := range rows {
-			state, detail := deviceState(r.GetState(), online[r.GetAssetId()])
+			uri := certs.DeviceSPIFFEURI(op.org, r.GetAssetId())
+			entry, wasSent := sent[uri]
+			if sent != nil && !wasSent {
+				continue
+			}
+			delete(unreported, uri)
+			total++
+			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], entry)
 			counts[state]++
-			done = done && (state == "running" || state == "installed" || state == "failed")
+			if state != "running" && state != "installed" && state != "failed" {
+				notDone = append(notDone, r.GetAssetName())
+			}
 			if line := fmt.Sprintf("     %-14s %-12s %s", r.GetAssetName(), state, detail); shown[r.GetAssetId()] != line {
 				shown[r.GetAssetId()] = line
 				say("%s", strings.TrimRight(line, " "))
 			}
 		}
-		if !follow || done {
+		// Cloud may list the device after acknowledging its instruction.
+		for _, uri := range slices.Sorted(maps.Keys(unreported)) {
+			id := strings.TrimPrefix(uri, certs.DeviceSPIFFEURI(op.org, ""))
+			notDone = append(notDone, id)
+			counts["waiting"]++
+			total++
+		}
+		done := len(notDone) == 0
+		late := follow && timeout > 0 && !done && !time.Now().Before(deadline)
+		if !follow || done || late {
 			var parts []string
 			for _, s := range []string{"running", "installed", "downloading", "waiting", "failed"} {
 				if counts[s] > 0 {
 					parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
 				}
 			}
-			say("Deployed %s: %s %s to %s. %s.", d.GetName(), d.GetAppId(), release, plural(len(rows), "device"), strings.Join(parts, ", "))
-			return nil
+			say("Deployed %s: %s %s to %s. %s.", d.GetName(), d.GetAppId(), release, plural(total, "device"), strings.Join(parts, ", "))
+			if late {
+				return counts["failed"], fmt.Errorf("stopped waiting after %s; still waiting: %s. The deployment continues: check it with wendy app deployment show %s/%s, or wait longer with --wait-timeout",
+					timeout, strings.Join(notDone, ", "), d.GetAppId(), d.GetName())
+			}
+			return counts["failed"], nil
+		}
+		wait := deployPoll
+		if timeout > 0 {
+			wait = min(wait, max(time.Until(deadline), 0))
 		}
 		select {
 		case <-ctx.Done():
-			return nil
-		case <-time.After(deployPoll):
+			return left(ctx.Err())
+		case <-time.After(wait):
 		}
 	}
 }
 
 // deviceState maps a device's report to the dashboard's per-device states
 // (running, installed, downloading, waiting, failed) and the reason with the
-// next step. Ruling 11 (sem via the orchestrator, 2026-11-13).
-func deviceState(s *cloudpb.AssetApp, isOnline bool) (string, string) {
+// next step. Ruling 11 (sem via the orchestrator, 2026-11-13). sent is the
+// postbox entry this run sent the device (0: none): a report of an earlier
+// entry, or "applied" for another release, is not about the statement sent.
+func deviceState(s *cloudpb.AssetApp, isOnline bool, sent int64) (string, string) {
+	if s.GetStatementPending() || s.GetPostboxEntryId() < sent {
+		return waitingState(isOnline)
+	}
 	switch s.GetOutcome() {
 	case cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLIED:
-		if s.GetStatementPending() {
-			break
+		if s.GetReportedReleaseId() != s.GetAppReleaseId() {
+			if !isOnline {
+				return waitingState(false)
+			}
+			return "waiting", "Still runs an earlier release. It installs this one when it picks up its instruction."
 		}
 		if s.GetDesiredState() == cloudpb.Running_STOPPED {
 			return "installed", ""
@@ -505,6 +744,10 @@ func deviceState(s *cloudpb.AssetApp, isOnline bool) (string, string) {
 		cloudpb.ApplyOutcome_APPLY_OUTCOME_REJECTED_UNWRAP:
 		return "failed", "The device refused this deployment. Check the device's log, then deploy again."
 	}
+	return waitingState(isOnline)
+}
+
+func waitingState(isOnline bool) (string, string) {
 	if !isOnline {
 		return "waiting", "Offline. It installs the app when it comes back online."
 	}
@@ -585,7 +828,10 @@ func (op *registryOp) sites(ctx context.Context) ([]*cloudpb.Site, error) {
 
 // findSite is the site with this name or id.
 func findSite(sites []*cloudpb.Site, nameOrID string) (*cloudpb.Site, error) {
-	i := slices.IndexFunc(sites, func(s *cloudpb.Site) bool { return s.GetId() == nameOrID || s.GetName() == nameOrID })
+	i := slices.IndexFunc(sites, func(s *cloudpb.Site) bool { return s.GetId() == nameOrID })
+	if i < 0 {
+		i = slices.IndexFunc(sites, func(s *cloudpb.Site) bool { return s.GetName() == nameOrID })
+	}
 	if i < 0 || nameOrID == "" {
 		return nil, usageErrorf("No site %q in this organization. Use a site's name or id as shown under Sites in the dashboard.", nameOrID)
 	}
@@ -605,10 +851,10 @@ func otherDeployment(states []*cloudpb.AppDeviceState, device, appID string) *cl
 
 func deviceNote(d *cloudpb.Asset, online map[string]bool, states []*cloudpb.AppDeviceState, appID string) string {
 	if otherDeployment(states, d.GetId(), appID) != nil {
-		return "In another deployment of " + appID + ". Choosing it moves it to this one."
+		return "Moves from another deployment"
 	}
 	if !online[d.GetId()] {
-		return "Offline. It installs the app when it comes back online."
+		return "Offline"
 	}
 	return "Online"
 }
@@ -691,10 +937,26 @@ func newAppDeploymentCmd() *cobra.Command {
 // findDeployment is appID's live deployment called name (or a removed one,
 // with includeRemoved).
 func (op *registryOp) findDeployment(ctx context.Context, appID, name string, includeRemoved bool) (*cloudpb.Deployment, error) {
+	var found *cloudpb.Deployment
+	err := op.eachDeployment(ctx, appID, includeRemoved, func(d *cloudpb.Deployment) bool {
+		if d.GetName() == name {
+			found = d
+		}
+		return found != nil
+	})
+	if err == nil && found == nil {
+		err = usageErrorf("%s has no deployment %s.", appID, name)
+	}
+	return found, err
+}
+
+// eachDeployment calls fn with appID's deployments in Cloud's order (newest
+// first) until fn returns true.
+func (op *registryOp) eachDeployment(ctx context.Context, appID string, includeRemoved bool, fn func(*cloudpb.Deployment) bool) error {
 	for offset := int32(0); ; {
 		stream, err := cloudpb.NewDeploymentServiceClient(op.conn).ListDeployments(ctx, &cloudpb.ListDeploymentsRequest{OrganizationId: op.org, AppId: appID, Offset: offset, IncludeRemoved: includeRemoved})
 		if err != nil {
-			return nil, fmt.Errorf("reading the deployments of %s: %w", appID, err)
+			return fmt.Errorf("reading the deployments of %s: %w", appID, err)
 		}
 		var seen, total int32
 		for {
@@ -703,18 +965,18 @@ func (op *registryOp) findDeployment(ctx context.Context, appID, name string, in
 				break
 			}
 			if err != nil {
-				return nil, fmt.Errorf("reading the deployments of %s: %w", appID, err)
+				return fmt.Errorf("reading the deployments of %s: %w", appID, err)
 			}
 			total = page.GetTotal()
 			for _, d := range page.GetDeployments() {
 				seen++
-				if d.GetName() == name && d.GetAppId() == appID && (includeRemoved || d.GetRemovedAt() == nil) {
-					return d, nil
+				if d.GetAppId() == appID && (includeRemoved || d.GetRemovedAt() == nil) && fn(d) {
+					return nil
 				}
 			}
 		}
 		if offset += seen; seen == 0 || offset >= total {
-			return nil, usageErrorf("%s has no deployment %s.", appID, name)
+			return nil
 		}
 	}
 }
@@ -741,5 +1003,7 @@ func (op *registryOp) showDeployment(ctx context.Context, appID, name string, ou
 	if err != nil {
 		return err
 	}
-	return op.progress(ctx, d, release, online, false, say)
+	// A failed device is information here, not a command failure.
+	_, err = op.progress(ctx, d, release, online, nil, false, 0, say)
+	return err
 }

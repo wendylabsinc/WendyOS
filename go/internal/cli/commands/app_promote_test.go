@@ -13,6 +13,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -44,6 +46,13 @@ func promoteFixture(t *testing.T) (*registryOp, *fakeRegistry) {
 // keepRunImage writes an image where wendy run keeps its last build.
 func keepRunImage(t *testing.T) v1.Image {
 	t.Helper()
+	return keepRunImageFor(t, "linux/arm64")
+}
+
+// keepRunImageFor writes an image where wendy run keeps its last build for
+// platform.
+func keepRunImageFor(t *testing.T, platform string) v1.Image {
+	t.Helper()
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +62,7 @@ func keepRunImage(t *testing.T) v1.Image {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := layout.Write(chunkLayoutDir(cache, "sh.wendy.example", "linux/arm64"), empty.Index)
+	p, err := layout.Write(chunkLayoutDir(cache, "sh.wendy.example", platform), empty.Index)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,5 +130,84 @@ func TestPromoteWithoutDeviceNamesTheFlag(t *testing.T) {
 	}
 	if len(fake.calls) != 0 || len(fake.releases) != 0 {
 		t.Fatalf("calls %+v", fake.calls)
+	}
+}
+
+// Promote checks the deploy answers (the device, an answer missing without a
+// terminal, an empty required setting) before it publishes anything; a deploy
+// that fails after the publish names the release and the command to deploy it.
+func TestPromoteChecksDeployAnswersBeforePublishing(t *testing.T) {
+	_, fake := promoteFixture(t)
+	keepRunImage(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--device", "nope", "--tag", "1.0.0", "--name", "bench", "--run", "--yes"}, `No device "nope"`},
+		{[]string{"--device", "packer-01", "--tag", "1.0.0", "--run", "--yes"}, "--name"},
+		{[]string{"--device", "packer-01", "--tag", "1.0.0", "--name", "bench", "--yes"}, "--run or --install-only"},
+		{[]string{"--device", "packer-01", "--tag", "1.0.0", "--name", "bench", "--run"}, "--yes"},
+		{[]string{"--device", "packer-01", "--tag", "1.0.0", "--name", "bench", "--run", "--yes", "--config", "my-var=1"}, `"my-var"`},
+	} {
+		if _, err := runApp(newAppPromoteCmd(), tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) || len(fake.releases) != 0 {
+			t.Fatalf("%v: %v, %d releases", tc.args, err, len(fake.releases))
+		}
+	}
+	if err := os.WriteFile("wendy.json", []byte(`{"appId": "sh.wendy.example", "env": {"API_KEY": ""}, "requiredEnv": ["API_KEY"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runApp(newAppPromoteCmd(), promoteArgs...); err == nil || !strings.Contains(err.Error(), "API_KEY has no value") || len(fake.releases) != 0 {
+		t.Fatalf("an empty required setting: %v, %d releases", err, len(fake.releases))
+	}
+	fake.keys = nil // the device has no registry key: the deploy fails after the publish
+	_, err := runApp(newAppPromoteCmd(), append(promoteArgs, "--config", "API_KEY=k")...)
+	if err == nil || !strings.Contains(err.Error(), "release 1.0.0 of sh.wendy.example is published") ||
+		!strings.Contains(err.Error(), "wendy app deploy --app sh.wendy.example --release 1.0.0 --device packer-01") || len(fake.releases) != 1 {
+		t.Fatalf("a deploy failed after the publish: %v", err)
+	}
+}
+
+// M21: promote picks the last run's build for the device's own CPU (an
+// x86_64 device here), not arm64, and names its digest and build time
+// before publishing.
+func TestPromoteUsesTheDevicesArchitectureAndNamesTheImage(t *testing.T) {
+	_, fake := promoteFixture(t)
+	fake.assets[0].Architecture = proto.String("x86_64")
+	keepRunImage(t) // an arm64 build that must not be picked
+	kept := keepRunImageFor(t, "linux/amd64")
+	out, err := runApp(newAppPromoteCmd(), promoteArgs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := kept.Digest()
+	if !strings.Contains(out, "Promoting the image wendy run last built for linux/amd64: "+d.String()+", built ") {
+		t.Fatalf("output does not name the amd64 build %s:\n%s", d, out)
+	}
+	for in, want := range map[string]string{"": "arm64", "aarch64": "arm64", "AMD64": "amd64", "x86_64": "amd64", "riscv64": "riscv64"} {
+		if got := deviceArch(in); got != want {
+			t.Errorf("deviceArch(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// M10/M22: after publishing, promote's advice follows what happened. A
+// deployment that was made (here a device failed) points to deployment
+// show, never to a second deploy. When nothing was made, the deploy command
+// carries the user's answers, so it works without a terminal.
+func TestPromoteAdviceAfterPublish(t *testing.T) {
+	_, fake := promoteFixture(t)
+	keepRunImage(t)
+	fake.report = func(s *cloudpb.AssetApp) { s.Outcome = cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED }
+	_, err := runApp(newAppPromoteCmd(), promoteArgs...)
+	if err == nil || !strings.Contains(err.Error(), "See it with: wendy app deployment show sh.wendy.example/bench") || strings.Contains(err.Error(), "wendy app deploy ") {
+		t.Fatalf("a made deployment: %v", err)
+	}
+
+	fake.keys = nil // the device has no key: nothing is made
+	_, err = runApp(newAppPromoteCmd(), "--device", "packer-01", "--tag", "1.0.1", "--name", "bench-2", "--run", "--yes", "--config", "MODE=fast mode")
+	if err == nil || !strings.Contains(err.Error(), "nothing was deployed") ||
+		!strings.Contains(err.Error(), "Deploy it with: wendy app deploy --app sh.wendy.example --release 1.0.1 --device packer-01 --name bench-2 --config 'MODE=fast mode' --digest sha256:") ||
+		!strings.HasSuffix(err.Error(), " --run --yes") {
+		t.Fatalf("nothing made: %v", err)
 	}
 }

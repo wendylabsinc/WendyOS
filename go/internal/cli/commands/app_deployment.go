@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,11 +26,12 @@ import (
 // signed only from what the operator confirmed.
 
 type changeFlags struct {
-	release, configFile, keepTrying, note, cloudGRPC       string
-	to                                                     int32
-	config, addDevices, removeDevices, addTags, removeTags []string
-	addSites, removeSites                                  []string
-	start, stop, move, yes                                 bool
+	release, configFile, keepTrying, note, cloudGRPC string
+	to                                               int32
+	config, removeConfig, addDevices, removeDevices  []string
+	addTags, removeTags                              []string
+	addSites, removeSites                            []string
+	start, stop, move, yes                           bool
 }
 
 type changeRun func(ctx context.Context, op *registryOp, appID, name string, c changeFlags, out io.Writer, interactive bool) error
@@ -81,6 +83,7 @@ func deploymentChangeCmds() []*cobra.Command {
 			f.StringVar(&c.release, "release", "", "New release: its version (or id)")
 			f.StringArrayVar(&c.config, "config", nil, "Set a value: NAME=VALUE (repeatable)")
 			f.StringVar(&c.configFile, "config-file", "", "Set values from a JSON object of named values")
+			f.StringArrayVar(&c.removeConfig, "remove-config", nil, "Remove a setting by name (repeatable)")
 			f.BoolVar(&c.start, "start", false, "Run the app")
 			f.BoolVar(&c.stop, "stop", false, "Stop the app")
 			f.StringArrayVar(&c.addDevices, "add-device", nil, "Add a device by name or id (repeatable)")
@@ -153,8 +156,8 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 			review = append(review, fmt.Sprintf("Release: %s → %s", releaseName(rels, d.GetAppReleaseId()), newRel.GetName()))
 		}
 	}
-	if len(c.config) > 0 || c.configFile != "" {
-		text, changed, err := deployConfig(d.GetConfigJson(), deployAnswers{config: c.config, configFile: c.configFile}, false, nil)
+	if len(c.config) > 0 || c.configFile != "" || len(c.removeConfig) > 0 {
+		text, changed, err := deployConfig(d.GetConfigJson(), deployAnswers{config: c.config, configFile: c.configFile, remove: c.removeConfig}, false, nil)
 		if err != nil {
 			return err
 		}
@@ -177,7 +180,6 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 			return usageErrorf("--keep-trying must be 7d, 30d, 60d or 1y.")
 		}
 		req.Validity = durationpb.New(v)
-		review = append(review, "Offline devices keep trying for "+keepTryingWords[c.keepTrying])
 	}
 	cur, err := op.revisionDevices(ctx, d.GetId(), d.GetRevision())
 	if err != nil {
@@ -267,13 +269,27 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 	if err := checkRequired(orDefault(req.ConfigJson, d.GetConfigJson()), releaseRequired(release)); err != nil {
 		return err
 	}
-	if len(review) == 0 {
-		return usageErrorf("Nothing to change. Add --release, --config, --start, --stop, --add-device, --remove-device, --add-tag, --remove-tag, --add-site, --remove-site or --keep-trying.")
+	if err := checkDeployConfig(orDefault(req.ConfigJson, d.GetConfigJson()), nil, removeConfigFix); err != nil {
+		return err
+	}
+	if len(review) == 0 && req.Validity == nil {
+		return usageErrorf("Nothing to change. Add --release, --config, --remove-config, --start, --stop, --add-device, --remove-device, --add-tag, --remove-tag, --add-site, --remove-site or --keep-trying.")
 	}
 	content := req.AppReleaseId != nil || req.ConfigJson != nil || req.DesiredState != nil
 	get := next
 	if !content {
 		get = without(next, cur)
+	}
+	// Statements are signed with the stored time unless --keep-trying changes it.
+	validity := d.GetValidity().AsDuration()
+	if req.Validity != nil {
+		validity = req.Validity.AsDuration()
+	}
+	switch {
+	case req.Validity != nil && !content:
+		review = append(review, "Offline devices keep trying for "+keepTryingFor(validity)+" on instructions sent from now on. Devices that have theirs keep the time they got.")
+	case len(get) > 0:
+		review = append(review, "Offline devices keep trying for "+keepTryingFor(validity))
 	}
 	moves, err := op.confirmMoves(ctx, appID, d.GetId(), without(next, cur), assets, c.move, interactive)
 	if err != nil {
@@ -286,7 +302,7 @@ func runUpdate(ctx context.Context, op *registryOp, appID, name string, c change
 	if err := confirmChange(c, interactive, fmt.Sprintf("Apply this change to %s?", name)); err != nil {
 		return err
 	}
-	return op.change(ctx, d, newRel, get, without(cur, next), moves, true, keepTryingChoices[c.keepTrying], cloudpb.DeploymentService_UpdateDeployment_FullMethodName, req,
+	return op.change(ctx, d, newRel, get, without(cur, next), moves, true, validity, cloudpb.DeploymentService_UpdateDeployment_FullMethodName, req,
 		func(n *cloudpb.Deployment) bool {
 			return n.GetAppReleaseId() == orDefault(req.AppReleaseId, d.GetAppReleaseId()) && n.GetConfigJson() == orDefault(req.ConfigJson, d.GetConfigJson()) &&
 				n.GetDesiredState() == orDefault(req.DesiredState, d.GetDesiredState())
@@ -333,6 +349,10 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 				c.to, name, rels[i].GetName(), rels[i].GetName(), name)
 		}
 	}
+	// And the device's own check, as deploy and update run it.
+	if setting, err := refusedSetting(target.GetConfigJson()); err != nil {
+		return rollbackRefusal(appID, name, c.to, d, target, rels, setting, err)
+	}
 	cur, err := op.revisionDevices(ctx, d.GetId(), d.GetRevision())
 	if err != nil {
 		return err
@@ -358,11 +378,12 @@ func runRollback(ctx context.Context, op *registryOp, appID, name string, c chan
 	say("     Configuration: %s", target.GetConfigJson())
 	say("     Run state: %s", run)
 	say("     Devices: %s", deviceDiff(assets, cur, next))
+	say("     Offline devices keep trying for %s", keepTryingFor(target.GetValidity().AsDuration()))
 	if err := confirmChange(c, interactive, fmt.Sprintf("Roll back %s to revision %d?", name, c.to)); err != nil {
 		return err
 	}
 	req := &cloudpb.RollbackDeploymentRequest{OrganizationId: op.org, DeploymentId: d.GetId(), ExpectedRevision: d.GetRevision(), ToRevision: c.to, Note: c.note, MoveDevices: c.move}
-	return op.change(ctx, d, newRel, next, without(cur, next), moves, false, 0, cloudpb.DeploymentService_RollbackDeployment_FullMethodName, req,
+	return op.change(ctx, d, newRel, next, without(cur, next), moves, false, target.GetValidity().AsDuration(), cloudpb.DeploymentService_RollbackDeployment_FullMethodName, req,
 		func(n *cloudpb.Deployment) bool {
 			return n.GetAppReleaseId() == target.GetAppReleaseId() && n.GetConfigJson() == target.GetConfigJson() && n.GetDesiredState() == target.GetDesiredState()
 		}, say)
@@ -402,17 +423,11 @@ func runRemove(ctx context.Context, op *registryOp, appID, name string, c change
 
 func runResume(ctx context.Context, op *registryOp, appID, name string, c changeFlags, out io.Writer, interactive bool) error {
 	say := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
-	d, err := op.findDeployment(ctx, appID, name, true)
+	d, rows, err := op.resumeTarget(ctx, appID, name, say)
 	if err != nil {
 		return err
 	}
-	rows, err := pages(func(token string) ([]*cloudpb.PendingDeviceStatement, string, error) {
-		page, err := cloudpb.NewDeploymentServiceClient(op.conn).ListPendingDeviceStatements(ctx, &cloudpb.ListPendingDeviceStatementsRequest{DeploymentId: d.GetId(), PageToken: token})
-		return page.GetStatements(), page.GetNextPageToken(), err
-	})
-	if err != nil {
-		return fmt.Errorf("reading what %s still needs: %w", name, err)
-	}
+	name = d.GetName()
 	if len(rows) == 0 {
 		say("Every device of %s has its instruction.", name)
 		return nil
@@ -428,13 +443,15 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	revision := d.GetRevision()
 	if d.GetRemovedAt() != nil {
 		revision = maxRevision
-		say("%s/%s is removed. Devices still to be told:", appID, name)
+		// Named by its id: a live deployment may carry the name now.
+		say("%s/%s (deployment %s) is the removed deployment of that name. Devices still to be told:", appID, name, d.GetId())
 	} else {
 		run := "run it now"
 		if d.GetDesiredState() == cloudpb.Running_STOPPED {
 			run = "install only"
 		}
-		say("%s/%s revision %d: release %s, %s, configuration %s. Devices still to be told:", appID, name, revision, releaseName(rels, d.GetAppReleaseId()), run, d.GetConfigJson())
+		say("%s/%s revision %d: release %s, %s, configuration %s, offline devices keep trying for %s. Devices still to be told:", appID, name, revision,
+			releaseName(rels, d.GetAppReleaseId()), run, d.GetConfigJson(), keepTryingFor(d.GetValidity().AsDuration()))
 	}
 	var gets []string
 	remove, moves := map[string]bool{}, map[string]string{}
@@ -471,14 +488,70 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 	}
 	conf := confirmed{d: d, appID: appID, revision: revision, remove: remove, moves: moves}
 	if len(gets) > 0 {
-		if conf.assign, err = op.deviceKeys(ctx, gets); err != nil {
-			return err
-		}
-		if conf.kd, err = op.current(ctx, d.GetId()); err != nil {
+		if conf.assign, err = op.deviceKeys(ctx, gets, assets); err != nil {
 			return err
 		}
 	}
+	if len(conf.assign.verified) > 0 {
+		if conf.kd, err = op.current(ctx, d.GetId(), true); err != nil {
+			return err
+		}
+		conf.kd.validity = d.GetValidity().AsDuration()
+	}
 	return op.signPending(ctx, conf, rows, "")
+}
+
+// resumeTarget is the deployment resume works on and what it still needs:
+// the one whose id is given, else the one named so. When a removed
+// deployment and a newer one share the name, the newest with devices still
+// to be told is taken, and any other with some is named by its id.
+func (op *registryOp) resumeTarget(ctx context.Context, appID, name string, say func(string, ...any)) (*cloudpb.Deployment, []*cloudpb.PendingDeviceStatement, error) {
+	var named []*cloudpb.Deployment
+	var byID *cloudpb.Deployment
+	if err := op.eachDeployment(ctx, appID, true, func(d *cloudpb.Deployment) bool {
+		if d.GetId() == name {
+			byID = d
+			return true
+		}
+		if d.GetName() == name {
+			named = append(named, d)
+		}
+		return false
+	}); err != nil {
+		return nil, nil, err
+	}
+	if byID != nil {
+		named = []*cloudpb.Deployment{byID}
+	}
+	if len(named) == 0 {
+		return nil, nil, usageErrorf("%s has no deployment %s.", appID, name)
+	}
+	pending := func(d *cloudpb.Deployment) ([]*cloudpb.PendingDeviceStatement, error) {
+		rows, err := pages(func(token string) ([]*cloudpb.PendingDeviceStatement, string, error) {
+			page, err := cloudpb.NewDeploymentServiceClient(op.conn).ListPendingDeviceStatements(ctx, &cloudpb.ListPendingDeviceStatementsRequest{DeploymentId: d.GetId(), PageToken: token})
+			return page.GetStatements(), page.GetNextPageToken(), err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("reading what %s still needs: %w", d.GetName(), err)
+		}
+		return rows, nil
+	}
+	target, rows := named[0], []*cloudpb.PendingDeviceStatement(nil)
+	picked := false
+	for _, d := range named {
+		r, err := pending(d)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch {
+		case len(r) == 0:
+		case !picked:
+			target, rows, picked = d, r, true
+		default:
+			say("Deployment %s of the same name (removed) also has devices to be told: wendy app deployment resume %s/%s", d.GetId(), appID, d.GetId())
+		}
+	}
+	return target, rows, nil
 }
 
 // change records one revision (method with req), checks that cloud recorded
@@ -486,7 +559,7 @@ func runResume(ctx context.Context, op *registryOp, appID, name string, c change
 // deployment, drop leaves it. A new release is sealed under a new key.
 // With mustGet, every device in get must be asked for (an update: the
 // changed content reaches each, or each is new).
-// validity is the operator's --keep-trying answer, 0 for the stated default.
+// validity is the keep-trying time shown in the review, 0 for the stated default.
 func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel *cloudpb.AppRelease, get, drop []string, moves map[string]string, mustGet bool,
 	validity time.Duration, method string, req proto.Message, want func(*cloudpb.Deployment) bool, say func(string, ...any),
 ) error {
@@ -498,18 +571,18 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 	var contentKey []byte
 	var err error
 	if len(get) > 0 {
-		if conf.assign, err = op.deviceKeys(ctx, get); err != nil {
+		if conf.assign, err = op.deviceKeys(ctx, get, nil); err != nil {
 			return err
 		}
+		if len(conf.assign.verified) == 0 && len(drop) == 0 {
+			return conf.assign.problems()
+		}
 		if newRel != nil {
-			if m, err = op.artifact(ctx, newRel.GetId(), ""); err != nil {
-				return err
-			}
-			if contentKey, err = op.contentKey(ctx, newRel.GetId(), m); err != nil {
+			if m, contentKey, err = op.openRelease(ctx, newRel.GetId(), ""); err != nil {
 				return err
 			}
 			defer clear(contentKey)
-		} else if conf.kd, err = op.current(ctx, d.GetId()); err != nil {
+		} else if conf.kd, err = op.current(ctx, d.GetId(), true); err != nil {
 			return err
 		}
 	}
@@ -524,6 +597,8 @@ func (op *registryOp) change(ctx context.Context, d *cloudpb.Deployment, newRel 
 	conf.revision = conf.d.GetRevision()
 	if m != nil {
 		if conf.kd, err = op.newDeploymentKey(ctx, conf.d, m, contentKey); err != nil {
+			say("Revision %d is recorded, but its key was not stored, so no device got it.", conf.revision)
+			say("Send it later with: wendy app deployment resume %s/%s", d.GetAppId(), d.GetName())
 			return fmt.Errorf("%s: %w", d.GetName(), err)
 		}
 	}
@@ -606,14 +681,32 @@ func (op *registryOp) revisionDevices(ctx context.Context, deploymentID string, 
 	return out, nil
 }
 
+// assetID resolves a device by its id, else by its name (unique in the
+// organization) or its display name, a free label: only when exactly one
+// device carries the string as either, so one device's name that is
+// another's display name is refused, as a shared display name is.
 func assetID(assets []*cloudpb.Asset, name string) (string, error) {
-	i := slices.IndexFunc(assets, func(d *cloudpb.Asset) bool {
-		return d.GetId() == name || d.GetName() == name || d.GetDisplayName() == name
-	})
-	if i < 0 || name == "" {
+	if name == "" {
 		return "", usageErrorf("No device %q in this organization.", name)
 	}
-	return assets[i].GetId(), nil
+	if i := slices.IndexFunc(assets, func(d *cloudpb.Asset) bool { return d.GetId() == name }); i >= 0 {
+		return assets[i].GetId(), nil
+	}
+	var same []string
+	id := ""
+	for _, d := range assets {
+		if d.GetName() == name || d.GetDisplayName() == name {
+			id = d.GetId()
+			same = append(same, fmt.Sprintf("%s (%s)", d.GetName(), d.GetId()))
+		}
+	}
+	switch len(same) {
+	case 0:
+		return "", usageErrorf("No device %q in this organization.", name)
+	case 1:
+		return id, nil
+	}
+	return "", usageErrorf("%d devices are named or shown as %q: %s. Use the device id.", len(same), name, strings.Join(same, ", "))
 }
 
 func resolveSelection(assets []*cloudpb.Asset, sel *cloudpb.DeviceSelection) []string {
@@ -735,4 +828,29 @@ func orDefault[T any](p *T, def T) T {
 		return *p
 	}
 	return def
+}
+
+// rollbackRefusal is the error for rolling deployment d back to revision
+// to, whose configuration devices refuse (setting is "" for a rule about the
+// whole configuration). The command it gives moves to that revision's
+// release with the current configuration, which update checks again.
+func rollbackRefusal(appID, name string, to int32, d *cloudpb.Deployment, target *cloudpb.DeploymentRevision, rels []*cloudpb.AppRelease, setting string, refused error) error {
+	what := fmt.Sprintf("Revision %d's configuration", to)
+	if setting != "" {
+		what = fmt.Sprintf("Revision %d sets %s", to, setting)
+	}
+	release := releaseName(rels, target.GetAppReleaseId())
+	fix := []string{"wendy app deployment update", shellQuoteArg(appID + "/" + name)}
+	if target.GetAppReleaseId() != d.GetAppReleaseId() {
+		fix = append(fix, "--release", shellQuoteArg(release))
+	}
+	var current map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(d.GetConfigJson()), &current)
+	if _, has := current[setting]; has && setting != "" {
+		fix = append(fix, "--remove-config", shellQuoteArg(setting))
+	}
+	if len(fix) == 2 {
+		return usageErrorf("%s, which devices refuse: %v. Choose another revision; the current one already runs release %s.", what, refused, release)
+	}
+	return usageErrorf("%s, which devices refuse: %v. Choose another revision, or keep the current configuration with: %s", what, refused, strings.Join(fix, " "))
 }

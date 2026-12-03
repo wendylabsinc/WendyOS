@@ -242,7 +242,7 @@ func (c *Client) AppState(ctx context.Context, app string) (services.AppContaine
 	if err != nil {
 		return services.AppContainerState{}, fmt.Errorf("reading container %q: %w", app, err)
 	}
-	st := services.AppContainerState{Image: info.Image, Present: true, StoppedByUser: info.Labels[labelKeyStoppedByUser] == "true"}
+	st := services.AppContainerState{SecretContentID: info.Labels[secretContentLabel], Image: info.Image, Present: true, StoppedByUser: info.Labels[labelKeyStoppedByUser] == "true"}
 	if spec, err := ctr.Spec(ctx); err == nil && spec.Process != nil {
 		st.Env = spec.Process.Env
 	}
@@ -286,9 +286,75 @@ func releaseApps(ctrs []containers.Container, app string, keep []string) []strin
 }
 
 // DeleteReleaseImages deletes the removable release images and collects
-// their content before returning, so no decrypted layer stays on disk.
+// their content and their layer snapshots before returning, so no decrypted
+// layer stays on disk. c.mu keeps a create from reusing a layer between its
+// root's release and the collection (ponytail: a create waits out the GC
+// pass; release only around the label update if that stall shows).
 func (c *Client) DeleteReleaseImages(ctx context.Context, app string, keep []string) error {
-	return deleteReleaseImages(c.withNamespace(ctx), c.client.ImageService(), c.logger, app, keep)
+	ctx = c.withNamespace(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	is := c.client.ImageService()
+	if err := c.releaseLayerRoots(ctx, is, app, keep); err != nil {
+		return err // the images stay, so the retry finds their layers again
+	}
+	return deleteReleaseImages(ctx, is, c.logger, app, keep)
+}
+
+// releaseLayerRoots drops the gc.root label UnpackImage puts on a layer
+// snapshot from the layers of the removable releases that no other image
+// uses, so the image delete's collection takes them. A container on one keeps
+// it through containerd's parent reference. An image whose layers cannot be
+// read is logged and skipped, and the rest is still released: its layers are
+// unknown, but a container on it keeps its chain through the parent
+// reference, and an image whose content is readable to containerd keeps its
+// own through that content's references (ponytail: an image wendy unpacked
+// whose config alone is unreadable and whose top layer is a removed one can
+// lose that layer; it cannot start a container without its config anyway).
+func (c *Client) releaseLayerRoots(ctx context.Context, is images.Store, app string, keep []string) error {
+	imgs, err := is.List(ctx)
+	if err != nil {
+		return fmt.Errorf("listing images: %w", err)
+	}
+	removed, kept := map[string]bool{}, map[string]bool{}
+	for _, img := range imgs {
+		diffIDs, err := containerd.NewImage(c.client, img).RootFS(ctx)
+		if removableRelease(img.Name, app, keep) {
+			if err != nil { // its content is gone: its layers cannot be found
+				c.logger.Warn("Cannot release a removed release's layers: its image is unreadable", zap.String("image", img.Name), zap.Error(err))
+				continue
+			}
+			for _, id := range layerChainIDs(diffIDs) {
+				removed[id] = true
+			}
+			continue
+		}
+		if err != nil {
+			c.logger.Warn("Releasing removed releases' layers without checking an unreadable image", zap.String("image", img.Name), zap.Error(err))
+			continue
+		}
+		for _, id := range layerChainIDs(diffIDs) {
+			kept[id] = true
+		}
+	}
+	sn := c.client.SnapshotService(c.snapshotter)
+	for id := range removed {
+		if kept[id] {
+			continue
+		}
+		info, err := sn.Stat(ctx, id)
+		if errdefs.IsNotFound(err) || (err == nil && info.Labels[labelKeyGCRoot] == "") {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading layer snapshot %s: %w", id, err)
+		}
+		info.Labels = labelsWithout(info.Labels, labelKeyGCRoot)
+		if _, err := sn.Update(ctx, info, "labels"); err != nil {
+			return fmt.Errorf("releasing layer snapshot %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 func deleteReleaseImages(ctx context.Context, is images.Store, logger *zap.Logger, app string, keep []string) error {

@@ -1,9 +1,8 @@
 # `wendy app create`, `lifecycle`
 
-Creates an app in Wendy Cloud. It asks what the dashboard asks, in the same
-order: what the app is called, what it does, who has access to it, and how
-long its releases are kept. Then
-it shows your answers; nothing is created until you confirm.
+Creates an app in Wendy Cloud. It asks for the app's name, description, and
+access. If the server supports release retention settings, you can choose a
+policy. Review your answers and confirm to create the app.
 
 ```sh
 wendy app create
@@ -28,7 +27,11 @@ default.
 | `--yes` | Create without asking to confirm |
 | `--cloud-grpc` | Cloud gRPC endpoint of the session to use |
 
-You are the app's owner. If your organization role doesn't allow
+You are the app's owner. Tab switches between People, Groups, and Role.
+In People, press `/` to search by name or email and Enter to browse matches.
+Use Space to select a role or toggle recipients, then Enter to continue.
+
+If your organization role doesn't allow
 notifications, the app is created without them; ask an admin.
 
 The app has no release yet. Publish its first one from the project folder:

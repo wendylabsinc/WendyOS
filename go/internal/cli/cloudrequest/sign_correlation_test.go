@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -44,5 +45,36 @@ func TestInvokeRejectsUnsafeSuppliedCorrelationBeforeAnyRPC(t *testing.T) {
 				t.Fatal("unsafe id caused RPC")
 			}
 		})
+	}
+}
+
+// headerCloud records the x-correlation-id each call carries.
+type headerCloud struct {
+	*fakeCloud
+	headers []string
+}
+
+func (h *headerCloud) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	h.headers = append(h.headers, md.Get("x-correlation-id")...)
+	return h.fakeCloud.Invoke(ctx, method, args, reply, opts...)
+}
+
+// Cloud refuses a header that differs from the signed correlation_id, and the
+// correlation id interceptor adopts the header, so a signed call sends its signed
+// id as the header.
+func TestInvokeSendsTheSignedCorrelationIDAsHeader(t *testing.T) {
+	auth, _, _ := testAuth(t)
+	conn := &headerCloud{fakeCloud: &fakeCloud{t: t}}
+	if err := Invoke(context.Background(), conn, auth, cloudpbv2.DeviceEnrollmentService_EnrollDevice_FullMethodName, &cloudpbv2.EnrollDeviceRequest{DeviceId: "dev-1"}, &cloudpbv2.EnrollDeviceResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(conn.correlation) != 1 || len(conn.headers) != len(conn.calls) {
+		t.Fatalf("signed ids %v, headers %v over %d calls", conn.correlation, conn.headers, len(conn.calls))
+	}
+	for _, h := range conn.headers {
+		if !conn.correlation[h] {
+			t.Fatalf("header %q is not the signed correlation_id %v", h, conn.correlation)
+		}
 	}
 }

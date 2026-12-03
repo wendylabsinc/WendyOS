@@ -37,6 +37,18 @@ const (
 	linuxDesktopNetworkAccessArgs = " -s -- --network-access network"
 )
 
+// desktopMachineLabel returns the machine label of a desktop install target,
+// which prints an agent.sh command instead of installing an image.
+func desktopMachineLabel(target string) (string, bool) {
+	switch target {
+	case linuxDesktopValue:
+		return linuxDesktopMachineLabel, true
+	case headlessMacValue:
+		return headlessMacMachineLabel, true
+	}
+	return "", false
+}
+
 // linuxDesktopCmdStyle renders the copyable install command in bold sky (the
 // same hue tui.Command uses for copyable commands), so it stands out from the
 // surrounding prose as the thing to copy. lipgloss strips styling on non-TTY
@@ -121,10 +133,15 @@ var linuxDesktopConfigLoad = config.Load
 // existing Linux machine or Mac into a managed Wendy device. machineLabel
 // names the target in the printed prose ("Linux machine" or "Mac") and picks
 // the command form: only Linux passes --network-access to agent.sh, while the
-// Mac app asks on first launch. When the user is logged in and does not decline, it mints a
-// short-lived enrollment token and prints the pre-enrollment one-liner. It
-// never writes a drive or downloads an image.
+// Mac app asks on first launch. It asks about enrollment as an install that
+// writes a drive does (see chooseInstallEnrollment): a CLI with no login is
+// offered one, and an expired login a new sign-in. When the person enrolls, it
+// mints a short-lived enrollment token and prints the pre-enrollment
+// one-liner. It never writes a drive or downloads an image.
 func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, machineLabel string) error {
+	if err := refuseClose(preOpts, machineLabel); err != nil {
+		return err
+	}
 	interactive := isInteractiveTerminal()
 
 	cfg, err := linuxDesktopConfigLoad()
@@ -132,26 +149,20 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 		cfg = &config.Config{} // treat an unreadable config as "not logged in"
 	}
 
-	enroll := false
-	switch preOpts.mode {
-	case preEnrollSkip:
-		enroll = false
-	case preEnrollForced:
-		enroll = true
-	case preEnrollAuto:
-		if interactive && len(cfg.Auth) > 0 {
-			ok, cErr := confirmPreEnroll()
-			if cErr != nil {
-				return cErr
-			}
-			enroll = ok
-		}
+	enrollCfg, err := chooseInstallEnrollment(ctx, cfg, preOpts, interactive)
+	if err != nil {
+		return err
 	}
 
 	var token, cloudHost, orgName string
 	var expiresAt time.Time
-	if enroll {
-		auth, aErr := selectEnrollmentAuth(cfg, preOpts.cloudGRPC, interactive)
+	if enrollCfg != nil {
+		auth, aErr := selectEnrollmentAuth(enrollCfg, preOpts.cloudGRPC, interactive)
+		if aErr == nil && auth != nil {
+			// The token request presents this certificate: renew it, or sign in
+			// again if it has expired, before asking Wendy Cloud.
+			auth, aErr = prepareInstallEnrollmentAuth(ctx, auth)
+		}
 		if aErr != nil {
 			if errors.Is(aErr, ErrUserCancelled) {
 				return aErr
@@ -160,8 +171,13 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 				return fmt.Errorf("--pre-enroll: %w", aErr)
 			}
 			fmt.Fprintf(os.Stdout, "Cannot pre-enroll: %v\n", aErr)
-			// fall through to plain instructions
+			if err := ackContinueUnenrolled(); err != nil {
+				return err
+			}
 		} else if auth != nil {
+			if preOpts.mode != preEnrollForced {
+				printCloudAccessAnswer(auth)
+			}
 			org, oErr := resolveOrg(ctx, auth, false)
 			if oErr != nil {
 				if errors.Is(oErr, ErrUserCancelled) {
@@ -171,8 +187,11 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 					return fmt.Errorf("--pre-enroll: resolving organization: %w", oErr)
 				}
 				fmt.Fprintf(os.Stdout, "Cannot resolve organization: %v\n", oErr)
+				if err := ackContinueUnenrolled(); err != nil {
+					return err
+				}
 			} else {
-				provName, nErr := resolveDeviceName(deviceName)
+				provName, nErr := resolveDeviceName(deviceName, false)
 				if nErr != nil {
 					return nErr
 				}
@@ -182,6 +201,9 @@ func installDesktop(ctx context.Context, preOpts preEnrollOptions, deviceName, m
 						return fmt.Errorf("--pre-enroll: creating enrollment token: %w", tErr)
 					}
 					fmt.Fprintf(os.Stdout, "Could not create enrollment token: %v\n", tErr)
+					if err := ackContinueUnenrolled(); err != nil {
+						return err
+					}
 				} else {
 					token, cloudHost, orgName, expiresAt = tok, auth.CloudGRPC, org.Name, exp
 				}

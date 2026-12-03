@@ -2,20 +2,17 @@ package services
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
 
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -30,8 +27,6 @@ const (
 	// removalMarkKeep is how long a removal mark is kept: past the platform
 	// cap (1 year), so no statement it guards can still be valid.
 	removalMarkKeep = 400 * 24 * time.Hour
-	// maxConfigSize caps DeviceAssignment.config_json.
-	maxConfigSize = 64 << 10
 )
 
 // postboxMark is, per deployment, the highest revision this device accepted
@@ -71,89 +66,6 @@ func notForThisDevice(reason, format string, args ...any) error {
 	return &contractRefusal{outcome: cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_TARGET, reason: reason, err: fmt.Errorf(format, args...)}
 }
 
-// checkConfig is the device's check of a signed configuration: non-empty,
-// exactly one JSON object, at most 64 KiB.
-func checkConfig(config string) error {
-	if config == "" {
-		return errors.New("the configuration is empty")
-	}
-	if len(config) > maxConfigSize {
-		return fmt.Errorf("the configuration is %d bytes, over the %d byte limit", len(config), maxConfigSize)
-	}
-	dec := json.NewDecoder(strings.NewReader(config))
-	dec.UseNumber() // a number's text is kept: 1e400 is valid JSON
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return errors.New("the configuration is not a JSON object")
-	}
-	if err := checkJSONObject(dec); err != nil {
-		return fmt.Errorf("the configuration is not valid JSON: %w", err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("the configuration is more than one JSON object")
-	}
-	// Named values only: host access comes from the release, never from a
-	// deployment (sem, 2026-11-12).
-	_, err := configEnv(config)
-	return err
-}
-
-// checkJSONObject reads the rest of an object whose '{' was read, refusing a
-// key that appears twice in it or in any object nested inside it: which of
-// two values counts would depend on the parser. Keys equal ignoring case
-// count as the same key, because Go's JSON decoder (the start step's) matches
-// field names without regard to case, so the last of them would win.
-func checkJSONObject(dec *json.Decoder) error {
-	seen := map[string]bool{}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		key, _ := tok.(string)
-		folded := foldKey(key)
-		if seen[folded] {
-			return fmt.Errorf("key %q appears twice", key)
-		}
-		seen[folded] = true
-		if err := checkJSONValue(dec); err != nil {
-			return err
-		}
-	}
-	_, err := dec.Token() // '}'
-	return err
-}
-
-// foldKey maps every rune to the smallest rune of its case-fold orbit, so
-// foldKey(a) == foldKey(b) exactly when strings.EqualFold(a, b).
-func foldKey(s string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return least
-	}, s)
-}
-
-func checkJSONValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	switch tok {
-	case json.Delim('{'):
-		return checkJSONObject(dec)
-	case json.Delim('['):
-		for dec.More() {
-			if err := checkJSONValue(dec); err != nil {
-				return err
-			}
-		}
-		_, err = dec.Token() // ']'
-	}
-	return err
-}
-
 // assignOrder applies the ordering rules to an assignment against what the
 // device holds. repeat is an assignment at the revision already accepted
 // with identical content (a key rotation): it replaces the held statement
@@ -179,7 +91,7 @@ func assignOrder(st *postboxState, a *cloudpbv2.DeviceAssignment) (repeat bool, 
 			return true, nil
 		}
 	}
-	if err := checkConfig(a.GetConfigJson()); err != nil {
+	if err := appconfig.CheckDeploymentConfig(a.GetConfigJson()); err != nil {
 		return false, &contractRefusal{outcome: cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED, reason: "config", err: err}
 	}
 	from, fromRev := a.GetReplacesDeploymentId(), a.GetReplacesRevision()
@@ -207,7 +119,7 @@ func assignOrder(st *postboxState, a *cloudpbv2.DeviceAssignment) (repeat bool, 
 func sameContent(x, y *cloudpbv2.DeviceAssignment) bool {
 	return x.GetAppId() == y.GetAppId() && x.GetAppReleaseId() == y.GetAppReleaseId() &&
 		x.GetManifestDigest() == y.GetManifestDigest() && x.GetConfigJson() == y.GetConfigJson() &&
-		x.GetDesiredState() == y.GetDesiredState() &&
+		x.GetDesiredState() == y.GetDesiredState() && SecretContentID(x) == SecretContentID(y) &&
 		x.GetReplacesDeploymentId() == y.GetReplacesDeploymentId() && x.GetReplacesRevision() == y.GetReplacesRevision()
 }
 
@@ -264,6 +176,9 @@ func (p *Postbox) applyAssignment(ctx context.Context, id *postboxIdentity, entr
 	if outcome, reason, err := checkAssignment(r); err != nil {
 		return app, outcome, reason, err
 	}
+	if err := p.checkAppSecrets(r); err != nil {
+		return app, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_UNWRAP, "secrets", err
+	}
 	raw, err := proto.Marshal(r)
 	if err != nil {
 		return refused(app, err)
@@ -274,6 +189,15 @@ func (p *Postbox) applyAssignment(ctx context.Context, id *postboxIdentity, entr
 	p.mu.Unlock()
 	if err != nil {
 		return refused(app, err)
+	}
+	if repeat && len(r.GetSecrets()) > 0 {
+		if control, ok := p.control.(interface {
+			UpdateAppSecretWraps(context.Context, *cloudpbv2.DeviceAssignment) error
+		}); ok {
+			if err := control.UpdateAppSecretWraps(ctx, r); err != nil {
+				return app, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED, "secret_wraps", err
+			}
+		}
 	}
 	from := r.GetReplacesDeploymentId()
 	move := from != "" && !repeat
@@ -297,9 +221,14 @@ func (p *Postbox) applyAssignment(ctx context.Context, id *postboxIdentity, entr
 			// Key rotation: the new statement (wrap, key id, expiry) is held
 			// and nothing is applied again. Only a pull that succeeded counts
 			// as done; after a refused or failed one the copy is pulled again.
+			// The held statement decides: the app's last outcome may be a
+			// later container stop or a refused newer revision's.
 			prev, o := st.Assignments[dep], st.Outcomes[app]
-			if prev.Pulled && o != nil && o.EntryID == prev.EntryID && pullSucceeded(o.Outcome) {
+			switch {
+			case prev.Pulled && o != nil && o.EntryID == prev.EntryID && pullSucceeded(o.Outcome):
 				held.Pulled, outcome = true, o.Outcome
+			case prev.Pulled && prev.Applied:
+				held.Pulled, outcome = true, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED
 			}
 		}
 		// The statement this one replaces on the device, started again if
@@ -343,9 +272,10 @@ func (p *Postbox) applyAssignment(ctx context.Context, id *postboxIdentity, entr
 	}
 	// A newer entry for the deployment replaces its pull, and a move stops
 	// the old deployment's; their outcomes no longer match what is held.
-	p.stopPull(dep)
+	// An ABSENT revision removes the app next, so a begun start is cut.
+	p.stopPull(dep, absent)
 	if move {
-		p.stopPull(from)
+		p.stopPull(from, false)
 	}
 	switch {
 	case absent:
@@ -424,7 +354,7 @@ func (p *Postbox) applyUnassign(ctx context.Context, entryID int64, r *cloudpbv2
 	}); err != nil {
 		return app, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED, "save", err
 	}
-	p.stopPull(dep)
+	p.stopPull(dep, true)
 	if app != "" {
 		if err := p.removeReleases(ctx, app); err != nil {
 			return app, cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED, "remove", err
@@ -458,7 +388,7 @@ func (p *Postbox) applyDetach(ctx context.Context, entryID int64, r *cloudpbv2.D
 	var kept []byte
 	if held != nil {
 		app = held.AppID
-		p.stopPull(dep)
+		p.stopPull(dep, false)
 		held = p.heldStatement(dep) // as the pull left it
 		a := &cloudpbv2.DeviceAssignment{}
 		runs := proto.Unmarshal(held.Assignment, a) == nil && p.runsStatement(p.control.AppState(ctx, app), a)
@@ -512,7 +442,8 @@ func (p *Postbox) heldStatement(dep string) *postboxAssignment {
 // detachedStatement is what a detached app runs: the held statement when it
 // runs (or was applied), else the last applied one before it; nil for none.
 // Only what a put-back needs is kept (app, release, signed digest,
-// configuration, desired state), never the key id or the device wrap.
+// configuration, desired state and encrypted secrets). Secret device wraps
+// are retained so a detached app can restart without storing plaintext.
 func detachedStatement(held *postboxAssignment, runs bool) []byte {
 	raw := held.Previous
 	if runs || held.Applied {
@@ -525,6 +456,7 @@ func detachedStatement(held *postboxAssignment, runs bool) []byte {
 	out, err := proto.Marshal(&cloudpbv2.DeviceAssignment{
 		DeploymentId: a.GetDeploymentId(), AppId: a.GetAppId(), AppReleaseId: a.GetAppReleaseId(),
 		ManifestDigest: a.GetManifestDigest(), ConfigJson: a.GetConfigJson(), DesiredState: a.GetDesiredState(),
+		OrganizationId: a.GetOrganizationId(), Device: a.GetDevice(), Secrets: a.GetSecrets(),
 	})
 	if err != nil {
 		return nil

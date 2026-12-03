@@ -40,3 +40,67 @@ Or with cosign (attestations are Sigstore bundles):
 
 A successful verification confirms the artifact's SLSA build provenance and
 that its SBOM was produced by the WendyOS release pipeline.
+
+## Verifying Wendy code signatures
+
+Release builds from `main` sign every release file with Wendy's code-signing
+service. Each file `<file>` gets two detached CMS signatures over its SHA-384:
+
+- `<file>.mldsa.p7s`: ML-DSA-65 (post-quantum).
+- `<file>.ecdsa.p7s`: ECDSA P-384.
+
+Both are attached to the GitHub release. The agent archives in the public
+download bucket have theirs next to them. Nothing checks these signatures
+automatically yet; the commands below are a manual check.
+
+Each signature carries its signing certificate and the CA certificates above
+it. The signing certificate's "CA Issuers" URL names its CA certificate, served
+at `https://crl.pki.wendy.dev/<ca-id>/ca.der`:
+
+    openssl pkcs7 -inform DER -in <file>.ecdsa.p7s -print_certs -text -noout | grep -E 'Subject:|CA Issuers'
+    curl -fsSO https://crl.pki.wendy.dev/<ca-id>/ca.der
+    openssl x509 -inform DER -in ca.der -out ecdsa-ca.pem
+
+Take that URL only if it is on `crl.pki.wendy.dev`, and do the same for the
+`.mldsa.p7s` file to get `mldsa-ca.pem`. The certificates in a signature are
+supplied with it, so trust comes only from the CA certificate you download.
+
+ECDSA signature (OpenSSL 3 or later; use `-purpose any` if yours does not
+know `codesign`):
+
+    openssl cms -verify -binary -inform DER -in <file>.ecdsa.p7s -content <file> \
+      -CAfile ecdsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+      -signer ecdsa-signer.pem -out /dev/null
+
+ML-DSA signature: the ML-DSA key signs the file's SHA-384 digest, not the file,
+so check it against the digest. This needs OpenSSL 4.0 or later. OpenSSL 3.5
+and 3.6 cannot check ML-DSA CMS signatures without signed attributes, and
+LibreSSL (the macOS default) has no ML-DSA.
+
+    openssl dgst -sha384 -binary <file> > <file>.sha384
+    openssl cms -verify -binary -inform DER -in <file>.mldsa.p7s -content <file>.sha384 \
+      -CAfile mldsa-ca.pem -partial_chain -purpose codesign -no_check_time \
+      -signer mldsa-signer.pem -out /dev/null
+
+Each prints `CMS Verification successful`.
+
+Then check who signed. Every Wendy repository's signatures chain to the same
+CAs, so a valid chain alone does not show that this repository's release
+build made the signature. Check the signing certificate's URI name, which the
+signing service sets (its CN is not a reliable name). Accept exactly these
+values and nothing else:
+
+- ML-DSA signature: `URI:spiffe://wendy.sh/tenant/00000000-0000-0000-0000-000000000000/signer/wendyos-build`
+- ECDSA signature: `URI:spiffe://wendy.sh/tenant/00000000-0000-0000-0000-000000000000/signer/wendyos-build-ec`
+
+Print them with:
+
+    openssl x509 -in mldsa-signer.pem -noout -ext subjectAltName
+    openssl x509 -in ecdsa-signer.pem -noout -ext subjectAltName
+
+Signing certificates are valid for 30 days. Each signature embeds a timestamp
+of when it was made, but `openssl cms` does not check it. `-no_check_time`
+turns off the validity-date check for every certificate in the chain, so an
+expired signing certificate is still accepted. What still protects you is the
+chain to the CA certificate you downloaded and the signer URI check above.
+These commands check neither expiry nor revocation.

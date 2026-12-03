@@ -62,6 +62,23 @@ func runApp(cmd *cobra.Command, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// WDY-4385: --access who=operator resolves Cloud's built-in app-operator
+// role, and the review still names it App operator.
+func TestAppCreateOperatorGrantResolvesCloudRoleName(t *testing.T) {
+	_, fake := appFixture(t)
+	out, err := runApp(newAppCreateCmd(), "--name", "Cam", "--app", "cam.app", "--access", "ana@example.com=operator", "--org-default", "--yes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "ana@example.com (App operator)") {
+		t.Fatalf("review: %s", out)
+	}
+	binds := fake.signed(cloudpb.AccessService_CreateBinding_FullMethodName)
+	if len(binds) != 1 || binds[0].payload.(*cloudpb.CreateBindingRequest).GetRoleId() != "r-op" {
+		t.Fatalf("bindings %+v", binds)
+	}
+}
+
 // With every flag given nothing is asked, even in a terminal: the app, its
 // notification choice and each binding at APP scope are created, and the
 // next step is the exact publish command.
@@ -121,7 +138,7 @@ func TestAppCreateNamesTheMissingFlagWithoutTerminal(t *testing.T) {
 		{[]string{"--name", "Cam", "--yes"}, "No app id given. Add --app <id>, or run in a terminal to answer."},
 		{[]string{"--app", "cam.app", "--yes"}, "No name given. Add --name <name>, or run in a terminal to answer."},
 		{[]string{"--name", "Cam", "--app", "cam.app"}, "Add --yes"},
-		{[]string{"--name", "Cam", "--app", "Cam_App", "--yes"}, "Use lowercase letters, digits, dots and hyphens."},
+		{[]string{"--name", "Cam", "--app", "Cam_App", "--yes"}, "use lowercase letters, digits, dots and hyphens"},
 		{[]string{"--name", "Cam", "--app", "cam.app", "--access", "ops=viewer", "--yes"}, "name a person by email"},
 	} {
 		if _, err := runApp(newAppCreateCmd(), tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -302,12 +319,19 @@ func TestPublishCreatesAnUnknownApp(t *testing.T) {
 		t.Fatalf("unknown app: %v", err)
 	}
 	isInteractiveTerminalFn = func() bool { return true }
+	previous := pickAppAccess
+	t.Cleanup(func() { pickAppAccess = previous })
+	picked := false
+	pickAppAccess = func(context.Context, grpc.ClientConnInterface, string, string, map[string]string) ([]appGrant, error) {
+		picked = true
+		return nil, nil
+	}
 	askText = func(_, _, def string, _ tui.ValidateFunc) (string, error) { return def, nil }
 	askConfirm = func(q string) (bool, error) { return q == "Create app?", nil }
 	if _, err := runApp(newAppPublishCmd(), "--tag", "1", "--oci-layout", dir); err != nil {
 		t.Fatal(err)
 	}
-	if a := fake.apps["sh.wendy.example"]; a == nil || a.GetName() != "sh.wendy.example" {
+	if a := fake.apps["sh.wendy.example"]; !picked || a == nil || a.GetName() != "sh.wendy.example" {
 		t.Fatalf("app %v", a)
 	}
 	published(t, op, fake)

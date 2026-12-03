@@ -4,6 +4,19 @@ public struct WendyE2ERecorder: Sendable {
     public let recordPath: String
     public let testDirectoryPath: String
 
+    public var goCoverageDirectoryPath: String? {
+        WendyE2EEnvironment.coverage
+            ? URL(fileURLWithPath: self.testDirectoryPath).appendingPathComponent("coverage/go")
+                .path
+            : nil
+    }
+
+    var testIdentifier: String { self.source.suite + "/" + self.source.testName + "()" }
+
+    func writeMetadata() throws {
+        try self.writeTestMetadata(nextTo: URL(fileURLWithPath: self.recordPath))
+    }
+
     public init(
         filePath: String,
         function: String,
@@ -573,8 +586,8 @@ public struct WendyE2ERecorder: Sendable {
 
     private static func normalizedFunctionName(_ function: String) -> String {
         var value = function
-        if value.hasSuffix(")"), let parameters = value.lastIndex(of: "(") {
-            value = String(value[..<parameters])
+        if value.hasSuffix("()") {
+            value.removeLast(2)
         }
         if value.first == "`", value.last == "`" {
             value = String(value.dropFirst().dropLast())

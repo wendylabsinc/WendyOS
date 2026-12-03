@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
@@ -68,7 +70,9 @@ func newAppPublishCmd() *cobra.Command {
 	p.bind(cmd)
 	cmd.Flags().StringVar(&p.appID, "app", "", "App id (default: appId in wendy.json, which it must match)")
 	cmd.Flags().StringVar(&p.layoutDir, "oci-layout", "", "Publish this OCI image layout directory instead of building")
-	cmd.Flags().StringVar(&p.dockerfile, "dockerfile", "", "Dockerfile to build (default: detected)")
+	cmd.Flags().StringVar(&p.dockerfile, "dockerfile", "", "Dockerfile, Containerfile or Stagefile to build (default: detected)")
+	cmd.Flags().StringVar(&p.product, "product", "", "Swift executable product to publish from Package.swift")
+	cmd.Flags().StringVar(&p.gpuArch, "gpu-arch", "", "GPU architecture for a Stagefile CUDA stage")
 	return cmd
 }
 
@@ -76,6 +80,7 @@ func newAppPublishCmd() *cobra.Command {
 // wendy run of this app built for platform (its OCI layout cache) instead.
 type publishArgs struct {
 	tag, appID, layoutDir, platform, dockerfile, cloudGRPC string
+	product, gpuArch                                       string
 	untagged, lastRun                                      bool
 }
 
@@ -136,10 +141,7 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 			return nil, err
 		}
 	}
-	defaults := []byte("{}")
-	if appCfg.Env != nil {
-		defaults, _ = json.Marshal(appCfg.Env)
-	}
+	defaults := releaseDefaults(appCfg)
 	auth, err := pickAppAuth(p.cloudGRPC)
 	if err != nil {
 		return nil, err
@@ -155,18 +157,26 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 	if p.layoutDir == "" {
-		resolved, err := resolveDockerfile(cwd, p.dockerfile, false, "")
-		if err != nil {
-			return nil, err
-		}
 		p.layoutDir = filepath.Join(work, "oci")
-		if err := buildImageToOCILayoutDir(cmd.Context(), cwd, resolved, p.platform, nil, "", p.layoutDir, cmd.OutOrStdout(), cmd.ErrOrStderr()); err != nil {
+		if err := buildPublishImage(cmd, cwd, work, appCfg, p); err != nil {
 			return nil, err
 		}
 	}
 	img, err := ociLayoutManifestForPlatform(p.layoutDir, p.platform)
 	if err != nil {
 		return nil, err
+	}
+	if p.lastRun {
+		// What the last run built, to match against what the device runs.
+		digest, err := img.Digest()
+		if err != nil {
+			return nil, err
+		}
+		built := "at an unknown time"
+		if fi, err := os.Stat(filepath.Join(p.layoutDir, "index.json")); err == nil {
+			built = fi.ModTime().Format("2006-01-02 15:04:05")
+		}
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Promoting the image wendy run last built for %s: %s, built %s.\n", p.platform, digest, built)
 	}
 	if img, err = withAppDefinition(img, def); err != nil {
 		return nil, err
@@ -184,7 +194,7 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 		if err != nil {
 			return err
 		}
-		releaseID, err := createAppRelease(ctx, conn, auth, op.org, appCfg.AppID, p.tag, string(defaults), appCfg.RequiredEnv)
+		releaseID, err := createAppRelease(ctx, conn, auth, op.org, appCfg.AppID, p.tag, defaults, appCfg.RequiredEnv)
 		if err != nil {
 			return err
 		}
@@ -197,6 +207,55 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 		return nil
 	})
 	return out, err
+}
+
+// A container build file takes precedence over a bare Swift package, as in wendy run.
+func buildPublishImage(cmd *cobra.Command, dir, work string, cfg *appconfig.AppConfig, p publishArgs) error {
+	file, err := resolveDockerfile(dir, p.dockerfile, false, p.gpuArch, frameworkStagefileOptions(cfg.Frameworks)...)
+	if err != nil {
+		return err
+	}
+	ctx, stdout, stderr := cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr()
+	if file == "" {
+		if _, err := os.Stat(filepath.Join(dir, "Package.swift")); err != nil {
+			if !os.IsNotExist(err) {
+				return err
+			}
+			return usageErrorf("No container build file or Package.swift found. Specify --dockerfile or --oci-layout.")
+		}
+		if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+			return usageErrorf("Building a Swift package for publish requires macOS or Linux. Use --dockerfile or --oci-layout on %s.", runtime.GOOS)
+		}
+		if p.platform != "linux/arm64" && p.platform != "linux/amd64" && p.platform != "linux/arm64/v8" {
+			return usageErrorf("Unsupported Swift target %q. Use --platform linux/arm64 or linux/amd64.", p.platform)
+		}
+		if err := swifttoolchain.EnsureSwiftVersion(ctx, stdout, stderr); err != nil {
+			return err
+		}
+		product, err := swifttoolchain.FindSwiftProductWithOptions(dir, p.product, isInteractiveTerminal())
+		if err != nil {
+			return err
+		}
+		_, arch := parseOCIPlatform(p.platform)
+		imageDir := filepath.Join(work, "swift-image")
+		if err := prepareSwiftImageContext(ctx, dir, imageDir, product, arch, "release", filepath.Join(work, "swift-build"), stdout, stderr); err != nil {
+			return err
+		}
+		dir, file = imageDir, "Dockerfile"
+	} else if p.product != "" {
+		return usageErrorf("--product applies only when building from Package.swift.")
+	}
+	return buildImageToOCILayoutDir(ctx, dir, file, p.platform, nil, "", p.layoutDir, stdout, stderr)
+}
+
+// releaseDefaults is the default configuration a release of cfg carries:
+// wendy.json's env.
+func releaseDefaults(cfg *appconfig.AppConfig) string {
+	if cfg.Env == nil {
+		return "{}"
+	}
+	b, _ := json.Marshal(cfg.Env)
+	return string(b)
 }
 
 // appConfigLabel carries the release's app definition to the device
@@ -220,8 +279,8 @@ func appDefinition(raw []byte, app string) (*appconfig.AppConfig, []byte, error)
 	if len(cfg.Services) > 0 || cfg.ServiceName != "" {
 		return nil, nil, errors.New("apps with several services cannot be deployed yet; deploy each service as its own app")
 	}
-	if err := appconfig.ValidateAppID(cfg.AppID); err != nil {
-		return nil, nil, fmt.Errorf("wendy.json: %w", err)
+	if err := validateNewAppID(cfg.AppID); err != nil {
+		return nil, nil, err
 	}
 	if err := appconfig.ValidateRequiredEnv(cfg.RequiredEnv, cfg.Env); err != nil {
 		return nil, nil, fmt.Errorf("wendy.json: %w", err)
@@ -344,6 +403,7 @@ type registryOp struct {
 	roots       []*x509.Certificate
 	custodian   []byte
 	custodianID string
+	sent        map[string]int64 // device URI -> postbox entry of the statement this run sent it
 }
 
 // newRegistryOp loads this machine's registry key (registering it when Cloud
@@ -353,9 +413,12 @@ func newRegistryOp(ctx context.Context, conn grpc.ClientConnInterface, auth *con
 	if len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() == "" {
 		return nil, errors.New("the registry needs an operator session; run 'wendy auth login'")
 	}
-	custodian, custodianID, err := registrycrypto.CustodianKey(auth.CloudGRPC == defaultDevCloudGRPC)
+	custodian, custodianID, err := registrycrypto.CustodianKey(auth.CloudGRPC)
+	if errors.Is(err, registrycrypto.ErrNoCustodian) {
+		return nil, fmt.Errorf("this version of wendy cannot use the app registry on %s; update wendy and try again", auth.CloudGRPC)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%w (%s)", err, auth.CloudGRPC)
+		return nil, err
 	}
 	roots, err := sessionCAs(auth.Certificates[0].PemCertificateChain)
 	if err != nil {
@@ -437,10 +500,12 @@ func sessionCAs(chainPEM string) ([]*x509.Certificate, error) {
 // against the session's CAs, and refuses a principal with none or several.
 func (op *registryOp) verified(keys []*cloudpb.RecipientKey, principal string) ([]byte, error) {
 	var found [][]byte
+	registered := false
 	for _, k := range keys {
 		if k.GetPrincipal() != principal {
 			continue
 		}
+		registered = true
 		for _, root := range op.roots {
 			pub, err := registrycrypto.VerifyRegistration(k.GetRegistration(), k.GetChainDer(), root, principal, op.org)
 			if err == nil {
@@ -453,34 +518,68 @@ func (op *registryOp) verified(keys []*cloudpb.RecipientKey, principal string) (
 	}
 	switch len(found) {
 	case 0:
-		return nil, fmt.Errorf("%s has no verifiable registry key", principal)
+		if !registered {
+			return nil, errNoRegisteredKey
+		}
+		return nil, errors.New("could not verify the registry key against the organization certificate chain")
 	case 1:
 		return found[0], nil
 	}
-	return nil, fmt.Errorf("%s has %d registry keys; cannot tell which one it holds", principal, len(found))
+	return nil, fmt.Errorf("found %d verified registry keys and cannot tell which one is in use", len(found))
 }
 
-// deviceKeys verifies the key of every device before anything is changed.
-func (op *registryOp) deviceKeys(ctx context.Context, devices []string) (map[string][]byte, error) {
+// recipientKeyBatch is how many principals one GetRecipientKeys call asks
+// for. Cloud takes at most 500, and the reply must fit gRPC's 4 MiB receive
+// limit. A real ML-DSA-65 device key is about 27.7 kB (a 16.5 kB signed
+// registration and two 5.5 kB CA certificates), so one call broke at about
+// 150 devices. The largest key the CLI accepts is about 50 kB (the 32 KiB
+// registration cap and two ML-DSA-87 CAs): 64 of those are 3.2 MB.
+const recipientKeyBatch = 64
+
+var errNoRegisteredKey = errors.New("no registry key registered")
+
+type deviceRecipients struct {
+	verified map[string][]byte
+	blocked  map[string]error
+}
+
+func (r deviceRecipients) problems() error {
+	var errs []error
+	for _, uri := range slices.Sorted(maps.Keys(r.blocked)) {
+		errs = append(errs, r.blocked[uri])
+	}
+	return errors.Join(errs...)
+}
+
+// A directory failure affects the lookup as a whole. A missing or invalid
+// registration blocks only that device's assignment.
+func (op *registryOp) deviceKeys(ctx context.Context, devices []string, assets []*cloudpb.Asset) (deviceRecipients, error) {
 	principals := make([]string, len(devices))
 	for i, d := range devices {
 		principals[i] = certs.DeviceSPIFFEURI(op.org, d)
 	}
-	resp, err := cloudpb.NewKeyDirectoryServiceClient(op.conn).GetRecipientKeys(ctx, &cloudpb.GetRecipientKeysRequest{OrganizationId: op.org, Principals: principals})
-	if err != nil {
-		return nil, fmt.Errorf("fetching device keys: %w", err)
-	}
-	keys := map[string][]byte{}
-	var errs []error
-	for _, p := range principals {
-		pub, err := op.verified(resp.GetKeys(), p)
+	var served []*cloudpb.RecipientKey
+	for batch := range slices.Chunk(principals, recipientKeyBatch) {
+		resp, err := cloudpb.NewKeyDirectoryServiceClient(op.conn).GetRecipientKeys(ctx, &cloudpb.GetRecipientKeysRequest{OrganizationId: op.org, Principals: batch})
 		if err != nil {
-			errs = append(errs, err)
+			return deviceRecipients{}, fmt.Errorf("fetching device keys: %w", err)
 		}
-		keys[p] = pub
+		served = append(served, resp.GetKeys()...)
 	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("refusing to target devices without a verified key (nothing was changed): %w", err)
+	keys := deviceRecipients{verified: map[string][]byte{}, blocked: map[string]error{}}
+	for i, uri := range principals {
+		pub, err := op.verified(served, uri)
+		if err == nil {
+			keys.verified[uri] = pub
+			continue
+		}
+		name := deviceNames(assets, []string{devices[i]})
+		if errors.Is(err, errNoRegisteredKey) {
+			selector := cloudDeviceSelector{Endpoint: op.auth.CloudGRPC, TenantUUID: op.org, AssetUUID: devices[i]}
+			keys.blocked[uri] = fmt.Errorf("Cloud has no registry key for %s. Check that the device is connected to Cloud. If its agent is out of date, run wendy device update --device %s", name, selector)
+		} else {
+			keys.blocked[uri] = fmt.Errorf("%s: %w. Check the device's registry key registration", name, err)
+		}
 	}
 	return keys, nil
 }
@@ -722,6 +821,16 @@ func (op *registryOp) artifact(ctx context.Context, releaseID, want string) (*cl
 	return m, nil
 }
 
+// openRelease checks the manifest and opens the release key for deployment.
+func (op *registryOp) openRelease(ctx context.Context, id, digest string) (*cloudpb.ArtifactManifest, []byte, error) {
+	m, err := op.artifact(ctx, id, digest)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := op.contentKey(ctx, id, m)
+	return m, key, err
+}
+
 // contentKey opens this machine's release-scope wrap of the content key.
 func (op *registryOp) contentKey(ctx context.Context, releaseID string, m *cloudpb.ArtifactManifest) ([]byte, error) {
 	resp, err := cloudpb.NewArtifactRegistryServiceClient(op.reg).GetMyWraps(ctx, &cloudpb.GetMyWrapsRequest{
@@ -736,7 +845,7 @@ func (op *registryOp) contentKey(ctx context.Context, releaseID string, m *cloud
 		}
 		return op.open(w, registrycrypto.ScopeRelease, releaseID)
 	}
-	return nil, fmt.Errorf("release %s has no key wrapped to this machine's registry key %s", releaseID, op.keyID)
+	return nil, errors.New("this computer does not have the key to open this release. Deploy from the computer or browser that published it.\nTo deploy from here, run wendy app publish in the app's project directory and choose a new tag.")
 }
 
 func (op *registryOp) open(w *cloudpb.KeyWrap, scope byte, scopeID string) ([]byte, error) {
@@ -752,7 +861,7 @@ type keyedDeployment struct {
 	manifestDigest string
 	key            []byte
 	sealed         *cloudpb.SealedContentKey
-	validity       time.Duration // what the operator chose for its statements; 0 = the stated default
+	validity       time.Duration // the keep-trying time the operator was shown; 0 = the stated default
 }
 
 // newDeploymentKey seals the content key under a fresh deployment key and
@@ -783,30 +892,17 @@ func (op *registryOp) newDeploymentKey(ctx context.Context, d *cloudpb.Deploymen
 
 // deployPlan is a deploy as the operator confirmed it.
 type deployPlan struct {
-	appID, releaseID, digest, name, config, note string
-	desired                                      cloudpb.Running
-	validity                                     time.Duration
-	deviceIDs, tags, siteIDs                     []string          // the selection as given
-	devices                                      []string          // every device it resolved to, as shown
-	moves                                        map[string]string // device UUID -> the deployment it moves out of
+	appID, releaseID, name, config, note string
+	desired                              cloudpb.Running
+	validity                             time.Duration
+	deviceIDs, tags, siteIDs             []string          // the selection as given
+	devices                              []string          // every device it resolved to, as shown
+	moves                                map[string]string // device UUID -> the deployment it moves out of
 }
 
 // deploy creates the deployment at revision 1 and signs each device's
 // statement.
-func (op *registryOp) deploy(ctx context.Context, p deployPlan) (*cloudpb.Deployment, error) {
-	m, err := op.artifact(ctx, p.releaseID, p.digest)
-	if err != nil {
-		return nil, err
-	}
-	contentKey, err := op.contentKey(ctx, p.releaseID, m)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(contentKey)
-	keys, err := op.deviceKeys(ctx, p.devices)
-	if err != nil {
-		return nil, err
-	}
+func (op *registryOp) deploy(ctx context.Context, p deployPlan, m *cloudpb.ArtifactManifest, contentKey []byte, keys deviceRecipients) (*cloudpb.Deployment, error) {
 	moves := map[string]string{}
 	for dev, from := range p.moves {
 		moves[certs.DeviceSPIFFEURI(op.org, dev)] = from
@@ -828,10 +924,7 @@ func (op *registryOp) deploy(ctx context.Context, p deployPlan) (*cloudpb.Deploy
 		return d, fmt.Errorf("deployment %s: %w", d.GetId(), err)
 	}
 	kd.validity = p.validity
-	must := map[string]bool{}
-	for dev := range keys {
-		must[dev] = true
-	}
+	must := uris(op.org, p.devices)
 	return d, op.signPending(ctx, confirmed{d: d, kd: kd, appID: p.appID, revision: 1, assign: keys, moves: moves, must: must}, resp.GetToSign(), resp.GetNextPageToken())
 }
 
@@ -857,12 +950,23 @@ func (op *registryOp) releases(ctx context.Context, appID string) ([]*cloudpb.Ap
 	return out, nil
 }
 
-// current is a deployment with this machine's newest deployment key that
-// has a sealed content key.
-func (op *registryOp) current(ctx context.Context, deploymentID string) (*keyedDeployment, error) {
+// current is a deployment with this machine's newest deployment key sealed
+// for the release the deployment uses now. With repair (resume and a
+// configuration-only update), a missing key is made now: a change recorded
+// in Cloud whose key upload failed left it out, and Cloud takes a key only
+// for the deployment's current release. Without (rotate), a newest key
+// sealed for another release refuses: Cloud's unsigned release is not
+// trusted to name what gets signed.
+func (op *registryOp) current(ctx context.Context, deploymentID string, repair bool) (*keyedDeployment, error) {
 	d, err := cloudpb.NewDeploymentServiceClient(op.conn).GetDeployment(ctx, &cloudpb.GetDeploymentRequest{Id: deploymentID})
 	if err != nil {
 		return nil, fmt.Errorf("reading deployment %s: %w", deploymentID, err)
+	}
+	// The digest signed must be the manifest of the release the deployment
+	// uses now, not only what a key was sealed for.
+	m, err := op.artifact(ctx, d.GetAppReleaseId(), "")
+	if err != nil {
+		return nil, fmt.Errorf("deployment %s: %w", deploymentID, err)
 	}
 	resp, err := cloudpb.NewArtifactRegistryServiceClient(op.reg).GetMyWraps(ctx, &cloudpb.GetMyWrapsRequest{
 		OrganizationId: op.org, Scope: &cloudpb.WrapScope{Scope: &cloudpb.WrapScope_DeploymentId{DeploymentId: deploymentID}},
@@ -876,6 +980,12 @@ func (op *registryOp) current(ctx context.Context, deploymentID string) (*keyedD
 		j := slices.IndexFunc(resp.GetSealedContentKeys(), func(s *cloudpb.SealedContentKey) bool { return s.GetDeploymentKeyId() == w.GetScope().GetKeyId() })
 		if w.GetRecipientKeyId() != op.keyID || j < 0 {
 			continue
+		}
+		if resp.GetSealedContentKeys()[j].GetManifestDigest() != m.GetManifestDigest() {
+			if repair {
+				continue
+			}
+			return nil, fmt.Errorf("deployment %s: its key does not match release %s, so nothing was signed. Make the key for its release with: wendy app deployment resume %s/%s", deploymentID, d.GetAppReleaseId(), d.GetAppId(), d.GetName())
 		}
 		key, err := op.open(w, registrycrypto.ScopeDeployment, deploymentID)
 		if err != nil {
@@ -892,15 +1002,22 @@ func (op *registryOp) current(ctx context.Context, deploymentID string) (*keyedD
 			return nil, fmt.Errorf("deployment %s: its sealed release key does not open: %w", deploymentID, err)
 		}
 		clear(contentKey)
-		// The digest signed must be the manifest of the release the deployment
-		// uses now, not only what the newest key was sealed for: a change can be
-		// recorded in Cloud before its key is.
-		if _, err := op.artifact(ctx, d.GetAppReleaseId(), sealed.GetManifestDigest()); err != nil {
-			return nil, fmt.Errorf("deployment %s: its key does not match release %s, so nothing was signed (%w). Update it to a release with wendy app deployment update --release <version> to make a key for that release", deploymentID, d.GetAppReleaseId(), err)
-		}
 		return &keyedDeployment{deployment: d, manifestDigest: sealed.GetManifestDigest(), key: key, sealed: sealed}, nil
 	}
-	return nil, fmt.Errorf("deployment %s has no key wrapped to this machine's registry key %s", deploymentID, op.keyID)
+	if !repair {
+		return nil, fmt.Errorf("this computer does not have the key for %s/%s. Run this command on the computer that created the deployment", d.GetAppId(), d.GetName())
+	}
+	contentKey, err := op.contentKey(ctx, d.GetAppReleaseId(), m)
+	if err != nil {
+		return nil, fmt.Errorf("deployment %s has no key for its release yet, and making one failed: %w", deploymentID, err)
+	}
+	defer clear(contentKey)
+	kd, err := op.newDeploymentKey(ctx, d, m, contentKey)
+	if err != nil {
+		return nil, fmt.Errorf("deployment %s has no key for its release yet, and making one failed: %w", deploymentID, err)
+	}
+	cliLogln("Made the missing key of %s for its release.", d.GetName())
+	return kd, nil
 }
 
 // confirmed is one revision as the operator confirmed it: every statement
@@ -910,7 +1027,7 @@ type confirmed struct {
 	kd       *keyedDeployment // nil when no device gets the deployment
 	appID    string
 	revision int32             // what the statements carry: d's, or the maximum for a terminal removal
-	assign   map[string][]byte // device URI -> verified key: may get the deployment
+	assign   deviceRecipients  // keys and verification failures for confirmed devices
 	remove   map[string]bool   // device URIs that may leave it
 	moves    map[string]string // device URI -> the deployment of the app it moves out of
 	must     map[string]bool   // device URIs cloud must ask for
@@ -920,16 +1037,17 @@ type confirmed struct {
 // list from next), refusing any the operator did not confirm. Every device
 // is tried.
 func (op *registryOp) signPending(ctx context.Context, c confirmed, rows []*cloudpb.PendingDeviceStatement, next string) error {
-	signed := map[string]bool{}
+	asked := map[string]bool{}
 	var errs []error
 	for {
 		for _, row := range rows {
+			asked[row.GetDevice()] = true
 			if err := op.signRow(ctx, c, row); err != nil {
-				cliLogln("Not sent to %s: %v", row.GetDevice(), err)
-				errs = append(errs, fmt.Errorf("%s: %w", row.GetDevice(), err))
-				continue
+				if err != c.assign.blocked[row.GetDevice()] {
+					err = fmt.Errorf("%s: %w", row.GetDevice(), err)
+				}
+				errs = append(errs, err)
 			}
-			signed[row.GetDevice()] = true
 		}
 		if next == "" {
 			break
@@ -942,14 +1060,11 @@ func (op *registryOp) signPending(ctx context.Context, c confirmed, rows []*clou
 		rows, next = page.GetStatements(), page.GetNextPageToken()
 	}
 	for _, dev := range slices.Sorted(maps.Keys(c.must)) {
-		if !signed[dev] {
+		if !asked[dev] {
 			errs = append(errs, fmt.Errorf("%s: Cloud did not ask for its instruction", dev))
 		}
 	}
-	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("deployment %s revision %d: %d devices not sent their instruction: %w", c.d.GetId(), c.d.GetRevision(), len(errs), err)
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // signRow signs one listed statement if it is one the operator confirmed.
@@ -959,7 +1074,10 @@ func (op *registryOp) signRow(ctx context.Context, c confirmed, row *cloudpb.Pen
 	}
 	switch row.GetKind() {
 	case cloudpb.PendingDeviceStatement_KIND_ASSIGN:
-		key, ok := c.assign[row.GetDevice()]
+		if err := c.assign.blocked[row.GetDevice()]; err != nil {
+			return err
+		}
+		key, ok := c.assign.verified[row.GetDevice()]
 		if !ok || c.kd == nil || c.revision == maxRevision {
 			return errors.New("Cloud asked to give it the deployment, which was not asked for")
 		}
@@ -996,7 +1114,7 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 	if err != nil {
 		return err
 	}
-	expires, err := cloudrequest.ValidUntil(time.Now(), kd.validity) // the operator's choice, never Cloud's echo
+	expires, err := cloudrequest.ValidUntil(time.Now(), kd.validity) // capped at MaxSigned
 	if err != nil {
 		return err
 	}
@@ -1009,6 +1127,10 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 	}, &resp); err != nil {
 		return err
 	}
+	if op.sent == nil {
+		op.sent = map[string]int64{}
+	}
+	op.sent[device] = resp.GetPostboxEntryId()
 	cliLogln("Sent %s deployment %s revision %d (postbox entry %d)", device, d.GetId(), d.GetRevision(), resp.GetPostboxEntryId())
 	return nil
 }
@@ -1017,7 +1139,7 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 // are not re-encrypted) and re-signs the named devices' statements at it, at
 // the deployment's current revision with its current content.
 func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, devices []string) error {
-	old, err := op.current(ctx, deploymentID)
+	old, err := op.current(ctx, deploymentID, false)
 	if err != nil {
 		return err
 	}
@@ -1033,8 +1155,11 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if d.GetRevision() < 1 || d.GetRemovedAt() != nil {
 		return fmt.Errorf("deployment %s cannot be changed: it has no current revision", deploymentID)
 	}
-	keys, err := op.deviceKeys(ctx, devices)
+	keys, err := op.deviceKeys(ctx, devices, nil)
 	if err != nil {
+		return err
+	}
+	if err := keys.problems(); err != nil {
 		return err
 	}
 	s := old.sealed
@@ -1051,16 +1176,17 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if err != nil {
 		return fmt.Errorf("deployment %s: %w", deploymentID, err)
 	}
-	cliLogln("Deployment %s now uses key %s", deploymentID, registrycrypto.KeyID(kd.key))
+	kd.validity = d.GetValidity().AsDuration()
+	cliLogln("Deployment %s now uses key %s; offline devices keep trying for %s", deploymentID, registrycrypto.KeyID(kd.key), keepTryingFor(kd.validity))
 	var errs []error
-	for _, device := range slices.Sorted(maps.Keys(keys)) {
-		if err := op.signAssign(ctx, d, kd, appID, device, keys[device], "", 0); err != nil {
+	for _, device := range slices.Sorted(maps.Keys(keys.verified)) {
+		if err := op.signAssign(ctx, d, kd, appID, device, keys.verified[device], "", 0); err != nil {
 			cliLogln("Not sent to %s: %v", device, err)
 			errs = append(errs, fmt.Errorf("%s: %w", device, err))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("deployment %s: %d of %d devices not re-assigned: %w", deploymentID, len(errs), len(keys), err)
+		return fmt.Errorf("deployment %s: %d of %d devices not re-assigned: %w", deploymentID, len(errs), len(keys.verified), err)
 	}
 	return nil
 }

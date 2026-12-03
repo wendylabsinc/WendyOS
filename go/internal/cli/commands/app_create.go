@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -17,6 +18,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -28,26 +30,58 @@ var (
 	askText = func(prompt, hint, def string, validate tui.ValidateFunc) (string, error) {
 		return tui.PromptTextWithDefault(prompt, hint, def, validate)
 	}
-	askConfirm   = func(question string) (bool, error) { return tui.ConfirmDefaultNo(question) }
-	pickAppAuth  = pickAuthEntry
-	withAppCloud = withCloud
+	askConfirm    = func(question string) (bool, error) { return tui.ConfirmDefaultNo(question) }
+	pickAppAccess = runAppAccessPicker
+	pickAppAuth   = pickAuthEntry
+	withAppCloud  = withCloud
 )
 
 const notifyHint = "This app may send notifications. People with access to this app can receive them."
 
+// newAppIDPattern is the one app id rule: wendy init writes such ids and
+// app create, publish and promote take only these. A device names a release
+// image after its app id, and containerd image names are lowercase.
 var newAppIDPattern = regexp.MustCompile(`^[a-z0-9.-]+$`)
 
-func validateNewAppID(id string) error {
+func checkAppID(id string) error {
 	if !newAppIDPattern.MatchString(id) || appconfig.ValidateAppID(id) != nil {
-		return fmt.Errorf("%q is not a valid app id. Use lowercase letters, digits, dots and hyphens.", id)
+		return fmt.Errorf("app id %q is not allowed: use lowercase letters, digits, dots and hyphens, for example %q", id, appIDFromName(id))
 	}
 	return nil
 }
 
-// appRoles are the built-in app roles, by the short name --access takes.
-var appRoles = map[string]string{"owner": "App owner", "developer": "App developer", "operator": "App operator", "viewer": "App viewer"}
+// validateNewAppID is checkAppID with the fix for an id from wendy.json.
+func validateNewAppID(id string) error {
+	if err := checkAppID(id); err != nil {
+		return fmt.Errorf("%w. Rename appId in wendy.json.", err)
+	}
+	return nil
+}
 
-type appGrant struct{ who, role string } // role: the built-in role's name
+// appIDFromName turns a directory or project name into an id that follows
+// the rule: lowercase, any other character a hyphen.
+func appIDFromName(name string) string {
+	id := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(strings.TrimSpace(name)))
+	if id = strings.Trim(id, ".-"); id == "" {
+		return "app"
+	}
+	return id
+}
+
+// The picker starts with viewer. Cloud calls each built-in role app-<name>.
+var appRoles = []string{"viewer", "operator", "developer", "owner"}
+
+func appRoleLabel(role string) string { return "App " + role }
+
+type appGrant struct {
+	who, role string
+	userID    string // set for a person selected from the directory
+}
 
 // parseGrant reads who=role. Who is a member's email or a realm group spelled
 // <realm-issuer>#<group>, as bindings name it.
@@ -57,14 +91,14 @@ func parseGrant(s string) (appGrant, error) {
 		return appGrant{}, fmt.Errorf("%q: give who=role, for example ana@example.com=developer", s)
 	}
 	who, role := strings.TrimSpace(s[:i]), strings.ToLower(strings.TrimSpace(s[i+1:]))
-	name, ok := appRoles[strings.TrimPrefix(role, "app ")]
-	if !ok {
+	role = strings.TrimPrefix(role, "app ")
+	if !slices.Contains(appRoles, role) {
 		return appGrant{}, fmt.Errorf("%q: the role is one of owner, developer, operator, viewer", s)
 	}
 	if !strings.Contains(who, "@") && !strings.Contains(who, "#") {
 		return appGrant{}, fmt.Errorf("%q: name a person by email, or a group as <realm-issuer>#<group>", s)
 	}
-	return appGrant{who, name}, nil
+	return appGrant{who: who, role: role}, nil
 }
 
 func parseGrants(list []string) ([]appGrant, error) {
@@ -87,6 +121,7 @@ type appAnswers struct {
 	notify            bool
 	access            []string // who=role
 	grants            []appGrant
+	pickAccess        bool
 	policy            *cloudpb.LifecyclePolicy // nil: not answered; empty: the organization default
 }
 
@@ -145,16 +180,7 @@ func (a *appAnswers) ask(given func(string) bool) error {
 		a.notify = ok
 	}
 
-	section("Who has access to this app?", "access")
-	if terminal && !given("access") {
-		fmt.Fprintln(tui.PromptWriter(), "You are its owner. Add the people and groups who work with it.")
-		list, err := askText("People and groups", "who=role, separated by commas. Who: an email, or <realm-issuer>#<group>. Role: owner, developer, operator or viewer. Empty for none.", "",
-			func(s string) error { _, err := parseGrants(strings.Split(s, ",")); return err })
-		if err != nil {
-			return err
-		}
-		a.access = strings.Split(list, ",")
-	}
+	a.pickAccess = terminal && !given("access")
 	var err error
 	a.grants, err = parseGrants(a.access)
 	return markUsage(err)
@@ -250,24 +276,37 @@ func createApp(ctx context.Context, out io.Writer, conn grpc.ClientConnInterface
 	default:
 		return fmt.Errorf("checking app id %s: %w", a.id, err)
 	}
-	bindings, err := resolveGrants(ctx, conn, org, a.id, a.grants)
+	var roleIDs map[string]string
+	if a.pickAccess || len(a.grants) > 0 {
+		roleIDs, err = readAppRoleIDs(ctx, conn, org)
+		if err != nil {
+			if !a.pickAccess {
+				return err
+			}
+			fmt.Fprintln(tui.PromptWriter(), tui.StripControl(err.Error()))
+		}
+	}
+	if a.pickAccess {
+		fmt.Fprintln(tui.PromptWriter(), "\nWho has access to this app?\nYou are its owner. Add the people and groups who work with it.")
+		cert := auth.Certificates[0]
+		principal := cert.PrincipalURI
+		if principal == "" {
+			principal = cert.CertificatePrincipal()
+		}
+		operator, _ := certs.ParsePrincipal(principal) // operatorOrg already validated the tenant.
+		a.grants, err = pickAppAccess(ctx, conn, org, operator.EntityID, roleIDs)
+		if err != nil {
+			return err
+		}
+	}
+	bindings, err := resolveGrants(ctx, conn, org, a.id, a.grants, roleIDs)
 	if err != nil {
 		return err
 	}
 
-	if a.policy != nil || isInteractiveTerminal() {
-		s, err := lifecycleSettings(ctx, conn, org)
-		if err != nil {
-			return err
-		}
-		if a.policy == nil {
-			if a.policy, err = askPolicy(s); err != nil {
-				return err
-			}
-		}
-		if err := checkPolicy(a.policy, createLimit(s)); err != nil {
-			return err
-		}
+	a.policy, err = createLifecyclePolicy(ctx, conn, org, a.policy)
+	if err != nil {
+		return err
 	}
 
 	notifications := "This app sends no notifications"
@@ -276,7 +315,7 @@ func createApp(ctx context.Context, out io.Writer, conn grpc.ClientConnInterface
 	}
 	access := []string{"You (App owner)"}
 	for _, g := range a.grants {
-		access = append(access, g.who+" ("+g.role+")")
+		access = append(access, tui.StripControl(g.who)+" ("+appRoleLabel(g.role)+")")
 	}
 	fmt.Fprintf(out, "Review and create\n  Name: %s\n  App id: %s\n  What it does: %s\n  Notifications: %s\n  Access: %s\n  Lifecycle: %s\nNothing is created until you confirm.\n",
 		a.name, a.id, a.details, notifications, strings.Join(access, ", "), policySummary(a.policy))
@@ -313,33 +352,40 @@ func createApp(ctx context.Context, out io.Writer, conn grpc.ClientConnInterface
 	return nil
 }
 
-// resolveGrants turns each grant into an APP-scope binding: the built-in
-// role by name, a group as written, a person by their email among the
-// organization's members.
-func resolveGrants(ctx context.Context, conn grpc.ClientConnInterface, org, app string, grants []appGrant) ([]*cloudpb.CreateBindingRequest, error) {
-	if len(grants) == 0 {
-		return nil, nil
-	}
+func readAppRoleIDs(ctx context.Context, conn grpc.ClientConnInterface, org string) (map[string]string, error) {
 	roles, err := cloudpb.NewRoleServiceClient(conn).ListRoles(ctx, &cloudpb.ListRolesRequest{OrganizationId: org})
 	if err != nil {
 		return nil, fmt.Errorf("reading the app roles: %w", err)
 	}
+	ids := make(map[string]string)
+	for _, r := range roles.GetRoles() {
+		role, ok := strings.CutPrefix(r.GetName(), "app-")
+		if ok && r.GetIsBuiltin() && r.GetKind() == cloudpb.RoleKind_ROLE_KIND_APP && slices.Contains(appRoles, role) {
+			ids[role] = r.GetId()
+		}
+	}
+	return ids, nil
+}
+
+// resolveGrants turns each grant into an APP-scope binding: the built-in
+// role by its Cloud name, a group as written, a person by their email among the
+// organization's members.
+func resolveGrants(ctx context.Context, conn grpc.ClientConnInterface, org, app string, grants []appGrant, roleIDs map[string]string) ([]*cloudpb.CreateBindingRequest, error) {
 	var emails map[string]string // lower-case email -> user id, read once
 	var out []*cloudpb.CreateBindingRequest
 	for _, g := range grants {
 		b := &cloudpb.CreateBindingRequest{OrganizationId: org, ScopeType: cloudpb.BindingScopeType_BINDING_SCOPE_TYPE_APP, ScopeRef: app, Effect: cloudpb.BindingEffect_BINDING_EFFECT_ALLOW}
-		for _, r := range roles.GetRoles() {
-			if r.GetIsBuiltin() && r.GetKind() == cloudpb.RoleKind_ROLE_KIND_APP && r.GetName() == g.role {
-				b.RoleId = r.GetId()
-			}
-		}
+		b.RoleId = roleIDs[g.role]
 		if b.RoleId == "" {
-			return nil, fmt.Errorf("your organization has no %s role", g.role)
+			return nil, fmt.Errorf("your organization has no %s role", appRoleLabel(g.role))
 		}
-		if strings.Contains(g.who, "#") {
+		if g.userID != "" {
+			b.PrincipalType, b.PrincipalId = cloudpb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER, g.userID
+		} else if strings.Contains(g.who, "#") {
 			b.PrincipalType, b.PrincipalId = cloudpb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_GROUP, g.who
 		} else {
 			if emails == nil {
+				var err error
 				if emails, err = memberEmails(ctx, conn, org); err != nil {
 					return nil, err
 				}
@@ -354,22 +400,15 @@ func resolveGrants(ctx context.Context, conn grpc.ClientConnInterface, org, app 
 	return out, nil
 }
 
-// memberEmails names the organization's members as the dashboard does: their
-// user ids, then each user's email.
-// ponytail: one GetUser per member; a batch lookup when the contract has one.
+// memberEmails resolves email addresses supplied through --access.
 func memberEmails(ctx context.Context, conn grpc.ClientConnInterface, org string) (map[string]string, error) {
-	members, err := cloudpb.NewOrganizationServiceClient(conn).ListMembers(ctx, &cloudpb.ListMembersRequest{OrganizationId: org})
+	people, err := appPeople(ctx, conn, org, "")
 	if err != nil {
-		return nil, fmt.Errorf("reading your organization's members: %w", err)
+		return nil, err
 	}
-	users := cloudpb.NewUserServiceClient(conn)
-	out := map[string]string{}
-	for _, m := range members.GetMembers() {
-		u, err := users.GetUser(ctx, &cloudpb.GetUserRequest{Id: m.GetUserId()})
-		if err != nil {
-			return nil, fmt.Errorf("reading your organization's members: %w", err)
-		}
-		out[strings.ToLower(u.GetEmail())] = m.GetUserId()
+	emails := make(map[string]string, len(people))
+	for _, person := range people {
+		emails[strings.ToLower(person.who)] = person.id
 	}
-	return out, nil
+	return emails, nil
 }

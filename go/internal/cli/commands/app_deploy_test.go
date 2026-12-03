@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -54,12 +57,21 @@ func (f *fakeRegistry) ListAppDeviceStates(_ context.Context, in *cloudpb.ListAp
 		return &cloudpb.ListAppDeviceStatesResponse{Rows: f.states}, nil
 	}
 	var rows []*cloudpb.AppDeviceState
-	for _, a := range f.assigned {
+	for _, r := range f.pending[in.GetDeploymentId()] {
+		id := strings.TrimPrefix(r.GetDevice(), "spiffe://wendy.sh/tenant/"+testOperatorTenant+"/device/")
+		rows = append(rows, &cloudpb.AppDeviceState{AssetId: id, AssetName: id, State: &cloudpb.AssetApp{StatementPending: true}})
+	}
+	for i, a := range f.assigned {
 		if a.GetDeploymentId() == in.GetDeploymentId() {
 			id := strings.TrimPrefix(a.GetDevice(), "spiffe://wendy.sh/tenant/"+testOperatorTenant+"/device/")
-			rows = append(rows, &cloudpb.AppDeviceState{AssetId: id, AssetName: "dev-" + id[:4], State: &cloudpb.AssetApp{
+			s := &cloudpb.AssetApp{
 				AppId: a.GetAppId(), DeploymentId: &a.DeploymentId, DesiredState: a.GetDesiredState(), Outcome: cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLIED,
-			}})
+				AppReleaseId: &a.AppReleaseId, ReportedReleaseId: &a.AppReleaseId, PostboxEntryId: int64(i + 1),
+			}
+			if f.report != nil {
+				f.report(s)
+			}
+			rows = append(rows, &cloudpb.AppDeviceState{AssetId: id, AssetName: "dev-" + id[:4], State: s})
 		}
 	}
 	return &cloudpb.ListAppDeviceStatesResponse{Rows: rows}, nil
@@ -78,6 +90,16 @@ func stepsFixture(t *testing.T) (*registryOp, *fakeRegistry, string) {
 	fake.apps["sh.wendy.example"] = &cloudpb.App{Id: "sh.wendy.example"}
 	fake.assets = []*cloudpb.Asset{{Id: vectorDevice, Name: "packer-01", Tags: []string{"line-3"}}, {Id: vectorOtherDevice, Name: "dock-cam-07"}}
 	fake.online = map[string]bool{vectorDevice: true}
+	prevPickItem, prevTargets := pickDeployItem, pickDeployTargets
+	t.Cleanup(func() { pickDeployItem, pickDeployTargets = prevPickItem, prevTargets })
+	pickDeployItem = func(title string, _ []tui.PickerItem) (string, error) {
+		t.Fatalf("unexpected %s picker", title)
+		return "", nil
+	}
+	pickDeployTargets = func(deployTargetLists) (deployTargetSelections, error) {
+		t.Fatal("unexpected targets picker")
+		return deployTargetSelections{}, nil
+	}
 	prevAsk, prevConfirm := askText, askConfirm
 	t.Cleanup(func() { askText, askConfirm = prevAsk, prevConfirm })
 	askText = func(q, _, _ string, _ tui.ValidateFunc) (string, error) { t.Fatalf("asked %q", q); return "", nil }
@@ -88,6 +110,53 @@ func stepsFixture(t *testing.T) (*registryOp, *fakeRegistry, string) {
 func allFlags(releaseID string) deployAnswers {
 	return deployAnswers{app: "sh.wendy.example", release: releaseID, tags: []string{"line-3"}, name: "line-3",
 		config: []string{"UPLOAD_INTERVAL_SECONDS=10"}, installOnly: true, keepTrying: "30d", note: "first", yes: true}
+}
+
+func TestDeployMissingReleaseKeyBeforeDeviceSelection(t *testing.T) {
+	op, fake, releaseID := stepsFixture(t)
+	fake.wraps = nil
+	var out bytes.Buffer
+	err := runDeploy(context.Background(), op, deployAnswers{app: "sh.wendy.example", release: releaseID}, &out, true)
+	if err == nil || !strings.Contains(err.Error(), "computer or browser that published it") ||
+		!strings.Contains(err.Error(), "wendy app publish") || strings.Contains(err.Error(), op.keyID) {
+		t.Fatalf("missing publisher key: %v", err)
+	}
+	if strings.Contains(out.String(), "Which devices") || len(fake.keyCalls) != 0 || len(fake.deploys) != 0 {
+		t.Fatalf("continued past release selection: %s", out.String())
+	}
+}
+
+func TestDeployKeepsDevicesWithVerifiedKeys(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid-registration=%v", invalid), func(t *testing.T) {
+			op, fake, releaseID := stepsFixture(t)
+			if invalid {
+				key, _ := vectorRecipientKey(t, loadRecipientVectors(t), "recipient-key-substituted-key-invalid")
+				key.Principal = certs.DeviceSPIFFEURI(testOperatorTenant, vectorOtherDevice)
+				fake.keys = append(fake.keys, key)
+			}
+			a := allFlags(releaseID)
+			a.tags = nil
+			a.devices = []string{"dock-cam-07", "packer-01"}
+			a.wait, a.waitTimeout = true, time.Second
+			var out bytes.Buffer
+			err := runDeploy(context.Background(), op, a, &out, false)
+			if _, ok := errors.AsType[*deployedError](err); !ok || !strings.Contains(err.Error(), "dock-cam-07") ||
+				strings.Contains(err.Error(), "wendy device update") == invalid {
+				t.Fatalf("device key error: %v", err)
+			}
+			if len(fake.deploys) != 1 || len(fake.assigned) != 1 || fake.assigned[0].GetDevice() != certs.DeviceSPIFFEURI(testOperatorTenant, vectorDevice) ||
+				!strings.Contains(out.String(), "1 installed") || strings.Contains(out.String(), "1 waiting") || !strings.Contains(out.String(), "Sent instructions to 1 of 2 devices.") || !strings.Contains(out.String(), "wendy app deployment resume sh.wendy.example/line-3") {
+				t.Fatalf("partial deployment: %s", out.String())
+			}
+			a.name = "all-blocked"
+			a.devices = []string{"dock-cam-07"}
+			err = runDeploy(context.Background(), op, a, io.Discard, false)
+			if err == nil || len(fake.deploys) != 1 || len(fake.assigned) != 1 || len(fake.sealed) != 1 {
+				t.Fatalf("all devices blocked: %v", err)
+			}
+		})
+	}
 }
 
 // L2: with every flag given nothing is asked, and each answer reaches the
@@ -179,10 +248,53 @@ func TestDeployMissingAnswerNamesTheFlag(t *testing.T) {
 
 // L1: interactively, the questions come in the dashboard's order and words.
 func TestDeployAsksTheDashboardQuestionsInOrder(t *testing.T) {
-	op, _, releaseID := stepsFixture(t)
-	answers := map[string]string{"App": "sh.wendy.example", "Release": releaseID, "Devices": "packer-01", "Name this deployment": "line-3",
-		"LOG_LEVEL": "info", "UPLOAD_INTERVAL_SECONDS": "30", "Run it now, or install only?": "run", "If a device is offline, keep trying for": "1y", "Note for the history": ""}
+	op, fake, releaseID := stepsFixture(t)
+	fake.apps["sh.wendy.example"].Name = "Camera"
+	fake.apps["another.app"] = &cloudpb.App{Id: "another.app", Name: "Camera"}
+	fake.sites = []*cloudpb.Site{{Id: "plant-a", Name: "Plant, A"}}
+	fake.assets[0].SiteId = proto.String("plant-a")
+	fake.assets[0].Tags = []string{"line:3,west"}
+	answers := map[string]string{"Name this deployment": "line-3",
+		"LOG_LEVEL": "info", "UPLOAD_INTERVAL_SECONDS": "30", "If a device is offline, keep trying for": "1y", "Note for the history": ""}
 	var asked []string
+	pickDeployItem = func(title string, items []tui.PickerItem) (string, error) {
+		asked = append(asked, title)
+		if title == "Run it now, or install only?" {
+			if len(items) != 2 || items[0].Name != "Run now" || items[1].Name != "Install only" || items[0].SortKey >= items[1].SortKey {
+				t.Fatalf("run options: %+v", items)
+			}
+			return items[1].Value.(string), nil
+		}
+		if title == "Release" {
+			if len(items) != 1 || items[0].Value != releaseID {
+				t.Fatalf("release options: %+v", items)
+			}
+			return items[0].Value.(string), nil
+		}
+		if len(items) != 2 {
+			t.Fatalf("app options: %+v", items)
+		}
+		for _, item := range items {
+			if item.Name == "Camera" && item.Value == "sh.wendy.example" && item.DedupKey == "sh.wendy.example" &&
+				strings.Contains(item.Description, "sh.wendy.example") && strings.Contains(item.Description, "1 release") {
+				return item.Value.(string), nil
+			}
+		}
+		t.Fatalf("app options: %+v", items)
+		return "", nil
+	}
+	pickDeployTargets = func(items deployTargetLists) (deployTargetSelections, error) {
+		asked = append(asked, "Devices")
+		var selected deployTargetSelections
+		for tab, wanted := range []string{vectorDevice, "plant-a", "line:3,west"} {
+			for _, item := range items[tab] {
+				if item.Value == wanted {
+					selected[tab] = append(selected[tab], item.Value)
+				}
+			}
+		}
+		return selected, nil
+	}
 	askText = func(q, _, _ string, _ tui.ValidateFunc) (string, error) {
 		asked = append(asked, q)
 		return answers[q], nil
@@ -191,6 +303,14 @@ func TestDeployAsksTheDashboardQuestionsInOrder(t *testing.T) {
 	var out bytes.Buffer
 	if err := runDeploy(context.Background(), op, deployAnswers{}, &out, true); err != nil {
 		t.Fatal(err)
+	}
+	req := fake.signed(cloudpbDeployV2)[0].payload.(*cloudpb.CreateDeploymentRequest)
+	if req.GetRunning() != cloudpb.Running_STOPPED {
+		t.Fatalf("install only requested %v", req.GetRunning())
+	}
+	if !slices.Equal(req.GetTargetDeviceIds(), []string{vectorDevice}) || !slices.Equal(req.GetTargetSiteIds(), []string{"plant-a"}) ||
+		!slices.Equal(req.GetTargetTags(), []string{"line:3,west"}) || len(fake.assigned) != 1 {
+		t.Fatalf("picked targets: %v, %d assignments", req, len(fake.assigned))
 	}
 	want := "App,Release,Devices,Name this deployment,LOG_LEVEL,UPLOAD_INTERVAL_SECONDS,Run it now, or install only?,If a device is offline, keep trying for,Note for the history,Deploy to 1 device?"
 	if got := strings.Join(asked, ","); got != want {
@@ -212,8 +332,17 @@ func TestDeployAsksTheDashboardQuestionsInOrder(t *testing.T) {
 func TestDeployGoesOnWhenSitesFailToLoad(t *testing.T) {
 	op, fake, releaseID := stepsFixture(t)
 	fake.sitesErr = status.Error(codes.Unavailable, "down")
-	answers := map[string]string{"App": "sh.wendy.example", "Release": releaseID, "Devices": "packer-01", "Name this deployment": "line-3",
-		"Run it now, or install only?": "run", "If a device is offline, keep trying for": "60d"}
+	pickDeployTargets = func(items deployTargetLists) (deployTargetSelections, error) {
+		for _, item := range items[deployDevices] {
+			if item.Value == vectorDevice {
+				return deployTargetSelections{deployDevices: {item.Value}}, nil
+			}
+		}
+		t.Fatal("device missing from picker")
+		return deployTargetSelections{}, nil
+	}
+	pickDeployItem = func(_ string, items []tui.PickerItem) (string, error) { return items[0].Value.(string), nil }
+	answers := map[string]string{"Name this deployment": "line-3", "If a device is offline, keep trying for": "60d"}
 	askText = func(q, _, def string, _ tui.ValidateFunc) (string, error) {
 		if a, ok := answers[q]; ok {
 			return a, nil
@@ -222,11 +351,14 @@ func TestDeployGoesOnWhenSitesFailToLoad(t *testing.T) {
 	}
 	askConfirm = func(string) (bool, error) { return true, nil }
 	var out bytes.Buffer
-	if err := runDeploy(context.Background(), op, deployAnswers{}, &out, true); err != nil {
+	if err := runDeploy(context.Background(), op, deployAnswers{app: "sh.wendy.example", release: releaseID}, &out, true); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Sites could not be loaded; choose tags or devices.") || len(fake.assigned) != 1 {
 		t.Fatalf("assigned %d:\n%s", len(fake.assigned), out.String())
+	}
+	if got := fake.assigned[0].GetDesiredState(); got != cloudpb.Running_RUNNING {
+		t.Fatalf("run now requested %v", got)
 	}
 }
 
@@ -270,7 +402,7 @@ func TestDeviceStateMapping(t *testing.T) {
 		{o(cloudpb.ApplyOutcome_APPLY_OUTCOME_PULL_REFUSED), true, "failed"},
 		{o(cloudpb.ApplyOutcome_APPLY_OUTCOME_REJECTED_DIGEST), true, "failed"},
 	} {
-		if got, detail := deviceState(tc.s, tc.online); got != tc.want || (got != "running" && got != "installed" && got != "downloading" && detail == "") {
+		if got, detail := deviceState(tc.s, tc.online, 0); got != tc.want || (got != "running" && got != "installed" && got != "downloading" && detail == "") {
 			t.Fatalf("%v online=%v: %s %q", tc.s.GetOutcome(), tc.online, got, detail)
 		}
 	}
@@ -320,5 +452,106 @@ func TestDeployAsksARequiredSettingAgain(t *testing.T) {
 	a.config = nil
 	if err := runDeploy(context.Background(), op, a, io.Discard, true); err != nil || asks != 2 {
 		t.Fatalf("asked %d times: %v", asks, err)
+	}
+}
+
+// Progress and --wait count a device's outcome only for the statement sent
+// (its entry, and "applied" only for the release sent). --wait running out
+// of time exits non-zero naming the devices still waiting, and a failed device
+// fails deploy; deployment show still exits 0, since it showed the state.
+func TestProgressMatchesTheStatementSent(t *testing.T) {
+	other := "00000000-0000-4000-8000-000000000001"
+	if got, _ := deviceState(&cloudpb.AssetApp{Outcome: cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLIED, AppReleaseId: proto.String("b"), ReportedReleaseId: &other}, true, 0); got != "waiting" {
+		t.Fatalf("applied for an earlier release shown %s", got)
+	}
+	op, fake, releaseID := stepsFixture(t)
+	prevPoll := deployPoll
+	deployPoll = time.Millisecond
+	t.Cleanup(func() { deployPoll = prevPoll })
+	a := allFlags(releaseID)
+	a.wait, a.waitTimeout = true, 20*time.Millisecond
+	fake.report = func(s *cloudpb.AssetApp) { s.PostboxEntryId-- } // still reports the entry before the one sent
+	var out bytes.Buffer
+	if err := runDeploy(context.Background(), op, a, &out, false); err == nil || !strings.Contains(err.Error(), "stopped waiting after 20ms; still waiting: dev-"+vectorDevice[:4]+". The deployment continues") || !strings.Contains(out.String(), "1 waiting") {
+		t.Fatalf("an earlier entry's outcome: %v\n%s", err, out.String())
+	}
+	fake.report = func(s *cloudpb.AssetApp) { s.Outcome = cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED }
+	a.name = "line-4"
+	if err := runDeploy(context.Background(), op, a, io.Discard, false); err == nil || !strings.Contains(err.Error(), "1 device failed") {
+		t.Fatalf("a failed device: %v", err)
+	}
+	out.Reset()
+	if err := op.showDeployment(context.Background(), "sh.wendy.example", "line-4", &out); err != nil || !strings.Contains(out.String(), "1 failed") {
+		t.Fatalf("show with a failed device: %v\n%s", err, out.String())
+	}
+}
+
+// In a terminal without --wait, progress follows with no time limit (an
+// offline device is a normal state), and Ctrl-C leaves it with exit 0 and
+// says the deployment continues.
+func TestDeployCtrlCLeavesProgressAndExitsZero(t *testing.T) {
+	op, fake, releaseID := stepsFixture(t)
+	prevPoll := deployPoll
+	deployPoll = time.Millisecond
+	t.Cleanup(func() { deployPoll = prevPoll })
+	a := allFlags(releaseID)
+	a.waitTimeout = time.Millisecond // --wait's limit; not given here
+	polls := 0
+	ctx, cancel := context.WithCancelCause(context.Background())
+	fake.report = func(s *cloudpb.AssetApp) {
+		s.PostboxEntryId-- // never reports the entry sent: stays waiting
+		if polls++; polls == 50 {
+			cancel(signalCause(os.Interrupt))
+		}
+	}
+	var out bytes.Buffer
+	if err := runDeploy(ctx, op, a, &out, true); err != nil || polls < 50 {
+		t.Fatalf("after %d polls: %v\n%s", polls, err, out.String())
+	}
+	if !strings.Contains(out.String(), "The deployment continues; follow it with: wendy app deployment show sh.wendy.example/line-3") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+// A deploy where some devices were never sent their instruction exits
+// non-zero, with and without --wait, as a made deployment, so promote does
+// not report success and points to deployment show.
+func TestDeployWithAnUnsentDeviceFails(t *testing.T) {
+	unsent := []*cloudpb.PendingDeviceStatement{{Kind: cloudpb.PendingDeviceStatement_KIND_ASSIGN, Device: certs.DeviceSPIFFEURI(testOperatorTenant, vectorOtherDevice), Revision: 1}}
+	t.Run("deploy", func(t *testing.T) {
+		op, fake, releaseID := stepsFixture(t)
+		prevPoll := deployPoll
+		deployPoll = time.Millisecond
+		t.Cleanup(func() { deployPoll = prevPoll })
+		fake.extra = unsent // signing it fails: it was not asked for
+		for _, wait := range []bool{false, true} {
+			a := allFlags(releaseID)
+			a.name, a.wait, a.waitTimeout = fmt.Sprintf("line-3-%v", wait), wait, time.Minute
+			var out bytes.Buffer
+			err := runDeploy(context.Background(), op, a, &out, false)
+			if _, ok := errors.AsType[*deployedError](err); !ok || !strings.Contains(err.Error(), "Cloud asked to give it the deployment, which was not asked for") ||
+				!strings.Contains(out.String(), "Send them later with: wendy app deployment resume sh.wendy.example/"+a.name) {
+				t.Fatalf("--wait=%v: %v\n%s", wait, err, out.String())
+			}
+		}
+	})
+	t.Run("promote", func(t *testing.T) {
+		_, fake := promoteFixture(t)
+		keepRunImage(t)
+		fake.extra = unsent
+		_, err := runApp(newAppPromoteCmd(), promoteArgs...)
+		if err == nil || !strings.Contains(err.Error(), "deployment sh.wendy.example/bench was made, but:") {
+			t.Fatalf("promote: %v", err)
+		}
+	})
+}
+
+// --wait-timeout is checked only with --wait, which it belongs to.
+func TestWaitTimeoutIsCheckedOnlyWithWait(t *testing.T) {
+	if err := (&deployAnswers{waitTimeout: 0}).checkSteps(); err != nil {
+		t.Fatalf("without --wait: %v", err)
+	}
+	if err := (&deployAnswers{wait: true, waitTimeout: 0}).checkSteps(); err == nil || !strings.Contains(err.Error(), "--wait-timeout must be longer than 0") {
+		t.Fatalf("with --wait: %v", err)
 	}
 }
