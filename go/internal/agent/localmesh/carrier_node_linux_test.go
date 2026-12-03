@@ -210,12 +210,14 @@ func TestNANBorrowedIPBackpressureScope(t *testing.T) {
 		transport string
 		protocol  byte
 		enabled   bool
+		allNAN    bool
 		wantWait  bool
 	}{
 		{name: "borrowed IPv4", transport: "nan", protocol: 4, enabled: true, wantWait: true},
 		{name: "borrowed IPv6", transport: "nan", protocol: 41, enabled: true, wantWait: true},
 		{name: "regular NAN IPv6", transport: "nan", protocol: 17, enabled: true},
-		{name: "other carrier", transport: "ethernet", protocol: 4, enabled: true},
+		{name: "all NAN includes signed IPv6", transport: "nan", protocol: 17, allNAN: true, wantWait: true},
+		{name: "other carrier excluded even in all NAN mode", transport: "ethernet", protocol: 4, enabled: true, allNAN: true},
 		{name: "feature disabled", transport: "nan", protocol: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -242,6 +244,7 @@ func TestNANBorrowedIPBackpressureScope(t *testing.T) {
 			n := &Node{
 				forwardRoutes: []babel.Route{{Prefix: netip.PrefixFrom(destination, 128), Link: 7}},
 				waitBorrowed:  tc.enabled,
+				waitNAN:       tc.allNAN,
 			}
 			peer := &nodePeer{id: 7, transport: tc.transport, link: &quicNodeLink{sendIP: sender}, tun: read}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)

@@ -37,12 +37,40 @@ func TestBorrowedIPWaitStopsWhenRouteIsNoLongerSelected(t *testing.T) {
 	}
 }
 
+func TestBorrowedIPWaitIsBounded(t *testing.T) {
+	wire := &admissionFixture{
+		outcomes: []error{quic.ErrDatagramQueueFull},
+		writable: make(chan struct{}),
+	}
+	sender := &carrierIPSender{sender: wire}
+	err := sender.admitBorrowedIP(t.Context(), func() bool { return true }, []byte("fixture"))
+	if !errors.Is(err, quic.ErrDatagramQueueFull) {
+		t.Fatalf("wanted queue full after the wait budget, got %v", err)
+	}
+	if len(wire.calls) != 1 || sender.snapshot().QueueWaits != 1 {
+		t.Fatalf("wanted no repeated attempts while the queue is full, got %d offers", len(wire.calls))
+	}
+}
+
 type admissionFixture struct {
 	mu              sync.Mutex
 	capacity        int64
 	capacityErr     error
 	calls, accepted [][]byte
 	outcomes        []error
+	writable        <-chan struct{}
+}
+
+func (f *admissionFixture) WaitForDatagramSendSpace(ctx context.Context) error {
+	if f.writable == nil {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.writable:
+		return nil
+	}
 }
 
 func (f *admissionFixture) CurrentMaxDatagramPayloadSize() (int64, error) {

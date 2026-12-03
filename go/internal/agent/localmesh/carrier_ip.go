@@ -14,10 +14,9 @@ const (
 	WholeIPDatagramLimit = TunnelMTU + fragmentHeader
 	carrierPacketLimit   = 1400
 	borrowedQueueWait    = 32 * time.Millisecond
-	borrowedQueueRetry   = 2 * time.Millisecond
 )
 
-var errBorrowedRouteChanged = errors.New("borrowed packet no longer uses the selected route")
+var errBorrowedRouteChanged = errors.New("carrier packet no longer uses the selected route")
 
 // carrierDatagrams is the nonblocking admission and current-capacity contract.
 // Accepted payloads can still be lost after admission; none is a wire receipt.
@@ -26,6 +25,7 @@ var errBorrowedRouteChanged = errors.New("borrowed packet no longer uses the sel
 // admitted bytes and returns immediately without retaining rejected buffers.
 type carrierDatagrams interface {
 	TrySendDatagram([]byte) error
+	WaitForDatagramSendSpace(context.Context) error
 	CurrentMaxDatagramPayloadSize() (int64, error)
 }
 
@@ -143,37 +143,37 @@ func (s *carrierIPSender) sendIPWithAdmission(id uint32, packet []byte, admit fu
 	return nil
 }
 
-// admitBorrowedIP allows a congested per-peer TUN to retain its backpressure
-// for a short interval. It does not wait while holding the node's route lock.
-// Check routing again after each delay before handing any frame to QUIC.
+// admitBorrowedIP lets the TUN retain backpressure briefly when QUIC's
+// send queue is full. Recheck the route after waiting, since writable
+// capacity does not reserve a slot or a route.
 func (s *carrierIPSender) admitBorrowedIP(ctx context.Context, selected func() bool, data []byte) error {
 	err := s.sender.TrySendDatagram(data)
 	if !errors.Is(err, quic.ErrDatagramQueueFull) {
 		return err
 	}
 	s.add(func(c *CarrierIPStats) { c.QueueWaits++ })
-	deadline := time.NewTimer(borrowedQueueWait)
-	defer deadline.Stop()
-	retry := time.NewTicker(borrowedQueueRetry)
-	defer retry.Stop()
+	wait, cancel := context.WithTimeout(ctx, borrowedQueueWait)
+	defer cancel()
 	for {
-		select {
-		case <-ctx.Done():
+		err = s.sender.WaitForDatagramSendSpace(wait)
+		if ctx.Err() != nil {
 			return errBorrowedRouteChanged
-		case <-deadline.C:
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
 			return quic.ErrDatagramQueueFull
-		case <-retry.C:
-			if !selected() {
-				return errBorrowedRouteChanged
-			}
-			err = s.sender.TrySendDatagram(data)
-			if err == nil {
-				s.add(func(c *CarrierIPStats) { c.QueueWaitAccepted++ })
-				return nil
-			}
-			if !errors.Is(err, quic.ErrDatagramQueueFull) {
-				return err
-			}
+		}
+		if err != nil {
+			return err
+		}
+		if !selected() {
+			return errBorrowedRouteChanged
+		}
+		err = s.sender.TrySendDatagram(data)
+		if err == nil {
+			s.add(func(c *CarrierIPStats) { c.QueueWaitAccepted++ })
+		}
+		if !errors.Is(err, quic.ErrDatagramQueueFull) {
+			return err
 		}
 	}
 }

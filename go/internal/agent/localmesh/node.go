@@ -130,6 +130,7 @@ type Node struct {
 	forwardRoutes    []babel.Route
 	diagnostics      carrierDiagnostics
 	waitBorrowed     bool
+	waitNAN          bool
 	routeOrigins     map[RouteOrigin]bool
 	routeInput       routeInput
 	routeDiagnostics []routeTransition
@@ -197,7 +198,8 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 	n := &Node{controlHub: NewControlHub(cache.Certificates()), Credentials: credentials, kernel: kernel, cache: cache, directory: directory, bundleHints: newBundleHintCache(), store: store, state: state, peers: map[babel.LinkID]*nodePeer{}, events: make(chan nodeEvent, 256), ctx: ctx, cancel: cancel, started: now,
 		advertisement: Manifest{Version: ManifestVersionRoute, Device: credentials.Device.UUID(), Name: name, AgentPort: agentPort, AgentTransport: AgentMTLS, Platform: PlatformWendyOS, AppEndpoints: endpoints},
 		diagnostics:   carrierDiagnostics{enabled: os.Getenv("WENDY_NET_CARRIER_DIAGNOSTICS") == "1"},
-		waitBorrowed:  os.Getenv("WENDY_NET_BORROWED_QUEUE_WAIT") == "1"}
+		waitBorrowed:  os.Getenv("WENDY_NET_BORROWED_QUEUE_WAIT") == "1",
+		waitNAN:       os.Getenv("WENDY_NET_NAN_CARRIER_QUEUE_WAIT") == "1"}
 	if credentials.Device.IsOperator() {
 		n.advertisement.Device = [16]byte{}
 		n.advertisement.Owner = &OperatorOwner{Principal: credentials.Device.Principal(), Instance: credentials.Device.UUID()}
@@ -1202,9 +1204,8 @@ func (n *Node) readTUN(ctx context.Context, p *nodePeer) error {
 			if stream, ok := p.link.(interface{ SendIP(uint32, []byte) error }); ok {
 				var err error
 				// A WAN lease sends IPv4 or IPv6 inside a plain IPv6 tunnel.
-				// Keep the experiment scoped to those NAN packets.
-				if carrier, ok := stream.(*quicNodeLink); ok && n.waitBorrowed && p.transport == "nan" &&
-					packet[0]>>4 == 6 && (packet[6] == 4 || packet[6] == 41) {
+				borrowed := n.waitBorrowed && packet[0]>>4 == 6 && (packet[6] == 4 || packet[6] == 41)
+				if carrier, ok := stream.(*quicNodeLink); ok && p.transport == "nan" && (n.waitNAN || borrowed) {
 					err = carrier.sendIP.sendIPWithAdmission(sequence, packet, func(frame []byte) error {
 						return carrier.sendIP.admitBorrowedIP(ctx, func() bool {
 							n.gate.RLock()
