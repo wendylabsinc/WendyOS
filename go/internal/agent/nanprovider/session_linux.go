@@ -72,7 +72,10 @@ func (p Provider) Run(parent context.Context) error {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	schedule := nanSchedule{settings: p.DataSchedule.Effective()}
+	schedule := nanSchedule{
+		settings:     p.DataSchedule.Effective(),
+		uniformSlots: os.Getenv("WENDY_NET_NAN_UNIFORM_SLOT_TRIAL") == "1",
+	}
 	if !schedule.settings.LowBand.Enabled && !schedule.settings.HighBand.Enabled {
 		if p.Status != nil {
 			p.Status(localmesh.CarrierStatus{Waiting: true, Detail: "both Wi-Fi Aware data bands are disabled"})

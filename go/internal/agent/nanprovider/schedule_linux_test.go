@@ -77,3 +77,42 @@ func TestNANDataScheduleStartupCancellation(t *testing.T) {
 		}
 	})
 }
+
+func TestNANUniformSlotTrialPreservesConfiguredBands(t *testing.T) {
+	const trial = "schedule map_id=1 2437:04040400 5220:5adbdab6"
+	const stock = "schedule map_id=1 2437:0e000000 5220:f0ffff00"
+	const custom = "schedule map_id=1 2437:0e000000 5765:f0ffff00"
+	for _, tt := range []struct {
+		name        string
+		highChannel uint32
+		rejectTrial bool
+		want        []string
+	}{
+		{"accepted", 44, false, []string{trial}},
+		{"unsupported", 44, true, []string{trial, trial, stock}},
+		{"custom channel", 153, false, []string{custom}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var defaults *localmesh.NANSchedule
+				schedule := nanSchedule{settings: defaults.Effective(), uniformSlots: true}
+				schedule.settings.HighBand.Channel = tt.highChannel
+				var calls []string
+				run := func(_ context.Context, args ...string) error {
+					command := strings.Join(args, " ")
+					calls = append(calls, command)
+					if tt.rejectTrial && command == trial {
+						return errors.New("radio does not support the trial schedule")
+					}
+					return nil
+				}
+				if err := schedule.apply(context.Background(), true, run); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(calls, tt.want) {
+					t.Fatalf("calls %v, want %v", calls, tt.want)
+				}
+			})
+		})
+	}
+}

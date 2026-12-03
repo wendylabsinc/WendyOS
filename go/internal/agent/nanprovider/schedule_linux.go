@@ -13,8 +13,9 @@ import (
 )
 
 type nanSchedule struct {
-	settings localmesh.NANSchedule
-	detail   string
+	settings     localmesh.NANSchedule
+	uniformSlots bool
+	detail       string
 }
 
 func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Context, ...string) error) error {
@@ -25,6 +26,18 @@ func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Co
 		return run(ctx, "schedule-default")
 	}
 	low, high := s.settings.LowBand, s.settings.HighBand
+	if s.uniformSlots && low.Enabled && low.Channel == 6 && low.Slots == 3 &&
+		high.Enabled && high.Channel == 44 && high.Slots == 20 {
+		// Keep both stock channels and their slot counts. Spread the high
+		// slots so any two consecutive slots include a high-band opportunity.
+		if err := applyPreferredSchedule(ctx, run, "schedule", "map_id=1", "2437:04040400", "5220:5adbdab6"); err == nil {
+			s.detail = "channel 6 (3 slots), channel 44 (20 slots), evenly spaced trial"
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	lowFrequency := 2407 + 5*low.Channel
 	if low.Channel == 14 {
 		lowFrequency = 2484
