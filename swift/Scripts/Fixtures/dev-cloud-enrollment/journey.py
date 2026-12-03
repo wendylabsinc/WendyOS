@@ -1,12 +1,11 @@
 """One opt-in real Dev enroll/verify/retire journey; no synthetic authority.
 
-Reuses the Auth Modes production Agent lifecycle, never its Computer identities.
+Owns a loopback production Agent with a private runtime and native receipts.
 Only public observations enter artifacts. Recovery Agent state stays private.
 """
 import argparse
 import datetime as dt
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import ssl
 import stat
 import subprocess
@@ -357,6 +357,99 @@ class PrivateContainerd:
         self.record()
 
 
+class EnrollmentAgent:
+    """One direct child in the disposable guest. Each lifetime owns its native receipt."""
+    def __init__(self, root, binary, receipt, containerd_socket):
+        self.root, self.binary, self.receipt = root, binary, receipt
+        self.process, self.pid, self.records = None, None, []
+        self.native = Path(os.environ['GOCOVERDIR'])
+        self.binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+        source = load((Path(os.environ['WENDY_E2E_RUN_DIR'])/'coverage/source.json').read_bytes())
+        require(source['binaries']['wendy-agent']['sha256'] == self.binary_hash,
+                "fixture Agent differs from the runner's instrumented production binary")
+        # Choose the same consecutive plaintext and TLS ports as the local Agent.
+        for _ in range(50):
+            with socket.socket() as first, socket.socket() as second:
+                first.bind(('127.0.0.1', 0))
+                port = first.getsockname()[1]
+                if port == 65535:
+                    continue
+                try:
+                    second.bind(('127.0.0.1', port + 1))
+                except OSError:
+                    continue
+                break
+        else:
+            raise RuntimeError('no free loopback port pair')
+        self.address = f'127.0.0.1:{port}'
+        self.config = root/'agent-config'
+        self.config.mkdir(mode=0o700)
+        (self.config/'network-access').write_text('local\n')
+        home = root/'agent-home'
+        home.mkdir(mode=0o700)
+        self.environment = dict(PATH=os.environ['PATH'], GOCOVERDIR=str(self.native),
+                                HOME=str(home), WENDY_CONFIG_PATH=str(self.config),
+                                XDG_CONFIG_HOME=str(root/'xdg-config'), XDG_DATA_HOME=str(root/'xdg-data'),
+                                WENDY_DATA_DIR=str(root/'episodes'), WENDY_TELEMETRY_DIR=str(root/'telemetry'),
+                                WENDY_AGENT_PORT=str(port), WENDY_OTEL_PORT='0', WENDY_OTEL_HTTP_PORT='0',
+                                WENDY_LOCAL_SOCKET='off', WENDY_COLLECT_DMESG='false',
+                                WENDY_CONTAINERD_ADDR=str(containerd_socket), WENDY_REGISTRY_ADDR='127.0.0.1:0')
+
+    def start(self):
+        require(self.process is None, 'previous Agent process was not reaped')
+        number = len(self.records) + 1
+        with (self.root/f'agent-{number}.stdout.log').open('w') as stdout, \
+                (self.root/f'agent-{number}.stderr.log').open('w') as stderr:
+            self.process = subprocess.Popen([str(self.binary)], env=self.environment, stdout=stdout, stderr=stderr)
+        self.pid = self.process.pid
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            require(self.process.poll() is None, 'production Agent exited before readiness')
+            try:
+                with socket.create_connection(('127.0.0.1', int(self.environment['WENDY_AGENT_PORT'])), 0.2):
+                    return
+            except OSError:
+                time.sleep(0.05)
+        raise RuntimeError('production Agent did not open its listener')
+
+    def reap(self, restarting=False):
+        if self.process is None:
+            return
+        process = self.process
+        if not restarting and process.poll() is None:
+            process.terminate()
+        forced = False
+        try:
+            status = process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            forced = True
+            process.kill()
+            status = process.wait(timeout=15)
+        self.process = None
+        counters = sorted(p.name for p in self.native.glob(f'covcounters.*.{process.pid}.*'))
+        metadata = sorted({name.split('.')[1] for name in counters})
+        logs = []
+        log_directory = self.receipt.parent/'fixture-agent'
+        log_directory.mkdir(mode=0o700, exist_ok=True)
+        for stream in ('stdout', 'stderr'):
+            name = f'agent-{len(self.records) + 1}.{stream}.log'
+            source = self.root/name
+            require('PRIVATE KEY' not in source.read_text(), 'private key appeared in Agent logs')
+            shutil.copyfile(source, log_directory/name)
+            logs.append('fixture-agent/' + name)
+        record = dict(participant='fixture-owned production Agent', pid=process.pid, launcherPID=process.pid,
+                      binarySHA256=self.binary_hash, exit=status, forcedCleanup=forced, nativeCounters=counters,
+                      metadataHashes=metadata, logs=logs, coverageRequested=True)
+        self.records.append(record)
+        self.receipt.write_text(json.dumps(self.records, indent=2) + '\n')
+        self.pid = None
+        print(json.dumps(record), flush=True)
+        require(not forced and status == 0, 'Agent did not finish its normal lifecycle')
+        require(counters, 'production Agent exited without native counters')
+        require(all((self.native/('covmeta.' + h)).is_file() for h in metadata),
+                'production Agent counters have no matching native metadata')
+
+
 class Journey:
     def __init__(self, cli, agent_binary, artifacts):
         self.config = self.config_parent_identity = self.before = None
@@ -387,16 +480,13 @@ class Journey:
                           verifiedRetired=False, privateState=str(self.root), privateStateRemoved=False)
         self.state['name'] = 'e2e-dev-linux-' + self.state['runUUID']
         self.save()
-        script = REPO/'.github/ci-tests/auth-modes/agent_journey.py'
-        spec = importlib.util.spec_from_file_location('enrollment_auth_modes_lifecycle', script)
-        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         require(os.environ.get('GOCOVERDIR'), 'Original native capture is required for this fixture')
         self.runtime = PrivateContainerd(artifacts/'dev-cloud-containerd.json')
         self.runtime.start()
         self.state.update(privateRuntimeState=str(self.runtime.root), privateRuntimeStateRemoved=False)
         self.save()
-        self.agent = module.Agent(self.root, agent_binary.resolve(), artifacts/'dev-cloud-agent-processes.json')
-        self.agent.environment['WENDY_CONTAINERD_ADDR'] = str(self.runtime.socket)
+        self.agent = EnrollmentAgent(self.root, agent_binary.resolve(), artifacts/'dev-cloud-agent-processes.json',
+                                     self.runtime.socket)
         self.env = {k:os.environ[k] for k in ('PATH', 'GOCOVERDIR')}
         self.env.update(HOME=str(home), WENDY_CONFIG_DIR=str(self.config.parent), WENDY_SECRET_STORE='file',
                         WENDY_ANALYTICS='false', WENDY_NO_UPDATE_CHECK='1', CI='1', WENDY_RUN_NO_CLOUD_FALLBACK='1')

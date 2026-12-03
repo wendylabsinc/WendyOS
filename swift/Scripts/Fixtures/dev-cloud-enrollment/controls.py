@@ -145,6 +145,61 @@ class Controls(unittest.TestCase):
         fixture.agent=Agent();fixture.runtime=None
         return fixture
 
+    def test_private_agent_is_reaped_on_cli_failure(self):
+        fixture = self.cleanup_fixture()
+        cli = self.command_fixture()
+        binary = self.root/'controlled-agent'
+        binary.write_text("""#!/usr/bin/env python3
+import os, signal, socket, sys
+from pathlib import Path
+def stop(signum, frame):
+    native = Path(os.environ['GOCOVERDIR'])
+    (native / ('covcounters.synthetic.%d.1' % os.getpid())).touch()
+    (native / 'covmeta.synthetic').touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', int(os.environ['WENDY_AGENT_PORT'])))
+    sock.listen()
+    while True:
+        connection, address = sock.accept()
+        connection.close()
+""")
+        binary.chmod(0o700)
+        native = self.root/'native'
+        native.mkdir()
+        (self.root/'coverage').mkdir()
+        binary_hash = j.hashlib.sha256(binary.read_bytes()).hexdigest()
+        source = self.root/'coverage/source.json'
+        source.write_text(json.dumps({'binaries': {'wendy-agent': {'sha256': binary_hash}}}))
+        receipt = self.root/'agent-receipt.json'
+        socket_path = self.root/'owned.sock'
+        with patch.dict(os.environ, {'GOCOVERDIR': str(native), 'WENDY_E2E_RUN_DIR': str(self.root),
+                                     'WENDY_CONFIG_DIR': '/synthetic/operator'}):
+            agent = j.EnrollmentAgent(fixture.root, binary, receipt, socket_path)
+        self.assertNotIn('WENDY_CONFIG_DIR', agent.environment)
+        self.assertEqual(agent.environment['WENDY_CONTAINERD_ADDR'], str(socket_path))
+        self.assertEqual((agent.config/'network-access').read_text(), 'local\n')
+        cli.agent = fixture.agent = agent
+        try:
+            agent.start()
+            pid = agent.pid
+            with self.assertRaisesRegex(AssertionError, 'Normal CLI command failed'):
+                cli.call(['device', 'access'])
+        finally:
+            fixture.clean()
+        self.assertEqual((cli.calls[0]['directDevice'], cli.calls[0]['exit']), (agent.address, 7))
+        row, = json.loads(receipt.read_text())
+        self.assertEqual((row['pid'], row['launcherPID'], row['exit'], row['forcedCleanup']), (pid, pid, 0, False))
+        self.assertEqual(row['binarySHA256'], binary_hash)
+        self.assertEqual(row['nativeCounters'], [f'covcounters.synthetic.{pid}.1'])
+        self.assertEqual(row['metadataHashes'], ['synthetic'])
+        self.assertTrue(all((self.root/log).is_file() for log in row['logs']))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        self.assertFalse(fixture.root.exists())
+        self.assertTrue(json.loads(fixture.journal.read_text())['allAgentProcessesReaped'])
+
     def test_complete_private_state_retirement(self):
         f=self.cleanup_fixture();f.clean()
         self.assertFalse(f.config.exists());self.assertFalse(f.root.exists())
