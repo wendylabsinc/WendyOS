@@ -1,7 +1,7 @@
 # Wendy Agent — Threat Model
 
 **Version:** 1.2  
-**Date:** 2026-12-01  
+**Date:** 2026-12-03  
 **Scope:** `wendy-agent` daemon, `wendy` CLI and MCP server, embedded OCI registry, OTEL receivers, BLE stack, Wendy Net (mesh), device discovery, time sync
 
 ---
@@ -16,7 +16,7 @@ This document identifies assets, trust boundaries, threat actors, and STRIDE-cat
 
 ## Changelog
 
-### v1.2 — 2026-12-01
+### v1.2 — 2026-12-03
 Network attack-surface review of the gRPC listeners, Bluetooth after setup, cloud
 connectivity, discovery and Wendy Net. Corrected statements the code no longer matches:
 the port table, the pre-enrollment port shutdown (TM-S-01), the device RPC allowlist and
@@ -144,16 +144,16 @@ Severity scale: **CRITICAL > HIGH > MEDIUM > LOW > INFO**
 
 #### TM-S-01 — Unauthenticated access on pre-provisioned port
 - **Severity:** CRITICAL (inherent — accepted by design with provisioning as the mitigation; see framing note)
-- **Status:** 📋 Planned (additional hardening; WDY-1092, WDY-4462)
+- **Status:** 📋 Planned (additional hardening; WDY-4462)
 - **Component:** Port 50051 (gRPC plaintext)
 - **Description:** Unprovisioned devices use a plaintext channel by design — provisioning is the mitigation. Before provisioning completes, port 50051 accepts gRPC connections from any host on the network with no authentication. This is an intentional, documented, time-bounded state: the pre-provisioning window is warned to operators, and provisioning establishes mTLS for all subsequent communication. The `wendy tools install` flow offers provisioning during setup to minimise the window. Production deployments should use pre-enrollment at imaging time to skip the post-boot window entirely.
-- **Existing mitigations:** The listener is closed when provisioning completes. Calls already in flight are allowed to finish, so a stream opened before enrollment can outlive it until the agent restarts (🛠 fix in progress). Pre-enrollment at imaging time eliminates the post-boot plaintext window. State created while the port was open (apps, agent binary, drivers, trusted keys) is not removed or re-checked by enrollment (WDY-4462).
+- **Existing mitigations:** The listener is closed when provisioning completes, and calls still open on it are cancelled 5 seconds later. Pre-enrollment at imaging time eliminates the post-boot plaintext window. State created while the port was open (apps, agent binary, drivers, trusted keys) is not removed or re-checked by enrollment (WDY-4462).
 - **Recommended controls:**
   - Default to requiring pre-enrollment for production deployments (skip post-boot provisioning window).
   - At first enrollment, refuse or report pre-existing apps, non-factory images, add-ons, trusted keys or a replaced agent binary (WDY-4462).
   - Reduce services registered on the plaintext server to `ProvisioningService` only (WDY-1006, not planned).
   - If post-boot provisioning is used, bind port 50051 to localhost or a provisioning VLAN only, and enforce a short provisioning timeout with automatic shutdown.
-  - Protect enrollment tokens with ECDH or TLS-bootstrapped channel in transit (WDY-1092).
+  - Protect enrollment tokens with ECDH or TLS-bootstrapped channel in transit (WDY-1092, not planned).
 
 #### TM-S-02 — Spoofed cloud endpoint during provisioning
 - **Severity:** HIGH
@@ -171,7 +171,7 @@ Severity scale: **CRITICAL > HIGH > MEDIUM > LOW > INFO**
 - **Component:** CLI / gRPC mTLS (port 50052)
 - **Description:** A stolen or leaked certificate grants authenticated access until the certificate expires (maximum 2 years). Without revocation, the window of exposure is bounded but not eliminated. Expiry is evaluated against the device clock, so a device whose clock is behind real time accepts a certificate that has since expired (see TM-D-07).
 - **Existing mitigations:** Certificates are stored in `~/.wendy/` with user-level permissions. A maximum certificate lifetime of 2 years is enforced at the TLS layer. The 2-year ceiling is a deliberate accommodation for devices that operate without internet connectivity (air-gapped or intermittently connected) and therefore cannot rely on frequent online renewal; connected deployments can use shorter lifetimes. The CLI checks every enrolled device's certificate against a saved device identity (organisation, cloud host and asset) from Cloud inventory or verified enrollment, so a cert from another org is rejected (WDY-1149).
-- **Agent mTLS RPC authorization:** The Go and Swift production mTLS gRPC servers authenticate the client certificate and then apply an exact-method allowlist to device/asset identities for both unary and streaming calls. Devices may call only v1 `WendyContainerService.QueryChunks`, `QueryLayers`, `WriteChunks`, and `PrepareImage` for image staging under an admitted delivery grant, v2 `WendyBuildDeliveryService.GetDeliveryCapabilities`, `AdmitDelivery`, and `GetDeliveryStatus` to admit that grant, v2 `WendyMeshService.MeshDial` for application streams restricted by the existing running-app ingress registry, v2 `WendySensorService.GetSensorManifest` and `StreamSensors` for sensor consumers, and the `WorldReplicaService` `Inventory`, `Fetch`, `FetchEvidence`, and `PushLatest` methods, whose handlers require current peer grants. Swift implements the SensorLink provider; Go currently consumes that API but does not register a provider. Its two method grants are retained for implementation parity. New methods are denied by default. These calls require a provably matching tenant even with org migration enforcement disabled; incomparable legacy-org and tenant-UUID device identities are refused. User/operator identities retain existing tenant enforcement and handler-specific checks. In `WENDY_MTLS_ORG_ENFORCEMENT=grace` only, verified legacy CLI user certificates with a well-formed `wendy/user/<uid>` Common Name and no recognized identity retain user RPC access; this compatibility exception cannot establish tenant membership. It never overrides a recognized device/signer identity or a malformed claim. Other unrecognized identities, malformed identity claims, and signer identities are refused. Defaults remain strict in Go and grace in Swift.
+- **Agent mTLS RPC authorization:** The Go and Swift production mTLS gRPC servers authenticate the client certificate and then apply an exact-method allowlist to device/asset identities for both unary and streaming calls. Devices may call only v1 `WendyContainerService.QueryChunks`, `QueryLayers`, `WriteChunks`, and `PrepareImage` for image staging under an admitted delivery grant, v2 `WendyBuildDeliveryService.GetDeliveryCapabilities`, `AdmitDelivery`, and `GetDeliveryStatus` to admit that grant, v2 `WendyMeshService.MeshDial` for application streams restricted by the existing running-app ingress registry, and v2 `WendySensorService.GetSensorManifest` and `StreamSensors` for sensor consumers. Swift implements the SensorLink provider; Go currently consumes that API but does not register a provider. Its two method grants are retained for implementation parity. New methods are denied by default. These calls require a provably matching tenant even with org migration enforcement disabled; incomparable legacy-org and tenant-UUID device identities are refused. User/operator identities retain existing tenant enforcement and handler-specific checks. In `WENDY_MTLS_ORG_ENFORCEMENT=grace` only, verified legacy CLI user certificates with a well-formed `wendy/user/<uid>` Common Name and no recognized identity retain user RPC access; this compatibility exception cannot establish tenant membership. It never overrides a recognized device/signer identity or a malformed claim. Other unrecognized identities, malformed identity claims, and signer identities are refused. Defaults remain strict in Go and grace in Swift.
 - **Remaining authorization limits:** Image staging by a device identity requires an admitted, operator-signed delivery grant; a device cannot create or run a container through this allowlist. General service-account principals retain the existing user role defined by the certificate identity contract. Finer operator permissions and revocation remain separate work. This policy covers the production mTLS gRPC boundary, including mesh traffic forwarded to it; it does not change the pre-enrollment plaintext server or the entitled local Unix socket. The BLE management channel admits operator certificates only; device and signer certificates are refused at its handshake.
 - **Recommended controls:**
   - Implement certificate revocation (OCSP or CRL served by Wendy Cloud) (WDY-1087).
@@ -236,12 +236,12 @@ Severity scale: **CRITICAL > HIGH > MEDIUM > LOW > INFO**
 
 #### TM-T-02 — Agent binary tampering via `UpdateAgent`
 - **Severity:** HIGH
-- **Status:** 🛠 In progress (WDY-1005, WDY-1089, Phase 1, depends on WDY-1001)
+- **Status:** 🛠 In progress (WDY-1005, WDY-1089, Phase 1)
 - **Component:** `UpdateAgent` RPC, unattended agent updater, online update
-- **Description:** `UpdateAgent` accepts a client-streamed binary whose SHA-256 is optional. The unattended updater installs the latest published release after checking only the digest published with it, and the online update checks a checksum served from the same origin as the binary. None of the three verifies a signature: the verifier is built in but stays disabled until a signing key is embedded. Whoever can publish to the release channel, or call the RPC, can therefore run a binary as the agent.
+- **Description:** `UpdateAgent` accepts a client-streamed binary whose SHA-256 is optional. The unattended updater installs the latest published release after checking only the digest published with it, and the online update checks a checksum served from the same origin as the binary. None of the three verifies a signature: the verifier is built in but stays disabled until a signing key is embedded, and nothing checks the signatures that release files from `main` carry (see `security/VERIFICATION.md`). Whoever can publish to the release channel, or call the RPC, can therefore run a binary as the agent.
 - **Existing mitigations:** SHA-256 verification against the publishing channel, mTLS required for the RPC. A new agent runs on trial and is rolled back unless a remote client reaches it.
 - **Recommended controls:**
-  - Sign agent binaries; verify the signature against a pinned public key embedded in the current binary (WDY-1089, WDY-1001).
+  - Verify the release signature against a pinned public key embedded in the current binary (WDY-1089).
   - Require the update URL to match an allowlisted domain.
   - Enforce that only binaries issued by Wendy's build pipeline are accepted (e.g., sigstore transparency log).
 
@@ -311,13 +311,13 @@ See `security/VERIFICATION.md` for verification steps.
 
 #### TM-I-03 — Enrollment token intercepted in transit
 - **Severity:** HIGH
-- **Status:** 📋 Planned (WDY-1092, WDY-4464)
+- **Status:** 📋 Planned (WDY-4464)
 - **Component:** Provisioning flow, plaintext port 50051, BLE setup channel
 - **Description:** The CLI sends the enrollment token to the device over the pre-provisioning plaintext gRPC channel. An on-path attacker on the same network segment can intercept the token and enroll a different device in the same org. The ACME enrollment credential travels the same way. Nearby (Bluetooth) setup encrypts its channel but does not authenticate the device, so an impostor in radio range can receive the Wi-Fi password and the enrollment credential.
 - **Existing mitigations:** The token is single-use (invalidated after first use on cloud side). Pre-enrollment at imaging time eliminates the in-transit token exposure window entirely.
 - **Recommended controls:**
   - Confirm enrollment tokens are single-use and short-lived (< 15 minutes) at the cloud.
-  - For post-boot provisioning, use a provisioning-time ECDH key exchange to protect the token in transit even over plaintext gRPC, or move provisioning to a TLS-bootstrapped channel (WDY-1092).
+  - For post-boot provisioning, use a provisioning-time ECDH key exchange to protect the token in transit even over plaintext gRPC, or move provisioning to a TLS-bootstrapped channel (WDY-1092, not planned).
   - Authenticate the setup exchange with a per-device code from the label or QR, used in a PAKE (WDY-4464, WDY-4125).
 
 #### TM-I-04 — BLE command interception and replay
@@ -375,12 +375,10 @@ See `security/VERIFICATION.md` for verification steps.
 
 #### TM-D-04 — Unbounded work in certificate path building before authentication
 - **Severity:** MEDIUM
-- **Status:** 🛠 In progress
+- **Status:** ✅ Mitigated
 - **Component:** Peer certificate verifier (mTLS gRPC, registry, BLE management, Wendy Net)
 - **Description:** The verifier used for post-quantum certificate chains builds a path through issuer certificates supplied by the peer, and runs during the TLS handshake before the peer has proved possession of a key. Without a bound on signature checks, a peer can make one handshake disproportionately expensive for the device.
-- **Existing mitigations:** At most 32 peer certificates and a path depth of 8 are accepted.
-- **Recommended controls:**
-  - Bound signature checks per chain, as `crypto/x509` does.
+- **Existing mitigations:** At most 32 peer certificates, a path depth of 8 and 15 signature checks per chain are accepted.
 
 #### TM-D-05 — Unauthenticated peers holding handshake capacity
 - **Severity:** MEDIUM
@@ -394,12 +392,12 @@ See `security/VERIFICATION.md` for verification steps.
 
 #### TM-D-06 — One Wendy Net member degrading the mesh for all
 - **Severity:** MEDIUM
-- **Status:** 📋 Planned (WDY-4469; proposal fixes 🛠 in progress)
+- **Status:** 🛠 In progress (WDY-4469)
 - **Component:** Mesh directory, service catalog, mesh DNS
-- **Description:** Malformed or conflicting input from a single member, or from one app container, is in places charged to honest state: a conflicting signed manifest closes the link to the neighbour that relayed it, one service record the catalog rejects stops DNS-SD projection for every app, and mesh DNS allocates a permanent address for any well-formed device name it is asked about until the pool is exhausted.
-- **Existing mitigations:** Manifests are signed and content-addressed, and a member can publish only under its own identity.
+- **Description:** Malformed or conflicting input from a single member, or from one app container, is in places charged to honest state: one service record the catalog rejects stops DNS-SD projection for every app, and mesh DNS allocates a permanent address for any well-formed device name it is asked about until the pool is exhausted.
+- **Existing mitigations:** Manifests are signed and content-addressed, and a member can publish only under its own identity. A conflicting manifest revision is discarded without closing the link that relayed it.
 - **Recommended controls:**
-  - Discard a conflicting manifest without failing the carrier, skip an invalid remote record, and allocate addresses only for known devices (WDY-4469).
+  - Skip an invalid remote record, and allocate addresses only for known devices (WDY-4469).
 
 #### TM-D-07 — Device clock moved or left behind
 - **Severity:** LOW
@@ -473,7 +471,7 @@ See `security/VERIFICATION.md` for verification steps.
 - **Severity:** MEDIUM
 - **Status:** 📋 Planned
 - **Component:** Cloud relay
-- **Description:** A relay session can target any TCP or UDP port on the device's loopback address, and a Cloud-signed grant is the only authorization the device checks. Compromise of grant signing would expose every loopback-only service on enrolled devices. Raw port tunnels are not end-to-end protected, so the broker sees their contents; agent, app and SSH sessions carry their own end-to-end protection.
+- **Description:** A relay session can target any TCP or UDP port on the device's loopback address, and a Cloud-signed grant is the only authorization the device checks. Compromise of grant signing would expose every loopback-only service on enrolled devices. A TCP port forward from a current CLI runs inside operator mTLS between the CLI and the device. UDP tunnels, and TCP tunnels opened without that handshake, are not end-to-end protected, so the broker sees their contents; agent, app and SSH sessions carry their own end-to-end protection.
 - **Existing mitigations:** Grants are short-lived and bound to the device key and presence lease, and the broker cannot forge them. The destination host is fixed to loopback.
 - **Recommended controls:**
   - Add a device-side allowlist of tunnelable services, and require an operator-signed request for anything outside it.
@@ -508,4 +506,4 @@ This threat model should be reviewed and updated:
 - When container entitlements are added or modified.
 - At minimum, every 6 months.
 
-Last reviewed: 2026-12-01
+Last reviewed: 2026-12-03
