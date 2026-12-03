@@ -114,8 +114,9 @@ func (a *Agent) Run(ctx context.Context) {
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
+		retryDelay := presenceRetryDelay(err, backoff)
 		if err != nil {
-			a.Logger.Warn("cloud relay connection failed, reconnecting", zap.Error(err), zap.Duration("backoff", backoff))
+			a.Logger.Warn("cloud relay connection failed, reconnecting", zap.Error(err), zap.Duration("backoff", retryDelay))
 		}
 		if !downSince.IsZero() && time.Since(downSince) >= lostAfter {
 			downSince = time.Time{}
@@ -126,7 +127,7 @@ func (a *Agent) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(retryDelay):
 		}
 		backoff = min(backoff*2, time.Minute)
 	}
@@ -285,6 +286,16 @@ func (e *presenceBrokerError) Error() string {
 	return fmt.Sprintf("public broker presence %s: %v", e.phase, e.err)
 }
 func (e *presenceBrokerError) Unwrap() error { return e.err }
+
+func presenceRetryDelay(err error, backoff time.Duration) time.Duration {
+	var broker *presenceBrokerError
+	if errors.As(err, &broker) && broker.phase == "receiving admission" && status.Code(broker.err) == codes.AlreadyExists {
+		// The broker accepted the proof but is still draining the previous
+		// presence. Keep retrying the same lease after ownership clears.
+		return min(backoff, 15*time.Second)
+	}
+	return backoff
+}
 
 // requestLease reads immutable agent keys and verifies Cloud's response. Only
 // the presence loop may remember, archive or apply the returned lease.

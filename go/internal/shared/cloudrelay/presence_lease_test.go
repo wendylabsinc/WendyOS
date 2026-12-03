@@ -190,3 +190,27 @@ func TestRedeliveredOfferBindsAReplacedLease(t *testing.T) {
 		})
 	}
 }
+
+func TestPresenceRetryDelayAfterAdmissionContention(t *testing.T) {
+	conflict := status.Error(codes.AlreadyExists, "presence route already owned")
+	admission := &presenceBrokerError{phase: "receiving admission", err: conflict}
+	cases := []struct {
+		name string
+		err  error
+		from time.Duration
+		want time.Duration
+	}{
+		{"initial admission retry", admission, 2 * time.Second, 2 * time.Second},
+		{"contention after general backoff", admission, time.Minute, 15 * time.Second},
+		{"issuance conflict", &presenceLeaseRequestError{conflict}, time.Minute, time.Minute},
+		{"different broker phase", &presenceBrokerError{phase: "receiving challenge", err: conflict}, time.Minute, time.Minute},
+		{"broker unavailable", &presenceBrokerError{phase: "receiving admission", err: status.Error(codes.Unavailable, "offline")}, time.Minute, time.Minute},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := presenceRetryDelay(tc.err, tc.from); got != tc.want {
+				t.Fatalf("presence retry delay = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
