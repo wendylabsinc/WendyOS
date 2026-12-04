@@ -436,7 +436,13 @@ At this allocator checkpoint, the [57-line Python allocator](https://github.com/
 
 ## Published local HTTP TCP probes — December 4
 
-App `11d8ae0c31ac132da74d0a19ce4da832034b507d` moves two local inline Python TCP probes in `HTTPAppFixture` to [the Swift CLI-host probe](https://github.com/wendylabsinc/WendyOS/blob/11d8ae0c31ac132da74d0a19ce4da832034b507d/swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/HTTPAppTCPProbe.swift). Real Ubuntu app/socket controls passed **2/2** and macOS **6/6**. The disabled positive `--wait-ready` deployment remains gated; its 200 ms observer was tested independently. Remote/Windows retain their on-session fallback. No `.py` file retires and no gated deployment success is claimed.
+App `11d8ae0c31ac132da74d0a19ce4da832034b507d` moves two local inline Python TCP probes in `HTTPAppFixture` to [the Swift CLI-host probe](https://github.com/wendylabsinc/WendyOS/blob/11d8ae0c31ac132da74d0a19ce4da832034b507d/swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/HTTPAppTCPProbe.swift). Real Ubuntu app/socket controls passed **2/2** and macOS **6/6**. At this early TCP slice the positive `--wait-ready` deployment was unqualified; its 200 ms observer passed independently. The later single-container result follows below. Remote/Windows retain their on-session fallback. No `.py` file retires in this TCP-only slice.
+
+## Qualified single-container wait-ready — December 4
+
+App `3742a1ffa253ab7cf3b6982779e2993ec602d415` qualifies [the local release readiness path](https://github.com/wendylabsinc/WendyOS/blob/3742a1ffa253ab7cf3b6982779e2993ec602d415/swift/WendyE2ETests/Tests/WendyE2ETests/SourceBuildFixture+BuildRecovery.swift). Ubuntu ARM64 passed **3/3**: positive single-container wait-ready (**10.831 s**), recovery (**33.633 s**) and socket control (**0.063 s**). Four successful deploys returned ready/passed, and each next recorded command was the native single-connect probe of the configured loopback port. Interface validation and HTTP URL use followed; release bytes, PID/birth, image digest, instance/version, running inventory and declared port were checked. Three focused Mac tests passed.
+
+The earlier Compose refusal occurred before readiness and remains separate; the remote-builder refusal spec is untouched. No additional interpreter file retires, and no remote/Windows or Compose success is claimed. Original state and 25 mounts were checked and the fixture released. This adds functional qualification, not a coverage measurement.
 
 ## Published serving-task observer across Agent replacement — December 4
 
