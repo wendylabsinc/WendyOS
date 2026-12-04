@@ -13,7 +13,7 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
     )
 
     enum Phase: String, ExpressibleByArgument {
-        case issued, roster, preflight, retired
+        case issued, roster, preflight, retired, completed
     }
     @Argument var phase: Phase
 
@@ -76,6 +76,9 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
                 let asset = input["assetId"] as? String, validID(asset)
             else { throw invalid }
             let device = try deviceID(identity)
+            if phase == .completed {
+                return try completed(bytes, device: device)
+            }
             if phase == .roster {
                 guard let name = input["name"] as? String, !name.isEmpty,
                     input["deviceId"] as? String == device,
@@ -121,6 +124,93 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
                 "certificateRevoked": try flag("certificateRevoked", is: true),
                 "assetDeleted": try flag("assetDeleted", is: true),
                 "deviceReset": try flag("deviceReset", is: true),
+            ]
+        }
+
+        /// Reconcile the command births with the journal only after the owner has finished cleanup.
+        private static func completed(_ bytes: Data, device: String) throws -> [String: Any] {
+            struct Journal: Decodable {
+                let name, cloud, tenant, principal, assetId, deviceId: String
+                let enrollmentAttempts, enrollmentInvocations, retirementAttempts,
+                    retirementInvocations: Int
+                let signedRetirementVerified, verifiedRetired, cloudMayExist: Bool
+                let allAgentProcessesReaped, allRuntimeProcessesReaped: Bool
+                let privateStateRemoved, privateRuntimeStateRemoved, limitedConfigRemoved: Bool
+                let projectedAuthPreserved, noOperatorSecretInAgentState: Bool
+                let cleanupFailures: [String]
+            }
+            struct Call: Decodable {
+                let command: [String]
+                let directDevice: String?
+                let pid: Int32
+                let dispatchedAtNs, reapedAtNs: UInt64
+                let exit: Int32
+                let interrupted, timedOut: Bool
+            }
+            struct Reset: Decodable {
+                let shape: String
+                let cloudAssetAbsent, enrollmentKeysRemoved: Bool
+            }
+            struct Input: Decodable {
+                struct Response: Decodable {
+                    let journal: Journal
+                    let calls: [Call]
+                    let reset: Reset
+                }
+                let endpoint, tenant, name, principal, assetId: String
+                let response: Response
+            }
+            let input = try JSONDecoder().decode(Input.self, from: bytes)
+            let journal = input.response.journal
+            let reset = input.response.reset
+            let invalid = ValidationError("Incomplete Dev enrollment journal")
+            guard journal.name == input.name, journal.cloud == input.endpoint,
+                journal.tenant == input.tenant,
+                journal.principal == input.principal, journal.assetId == input.assetId,
+                journal.deviceId == device,
+                journal.enrollmentAttempts == 1, journal.enrollmentInvocations == 1,
+                (1...2).contains(journal.retirementAttempts), journal.retirementInvocations == 1,
+                journal.signedRetirementVerified, journal.verifiedRetired, !journal.cloudMayExist,
+                journal.allAgentProcessesReaped, journal.allRuntimeProcessesReaped,
+                journal.privateStateRemoved, journal.privateRuntimeStateRemoved,
+                journal.limitedConfigRemoved,
+                journal.projectedAuthPreserved, journal.noOperatorSecretInAgentState,
+                journal.cleanupFailures.isEmpty, reset.shape == "open", reset.cloudAssetAbsent,
+                reset.enrollmentKeysRemoved
+            else { throw invalid }
+
+            let calls = input.response.calls
+            guard
+                calls.allSatisfy({
+                    $0.pid > 1 && $0.dispatchedAtNs > 0 && $0.reapedAtNs >= $0.dispatchedAtNs
+                        && $0.exit == 0 && !$0.interrupted && !$0.timedOut
+                })
+            else { throw invalid }
+            let lifecycle = calls.filter {
+                $0.command.starts(with: ["device", "enroll"])
+                    || $0.command.starts(with: ["device", "unenroll"])
+            }
+            guard
+                lifecycle.map(\.command) == [
+                    ["device", "enroll", "--name", input.name, "--cloud-grpc", input.endpoint],
+                    [
+                        "device", "unenroll", "--check", "--asset-id", input.assetId,
+                        "--cloud-grpc", input.endpoint,
+                    ],
+                    [
+                        "device", "unenroll", "--asset-id", input.assetId, "--cloud-grpc",
+                        input.endpoint, "--yes",
+                    ],
+                ], let address = lifecycle.first?.directDevice, address.hasPrefix("127.0.0.1:"),
+                let port = UInt16(address.dropFirst("127.0.0.1:".count)), port > 0,
+                lifecycle.allSatisfy({ $0.directDevice == address }),
+                zip(lifecycle, lifecycle.dropFirst()).allSatisfy({
+                    $0.reapedAtNs <= $1.dispatchedAtNs
+                })
+            else { throw invalid }
+            return [
+                "enrollmentInvocations": journal.enrollmentInvocations,
+                "retirementInvocations": journal.retirementInvocations, "cliCalls": calls.count,
             ]
         }
 

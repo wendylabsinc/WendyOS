@@ -97,6 +97,52 @@
             }
         }
 
+        @Test func receiptsMustShowOneActualRetirementAndCompletedPrivateCleanup() throws {
+            var journal: [String: Any] = [
+                "name": name, "cloud": endpoint, "tenant": tenant, "principal": principal,
+                "assetId": asset, "deviceId": device, "cloudMayExist": false,
+                "cleanupFailures": [String](),
+                "enrollmentAttempts": 1, "enrollmentInvocations": 1, "retirementAttempts": 1,
+                "retirementInvocations": 1,
+            ]
+            for key in [
+                "verifiedRetired", "signedRetirementVerified", "allAgentProcessesReaped",
+                "allRuntimeProcessesReaped", "limitedConfigRemoved", "privateStateRemoved",
+                "privateRuntimeStateRemoved", "projectedAuthPreserved",
+                "noOperatorSecretInAgentState",
+            ] {
+                journal[key] = true
+            }
+            let commands = [
+                ["device", "enroll", "--name", name, "--cloud-grpc", endpoint],
+                ["device", "unenroll", "--check", "--asset-id", asset, "--cloud-grpc", endpoint],
+                ["device", "unenroll", "--asset-id", asset, "--cloud-grpc", endpoint, "--yes"],
+            ]
+            let calls: [[String: Any]] = commands.enumerated().map { index, command in
+                [
+                    "command": command, "directDevice": "127.0.0.1:1234", "pid": 300 + index,
+                    "dispatchedAtNs": 10 + index * 2, "reapedAtNs": 11 + index * 2,
+                    "exit": 0, "timedOut": false, "interrupted": false,
+                ]
+            }
+            let reset: [String: Any] = [
+                "shape": "open", "cloudAssetAbsent": true, "enrollmentKeysRemoved": true,
+            ]
+            let input: [String: Any] = ["journal": journal, "calls": calls, "reset": reset]
+            let result = try check(.completed, input)
+            #expect(result["retirementInvocations"] as? Int == 1)
+            for difference: [String: Any] in [
+                ["calls": calls + [calls[2]]], ["calls": [calls[0], calls[2]]],
+                ["journal": journal.merging(["limitedConfigRemoved": false]) { $1 }],
+                ["journal": journal.merging(["cleanupFailures": ["unreaped"]]) { $1 }],
+                ["reset": reset.merging(["cloudAssetAbsent": false]) { $1 }],
+            ] {
+                #expect(throws: (any Error).self) {
+                    try check(.completed, input.merging(difference) { $1 })
+                }
+            }
+        }
+
         @Test func duplicateResponseKeysCannotCollapseIntoAValidReceipt() throws {
             let input: [String: Any] = [
                 "name": name, "tenant": tenant, "endpoint": endpoint, "principal": principal,

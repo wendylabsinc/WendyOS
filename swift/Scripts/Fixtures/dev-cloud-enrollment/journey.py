@@ -621,7 +621,7 @@ class Journey:
         if tool is not None:
             # Only command responses and expected public bindings cross this boundary.
             request = dict(tenant=TENANT, endpoint=ENDPOINT, response=response)
-            if phase in ('issued', 'roster'):
+            if phase in ('issued', 'roster', 'completed'):
                 request['name'] = state['name']
             if phase == 'roster':
                 request['deviceId'] = state['deviceId']
@@ -797,6 +797,10 @@ def main():
         journey.exercise()
     finally:
         journey.clean()
+    if journey.receipt_tool:
+        journey.receipt('completed', dict(journal=load(journey.journal.read_bytes()),
+                        calls=load((journey.artifacts/'dev-cloud-cli-calls.json').read_bytes()),
+                        reset=load((journey.artifacts/'dev-cloud-after-reset.json').read_bytes())))
 
 
 if __name__ == '__main__':
