@@ -50,7 +50,7 @@ struct LimitedAuthCommand: ParsableCommand {
         )
 
         let document: [String: Any]
-        private let bytes: Data
+        let bytes: Data
         private let source: URL
         private let personalConfig: URL
 
@@ -58,23 +58,7 @@ struct LimitedAuthCommand: ParsableCommand {
             self.source = source
             self.personalConfig = personalConfig
             guard !CLIFixtureFile.sameFile(source, personalConfig) else { throw Self.invalid }
-            let fd = open(source.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
-            guard fd >= 0 else { throw Self.invalid }
-            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            defer { try? handle.close() }
-            var input = stat()
-            var personal = stat()
-            guard fstat(fd, &input) == 0, (input.st_mode & S_IFMT) == S_IFREG else {
-                throw Self.invalid
-            }
-            if stat(personalConfig.path, &personal) == 0 {
-                guard personal.st_dev != input.st_dev || personal.st_ino != input.st_ino else {
-                    throw Self.invalid
-                }
-            } else if errno != ENOENT {
-                throw Self.invalid
-            }
-            bytes = try handle.readToEnd() ?? Data()
+            bytes = try CLIFixtureFile.readRegular(source, excluding: personalConfig)
             let inspection = requireCLIEncoding ? bytes : try Self.jsonUTF8(bytes)
             document = try CLIFixtureFile.object(inspection, requireUniqueKeys: true)
             let accounts = document.filter { Self.folded($0.key) == "auth" }
