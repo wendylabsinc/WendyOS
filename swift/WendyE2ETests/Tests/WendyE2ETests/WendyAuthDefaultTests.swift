@@ -108,9 +108,10 @@ struct `'wendy auth default'` {
                         guard let actual = cleared[key], let expected = seeded[key] else {
                             throw ContextCLIAssertions.Fixture.Failure.changedConfiguration
                         }
-                        let matches = NSDictionary(dictionary: [key: actual]).isEqual(to: [
-                            key: expected
-                        ])
+                        let matches = try ContextCLIAssertions.Fixture.equalJSON(
+                            [key: actual],
+                            [key: expected]
+                        )
                         try #require(matches, "clear changed preserved field: \(key)")
                     }
                     let after = try f.snapshot()

@@ -122,7 +122,7 @@ enum ContextCLIAssertions {
         }
 
         func expectConfig(_ expected: [String: Any]) throws {
-            let matches = NSDictionary(dictionary: try readConfig()).isEqual(to: expected)
+            let matches = try Self.equalJSON(readConfig(), expected)
             // Never put credential dictionaries in assertion diagnostics.
             guard matches else { throw Failure.changedConfiguration }
             let names = Set(try snapshot().keys)
@@ -190,9 +190,7 @@ enum ContextCLIAssertions {
             names: [String] = ["alpha", "beta"]
         ) throws {
             let expected = status(current: current, names: names)
-            let matches = NSDictionary(dictionary: try object(Data(result.stdout.utf8))).isEqual(
-                to: expected
-            )
+            let matches = try Self.equalJSON(object(Data(result.stdout.utf8)), expected)
             try #require(matches, "incorrect status facts")
         }
 
@@ -222,6 +220,14 @@ enum ContextCLIAssertions {
         }
 
         private struct InvalidObject: Error {}
+
+        // Corelibs Foundation 6.3.2 reports separately parsed equal Booleans
+        // unequal through NSDictionary.isEqual(to:). Preserve all JSON values,
+        // object keys and array order without that platform-specific bridge.
+        static func equalJSON(_ actual: Any, _ expected: Any) throws -> Bool {
+            try JSONSerialization.data(withJSONObject: [actual], options: [.sortedKeys])
+                == JSONSerialization.data(withJSONObject: [expected], options: [.sortedKeys])
+        }
 
         func observe() throws -> Int {
             #if os(macOS) || os(Linux)

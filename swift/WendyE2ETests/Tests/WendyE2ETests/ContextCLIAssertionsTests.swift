@@ -61,6 +61,15 @@
             #expect(!ContextCLIAssertions.Fixture.isSafe("-----BEGIN PRIVATE KEY-----"))
             #expect(!ContextCLIAssertions.Fixture.isSafe("\u{1b}[2J"))
             var unknown = try fixture.original
+            let first = try fixture.object(Data(#"{"flag":true,"future":{"keep":42}}"#.utf8))
+            let second = try fixture.object(Data(#"{"future":{"keep":42},"flag":true}"#.utf8))
+            #expect(try ContextCLIAssertions.Fixture.equalJSON(first, second))
+            #expect(
+                try !ContextCLIAssertions.Fixture.equalJSON(
+                    first,
+                    ["flag": false, "future": ["keep": 42]]
+                )
+            )
             unknown["future"] = ["unknown": ["keep": 42]]
             try fixture.write(unknown)
             try fixture.expectConfig(unknown)
