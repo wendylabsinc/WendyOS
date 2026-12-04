@@ -382,7 +382,9 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 	if err != nil {
 		return err
 	}
-	localNMI := strings.ToLower(fields(nanStatus)["nmi"])
+	capabilities := fields(nanStatus)
+	matchOpenResponse := capabilities["open_response_match"] == "1"
+	localNMI := strings.ToLower(capabilities["nmi"])
 	if !validMAC(localNMI) {
 		localNMI = ""
 		logger.Warn("NAN management MAC unavailable; using a randomized initial delay")
@@ -499,7 +501,11 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			if lease == nil {
 				continue
 			}
-			if _, err := control.command(fmt.Sprintf("NAN_NDP_REQUEST handle=%s ndi=%s peer_nmi=%s peer_id=%s ssi=%s", sub, ndiName, nmi, c.handle, ssi)); err == nil {
+			request := fmt.Sprintf("NAN_NDP_REQUEST handle=%s ndi=%s peer_nmi=%s peer_id=%s ssi=%s", sub, ndiName, nmi, c.handle, ssi)
+			if matchOpenResponse && validMAC(c.verifiedNDI) {
+				request += " expected_peer_ndi=" + c.verifiedNDI
+			}
+			if _, err := control.command(request); err == nil {
 				active[nmi] = &radioLink{peer: radioPeer{Device: c.device, NMI: nmi, Outgoing: true, Lease: lease}, since: time.Now()}
 			} else {
 				lease.Release()
