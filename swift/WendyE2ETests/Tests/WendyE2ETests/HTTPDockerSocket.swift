@@ -9,19 +9,21 @@ import WendyE2ETesting
 /// The managed HTTP fixtures may use Docker only when the daemon accepting
 /// connections at the standard socket belongs to the CLI's mount namespace.
 enum HTTPDockerSocket {
-    static func requireLocalPeer(_ cli: WendyE2ESession) throws {
+    @discardableResult
+    static func requireLocalPeer(_ cli: WendyE2ESession) throws -> Int32 {
         guard cli.machine.isLocal, cli.machine.os == .linux else {
             throw AppTerminalError("HTTP build requires the local Linux CLI")
         }
         #if os(Linux)
-            try verify(path: "/run/docker.sock")
+            return try verify(path: "/run/docker.sock")
         #else
             throw AppTerminalError("Docker peer credentials require Linux")
         #endif
     }
 
     #if os(Linux)
-        static func verify(path: String, namespace: String = "/proc/self/ns/mnt") throws {
+        @discardableResult
+        static func verify(path: String, namespace: String = "/proc/self/ns/mnt") throws -> Int32 {
             let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
             guard fd >= 0 else { throw AppTerminalError("Docker peer socket errno \(errno)") }
             defer { _ = close(fd) }
@@ -71,6 +73,7 @@ enum HTTPDockerSocket {
             guard local.st_dev == peer.st_dev, local.st_ino == peer.st_ino else {
                 throw AppTerminalError("Docker daemon belongs to a different mount namespace")
             }
+            return credentials[0]
         }
     #endif
 }
