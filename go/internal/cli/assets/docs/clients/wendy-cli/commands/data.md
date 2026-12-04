@@ -454,8 +454,8 @@ says how many video frames were encoded at another one.
 A preset is not applied where no encoder takes it: the device encodes with a
 hardware encoder or another element without presets, the camera produces
 H.264 itself (a network camera, a webcam with H.264 output), or the camera's
-pipeline always runs at the default preset (a SensorLink camera, a Jetson CSI
-sensor). `wendy data campaign deploy` warns of each such camera with the
+pipeline always runs at the default preset (a Jetson CSI sensor).
+`wendy data campaign deploy` warns of each such camera with the
 reason, and the source's detail in the episode manifest gives the same
 reason. Any other `preset` value, `preset` on a source that is not a camera,
 with `store: frames` or with `mode: snapshot` is rejected, and an agent older

@@ -80,6 +80,7 @@ type Gateway struct {
 
 type Decision struct {
 	Mode           string
+	RoamingReady   bool // Step successfully applied the borrowed route and DNS.
 	ShareInterface string
 	ShareDNS       string
 	GatewayDevice  meshid.Device
