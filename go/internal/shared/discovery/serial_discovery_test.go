@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
@@ -613,4 +614,42 @@ func TestSerialDiscoveryDropsResultFromDetachedBoard(t *testing.T) {
 	if len(devs) != 1 || devs[0].ID != "new" || len(d.Devices()) != 1 || d.Devices()[0].ID != "new" {
 		t.Fatalf("replacement snapshot %+v, final %+v", devs, d.Devices())
 	}
+}
+
+func TestSerialDiscoveryRefreshesIncompleteEnrollment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		origResolve, origProbe := resolvePortsFn, probeIdentityFn
+		defer func() { resolvePortsFn, probeIdentityFn = origResolve, origProbe }()
+		resolvePortsFn = func() ([]SerialPortInfo, error) { return []SerialPortInfo{{Port: "tty"}}, nil }
+		var calls int
+		probeIdentityFn = func(string) (*liteclient.DeviceIdentity, bool, error) {
+			calls++
+			id := &liteclient.DeviceIdentity{ID: "board"}
+			if calls > 1 {
+				id.EnrolledDeviceID, id.TenantID = "enrolled", "tenant"
+			}
+			return id, true, nil
+		}
+		d := NewSerialDiscovery()
+		scan := func() []SerialDevice {
+			d.StartScan(0)
+			return d.WaitForIdle(t.Context())
+		}
+		scan()
+		time.Sleep(50 * time.Second)
+		scan()
+		if calls != 1 {
+			t.Fatalf("queried USB %d times before retry", calls)
+		}
+		time.Sleep(10 * time.Second)
+		devs := scan()
+		if len(devs) != 1 || devs[0].TenantID != "tenant" {
+			t.Fatalf("enrollment change did not surface: %+v", devs)
+		}
+		time.Sleep(time.Minute)
+		scan()
+		if calls != 2 {
+			t.Fatalf("fully identified board was probed again: %d calls", calls)
+		}
+	})
 }

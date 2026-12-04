@@ -193,6 +193,7 @@ type SerialDiscovery struct {
 	running        bool
 	repeatInterval time.Duration
 	attachments    map[string]*SerialPortInfo
+	identityRetry  map[string]time.Time
 	probing        map[string]*SerialPortInfo
 	probeSem       chan struct{} // limits concurrent probes
 	devices        []SerialDevice
@@ -223,6 +224,7 @@ type SerialDiscovery struct {
 func NewSerialDiscovery() *SerialDiscovery {
 	return &SerialDiscovery{
 		attachments:     make(map[string]*SerialPortInfo),
+		identityRetry:   make(map[string]time.Time),
 		probing:         make(map[string]*SerialPortInfo),
 		probeSem:        make(chan struct{}, 4),
 		listeners:       make(map[ListenerID]func([]SerialDevice)),
@@ -307,6 +309,7 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 				for port, old := range d.attachments {
 					if present[port] != old {
 						delete(d.probing, port)
+						delete(d.identityRetry, port)
 						delete(d.contended, port)
 						delete(d.watchdogStrikes, port)
 						delete(d.wedgedUntil, port)
@@ -336,7 +339,10 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 				responsive := make(map[string]bool, len(d.devices))
 				for _, dev := range d.devices {
 					if dev.Responsive {
-						responsive[dev.Port] = true
+						// Enrollment and owner admission can complete without USB
+						// re-enumeration. Refresh an incomplete identity gently.
+						complete := dev.EnrolledDeviceID != "" && dev.TenantID != ""
+						responsive[dev.Port] = complete || time.Now().Before(d.identityRetry[dev.Port])
 					}
 				}
 				d.mu.Unlock()
@@ -348,6 +354,7 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 					skip := responsive[p.Port] || d.probing[p.Port] != nil || wedged
 					if !skip {
 						d.probing[p.Port] = present[p.Port]
+						d.identityRetry[p.Port] = time.Now().Add(time.Minute)
 					}
 					d.mu.Unlock()
 					if skip {
@@ -464,7 +471,7 @@ func (d *SerialDiscovery) StartScan(repeatInterval time.Duration) {
 			time.Sleep(next)
 
 			d.mu.Lock()
-			if d.repeatInterval == 0 {
+			if d.repeatInterval == 0 && gen == d.scanStarted {
 				d.running = false
 				d.mu.Unlock()
 				return

@@ -41,7 +41,7 @@ func newDiscoverCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "discover",
 		Short: "Discover nearby, mesh, and Cloud Wendy devices",
-		Long:  "Continuously discover WendyOS devices in Nearby, Simulator, and Cloud tabs until Ctrl+C. Use --timeout to scan local devices once for a fixed duration.",
+		Long:  "Find WendyOS devices and Wendy Lite boards. Use --type usb to list USB-connected Lite boards and USB-connected WendyOS devices. A fresh scan identifies boards held by the mesh owner and shows a port reserved for flashing as busy. Use --timeout for a one-shot local scan, or Ctrl+C to leave continuous discovery.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var opts discovery.DiscoveryOptions
 
