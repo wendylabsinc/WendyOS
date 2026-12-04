@@ -157,8 +157,11 @@ For existing WendyOS Bluetooth links, see
 
 Plug an enrolled board running USB mesh firmware into its native ESP32 USB port.
 Sign in to the same organization and run `wendy net connect` on the laptop.
-A participating WendyOS Agent discovers attached boards automatically with its
-device identity. On either host, each board is authenticated independently and
+A participating WendyOS Agent discovers attached boards with its device identity.
+New installations enable USB discovery by default. On an upgraded Agent with
+saved carrier settings, enable it with `wendy net configure --device <host>
+--lite-usb=true` if the settings omit Lite USB.
+On either host, each board is authenticated independently and
 appears as a `lite-usb` peer. New ports are checked every five seconds. A failed
 connection is retried after 30 seconds. An unenrolled board is checked once a
 minute and the port is free for enrollment between checks.
