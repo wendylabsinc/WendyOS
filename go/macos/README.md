@@ -380,17 +380,17 @@ Open `WendyDesktop.xcodeproj`, select **WendyMobile**, and choose an iPhone or i
 simulator. To build from the repository root:
 
 ```sh
-xcodebuild -project go/macos/WendyDesktop.xcodeproj \
-  -scheme WendyMobile -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath go/macos/Build/iOSDerivedData \
-  CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES build
+make -C go build-ios
 ```
 
-For a physical device, select your Apple development team for `WendyMobile` in
-Xcode and use an iPhone or iPad run destination. The bundle ID is `dev.wendy.WendyCompanion`,
+The simulator app is at `go/macos/Build/iOSDerivedData/Build/Products/Debug-iphonesimulator/WendyMobile.app`.
+
+For a paired iPhone or iPad, enable Developer Mode and sign in to the app's development team in Xcode.
+Find the device UDID with `xcrun xctrace list devices`, then build and install from the repository root with `make -C go install-ios DEVICE=<UDID>`.
+The bundle ID is `dev.wendy.WendyCompanion`,
 so distribution builds update the existing Wendy Companion App Store app. Its VPN
 extension uses `dev.wendy.WendyCompanion.NetProxy`.
-The device build can also be compile-checked with
+The device build can also be compile-checked with `xcodebuild` using
 `-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO`; that unsigned
 output cannot be installed on a phone.
 
