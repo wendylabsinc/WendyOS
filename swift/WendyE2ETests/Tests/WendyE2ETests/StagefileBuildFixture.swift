@@ -44,7 +44,7 @@ actor StagefileBuildFixture {
         let root = try #require(Self.dockerRoot)
         try await Self.requirePrivateDocker(cli, root: root)
         let before = try await tagInventory(cli)
-        try await resources(cli, mode: "preflight")
+        try await SourceBuildResources.check(cli, app: app, scope: .stagefile, cleanup: false)
         try await cli.sh("mkdir \(app)")
         initialTags = before
 
@@ -181,7 +181,7 @@ actor StagefileBuildFixture {
     func cleanUp(_ cli: WendyE2ESession) async throws {
         guard let before = initialTags else { return }
         var errors: [String] = []
-        do { try await resources(cli, mode: "cleanup") } catch {
+        do { try await SourceBuildResources.check(cli, app: app, scope: .stagefile, cleanup: true) } catch {
             errors.append(String(describing: error))
         }
         do {
@@ -215,11 +215,4 @@ actor StagefileBuildFixture {
         }
     }
 
-    private func resources(_ cli: WendyE2ESession, mode: String) async throws {
-        let script = repo.appendingPathComponent("swift/Scripts/E2ESourceBuildResources.py")
-        let arguments = [script.path, "stagefile", app, mode].map(LocalCLIAssertions.quote)
-        try await cli.sh("python3 " + arguments.joined(separator: " ")) { result in
-            try #require(result.status.isSuccess, "\(result.readableStderr)")
-        }
-    }
 }

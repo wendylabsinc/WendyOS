@@ -130,10 +130,6 @@ actor SourceBuildFixture {
         try #require(failures.isEmpty, "\(failures.joined(separator: "\n"))")
     }
 
-    private struct FixtureError: Error, CustomStringConvertible {
-        let description: String
-    }
-
     private nonisolated func scaffold(_ cli: WendyE2ESession, app: String, port: Int) async throws {
         try await cli.sh(
             "\(command) init \(app) --target wendyos --language python --template simple-api "
@@ -271,26 +267,13 @@ actor SourceBuildFixture {
     }
 
     private func resources(_ cli: WendyE2ESession, cleanup: Bool) async throws {
-        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Scripts/E2ESourceBuildResources.py")
-        let variant: [String]
+        let scope: SourceBuildResources.Scope
         switch project {
-        case .pythonTemplate: variant = []
-        case .serviceRecovery: variant = ["service-recovery"]
-        default: variant = ["native-layers"]
+        case .pythonTemplate: scope = .pair(port: port, peerPort: controlPort)
+        case .serviceRecovery: scope = .serviceRecovery(port: port, peerPort: controlPort)
+        case .stagefileTutorial, .dockerfileRecovery:
+            scope = .nativeLayers(port: port, peerPort: controlPort)
         }
-        let arguments =
-            [script.path] + variant + [
-                id, control, cleanup ? "cleanup" : "preflight", String(port),
-                String(controlPort),
-            ]
-        try await cli.sh(
-            "python3 " + arguments.map(LocalCLIAssertions.quote).joined(separator: " ")
-        ) { result in
-            guard result.status.isSuccess else {
-                throw FixtureError(description: "\(result.status): \(result.readableStderr)")
-            }
-        }
+        try await SourceBuildResources.check(cli, app: id, scope: scope, cleanup: cleanup)
     }
 }
