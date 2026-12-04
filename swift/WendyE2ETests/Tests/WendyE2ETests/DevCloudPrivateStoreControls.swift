@@ -232,14 +232,28 @@
                             timeoutSeconds: 3
                         )
                         try listeners.requireSuccess()
-                        if !listeners.stdout.isEmpty { break }
+                        let rows = listeners.stdout.split(separator: "\n")
+                        if !rows.isEmpty {
+                            var endpoints = Set<String>()
+                            for row in rows {
+                                let fields = row.split(whereSeparator: \.isWhitespace)
+                                try #require(fields.count >= 6 && fields[0] == "LISTEN")
+                                let endpoint = String(fields[3])
+                                try #require(
+                                    ["127.0.0.1:50051", "[::1]:50051"].contains(endpoint)
+                                        && fields[5].contains("pid=\(pid),")
+                                )
+                                try #require(endpoints.insert(endpoint).inserted)
+                            }
+                            try #require(endpoints.contains("127.0.0.1:50051"))
+                            break
+                        }
                         try #require(
                             ContinuousClock.now < deadline,
                             "Disposable Agent did not listen"
                         )
                         try await Task.sleep(for: .milliseconds(50))
                     }
-                    try await HTTPAppFixture.requireServiceListener(cli, port: 50051, pid: Int(pid))
                     try #require(
                         try FileManager.default.destinationOfSymbolicLink(
                             atPath: "/proc/\(pid)/exe"
@@ -279,9 +293,7 @@
                         ),
                         "Agent has no connected UNIX stream to the owned containerd"
                     )
-                    try await process.signal(SIGTERM, deadline: .now.advanced(by: .seconds(2)))
-                    let exit = try await process.wait(deadline: .now.advanced(by: .seconds(15)))
-                    try exit.requireCleanForegroundExit()
+                    _ = try await DevCloudPrivateStore.stopDaemon(process)
                     return pid
                 }
                 let entries = try FileManager.default.contentsOfDirectory(atPath: native.path)

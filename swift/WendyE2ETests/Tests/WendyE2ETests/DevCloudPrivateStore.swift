@@ -231,16 +231,26 @@
             return inventory
         }
 
+        /// These daemons stop on a requested SIGTERM. Verify their exit and the
+        /// supervisor's completed group drain without calling it a spontaneous exit.
+        static func stopDaemon(_ process: WendyE2ELiveProcess) async throws -> Int32 {
+            let pid = await process.pid
+            guard pid > 1 else { throw AppTerminalError("Invalid daemon process group") }
+            try await process.signal(SIGTERM, deadline: .now.advanced(by: .seconds(2)))
+            let exit = try await process.wait(deadline: .now.advanced(by: .seconds(15)))
+            try await process.cleanup()
+            guard exit.pid == pid, exit.isSuccess, kill(-pid, 0) == -1, errno == ESRCH else {
+                throw AppTerminalError("Daemon failed to exit successfully and drain its group")
+            }
+            return exit.code
+        }
+
         func stop() async throws {
             guard let process = child else { return }
             var inspectionError: (any Error)?
             do { facts.emptyAfter = try await emptyInventory() } catch { inspectionError = error }
             do {
-                try await process.signal(SIGTERM, deadline: .now.advanced(by: .seconds(2)))
-                let exit = try await process.wait(deadline: .now.advanced(by: .seconds(15)))
-                facts.exit = exit.code
-                try exit.requireCleanForegroundExit()
-                try await process.cleanup()
+                facts.exit = try await Self.stopDaemon(process)
             } catch {
                 // Even a failed inspection or shutdown must reap the owned process group.
                 try await process.cleanup()
