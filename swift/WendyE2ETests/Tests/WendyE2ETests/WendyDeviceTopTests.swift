@@ -12,29 +12,37 @@ struct `'wendy device top'` {
      */
     @Test(.enabled(if: managedHTTPAppTestsEnabled))
     func `inspects grouped HTTP services across stop and restart`() async throws {
+        #if os(Linux) || os(macOS)
+        try #require(WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal && WendyE2EMachine.current.os == .linux)
         try await HTTPAppFixture.runDirect { cli, _ in
             try await HTTPAppFixture.withProject(
                 cli: cli, imageMayBeImported: false, mode: .prebuiltCompose
             ) { app in
-                let setup = HTTPAppFixture.supportDirectory.appendingPathComponent("compose_pair.py").path
                 let sibling = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
-                try await cli.sh("python3 -I \(HTTPAppFixture.quote(setup)) \(app.app) \(app.port) \(sibling)")
+                let work = try #require(cli.workingDirectory)
+                let compose = URL(fileURLWithPath: work).appendingPathComponent(app.app + "/compose.yml")
+                try ComposeWatch.requireAvailablePorts([app.port, sibling])
+                let pair = try ComposeWatch.pair(Data(contentsOf: compose), webPort: app.port, siblingPort: sibling, edited: false)
+                try pair.write(to: compose, options: .atomic)
                 let siblingURL = "http://\(app.httpHost):\(sibling)/ready"
                 try await app.deploy(cli)
                 let first = try await runningInstances(cli, app, siblingURL)
-                let firstPIDs = try await snapshot(cli, app, state: "running")
+                let firstPIDs = try await snapshot(cli, app, state: "running", phase: "initial")
 
                 try await app.stop(cli, expectedVersion: nil)
-                try await cli.sh("rc=0; curl --noproxy '*' --silent --max-time 2 \(HTTPAppFixture.quote(siblingURL)) || rc=$?; test \"$rc\" = 7")
-                _ = try await snapshot(cli, app, state: "stopped")
+                try DashboardRuntime.requireRefused(sibling)
+                _ = try await snapshot(cli, app, state: "stopped", phase: "stopped")
 
                 try await app.start(cli)
                 let next = try await runningInstances(cli, app, siblingURL)
-                let nextPIDs = try await snapshot(cli, app, state: "running")
+                let nextPIDs = try await snapshot(cli, app, state: "running", phase: "restarted")
                 #expect(first.isDisjoint(with: next))
                 #expect(firstPIDs.isDisjoint(with: nextPIDs))
             }
         }
+        #else
+        throw AppTerminalError("Local managed Linux fixture required")
+        #endif
     }
 
     /**
@@ -94,32 +102,31 @@ struct `'wendy device top'` {
     }
 
     private func snapshot(
-        _ cli: WendyE2ESession, _ app: HTTPAppFixture, state: String
+        _ cli: WendyE2ESession, _ app: HTTPAppFixture, state: String, phase: String
     ) async throws -> Set<Int> {
-        let script = HTTPAppFixture.supportDirectory.appendingPathComponent("inspect_top.py").path
-        let inspect = "python3 -I \(HTTPAppFixture.quote(script)) \(app.app) \(state)"
-        try await cli.sh("\(inspect) before > \(app.app)/kernel-before.json && cat \(app.app)/kernel-before.json")
-        for json in [true, false] {
-            let file = app.app + (json ? "/top.json" : "/top.txt")
-            let capture = """
-                rc=0
-                timeout -k 2 15 \(app.command(json: json)) device top > \(file) || rc=$?
-                cat \(file) && exit "$rc"
-                """
-            try await cli.sh(capture) { result in
-                try result.requireSuccess()
-                let expectedStderr = json ? "" : "Hint: connected without mTLS. Run 'wendy device setup' to provision this device.\n"
-                #expect(result.stderr == expectedStderr)
-            }
+        let directory = URL(fileURLWithPath: try #require(cli.recorder?.testDirectoryPath))
+        let before = try await DeviceTopSnapshot.sample(cli, app: app.app, state: state)
+        func save(_ facts: DeviceTopSnapshot.Facts, _ sample: String) throws {
+            let path = directory.appendingPathComponent("top-" + phase + "-" + sample + ".json")
+            try JSONEncoder().encode(facts).write(to: path, options: .withoutOverwriting)
         }
-        struct Kernel: Decodable {
-            struct Service: Decodable { let pid: Int }
-            let services: [String: Service]
-        }
-        return try await cli.sh("\(inspect) after") { result in
+        try save(before, "before")
+        func top(json: Bool) async throws -> String {
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: ["WENDY_RUN_NO_CLOUD_FALLBACK=1", "wendy", json ? "--json" : "--json=false",
+                            "--device", app.device, "device", "top"],
+                timeoutSeconds: 15, requireUTF8: true
+            )
             try result.requireSuccess()
-            let facts = try JSONDecoder().decode(Kernel.self, from: Data(result.stdout.utf8))
-            return Set(facts.services.values.map(\.pid))
+            try #require(result.stderr == (json ? "" : "Hint: connected without mTLS. Run 'wendy device setup' to provision this device.\n"))
+            return result.stdout
         }
+        let json = try await top(json: true)
+        let plain = try await top(json: false)
+        let after = try await DeviceTopSnapshot.sample(cli, app: app.app, state: state)
+        try save(after, "after")
+        try DeviceTopSnapshot.verify(app: app.app, state: state, before: before, after: after, json: json, plain: plain)
+        return Set(after.services.values.map(\.pid))
     }
 }
