@@ -115,7 +115,7 @@ func operatorFailureKind(err error) string {
 	var invalid x509.CertificateInvalidError
 	var network net.Error
 	switch {
-	case errors.Is(err, ErrNoReadyCarrier):
+	case errors.Is(err, ErrCarrierStartupTimeout):
 		return "no_local_carrier"
 	case errors.As(err, &issuer):
 		return "issuer_chain"
@@ -135,7 +135,7 @@ func operatorFailureKind(err error) string {
 func (f operatorFailure) message() string {
 	switch f.Kind {
 	case "no_local_carrier":
-		return ErrNoReadyCarrier.Error()
+		return ErrCarrierStartupTimeout.Error()
 	case "issuer_chain":
 		return "the router certificate issuer chain could not be verified"
 	case "device_pin":

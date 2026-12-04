@@ -163,7 +163,7 @@ func TestOperatorJoinTimeoutBeforeSocketIsActionable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	_, err := EnableOperatorAutomatic(ctx, certificate)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "ready local carrier") || strings.Contains(err.Error(), ".sock") {
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out while checking local carriers") || strings.Contains(err.Error(), ".sock") {
 		t.Fatalf("unexpected join timeout: %v", err)
 	}
 	retry, steps := OperatorRecovery(err)

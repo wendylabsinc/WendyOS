@@ -41,12 +41,14 @@ var errOperatorJoinPending = operatorJoinPending{}
 type operatorCarrierPending struct{}
 
 func (operatorCarrierPending) Error() string {
-	return "Wendy Net could not confirm a ready local carrier"
+	return "Wendy Net timed out while checking local carriers"
 }
 func (operatorCarrierPending) Unwrap() error { return context.DeadlineExceeded }
 
-// ErrNoReadyCarrier means local transport readiness could not be confirmed.
-var ErrNoReadyCarrier = operatorCarrierPending{}
+var ErrCarrierStartupTimeout = operatorCarrierPending{}
+
+// ErrNoReadyCarrier means every initial attempt finished and none succeeded.
+var ErrNoReadyCarrier = errors.New("Wendy Net could not start any local carrier")
 
 const carrierRecovery = "Connect this computer to a LAN, enable Bluetooth, or attach a USB network device, then run 'wendy net connect' again."
 
@@ -72,7 +74,7 @@ func OperatorRecovery(err error) (bool, []string) {
 			return false, []string{"Check that nearby routers have LAN or Bluetooth enabled and participate in the same Wendy Net organization, then retry automatic discovery."}
 		}
 	}
-	if errors.Is(err, ErrNoReadyCarrier) {
+	if errors.Is(err, ErrNoReadyCarrier) || errors.Is(err, ErrCarrierStartupTimeout) {
 		return true, []string{carrierRecovery}
 	}
 	if errors.Is(err, errOperatorJoinPending) {

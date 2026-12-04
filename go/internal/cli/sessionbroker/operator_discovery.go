@@ -26,12 +26,12 @@ func EnableOperatorAutomatic(ctx context.Context, certificate config.Certificate
 	var failure *operatorStartupFailure
 	if errors.As(err, &failure) {
 		if failure.failure.Kind == "no_local_carrier" {
-			return nil, ErrNoReadyCarrier
+			return nil, ErrCarrierStartupTimeout
 		}
 		return nil, err
 	}
 	if err == context.DeadlineExceeded || errors.Is(err, errOperatorJoinPending) {
-		return nil, ErrNoReadyCarrier
+		return nil, ErrCarrierStartupTimeout
 	}
 	if err != nil {
 		return nil, err

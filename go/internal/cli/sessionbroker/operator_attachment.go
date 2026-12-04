@@ -89,7 +89,7 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 		return enabled
 	})
 	if enabled && errors.Is(err, context.DeadlineExceeded) {
-		err = ErrNoReadyCarrier
+		err = ErrCarrierStartupTimeout
 	}
 	if err != nil {
 		session.Close()
