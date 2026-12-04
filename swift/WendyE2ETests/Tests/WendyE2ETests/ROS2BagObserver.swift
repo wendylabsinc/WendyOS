@@ -81,10 +81,21 @@
                     throw error
                 }
                 try saveExit(exit)
-                try #require(
-                    !exit.timedOut && exit.signal == 0 && exit.code == 0,
-                    "Public bag recorder failed to finalize after SIGINT"
-                )
+                try #require(!exit.timedOut && exit.signal == 0, "Recorder timed out or died by signal")
+                if exit.code != 0 {
+                    let notice = "Recording \(topic) to bag \"\(app)\" on the device. Press ctrl-c to stop."
+                    let stderr = try Data(contentsOf: directory.appendingPathComponent("bag-record.stderr"))
+                    let stdout = try Data(contentsOf: directory.appendingPathComponent("bag-record.stdout"))
+                    try #require(
+                        exit.code == 1 && stdout.isEmpty && stderr == Data((notice + "\n✗ EOF\n").utf8),
+                        "Unexpected recorder failure after SIGINT"
+                    )
+                }
+                withKnownIssue(
+                    "[WDY-4456 — Stopping a ROS bag recording with Ctrl-C reports EOF despite a valid finalized bag](https://linear.app/wendylabsinc/issue/WDY-4456/stopping-a-ros-bag-recording-with-ctrl-c-reports-eof-despite-a-valid)"
+                ) {
+                    #expect(exit.code == 0, "Public bag recorder should finalize after SIGINT")
+                }
                 try JSONEncoder().encode(seen).write(
                     to: directory.appendingPathComponent("viewed.json"),
                     options: .withoutOverwriting
