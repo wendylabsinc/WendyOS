@@ -82,7 +82,9 @@ actor LegacyResourceFixture {
             try #require(services.count == 2 && Set(services.map(\.name)) == ["api", "db"])
             try #require(services.allSatisfy { $0.runningState == "STOPPED" })
             if managedHTTPAppTestsEnabled {
-                _ = try await helper(cli, agent: agent, action: "service-exits")
+                let receipt = try await helper(cli, agent: agent, action: "authorize")
+                try #require(receipt.normalizedStdout.trimmingCharacters(in: .newlines) == "owned")
+                try await LegacyServiceExits.requireClean(cli, app: app)
             }
         } else {
             try #require(item.exitCode == 0 && item.terminationReason == "exited")
