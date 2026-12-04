@@ -73,9 +73,21 @@ func TestLANMDNSLegacyReplyEchoesQuery(t *testing.T) {
 	var query dns.Msg
 	query.SetQuestion(tlsLANService+".local.", dns.TypePTR)
 	query.Id = 1234
-	reply, _ := lanMDNSResponse(&query, query.Question[0], nil, &net.UDPAddr{Port: 49152})
+	record := &dns.A{Hdr: dns.RR_Header{Name: "router.local.", Rrtype: dns.TypeA, Class: dns.ClassINET | 1<<15, Ttl: 120}, A: net.IPv4(192, 0, 2, 1)}
+	records := []dns.RR{record}
+	from := &net.UDPAddr{Port: 49152}
+	reply, dest := lanMDNSResponse(&query, query.Question[0], records, from)
+	if dest != from || reply.Answer[0].Header().Ttl != 10 || reply.Answer[0].Header().Class != dns.ClassINET {
+		t.Fatalf("invalid legacy response to %v: %v", dest, reply)
+	}
 	if reply.Id != query.Id || !slices.Equal(reply.Question, query.Question) {
 		t.Fatalf("legacy reply did not echo ID and question: %v", reply)
+	}
+	from.Port = 5353
+	query.Question[0].Qclass |= 1 << 15
+	unicast, dest := lanMDNSResponse(&query, query.Question[0], records, from)
+	if dest != from || unicast.Id != 0 || len(unicast.Question) != 0 || record.Hdr.Ttl != 120 || record.Hdr.Class != dns.ClassINET|1<<15 {
+		t.Fatalf("invalid QU response to %v: %v", dest, unicast)
 	}
 }
 

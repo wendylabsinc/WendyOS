@@ -536,6 +536,15 @@ func lanMDNSResponse(query *dns.Msg, question dns.Question, records []dns.RR, fr
 	if from.Port != 5353 {
 		response.Id = query.Id
 		response.Question = query.Question
+		// Legacy resolvers cannot process multicast cache flushes or goodbyes.
+		response.Answer = make([]dns.RR, len(records))
+		for i, record := range records {
+			answer := dns.Copy(record)
+			header := answer.Header()
+			header.Class &^= 1 << 15
+			header.Ttl = min(header.Ttl, 10)
+			response.Answer[i] = answer
+		}
 		return response, from
 	}
 	if question.Qclass&(1<<15) != 0 {
