@@ -147,52 +147,6 @@ class Recording:
             time.sleep(.4)
         raise RuntimeError("Image writer never appeared as a camera")
 
-    def camera_inventory(self, timeout=15):
-        output = subprocess.check_output([*CLI, "camera", "list", "--json"], timeout=timeout)
-        cameras = json.loads(output)
-        require(isinstance(cameras, list), "expected a public camera listing")
-        return sorted(cameras, key=lambda cam: cam.get("id", 0))
-
-    def configure_camera(self):
-        self.configure_source()
-        initial = self.camera_inventory()
-        require(all(cam.get("topic") != self.topic for cam in initial), "publisher topic already listed")
-        save(self.art / "initial-cameras.json", initial)
-
-    def watch_camera(self):
-        camera = self.camera()
-        baseline = json.loads((self.art / "initial-cameras.json").read_text())
-        require(not any(cam.get(key) == camera[key] for cam in baseline
-                        for key in ("id", "stable_id", "path")), "camera identity was already occupied")
-        first = self.view(camera, False)
-        listed = self.camera_inventory()
-        matches = [cam for cam in listed if cam.get("topic") == self.topic]
-        require(len(matches) == 1 and all(matches[0].get(k) == camera[k]
-                for k in ("stable_id", "id", "path", "transport", "online")),
-                "camera identity changed after cancellation")
-        require([cam for cam in listed if cam.get("topic") != self.topic] == baseline, "other camera inventory changed")
-        save(self.art / "cameras-after-cancel.json", listed)
-        later = self.view(camera, True)
-        seen = first + later
-        require([phase for phase, _ in seen] == [0, 1, 2] and seen[0][1] < seen[1][1] < seen[2][1],
-                "reopened camera did not show a later exposure")
-        save(self.art / "viewed.json", seen)
-        self.observe("before-remove")
-
-    def camera_departed(self):
-        baseline = json.loads((self.art / "initial-cameras.json").read_text())
-        deadline = time.monotonic() + 45
-        while (remaining := deadline - time.monotonic()) > 0:
-            if self.camera_inventory(min(remaining, 15)) == baseline:
-                # The same peer must keep receiving fresh heartbeats without the writer.
-                self.observe("departed")
-                settled = self.camera_inventory()
-                require(settled == baseline, "camera inventory did not stay restored")
-                save(self.art / "cameras-after-remove.json", settled)
-                return
-            time.sleep(.4)
-        raise RuntimeError("removed publisher remained in the camera list")
-
     def set_phase(self, phase):
         tmp = self.peer_tmp()
         (tmp / "phase.new").write_text(str(phase))
@@ -341,10 +295,12 @@ if __name__ == "__main__":
     app, step = sys.argv[1:]
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
     scenario = Recording(app)
-    if step == "departed":
+    if step in ("before-remove", "departed"):
         scenario.observe(step)
+    elif step in ("view-camera", "reopen-camera"):
+        camera = json.loads((scenario.art / "camera.json").read_text())
+        print(json.dumps(scenario.view(camera, step == "reopen-camera")))
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,
          "record": scenario.record, "verify": scenario.verify, "restore": scenario.restore,
-         "configure-camera": scenario.configure_camera, "watch-camera": scenario.watch_camera,
-         "camera-departed": scenario.camera_departed}[step]()
+         "configure-camera": scenario.configure_source, "find-camera": scenario.camera}[step]()

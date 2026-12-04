@@ -102,6 +102,7 @@ struct `'wendy device camera view'` {
             before: { cli, agent in
                 try await fixture.prepare(cli, agent: agent)
                 try await cli.sh("\(helper) configure-camera")
+                try await ROS2CameraObserver(cli, app: app).recordBaseline()
             },
             after: { cli, _ in
                 var errors: [String] = []
@@ -120,9 +121,10 @@ struct `'wendy device camera view'` {
         try await camera.run(authenticated: false) { cli, _ in
             try await fixture.deployApp(cli)
             try await cli.sh("\(helper) start-peer")
-            try await cli.sh("\(helper) watch-camera")
+            let observer = try ROS2CameraObserver(cli, app: app)
+            try await observer.watch(helper: helper)
             try await fixture.remove(cli)
-            try await cli.sh("\(helper) camera-departed")
+            try await observer.requireDeparture(helper: helper)
         }
     }
 
