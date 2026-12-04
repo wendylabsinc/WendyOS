@@ -1,0 +1,67 @@
+# Run the suite and find CI
+
+December 4, 2026. Start at [HANDOVER.md](HANDOVER.md). The commands in the first block ran successfully on macOS 27 arm64, Swift 6.4.2, from documentation base `fdee4a08d`. They build the real CLI and select only two local, unauthenticated info specs. No Agent or device is started. Prerequisites are Go from `go/go.mod`, Swift from the package, Node.js 22/npm for the embedded UI, and on Linux the libusb development package and pkg-config. See [the full README](README.md) for all runner flags and platform prerequisites.
+
+From the repository root:
+
+```bash
+cd swift
+env -i HOME="$HOME" PATH="$PATH" \
+  WENDY_NO_UPDATE_CHECK=1 WENDY_ANALYTICS=false \
+  bash Scripts/E2ETest.sh --no-managed-agent --cli-auth-config /dev/null \
+    --output-dir ../Build/handover-smoke \
+    --filter 'prints CLI and system information' \
+    --filter 'prints JSON info for automation'
+```
+
+Result: 2 passed, 0 skipped, 0 failed. Both specs use the real `CLIAndAgentScenario` and CLI, require no credentials and make no device/Cloud calls. This command is a local smoke check, not full E2E or hardware qualification. The empty environment avoids recording inherited secrets. Keep `/dev/null` only for this unauthenticated selection; it is not an authenticated fixture.
+
+The attempt is under `Build/handover-smoke/swift-e2e-tests.local0000.local.0001/`. Native `test-results.xml` supplies executed, failed and skipped outcomes; per-test `recording.md` and `test.json` describe scenario observations. A test without a recording still has an xUnit outcome. The ready known-issue PR adds `known-issues.json`; use its matching tooling when reading those attempts.
+
+To aggregate and render this local attempt without the optional AI/GitHub/Slack analysis stage (also tested here, from `swift/`):
+
+```bash
+swift run --package-path WendyE2ETests swift-e2e-testing aggregate \
+  --package-dir WendyE2ETests --output-dir ../Build/handover-report \
+  ../Build/handover-smoke/swift-e2e-tests.local0000.local.0001
+swift run --package-path WendyE2ETests swift-e2e-testing report \
+  --package-dir WendyE2ETests \
+  --run-dir ../Build/handover-report/swift-e2e-tests.local0000
+```
+
+The HTML report is `Build/handover-report/swift-e2e-tests.local0000/index.html`.
+
+For other selections, start with the source and fixture contract at the exact PR head. Do not select the whole suite on a shared Mac. `make e2e-test` is the general local wrapper, but many tests expect an Agent; a filtered smoke pass does not qualify that full command. Use an isolated disposable Linux host for managed Agent or coverage selections. Coverage is opt-in (`--coverage`), sequential, scoped by scenario intervals, and incompatible with `--parallel`; failed or incomplete counter exports are not passing evidence.
+
+| Work | Published source / fixture contract | What remains to supply |
+|---|---|---|
+| Core scenarios and process support | [shared harness README](https://github.com/wendylabsinc/WendyOS/blob/36c775bc8e616120469e73e658cf1efa45ace8d7/swift/WendyE2ETests/README.md) | Explicit selection, isolated outputs and actual domain fixture. |
+| Apps, builds, attach and MCP | [app workflow suite](https://github.com/wendylabsinc/WendyOS/blob/bbd410adec33195a283d3a3611039c48d0b7dd1f/swift/WendyE2ETests/README.md) | Docker/Buildx or private containerd as the selected spec requires; owned runtime, payloads and independent HTTP observations. |
+| Device/network/simulator | [device workflow suite](https://github.com/wendylabsinc/WendyOS/blob/9e56f31a5fe14955e6ee74706b3735aa418e06fc/swift/WendyE2ETests/README.md) | Actual reserved device, issued-identity/retirement path, private network/radio or simulator fixtures, depending on selection. |
+| Media, ROS and local assistant | [media workflow suite](https://github.com/wendylabsinc/WendyOS/blob/78bc12dd9fcacce3e6047a13ffc9289f4e511ce6/swift/WendyE2ETests/README.md) | Actual camera/audio/ROS/model inputs, independent decoded observations and exact cleanup. |
+| Auth Modes | [AuthModesCoverage.json](https://github.com/wendylabsinc/WendyOS/blob/453e0f6c2318c445a3049e518d93fb0706357b4e/swift/WendyE2ETests/AuthModesCoverage.json) | Distinguish private Agent, namespace, registry/runtime, real Cloud and assisted USB tiers; follow each explicit gate. |
+| Apps & Deployments | [AppsDeploymentsDraft.md](https://github.com/wendylabsinc/WendyOS/blob/cbca6475dd65b6f3864fa2ad8bdd917add1ee4ca/swift/WendyE2ETests/AppsDeploymentsDraft.md) | Signed Cloud/registry access and scoped restoration, actual workload and fleet/device or browser fixture as selected. |
+
+These pointers intentionally use immutable PR blobs: the draft-only guides and fixtures are absent from this documentation PR's main base. Source paths and APIs in later slices can differ; follow the live PR from the entry page and record the actual tested head. Never turn a missing fixture into an invented pass or use a product fix from another branch as baseline credit.
+
+## CI pointers
+
+- [Swift E2E Tests workflow](../../.github/workflows/swift-e2e-tests.yml): active local Ubuntu 24.04 route, nightly at 03:17 UTC plus reusable/manual entry points. Direct nightly/manual E2E runs collect coverage; reusable Build/release calls do not. Local Mac is disabled and physical/Windows/remote routes remain paused.
+- [Swift E2E run action](../../.github/actions/swift-e2e-run/action.yml): toolchain/setup, managed CLI/Agent execution, raw artifacts and aggregation/report handoff.
+- [Build workflow](../../.github/workflows/build.yml): caller of the reusable workflow. This docs PR runs its normal automatic checks; no workflow dispatch is needed.
+- [E2E runner](../Scripts/E2ETest.sh) and [Make targets](../Makefile): local entry points. `make e2e-analyze` includes optional review/reporting integrations; prefer explicit aggregate/report commands when only local rendering is intended.
+
+The OS-matrix draft documents future Ubuntu 26.04, macOS 27 and Windows 11 targets; it has not activated them. The timing-experiment draft preserves an unrun same-VM comparison; its diagnostic workflow differs from the current reusable entry point.
+
+## CI selection example — inputs validated, not dispatched
+
+From any authenticated checkout, this selects the published E2E stack branch and two local CLI specs:
+
+```bash
+gh workflow run swift-e2e-tests.yml --repo wendylabsinc/WendyOS \
+  --ref kb.e2e.43 \
+  -f tests='prints CLI and system information,prints JSON info for automation' \
+  -f target_group=local -f quiet=true
+```
+
+The workflow declares `tests` as comma-separated SwiftPM filters, accepts `target_group=local`, and defines `quiet` to skip AI review, GitHub comments and Slack notifications. The run action validates and forwards the filters. The active local route runs on an isolated hosted Ubuntu runner with its managed Agent; direct manual E2E runs collect coverage even for this small selection. This example was checked against the workflow and action source and was not dispatched during the docs handover.
