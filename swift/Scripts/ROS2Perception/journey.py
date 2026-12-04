@@ -1,15 +1,11 @@
 """Host-side coordination for the private perception recording; the CLI owns both streams."""
 import base64
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
-import select
 import shutil
-import signal
 import stat
-import subprocess
 import sys
 import time
 import uuid
@@ -18,7 +14,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 from E2EROS2Fixture import CTR, pid_of, info, record_image, run, require, service_info
-from read_bag import exposure
 import loopback
 
 CLI = ["wendy", "--device", "127.0.0.1:50051", "device"]
@@ -152,52 +147,6 @@ class Recording:
         (tmp / "phase.new").write_text(str(phase))
         os.replace(tmp / "phase.new", tmp / "request-phase")
 
-    def view(self, camera, reopen):
-        tag = "reopen" if reopen else "view"
-        selector = ["--stable-id", camera["stable_id"]] if reopen else ["--id", str(camera["id"])]
-        pipeline = ["gst-launch-1.0", "-q", "fdsrc", "!", "tee", "name=t", "!", "queue", "!", "filesink",
-                    "location=" + str(self.art / (tag + ".h264")), "t.", "!", "queue", "!", "typefind",
-                    "!", "h264parse", "!", "openh264dec", "!", "videoconvert", "!",
-                    "video/x-raw,format=GRAY8,width=320,height=240", "!", "fdsink", "fd=1", "sync=false"]
-        if reopen:
-            self.set_phase(2)
-        with child(self.art, tag, [*CLI, "camera", "view", *selector, "--stdout", "--json"],
-                   stdout=subprocess.PIPE) as view, child(self.art, tag+"-decoder", pipeline,
-                   stdin=view.stdout, stdout=subprocess.PIPE) as decoder:
-            view.stdout.close()
-            frames = bytearray()
-            seen = []
-            for phase in ([2] if reopen else [0, 1]):
-                if phase == 1:
-                    self.set_phase(phase)
-                deadline = time.monotonic() + 45
-                while True:
-                    left = deadline - time.monotonic()
-                    require(left > 0 and select.select([decoder.stdout], [], [], left)[0], "camera phase timeout")
-                    block = os.read(decoder.stdout.fileno(), 320*240-len(frames))
-                    require(block, "camera stream ended unexpectedly")
-                    frames.extend(block)
-                    if len(frames) == 320*240:
-                        pair = exposure(frames)
-                        if pair[0] == phase:
-                            (self.art / f"phase-{phase}.gray").write_bytes(frames)
-                            seen.append(pair)
-                            frames.clear()
-                            break
-                        frames.clear()
-            # Closing the view is part of the workflow; drain decoder output so EOF can flush normally.
-            require(view.poll() is None, "viewer exited before cancellation")
-            view.send_signal(signal.SIGINT)
-            # Drain stdout until EOF so neither pipeline can block on a full pipe.
-            tail, _ = decoder.communicate(timeout=12)
-            rc = view.wait(timeout=3)
-            diag = (self.art / (tag + ".stderr")).read_bytes()
-            errors = [json.loads(line)["error"]["code"] for line in diag.splitlines()
-                      if line.startswith(b'{"error":')]
-            require((rc, errors) in ((0, []), (1, ["context_canceled"])), "viewer cancellation failed")
-            require(decoder.returncode == 0 and len(tail) % (320*240) == 0, "incomplete decoded stream")
-        return seen
-
     def restore(self):
         if not (self.art / "binding.json").exists():
             return
@@ -259,26 +208,6 @@ class Recording:
         self.observe("before-remove")
 
 
-@contextmanager
-def child(directory, name, args, **pipes):
-    save(directory / (name + "-argv.json"), args)
-    with (directory / (name + ".stderr")).open("xb") as err, (directory / (name + ".stdout")).open("xb") as out:
-        pipes.setdefault("stdout", out)
-        pipes.setdefault("stdin", subprocess.DEVNULL)
-        proc = subprocess.Popen(args, stderr=err, **pipes)
-        try:
-            yield proc
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=5)
-            save(directory / (name + "-exit.json"), proc.returncode)
-
-
 if __name__ == "__main__":
     app, step = sys.argv[1:]
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
@@ -287,9 +216,6 @@ if __name__ == "__main__":
         scenario.observe(step)
     elif step in ("phase-1", "phase-2"):
         scenario.set_phase(int(step[-1]))
-    elif step in ("view-camera", "reopen-camera"):
-        camera = json.loads((scenario.art / "camera.json").read_text())
-        print(json.dumps(scenario.view(camera, step == "reopen-camera")))
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,
          "verify": scenario.verify, "restore": scenario.restore,
