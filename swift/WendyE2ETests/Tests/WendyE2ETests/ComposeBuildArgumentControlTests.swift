@@ -126,7 +126,9 @@ struct ComposeBuildArgumentControlTests {
             "TASK PID STATUS\nfixture_greeter 12 RUNNING\nfixture_reporter 14 RUNNING\npeer_web 22 RUNNING"
         let roles = Set(Fixture.defaults.keys)
         #expect(
-            try Fixture.tasks(tasks, app: app, roles: roles) == ["greeter": 12, "reporter": 14]
+            try HTTPAppFixture.managedServicePIDs(tasks, app: app, roles: roles) == [
+                "greeter": 12, "reporter": 14,
+            ]
         )
         for table in [
             tasks.replacingOccurrences(of: "14", with: "12"),
@@ -137,7 +139,7 @@ struct ComposeBuildArgumentControlTests {
             tasks + "\nfixture_reporter 17 RUNNING",
         ] {
             #expect(throws: AppTerminalError.self) {
-                try Fixture.tasks(table, app: app, roles: roles)
+                try HTTPAppFixture.managedServicePIDs(table, app: app, roles: roles)
             }
         }
     }
