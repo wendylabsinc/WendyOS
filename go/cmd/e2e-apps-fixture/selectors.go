@@ -19,17 +19,7 @@ func selectionFixture(ctx context.Context, c grpc.ClientConnInterface, a *config
 	if o.operation == "selection-state-raw" {
 		return selectionEvidence(ctx, c, o)
 	}
-	if o.operation == "selection-state" {
-		ds, err := deployments(ctx, c, o)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := pages(func(token string) ([]*pb.AppDeviceState, string, error) {
-			r, e := pb.NewDeploymentServiceClient(c).ListAppDeviceStates(ctx, &pb.ListAppDeviceStatesRequest{OrganizationId: o.tenant, AppId: o.app, PageSize: 2, PageToken: token})
-			return r.GetRows(), r.GetNextPageToken(), e
-		})
-		return map[string]any{"deploymentCount": len(ds), "assignmentCount": len(rows)}, err
-	}
+
 	sites, err := pb.NewSiteServiceClient(c).ListSites(ctx, &pb.ListSitesRequest{OrganizationId: o.tenant})
 	if err != nil {
 		return nil, err
@@ -107,8 +97,7 @@ func selectionFixture(ctx context.Context, c grpc.ClientConnInterface, a *config
 }
 
 // Only nonsecret row identities and paging metadata cross this boundary. Swift
-// validates completeness/scope and derives acceptance counts; legacy callers of
-// selection-state retain their original projection above.
+// validates completeness/scope and derives acceptance counts.
 type selectionDeploymentRow struct {
 	ID             string `json:"id"`
 	OrganizationID string `json:"organizationId"`
