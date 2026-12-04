@@ -59,23 +59,31 @@ actor ApplicationRecordingFixture {
             (cd \(q(repository.path)) && CGO_ENABLED=0 go build -mod=readonly -o "$project/producer" \(q(files + "/producer/main.go")))
             cd "$project"
             printf '%s\\n' 'FROM scratch' 'COPY producer /producer' 'CMD ["/producer"]' > Dockerfile
-            python3 - \(q(repository.appendingPathComponent("Examples/WendyRecording/wendy.json").path)) \(app) <<'PY'
-            import json, pathlib, sys
-            example = json.loads(pathlib.Path(sys.argv[1]).read_text())
-            grant, = example["entitlements"]
-            assert grant["type"] == "episode-write"
-            samples = grant["streams"]["samples"]
-            pathlib.Path("wendy.json").write_text(json.dumps({"appId": sys.argv[2], "version": "1.0.0",
-                "entitlements": [{"type": "episode-write", "streams": {"samples": samples}}]}))
-            PY
             """)
+        let manifest = try Self.manifest(
+            from: Data(contentsOf: repository.appendingPathComponent("Examples/WendyRecording/wendy.json")),
+            app: app
+        )
+        try manifest.write(to: workspace(cli).appendingPathComponent("project/wendy.json"), options: .withoutOverwriting)
         try await cli.sh("\(command) run --prefix \(app)/project --builder docker --skip-cloud-registration --detach --no-restart --json </dev/null")
         let owned = try await inventory(cli).filter { $0.name == app }
         try #require(owned.count == 1 && owned[0].runningState == "RUNNING")
     }
 
+    static func manifest(from example: Data, app: String) throws -> Data {
+        guard let root = try JSONSerialization.jsonObject(with: example) as? [String: Any],
+              let grants = root["entitlements"] as? [[String: Any]], grants.count == 1,
+              grants[0]["type"] as? String == "episode-write",
+              let streams = grants[0]["streams"] as? [String: Any], let samples = streams["samples"] else {
+            throw RecordingVerificationError("Expected one episode-write entitlement with a samples stream")
+        }
+        return try JSONSerialization.data(withJSONObject: [
+            "appId": app, "version": "1.0.0",
+            "entitlements": [["type": "episode-write", "streams": ["samples": samples]]],
+        ])
+    }
+
     func send(_ cli: WendyE2ESession, phase: String, acknowledgements: [String]) async throws {
-        struct Receipt: Decodable { let app, id, envelope: String; let acks: [String] }
         let id = app + "-" + phase
         // Keep the exact envelopes separately from the CLI's export. A truncated
         // attach or missing remote exit frame cannot manufacture this receipt.
@@ -83,10 +91,9 @@ actor ApplicationRecordingFixture {
             "timeout --kill-after=2s 25s \(command) device attach \(app) -- /producer \(phase) \(id) </dev/null > \(app)/\(phase).json && cat \(app)/\(phase).json"
         ) { result in
             try result.requireSuccess()
-            return try JSONDecoder().decode(Receipt.self, from: Data(result.stdout.utf8))
+            return try JSONDecoder().decode(RecordingProducerReceipt.self, from: Data(result.stdout.utf8))
         }
-        try #require(receipt.app == app && receipt.id == id && receipt.acks == acknowledgements)
-        try #require(!(Data(base64Encoded: receipt.envelope)?.isEmpty ?? true))
+        try receipt.verify(app: app, id: id, states: acknowledgements)
     }
 
     private func workspace(_ cli: WendyE2ESession) throws -> URL {

@@ -65,8 +65,14 @@ func produce() error {
 		return err
 	}
 	defer conn.Close()
+	type observation struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+		Error string `json:"error"`
+	}
+	var observations []observation
 	var acks []string
-	send := func(packet []byte, want pb.Ack_State) error {
+	send := func(packet []byte) error {
 		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			return err
 		}
@@ -86,20 +92,15 @@ func produce() error {
 		if err := proto.Unmarshal(response[:n], &ack); err != nil {
 			return err
 		}
-		if ack.Id != record.Id || ack.State != want || (ack.Error != "") != (want == pb.Ack_REJECTED) {
-			return fmt.Errorf("unexpected ack for %s: %v", record.Id, &ack)
-		}
-		if want == pb.Ack_REJECTED && !strings.Contains(ack.Error, "ID already used with different content") {
-			return fmt.Errorf("expected conflicting ID rejection: %s", ack.Error)
-		}
+		observations = append(observations, observation{ID: ack.Id, State: ack.State.String(), Error: ack.Error})
 		acks = append(acks, ack.State.String())
 		return nil
 	}
-	if err := send(original, pb.Ack_COMMITTED); err != nil {
+	if err := send(original); err != nil {
 		return err
 	}
 	if os.Args[1] == "first" {
-		if err := send(original, pb.Ack_DUPLICATE); err != nil {
+		if err := send(original); err != nil {
 			return err
 		}
 		values.Values[0] = 99 // Still a valid typed batch. Only the retained ID conflicts.
@@ -107,9 +108,9 @@ func produce() error {
 		if err != nil {
 			return err
 		}
-		if err := send(changed, pb.Ack_REJECTED); err != nil {
+		if err := send(changed); err != nil {
 			return err
 		}
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"app": os.Getenv("WENDY_APP_ID"), "id": record.Id, "acks": acks, "envelope": original})
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"app": os.Getenv("WENDY_APP_ID"), "id": record.Id, "acks": acks, "observations": observations, "envelope": original})
 }
