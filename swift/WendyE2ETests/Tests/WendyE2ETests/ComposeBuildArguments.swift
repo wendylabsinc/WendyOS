@@ -55,8 +55,11 @@ enum ComposeBuildArguments {
                     "network_mode": "host", "environment": ["E2E_HTTP_PORT": String(port)],
                 ] as [String: Any]
         }
-        try JSONSerialization.data(withJSONObject: ["services": services], options: .sortedKeys)
-            .write(to: project.appendingPathComponent("compose.yml"), options: .withoutOverwriting)
+        try JSONSerialization.data(
+            withJSONObject: ["services": services],
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        .write(to: project.appendingPathComponent("compose.yml"), options: .withoutOverwriting)
         try JSONEncoder().encode(["appId": app, "version": "1.0.0"])
             .write(to: project.appendingPathComponent("wendy.json"), options: .withoutOverwriting)
     }
@@ -297,13 +300,35 @@ enum ComposeBuildArguments {
             ? base + ["--build-arg", "RELEASE=discard", "--build-arg", "RELEASE=" + override] : base
     }
 
+    enum Input: Equatable {
+        case directory(mode: Int)
+        case file(mode: Int, bytes: Data)
+    }
+
+    static func inputs(_ project: URL) throws -> [String: Input] {
+        let snapshot = try AuthoringDirectory.observe(project)
+        guard let files = snapshot["files"] as? [String: [String: Any]] else {
+            throw AppTerminalError("Missing Compose input tree")
+        }
+        return try files.mapValues { attrs in
+            guard let mode = attrs["mode"] as? Int else {
+                throw AppTerminalError("Missing Compose input mode")
+            }
+            if attrs["type"] as? String == "directory" { return .directory(mode: mode) }
+            guard attrs["type"] as? String == "file", let data = attrs["contents"] as? Data else {
+                throw AppTerminalError("Unexpected Compose project input")
+            }
+            return .file(mode: mode, bytes: data)
+        }
+    }
+
     static func requireUnchanged(
-        baseline: NSDictionary,
-        current: [String: Any],
+        baseline: [String: Input],
+        current: [String: Input],
         peer: Process,
         currentPeer: Process
     ) throws {
-        guard baseline.isEqual(current), peer == currentPeer else {
+        guard baseline == current, peer == currentPeer else {
             throw AppTerminalError(
                 "Compose build changed project inputs or the unrelated HTTP process"
             )
@@ -319,7 +344,7 @@ enum ComposeBuildArguments {
     ) async throws {
         let ports = ["greeter": app.port, "reporter": secondPort]
         try prepare(at: directory, app: app.app, ports: ports)
-        let inputs = try AuthoringDirectory.observe(directory) as NSDictionary
+        let baseline = try inputs(directory)
         let healthy = try await sentinel(cli, peer: peer)
         guard let home = cli.env["HOME"] else { throw AppTerminalError("Missing scenario HOME") }
         var first: [String: Service]?
@@ -346,8 +371,8 @@ enum ComposeBuildArguments {
             )
             let peerNow = try await sentinel(cli, peer: peer)
             try requireUnchanged(
-                baseline: inputs,
-                current: AuthoringDirectory.observe(directory),
+                baseline: baseline,
+                current: inputs(directory),
                 peer: healthy,
                 currentPeer: peerNow
             )

@@ -162,6 +162,11 @@ struct ComposeBuildArgumentControlTests {
                 try JSONSerialization.jsonObject(
                     with: Data(contentsOf: project.appendingPathComponent("compose.yml"))
                 ) as? [String: Any]
+            let yaml = try String(
+                contentsOf: project.appendingPathComponent("compose.yml"),
+                encoding: .utf8
+            )
+            #expect(!yaml.contains(#"\/"#))
             let services = try #require(compose?["services"] as? [String: [String: Any]])
             for (role, defaultValue) in Fixture.defaults {
                 let build = try #require(services[role]?["build"] as? [String: Any])
@@ -181,9 +186,9 @@ struct ComposeBuildArgumentControlTests {
                     "--build-arg", "RELEASE=discard", "--build-arg", "RELEASE=rc 2,a=b",
                 ]
             )
-            let baseline = try AuthoringDirectory.observe(project) as NSDictionary
+            let baseline = try Fixture.inputs(project)
             let peer = Fixture.Process(pid: 25, birth: 123, instance: UUID(), version: "1.0.0")
-            let current = try AuthoringDirectory.observe(project)
+            let current = try Fixture.inputs(project)
             try Fixture.requireUnchanged(
                 baseline: baseline,
                 current: current,
@@ -207,7 +212,7 @@ struct ComposeBuildArgumentControlTests {
             #expect(throws: AppTerminalError.self) {
                 try Fixture.requireUnchanged(
                     baseline: baseline,
-                    current: AuthoringDirectory.observe(project),
+                    current: Fixture.inputs(project),
                     peer: peer,
                     currentPeer: peer
                 )
