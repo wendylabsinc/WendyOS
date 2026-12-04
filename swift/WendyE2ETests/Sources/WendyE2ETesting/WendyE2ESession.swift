@@ -292,6 +292,15 @@ public actor WendyE2ESession {
         self.verbose = verbose
     }
 
+    // Apply the normal first-command directory setup before the observer edits
+    // a saved config. Otherwise that setup could delete the edited snapshot.
+    func prepareConnectionObservationWorkspace() async throws {
+        if !didRunCommand {
+            let result = try await run(executable: "/usr/bin/true", timeoutSeconds: 2)
+            try result.requireSuccess()
+        }
+    }
+
     // MARK: - Private
 
     private let resetDirectoriesOnFirstCommand: Bool

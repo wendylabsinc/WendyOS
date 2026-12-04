@@ -24,12 +24,21 @@
             count < arguments.count - 1
         else { throw SupervisionFailure() }
         let rest = arguments.dropFirst()
+        // Bare keys select values after the session bootstrap has expanded its
+        // environment (notably PATH). Explicit key=value entries still replace
+        // values literally. Capture both before clearing the inherited context.
+        let inherited = ProcessInfo.processInfo.environment
+        let entries = rest.prefix(count).map { entry -> (String, String) in
+            if let equal = entry.firstIndex(of: "=") {
+                return (String(entry[..<equal]), String(entry[entry.index(after: equal)...]))
+            }
+            return (entry, inherited[entry] ?? "")
+        }
         for key in ProcessInfo.processInfo.environment.keys {
             guard unsetenv(key) == 0 else { throw SupervisionFailure() }
         }
-        for entry in rest.prefix(count) {
-            guard let equal = entry.firstIndex(of: "="),
-                setenv(String(entry[..<equal]), String(entry[entry.index(after: equal)...]), 1) == 0
+        for (key, value) in entries {
+            guard !key.isEmpty, setenv(key, value, 1) == 0
             else { throw SupervisionFailure() }
         }
         let argv = Array(rest.dropFirst(count))

@@ -839,6 +839,24 @@ throws after cleanup. Under the stock suite watchdog, each supervisor also
 registers before spawning so it can drain its group on the outer suite deadline.
 SSH and Windows sessions are rejected before launch.
 
+For CLI validation that must avoid network contact, local macOS and Linux
+sessions can use `runObservingConnections(executable:arguments:savedDefault:)`.
+It replaces the `127.0.0.1:1` argument sentinel with an owned loopback listener,
+proves a real handshake before launch, and writes the existing
+`network-observation.json` counts after exit. With `savedDefault: true`, it
+requires identical unauthenticated config/snapshot files and seeds a second,
+independent listener into both before launch. The child receives only the CLI
+fixture environment, including the resolved PATH and GOCOVERDIR, closed stdin,
+and the owned runner's split output and ten-second deadline. Deadline failures
+retain partial output and are explicitly rejected by `LocalCLIAssertions`.
+Remote/Windows validation retains the on-session backend pending qualification.
+
+Persistent saved-context checks can instead keep a
+`WendyE2ETCPConnectionObserver`, seed its `endpoint` before starting Wendy, and
+call `drain()` between commands. `positiveControl` records the successful initial
+handshake; each drain counts only subsequent queued connections and closes those
+peers. Close the observer in `defer`; separate instances have independent queues.
+
 Use `WendyE2ESession.with` for cleanup-safe lifetimes:
 
 ```swift
