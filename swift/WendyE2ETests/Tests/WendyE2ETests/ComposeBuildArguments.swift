@@ -130,7 +130,7 @@ enum ComposeBuildArguments {
         return digest
     }
 
-    private static func output(_ cli: WendyE2ESession, _ argv: [String]) async throws -> String {
+    static func output(_ cli: WendyE2ESession, _ argv: [String]) async throws -> String {
         let result = try await cli.run(
             executable: "/usr/bin/env",
             arguments: argv,
@@ -141,9 +141,9 @@ enum ComposeBuildArguments {
         return result.stdout
     }
 
-    private static func process(
+    static func process(
         _ cli: WendyE2ESession,
-        app: HTTPAppFixture,
+        app: String,
         port: Int,
         pid: Int,
         version: String
@@ -151,7 +151,7 @@ enum ComposeBuildArguments {
         let birth = try HTTPAppFixture.taskStartTicks(pid)
         let response = try await HTTPAppFixture.managedServiceResponse(cli, port: port)
         try await HTTPAppFixture.requireServiceListener(cli, port: port, pid: pid)
-        guard response.app == app.app,
+        guard response.app == app,
             response.version == version,
             let uuid = UUID(uuidString: response.instance),
             uuid.uuidString != "00000000-0000-0000-0000-000000000000",
@@ -167,7 +167,13 @@ enum ComposeBuildArguments {
         let table = try await output(cli, ctr + ["tasks", "list"])
         let before = try HTTPAppFixture.managedServicePIDs(table, app: peer.app, roles: ["web"])
         let pid = before["web"]!
-        let result = try await process(cli, app: peer, port: peer.port, pid: pid, version: "1.0.0")
+        let result = try await process(
+            cli,
+            app: peer.app,
+            port: peer.port,
+            pid: pid,
+            version: "1.0.0"
+        )
         let current = try await output(cli, ctr + ["tasks", "list"])
         guard
             try HTTPAppFixture.managedServicePIDs(current, app: peer.app, roles: ["web"]) == before,
@@ -196,7 +202,7 @@ enum ComposeBuildArguments {
             let digest = try image(info: info, rows: rows, app: app.app, role: role)
             let serving = try await process(
                 cli,
-                app: app,
+                app: app.app,
                 port: ports[role]!,
                 pid: pid,
                 version: role + ":" + expected[role]!
