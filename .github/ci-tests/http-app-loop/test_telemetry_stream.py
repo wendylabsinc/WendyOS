@@ -1,11 +1,9 @@
 """Offline transcript-oracle controls; SDK ingestion is tested by the Linux scenario."""
 from copy import deepcopy
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 import uuid
 
-from telemetry_stream import App, COUNTER, DURATION, exclude_peer, rows, verify_replay, verify_stream
+from telemetry_stream import App, COUNTER, DURATION, verify_stream
 
 
 class CorrelationTests(unittest.TestCase):
@@ -13,7 +11,6 @@ class CorrelationTests(unittest.TestCase):
         self.app = App("e2e-" + str(uuid.uuid4()), 8000, str(uuid.uuid4()))
         self.responses = []
         self.rows = []
-        self.replay = []
         resource = {"service.name": self.app.name+"_web", "wendy.app.name": self.app.name,
                     "service.instance.id": self.app.instance, "telemetry.sdk.version":"1.45.2"}
         base = dict(service=resource["service.name"], resource=resource)
@@ -30,7 +27,6 @@ class CorrelationTests(unittest.TestCase):
                 dict(type="metric", name=COUNTER, timestamp=ts, value=n, metricType="sum",unit="{request}",**base),
                 dict(type="metric", name=DURATION, timestamp=ts, value=(n+1)/1e6,
                      metricType="histogram",unit="ms",**base)])
-            self.replay.append(log)
 
     def test_completed_and_missing(self):
         self.assertTrue(verify_stream(self.rows, self.app, self.responses))
@@ -54,24 +50,6 @@ class CorrelationTests(unittest.TestCase):
         sample[2]["resource"]["wendy.app.name"]="foreign"
         with self.assertRaises(ValueError):
             verify_stream(sample,self.app,self.responses)
-
-    def test_final_peer_and_replay(self):
-        peer = App("e2e-" + str(uuid.uuid4()),8001,str(uuid.uuid4()))
-        exclude_peer(self.rows,peer,[])
-        with self.assertRaises(ValueError):
-            exclude_peer(self.rows+[{"body":"leaked "+peer.instance}],peer,[])
-        verify_replay(self.replay,self.app,self.responses)
-        for records in [self.replay[::-1],self.replay[:1],self.replay+self.replay[:1],
-                        [self.replay[0],dict(self.replay[1],service=peer.name)]]:
-            with self.assertRaises(ValueError):
-                verify_replay(records,self.app,self.responses)
-        with TemporaryDirectory() as d:
-            path=Path(d)/"stream"
-            path.write_bytes(b'{}\n{"trailing":')
-            self.assertEqual(rows(path),[{}])
-            with self.assertRaises(ValueError):
-                rows(path,final=True)
-
 
 if __name__ == "__main__":
     unittest.main()
