@@ -117,14 +117,6 @@ struct `'Auth Modes isolated acceptance'` {
         )
     }
 
-    @Test
-    func `A09 ends an actual stream when the isolated fixture honors restart`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/agent/services",
-            ["TestAuthModesA09RemovedStream"]
-        )
-    }
-
     // Public CLI format/role/label journeys run in AuthModesLocalRoleTests;
     // retain raw first-owner admission, control rendering and parser unit evidence.
     @Test

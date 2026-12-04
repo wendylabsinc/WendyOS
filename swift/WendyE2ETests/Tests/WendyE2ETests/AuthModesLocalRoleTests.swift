@@ -1099,6 +1099,12 @@ struct AuthModesLocalRoleTests {
                         name: "stream-operator",
                         address: agent.address
                     )
+                    let historyViewer = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "stream-history-viewer",
+                        address: agent.address
+                    )
                     let identity = try Data(
                         contentsOf: URL(fileURLWithPath: operatorKey.identity.path)
                     )
@@ -1115,6 +1121,8 @@ struct AuthModesLocalRoleTests {
                         operatorKey: operatorKey,
                         evidence: .operatorAdded,
                         artifacts: artifacts,
+                        commandTimeoutSeconds: 5,
+                        historyViewer: historyViewer,
                         verifyTarget: { try await agent.requireRunning() },
                         afterRemoval: { try await agent.restartAfterMutation() }
                     )

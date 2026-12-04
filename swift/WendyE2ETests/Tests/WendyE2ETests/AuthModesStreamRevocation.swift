@@ -20,6 +20,25 @@ enum AuthModesStreamRevocation {
             }
         }
 
+        var endBoundSeconds: Int {
+            switch self {
+            case .operatorAdded: 5
+            case .app: 15
+            }
+        }
+        var ownerBoundSeconds: Int {
+            switch self {
+            case .operatorAdded: 5
+            case .app: 30
+            }
+        }
+        func reconnectBoundSeconds(commandTimeout: Int) -> Int {
+            switch self {
+            case .operatorAdded: 1
+            case .app: commandTimeout
+            }
+        }
+
         var jsonRemoval: Bool {
             switch self {
             case .operatorAdded: true
@@ -44,6 +63,8 @@ enum AuthModesStreamRevocation {
         let timedOut: Bool
         let elapsedAfterRemovalSeconds: Double
         let evidenceObserved, liveImmediatelyBeforeRemoval: Bool
+        let historyReplayToLiveObserved: Bool?
+        let streamEndBoundSeconds, reconnectBoundSeconds, ownerReadinessBoundSeconds: Int
         let diagnosticFlags: [String: Bool]
     }
 
@@ -53,21 +74,22 @@ enum AuthModesStreamRevocation {
         evidence: Evidence,
         artifacts: URL,
         commandTimeoutSeconds: Int = 20,
+        historyViewer: AuthModesComputer? = nil,
         verifyTarget: @Sendable () async throws -> Void = {},
         afterRemoval: @Sendable () async throws -> Void
     ) async throws {
         let cli = owner.cli
         try #require(cli.machine.isLocal && owner.address == operatorKey.address)
         let identity = try Data(contentsOf: URL(fileURLWithPath: operatorKey.identity.path))
-        let before = try await owner.keys()
+        let initialKeys = try await owner.keys()
         try #require(
-            before.contains {
+            initialKeys.contains {
                 $0.fingerprint == operatorKey.identity.fingerprint && $0.role == "operator"
             }
         )
         let binary =
             (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin") + "/wendy"
-        let ended = try await cli.withProcess(
+        let (ended, before) = try await cli.withProcess(
             executable: binary,
             arguments: ["--json=false", "--device", owner.address, "device", "logs"]
                 + evidence.arguments,
@@ -96,6 +118,53 @@ enum AuthModesStreamRevocation {
                 observed,
                 "The selected stream must deliver its owned evidence before removal"
             )
+            var historyReplayToLiveObserved: Bool?
+            if case .operatorAdded = evidence {
+                let viewer = try #require(historyViewer)
+                let added = try await owner.success([
+                    "device", "keys", "add", viewer.publicExport.path,
+                    "--role", "viewer", "--label", "stream history viewer",
+                ])
+                let trusted = try JSONDecoder().decode(
+                    AuthModesComputer.Key.self,
+                    from: added.stdoutBytes
+                )
+                try #require(trusted.fingerprint == viewer.identity.fingerprint)
+                try #require(trusted.role == "viewer")
+                // The CLI prints this separator only after an IsHistory frame
+                // and then a live log frame. A fresh ordinary key-add supplies
+                // that live event; no protocol client or handler substitute.
+                let historyDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+                while let next = try await stream.readStdout(deadline: historyDeadline) {
+                    bytes += next
+                    try AuthModesDirectCLI.requirePublic(Data(bytes), Data())
+                    let text = String(decoding: bytes, as: UTF8.self)
+                    if let separator = text.range(of: "── live ──────────────────────") {
+                        let history = String(text[..<separator.lowerBound])
+                        let live = String(text[separator.upperBound...])
+                        let historyMatches = evidence.matches(
+                            history,
+                            fingerprint: operatorKey.identity.fingerprint
+                        )
+                        let freshLiveEvent = live.split(whereSeparator: \.isNewline).contains {
+                            line in
+                            if line.contains(viewer.identity.fingerprint) {
+                                return line.contains("key added as viewer")
+                            }
+                            return false
+                        }
+                        if historyMatches, freshLiveEvent {
+                            historyReplayToLiveObserved = true
+                            break
+                        }
+                    }
+                }
+                try #require(
+                    historyReplayToLiveObserved == true,
+                    "Real history must precede the fresh live event"
+                )
+            }
+            let before = try await owner.keys()
             // The owned child may still be between fork and exec at launch.
             // Its first real CLI output must precede the identity snapshot.
             let birth = try processBirth(pid, executable: binary)
@@ -130,38 +199,69 @@ enum AuthModesStreamRevocation {
             try #require(removedExpectedKey, "Owner removal must identify the intended key")
             let acknowledged = ContinuousClock.now
             async let recovered: Void = afterRemoval()
-            let exit = try await stream.wait(deadline: acknowledged.advanced(by: .seconds(15)))
+            let exit = try await stream.wait(
+                deadline: acknowledged.advanced(by: .seconds(evidence.endBoundSeconds))
+            )
             let elapsed = acknowledged.duration(to: .now)
             try await recovered
             let stdout = Data(try await stream.stdoutSnapshot())
             let stderr = Data(try await stream.stderrSnapshot())
             try AuthModesDirectCLI.requirePublic(stdout, stderr)
             try #require(
-                !exit.timedOut && exit.signal == 0 && elapsed <= .seconds(15),
-                "Revoked stream must end within fifteen seconds without watchdog or test signal"
+                !exit.timedOut && exit.signal == 0 && elapsed <= .seconds(evidence.endBoundSeconds),
+                "Revoked stream must end within its short bound without watchdog or test signal"
             )
-            let noDeadlineError = !String(decoding: stdout + stderr, as: UTF8.self)
-                .contains("context deadline exceeded")
+            let combined = String(decoding: stdout + stderr, as: UTF8.self).lowercased()
+            let noDeadlineError: Bool
+            if combined.range(of: "context deadline exceeded") != nil {
+                noDeadlineError = false
+            } else {
+                noDeadlineError = combined.range(of: "deadlineexceeded") == nil
+            }
             #expect(noDeadlineError)
             let diagnostic = String(decoding: stderr, as: UTF8.self).lowercased()
+            let noPanic = diagnostic.range(of: "panic:") == nil
+            let noFatalError = diagnostic.range(of: "fatal error:") == nil
+            try #require(noPanic, "A CLI panic is not transport revocation")
+            try #require(noFatalError, "A fatal CLI error is not transport revocation")
+            if exit.code != 0 {
+                let recognizedTransportEnd = [
+                    "unavailable", "eof", "does not trust", "connection closed",
+                    "transport is closing",
+                ].contains { diagnostic.range(of: $0) != nil }
+                try #require(
+                    recognizedTransportEnd,
+                    "A nonzero stream exit must identify its transport end"
+                )
+            }
+            // A clean EOF maps to CLI exit0; it is still a non-deadline end of
+            // the former stream, rather than a requirement for an error exit.
             let parts = elapsed.components
-            return StreamEnd(
-                pid: pid,
-                exitCode: exit.code,
-                signal: exit.signal,
-                timedOut: exit.timedOut,
-                elapsedAfterRemovalSeconds: Double(parts.seconds) + Double(parts.attoseconds)
-                    / 1e18,
-                evidenceObserved: observed,
-                liveImmediatelyBeforeRemoval: true,
-                diagnosticFlags: [
-                    "EOF": diagnostic.contains("eof"),
-                    "unavailable": diagnostic.contains("unavailable"),
-                    "trustRefusal": diagnostic.contains("does not trust"),
-                    "connectionClosed": diagnostic.contains("connection closed")
-                        || diagnostic.contains("transport is closing"),
-                    "deadlineError": !noDeadlineError,
-                ]
+            return (
+                StreamEnd(
+                    pid: pid,
+                    exitCode: exit.code,
+                    signal: exit.signal,
+                    timedOut: exit.timedOut,
+                    elapsedAfterRemovalSeconds: Double(parts.seconds) + Double(parts.attoseconds)
+                        / 1e18,
+                    evidenceObserved: observed,
+                    liveImmediatelyBeforeRemoval: true,
+                    historyReplayToLiveObserved: historyReplayToLiveObserved,
+                    streamEndBoundSeconds: evidence.endBoundSeconds,
+                    reconnectBoundSeconds: evidence.reconnectBoundSeconds(
+                        commandTimeout: commandTimeoutSeconds
+                    ),
+                    ownerReadinessBoundSeconds: evidence.ownerBoundSeconds,
+                    diagnosticFlags: [
+                        "EOF": diagnostic.contains("eof"),
+                        "unavailable": diagnostic.contains("unavailable"),
+                        "trustRefusal": diagnostic.contains("does not trust"),
+                        "connectionClosed": diagnostic.contains("connection closed")
+                            || diagnostic.contains("transport is closing"),
+                        "deadlineError": !noDeadlineError,
+                    ]
+                ), before
             )
         }
         try JSONEncoder().encode(ended).write(
@@ -171,12 +271,18 @@ enum AuthModesStreamRevocation {
         print(
             "Auth operator stream ended: exit=\(ended.exitCode), signal=\(ended.signal), timedOut=\(ended.timedOut), secondsAfterRemoval=\(ended.elapsedAfterRemovalSeconds)"
         )
-        try await waitForOwner(owner, commandTimeoutSeconds: commandTimeoutSeconds)
+        try await waitForOwner(
+            owner,
+            commandTimeoutSeconds: commandTimeoutSeconds,
+            readinessSeconds: evidence.ownerBoundSeconds
+        )
         try await owner.access(shape: "closed", role: "owner", display: true)
         let refused = try await operatorKey.run(
             ["device", "access"],
-            timeoutSeconds: commandTimeoutSeconds
+            timeoutSeconds: evidence.reconnectBoundSeconds(commandTimeout: commandTimeoutSeconds)
         )
+        let reconnectExit = try #require(refused.result.status.exitCode)
+        try #require(reconnectExit != 0)
         let diagnostic = WendyE2EShellResult.readableErrorText(refused.stderr)
         let expectedRefusal =
             refused.result.status.isFailure
@@ -200,9 +306,10 @@ enum AuthModesStreamRevocation {
     /// listener's missing role, never an authorization denial or a mutation.
     private static func waitForOwner(
         _ owner: AuthModesComputer,
-        commandTimeoutSeconds: Int
+        commandTimeoutSeconds: Int,
+        readinessSeconds: Int
     ) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(readinessSeconds))
         while ContinuousClock.now < deadline {
             let result = try await owner.run(
                 ["device", "access"],

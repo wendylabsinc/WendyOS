@@ -242,8 +242,8 @@
     {
       "id": "A09",
       "implementedLocalAssertions": [
-        "actual inert log stream enters before removal",
-        "fixture restart ends stream; removed key cannot reconnect; owner reconnects"
+        "normal authenticated CLI history and fresh live event prove actual log-handler entry before removal",
+        "product-requested natural Agent restart ends the former stream without a deadline; removed key cannot reconnect and independent owner retains access"
       ],
       "implementedLiveAssertions": [
         "real owned-app log stream, bounded termination after key removal, new connection refusal, independent owner"
@@ -255,10 +255,6 @@
           "name": "A09 removing an operator ends its live stream and new access"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A09 ends an actual stream when the isolated fixture honors restart"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A09 normal owner removal ends the owned operator stream"
         },
@@ -268,9 +264,9 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "native shared device-log and app-filtered stream body observes real output then verifies the same live CLI PID/executable/birth immediately before normal owner removal; stream ends within fifteen seconds without test signal/watchdog, and fresh reconnect identifies/refuses the removed key while the independent owner and complete remaining inventory persist",
+        "native shared device-log and app-filtered stream body observes real output then verifies the same live CLI PID/executable/birth immediately before normal owner removal; device-log parity additionally observes the public history-to-live separator around an ordinary fresh viewer-add event, requires stream end within five seconds without signal/watchdog/DeadlineExceeded, one-second refused reconnect and five-second owner readiness; the app-filtered path retains its fifteen-second end bound and existing physical readiness bounds; remaining inventory and removed computer identity persist exactly",
         "actual AuthModesLiveFixture.revokeOperatorAppStream entry exercised against the production Agent and an owned running app in the existing opt-in private registry lifecycle case; exact HTTP instance, image marker/digest and app version persist across normal removal/restart, then owner stops/removes it; this is isolated guest proof, not a physical-board rerun",
-        "deploy-only registry selection never invokes stream/start behavior; lifecycle requires its existing explicit opt-in and private runtime prerequisites; the Go inert-handler caller remains separate"
+        "deploy-only registry selection never invokes stream/start behavior; lifecycle requires its existing explicit opt-in and private runtime prerequisites; the duplicate Go inert-handler transport file and its exact Swift selector are retired after complete public CLI/production Agent parity, including history, natural restart and short reconnect/owner bounds"
       ]
     },
     {

@@ -35,6 +35,8 @@
             let registeredNs: Int64
             var reapedNs: Int64?
             var exitStatus: Int32?
+            var terminationSignal: Int32?
+            var awaitedProductRestart = false
             let pid: Int32
             let launcherPID: Int32
             let binarySHA256: String
@@ -279,6 +281,8 @@
                 let exit = try await process.wait(deadline: .now.advanced(by: .seconds(15)))
                 records[records.count - 1].exit = exit.code
                 records[records.count - 1].exitStatus = exit.code
+                records[records.count - 1].terminationSignal = exit.signal
+                records[records.count - 1].awaitedProductRestart = awaitingRestart
                 records[records.count - 1].reapedNs = try Self.nowNanoseconds()
                 let stdout = Data(try await process.stdoutSnapshot())
                 let stderr = Data(try await process.stderrSnapshot())
