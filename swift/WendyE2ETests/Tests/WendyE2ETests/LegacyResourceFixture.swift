@@ -5,8 +5,9 @@ import WendyE2ETesting
 actor LegacyResourceFixture {
     private let name: String
     private let root: String
-    #if os(Linux)
-        private var managed: ManagedResourceProject?
+    #if os(macOS) || os(Linux)
+        private var local: LocalResourceProject?
+        private var acquired = false
     #endif
     private let script: String
     private let app = "e2e-res-" + UUID().uuidString.lowercased()
@@ -48,25 +49,32 @@ actor LegacyResourceFixture {
             let verify = try HTTPAppFixture.managedAgentVerification()
             try await verify(cli, agent)
             try await cli.sh(#"test ! -e "$WENDY_CONFIG_DIR/config.json""#)
-        } else {
-            _ = try await helper(cli, agent: agent, action: "target")
         }
-        let before = try await inventory(cli, agent: agent)
-        try #require(!before.contains { $0.name == app })
-        initialInventory = before.flatMap(\.identities).sorted()
-        #if os(Linux)
-            if managedHTTPAppTestsEnabled {
-                let project = try ManagedResourceProject(
+        #if os(macOS) || os(Linux)
+            if cli.machine.isLocal, cli.machine.os == .current {
+                local = try LocalResourceProject(
                     cli,
                     name: name,
                     app: app,
                     owner: owner,
                     selector: agent.machine.address,
-                    root: root
+                    root: root,
+                    managed: managedHTTPAppTestsEnabled
                 )
-                try project.claim(cli)
-                managed = project
-                try await project.prepare(cli)
+            } else {
+                _ = try await helper(cli, agent: agent, action: "target")
+            }
+        #else
+            _ = try await helper(cli, agent: agent, action: "target")
+        #endif
+        let before = try await inventory(cli, agent: agent)
+        try #require(!before.contains { $0.name == app })
+        initialInventory = before.flatMap(\.identities).sorted()
+        #if os(macOS) || os(Linux)
+            if let local {
+                try local.claim(cli)
+                acquired = true
+                try await local.prepare(cli)
                 return
             }
         #endif
@@ -76,9 +84,9 @@ actor LegacyResourceFixture {
     func runAttached(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws -> [String] {
         deploymentAttempted = true
         let run: WendyE2EShellResult
-        #if os(Linux)
-            if let managed {
-                run = try await managed.run(cli)
+        #if os(macOS) || os(Linux)
+            if let local {
+                run = try await local.run(cli)
             } else {
                 run = try await helper(cli, agent: agent, action: "run")
             }
@@ -142,9 +150,9 @@ actor LegacyResourceFixture {
         var failures: [String] = []
         do {
             if try await inventory(cli, agent: agent).contains(where: { $0.name == app }) {
-                #if os(Linux)
-                    if let managed {
-                        try await managed.remove(cli)
+                #if os(macOS) || os(Linux)
+                    if let local {
+                        try await local.remove(cli)
                     } else {
                         _ = try await helper(cli, agent: agent, action: "remove")
                     }
@@ -154,9 +162,9 @@ actor LegacyResourceFixture {
             }
         } catch { failures.append("Removing \(app): \(error)") }
         do {
-            #if os(Linux)
-                if let managed {
-                    try await managed.cleanUp(cli)
+            #if os(macOS) || os(Linux)
+                if let local {
+                    try await local.cleanUp(cli)
                 } else {
                     _ = try await helper(cli, agent: agent, action: "cleanup")
                 }
@@ -181,8 +189,8 @@ actor LegacyResourceFixture {
     }
 
     private func owned(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws -> Bool {
-        #if os(Linux)
-            if managedHTTPAppTestsEnabled { return try managed?.owned(cli) ?? false }
+        #if os(macOS) || os(Linux)
+            if let local { return try acquired && local.owned(cli) }
         #endif
         let result = try await helper(cli, agent: agent, action: "authorize")
         let answer = result.normalizedStdout.trimmingCharacters(in: .newlines)
@@ -191,9 +199,9 @@ actor LegacyResourceFixture {
     }
 
     private func release(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
-        #if os(Linux)
-            if let managed {
-                try managed.release(cli)
+        #if os(macOS) || os(Linux)
+            if let local {
+                try local.release(cli)
                 return
             }
         #endif
