@@ -110,30 +110,6 @@ struct AppsDeploymentSnapshot: Decodable, Sendable {
     }
 }
 
-struct AppsArtifact: Decodable, Sendable {
-    struct Manifest: Decodable, Sendable {
-        struct Blob: Decodable, Sendable {
-            let plaintextDigest: String
-            let ciphertextDigest: String
-            let plaintextSize: String
-            let ciphertextSize: String
-        }
-        let manifestDigest: String
-        let ociManifest: String
-        let aead: String
-        let blobs: [Blob]
-        let contentKeyId: String
-    }
-    struct Stored: Decodable, Sendable {
-        let appReleaseId: String
-        let appId: String
-        let complete: Bool
-        let blobCount: Int
-    }
-    let manifest: Manifest
-    let imageName: String
-    let computedDigest: String
-}
 struct AppsArtifactListing: Decodable, Sendable {
     let artifacts: [AppsArtifact.Stored]
 }
@@ -215,10 +191,11 @@ extension AppsDeploymentFixture {
         )
         let artifact = try await observe(
             cli,
-            "artifact",
+            AppsArtifact.operation,
             arguments: "--release \(release.id)",
             as: AppsArtifact.self
         )
+        try artifact.verifyReleaseDigest(release.digest)
         #expect(artifact.computedDigest == release.digest)
         #expect(artifact.manifest.manifestDigest == release.digest)
         #expect(artifact.manifest.aead == "AEAD_SUITE_AES_256_GCM_CHUNKED")
@@ -482,7 +459,7 @@ extension AppsDeploymentFixture {
     func requireArtifactUnavailable(_ cli: WendyE2ESession, releaseID: String) async throws {
         let result = try await command(
             cli,
-            observerCommand("artifact", arguments: "--release \(releaseID)")
+            observerCommand(AppsArtifact.operation, arguments: "--release \(releaseID)")
         )
         try #require(result.status.isFailure)
         let refusal = try JSONDecoder().decode(AppsRPCFailure.self, from: Data(result.stdout.utf8))

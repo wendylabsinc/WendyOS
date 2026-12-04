@@ -132,6 +132,13 @@ scope. Its eight controls also passed on macOS. No fixture skips occurred;
 macOS-only observers/preparation, Docker, Cloud and device cases were not selected.
 These are local fixture checks, not additional operator declarations or coverage.
 
+`AppsArtifactTests` has six self-contained local controls using a real compiled
+ARM64 image, tar layer, OCI graph and independent system checksums. An optional
+private receipt replay reads in place with private command recording. All seven
+passed, alongside 14 existing OCI/deadline checks; no authenticated GetArtifact
+call was run for this slice. Run with `--filter AppsArtifactTests`; normal Go,
+tar and system SHA-256 tools suffice, without Docker, Cloud or a device.
+
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |
 | `WendyAppPublishTests.swift`, inline project JSON | Ported to `AppsProjectFixture.swift` / `AppsFixtureFiles.swift`; real init/settings, invalid data and scoped-file controls passed |
@@ -141,6 +148,7 @@ These are local fixture checks, not additional operator declarations or coverage
 | `.github/ci-tests/apps-deployments-small/large-layout.py` | Retired; `AppsLargeLayoutFixture.swift` / `AppsLargeLayoutPreparation.swift` prepare padded single-layer images through the normal harness; real filesystem/overlay, incompressible bytes, independent hashes/sizes and refusal controls passed on macOS |
 | `.github/ci-tests/apps-deployments-small/observe-publish.py` | Retired; `AppsPublishNetworkFixture.swift` uses canonical owned processes, actual PID-scoped nettop rows and native timeline reads; real loopback bytes, command exits/EOF/timeout/cleanup and passive observer-failure controls passed on macOS; no Cloud regression rerun claimed |
 | `go/cmd/e2e-apps-fixture/main.go` | Remaining: Swift public Cloud/registry reads, pagination and cleanup with normal native auth |
+| `main.go::artifact`, current proof derivation | Current Swift consumers request `artifact-raw`; `AppsArtifact.swift` decodes the original manifest bytes once, derives SHA-256 with Crypto, checks the registry claim and separately observed release digest, and retains exact bytes/image naming. `AppsArtifactTests.swift` uses real ARM64/tar/OCI inputs and independent system hashes. Legacy `artifact` and its `computedDigest` remain for historical readers; compatibility computation is not retired or accepted as current proof. Authenticated GetArtifact remains Go |
 | `go/cmd/e2e-apps-fixture/auxiliary.go` | Remaining: Swift disposable-asset fixture with exact ownership and absence checks |
 | `go/cmd/e2e-apps-fixture/approved_devices.go` | Remaining: Swift signed-identity fixture; preserve declared target pins |
 | `go/cmd/e2e-apps-fixture/fleet.go` | Remaining: `AppsFleetFixture.swift` public clients, atomic leases and exact restoration |

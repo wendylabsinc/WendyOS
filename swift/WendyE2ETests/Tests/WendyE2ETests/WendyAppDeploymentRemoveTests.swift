@@ -158,7 +158,7 @@ struct `'wendy app deployment remove'` {
                 )
                 let controlArtifact = try await control.observe(
                     cli,
-                    "artifact",
+                    AppsArtifact.operation,
                     arguments: "--release \(controlRelease.id)",
                     as: AppsArtifact.self
                 )
@@ -173,7 +173,7 @@ struct `'wendy app deployment remove'` {
                 let owned = try await app.deployed(cli)
                 let artifact = try await app.observe(
                     cli,
-                    "artifact",
+                    AppsArtifact.operation,
                     arguments: "--release \(owned.id)",
                     as: AppsArtifact.self
                 )

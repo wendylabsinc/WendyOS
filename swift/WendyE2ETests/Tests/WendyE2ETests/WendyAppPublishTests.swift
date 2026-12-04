@@ -306,8 +306,9 @@ struct `'wendy app publish'` {
                 }
                 let layers: [Layer]
             }
-            let raw = try #require(Data(base64Encoded: artifact.manifest.ociManifest))
-            let image = try JSONDecoder().decode(ImageManifest.self, from: raw)
+            let image = try JSONDecoder().decode(
+                ImageManifest.self, from: artifact.ociManifestBytes
+            )
             try #require(
                 image.layers.count == 1,
                 "Bulk progress must represent one layer, not a series of short uploads"

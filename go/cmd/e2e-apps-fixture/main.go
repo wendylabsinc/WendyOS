@@ -175,12 +175,12 @@ func run(o options) (any, error) {
 			if err == nil {
 				out = wire(r)
 			}
-		case "artifact", "artifacts", "material":
+		case "artifact", "artifact-raw", "artifacts", "material":
 			var registry *grpc.ClientConn
 			registry, err = dialRegistry(auth)
 			if err == nil {
 				defer registry.Close()
-				if o.operation == "artifact" {
+				if o.operation == "artifact" || o.operation == "artifact-raw" {
 					out, err = artifact(ctx, registry, o)
 				} else if o.operation == "artifacts" {
 					out, err = artifacts(ctx, registry, o)
@@ -479,8 +479,14 @@ func artifact(ctx context.Context, c grpc.ClientConnInterface, o options) (any, 
 	if err != nil {
 		return nil, atFixtureStage("get_artifact", err)
 	}
-	sum := sha256.Sum256(r.GetManifest().GetOciManifest())
-	return map[string]any{"manifest": wire(r.Manifest), "computedDigest": "sha256:" + hex.EncodeToString(sum[:]), "imageName": services.ReleaseImageName(o.app, o.release)}, nil
+	value := map[string]any{"manifest": wire(r.Manifest), "imageName": services.ReleaseImageName(o.app, o.release)}
+	if o.operation == "artifact" {
+		// Historical run readers consume this projection. Current Swift specs
+		// request artifact-raw and derive their proof from the original bytes.
+		sum := sha256.Sum256(r.GetManifest().GetOciManifest())
+		value["computedDigest"] = "sha256:" + hex.EncodeToString(sum[:])
+	}
+	return value, nil
 }
 
 func artifacts(ctx context.Context, c grpc.ClientConnInterface, o options) (any, error) {

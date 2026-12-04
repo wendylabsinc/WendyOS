@@ -13,6 +13,29 @@ struct AppsOCIFixtureTests {
         let layerSize: Int64
     }
 
+    /// Share the actual ARM64 sample/tar/OCI control, including its independent
+    /// system checksum and scoped cleanup, with raw RPC evidence consumers.
+    static func withRealManifest(
+        _ cli: WendyE2ESession,
+        _ body: @Sendable (Data, String) async throws -> Void
+    ) async throws {
+        let layout = try await makeLayout(cli)
+        var primaryError: (any Error)?
+        do {
+            let image = try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
+            let bytes = try AppsFixtureFiles.withCacheRoot(cli) {
+                try $0.read(layout.root + "/blobs/sha256/" + image.digest.dropFirst(7))
+            }
+            try #require(image.digest == layout.digest)
+            try await body(bytes, layout.digest)
+        } catch { primaryError = error }
+        do { try await clean(cli, layout: layout) } catch {
+            Issue.record("Real OCI control cleanup failed")
+            primaryError = primaryError ?? error
+        }
+        if let primaryError { throw primaryError }
+    }
+
     /** Real ARM64 ELF and tar bytes form an OCI graph; system hashes independently supply expectations. */
     @Test
     func `verifies real ARM64 sample bytes through nested indexes and streaming layers`()

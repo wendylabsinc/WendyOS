@@ -144,10 +144,9 @@ struct `'wendy app promote'` {
                 // Publishing adds the app-definition config label, so its OCI
                 // manifest digest can differ. Compare the actual immutable
                 // layer descriptors, not an invented pre-publication digest.
-                let manifestData = try #require(Data(base64Encoded: artifact.manifest.ociManifest))
                 let publishedImage = try JSONDecoder().decode(
                     PromotionImage.self,
-                    from: manifestData
+                    from: artifact.ociManifestBytes
                 )
                 #expect(publishedImage.layers == cachedA.layers)
                 #expect(artifact.computedDigest == digest)
