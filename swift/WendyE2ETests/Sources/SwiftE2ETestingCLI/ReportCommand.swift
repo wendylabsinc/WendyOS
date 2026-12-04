@@ -351,8 +351,15 @@ private func loadRecords(in runURL: URL) throws -> [E2ETestIdentityKey: [Command
     var records: [E2ETestIdentityKey: [CommandRun]] = [:]
     for recordURL in recordURLs {
         let observationURL = recordURL.deletingLastPathComponent()
-        let metadata = try loadE2ETestMetadata(in: observationURL)
-        records[metadata.identityKey, default: []] +=
+        guard let identity = try loadRunObservationIdentity(in: observationURL),
+            let source = identity.sourceFilePath
+        else { continue }
+        let key = E2ETestIdentityKey(
+            sourceFilePath: source,
+            suiteName: identity.key.suite,
+            testName: identity.key.name
+        )
+        records[key, default: []] +=
             try parseRecord(
                 at: recordURL,
                 relativeTo: runURL

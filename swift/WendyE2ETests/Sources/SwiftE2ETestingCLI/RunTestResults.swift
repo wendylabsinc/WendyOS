@@ -37,6 +37,59 @@ struct RunTestAttempt {
     var result: E2ERunOverviewIssueAttempt
 }
 
+struct RunObservationIdentity {
+    var key: RunTestKey
+    var sourceFilePath: String?
+}
+
+/// Older recordings carry their explicit identity in the header instead of test.json.
+func loadRunObservationIdentity(in observation: URL) throws -> RunObservationIdentity? {
+    if FileManager.default.fileExists(
+        atPath: observation.appendingPathComponent(e2eTestMetadataFileName).path
+    ) {
+        let metadata = try loadE2ETestMetadata(in: observation)
+        return RunObservationIdentity(
+            key: RunTestKey(suite: metadata.suiteName, function: metadata.functionName),
+            sourceFilePath: metadata.sourceFilePath
+        )
+    }
+    let recording = observation.appendingPathComponent("recording.md")
+    guard FileManager.default.fileExists(atPath: recording.path) else { return nil }
+    let header =
+        try String(contentsOf: recording, encoding: .utf8)
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .components(separatedBy: "\n---").first ?? ""
+    func field(_ name: String) -> String? {
+        let prefix = "- \(name): `"
+        let values = header.components(separatedBy: .newlines).filter {
+            $0.hasPrefix("- \(name):")
+        }
+        guard values.count == 1, values[0].hasPrefix(prefix), values[0].hasSuffix("`") else {
+            return nil
+        }
+        return String(values[0].dropFirst(prefix.count).dropLast())
+    }
+    guard let suite = field("Suite"), !suite.isEmpty,
+        let function = field("Function"), !function.isEmpty,
+        let test = field("Test"), !test.isEmpty
+    else { return nil }
+    let key = RunTestKey(suite: suite, function: function)
+    guard key.name == test else { return nil }
+    let source = field("Source").flatMap { path -> String? in
+        let relative: String
+        if path.hasPrefix("Tests/") {
+            relative = path
+        } else if let range = path.range(of: "/Tests/", options: .backwards) {
+            relative = String(path[range.lowerBound...].dropFirst())
+        } else {
+            return nil
+        }
+        guard !relative.split(separator: "/").contains("..") else { return nil }
+        return relative
+    }
+    return RunObservationIdentity(key: key, sourceFilePath: source)
+}
+
 private struct AttemptLocation: Hashable {
     let target: String
     let attempt: String
@@ -48,15 +101,12 @@ private struct AttemptLocation: Hashable {
 }
 
 func runObservationDirectories(in runURL: URL) throws -> [URL] {
-    func children(of parent: URL) throws -> [URL] {
-        try directoryChildren(of: parent).filter { !isE2EReviewDirectoryName($0.lastPathComponent) }
-    }
-
     var observations: [URL] = []
-    for suite in try children(of: e2eObservationsRootURL(in: runURL)) {
-        for test in try children(of: suite) {
-            for target in try children(of: test) {
-                observations += try children(of: target)
+    for suite in try directoryChildren(of: e2eObservationsRootURL(in: runURL)) {
+        guard !isE2EReviewDirectoryName(suite.lastPathComponent) else { continue }
+        for test in try directoryChildren(of: suite) {
+            for target in try directoryChildren(of: test) {
+                observations += try directoryChildren(of: target)
             }
         }
     }
@@ -87,14 +137,10 @@ func loadRunTestAttempts(in runURL: URL) throws -> [RunTestKey: [RunTestAttempt]
         )
         var cases = try xunit.map { try readNativeCases(at: $0, artifacts: artifacts) } ?? [:]
         for observation in observations[location, default: []] {
-            let metadata =
-                FileManager.default.fileExists(
-                    atPath: observation.appendingPathComponent(e2eTestMetadataFileName).path
-                )
-                ? try loadE2ETestMetadata(in: observation) : nil
+            let identity = try loadRunObservationIdentity(in: observation)
             let testDirectory = observation.deletingLastPathComponent().deletingLastPathComponent()
             let key =
-                metadata.map { RunTestKey(suite: $0.suiteName, function: $0.functionName) }
+                identity?.key
                 ?? RunTestKey(
                     suite: testDirectory.deletingLastPathComponent().lastPathComponent,
                     name: testDirectory.lastPathComponent,
@@ -121,7 +167,7 @@ func loadRunTestAttempts(in runURL: URL) throws -> [RunTestKey: [RunTestAttempt]
             tests[key, default: []].append(
                 RunTestAttempt(
                     target: target,
-                    sourceFilePath: metadata?.sourceFilePath,
+                    sourceFilePath: identity?.sourceFilePath,
                     observationURL: observation,
                     result: result
                 )
