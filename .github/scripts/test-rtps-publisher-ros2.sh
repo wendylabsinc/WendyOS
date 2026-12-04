@@ -3,6 +3,8 @@
 # on both CycloneDDS and Fast DDS, to receive and decode the samples. Two tests
 # run the whole SensorLink path: a simulated board with only a temperature
 # channel, the agent's supervisor and bridge, and a ROS 2 node subscribed to it.
+# One test goes the other way: real nodes publish, and the agent's client has
+# to discover publishers that existed before it joined.
 #
 # Needs Docker and Go. The ROS 2 image is the pinned base the other ROS runtime
 # checks use, plus the CycloneDDS middleware. The tests run in three
@@ -34,7 +36,7 @@ esac
 
 (cd "$root/go" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go test -c -o "$work/rtps.test" ./internal/rtps)
 (cd "$root/go" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go test -c -o "$work/ros2sensor.test" ./internal/agent/ros2sensor)
-cp "$root/go/internal/rtps/testdata/ros2_interop_subscriber.py" "$work/"
+cp "$root/go/internal/rtps/testdata/ros2_interop_subscriber.py" "$root/go/internal/rtps/testdata/ros2_interop_publisher.py" "$work/"
 
 docker build --quiet --tag "$image" - <<EOF
 FROM $base
@@ -50,6 +52,7 @@ run_pass() {
   docker run --rm --cap-drop=ALL --security-opt=no-new-privileges --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,size=64m -e HOME=/tmp -e ROS_LOG_DIR=/tmp/ros-logs \
     -e WENDY_ROS2_INTEROP_SUBSCRIBER=/work/ros2_interop_subscriber.py \
+    -e WENDY_ROS2_INTEROP_PUBLISHER=/work/ros2_interop_publisher.py \
     -e WENDY_ROS2_INTEROP_VERBOSE -e PATTERN="$pattern" "$@" \
     -v "$work:/work:ro" "$image" /bin/bash -c \
     'source /opt/ros/humble/setup.bash
@@ -108,7 +111,7 @@ if [[ $# -gt 0 ]]; then
   exit 0
 fi
 
-shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodeReceivesAPairedTemperatureSensor'
+shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodePublishersAreDiscoveredByALateParticipant TestROS2NodeReceivesAPairedTemperatureSensor'
 loopback_only '^TestROS2Node' "$shared"
 wider_discovery '^TestROS2Node' "$shared"
 isolated_app '^TestIsolatedROS2App' 'TestIsolatedROS2AppReceivesAPairedTemperatureSensor'
