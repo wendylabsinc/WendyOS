@@ -30,7 +30,29 @@ import Subprocess
         /// Zero for a normal exit.
         public let signal: Int32
         public let timedOut: Bool
+        /// Natural-exit observation before supervisor intervention, excluding
+        /// the still-unreaped leader. Nil means indeterminate, intervened before
+        /// observing exit, or a legacy receipt; it never claims a clean exit.
+        public internal(set) var descendantCleanupRequired: Bool? = nil
         public var isSuccess: Bool { code == 0 && signal == 0 && !timedOut }
+
+        /// Opt-in assertion for foreground journeys; ordinary cleanup semantics
+        /// and isSuccess remain available to other callers.
+        public func requireCleanForegroundExit() throws {
+            guard isSuccess else {
+                throw WendyE2ELiveProcessError.uncleanForegroundExit(
+                    code: code,
+                    signal: signal,
+                    timedOut: timedOut
+                )
+            }
+            guard let descendantCleanupRequired else {
+                throw WendyE2ELiveProcessError.descendantObservationIndeterminate
+            }
+            guard !descendantCleanupRequired else {
+                throw WendyE2ELiveProcessError.descendantCleanupRequired
+            }
+        }
     }
 
     public struct WendyE2ETerminalAttributes: Sendable, Equatable {
@@ -42,6 +64,9 @@ import Subprocess
     }
 
     public enum WendyE2ELiveProcessError: Error, Sendable, Equatable {
+        case uncleanForegroundExit(code: Int32, signal: Int32, timedOut: Bool)
+        case descendantCleanupRequired
+        case descendantObservationIndeterminate
         case invalidConfiguration
         case deadlineExceeded(operation: String)
         case outputLimitExceeded(limit: Int)
@@ -209,6 +234,24 @@ import Subprocess
                     throw WendyE2ELiveProcessError.deadlineExceeded(operation: "signal")
                 }
                 try await pause()
+            }
+        }
+
+        /// Changes this PTY's actual geometry. The kernel delivers SIGWINCH to
+        /// its foreground process group; callers observe the resulting repaint.
+        public func resize(rows: UInt16, columns: UInt16) throws {
+            guard isPTY else { throw WendyE2ELiveProcessError.notPTY }
+            guard rows > 0, columns > 0 else {
+                throw WendyE2ELiveProcessError.invalidConfiguration
+            }
+            try pump()
+            try checkFailure()
+            guard exitReceipt == nil, let output else {
+                throw WendyE2ELiveProcessError.alreadyExited
+            }
+            let error = wendy_live_resize(output.fileDescriptor, rows, columns)
+            guard error == 0 else {
+                throw WendyE2ELiveProcessError.systemCall(operation: "resize", code: error)
             }
         }
 
@@ -491,7 +534,8 @@ import Subprocess
                         pid: receipt.pid,
                         code: receipt.code,
                         signal: receipt.signal,
-                        timedOut: receipt.timedOut
+                        timedOut: receipt.timedOut,
+                        descendantCleanupRequired: receipt.descendantCleanupRequired
                     )
                 } else {
                     failure = failure ?? .supervisorFailed(code: process.terminationStatus)
@@ -644,6 +688,7 @@ import Subprocess
                     : String(decoding: stderr, as: UTF8.self)
             )
             result.timedOut = receipt.timedOut
+            result.descendantCleanupRequired = receipt.descendantCleanupRequired
             do { try FileManager.default.removeItem(at: directory) } catch {
                 failure = failure ?? .systemCall(operation: "remove-control-directory", code: EIO)
             }

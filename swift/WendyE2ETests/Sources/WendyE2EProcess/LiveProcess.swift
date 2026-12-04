@@ -79,6 +79,7 @@
         var terminationDeadline: ContinuousClock.Instant?
         var timedOut = false
         var controlFailed = false
+        var intervenedBeforeExit = false
 
         // Any failure publishing startup must still drain and reap this exact group.
         do {
@@ -102,6 +103,9 @@
                 if terminationDeadline == nil,
                     timedOut || access(terminatePath, F_OK) == 0 || controlFailed
                 {
+                    // The shared monitor has not observed leader exit yet. Any
+                    // following exit is not evidence of pre-intervention behavior.
+                    intervenedBeforeExit = true
                     // The shared monitor still holds the leader unreaped here.
                     if kill(-pid, SIGTERM) != 0 && errno != ESRCH { controlFailed = true }
                     terminationDeadline = tickNow.advanced(
@@ -123,6 +127,7 @@
                             if signal.number <= 0 || signal.number >= NSIG {
                                 error = EINVAL
                             } else {
+                                intervenedBeforeExit = true
                                 error = kill(pid, signal.number) == 0 ? 0 : errno
                             }
                             try JSONEncoder().encode(
@@ -146,7 +151,9 @@
                 pid: receipt.pid,
                 code: receipt.code,
                 signal: receipt.signal,
-                timedOut: timedOut || receipt.timedOut
+                timedOut: timedOut || receipt.timedOut,
+                descendantCleanupRequired: intervenedBeforeExit
+                    ? nil : receipt.descendantCleanupRequired
             )
         ).write(to: directory.appendingPathComponent("exit"), options: .atomic)
     }

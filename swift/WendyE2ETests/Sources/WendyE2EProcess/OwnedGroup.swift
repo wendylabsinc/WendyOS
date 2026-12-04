@@ -32,10 +32,12 @@ import Foundation
         let supervisorParent = getppid()
         var timedOut = false
         var observationFailed = false
+        var observedLeaderExit = false
         while true {
             let exited = wendy_leader_exited(pid)
             if exited != 0 {
                 observationFailed = exited < 0
+                observedLeaderExit = exited == 1
                 break
             }
             tick()
@@ -50,6 +52,11 @@ import Foundation
             }
             usleep(10_000)
         }
+
+        // Take the fact before killing/reaping anything, with the direct leader
+        // still pinned. Failure to observe does not weaken existing cleanup.
+        let descendants = observedLeaderExit ? wendy_group_descendants(pid) : -1
+        let descendantCleanupRequired: Bool? = descendants < 0 ? nil : descendants > 0
 
         // Even a normally exited leader can leave descendants holding output pipes.
         // Signal only while its unreaped PID still reserves the process group ID.
@@ -88,7 +95,8 @@ import Foundation
             pid: pid,
             code: wendy_exit_code(status),
             signal: wendy_exit_signal(status),
-            timedOut: timedOut
+            timedOut: timedOut,
+            descendantCleanupRequired: descendantCleanupRequired
         )
     }
 #endif

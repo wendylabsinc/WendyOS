@@ -26,6 +26,12 @@ int wendy_live_openpty(int *master, int *slave, unsigned short rows, unsigned sh
     return 0;
 }
 
+int wendy_live_resize(int master, unsigned short rows, unsigned short columns) {
+    if (!rows || !columns) return EINVAL;
+    struct winsize size = { .ws_row = rows, .ws_col = columns };
+    return ioctl(master, TIOCSWINSZ, &size) < 0 ? errno : 0;
+}
+
 int wendy_live_spawn(char *const argv[], int controlling_tty, pid_t *pid) {
     if (!controlling_tty) {
         posix_spawnattr_t attr;

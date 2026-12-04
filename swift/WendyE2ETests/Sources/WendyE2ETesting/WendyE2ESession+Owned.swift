@@ -83,6 +83,7 @@ extension WendyE2ESession {
                 stderr: stderr
             )
             result.timedOut = receipt.timedOut
+            result.descendantCleanupRequired = receipt.descendantCleanupRequired
             self.recordOwned(
                 result,
                 prefix: call.prefix,
