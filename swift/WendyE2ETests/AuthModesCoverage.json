@@ -818,19 +818,18 @@
           "name": "A29 enrollment takes precedence over an unusable dormant local store"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "A29 recovers the same owners from its own backup after offline truncation"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A29 passive saved state retains protective Closed startup and recovers its own backup"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "native Swift passive truncated/group-writable/incompatible-role saved state is written only while the owned production Agent is stopped; ordinary CLI app read refusal plus privately inspected startup diagnostics and the same authenticated live PID establish protective Closed with no keys; exact saved bytes/mode remain; restoring its own valid 0600 backup recovers identical human/JSON owner/operator roles and full inventory bytes; no live permission mutation or successful reopening is run, and the broader Python caller remains unretired",
-        "historical retained Python journey: offline accidental truncation of this fixture own store keeps the production Agent Closed with no trusted key; normal CLI read is refused and file is preserved; restoring its own valid 0600 backup recovers identical owner/operator metadata and permits owner Open restoration; group-writable and incompatible saved-role fixtures also retain exact bytes/mode and the same protective live PID before restoring the valid owner backup",
-        "historical retained Python journey: private config directory temporarily read-only: owner keyless/reopen persistence errors retain exact disk inventory and Closed GetAccess on the same PID; permissions restored in finally, normal keyless/reopen retries succeed"
-      ]
+        "native Swift truncated/group-writable/incompatible-role saved state is written only while the owned production Agent is stopped; ordinary CLI app refusal, private startup diagnostics and authenticated PID identity prove protective Closed with no keys; exact input bytes/mode remain; its own valid 0600 backup restores identical owner/operator human/JSON roles and full inventory bytes",
+        "native ordinary owner keyless writes to the private read-only config directory refuse in human and JSON formats with writing trusted keys/permission denied diagnostics; disk bytes, full inventory, Closed owner/operator access and actual PID/birth identity remain unchanged; permissions restore in defer; keyless on survives product-requested restart and independent cold start, off survives its product restart, with original exact trusted bytes, 0600 mode and inventory recovered; all processes/private state are disposed"
+      ],
+      "historicalSupersededAssertions": [
+        "Python reopening/removal-error branches and successful in-place Open ending are preserved only in historical source/evidence, not executed or credited by this Closed-only port. Wipe requires separate evidence."
+      ],
+      "retainedGoEvidence": "Both A29 Go selectors remain unchanged and unrun in this slice: TestOpenUnusableFileFailsClosed has distinct missing-owner/unsupported-shape/empty-inventory/keyless-off/already-closed/refused-open assertions; TestAuthModesA29EnrolledPrecedence is separate from local recovery."
     },
     {
       "id": "A30",

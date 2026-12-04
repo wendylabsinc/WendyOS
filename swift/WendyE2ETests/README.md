@@ -1053,7 +1053,12 @@ three deferred assisted USB cases; no image, disk or successful reopen is used.
 A29 uses only its own private store and valid backup: truncation occurs while the
 Agent is stopped. Truncated, group-writable and incompatible saved-role fixtures
 retain their exact bytes/modes while the same live PID refuses them protectively.
-The valid backup restores the original roles and owner Open transition.
+The valid backup restores identical Closed owner/operator roles and inventory.
+A temporarily read-only private config directory must reject owner keyless writes
+without changing the stored bytes, inventory or live PID. Permissions are always
+restored; successful keyless on/off persists through new Agent processes and a
+separate cold start. The private Closed state is disposed. Reuse requires a wipe;
+this case does not reopen the device or establish wipe/enrollment evidence.
 
 WDY-4446's explicit desktop-alias early-refusal assertion runs by default. Only
 the exact alias-not-found route after an otherwise successful manifest lookup is
@@ -1150,8 +1155,6 @@ only after identical bytes/hash, preserving its owner. The ordinary UID must
 read/hash imported files before the runner’s unmodified aggregate/archive. An
 invocation that exits without counters retains its matched readable receipt and
 fails. Identity files never participate in this handoff.
-A29 also checks specific persistence errors in its own read-only config directory,
-restores permissions in `finally`, and verifies normal keyless/reopen retries.
 
 [AuthModesCoverage.json](AuthModesCoverage.json) maps all 31 approved scenarios to
 implemented assertions and explicitly unfinished/external sub-assertions. It is

@@ -232,88 +232,6 @@ def access(computer, shape, role="", keyless=False, display=False, first_contact
 
 
 
-def protective_closed_start(agent, computer):
-    pid = agent.pid
-    computer.call("device", "apps", "list", refused="does not trust this computer's key")
-    log = (agent.root / f"agent-{len(agent.records) + 1}.stderr.log").read_text()
-    require(agent.process.poll() is None and agent.pid == pid
-            and "device access file is unusable" in log and "Closed with no trusted key" in log,
-            "unusable saved state did not retain the same live protective Closed PID")
-    print(json.dumps({"protectiveClosedPID":pid,"sameLivePID":True}), flush=True)
-    return log
-
-
-def recover_store_journey(root, agent, cli_binary):
-    """A29: offline accidental truncation, then restore this fixture's own backup."""
-    owner = Computer(root, "recovery-owner", cli_binary, agent.address)
-    operator = Computer(root, "recovery-operator", cli_binary, agent.address)
-    try:
-        agent.start()
-        owner.call("device", "access", "close", "--yes")
-        agent.restart()
-        owner.call("device", "keys", "add", str(operator.public), "--role", "operator", "--label", operator.name)
-        state = agent.config / "trusted-keys.json"
-        before = state.read_bytes()
-        inventory = owner.call("device", "keys", "list")
-        backup = root / "trusted-keys.backup.json"
-        backup.write_bytes(before)
-        backup.chmod(0o600)
-        agent.reap()
-        incompatible = json.loads(before)
-        incompatible["keys"][1]["role"] = "retired-role"
-        for label, data, mode, diagnostic in (
-            ("truncated", before[:len(before) // 2], 0o600, "parsing trusted keys"),
-            ("group writable", before, 0o660, "writable by group or others"),
-            ("incompatible saved role", json.dumps(incompatible).encode(), 0o600, "unknown role"),
-        ):
-            state.write_bytes(data)  # passive saved state while the Agent is stopped
-            state.chmod(mode)
-            agent.start()
-            log = protective_closed_start(agent, owner)
-            require(diagnostic in log and state.read_bytes() == data
-                    and state.stat().st_mode & 0o777 == mode, "saved-state refusal changed its retained input")
-            print(json.dumps({"savedStateCase":label,"retainedBytesSHA256":hashlib.sha256(data).hexdigest(),
-                              "retainedMode":oct(mode)}), flush=True)
-            agent.reap()
-        state.write_bytes(backup.read_bytes())
-        state.chmod(0o600)
-        agent.start()
-        access(owner, "closed", "owner", display=True)
-        access(operator, "closed", "operator", display=True)
-        require(state.read_bytes() == before and owner.call("device", "keys", "list") == inventory,
-                "valid backup did not recover the same identities and metadata")
-        permissions = agent.config.stat().st_mode & 0o777
-        pid = agent.pid
-        try:
-            agent.config.chmod(0o500)
-            for command, diagnostic in (
-                (("access", "keyless", "on"), "writing trusted keys:"),
-                (("access", "open", "--yes"), "removing " + str(state) + ":"),
-            ):
-                refused = owner.call("device", *command, refused=diagnostic)
-                require("permission denied" in refused and state.read_bytes() == before
-                        and owner.call("device", "keys", "list") == inventory,
-                        "persistence refusal changed owners or lost its precise storage error")
-                access(owner, "closed", "owner")
-                require(agent.process.poll() is None and agent.pid == pid,
-                        "failed persistence restarted the live Closed Agent")
-        finally:
-            agent.config.chmod(permissions)
-        owner.call("device", "access", "keyless", "on")
-        agent.restart()
-        access(owner, "closed", "owner", keyless=True)
-        owner.call("device", "access", "keyless", "off")
-        agent.restart()
-        access(owner, "closed", "owner")
-        owner.call("device", "access", "open", "--yes")
-        agent.restart()
-        access(owner, "open", display=True)
-        require(not state.exists(), "recovered owner could not restore Open")
-        print("A29 restored its own valid backup after unusable saved states; no identity was replaced", flush=True)
-    finally:
-        agent.reap()
-
-
 def namespace_fixture(path):
     fixture = json.loads(path.read_text())
     require(fixture.get("disposable") is True, "private namespace fixture must be explicitly disposable")
@@ -468,12 +386,11 @@ if __name__ == "__main__":
     parser.add_argument("--agent", type=Path)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--recover-store", action="store_true")
     parser.add_argument("--namespace-fixture", type=Path)
     parser.add_argument("--offline-enrolled", action="store_true")
     args = parser.parse_args()
-    if not (args.offline_enrolled or args.namespace_fixture or args.recover_store):
-        parser.error("select an explicit remaining journey; the default ownership journey is native Swift")
+    if not (args.offline_enrolled or args.namespace_fixture):
+        parser.error("select --offline-enrolled with its namespace fixture; local journeys are native Swift")
     if args.namespace_fixture and not args.offline_enrolled:
         parser.error("private Closed LAN discovery is native Swift; namespace fixture remains for offline Enrolled")
     receipt_root = args.artifacts.resolve()
@@ -507,8 +424,6 @@ if __name__ == "__main__":
                 if args.offline_enrolled:
                     require(namespace is not None, "offline Enrolled setup requires its private LAN fixture")
                     offline_enrolled_journey(Path(directory), fixture, args.cli.resolve(), namespace)
-                elif args.recover_store:
-                    recover_store_journey(Path(directory), fixture, args.cli.resolve())
             finally:
                 for created in agents:
                     if created.process is not None:

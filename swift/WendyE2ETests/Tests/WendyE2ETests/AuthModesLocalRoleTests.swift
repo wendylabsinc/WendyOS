@@ -1039,6 +1039,7 @@ struct AuthModesLocalRoleTests {
                         ("group writable", before, 0o660, "writable by group or others"),
                         ("incompatible saved role", incompatibleBytes, 0o600, "unknown role"),
                     ]
+                    var savedStateReceipts: [[String: Any]] = []
                     for (name, data, mode, diagnostic) in inputs {
                         try data.write(to: state)
                         try FileManager.default.setAttributes(
@@ -1062,6 +1063,12 @@ struct AuthModesLocalRoleTests {
                                 .posixPermissions
                             ] as? NSNumber
                         try #require(actualMode?.intValue == mode)
+                        let protectivePID = try await agent.actualPID()
+                        savedStateReceipts.append([
+                            "name": name, "PID": protectivePID, "mode": mode,
+                            "retainedByteCount": data.count, "exactBytesRetained": retained,
+                            "diagnostic": diagnostic,
+                        ])
                         print(
                             "A29 passive saved-state case: " + name
                                 + ", retained input and live protective Closed PID verified"
@@ -1082,6 +1089,146 @@ struct AuthModesLocalRoleTests {
                     let inventoryRestored = recoveredInventory.stdoutBytes == inventory.stdoutBytes
                     try #require(inventoryRestored)
                     print("A29 own valid backup restored identical owners and metadata")
+                    let configAttributes = try FileManager.default.attributesOfItem(
+                        atPath: agent.config.path
+                    )
+                    try #require(configAttributes[.type] as? FileAttributeType == .typeDirectory)
+                    let permissions = try #require(
+                        (configAttributes[.posixPermissions] as? NSNumber)?.intValue
+                    )
+                    let beforePID = try await agent.actualPID()
+                    var refusals: [[String: Any]] = []
+                    do {
+                        try FileManager.default.setAttributes(
+                            [.posixPermissions: 0o500],
+                            ofItemAtPath: agent.config.path
+                        )
+                        defer {
+                            do {
+                                try FileManager.default.setAttributes(
+                                    [.posixPermissions: permissions],
+                                    ofItemAtPath: agent.config.path
+                                )
+                            } catch {
+                                Issue.record(error, "A29 config permissions could not be restored")
+                            }
+                        }
+                        for json in [false, true] {
+                            let refused = try await owner.run(
+                                ["device", "access", "keyless", "on"],
+                                json: json
+                            )
+                            let exit = try #require(refused.result.status.exitCode)
+                            try #require(exit != 0 && refused.stdoutBytes.isEmpty)
+                            if json { _ = try AuthModesJSON.object(refused.stderr) }
+                            let diagnostic = WendyE2EShellResult.readableErrorText(refused.stderr)
+                            let expectedStorageError =
+                                diagnostic.contains("writing trusted keys:")
+                                && diagnostic.contains("permission denied")
+                            try #require(
+                                expectedStorageError,
+                                "Owner keyless change must report its actual persistence refusal"
+                            )
+                            let retainedBytes = try Data(contentsOf: state) == before
+                            try #require(retainedBytes)
+                            let currentInventory = try await owner.success([
+                                "device", "keys", "list",
+                            ])
+                            let sameInventory =
+                                currentInventory.stdoutBytes == inventory.stdoutBytes
+                            try #require(sameInventory)
+                            try await owner.access(shape: "closed", role: "owner")
+                            try await operatorKey.access(shape: "closed", role: "operator")
+                            let livePID = try await agent.actualPID()
+                            try #require(livePID == beforePID)
+                            refusals.append([
+                                "format": json ? "JSON" : "human", "exit": exit,
+                                "diagnostic": diagnostic, "PID": livePID,
+                                "sameLivePID": true, "exactStateRetained": retainedBytes,
+                                "exactInventoryRetained": sameInventory,
+                            ])
+                        }
+                    }
+                    let restoredMode =
+                        try FileManager.default.attributesOfItem(atPath: agent.config.path)[
+                            .posixPermissions
+                        ] as? NSNumber
+                    try #require(restoredMode?.intValue == permissions)
+                    _ = try await owner.success(["device", "access", "keyless", "on"])
+                    try await agent.restartAfterMutation()
+                    let onPID = try await agent.actualPID()
+                    try #require(onPID != beforePID)
+                    try await owner.access(
+                        shape: "closed",
+                        role: "owner",
+                        keyless: true,
+                        display: true
+                    )
+                    try await operatorKey.access(
+                        shape: "closed",
+                        role: "operator",
+                        keyless: true,
+                        display: true
+                    )
+                    let onBytes = try Data(contentsOf: state)
+                    struct SavedAccess: Decodable {
+                        let shape: String
+                        let keyless_apps: Bool
+                    }
+                    let onState = try JSONDecoder().decode(SavedAccess.self, from: onBytes)
+                    try #require(onState.shape == "closed" && onState.keyless_apps)
+                    let onInventory = try await owner.success(["device", "keys", "list"])
+                    let onKeysUnchanged = onInventory.stdoutBytes == inventory.stdoutBytes
+                    try #require(onKeysUnchanged)
+                    // Independently cold-start the enabled state, beyond the
+                    // normal product-requested restart after the owner mutation.
+                    try await agent.finish()
+                    try await agent.start()
+                    let coldOnPID = try await agent.actualPID()
+                    try #require(coldOnPID != onPID)
+                    try await owner.access(shape: "closed", role: "owner", keyless: true)
+                    try await operatorKey.access(shape: "closed", role: "operator", keyless: true)
+                    let coldOnBytes = try Data(contentsOf: state) == onBytes
+                    try #require(coldOnBytes)
+                    _ = try await owner.success(["device", "access", "keyless", "off"])
+                    try await agent.restartAfterMutation()
+                    let offPID = try await agent.actualPID()
+                    try #require(offPID != coldOnPID)
+                    try await owner.access(shape: "closed", role: "owner", display: true)
+                    try await operatorKey.access(shape: "closed", role: "operator", display: true)
+                    let offBytes = try Data(contentsOf: state)
+                    let offState = try JSONDecoder().decode(SavedAccess.self, from: offBytes)
+                    try #require(offState.shape == "closed" && !offState.keyless_apps)
+                    let originalStateRecovered = offBytes == before
+                    try #require(originalStateRecovered)
+                    let offInventory = try await owner.success(["device", "keys", "list"])
+                    let offKeysUnchanged = offInventory.stdoutBytes == inventory.stdoutBytes
+                    try #require(offKeysUnchanged)
+                    let finalFileMode =
+                        try FileManager.default.attributesOfItem(atPath: state.path)[
+                            .posixPermissions
+                        ] as? NSNumber
+                    try #require(finalFileMode?.intValue == 0o600)
+                    try JSONSerialization.data(
+                        withJSONObject: [
+                            "savedStateCases": savedStateReceipts, "writeRefusals": refusals,
+                            "configModeRestored": permissions, "refusalPID": beforePID,
+                            "keylessOnPID": onPID, "coldKeylessOnPID": coldOnPID,
+                            "keylessOffPID": offPID,
+                            "onStatePersistedExactly": coldOnBytes,
+                            "originalStateRecoveredWithKeylessOff": originalStateRecovered,
+                            "finalInventoryUnchanged": offKeysUnchanged, "trustedFileMode": 0o600,
+                            "ownerFingerprint": owner.identity.fingerprint,
+                            "operatorFingerprint": operatorKey.identity.fingerprint,
+                            "scope":
+                                "Closed-only recovery; no successful reopening, wipe, enrollment or USB proof",
+                        ],
+                        options: [.sortedKeys]
+                    ).write(to: artifacts.appendingPathComponent("auth-modes-a29-recovery.json"))
+                    print(
+                        "A29 owner storage refusal kept the same Closed PID; restored permissions and cold keyless on/off retained exact owners and metadata"
+                    )
+
                 }
             }
         #endif

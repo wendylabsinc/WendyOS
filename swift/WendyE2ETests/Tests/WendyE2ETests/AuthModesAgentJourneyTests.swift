@@ -485,23 +485,6 @@ struct `'Auth Modes production Agent journey'` {
         #endif
     }
 
-    @Test(
-        .enabled(
-            if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"]
-                == "true"
-        )
-    )
-    func `A29 recovers the same owners from its own backup after offline truncation`() async throws
-    {
-        try await runJourney(
-            arguments: ["--recover-store"],
-            expected: "A29 restored its own valid backup",
-            filePath: #filePath,
-            function: #function,
-            line: #line
-        )
-    }
-
     /// A30 config-partition consumption and persistence on a disposable Linux guest.
     /// This does not install an image or exercise any assisted USB first-boot route.
     @Test(
