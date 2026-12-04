@@ -118,11 +118,6 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A06 gives each trusted key its role and refuses nonowner key management`() async throws {
-        try await AuthModesFixture.isolated("./internal/cli/commands", ["TestAuthModesA06Roles"])
-    }
-
-    @Test
     func `A09 ends an actual stream when the isolated fixture honors restart`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/agent/services",

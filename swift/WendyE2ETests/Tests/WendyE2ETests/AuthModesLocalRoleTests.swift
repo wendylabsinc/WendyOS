@@ -129,12 +129,105 @@ struct AuthModesLocalRoleTests {
                     let onlyOwnerUnchanged = try Data(contentsOf: state) == onlyOwner
                     #expect(onlyOwnerUnchanged)
 
+                    let labelBytes = Array(
+                        (ProcessInfo.processInfo.hostName + "/" + NSUserName()).utf8.prefix(128)
+                    )
+                    var label = labelBytes
+                    while String(validating: label, as: UTF8.self) == nil { label.removeLast() }
+                    let expectedKeys: [String: (role: String, label: String, addedBy: String)] = [
+                        owner.identity.fingerprint: (
+                            "owner", String(decoding: label, as: UTF8.self), ""
+                        ),
+                        viewer.identity.fingerprint: (
+                            "viewer", "viewer fixture", owner.identity.fingerprint
+                        ),
+                        operatorKey.identity.fingerprint: (
+                            "operator", "operator fixture", owner.identity.fingerprint
+                        ),
+                        other.identity.fingerprint: (
+                            "owner", "owner fixture", owner.identity.fingerprint
+                        ),
+                    ]
+                    struct ListedKey: Decodable, Sendable {
+                        let fingerprint: String
+                        let role: String
+                        let label: String?
+                        let addedAt: String?
+                        let addedBy: String?
+                        let thisComputer: Bool?
+                    }
+                    struct KeyInventory: Decodable { let keys: [ListedKey] }
+                    func expectListing(
+                        _ computer: AuthModesComputer,
+                        fingerprints: Set<String>
+                    ) async throws {
+                        let json = try await computer.success(["device", "keys", "list"])
+                        let keys = try JSONDecoder().decode(
+                            KeyInventory.self,
+                            from: json.stdoutBytes
+                        ).keys
+                        try #require(
+                            keys.count == fingerprints.count
+                                && Set(keys.map(\.fingerprint)) == fingerprints
+                        )
+                        let human = try await computer.success(
+                            ["device", "keys", "list"],
+                            json: false
+                        )
+                        var lines = human.stdout.components(separatedBy: "\n")
+                        if lines.last == "" { lines.removeLast() }
+                        try #require(lines.count == keys.count + 1)
+                        let header = lines.removeFirst().split(whereSeparator: \.isWhitespace)
+                        try #require(
+                            header == ["FINGERPRINT", "ROLE", "LABEL", "ADDED", "ADDED", "BY"]
+                        )
+                        for key in keys {
+                            let expected = try #require(expectedKeys[key.fingerprint])
+                            let current = key.fingerprint == computer.identity.fingerprint
+                            try #require(
+                                key.role == expected.role && (key.label ?? "") == expected.label
+                                    && (key.addedBy ?? "") == expected.addedBy
+                                    && (key.thisComputer ?? false) == current
+                            )
+                            let addedAt = try #require(key.addedAt)
+                            try #require(ISO8601DateFormatter().date(from: addedAt) != nil)
+                            let matching = lines.filter {
+                                $0.hasPrefix(key.fingerprint + " ")
+                            }
+                            try #require(matching.count == 1)
+                            let displayedLabel =
+                                expected.label + (current ? " (this computer)" : "")
+                            let fields = [key.fingerprint, expected.role, displayedLabel, addedAt]
+                            var pattern =
+                                "^"
+                                + fields.map {
+                                    NSRegularExpression.escapedPattern(for: $0)
+                                }.joined(separator: "[ \t]+")
+                            if !expected.addedBy.isEmpty {
+                                pattern +=
+                                    "[ \t]+"
+                                    + NSRegularExpression.escapedPattern(for: expected.addedBy)
+                            }
+                            pattern += "[ \t]*$"
+                            let exactFields =
+                                matching[0].range(of: pattern, options: .regularExpression) != nil
+                            try #require(
+                                exactFields,
+                                "Human key row must match its actual JSON fields and caller identity"
+                            )
+                        }
+                        print(
+                            "A06 listing: caller=\(computer.name), count=\(keys.count), human/JSON fields verified"
+                        )
+                    }
+                    var listedFingerprints: Set<String> = [owner.identity.fingerprint]
+                    try await expectListing(owner, fingerprints: listedFingerprints)
                     for (computer, role) in [
                         (viewer, "viewer"), (operatorKey, "operator"), (other, "owner"),
                     ] {
                         let output = try await owner.success([
                             "device", "keys", "add", computer.publicExport.path, "--role", role,
-                            "--label", computer.name,
+                            "--label", role + " fixture",
                         ])
                         let added = try JSONDecoder().decode(
                             AuthModesComputer.Key.self,
@@ -145,38 +238,22 @@ struct AuthModesLocalRoleTests {
                                 && added.addedBy == owner.identity.fingerprint
                         )
                         try await computer.access(shape: "closed", role: role, display: true)
+                        listedFingerprints.insert(computer.identity.fingerprint)
+                        try await expectListing(owner, fingerprints: listedFingerprints)
                     }
-                    let listed = try await owner.keys()
-                    let labelBytes = Array(
-                        (ProcessInfo.processInfo.hostName + "/" + NSUserName()).utf8.prefix(128)
+                    try await expectListing(other, fingerprints: listedFingerprints)
+                    let replay = try await viewer.success(
+                        ["device", "logs", "--no-follow", "--tail", "100"],
+                        json: false,
+                        stderr: "Requesting up to 100 recent log batches from the device.\n"
                     )
-                    var label = labelBytes
-                    while String(validating: label, as: UTF8.self) == nil { label.removeLast() }
-                    let expected: [String: (String, String, String, Bool)] = [
-                        owner.identity.fingerprint: (
-                            "owner", String(decoding: label, as: UTF8.self), "", true
-                        ),
-                        viewer.identity.fingerprint: (
-                            "viewer", viewer.name, owner.identity.fingerprint, false
-                        ),
-                        operatorKey.identity.fingerprint: (
-                            "operator", operatorKey.name, owner.identity.fingerprint, false
-                        ),
-                        other.identity.fingerprint: (
-                            "owner", other.name, owner.identity.fingerprint, false
-                        ),
-                    ]
-                    #expect(
-                        listed.count == 4 && Set(listed.map(\.fingerprint)) == Set(expected.keys)
-                    )
-                    for row in listed {
-                        let wanted = try #require(expected[row.fingerprint])
-                        #expect(
-                            row.role == wanted.0 && (row.label ?? "") == wanted.1
-                                && (row.addedBy ?? "") == wanted.2
-                                && (row.thisComputer ?? false) == wanted.3
-                        )
+                    let freshViewerEvent = replay.stdout.split(whereSeparator: \.isNewline).contains
+                    {
+                        $0.contains(viewer.identity.fingerprint)
+                            && $0.contains("key added as viewer")
                     }
+                    #expect(freshViewerEvent, "Viewer must read its own fresh key-add event")
+
                     struct BuildHost: Decodable {
                         let builder_enabled: Bool
                         let buildkit_available: Bool
@@ -237,31 +314,86 @@ struct AuthModesLocalRoleTests {
                         ],
                         diagnostic: "already trusted"
                     )
+                    let duplicateUnchanged = try Data(contentsOf: state) == beforeRefusals
+                    try #require(duplicateUnchanged)
                     try await operatorKey.access(shape: "closed", role: "operator", display: true)
-                    for computer in [viewer, operatorKey] {
-                        _ = try await computer.refused(
-                            ["device", "keys", "list"],
-                            diagnostic: "owner role"
-                        )
-                        _ = try await computer.refused(
-                            ["device", "access", "keyless", "on"],
-                            diagnostic: "owner role"
-                        )
+                    let inventoryBeforeRefusals = try await owner.success([
+                        "device", "keys", "list",
+                    ])
+                    struct RoleRefusal: Decodable {
+                        struct Details: Decodable { let message: String }
+                        let error: Details
+                    }
+                    for (computer, role) in [(viewer, "viewer"), (operatorKey, "operator")] {
+                        let commands: [(String, [String])] = [
+                            ("keys list", ["device", "keys", "list"]),
+                            (
+                                "keys add",
+                                [
+                                    "device", "keys", "add", computer.publicExport.path, "--role",
+                                    "owner",
+                                ]
+                            ),
+                            (
+                                "keys remove",
+                                ["device", "keys", "remove", owner.identity.fingerprint, "--yes"]
+                            ),
+                            ("access open", ["device", "access", "open", "--yes"]),
+                            ("access keyless on", ["device", "access", "keyless", "on"]),
+                            ("access close", ["device", "access", "close", "--yes"]),
+                        ]
+                        for (operation, arguments) in commands {
+                            let refused = try await computer.refused(
+                                arguments,
+                                diagnostic: "owner role"
+                            )
+                            let exit = try #require(refused.result.status.exitCode)
+                            try #require(exit != 0 && refused.stdoutBytes.isEmpty)
+                            _ = try AuthModesJSON.object(refused.stderr)
+                            let diagnostic = try JSONDecoder().decode(
+                                RoleRefusal.self,
+                                from: refused.stderrBytes
+                            )
+                            let ownerRefusal =
+                                diagnostic.error.message
+                                == "this needs the owner role and your key has \(role); ask the device's owner for a higher role"
+                            try #require(
+                                ownerRefusal,
+                                "Only the expected ordinary owner-role refusal is accepted"
+                            )
+                            let stateUnchanged = try Data(contentsOf: state) == beforeRefusals
+                            try #require(
+                                stateUnchanged,
+                                "Each nonowner refusal must preserve complete stored state"
+                            )
+                            let inventory = try await owner.success(["device", "keys", "list"])
+                            let inventoryUnchanged =
+                                inventory.stdoutBytes == inventoryBeforeRefusals.stdoutBytes
+                            try #require(
+                                inventoryUnchanged,
+                                "Each refusal must preserve the complete public inventory"
+                            )
+                            let result = try await owner.success(["device", "access"])
+                            let access = try JSONDecoder().decode(
+                                AuthModesComputer.Access.self,
+                                from: result.stdoutBytes
+                            )
+                            try #require(
+                                access
+                                    == AuthModesComputer.Access(
+                                        shape: "closed",
+                                        yourRole: "owner",
+                                        keylessApps: false
+                                    )
+                            )
+                            try await agent.requireRunning()
+                            print(
+                                "A06 refusal: role=\(role), operation=\(operation), state/inventory/Closed owner verified"
+                            )
+                        }
                     }
                     let refusalsUnchanged = try Data(contentsOf: state) == beforeRefusals
                     #expect(refusalsUnchanged)
-                    let replay = try await viewer.success(
-                        ["device", "logs", "--no-follow", "--tail", "100"],
-                        json: false,
-                        stderr: "Requesting up to 100 recent log batches from the device.\n"
-                    )
-                    let freshViewerEvent = replay.stdout.split(whereSeparator: \.isNewline).contains
-                    {
-                        $0.contains(viewer.identity.fingerprint)
-                            && $0.contains("key added as viewer")
-                    }
-                    #expect(freshViewerEvent, "Viewer must read its own fresh key-add event")
-
                     let beforeKeylessKeys = try await owner.keys()
                     let beforeKeylessStore = try Data(contentsOf: state)
                     func expectOnlyKeylessChange(_ enabled: Bool) throws {

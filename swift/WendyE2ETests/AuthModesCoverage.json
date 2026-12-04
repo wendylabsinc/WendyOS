@@ -163,10 +163,6 @@
       "noExecutableAssertion": [],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A06 gives each trusted key its role and refuses nonowner key management"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
@@ -176,7 +172,8 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "four real local identities reconnect with assigned roles; each JSON inventory row matches its fingerprint, role, expected label, AddedBy and current-key marker, including the closing owner; nonowner management refusals preserve file bytes",
+        "production Agent: owner lists after each role addition and second-owner listing verify every fingerprint, role, original space-containing label, AddedBy, ADDED timestamp and caller-specific thisComputer marker across human/JSON output; all four legitimate local identities reconnect with assigned roles",
+        "viewer and operator each receive the exact structured owner-role refusal with normal nonzero exit and empty stdout for keys list/add/remove, access open/close and keyless on; after each command, full stored bytes and public JSON inventory are unchanged and GetAccess remains Closed/owner/keyless off",
         "owner builder-role enable/status/disable persists the private 0600 marker and status; operator refusal preserves both before owner disable; no remote build is submitted"
       ]
     },

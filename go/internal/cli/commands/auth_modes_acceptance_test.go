@@ -210,46 +210,6 @@ func TestAuthModesA05Untrusted(t *testing.T) {
 		authUnchanged(t, d, b)
 	}
 }
-func TestAuthModesA06Roles(t *testing.T) {
-	d, owner := authClosed(t)
-	for _, role := range []string{"owner", "operator", "viewer"} {
-		c := authComputerFor(t)
-		authAdd(t, d, owner, c, role)
-		out := owner.ok(t, d.Addr, c.fingerprint, "device", "keys", "list")
-		if !strings.Contains(out, role+" fixture") || !strings.Contains(out, "(this computer)") {
-			t.Fatal("missing label or current computer marker")
-		}
-
-		listed := owner.ok(t, d.Addr, c.fingerprint, "device", "keys", "list", "--json")
-		var entries struct {
-			Keys []trustedKeyJSON `json:"keys"`
-		}
-		if err := json.Unmarshal([]byte(listed), &entries); err != nil {
-			t.Fatal(err)
-		}
-		found := false
-		for _, entry := range entries.Keys {
-			if entry.Fingerprint == c.fingerprint {
-				found = true
-				if entry.Role != role || entry.AddedBy != owner.fingerprint || entry.ThisKey {
-					t.Fatalf("key role/actor/current identity: %+v", entry)
-				}
-			}
-		}
-		if !found {
-			t.Fatal("new key omitted from normal JSON list")
-		}
-		if role == "owner" {
-			continue
-		}
-
-		b := authSnapshot(t, d)
-		for _, args := range [][]string{{"device", "keys", "list"}, {"device", "keys", "add", c.public, "--role", "owner"}, {"device", "keys", "remove", owner.fingerprint, "--yes"}, {"device", "access", "open", "--yes"}, {"device", "access", "keyless", "on"}, {"device", "access", "close", "--yes"}} {
-			c.refused(t, d.Addr, "owner", args...)
-			authUnchanged(t, d, b)
-		}
-	}
-}
 func TestAuthModesA23Reopen(t *testing.T) {
 	d, o := authClosed(t)
 	other := authComputerFor(t)
