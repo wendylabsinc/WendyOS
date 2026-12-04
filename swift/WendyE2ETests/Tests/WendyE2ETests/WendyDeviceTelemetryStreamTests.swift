@@ -100,6 +100,7 @@ struct `'wendy device telemetry-stream'` {
                     try await cli.sh("""
                         python3 -I \(quote(driver)) \(selected.app) \(selected.port) \(peer.app) \(peer.port) \(quote(recording))
                         """)
+                    try TelemetryStreamSignals.verifyRecording(URL(fileURLWithPath: recording))
                 }
             }
         }
