@@ -130,7 +130,10 @@
                     fileURLWithPath: try #require(env["WENDY_E2E_DEV_STORE_ARTIFACTS"])
                 )
                 let bins = URL(fileURLWithPath: try #require(env["WENDY_E2E_DEV_STORE_BIN_DIR"]))
-                try await WendyE2ESession.with(.cli) { cli in
+                try await CLIAndAgentScenario().run(
+                    authenticated: false,
+                    isolation: .perTest
+                ) { cli, _ in
                     let receipt = artifacts.appendingPathComponent("dev-cloud-containerd.json")
                     let store = try DevCloudPrivateStore(cli: cli, receipt: receipt)
                     do {
