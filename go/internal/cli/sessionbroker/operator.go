@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
@@ -336,124 +335,19 @@ func ConnectOperator(ctx context.Context, selector string) (*grpcclient.AgentCon
 	if err != nil {
 		return nil, err
 	}
-	adjacent, err := connectOrStartOperator(ctx, spec, &certificate)
-	if err != nil {
-		return adjacent, err
-	}
-	_ = adjacent.Close()
-	return connectOperatorProxy(ctx, spec, &certificate, device)
+	return connectOperatorBroker(ctx, spec, &certificate, true, device)
 }
 
 var launchOperatorBroker = startSpec
 
 func connectOrStartOperator(ctx context.Context, spec Spec, certificate *config.CertificateInfo) (*grpcclient.AgentConnection, error) {
-	if host := embeddedHost.Load(); host != nil && !host.active.Load() {
-		return nil, ErrEmbeddedSuspended
-	}
-	if !configDirOwnershipSafe() {
-		return nil, errors.New("the Wendy settings directory is owned by another user; use a profile owned by your account")
-	}
-	wait, cancel := context.WithTimeout(ctx, operatormesh.JoinSetupTimeout)
-	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	var last error
-	var launchedAt time.Time
-	var startup *os.File
-	defer func() {
-		if startup != nil {
-			releaseLock(startup)
-			startup.Close()
-		}
-	}()
-	for {
-		if err := operatorRecipeCurrent(spec); err != nil {
-			return nil, err
-		}
-		client, err := connectOperatorProxy(wait, spec, certificate)
-		if err == nil {
-			return client, nil
-		}
-		last = err
-		if errors.Is(err, errOperatorCredentialsChanged) || errors.Is(err, errOperatorProtocolChanged) {
-			if err = disconnectOperatorSpec(wait, spec); err != nil {
-				return nil, err
-			}
-		}
-		if launchedAt.IsZero() || time.Since(launchedAt) >= time.Second {
-			// Avoid forking helpers while another context owner is joining/draining.
-			// Every child still takes this exact lock before any network handshake.
-			dir, dirErr := brokerDir()
-			if dirErr != nil {
-				return nil, dirErr
-			}
-			if err = ensurePrivateDir(dir); err != nil {
-				return nil, err
-			}
-			socket, _ := spec.paths(dir)
-			if startup == nil {
-				file, locked, lockErr := acquireIdentityLock(socket + ".startup")
-				if lockErr != nil {
-					return nil, lockErr
-				}
-				if locked {
-					startup = file
-				}
-			}
-			if startup == nil {
-				select {
-				case <-wait.Done():
-					return nil, wait.Err()
-				case <-ticker.C:
-					continue
-				}
-			}
-			file, locked, lockErr := acquireIdentityLock(socket)
-			if lockErr != nil {
-				return nil, lockErr
-			}
-			if locked {
-				releaseLock(file)
-				file.Close()
-				// Serialize the final recipe check and launch with explicit stop.
-				// Startup may have waited while disconnect published its tombstone.
-				err = func() error {
-					intent, err := lockOperatorFile(wait, socket+".intent")
-					if err != nil {
-						return err
-					}
-					defer func() { releaseLock(intent); _ = intent.Close() }()
-					if err := operatorRecipeCurrent(spec); err != nil {
-						return err
-					}
-					generation, err := uuid.NewRandom()
-					if err != nil {
-						return err
-					}
-					spec.DiagnosticGeneration = generation.String()
-					return launchOperatorBroker(spec)
-				}()
-				if err != nil {
-					return nil, err
-				}
-			}
-			launchedAt = time.Now()
-		}
-		select {
-		case <-wait.Done():
-			if wait.Err() == context.Canceled {
-				return nil, wait.Err()
-			}
-			cause := errors.Join(wait.Err(), last)
-			if errors.Is(last, os.ErrNotExist) {
-				// The broker publishes its socket after local startup completes.
-				// A missing socket during startup is an expected readiness probe.
-				cause = errOperatorJoinPending
-			}
-			return nil, operatorStartupError(spec, cause)
-		case <-ticker.C:
-		}
-	}
+	return connectOperatorBroker(ctx, spec, certificate, true)
+}
+
+func connectOperatorBroker(ctx context.Context, spec Spec, certificate *config.CertificateInfo, allowStart bool, targets ...meshid.Device) (*grpcclient.AgentConnection, error) {
+	return connectBroker(ctx, spec, allowStart, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
+		return connectOperatorProxy(ctx, dir, spec, certificate, targets...)
+	})
 }
 
 var errOperatorCredentialsChanged = errors.New("your Wendy sign-in credentials changed; retry the command")
@@ -555,19 +449,12 @@ func disconnectOperatorSpec(ctx context.Context, spec Spec) error {
 	}
 }
 
-func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.CertificateInfo, targets ...meshid.Device) (*grpcclient.AgentConnection, error) {
-	dir, err := brokerDir()
-	if err != nil {
-		return nil, err
-	}
-	if err = validatePrivateDir(dir); err != nil {
-		return nil, err
-	}
+func connectOperatorProxy(ctx context.Context, dir string, spec Spec, certificate *config.CertificateInfo, targets ...meshid.Device) (*grpcclient.AgentConnection, error) {
 	socket, statePath := spec.paths(dir)
-	if err = validatePrivateFile(socket, true); err != nil {
+	if err := validatePrivateFile(socket, true); err != nil {
 		return nil, err
 	}
-	if err = validatePrivateFile(statePath, false); err != nil {
+	if err := validatePrivateFile(statePath, false); err != nil {
 		return nil, err
 	}
 	file, err := os.Open(statePath)
@@ -596,6 +483,9 @@ func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.Ce
 	if state.IPCVersion != operatorIPCVersion {
 		return nil, errOperatorProtocolChanged
 	}
+	if err := state.checkBuild(); err != nil {
+		return nil, err
+	}
 	host, expected := spec.Host, spec.Expected
 	var options []grpc.DialOption
 	timeout := healthTimeout
@@ -609,8 +499,12 @@ func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.Ce
 	}
 	probe, cancel := context.WithTimeout(ctx, timeout)
 	request, reply := rawMessage{}, rawMessage{}
-	err = client.Conn.Invoke(probe, operatorContextMethod, &request, &reply, grpc.ForceCodec(rawCodec{}), grpc.MaxCallRecvMsgSize(operatorContextBytes))
+	var header metadata.MD
+	err = client.Conn.Invoke(probe, operatorContextMethod, &request, &reply, grpc.ForceCodec(rawCodec{}), grpc.MaxCallRecvMsgSize(operatorContextBytes), grpc.Header(&header))
 	cancel()
+	if err == nil {
+		err = state.checkResponse(header)
+	}
 	var observation operatorContextStatus
 	if err == nil && (json.Unmarshal(reply, &observation) != nil || observation.Version != operatorIPCVersion || observation.Principal != spec.Operator.Principal) {
 		err = errors.New("the local Wendy Net background router returned connection details for a different account or version")

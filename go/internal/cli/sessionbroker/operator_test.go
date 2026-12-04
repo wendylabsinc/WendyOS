@@ -113,6 +113,10 @@ func TestOperatorBrokerLegacyPinnedPassiveDiscoveryKeepsEnabled(t *testing.T) {
 func TestOperatorBrokerEnableAutomaticKeepsExistingOwner(t *testing.T) {
 	operatorBrokerNormal(t, "P256-enable", false)
 }
+func TestOperatorConnectReplacesObsoleteBrokerOnce(t *testing.T) {
+	operatorBrokerNormal(t, "P256-upgrade", false)
+}
+
 func TestOperatorCarrierStartsBeforeDevicePowersOn(t *testing.T) {
 	operatorBrokerNormal(t, "P256-late-peer", false)
 }
@@ -657,6 +661,55 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 			t.Fatal("normal selector did not select typed proxy")
 		}
 		c.Close()
+	}
+	if algorithm == "P256-upgrade" {
+		dir, err := brokerDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := operatorSpec(OperatorSpec{Version: 2, Principal: principal}, certificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, path := spec.paths(dir)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var previous stateFile
+		if err := json.Unmarshal(data, &previous); err != nil {
+			t.Fatal(err)
+		}
+		if err := previous.checkBuild(); err != nil {
+			t.Fatal(err)
+		}
+		previous.BuildID = "older-build-with-the-same-ipc"
+		data, err = json.Marshal(previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivateFile(path, data); err != nil {
+			t.Fatal(err)
+		}
+		results := make(chan error, 4)
+		for range cap(results) {
+			go func() {
+				client, err := EnableOperatorAutomatic(ctx, certificate)
+				if client != nil {
+					client.Close()
+				}
+				results <- err
+			}()
+		}
+		for range cap(results) {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if starts.Load() != 2 {
+			t.Fatalf("got %d launches including the initial owner, want 2", starts.Load())
+		}
+		return
 	}
 	if algorithm == "P256-legacy-passive" {
 		data, err := os.ReadFile(operatorRecipePath(directory, principal))
