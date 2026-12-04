@@ -50,6 +50,9 @@ class PlatformServices(private val context: Context) {
     private fun checkBluetooth(scanning: Boolean = false) {
         val permission = if (Build.VERSION.SDK_INT >= 31) Manifest.permission.BLUETOOTH_CONNECT else Manifest.permission.ACCESS_FINE_LOCATION
         check(context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) { "Allow nearby device access in Wendy to use Bluetooth" }
+        if (scanning && Build.VERSION.SDK_INT >= 31) {
+            check(context.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED) { "Allow nearby device access in Wendy to use Bluetooth" }
+        }
         check(adapter.isEnabled) { "Turn on Bluetooth to discover nearby devices" }
         // Android 10 and 11 deliver no scan results while system Location is off, even with the permission granted.
         if (scanning && Build.VERSION.SDK_INT < 31) check(context.getSystemService(LocationManager::class.java)?.isLocationEnabled != false) { "Turn on Location to discover nearby devices" }
@@ -81,7 +84,12 @@ class PlatformServices(private val context: Context) {
                 val scan = RadioScan(args.optJSONArray("services")); val id = ids.getAndIncrement(); scans[id] = scan
                 try { scan.start() } catch (e: Exception) { scans.remove(id); throw e }; return id
             }
-            "ble.scanSnapshot" -> { val scan = scans[args.getLong("id")] ?: error("Bluetooth scan ended"); scan.error?.let { error(it) }; return JSONArray(scan.devices.values.toList()) }
+            "ble.scanSnapshot" -> {
+                val scan = scans[args.getLong("id")] ?: error("Bluetooth scan ended")
+                scan.error?.let { error(it) }
+                checkBluetooth(scanning = true)
+                return JSONArray(scan.devices.values.toList())
+            }
             "ble.scanStop" -> { scans.remove(args.getLong("id"))?.close(); return null }
             "ble.connect" -> {
                 checkBluetooth(); check(connections.size < 32) { "Too many Bluetooth connections" }

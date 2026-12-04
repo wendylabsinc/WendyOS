@@ -50,8 +50,7 @@ func newScanner(_ context.Context, _ []string) (scanner, error) {
 	return &darwinScanner{handle: handle}, nil
 }
 
-// Snapshot ignores ctx: it reads CoreBluetooth's already-cached state through a
-// non-blocking cgo call, so there is nothing here that can hang.
+// Snapshot samples the CoreBluetooth scan state and its cached observations.
 func (s *darwinScanner) Snapshot(_ context.Context) ([]BLEDeviceInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
