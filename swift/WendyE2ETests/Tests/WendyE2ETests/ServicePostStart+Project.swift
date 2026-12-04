@@ -8,59 +8,7 @@
     #endif
 
     extension ServicePostStart {
-        /// Match the managed-port preflight on both wildcard families before writing a project.
-        static func requireAvailable(_ port: Int) throws {
-            guard let number = UInt16(exactly: port), number > 0 else {
-                throw AppTerminalError("Invalid service port")
-            }
-            var held = [Int32]()
-            defer { for fd in held { _ = close(fd) } }
-            for family in [AF_INET, AF_INET6] {
-                #if os(Linux)
-                    let fd = socket(family, Int32(SOCK_STREAM.rawValue), 0)
-                #else
-                    let fd = socket(family, SOCK_STREAM, 0)
-                #endif
-                if fd < 0 && family == AF_INET6 && errno == EAFNOSUPPORT { continue }
-                guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-                held.append(fd)
-                var rc: Int32
-                if family == AF_INET {
-                    var addr = sockaddr_in()
-                    addr.sin_family = sa_family_t(family)
-                    addr.sin_port = number.bigEndian
-                    rc = withUnsafePointer(to: &addr) {
-                        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                        }
-                    }
-                } else {
-                    var yes: Int32 = 1
-                    guard
-                        setsockopt(
-                            fd,
-                            Int32(IPPROTO_IPV6),
-                            IPV6_V6ONLY,
-                            &yes,
-                            socklen_t(MemoryLayout<Int32>.size)
-                        ) == 0
-                    else {
-                        throw POSIXError(.init(rawValue: errno) ?? .EIO)
-                    }
-                    var addr = sockaddr_in6()
-                    addr.sin6_family = sa_family_t(family)
-                    addr.sin6_port = number.bigEndian
-                    rc = withUnsafePointer(to: &addr) {
-                        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
-                        }
-                    }
-                }
-                guard rc == 0, listen(fd, 1) == 0 else {
-                    throw POSIXError(.init(rawValue: errno) ?? .EIO)
-                }
-            }
-        }
+
 
         static func compileHook(_ cli: WendyE2ESession, directory: URL) async throws -> URL {
             let source = HTTPAppFixture.supportDirectory.deletingLastPathComponent()
@@ -86,8 +34,8 @@
             hook: URL,
             journal: URL
         ) throws {
-            try requireAvailable(fast)
-            try requireAvailable(slow)
+            try ManagedHTTPPort.requireAvailable(fast)
+            try ManagedHTTPPort.requireAvailable(slow)
             guard fast != slow else { throw AppTerminalError("Duplicate service port") }
             func action(_ label: String, port: Int) -> [String: [String: String]] {
                 let args = [
