@@ -21,6 +21,29 @@
                 && a.st_ino == b.st_ino
         }
 
+        static func readRegular(_ source: URL, excluding excluded: URL? = nil) throws -> Data {
+            let invalid = ValidationError("Could not read the CLI fixture as a regular file.")
+            let fd = open(source.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+            guard fd >= 0 else { throw invalid }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var input = stat()
+            guard fstat(fd, &input) == 0, (input.st_mode & S_IFMT) == S_IFREG else {
+                throw invalid
+            }
+            if let excluded {
+                var personal = stat()
+                if stat(excluded.path, &personal) == 0 {
+                    guard personal.st_dev != input.st_dev || personal.st_ino != input.st_ino else {
+                        throw invalid
+                    }
+                } else if errno != ENOENT {
+                    throw invalid
+                }
+            }
+            return try handle.readToEnd() ?? Data()
+        }
+
         static func object(_ bytes: Data, requireUniqueKeys: Bool = false) throws -> [String: Any] {
             let invalid = ValidationError("Expected a UTF-8 JSON object in device cache preflight.")
             guard String(validating: bytes, as: UTF8.self) != nil, !bytes.contains(0),

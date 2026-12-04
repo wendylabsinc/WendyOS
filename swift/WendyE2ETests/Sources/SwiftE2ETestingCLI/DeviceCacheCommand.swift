@@ -21,6 +21,7 @@ struct DeviceCacheCommand: AsyncParsableCommand {
     @Option var target: String
     @Option var fixture: String
     @Option var output: String
+    @Flag var ordinaryProfile = false
 
     mutating func run() async throws {
         do {
@@ -56,7 +57,7 @@ struct DeviceCacheCommand: AsyncParsableCommand {
             let personal = home.appendingPathComponent(".wendy")
             let config = personal.appendingPathComponent("config.json")
             let inventory = personal.appendingPathComponent("devices.json")
-            guard !CLIFixtureFile.sameFile(source, config),
+            guard
                 ![config, inventory, source].contains(where: {
                     CLIFixtureFile.sameFile(seed, $0) || CLIFixtureFile.sameFile(snapshot, $0)
                 }),
@@ -66,12 +67,21 @@ struct DeviceCacheCommand: AsyncParsableCommand {
                     "Use separate dedicated auth, fixture and snapshot files on the CLI machine."
                 )
             }
-            let auth = try LimitedAuthFixture(
-                source: source,
-                personalConfig: config,
-                requireCLIEncoding: true
-            )
-            let profile = auth.document
+            let bytes: Data
+            let profile: [String: Any]
+            if ordinaryProfile {
+                // The CLI resolves accounts from the original profile on its own machine.
+                bytes = try CLIFixtureFile.readRegular(source)
+                profile = try CLIFixtureFile.object(bytes, requireUniqueKeys: true)
+            } else {
+                let limited = try LimitedAuthFixture(
+                    source: source,
+                    personalConfig: config,
+                    requireCLIEncoding: true
+                )
+                bytes = limited.bytes
+                profile = limited.document
+            }
             guard profile.keys.filter({ $0.lowercased() == "devicepins" }) == ["devicePins"],
                 let pins = profile["devicePins"] as? [String: [String: Any]], let pin = pins[host],
                 pin.keys.filter({ $0.lowercased() == "principal" }) == ["principal"],
@@ -112,7 +122,10 @@ struct DeviceCacheCommand: AsyncParsableCommand {
                     withIntermediateDirectories: false,
                     attributes: [.posixPermissions: 0o700]
                 )
-                try auth.copy(to: directory.appendingPathComponent("config.json"))
+                try CLIFixtureFile.publish(
+                    bytes,
+                    to: directory.appendingPathComponent("config.json")
+                )
                 if let initial {
                     try CLIFixtureFile.publish(
                         initial,

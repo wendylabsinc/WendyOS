@@ -84,7 +84,7 @@ def prepare(cli, auth_config, target, fixture, output, limited=False):
         result = subprocess.run(
             [cli, "--json", "--device", target, "device", "info", "--read-only"],
             env={**os.environ, "HOME": home, "WENDY_CONFIG_DIR": str(config_dir), "WENDY_ANALYTICS": "false"},
-            check=True, stdout=subprocess.PIPE, text=True, timeout=PREFLIGHT_TIMEOUT_SECONDS,
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=PREFLIGHT_TIMEOUT_SECONDS,
         )
         json.loads(result.stdout)  # A successful preflight must return JSON.
         cache = target_cache(json.loads((config_dir / "devices.json").read_text()), target)

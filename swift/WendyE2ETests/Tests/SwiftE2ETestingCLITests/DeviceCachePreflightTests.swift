@@ -56,7 +56,7 @@
                 fi
                 case "$BEHAVIOR" in
                     exact-profile) cmp "$WENDY_CONFIG_DIR/config.json" "$CONTROL/auth.json" ;;
-                    refuse) exit 7 ;;
+                    refuse) printf 'synthetic-private-diagnostic\n' >&2; exit 7 ;;
                     hang) echo "$$" > "$CONTROL/pid"; exec sleep 80 ;;
                     together) touch "$CONTROL/ready"; until test -f "$PEER_READY"; do sleep 0.05; done ;;
                     race) ln "$CONTROL/other-winner" "$CONTROL/fixture.json" ;;
@@ -109,7 +109,8 @@
             socket: String? = nil,
             executable: String? = nil,
             sharedSeed: URL? = nil,
-            peerReady: URL? = nil
+            peerReady: URL? = nil,
+            ordinaryProfile: Bool = false
         ) async throws -> WendyE2EShellResult {
             let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .deletingLastPathComponent()
@@ -130,7 +131,8 @@
                 tool =
                     URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
                     .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing").path
-                prefix = ["_device-cache"]
+                prefix =
+                    ordinaryProfile ? ["_device-cache", "--ordinary-profile"] : ["_device-cache"]
             }
             return try await session.run(
                 executable: tool,
@@ -241,10 +243,139 @@
                 #expect(refused.stderr.contains(refusal))
                 #expect(!files.fileExists(atPath: f.snapshot.path))
             }
-            let broad = try await launch(limited: false, toolPath: tool, repo: repo)
-            #expect(broad.status.isSuccess)
-            #expect(files.fileExists(atPath: f.snapshot.path))
+            // Keep each host configuration independent: native cannot find Python,
+            // fallback cannot find the native pair.
+            for (path, repoPath) in [(tool, f.root), (bin.appendingPathComponent("none"), repo)] {
+                try files.removeItem(at: f.seed)
+                let cold = try await launch(limited: false, toolPath: path, repo: repoPath)
+                try #require(cold.status.isSuccess && cold.stderr.contains("(cold)"))
+                let original = try Data(contentsOf: f.seed)
+                try #require(
+                    try CacheFixture.canonical(f.object(f.snapshot))
+                        == CacheFixture.canonical([
+                            "version": 1, "devices": [CacheFixture.entry],
+                        ])
+                )
+                let warm = try await launch(limited: false, toolPath: path, repo: repoPath)
+                #expect(warm.status.isSuccess && warm.stderr.contains("(seeded)"))
+                #expect(try Data(contentsOf: f.seed) == original)
+                try f.expectRetired()
+            }
+        }
+
+        @Test(arguments: CacheBackend.allCases)
+        func
+            `ordinary profiles retain both accounts and require the selected target pin`(
+                _ backend: CacheBackend
+            ) async throws
+        {
+            let f = try await CacheFixture(backend)
+            // Preserve a noncanonical, CLI-owned config byte for byte. All values are synthetic.
+            let bytes = Data(
+                #" { "auth":[{"name":"first"},{"name":"second","refreshToken":"synthetic-private-marker"}], "currentContext":"second", "devicePins":{"orin":{"principal":"test-principal"}} } "#
+                    .utf8
+            )
+            try bytes.write(to: f.auth)
+            let personal = f.root.appendingPathComponent(".wendy")
+            let files = FileManager.default
+            try files.createDirectory(at: personal, withIntermediateDirectories: false)
+            try files.linkItem(at: f.auth, to: personal.appendingPathComponent("config.json"))
+            for mode in ["cold", "seeded"] {
+                let success = try await f.prepare(behavior: "exact-profile", ordinaryProfile: true)
+                try #require(success.status.isSuccess && success.stderr.contains("(\(mode))"))
+                #expect(
+                    try f.lines("initial-files")
+                        == (mode == "cold" ? ["config.json"] : ["config.json", "devices.json"])
+                )
+                #expect(
+                    !success.stdout.contains("synthetic-private-marker")
+                        && !success.stderr.contains("synthetic-private-marker")
+                )
+                for url in [f.seed, f.snapshot] {
+                    #expect(
+                        try !String(contentsOf: url, encoding: .utf8).contains(
+                            "synthetic-private-marker"
+                        )
+                    )
+                }
+                try f.expectRetired()
+            }
+            #expect(try Data(contentsOf: f.auth) == bytes)
+            let seed = try Data(contentsOf: f.seed)
+            try files.removeItem(at: f.snapshot)
+            let denied = try await f.prepare(behavior: "refuse", ordinaryProfile: true)
+            #expect(
+                denied.status.exitCode == 1 && denied.stdout.isEmpty
+                    && !denied.stderr.contains("synthetic-private-diagnostic")
+            )
+            try files.removeItem(at: f.root.appendingPathComponent("argv"))
+            let wrong = try await f.prepare("foreign.local", ordinaryProfile: true)
+            #expect(wrong.status.exitCode == 1 && wrong.stderr.contains("saved device principal"))
+            #expect(!files.fileExists(atPath: f.root.appendingPathComponent("argv").path))
+            #expect(!files.fileExists(atPath: f.snapshot.path))
             #expect(try Data(contentsOf: f.seed) == seed)
+        }
+
+        @Test(
+            .enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"] != nil),
+            arguments: CacheBackend.allCases
+        )
+        func `real CLI selects the named account or refuses to choose in an ambiguous profile`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
+            let wendy = try #require(
+                ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"]
+            )
+            let files = FileManager.default
+            let binary = f.root.appendingPathComponent("real-wendy")
+            try files.createSymbolicLink(
+                at: binary,
+                withDestinationURL: URL(fileURLWithPath: wendy)
+            )
+            // Capture the real numeric-device diagnostic inside the private fixture.
+            // Product refuses this selector before dialing; its hint uses ResolveAuth.
+            let observer = #"""
+                #!/bin/sh
+                exec "$CONTROL/real-wendy" "$@" >"$CONTROL/observed" 2>&1
+                """#
+            try observer.write(to: f.cli, atomically: false, encoding: .utf8)
+            let accounts: [[String: Any]] = [
+                [
+                    "name": "first", "cloudGRPC": "127.0.0.1:8100",
+                    "certificates": [["organizationId": 100]],
+                ],
+                [
+                    "name": "second", "cloudGRPC": "127.0.0.1:8101",
+                    "certificates": [["organizationId": 101]],
+                ],
+            ]
+            let hints = [
+                "127.0.0.1:8100/org/100", "127.0.0.1:8101/org/101",
+                "<cloud-grpc-host:port>/org/<org-id>",
+            ]
+            for (i, context) in ["first", "second", ""].enumerated() {
+                try CacheFixture.write(
+                    [
+                        "currentContext": context, "auth": accounts,
+                        "devicePins": ["283": ["principal": CacheFixture.principal]],
+                    ],
+                    to: f.auth
+                )
+                let refused = try await f.prepare("283", ordinaryProfile: true)
+                try #require(refused.status.exitCode == 1 && !refused.timedOut)
+                let observed = f.root.appendingPathComponent("observed")
+                let diagnostic = try String(contentsOf: observed, encoding: .utf8)
+                #expect(diagnostic.contains("is only digits"))
+                #expect(
+                    hints.filter { diagnostic.contains("cloud://" + $0 + "/asset/283") } == [
+                        hints[i]
+                    ]
+                )
+                #expect(refused.stdout.isEmpty && !refused.stderr.contains("cloud://"))
+                try files.removeItem(at: observed)
+                f.expectUnpublished()
+            }
         }
 
         @Test(arguments: CacheBackend.allCases)
@@ -709,6 +840,28 @@
                         bound.stderr.contains("existing saved device principal")
                             == hostname.hasSuffix("..")
                     )
+                    if hostname == "cache-test.local" {
+                        // A second account does not make the responding plaintext route trusted.
+                        try CacheFixture.write(
+                            [
+                                "auth": [["name": "first"], ["name": "second"]],
+                                "currentContext": "second",
+                                "devicePins": ["cache-test": ["principal": CacheFixture.principal]],
+                            ],
+                            to: f.auth
+                        )
+                        let broad = try await f.prepare(
+                            target,
+                            executable: cli,
+                            ordinaryProfile: true
+                        )
+                        #expect(broad.status.exitCode == 1 && !broad.timedOut)
+                        #expect(
+                            broad.stderr.contains(
+                                backend == .swift ? "CLI refused" : "non-zero exit status"
+                            )
+                        )
+                    }
                     #expect(!FileManager.default.fileExists(atPath: f.snapshot.path))
                 }
             }
