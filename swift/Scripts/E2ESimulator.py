@@ -223,6 +223,17 @@ class Simulator:
             "created disk differs from pinned image"
         )
 
+        self.boots()
+        self.run("vm", "rm", self.name)
+        self.inventory(None)
+        assert not self.vm.exists() and self.unrelated.read_text() == self.name
+        assert digest(self.cache) == IMAGE_SHA
+
+    def boots(self):
+        saved = self.identity()
+        assert digest(self.disk, RAW_SIZE) == RAW_SHA, "created disk differs from pinned image"
+        start = ["vm", "start", self.name, "--net", "user", "--port", str(PORT)]
+        start += ["--memory", "4096", "--cpus", "4", "--detach"]
         first_process = first_agent = None
         for boot in range(2):
             self.run(*start)
@@ -262,10 +273,6 @@ class Simulator:
             if boot == 0:
                 self.run("vm", "stop", self.name)
                 assert self.identity() == saved
-        self.run("vm", "rm", self.name)
-        self.inventory(None)
-        assert not self.vm.exists() and self.unrelated.read_text() == self.name
-        assert digest(self.cache) == IMAGE_SHA
 
     def cleanup(self):
         if not self.root.exists():
@@ -301,4 +308,4 @@ if __name__ == "__main__":
         raise RuntimeError("simulator observations require assertions")
     os.umask(0o077)
     sim = Simulator(sys.argv[1])
-    {"prepare": sim.prepare, "lifecycle": sim.lifecycle, "cleanup": sim.cleanup}[sys.argv[2]]()
+    {"prepare": sim.prepare, "lifecycle": sim.lifecycle, "boots": sim.boots, "cleanup": sim.cleanup}[sys.argv[2]]()
