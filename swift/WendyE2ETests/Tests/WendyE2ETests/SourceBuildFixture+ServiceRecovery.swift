@@ -4,12 +4,9 @@ import WendyE2ETesting
 
 extension SourceBuildFixture {
     func exerciseServiceRecovery(_ cli: WendyE2ESession) async throws {
-        let script = HTTPAppFixture.supportDirectory.appendingPathComponent(
-            "service_build_recovery.py"
-        )
-        let fixture = "python3 -B " + LocalCLIAssertions.quote(script.path)
-        let project = "\(id) \(port)"
-        try await cli.sh("\(fixture) prepare \(project) \(HTTPAppFixture.prebuiltImage)")
+        let directory = try #require(cli.workingDirectory)
+        let project = URL(fileURLWithPath: directory).appendingPathComponent(id)
+        try ServiceBuildRecovery.prepare(at: project, port: port)
         try await FirstAppFixture.validate(cli, path: id + "/wendy.json")
         let peer = try await startPeer(cli)
 
@@ -23,13 +20,12 @@ extension SourceBuildFixture {
             stderr: partial.normalizedStderr
         )
         try await requireServiceInventory(cli, roles: ["api"])
-        try await cli.sh("\(fixture) partial \(project)")
+        try await ServiceBuildRecovery.observe(cli, app: id, port: port, partial: true)
         try await requirePeer(cli, processID: peer)
 
-        try await LocalCLIAssertions.write(
-            cli,
-            path: id + "/backend/backend-release.txt",
-            text: "backend-" + id
+        try Data(("backend-" + id).utf8).write(
+            to: project.appendingPathComponent("backend/backend-release.txt"),
+            options: .withoutOverwriting
         )
         let group = try await cli.sh(run) { result in
             try result.requireSuccess()
@@ -53,7 +49,7 @@ extension SourceBuildFixture {
             )
         }
         try await requireServiceInventory(cli, roles: roles)
-        try await cli.sh("\(fixture) complete \(project)")
+        try await ServiceBuildRecovery.observe(cli, app: id, port: port, partial: false)
         try await requirePeer(cli, processID: peer)
     }
 
