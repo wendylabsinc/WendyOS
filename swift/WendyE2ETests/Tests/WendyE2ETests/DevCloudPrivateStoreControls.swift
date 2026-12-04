@@ -123,6 +123,27 @@
                             to: state.appendingPathComponent("network-access"),
                             options: .withoutOverwriting
                         )
+                        // A successful ctr call must still fail admission when the owned store has a lease.
+                        let witness = "store-control-" + UUID().uuidString.lowercased()
+                        let cleanEnv = ["PATH": try #require(env["PATH"]), "HOME": artifacts.path]
+                        func ctr(_ args: [String]) async throws {
+                            let result = try await cli.run(
+                                executable: "/usr/bin/env",
+                                arguments: ["ctr", "--address", socket.path] + args,
+                                environment: cleanEnv,
+                                timeoutSeconds: 5,
+                                recording: .privateCommand
+                            )
+                            try result.requireSuccess()
+                        }
+                        try await ctr(["namespaces", "create", witness])
+                        try await ctr(["--namespace", witness, "leases", "create", "--id", witness])
+                        await #expect(throws: AppTerminalError.self) {
+                            try await store.emptyInventory()
+                        }
+                        try await ctr(["--namespace", witness, "leases", "delete", witness])
+                        try await ctr(["namespaces", "remove", witness])
+                        _ = try await store.emptyInventory()
                         let first = try await observeAgent(
                             1,
                             cli: cli,
