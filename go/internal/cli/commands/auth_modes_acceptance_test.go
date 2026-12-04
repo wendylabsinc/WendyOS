@@ -316,13 +316,6 @@ func TestAuthModesA10Inputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pub := filepath.Join(t.TempDir(), "unsupported.pem")
-			if err = os.WriteFile(pub, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0600); err != nil {
-				t.Fatal(err)
-			}
-			before := authSnapshot(t, d)
-			o.refused(t, d.Addr, "ML-DSA-65", "device", "keys", "add", pub, "--role", "viewer")
-			authUnchanged(t, d, before)
 			open := authDevice(t)
 			conn, err := grpc.NewClient(open.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 			if err != nil {
@@ -339,30 +332,9 @@ func TestAuthModesA10Inputs(t *testing.T) {
 	}
 	labelKey := authComputerFor(t)
 	beforeLabels := authSnapshot(t, d)
-	for _, label := range []string{strings.Repeat("x", 129), "invalid\nlabel"} {
-		o.refused(t, d.Addr, "label", "device", "keys", "add", labelKey.public, "--role", "viewer", "--label", label)
-		authUnchanged(t, d, beforeLabels)
-	}
-	o.ok(t, d.Addr, labelKey.fingerprint, "device", "keys", "add", labelKey.public, "--role", "viewer", "--label", strings.Repeat("x", 128))
-	list := o.ok(t, d.Addr, strings.Repeat("x", 128), "device", "keys", "list")
-	if !strings.Contains(list, labelKey.fingerprint) {
-		t.Fatal("valid boundary label failed round trip")
-	}
-	before := authSnapshot(t, d)
-	junk := filepath.Join(t.TempDir(), "junk.pem")
-	if err := os.WriteFile(junk, []byte("not a public key"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{
-		{"device", "keys", "add", junk, "--role", "viewer"},
-		{"device", "keys", "add", filepath.Join(o.dir, localkey.FileName), "--role", "viewer"},
-		{"device", "keys", "add", o.public},
-		{"device", "keys", "add", o.public, "--role", "root"},
-	} {
-		out, err := o.run(t, d.Addr, args...)
-		if err == nil || strings.TrimSpace(out) == "" {
-			t.Fatalf("invalid key/role did not fail usefully: %v %s", err, out)
-		}
-		authUnchanged(t, d, before)
-	}
+	// Ordinary public input/role errors and boundary labels run through the
+	// native Swift scenario. Keep this inert control-character admission check
+	// and the raw first-owner algorithm checks above as separate Go evidence.
+	o.refused(t, d.Addr, "label", "device", "keys", "add", labelKey.public, "--role", "viewer", "--label", "invalid\nlabel")
+	authUnchanged(t, d, beforeLabels)
 }

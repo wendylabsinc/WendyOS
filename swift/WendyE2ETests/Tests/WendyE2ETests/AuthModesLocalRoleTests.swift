@@ -800,8 +800,12 @@ struct AuthModesLocalRoleTests {
                     try await agent.restartAfterMutation()
                     try await owner.access(shape: "closed", role: "owner")
                     let state = agent.config.appendingPathComponent("trusted-keys.json")
-                    let beforeState = try Data(contentsOf: state)
-                    let beforeKeys = try await owner.keys()
+                    var beforeState = try Data(contentsOf: state)
+                    var beforeInventory = try await owner.success(["device", "keys", "list"])
+                    let privateKey = owner.directory.appendingPathComponent(
+                        "local-operator-key.pem"
+                    )
+                    let privateBefore = try Data(contentsOf: privateKey)
                     for (name, pem) in AuthModesPublicKeyInputs.unsupported.sorted(by: {
                         $0.key < $1.key
                     }) {
@@ -811,25 +815,147 @@ struct AuthModesLocalRoleTests {
                         let data = Data((pem + "\n").utf8)
                         try AuthModesDirectCLI.requirePublic(data, Data())
                         try data.write(to: input, options: .withoutOverwriting)
-                        _ = try await owner.refused(
-                            [
-                                "device", "keys", "add", input.path,
-                                "--role", "viewer",
-                            ],
-                            diagnostic: "trusted keys must be ML-DSA-65"
+                        try await expectKeyInputRefusal(
+                            owner: owner,
+                            agent: agent,
+                            arguments: ["device", "keys", "add", input.path, "--role", "viewer"],
+                            diagnostic: "trusted keys must be ML-DSA-65",
+                            state: state,
+                            expectedState: beforeState,
+                            expectedInventory: beforeInventory.stdoutBytes
                         )
-                        let unchanged = try Data(contentsOf: state) == beforeState
-                        #expect(
-                            unchanged,
-                            "Unsupported public export must not alter persisted ownership"
-                        )
-                        #expect(try await owner.keys() == beforeKeys)
-                        try await owner.access(shape: "closed", role: "owner")
+                        print("A10 public input refusal: " + name)
                     }
+                    let teammate = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "input-teammate",
+                        address: agent.address
+                    )
+                    let boundaryLabel = String(repeating: "x", count: 128)
+                    try await expectKeyInputRefusal(
+                        owner: owner,
+                        agent: agent,
+                        arguments: [
+                            "device", "keys", "add", teammate.publicExport.path, "--role", "viewer",
+                            "--label", boundaryLabel + "x",
+                        ],
+                        diagnostic: "a key label is at most 128 bytes of printable text",
+                        state: state,
+                        expectedState: beforeState,
+                        expectedInventory: beforeInventory.stdoutBytes
+                    )
+                    print("A10 public input refusal: 129-byte label")
+                    let added = try await owner.success(
+                        [
+                            "device", "keys", "add", teammate.publicExport.path, "--role", "viewer",
+                            "--label", boundaryLabel,
+                        ],
+                        json: false
+                    )
+                    try #require(
+                        added.stdout == "Trusted " + teammate.identity.fingerprint + " as viewer.\n"
+                    )
+                    let listed = try await owner.keys()
+                    try #require(listed.count == 2)
+                    let matching = listed.filter { $0.fingerprint == teammate.identity.fingerprint }
+                    let key = try #require(matching.first)
+                    try #require(matching.count == 1)
+                    try #require(key.role == "viewer")
+                    try #require(key.label == boundaryLabel)
+                    try #require(key.addedBy == owner.identity.fingerprint)
+                    let human = try await owner.success(["device", "keys", "list"], json: false)
+                    let rows = human.stdout.components(separatedBy: "\n").filter {
+                        $0.hasPrefix(teammate.identity.fingerprint + " ")
+                    }
+                    try #require(rows.count == 1)
+                    let fields = rows[0].split(whereSeparator: \.isWhitespace)
+                    try #require(fields.count == 5)
+                    try #require(fields[0] == teammate.identity.fingerprint)
+                    try #require(fields[1] == "viewer")
+                    try #require(fields[2] == boundaryLabel)
+                    try #require(ISO8601DateFormatter().date(from: String(fields[3])) != nil)
+                    try #require(fields[4] == owner.identity.fingerprint)
+                    try await teammate.access(shape: "closed", role: "viewer")
+                    print(
+                        "A10 128-byte label: default-format acknowledgment and human/JSON viewer row verified"
+                    )
+                    beforeState = try Data(contentsOf: state)
+                    beforeInventory = try await owner.success(["device", "keys", "list"])
+                    let junk = agent.root.appendingPathComponent("mistaken-public-export.txt")
+                    try Data("not a public key".utf8).write(to: junk, options: .withoutOverwriting)
+                    let mistakenInputs: [(String, [String], String)] = [
+                        (
+                            "junk public export",
+                            ["device", "keys", "add", junk.path, "--role", "viewer"],
+                            "no PEM \"PUBLIC KEY\" block found; pass the output of 'wendy auth local-key show'"
+                        ),
+                        (
+                            "private instead of public export",
+                            ["device", "keys", "add", privateKey.path, "--role", "viewer"],
+                            "this is a private key; pass the public key ('wendy auth local-key show' prints it)"
+                        ),
+                        (
+                            "missing role",
+                            ["device", "keys", "add", owner.publicExport.path],
+                            "required flag(s) \"role\" not set"
+                        ),
+                        (
+                            "unrecognized role",
+                            ["device", "keys", "add", owner.publicExport.path, "--role", "root"],
+                            "--role must be owner, operator or viewer, not \"root\""
+                        ),
+                    ]
+                    for (name, arguments, diagnostic) in mistakenInputs {
+                        try await expectKeyInputRefusal(
+                            owner: owner,
+                            agent: agent,
+                            arguments: arguments,
+                            diagnostic: diagnostic,
+                            state: state,
+                            expectedState: beforeState,
+                            expectedInventory: beforeInventory.stdoutBytes
+                        )
+                        print("A10 public input refusal: " + name)
+                    }
+                    try AuthModesDirectCLI.requireUnchanged(privateBefore, at: privateKey.path)
                 }
             }
         #endif
     }
+
+    #if os(Linux)
+        private func expectKeyInputRefusal(
+            owner: AuthModesComputer,
+            agent: AuthModesOwnedAgent,
+            arguments: [String],
+            diagnostic: String,
+            state: URL,
+            expectedState: Data,
+            expectedInventory: Data
+        ) async throws {
+            for json in [false, true] {
+                let output = try await owner.run(arguments, json: json)
+                let exit = try #require(output.result.status.exitCode)
+                try #require(exit != 0)
+                try #require(output.stdoutBytes.isEmpty)
+                if json { _ = try AuthModesJSON.object(output.stderr) }
+                let actual = WendyE2EShellResult.readableErrorText(output.stderr)
+                let expectedDiagnostic = actual.range(of: diagnostic) != nil
+                try #require(
+                    expectedDiagnostic,
+                    "Public key input must produce its expected actionable refusal"
+                )
+                let stateUnchanged = try Data(contentsOf: state) == expectedState
+                try #require(stateUnchanged)
+                let inventory = try await owner.success(["device", "keys", "list"])
+                let inventoryUnchanged = inventory.stdoutBytes == expectedInventory
+                try #require(inventoryUnchanged)
+                try await owner.access(shape: "closed", role: "owner")
+                try await agent.requireRunning()
+            }
+        }
+    #endif
 
     /** Prepared public stream journey. A fresh event in this Agent's private
      telemetry establishes the operator stream before normal owner removal.

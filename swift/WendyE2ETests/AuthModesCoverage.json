@@ -303,7 +303,8 @@
         "production Agent refuses a 129-byte label without changing the trusted list",
         "real owner CLI submits valid P-256 and ML-DSA-44 public keys to production Agent; exact ML-DSA-65 refusal preserves trusted-file bytes and every listed identity/metadata field; setup-only key generation contributes no counters",
         "real owner mistypes the received teammate public-export path: exact reading-public-key/missing-file diagnostic preserves file bytes and sorted inventory; immediate retry with the same teammate\u2019s valid CLI export verifies its intended viewer role and metadata",
-        "native Swift owner CLI refuses five fresh public-only P-256, Ed25519, RSA, ML-DSA-44 and ML-DSA-87 exports with the exact ML-DSA-65 diagnostic; complete trusted-file bytes, listed key metadata and owner access remain unchanged; broader coupled Go/Python admission checks remain separate"
+        "native Swift owner CLI refuses five public-only P-256, Ed25519, RSA, ML-DSA-44 and ML-DSA-87 exports in both default human and JSON formats with the expected ML-DSA-65 diagnostic; complete trusted-file and public inventory bytes, key metadata and live Closed owner access remain unchanged after each call; raw first-owner admission remains separate Go evidence",
+        "native Swift public CLI refuses a 129-byte label, then adds a genuine disposable teammate with a 128-byte label and verifies its default-format receipt, exact human row, JSON role/label/addedBy and viewer access; both human and strict JSON junk/private-instead-of-public file and missing/unrecognized role refusals preserve full stored/public bytes and private identity; retained Go control-character and raw handler checks are not relabeled as native E2E"
       ]
     },
     {
