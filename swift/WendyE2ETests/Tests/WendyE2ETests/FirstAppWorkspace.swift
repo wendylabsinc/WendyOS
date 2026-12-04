@@ -93,7 +93,7 @@ enum FirstAppWorkspace {
                                 defer { _ = close(fd) }
                                 var info = stat()
                                 guard fstat(fd, &info) == 0,
-                                    info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                                    isRegular(info.st_mode),
                                     info.st_nlink == 1,
                                     fchmod(fd, mode_t(mode)) == 0
                                 else {
@@ -132,12 +132,20 @@ enum FirstAppWorkspace {
             try body(parent)
         }
 
+        private static func isRegular(_ mode: mode_t) -> Bool {
+            #if os(Linux)
+                mode & mode_t(Glibc.S_IFMT) == mode_t(Glibc.S_IFREG)
+            #else
+                mode & mode_t(Darwin.S_IFMT) == mode_t(Darwin.S_IFREG)
+            #endif
+        }
+
         static func regularMode(_ cli: WendyE2ESession, name: String) async throws -> Int {
             try await withRoot(cli) { _, url in
                 var info = stat()
                 try atRoot(url, name: name) { fd in
                     guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
-                        info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+                        isRegular(info.st_mode)
                     else {
                         throw AppTerminalError("Expected regular workspace file")
                     }
