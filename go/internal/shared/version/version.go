@@ -8,6 +8,9 @@ import (
 // Version is set at build time via -ldflags
 var Version = "dev"
 
+// ReleaseChannel is set alongside Version when packaging published binaries.
+var ReleaseChannel = "stable"
+
 // IsDev reports whether v is a development build: the local default "dev" or a
 // CI branch build carrying the "-dev" suffix (e.g. "2026.06.30-133859-dev").
 // Dev builds are treated as the latest version and are never out of date, so

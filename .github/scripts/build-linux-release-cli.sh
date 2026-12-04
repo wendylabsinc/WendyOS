@@ -35,7 +35,7 @@ CC=musl-gcc CFLAGS="-I$release_work/kernel-headers" ./configure --disable-udev -
 make -j"$(nproc)"
 make install
 cd "$release_repo/go"
-release_ldflags="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=$release_version"
+release_ldflags="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=$release_version -X github.com/wendylabsinc/wendy/go/internal/shared/version.ReleaseChannel=${RELEASE_CHANNEL:-stable}"
 # Include the owned prefix in Go's cgo cache key. Changing PKG_CONFIG_PATH
 # alone can reuse linker directives pointing into a deleted previous build.
 CGO_ENABLED=1 CC=musl-gcc GOOS=linux GOARCH="$release_arch" \

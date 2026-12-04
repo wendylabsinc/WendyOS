@@ -38,10 +38,11 @@ func (s *mcpServer) cliUpdateStatus() cliUpdateInfo {
 	if cliupdate.BackgroundChecksDisabled() {
 		return info
 	}
-	cfg := s.currentConfig()
-	if cfg == nil {
+	current := s.currentConfig()
+	if current == nil {
 		return info
 	}
+	cfg := current.CLIUpdates(cliupdate.RunningChannel())
 	info.LastCheckedAt = cfg.LastCLIUpdateCheck
 	// A newer CLI process can be current while this long-lived server still
 	// runs an older executable. Compare the last observed release with this

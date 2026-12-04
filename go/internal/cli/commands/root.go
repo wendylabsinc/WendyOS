@@ -95,7 +95,7 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			// mcp serve owns a cancellable periodic checker for its lifetime.
-			if cmd.CommandPath() != "wendy mcp serve" && cmd.Name() != cobra.ShellCompRequestCmd && !backgroundCLIUpdatesDisabled() && !strings.HasPrefix(cmd.CommandPath(), "wendy completion") {
+			if cmd.CommandPath() != "wendy mcp serve" && cmd.Name() != cobra.ShellCompRequestCmd && !jsonOutput && !backgroundCLIUpdatesDisabled() && !strings.HasPrefix(cmd.CommandPath(), "wendy completion") {
 				cmd.SetContext(context.WithValue(cmd.Context(), cliUpdateNoticeEligible{}, true))
 				if dueCLIUpdateCheck(cfg) {
 					scheduleCLIUpdateCheck()

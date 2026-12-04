@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -77,13 +78,15 @@ func notifyCLIUpdate(cmd *cobra.Command) (bool, error) {
 }
 
 func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
-	if backgroundCLIUpdatesDisabled() || runsAsForeignUser() || version.IsDev(version.Version) {
+	if jsonOutput || backgroundCLIUpdatesDisabled() || runsAsForeignUser() || version.IsDev(version.Version) {
 		return false, nil
 	}
-	cfg, err := config.Load()
+	current, err := config.Load()
 	if err != nil {
 		return false, nil
 	}
+	channel := cliupdate.RunningChannel()
+	cfg := current.CLIUpdates(channel)
 	latest := cfg.LatestCLIRelease
 	if latest == "" {
 		latest = cfg.AvailableCLIUpdate
@@ -98,7 +101,7 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 	managed := pluginManagedCLI()
 	now := time.Now()
 	// A person is reading this terminal, whether or not the popup can open.
-	atTerminal := !jsonOutput && isInteractiveTerminal()
+	atTerminal := isInteractiveTerminal()
 	interactive := allowPrompt && atTerminal && !managed
 	// "Ask again later" snoozes the plain notice in that terminal too.
 	if atTerminal && timestampWithin(cfg.CLIUpdatePromptedAt, cliUpdateCheckInterval, now) {
@@ -122,8 +125,8 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 		if detectErr != nil {
 			interactive = false
 		}
-		// Stable-release metadata cannot tell a nightly installation to change channels.
-		if detectErr == nil && plan.Channel == "nightly" {
+		// Avoid offering a cached target from another channel.
+		if detectErr == nil && plan.Channel != channel {
 			return false, nil
 		}
 		if detectErr == nil {
@@ -140,12 +143,17 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 	if managed {
 		advice = cliupdate.PluginAdvice(runtime.GOOS)
 	}
-	cmd.PrintErrf("\nA new version of the Wendy CLI is available: %s (you have %s)\n%s\n", latest, version.Version, advice)
+	if channel == "nightly" {
+		cmd.PrintErrf("\nA new Wendy CLI nightly is available: %s (you have %s)\n%s\n", latest, version.Version, advice)
+	} else {
+		cmd.PrintErrf("\nA new version of the Wendy CLI is available: %s (you have %s)\n%s\n", latest, version.Version, advice)
+	}
 	trackCLIUpdate(cmd, "cli_update_offered", "completed", "", method)
 	if !interactive {
 		_ = updateCLIState(cmd.Context(), func(current *config.Config) {
-			current.CLIUpdateNoticeShown = latest
-			current.CLIUpdateNoticeShownAt = now.UTC().Format(time.RFC3339)
+			cfg := current.CLIUpdates(channel)
+			cfg.CLIUpdateNoticeShown = latest
+			cfg.CLIUpdateNoticeShownAt = now.UTC().Format(time.RFC3339)
 		})
 		return true, nil
 	}
@@ -160,8 +168,9 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 		// A dialog that cannot open would fail again after every command, so
 		// snooze it like a deferral: the notice above already showed the command.
 		_ = updateCLIState(cmd.Context(), func(current *config.Config) {
-			current.CLIUpdatePromptVersion = latest
-			current.CLIUpdatePromptedAt = time.Now().UTC().Format(time.RFC3339)
+			cfg := current.CLIUpdates(channel)
+			cfg.CLIUpdatePromptVersion = latest
+			cfg.CLIUpdatePromptedAt = time.Now().UTC().Format(time.RFC3339)
 		})
 		if promptErr != nil {
 			trackCLIUpdate(cmd, "cli_update_dismissed", "failed", "other", method)
@@ -175,10 +184,10 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 }
 
 // cliUpdateNoticeDue reports whether the plain notice about latest is due.
-// Scripts, agents and --json runs get it once per release. A person at a
+// Scripts and agents get it once per release. A person at a
 // terminal gets it again each day until they update: one line per release is
 // easy to miss, and nothing else tells them when the popup cannot open.
-func cliUpdateNoticeDue(cfg *config.Config, latest string, atTerminal bool, now time.Time) bool {
+func cliUpdateNoticeDue(cfg *config.CLIUpdateCache, latest string, atTerminal bool, now time.Time) bool {
 	if cfg.CLIUpdateNoticeShown != latest {
 		return true
 	}
@@ -222,11 +231,15 @@ func updateCLIState(ctx context.Context, change func(*config.Config)) error {
 	})
 }
 
-func recordVerifiedCLIUpdate(verifiedVersion string) error {
+func recordVerifiedCLIUpdate(channel, verifiedVersion string) error {
 	if runsAsForeignUser() {
 		return nil
 	}
-	return updateCLIState(context.Background(), func(cfg *config.Config) {
+	return updateCLIState(context.Background(), func(current *config.Config) {
+		cfg := current.CLIUpdates(channel)
+		if channel == "nightly" {
+			verifiedVersion = strings.TrimSuffix(verifiedVersion, "-nightly")
+		}
 		// This is verified on-disk evidence, not merely a successful installer
 		// exit. Older MCP processes still need to compare against it.
 		if validCLIReleaseTag(verifiedVersion) && version.CompareVersions(verifiedVersion, cfg.LatestCLIRelease) > 0 {

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
 // brewInfoWendy is the verbatim output of brew info --json=v2 wendy from
@@ -205,6 +207,45 @@ func TestDetectPackageOwnerGuidance(t *testing.T) {
 	}
 }
 
+func TestNightlyPackageKeepsItsOwner(t *testing.T) {
+	oldChannel := version.ReleaseChannel
+	version.ReleaseChannel = "nightly"
+	t.Cleanup(func() { version.ReleaseChannel = oldChannel })
+	for _, tc := range []struct{ tool, pkg, method string }{
+		{"pacman", "wendy-nightly-bin", "pacman"}, {"rpm", "wendy-cli", "rpm"}, {"dpkg-query", "wendy: /usr/bin/wendy", "apt"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			d := fakeDependencies("/usr/bin/wendy")
+			d.goos = "linux"
+			d.output = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+				if name == tc.tool {
+					return []byte(tc.pkg), nil
+				}
+				return nil, errors.New("not owned")
+			}
+			p, err := detect(context.Background(), d)
+			if err != nil || p.Channel != "nightly" || p.Method != tc.method || p.Supported || len(p.Commands) != 0 || !strings.Contains(p.Guidance, strings.Split(tc.pkg, ":")[0]) {
+				t.Fatalf("plan=%+v err=%v", p, err)
+			}
+		})
+	}
+}
+
+func TestWindowsNightlyKeepsChannel(t *testing.T) {
+	oldChannel := version.ReleaseChannel
+	version.ReleaseChannel = "nightly"
+	t.Cleanup(func() { version.ReleaseChannel = oldChannel })
+	for _, msi := range []bool{false, true} {
+		d := fakeDependencies(`C:\Wendy\wendy.exe`)
+		d.goos = "windows"
+		d.ownsMSIExecutable = func(string) bool { return msi }
+		p, err := detect(context.Background(), d)
+		if err != nil || p.Channel != "nightly" || p.Supported || len(p.Commands) != 0 || !strings.Contains(p.Guidance, "nightly") || strings.Contains(p.Guidance, "winget upgrade") {
+			t.Fatalf("nightly msi=%v: plan=%+v err=%v", msi, p, err)
+		}
+	}
+}
+
 func TestLinuxOwnedPackageExecution(t *testing.T) {
 	for _, tt := range []struct {
 		name, owner, output                           string
@@ -354,6 +395,23 @@ func TestApplyVerifiesActualVersion(t *testing.T) {
 				t.Fatalf("calls=%v", calls)
 			}
 		})
+	}
+}
+
+func TestApplyNightlyVerifiesTheSameBrewFormula(t *testing.T) {
+	const installed = "/brew/Cellar/wendy-nightly/2026.09.16-025644/bin/wendy"
+	for _, formula := range []string{"wendy", "wendy-nightly"} {
+		d := fakeDependencies("/brew/bin/wendy")
+		d.resolve = func(string) (string, error) { return "/brew/Cellar/" + formula + "/2026.10.05-134249/bin/wendy", nil }
+		d.run = func(context.Context, io.Reader, io.Writer, io.Writer, string, ...string) error { return nil }
+		d.output = func(context.Context, string, ...string) ([]byte, error) {
+			return []byte("wendy version 2026.10.05-134249"), nil
+		}
+		p := Plan{Method: "brew", Executable: installed, Channel: "nightly", Supported: true, Commands: [][]string{{"brew", "upgrade", "wendylabsinc/tap/wendy-nightly"}}}
+		_, err := apply(context.Background(), d, p, "2026.09.16-025644", "2026.10.05-134249", nil, io.Discard, io.Discard)
+		if (err == nil) != (formula == "wendy-nightly") {
+			t.Fatalf("verified formula %s: %v", formula, err)
+		}
 	}
 }
 

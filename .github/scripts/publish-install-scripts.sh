@@ -24,8 +24,11 @@ done
 # 2) Read-modify-write manifest.json with a generation-match precondition.
 merge_and_upload() {
   local gen merged
-  if gcloud storage cp "gs://${BUCKET}/manifest.json" current.json 2>/dev/null; then
-    gen="$(gcloud storage objects describe "gs://${BUCKET}/manifest.json" --format='value(generation)')"
+  local manifest="gs://${BUCKET}/manifest.json"
+  if gen="$(gcloud storage objects describe "$manifest" --format='value(generation)' 2>/dev/null)"; then
+    # Merge exactly the generation guarded by the write. A simultaneous stable
+    # release must not restore an older nightly pointer (or vice versa).
+    gcloud storage cp "${manifest}#${gen}" current.json || return 1
   else
     echo '{}' > current.json
     gen=0
@@ -39,7 +42,7 @@ merge_and_upload() {
     return 1
   fi
   echo "$merged" > manifest.json
-  gcloud storage cp manifest.json "gs://${BUCKET}/manifest.json" \
+  gcloud storage cp manifest.json "$manifest" \
     --content-type="application/json" \
     --cache-control="public, max-age=300" \
     --if-generation-match="$gen"
