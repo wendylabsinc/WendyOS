@@ -19,6 +19,12 @@
             let inode: UInt64
             let uid: UInt32
 
+            enum CodingKeys: String, CodingKey {
+                case device = "dev"
+                case inode = "ino"
+                case uid
+            }
+
             init(_ url: URL, socket: Bool = false) throws {
                 var info = stat()
                 guard lstat(url.path, &info) == 0, info.st_uid == getuid(),
@@ -39,11 +45,14 @@
             var privateState: String?
             var directoryIdentity: Identity?
             var socketIdentity: Identity?
-            var toolDigests: [String: String] = [:]
+            var binarySHA256: [String: String] = [:]
             var pid: Int32?
             var startTicks: UInt64?
             var emptyBefore: Inventory?
             var emptyAfter: Inventory?
+            var inspectionFailed: Bool?
+            // Unknown until the daemon has positively exited on the requested TERM.
+            var forcedCleanup: Bool?
             var exit: Int32?
             var cleanShutdown = false
             var privateStateRemoved = false
@@ -154,7 +163,7 @@
                 guard let hash = result.stdout.split(separator: " ").first, hash.count == 64,
                     hash.allSatisfy({ $0.isHexDigit })
                 else { throw AppTerminalError("Missing runtime binary hash") }
-                facts.toolDigests[name] = String(hash)
+                facts.binarySHA256[name] = String(hash)
             }
             let process = try await cli.startProcess(
                 executable: daemon,
@@ -248,9 +257,16 @@
         func stop() async throws {
             guard let process = child else { return }
             var inspectionError: (any Error)?
-            do { facts.emptyAfter = try await emptyInventory() } catch { inspectionError = error }
+            do {
+                facts.emptyAfter = try await emptyInventory()
+                facts.inspectionFailed = false
+            } catch {
+                facts.inspectionFailed = true
+                inspectionError = error
+            }
             do {
                 facts.exit = try await Self.stopDaemon(process)
+                facts.forcedCleanup = false
             } catch {
                 // Even a failed inspection or shutdown must reap the owned process group.
                 try await process.cleanup()
