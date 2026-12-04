@@ -93,8 +93,13 @@ func TestParticipationOverridesEnabledCarriersBeforeIdentityOrNetwork(t *testing
 	}
 }
 
-func TestCarrierStartupFailureWithoutEnabledCarrierNames(t *testing.T) {
-	for _, raw := range []string{`{}`, `null`, `{"unrecognizedCarrier":true}`} {
+func TestCarrierStartupFailureReportsEffectiveCarrier(t *testing.T) {
+	for raw, carrier := range map[string]string{
+		`{}`:                           localmesh.CarrierLiteUSB,
+		`{"liteUSB":false}`:            "local-net",
+		`null`:                         "local-net",
+		`{"unrecognizedCarrier":true}`: "local-net",
+	} {
 		t.Run(raw, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "local-mesh.json"), []byte(raw), 0600); err != nil {
@@ -108,8 +113,8 @@ func TestCarrierStartupFailureWithoutEnabledCarrierNames(t *testing.T) {
 				t.Fatal("invalid startup accepted")
 			}
 			state := sharing.Status()
-			if !state.Available || state.State != "failed" || state.Carriers["local-net"] == "" {
-				t.Fatalf("startup failure hidden without named carriers: %+v", state)
+			if !state.Available || state.State != "failed" || state.Carriers[carrier] == "" {
+				t.Fatalf("expected startup fault for %s: %+v", carrier, state)
 			}
 		})
 	}

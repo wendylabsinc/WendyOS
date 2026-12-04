@@ -82,8 +82,8 @@ end a session. Each installation has an independent, persistent router identity,
 so multiple computers can participate with the same operator account. Routing
 stays inside the private session; it does not install host routes or change DNS.
 
-The CLI discovers nearby routers over LAN and Bluetooth, then follows routes
-across the mesh. When capacity allows, it can keep both connections to a neighbour,
+The CLI discovers nearby routers over LAN, supported Bluetooth adapters, and
+[native Lite USB](/docs/advanced/development/local-mesh-radio#native-lite-usb). It then follows routes across the mesh. When capacity allows, it can keep both connections to a neighbour,
 with the slower connection ready as a backup. See
 [backup connections and recovery](/docs/advanced/development/local-mesh-radio#backup-connections-and-recovery)
 for connection limits and recovery timing.

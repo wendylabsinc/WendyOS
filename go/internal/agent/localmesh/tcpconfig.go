@@ -142,8 +142,8 @@ func LoadTCPConfig(path string, self meshid.Device) (*TCPConfig, error) {
 	return ParseTCPConfig(data, self)
 }
 
-// ParseTCPConfig validates an effective snapshot for this device.
-func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
+// DecodeTCPConfig reads the carrier policy before a local identity is available.
+func DecodeTCPConfig(data []byte) (*TCPConfig, error) {
 	if data == nil {
 		return nil, nil
 	}
@@ -195,23 +195,44 @@ func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
 	if len(cfg.Peers) > 64 {
 		return nil, errors.New("too many configured wendy net peers")
 	}
+	return &cfg, nil
+}
+
+// ParseTCPConfig validates an effective snapshot and resolves its configured peer identities.
+func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
+	cfg, err := DecodeTCPConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.ResolvePeers(self); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// ResolvePeers binds the configured TCP peer identifiers to the enrolled tenant.
+func (cfg *TCPConfig) ResolvePeers(self meshid.Device) error {
+	if cfg == nil {
+		return nil
+	}
 	seen := make(map[string]bool, len(cfg.Peers))
-	cfg.devices = make([]meshid.Device, 0, len(cfg.Peers))
+	devices := make([]meshid.Device, 0, len(cfg.Peers))
 	for _, p := range cfg.Peers {
 		device, err := meshid.ParseDevice(self.Tenant(), p.Device)
 		if err != nil {
-			return nil, fmt.Errorf("wendy net peer: %w", err)
+			return fmt.Errorf("wendy net peer: %w", err)
 		}
 		if device.Principal() == self.Principal() || seen[device.Principal()] {
-			return nil, fmt.Errorf("invalid or duplicate wendy net peer device %s", p.Device)
+			return fmt.Errorf("invalid or duplicate wendy net peer device %s", p.Device)
 		}
 		seen[device.Principal()] = true
 		if err := validateTCPAddress(p.Address, false); err != nil {
-			return nil, fmt.Errorf("peer %s: %w", p.Device, err)
+			return fmt.Errorf("peer %s: %w", p.Device, err)
 		}
-		cfg.devices = append(cfg.devices, device)
+		devices = append(devices, device)
 	}
-	return &cfg, nil
+	cfg.devices = devices
+	return nil
 }
 
 func validateTCPAddress(address string, listen bool) error {

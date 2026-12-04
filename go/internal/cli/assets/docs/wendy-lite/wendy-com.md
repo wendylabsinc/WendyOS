@@ -8,7 +8,7 @@ The host sends a `WendyComCommand` and the device replies with a `WendyComRespon
 
 In addition to the request-response exchange, either side can send unsolicited `WendyComEvent` messages at any time. Events are not tied to a request: they carry an `event_id` instead of a `request_id` and receive no reply. The device uses them, for example, to stream console output after a `ConsoleAttach` command (the `event_id` given in the attach params tags the resulting events).
 
-Each message consists of an 8-byte header followed by a protobuf-encoded body.
+Each frame has an 8-byte header. Management frames carry a protobuf body. USB mesh frames carry the ordered stream described below.
 
 ### Message Header
 
@@ -16,7 +16,7 @@ Each message consists of an 8-byte header followed by a protobuf-encoded body.
 |------|-----|----|-----------|
 |0|`magic`|`uint8_t`|Fixed sync byte `0xA5`, used to detect framing errors|
 |1|`version`|`uint8_t`|Protocol version, currently always `2`|
-|2|`category`|`uint8_t`|Message category; only `0` is accepted (non-zero triggers a receive reset)|
+|2|`category`|`uint8_t`|Management uses `0`. On a native USB link with mesh support, `1` carries the Wendy Net stream on channel 0.|
 |3|`channel`|`uint8_t`|Sub-channel within the link — see [WendyCom via Cloud](#wendycom-via-cloud)|
 |4–5|`reserved`|`uint16_t`|Unused, set to `0` on send|
 |6–7|`body_size`|`uint16_t`|Length of the body that follows, in network byte order|
@@ -124,9 +124,14 @@ the steps above, collapsing 2-5 into a single retry loop:
 In addition to the modes described above, the host can reset the device into program mode via the DTR and RTS signals exposed by the USB Serial JTAG peripheral. The `wendy os install` command uses this to flash the firmware.
 See [wendy os install](../clients/wendy-cli/commands/os/install.md)
 
-### Caveat
+### Flow control on native USB
 
-USB Serial JTAG currently has no flow control. If the host sends data faster than the device can consume it, bytes may be silently dropped. To avoid this, messages must be kept below 1024 bytes, and the host must wait for a response before sending the next message.
+For management, wait for the board’s response before sending another request.
+USB mesh firmware advertises WendyCom 2.1 during the serial handshake. Its
+category 1 stream grants credit in each direction for chunks up to 1 KiB.
+The same serial owner can continue issuing category 0 management requests.
+Wendy Net authenticates the relay with mutual TLS over the stream. See
+[Connect to a native Lite USB relay](/docs/advanced/development/local-mesh-radio#native-lite-usb).
 
 ## WendyCom via Cloud
 

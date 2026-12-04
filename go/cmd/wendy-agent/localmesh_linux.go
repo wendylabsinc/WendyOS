@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -20,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
 	"github.com/wendylabsinc/wendy/go/internal/agent/nanprovider"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
+	"github.com/wendylabsinc/wendy/go/internal/agent/usbprovider"
 	"go.uber.org/zap"
 )
 
@@ -69,10 +69,9 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		sharing.carriers.begin("", nil)
 		return nil
 	}
-	var cfg localmesh.TCPConfig
-	err = json.Unmarshal(initial, &cfg)
+	cfg, err := localmesh.DecodeTCPConfig(initial)
 	var names []string
-	if err == nil {
+	if cfg != nil {
 		if cfg.Listen != "" || len(cfg.Peers) != 0 {
 			names = append(names, "tcp")
 		}
@@ -86,7 +85,10 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		if cfg.BLE {
 			names = append(names, "ble")
 		}
-		names = append(names, lanCarrierNames(&cfg)...)
+		if cfg.LiteUSBEnabled() {
+			names = append(names, localmesh.CarrierLiteUSB)
+		}
+		names = append(names, lanCarrierNames(cfg)...)
 	}
 	if len(names) == 0 {
 		// A present document without enabled carriers still needs a status
@@ -103,12 +105,11 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		sharing.carriers.fail(epoch, err)
 		return err
 	}
-	parsed, err := localmesh.ParseTCPConfig(initial, credentials.Device)
-	if err != nil {
+	if err := cfg.ResolvePeers(credentials.Device); err != nil {
 		sharing.carriers.fail(epoch, err)
 		return err
 	}
-	if !parsed.HasCarrier() {
+	if !cfg.HasCarrier() {
 		sharing.carriers.end(epoch)
 		return nil
 	}
@@ -144,7 +145,7 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 	var stopProviders context.CancelFunc
 	var providersDone sync.WaitGroup
 	defer func() { runErr = errors.Join(runErr, sharing.Deactivate()) }()
-	return localmesh.RunTCPConfigWithNode(runCtx, configDir, id, parsed, func(node *localmesh.Node, cfg *localmesh.TCPConfig) {
+	return localmesh.RunTCPConfigWithNode(runCtx, configDir, id, cfg, func(node *localmesh.Node, cfg *localmesh.TCPConfig) {
 		if node == nil {
 			// The final defer retries and propagates any retained sharing
 			// cleanup failure after all carriers and the node have drained.
@@ -171,7 +172,7 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 			logger.Error("net service catalog unavailable", zap.Error(err))
 		}
 		sharing.Activate(runCtx, node)
-		if !cfg.NAN && !cfg.BLE && !cfg.Ethernet && !cfg.InfrastructureWiFi {
+		if !cfg.LiteUSBEnabled() && !cfg.NAN && !cfg.BLE && !cfg.Ethernet && !cfg.InfrastructureWiFi {
 			return
 		}
 		providerCtx, cancel := context.WithCancel(runCtx)
@@ -190,6 +191,11 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 					}
 				}, run)
 			}()
+		}
+		if cfg.LiteUSBEnabled() {
+			start([]string{localmesh.CarrierLiteUSB}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
+				return usbprovider.Run(ctx, node, status)
+			})
 		}
 		if cfg.NAN {
 			provider := nanprovider.Provider{Limits: cfg.Limits, Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger}
