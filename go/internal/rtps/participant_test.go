@@ -287,3 +287,51 @@ func TestPeerLeaseIsRenewedByTrafficFromThePeer(t *testing.T) {
 		t.Fatalf("renewal must use the advertised 10 s lease, got %v", remaining)
 	}
 }
+
+// publicationRequests returns the ACKNACKs for publication announcements that
+// conn received.
+func publicationRequests(t *testing.T, conn *net.UDPConn) []*AcknackSubmessage {
+	t.Helper()
+	var out []*AcknackSubmessage
+	for _, r := range ofKind(readSubmessages(t, conn), subACKNACK, 0) {
+		ack, err := ParseAcknack(r.sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ack.ReaderID != entitySEDPPubReader || ack.WriterID != entitySEDPPubWriter {
+			t.Fatalf("ACKNACK from reader %#x to writer %#x", ack.ReaderID, ack.WriterID)
+		}
+		out = append(out, ack)
+	}
+	return out
+}
+
+func TestPublicationRequestGoesToThePeersDiscoveryLocator(t *testing.T) {
+	p := wireParticipant(t)
+	discovery, loc := listener(t)
+	peer := GUIDPrefix{1, 16, 77}
+	addPeer(t, p, peer, discovery, loc)
+	readSubmessages(t, discovery) // our SPDP reply
+	// Fast DDS sends heartbeats from a socket it never reads. A request sent
+	// back to that socket is lost, and the publishers the peer already had
+	// are never announced to us.
+	sender, _ := listener(t)
+	p.handle(buildMessage(peer, buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, 1, 2, 1, true)), sender.LocalAddr().(*net.UDPAddr))
+	if acks := publicationRequests(t, discovery); len(acks) != 1 || len(acks[0].Missing) != 2 {
+		t.Fatalf("discovery locator received %+v, want one request for [1 2]", acks)
+	}
+	if got := readSubmessages(t, sender); len(got) != 0 {
+		t.Fatalf("%d submessages were sent to the socket the heartbeat came from", len(got))
+	}
+}
+
+func TestPublicationRequestToAnUnannouncedPeerGoesToTheHeartbeatSource(t *testing.T) {
+	// No announcement naming a discovery locator has arrived from this
+	// participant, so the socket it sent from is the only address there is.
+	p := wireParticipant(t)
+	sender, _ := listener(t)
+	p.handle(buildMessage(GUIDPrefix{1, 16, 78}, buildHeartbeat(entitySEDPPubReader, entitySEDPPubWriter, 1, 2, 1, true)), sender.LocalAddr().(*net.UDPAddr))
+	if acks := publicationRequests(t, sender); len(acks) != 1 || len(acks[0].Missing) != 2 {
+		t.Fatalf("heartbeat source received %+v, want one request for [1 2]", acks)
+	}
+}

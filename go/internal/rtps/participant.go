@@ -738,6 +738,10 @@ func (p *Participant) renewPeer(prefix GUIDPrefix) {
 // builtin endpoints are RELIABLE + TRANSIENT_LOCAL, so a late joiner is
 // announced the history via HEARTBEAT and must ACKNACK to receive it. User data
 // needs none of this — our reader is BEST_EFFORT and the writer simply sends.
+//
+// The ACKNACK goes to the locators the peer announced for discovery traffic,
+// not to the address the heartbeat came from: Fast DDS sends from a socket it
+// never reads. Only a peer with no locator we can send to is answered at src.
 func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.UDPAddr) {
 	hb, err := ParseHeartbeat(s)
 	if err != nil {
@@ -769,12 +773,19 @@ func (p *Participant) handleHeartbeat(prefix GUIDPrefix, s Submessage, src *net.
 	}
 	p.ackCount[key]++
 	count := p.ackCount[key]
+	meta := p.peers[prefix]
 	p.mu.Unlock()
 
 	ack := buildAcknack(entitySEDPPubReader, entitySEDPPubWriter, base, hb.LastSN, count)
 	dgram := buildMessage(p.prefix, buildInfoDst(prefix), ack)
-	if src != nil {
-		p.sendTo(src, dgram)
+	sent := false
+	for _, l := range meta {
+		if addr, ok := l.UDPAddr(); ok && p.sendTo(addr, dgram) {
+			p.statAcksSent.Add(1)
+			sent = true
+		}
+	}
+	if !sent && src != nil && p.sendTo(src, dgram) {
 		p.statAcksSent.Add(1)
 	}
 }
