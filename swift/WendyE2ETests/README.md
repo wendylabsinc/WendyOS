@@ -53,7 +53,7 @@ Linux CLI, per-test isolation, serial execution and a separate mount namespace
 with a private Docker daemon at its standard socket. The fixture verifies the
 daemon root before resource mutation and uses private Docker/Buildx configuration.
 Preload the exact Python base from `Examples/IsolatedServices/api/build.stagefile.lock.yaml`
-and the BuildKit digest in `.github/ci-tests/stagefile-llb/fixture.py`.
+and the BuildKit digest in `Tests/WendyE2ETests/StagefileLLBFixture.swift`.
 Select only `builds and rebuilds a locked Stagefile through direct LLB`.
 It builds a standalone copy, checks the loaded ARM64 image and exact source,
 serves its real HTTP API, edits/rebuilds, and checks the new payload while the
@@ -63,8 +63,8 @@ Container HTTP probes use loopback inside `--network none`; no host ports,
 auth or target Agent are required. A managed instrumented Agent may still be
 started by the normal runner to retain the canonical coverage scope.
 Without the opt-in or on another platform these specs skip before setup.
-Offline fixture controls: `python3 ../.github/ci-tests/stagefile-llb/fixture_test.py`
-from `swift/`. Runtime packet preparation and actual Linux execution are separate.
+From `swift/`, run the offline fixture controls with
+`swift test --package-path WendyE2ETests --filter StagefileLLBControlTests`. Runtime packet preparation and actual Linux execution are separate.
 
 The local Docker-target journey reuses that same private daemon opt-in and
 pinned Python base (no additional supervisor or BuildKit container is created).
@@ -1126,13 +1126,14 @@ Set `WENDY_E2E_CACHE_TEST_CLI` to a built Wendy CLI and
 It checks that a successful plaintext response cannot authenticate a saved
 target binding. These controls need no operator credentials.
 
-The Bash launcher still runs the Python preflight on the selected CLI machine.
-The native helper is being qualified with dedicated single-account fixtures.
-Switching the launcher requires cold and warm runs with a genuinely bound LAN
-target and a supported separate CLI host. For a separate CLI host, stage matching builds of `swift-e2e-testing` and
-`wendy-e2e-process` together. They require a compatible OS, architecture and
-runtime libraries on that host. The compiler stays on the build machine, and the
-dedicated auth config stays on the CLI machine.
+For the limited-auth Cloud, LAN, HTTP app and Dev enrollment fixtures, the
+Bash runner uses the native cache helper on macOS and Linux. For SSH, stage
+matching target builds of `swift-e2e-testing` and `wendy-e2e-process` beside
+`wendy` in the CLI machine's `--cli-bin-dir`, with compatible runtime libraries.
+The Swift compiler stays on the builder. The CLI host still builds Wendy with
+Go and keeps the dedicated auth file locally. Without the staged pair the runner uses Python with limited validation.
+Ordinary profiles retain the existing Python cache preflight. A selected
+backend's failure ends the preflight.
 
 ## Artifacts
 

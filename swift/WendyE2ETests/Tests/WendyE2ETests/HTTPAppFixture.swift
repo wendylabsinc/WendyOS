@@ -192,10 +192,22 @@ struct HTTPAppFixture: Sendable {
         try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        let script = supportDirectory.appendingPathComponent("verify_managed_agent.py").path
         return { cli, _ in
-            try await cli.sh("python3 -I \(quote(script)) \(quote(run)) \(quote(bin))")
+            try await verifyManagedAgent(cli, ["verify", run, bin])
         }
+    }
+
+    static func verifyManagedAgent(_ cli: WendyE2ESession, _ arguments: [String]) async throws {
+        #if os(Linux)
+            try #require(cli.machine.isLocal && cli.machine.os == .linux)
+            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+            let result = try await cli.run(
+                executable: tool.path, arguments: ["managed-agent"] + arguments, timeoutSeconds: 5)
+            try result.requireSuccess()
+        #else
+            throw AppTerminalError("Managed Agent verification requires the local Linux CLI")
+        #endif
     }
 
     static func withApp(

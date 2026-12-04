@@ -7,6 +7,7 @@ enum DockerTargetContract {
     static let label = "sh.wendy.e2e.docker-owner"
 
     struct Config: Decodable {
+        let User: String?
         let Labels: [String: String]?
         let Entrypoint: [String]?
         let Cmd: [String]?
@@ -53,7 +54,11 @@ enum DockerTargetContract {
         let State: StateFields
         let RestartCount: Int
 
-        func requireOwner(app: String, name: String) throws {
+        func requireOwner(
+            app: String,
+            name: String,
+            label: String = DockerTargetContract.label
+        ) throws {
             guard Name == "/" + name, Config.Labels?[label] == app,
                 name != app || Config.Labels?["wendy.managed"] == "true"
             else { throw AppTerminalError("Docker container ownership mismatch for " + name) }
