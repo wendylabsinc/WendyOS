@@ -1,6 +1,6 @@
 # Swift E2E handover
 
-December 4, 2026 · documentation base `fdee4a08d`. [Run locally or in CI](HANDOVER-RUNNING.md) · [suite APIs and authoring](README.md) · [filed defects from all three lanes](HANDOVER-BUGS.md).
+December 5, 2026 · documentation base `fdee4a08d`. [Run locally or in CI](HANDOVER-RUNNING.md) · [suite APIs and authoring](README.md) · [filed defects from all three lanes](HANDOVER-BUGS.md).
 
 The harness runs real CLI/Agent processes through `CLIAndAgentScenario`: one Swift spec per user-visible promise, decisive actions/observations in the body, reusable mechanics in fixtures, native xUnit outcomes and per-scenario recordings. Scenarios span authoring/build/deploy/MCP, device/network/recovery, media/ROS/assistant, Auth Modes and Apps & Deployments. Many live cases still need explicit fixtures.
 
@@ -8,18 +8,18 @@ The harness runs real CLI/Agent processes through `CLIAndAgentScenario`: one Swi
 
 Known defects retain the intended assertion under narrow, strict `withKnownIssue`: an unexpected pass fails, unrelated failures stay failures, and missing fixtures skip.
 
-Open PRs (status checked December 4; links track later changes):
+Open PRs (status checked December 5; links track later changes):
 
 - [WendyOS #3227 — test(e2e): add owned POSIX process and PTY support](https://github.com/wendylabsinc/WendyOS/pull/3227) — draft, process/PTY foundation.
 - [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) — draft, coverage/reporting; plaintext Mac controls passed; Linux comparison pending.
-- [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) — draft, app workflows; build-resource API qualified, CI pending.
+- [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) — draft, app workflows; HTTP resource checks passed, CI pending.
 - [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) — draft, device workflows; Open Agent reads passed; signed Dev unqualified.
-- [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) — draft, media workflows; telemetry identity CI passed; shared-IPC failure retained.
+- [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) — draft, media workflows; DHCP inner passed; outer failure retained.
 - [WendyOS #3072 — test: add Apps and Deployments operator acceptance specs](https://github.com/wendylabsinc/WendyOS/pull/3072) — draft, Apps acceptance; catalog CI passed; earlier Go failure retained.
-- [WendyOS #3112 — test(e2e): add executable Auth Modes acceptance coverage](https://github.com/wendylabsinc/WendyOS/pull/3112) — draft, Auth acceptance; Linux A20 CI passed; eight live sites excluded.
+- [WendyOS #3112 — test(e2e): add executable Auth Modes acceptance coverage](https://github.com/wendylabsinc/WendyOS/pull/3112) — draft, Auth; Ubuntu sudo CI passed; eight live sites excluded.
 - [WendyOS #3190 — Run E2E defect specs by default and report known issues separately](https://github.com/wendylabsinc/WendyOS/pull/3190) — ready; OTA regression assertions retained after marker removal.
 - [WendyOS #3241 — test(e2e): land independent app refusals and native outcome reporting](https://github.com/wendylabsinc/WendyOS/pull/3241) — ready, independent main-based extraction.
 
-Full file-by-file maps: [E2E](HANDOVER-E2E-INVENTORY.md), [Auth](HANDOVER-AUTH-INVENTORY.md), [Apps](HANDOVER-APPS-INVENTORY.md). **Approximately 15,000 non-Swift lines** is a planning figure from dated, mixed harness/workload inventories with shared dependencies and retained code, not a port denominator. Exact counts, bases and remaining fixtures live in the appendices. The E2E inventory pins the accepted December 3 slice and its 87 Ubuntu passes. Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC) and maintain remaining inventory and later slices through the same PRs.
+File-by-file maps: [E2E](HANDOVER-E2E-INVENTORY.md), [Auth](HANDOVER-AUTH-INVENTORY.md), [Apps](HANDOVER-APPS-INVENTORY.md). **Approximately 15,000 non-Swift lines** is a planning figure from dated, mixed harness/workload inventories with shared dependencies and retained code, not a port denominator. Exact counts, bases and remaining fixtures live in the appendices. The E2E inventory pins the accepted December 3 slice and its 87 Ubuntu passes. Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC) and maintain remaining inventory and later slices through the same PRs.
 
 Supporting drafts: [WendyOS #3119 — ci(e2e): refresh intended OS matrix versions](https://github.com/wendylabsinc/WendyOS/pull/3119) (intended OS matrix) and [WendyOS #3121 — Archive the same-VM Swift E2E coverage timing experiment](https://github.com/wendylabsinc/WendyOS/pull/3121) (preserved unrun timing experiment). The [portable rig](HANDOVER-RIG.md) is a planned three-host × four-target bench; all twelve physical routes await qualification.
