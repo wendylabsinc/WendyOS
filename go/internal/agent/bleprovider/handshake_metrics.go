@@ -76,6 +76,7 @@ func (m *handshakeMeasurement) log(logger *zap.Logger, direction string, peer me
 		zap.Int64("started_unix_ns", m.started.UnixNano()), zap.Int64("completed_unix_ns", m.completed.UnixNano()),
 		zap.Duration("elapsed", m.completed.Sub(m.started)), zap.Bool("tls_complete", state.HandshakeComplete),
 		zap.Bool("identity_accepted", identityAccepted), zap.Bool("session_resumed", state.DidResume),
+		zap.Stringer("tls_key_exchange", state.CurveID),
 		zap.Uint64("socket_read_bytes", m.read), zap.Uint64("socket_write_bytes", m.written),
 		zap.String("byte_scope", "encrypted socket I/O during HandshakeContext; may include read-ahead/tickets; excludes CoC/HCI framing"))
 }

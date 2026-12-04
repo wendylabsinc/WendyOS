@@ -5,6 +5,7 @@ package bleprovider
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -525,23 +526,21 @@ func (c *incomingRoleConn) NetConn() net.Conn           { return c.Conn }
 func (r *runtime) makeServerTLS() *tls.Config {
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
-		// A hybrid ML-KEM key share expands the first ClientHello beyond six
-		// 240-byte CoC SDUs on tested controllers. A single lost fragment stalls
-		// the whole TLS flight. BLE uses classical X25519 key exchange while the
-		// enrolled mTLS certificate and signature verification remain unchanged.
-		CurvePreferences: []tls.CurveID{tls.X25519},
-
 		ClientAuth: tls.RequireAnyClientCert, NextProtos: []string{ALPN},
+		CurvePreferences: localmesh.BLEKeyExchangeGroups(),
 		VerifyConnection: func(state tls.ConnectionState) error {
+			now := time.Now()
 			chain := make([][]byte, 0, len(state.PeerCertificates))
 			for _, cert := range state.PeerCertificates {
 				chain = append(chain, cert.Raw)
 			}
 			if localmesh.ApplicationProtocol(state.NegotiatedProtocol) == meshoperatorlink.RouterALPN {
-				_, err := r.cfg.Credentials.VerifyPrimaryOperator(chain, time.Now())
-				return err
+				if _, err := r.cfg.Credentials.VerifyPrimaryOperator(chain, now); err != nil {
+					return err
+				}
+				return r.cfg.Credentials.CheckBLEKeyExchange(state, meshid.Device{}, now, x509.ExtKeyUsageClientAuth)
 			}
-			id, err := r.cfg.Credentials.VerifyTLS(chain, time.Now())
+			id, err := r.cfg.Credentials.VerifyTLS(chain, now)
 			if err != nil {
 				return err
 			}
@@ -551,7 +550,7 @@ func (r *runtime) makeServerTLS() *tls.Config {
 			if id.Device == r.cfg.Credentials.Device {
 				return errors.New("BLE self connection")
 			}
-			return nil
+			return r.cfg.Credentials.CheckBLEKeyExchange(state, id.Device, now, x509.ExtKeyUsageClientAuth)
 		},
 	}
 	r.cfg.Credentials.ServerTicketStore(ALPN, "ble-tls").Configure(config)
@@ -1104,9 +1103,6 @@ func (r *runtime) dialLink(ctx context.Context, peer candidate) (skipped bool) {
 	if err != nil {
 		return
 	}
-	// This is a per-connection config, so this BLE-only choice cannot alter
-	// the QUIC curve preferences used over NAN, LAN, or TCP links.
-	cfg.CurvePreferences = []tls.CurveID{tls.X25519}
 	measured, meter := meterHandshake(raw, r.cfg.Logger)
 	secure = tls.Client(measured, cfg)
 	meter.start()
@@ -1227,6 +1223,7 @@ func (r *runtime) clientTLS(peer candidate) (*tls.Config, *meshid.Device, error)
 			return nil, nil, err
 		}
 	}
+	config.CurvePreferences = localmesh.BLEKeyExchangeGroups()
 	previous := config.VerifyConnection
 	config.VerifyConnection = func(state tls.ConnectionState) error {
 		if previous != nil {
@@ -1238,7 +1235,8 @@ func (r *runtime) clientTLS(peer candidate) (*tls.Config, *meshid.Device, error)
 		for i, cert := range state.PeerCertificates {
 			raw[i] = cert.Raw
 		}
-		identity, err := r.cfg.Credentials.VerifyTLS(raw, time.Now())
+		now := time.Now()
+		identity, err := r.cfg.Credentials.VerifyTLS(raw, now)
 		if err != nil {
 			return err
 		}
@@ -1248,6 +1246,9 @@ func (r *runtime) clientTLS(peer candidate) (*tls.Config, *meshid.Device, error)
 		}
 		if deviceHint(device.UUID()) != peer.hint {
 			return errors.New("BLE certificate does not match discovery hint")
+		}
+		if err := r.cfg.Credentials.CheckBLEKeyExchange(state, device, now, x509.ExtKeyUsageClientAuth); err != nil {
+			return err
 		}
 		if firstContact != nil && localmesh.ApplicationProtocol(state.NegotiatedProtocol) == ALPN {
 			// The verified principal, not the radio address or truncated hint,
