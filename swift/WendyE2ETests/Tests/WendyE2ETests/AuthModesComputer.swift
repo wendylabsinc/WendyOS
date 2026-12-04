@@ -50,6 +50,34 @@ struct AuthModesComputer: Sendable {
         )
     }
 
+    /// Observe the existing fixture identity without creating or replacing it.
+    static func existing(
+        cli: WendyE2ESession,
+        root: URL,
+        name: String,
+        address: String
+    ) async throws -> Self {
+        let directory = root.appendingPathComponent(name)
+        let key = directory.appendingPathComponent("local-operator-key.pem")
+        let values = try key.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        try #require(values.isRegularFile == true && values.isSymbolicLink == false)
+        let permissions =
+            try FileManager.default.attributesOfItem(atPath: key.path)[.posixPermissions]
+            as? NSNumber
+        try #require(permissions?.intValue == 0o600)
+        let before = try Data(contentsOf: key)
+        let identity = try await AuthModesDirectCLI.identity(cli, configDirectory: directory)
+        try AuthModesDirectCLI.requireUnchanged(before, at: key.path)
+        return Self(
+            cli: cli,
+            directory: directory,
+            name: name,
+            address: address,
+            identity: identity,
+            publicExport: root.appendingPathComponent(name + ".public")
+        )
+    }
+
     func run(
         _ arguments: [String],
         json: Bool = true,

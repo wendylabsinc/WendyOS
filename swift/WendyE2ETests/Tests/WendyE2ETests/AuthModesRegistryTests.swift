@@ -431,7 +431,93 @@ struct AuthModesRegistryTests {
                         try await AuthModesReadiness.wait(for: stranger, allowed: false) {
                             try await agent.requireRunning()
                         }
-                        _ = try await operatorKey.success([
+                        if lifecycle {
+                            // Qualify the physical A09 caller's exact app-filtered
+                            // stream on this already-owned payload and runtime.
+                            // The foreground probe retains its --stdin-echo OCI
+                            // arguments. Restore this same project's ordinary
+                            // stopped deployment before a normal detached start.
+                            let reset = try await fixture.deploy(
+                                operatorKey,
+                                project: project,
+                                chunking: "off",
+                                mode: ["--deploy"]
+                            )
+                            try reset.result.requireSuccess()
+                            #expect((reset.stdout + reset.stderr).contains("created (not started)"))
+                            previousDigest = try await fixture.imageDigest(
+                                app: fixture.app,
+                                project: project,
+                                version: controlVersion,
+                                marker: controlMarker
+                            )
+                            let started = try await operatorKey.success([
+                                "device", "apps", "start", fixture.app, "--detach",
+                            ])
+                            struct StartedForStream: Decodable { let status: String }
+                            #expect(
+                                try JSONDecoder().decode(
+                                    StartedForStream.self,
+                                    from: started.stdoutBytes
+                                ).status == "started"
+                            )
+                            let response = try await fixture.waitHTTP(
+                                port: port,
+                                marker: controlMarker
+                            )
+                            let running = try await fixture.inventory(owner)
+                            try #require(
+                                running.count == 1 && running[0].name == fixture.app
+                                    && running[0].version == controlVersion
+                                    && running[0].runningState == "RUNNING"
+                            )
+                            // Test-owned view of the same entry used by the booked
+                            // device scenario; no external fixture is loaded.
+                            let target = AuthModesLiveFixture(
+                                device: agent.address,
+                                resource: "test-owned-registry-agent",
+                                holder: "explicitly disposable guest",
+                                recoveryDirectory: agent.root.path,
+                                cloudGRPC: nil,
+                                tenant: nil,
+                                mdnsInstance: nil,
+                                disposableEnrollment: false
+                            )
+                            try await target.revokeOperatorAppStream(
+                                cli,
+                                app: fixture.app,
+                                artifacts: artifacts,
+                                ownerRole: owner.name,
+                                operatorRole: operatorKey.name,
+                                verifyTarget: { try await agent.requireRunning() },
+                                afterRemoval: { try await agent.restartAfterMutation() }
+                            )
+                            // Removing a computer must preserve the running app,
+                            // its exact HTTP instance and independently owned image.
+                            #expect(
+                                try await fixture.waitHTTP(port: port, marker: controlMarker)
+                                    == response
+                            )
+                            #expect(
+                                try await fixture.imageDigest(
+                                    app: fixture.app,
+                                    project: project,
+                                    version: controlVersion,
+                                    marker: controlMarker
+                                ) == previousDigest
+                            )
+                            _ = try await owner.success(["device", "apps", "stop", fixture.app])
+                            let stopped = try await fixture.inventory(owner)
+                            #expect(
+                                stopped.count == 1 && stopped[0].name == fixture.app
+                                    && stopped[0].version == controlVersion
+                                    && stopped[0].runningState == "STOPPED"
+                            )
+                        }
+                        // The lifecycle operator was deliberately removed by A09;
+                        // the independent owner performs its normal app cleanup.
+                        let cleanupComputer = lifecycle ? owner : operatorKey
+                        _ = try await cleanupComputer.success([
                             "device", "apps", "remove", fixture.app, "--force", "--cleanup",
                         ])
                         #expect(try await fixture.inventory(owner).isEmpty)

@@ -151,6 +151,41 @@ struct AuthModesLiveFixture: Sendable, Decodable {
         )
     }
 
+    /// Shared A09 entry. A private target supplies its normal restart callback;
+    /// a booked board relies on its existing supervisor after owner removal.
+    func revokeOperatorAppStream(
+        _ cli: WendyE2ESession,
+        app: String,
+        artifacts: URL,
+        ownerRole: String = "owner",
+        operatorRole: String = "operator",
+        verifyTarget: @Sendable () async throws -> Void = {},
+        afterRemoval: @Sendable () async throws -> Void = {}
+    ) async throws {
+        let root = URL(fileURLWithPath: recoveryDirectory)
+        let owner = try await AuthModesComputer.existing(
+            cli: cli,
+            root: root,
+            name: ownerRole,
+            address: device
+        )
+        let operatorKey = try await AuthModesComputer.existing(
+            cli: cli,
+            root: root,
+            name: operatorRole,
+            address: device
+        )
+        try await AuthModesStreamRevocation.run(
+            owner: owner,
+            operatorKey: operatorKey,
+            evidence: .app(app),
+            artifacts: artifacts,
+            commandTimeoutSeconds: 30,
+            verifyTarget: verifyTarget,
+            afterRemoval: afterRemoval
+        )
+    }
+
     func observeTXT(_ cli: WendyE2ESession, shape: String) async throws {
         try #require(authModesDiscoverySupported)
         let instance = try #require(

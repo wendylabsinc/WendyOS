@@ -18,50 +18,24 @@ extension AuthModesLiveAcceptance {
          Removal must end that process and refuse fresh operator connections. */
         @Test
         func `A09 removing an operator ends its live stream and new access`() async throws {
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
             try await AuthModesLiveFixture.load().run { fixture, cli, _ in
                 try await HTTPAppFixture.withComposeApp(
                     cli: cli,
                     configDirectory: fixture.owner,
                     recordApp: { try await fixture.recordApp(cli, name: $0) }
                 ) { app in
-                    let script = """
-                        import json, os, subprocess, time
-                        from pathlib import Path
-                        root=Path(\(String(reflecting: fixture.recoveryDirectory)))
-                        device=\(String(reflecting: fixture.device)); app=\(String(reflecting: app.app))
-                        def env(role): return dict(os.environ,WENDY_CONFIG_DIR=str(root/role),WENDY_RUN_NO_CLOUD_FALLBACK='1')
-                        def run(role,args):
-                            return subprocess.run(['wendy','--json=false','--device',device,*args],env=env(role),text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
-                        fp=json.loads(run('operator',['--json','auth','local-key','show']).stdout)['fingerprint']
-                        log=root/'removed-operator-stream.log'
-                        with log.open('w') as output:
-                            stream=subprocess.Popen(['wendy','--json=false','--device',device,'device','logs','--app',app,'--tail','20'],env=env('operator'),text=True,stdout=output,stderr=subprocess.STDOUT)
-                            try:
-                                for _ in range(100):
-                                    if app in log.read_text(): break
-                                    assert stream.poll() is None, 'stream ended before revocation'
-                                    time.sleep(0.1)
-                                else: raise RuntimeError('stream never produced owned-app evidence')
-                                removed=run('owner',['device','keys','remove',fp,'--yes'])
-                                assert removed.returncode==0 and 'Removed' in removed.stdout
-                                try: stream.wait(timeout=15)
-                                except subprocess.TimeoutExpired: raise RuntimeError('removed key stream remained active')
-                                assert 'context deadline exceeded' not in log.read_text()
-                                for _ in range(30):
-                                    owner=run('owner',['device','access'])
-                                    if owner.returncode==0 and 'Your role: owner' in owner.stdout: break
-                                    time.sleep(1)
-                                else: raise RuntimeError('independent owner never reconnected')
-                                denied=run('operator',['device','access'])
-                                assert denied.returncode and fp in denied.stderr and 'does not trust' in denied.stderr
-                                print('A09: observed owned stream before removal, stream ended within 15 seconds, fresh key refused, independent owner recovered')
-                            finally:
-                                if stream.poll() is None:
-                                    stream.terminate()
-                                    try: stream.wait(timeout=5)
-                                    except subprocess.TimeoutExpired: stream.kill(); stream.wait()
-                        """
-                    try await cli.sh("python3 -c \(AuthModesFixture.quote(script))")
+                    try await fixture.revokeOperatorAppStream(
+                        cli,
+                        app: app.app,
+                        artifacts: artifacts
+                    )
                 }
             }
         }

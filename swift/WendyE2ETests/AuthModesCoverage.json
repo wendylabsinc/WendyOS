@@ -260,10 +260,16 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A09 normal owner removal ends the owned operator stream"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
+          "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "real production Agent private telemetry stream delivers the fresh operator key-add event; exact live CLI PID/executable/birth checked before normal owner removal; stream ends within fifteen seconds without test signal/watchdog, followed by fingerprint-specific fresh-key refusal and independent owner access; this device-log proof does not replace the physical app-filtered stream or Go handler fixture"
+        "native shared device-log and app-filtered stream body observes real output then verifies the same live CLI PID/executable/birth immediately before normal owner removal; stream ends within fifteen seconds without test signal/watchdog, and fresh reconnect identifies/refuses the removed key while the independent owner and complete remaining inventory persist",
+        "actual AuthModesLiveFixture.revokeOperatorAppStream entry exercised against the production Agent and an owned running app in the existing opt-in private registry lifecycle case; exact HTTP instance, image marker/digest and app version persist across normal removal/restart, then owner stops/removes it; this is isolated guest proof, not a physical-board rerun",
+        "deploy-only registry selection never invokes stream/start behavior; lifecycle requires its existing explicit opt-in and private runtime prerequisites; the Go inert-handler caller remains separate"
       ]
     },
     {
