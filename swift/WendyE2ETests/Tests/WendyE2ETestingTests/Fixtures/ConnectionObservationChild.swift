@@ -38,6 +38,10 @@ let primary = CommandLine.arguments[2]
 let environment = ProcessInfo.processInfo.environment
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 try Data(String(getpid()).utf8).write(to: root.appendingPathComponent("child-pid"))
+if mode == "disclose" {
+    FileHandle.standardOutput.write(Data("alpha-API-SENTINEL".utf8))
+    exit(0)
+}
 if mode.hasPrefix("utf8-") {
     let diagnostics = mode.hasSuffix("-stderr")
     let stream = diagnostics ? FileHandle.standardError : FileHandle.standardOutput

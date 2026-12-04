@@ -125,11 +125,11 @@ struct `'wendy auth status'` {
             ) { f in
                 var seeded = try f.original
                 seeded["future"] = ["unknown": ["keep": 42], "enabled": true] as [String: Any]
-                try f.write(seeded)
-                let before = try f.snapshot()
+                try await f.write(seeded)
+                let before = try await f.snapshot()
                 for namespace in ["cloud", "auth"] {
                     try f.expectStatus(await f.run(namespace, "status", "--json"))
-                    #expect(try f.snapshot() == before)
+                    #expect(try await f.snapshot() == before)
                 }
             }
         }
@@ -148,7 +148,7 @@ struct `'wendy auth status'` {
                 cli,
                 legacyBody: LegacyContextCLIAssertions.statusHuman
             ) { f in
-                let before = try f.snapshot()
+                let before = try await f.snapshot()
                 for namespace in ["cloud", "auth"] {
                     let result = try await f.run(namespace, "status", "--json=false")
                     var expected: [String] = []
@@ -167,7 +167,7 @@ struct `'wendy auth status'` {
                     var lines: [String] = []
                     result.stdout.enumerateLines { line, _ in lines.append(line) }
                     #expect(lines == expected, "incorrect human status associations")
-                    #expect(try f.snapshot() == before)
+                    #expect(try await f.snapshot() == before)
                 }
             }
         }

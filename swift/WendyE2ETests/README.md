@@ -857,6 +857,15 @@ call `drain()` between commands. `positiveControl` records the successful initia
 handshake; each drain counts only subsequent queued connections and closes those
 peers. Close the observer in `defer`; separate instances have independent queues.
 
+For saved-context specs on a qualified SSH POSIX host, set
+`WENDY_E2E_CONTEXT_TOOLS_DIR` to its absolute directory containing the prebuilt
+`swift-e2e-testing` and `wendy-e2e-process` pair. No remote compiler is used.
+`WENDY_E2E_SSH_CONFIG` optionally selects a coordinator-side OpenSSH config;
+host-key verification stays enabled. The native backend requires an absolute,
+isolated CLI HOME/work directory and keeps one private listener/file owner across
+all calls. An explicitly configured helper failure fails the case. Without this
+qualified pair, and on Windows, the existing on-session backend remains active.
+
 Use `WendyE2ESession.with` for cleanup-safe lifetimes:
 
 ```swift

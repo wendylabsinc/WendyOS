@@ -16,18 +16,30 @@ enum ContextCLIAssertions {
         body: @Sendable (Fixture) async throws -> Void
     ) async throws {
         #if os(macOS) || os(Linux)
-            if cli.supportsConnectionObservation {
-                let prepared = try await cli.run(executable: "/usr/bin/true", timeoutSeconds: 2)
-                try prepared.requireSuccess()
-                let fixture = try Fixture(cli)
+            let tools = ProcessInfo.processInfo.environment["WENDY_E2E_CONTEXT_TOOLS_DIR"]
+            if cli.supportsConnectionObservation
+                || (!cli.machine.isLocal && cli.machine.os != .windows && tools != nil)
+            {
+                let fixture: Fixture
+                if cli.machine.isLocal {
+                    let prepared = try await cli.run(executable: "/usr/bin/true", timeoutSeconds: 2)
+                    try prepared.requireSuccess()
+                    fixture = try Fixture(cli)
+                } else {
+                    fixture = try await Fixture.remote(cli, tools: tools!)
+                }
                 defer { fixture.close() }
-                do { try await body(fixture) } catch {
-                    do { try fixture.finish() } catch let cleanup {
-                        throw ObservationFailure(primary: error, observer: cleanup)
-                    }
+                var failure: (any Error)?
+                do { try await body(fixture) } catch { failure = error }
+                do { try await fixture.finish() } catch {
+                    failure =
+                        failure.map { ObservationFailure(primary: $0, observer: error) } ?? error
+                }
+                do { try await fixture.shutdown() } catch {
+                    if let failure { throw ObservationFailure(primary: failure, observer: error) }
                     throw error
                 }
-                try fixture.finish()
+                if let failure { throw failure }
                 return
             }
         #endif
@@ -48,7 +60,8 @@ enum ContextCLIAssertions {
         private let originalBytes: Data
         private let contacts = Mutex(0)
         #if os(macOS) || os(Linux)
-            private let observer: WendyE2ETCPConnectionObserver
+            private let observer: WendyE2ETCPConnectionObserver?
+            private let remoteHost: RemoteContextFixture?
         #endif
 
         var original: [String: Any] {
@@ -66,29 +79,8 @@ enum ContextCLIAssertions {
                 url = "http://" + observer.endpoint
                 directory = URL(fileURLWithPath: home).appendingPathComponent(".wendy")
                 path = directory.appendingPathComponent("config.json")
-                let config: [String: Any] = [
-                    "currentContext": "alpha", "defaultBuildHost": "build-host-preference-SENTINEL",
-                    "analytics": ["enabled": false], "completionPromptDismissed": true,
-                    "lastCompletionPromptCheck": "2026-01-01T00:00:00Z",
-                    "auth": [
-                        Self.account(
-                            "alpha",
-                            org: 41,
-                            certificate: Self.validCertificate,
-                            endpoint: observer.endpoint
-                        ),
-                        Self.account(
-                            "beta",
-                            org: 73,
-                            certificate: Self.expiredCertificate,
-                            endpoint: observer.endpoint
-                        ),
-                    ],
-                ]
-                originalBytes = try JSONSerialization.data(
-                    withJSONObject: config,
-                    options: [.prettyPrinted]
-                )
+                remoteHost = nil
+                originalBytes = try Self.seed(endpoint: endpoint)
                 try FileManager.default.createDirectory(
                     at: directory,
                     withIntermediateDirectories: true
@@ -102,15 +94,106 @@ enum ContextCLIAssertions {
             #endif
         }
 
-        func write(_ value: [String: Any]) throws {
-            try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted]).write(
-                to: path
+        #if os(macOS) || os(Linux)
+            init(_ cli: WendyE2ESession, host: RemoteContextFixture, endpoint: String) throws {
+                self.cli = cli
+                self.remoteHost = host
+                self.observer = nil
+                self.endpoint = endpoint
+                self.url = "http://" + endpoint
+                self.directory = URL(fileURLWithPath: cli.env["HOME"]!).appendingPathComponent(
+                    ".wendy"
+                )
+                self.path = directory.appendingPathComponent("config.json")
+                self.originalBytes = try Self.seed(endpoint: endpoint)
+            }
+
+            static func remote(
+                _ cli: WendyE2ESession,
+                tools: String,
+                configurationFile: String? = ProcessInfo.processInfo.environment[
+                    "WENDY_E2E_SSH_CONFIG"
+                ]
+            ) async throws -> Fixture {
+                let (host, ready) = try await RemoteContextFixture.begin(
+                    cli,
+                    tools: tools,
+                    configurationFile: configurationFile
+                )
+                do {
+                    guard let endpoint = ready.endpoint, ready.positiveControl == 1,
+                        endpoint.hasPrefix("127.0.0.1:"), ready.pid != nil
+                    else { throw Failure.missingPositiveControl }
+                    let fixture = try Fixture(cli, host: host, endpoint: endpoint)
+                    _ = try await host.call(
+                        ContextFixtureRequest("seed", bytes: fixture.originalBytes)
+                    )
+                    print("{\"contextFixtureHostPID\":\(ready.pid!),\"observerPositiveControl\":1}")
+                    return fixture
+                } catch {
+                    try await host.close()
+                    throw error
+                }
+            }
+        #endif
+
+        private static func seed(endpoint: String) throws -> Data {
+            let config: [String: Any] = [
+                "currentContext": "alpha", "defaultBuildHost": "build-host-preference-SENTINEL",
+                "analytics": ["enabled": false], "completionPromptDismissed": true,
+                "lastCompletionPromptCheck": "2026-01-01T00:00:00Z",
+                "auth": [
+                    Self.account(
+                        "alpha",
+                        org: 41,
+                        certificate: Self.validCertificate,
+                        endpoint: endpoint
+                    ),
+                    Self.account(
+                        "beta",
+                        org: 73,
+                        certificate: Self.expiredCertificate,
+                        endpoint: endpoint
+                    ),
+                ],
+            ]
+            return try JSONSerialization.data(
+                withJSONObject: config,
+                options: [.prettyPrinted]
             )
         }
 
-        func readConfig() throws -> [String: Any] { try object(Data(contentsOf: path)) }
+        func write(
+            _ value: [String: Any],
+            isolation: isolated (any Actor)? = #isolation
+        ) async throws {
+            let bytes = try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted])
+            #if os(macOS) || os(Linux)
+                if let remoteHost {
+                    _ = try await remoteHost.call(ContextFixtureRequest("write", bytes: bytes))
+                    return
+                }
+            #endif
+            try bytes.write(to: path)
+        }
 
-        func snapshot() throws -> [String: Data] {
+        func readConfig(isolation: isolated (any Actor)? = #isolation) async throws -> [String: Any]
+        {
+            let files = try await snapshot()
+            guard let bytes = files["config.json"] else { throw Failure.changedConfiguration }
+            return try object(bytes)
+        }
+
+        func snapshot() async throws -> [String: Data] {
+            #if os(macOS) || os(Linux)
+                if let remoteHost {
+                    let reply = try await remoteHost.call(ContextFixtureRequest("snapshot"))
+                    guard let files = reply.files else {
+                        throw ContextFixtureHostError.invalidProtocol
+                    }
+                    return files
+                }
+            #endif
             var files: [String: Data] = [:]
             for name in try FileManager.default.subpathsOfDirectory(atPath: directory.path) {
                 let file = directory.appendingPathComponent(name)
@@ -121,18 +204,20 @@ enum ContextCLIAssertions {
             return files
         }
 
-        func expectConfig(_ expected: [String: Any]) throws {
-            let matches = try Self.equalJSON(readConfig(), expected)
-            // Never put credential dictionaries in assertion diagnostics.
-            guard matches else { throw Failure.changedConfiguration }
-            let names = Set(try snapshot().keys)
-            try #require(names == Set(["config.json", "preserve.txt"]), "unexpected config files")
+        func expectConfig(
+            _ expected: [String: Any],
+            isolation: isolated (any Actor)? = #isolation
+        ) async throws {
+            let files = try await snapshot()
+            guard let bytes = files["config.json"], try Self.equalJSON(object(bytes), expected)
+            else {
+                throw Failure.changedConfiguration
+            }
             try #require(
-                try String(
-                    contentsOf: directory.appendingPathComponent("preserve.txt"),
-                    encoding: .utf8
-                ) == "unrelated configuration SENTINEL"
+                Set(files.keys) == Set(["config.json", "preserve.txt"]),
+                "unexpected config files"
             )
+            try #require(files["preserve.txt"] == Data("unrelated configuration SENTINEL".utf8))
         }
 
         func label(_ name: String) -> String { "org \(name == "alpha" ? 41 : 73) — \(endpoint)" }
@@ -152,15 +237,20 @@ enum ContextCLIAssertions {
                     "WENDY_CONFIG_DIR=\(directory.path)", "WENDY_ANALYTICS=false",
                     "WENDY_NO_UPDATE_CHECK=1", "WENDY_SECRET_STORE=file", "CI=1", "NO_COLOR=1",
                 ]
-            let result = try await cli.run(
-                executable: WendyE2ESession.processRunnerPath(),
-                arguments: ["--exec-environment", String(entries.count)] + entries + ["wendy"]
-                    + arguments,
-                timeoutSeconds: 8,
-                requireUTF8: true,
-                recording: .privateCommand
-            )
-            _ = try observe()
+            let result: WendyE2EShellResult
+            #if os(macOS) || os(Linux)
+                if let remoteHost {
+                    let reply = try await remoteHost.call(
+                        ContextFixtureRequest("run", arguments: arguments)
+                    )
+                    result = try reply.result(machine: cli.machine)
+                } else {
+                    result = try await runLocal(arguments, entries: entries)
+                }
+            #else
+                throw WendyOwnedProcessError.unsupportedMachine
+            #endif
+            _ = try await observe()
             let output = result.stdout + result.stderr
             let safe = Self.isSafe(output)
             guard safe else { throw Failure.unsafeOutput }
@@ -182,6 +272,24 @@ enum ContextCLIAssertions {
                 )
             }
             return result
+        }
+
+        private func runLocal(
+            _ arguments: [String],
+            entries: [String]
+        ) async throws -> WendyE2EShellResult {
+            #if os(macOS) || os(Linux)
+                try await cli.run(
+                    executable: WendyE2ESession.processRunnerPath(),
+                    arguments: ["--exec-environment", String(entries.count)] + entries + ["wendy"]
+                        + arguments,
+                    timeoutSeconds: 8,
+                    requireUTF8: true,
+                    recording: .privateCommand
+                )
+            #else
+                throw WendyOwnedProcessError.unsupportedMachine
+            #endif
         }
 
         func expectStatus(
@@ -229,9 +337,16 @@ enum ContextCLIAssertions {
                 == JSONSerialization.data(withJSONObject: [expected], options: [.sortedKeys])
         }
 
-        func observe() throws -> Int {
+        func observe() async throws -> Int {
             #if os(macOS) || os(Linux)
-                let count = try observer.drain()
+                if let remoteHost {
+                    let reply = try await remoteHost.call(ContextFixtureRequest("observe"))
+                    guard let count = reply.contacts else {
+                        throw ContextFixtureHostError.invalidProtocol
+                    }
+                    return count
+                }
+                let count = try observer!.drain()
                 return contacts.withLock {
                     $0 += count
                     return $0
@@ -241,20 +356,47 @@ enum ContextCLIAssertions {
             #endif
         }
 
-        func finish() throws {
+        func finish() async throws {
             #if os(macOS) || os(Linux)
-                let count = try observe()
+                let count = try await observe()
+                let positive: Int
+                if let remoteHost {
+                    let reply = try await remoteHost.call(ContextFixtureRequest("observe"))
+                    positive = reply.positiveControl ?? 0
+                } else {
+                    positive = observer!.positiveControl
+                }
                 print(
-                    "{\"observerPositiveControl\":\(observer.positiveControl),\"configuredEndpointConnections\":\(count)}"
+                    "{\"observerPositiveControl\":\(positive),\"configuredEndpointConnections\":\(count)}"
                 )
-                guard observer.positiveControl == 1 else { throw Failure.missingPositiveControl }
+                guard positive == 1 else { throw Failure.missingPositiveControl }
                 guard count == 0 else { throw Failure.endpointContacts(count) }
             #endif
         }
 
         func close() {
             #if os(macOS) || os(Linux)
-                observer.close()
+                observer?.close()
+            #endif
+        }
+
+        func shutdown() async throws {
+            #if os(macOS) || os(Linux)
+                if let remoteHost {
+                    do {
+                        let reply = try await remoteHost.call(ContextFixtureRequest("finish"))
+                        guard reply.positiveControl == 1, let contacts = reply.contacts else {
+                            throw Failure.missingPositiveControl
+                        }
+                        guard contacts == 0 else { throw Failure.endpointContacts(contacts) }
+                    } catch {
+                        do { try await remoteHost.close() } catch let cleanup {
+                            throw ObservationFailure(primary: error, observer: cleanup)
+                        }
+                        throw error
+                    }
+                    try await remoteHost.close()
+                }
             #endif
         }
 

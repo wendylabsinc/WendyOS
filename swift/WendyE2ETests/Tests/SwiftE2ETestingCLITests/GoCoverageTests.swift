@@ -385,7 +385,7 @@ struct `coverage fixture child environments` {
                     let fixture = try ContextCLIAssertions.Fixture(cli)
                     defer { fixture.close() }
                     let child = try await fixture.run("left")
-                    try fixture.finish()
+                    try await fixture.finish()
                     result = CoverageIO.Output(
                         status: 0,
                         data: Data(child.stdout.utf8),

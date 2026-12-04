@@ -20,20 +20,20 @@ struct `'wendy auth default'` {
                 #expect(result.stdout == "✓ Current context cleared.\n")
                 var expected = try f.original
                 expected.removeValue(forKey: "currentContext")
-                try f.expectConfig(expected)
-                let before = try f.snapshot()
+                try await f.expectConfig(expected)
+                let before = try await f.snapshot()
                 #expect(
                     try await f.run("auth", "default", "--json=false").stdout
                         == "No current context set.\n"
                 )
                 try f.expectStatus(await f.run("cloud", "status", "--json"), current: nil)
-                #expect(try f.snapshot() == before)
+                #expect(try await f.snapshot() == before)
                 #expect(
                     try await f.run("auth", "use", "beta", "--json=false").stdout
                         == "✓ Switched to context \"beta\" (\(f.label("beta"))).\n"
                 )
                 expected["currentContext"] = "beta"
-                try f.expectConfig(expected)
+                try await f.expectConfig(expected)
             }
         }
     }
@@ -50,7 +50,7 @@ struct `'wendy auth default'` {
                 f in
                 var stale = try f.original
                 stale["currentContext"] = "removed-account"
-                try f.write(stale)
+                try await f.write(stale)
                 let result = try await f.run("auth", "default", "--json=false")
                 #expect(
                     result.stdout
@@ -58,14 +58,14 @@ struct `'wendy auth default'` {
                 )
                 var expected = try f.original
                 expected.removeValue(forKey: "currentContext")
-                try f.expectConfig(expected)
-                let before = try f.snapshot()
+                try await f.expectConfig(expected)
+                let before = try await f.snapshot()
                 #expect(
                     try await f.run("auth", "default", "--json=false").stdout
                         == "No current context set.\n"
                 )
                 try f.expectStatus(await f.run("cloud", "status", "--json"), current: nil)
-                #expect(try f.snapshot() == before)
+                #expect(try await f.snapshot() == before)
             }
         }
     }
@@ -99,11 +99,11 @@ struct `'wendy auth default'` {
                 for field in ["defaultOrgId", "defaultCloudGRPC"] {
                     var seeded = try f.original
                     seeded[field] = field == "defaultOrgId" ? 73 : f.endpoint
-                    try f.write(seeded)
-                    let before = try f.snapshot()
+                    try await f.write(seeded)
+                    let before = try await f.snapshot()
                     let result = try await f.run("auth", "default", "--clear", "--json=false")
                     #expect(result.stdout == "✓ Current context cleared.\n")
-                    let cleared = try f.readConfig()
+                    let cleared = try await f.readConfig()
                     for key in try f.original.keys where key != "currentContext" {
                         guard let actual = cleared[key], let expected = seeded[key] else {
                             throw ContextCLIAssertions.Fixture.Failure.changedConfiguration
@@ -114,11 +114,11 @@ struct `'wendy auth default'` {
                         )
                         try #require(matches, "clear changed preserved field: \(key)")
                     }
-                    let after = try f.snapshot()
+                    let after = try await f.snapshot()
                     for (path, contents) in before where path != "config.json" {
                         #expect(after[path] == contents, "clear changed unrelated file")
                     }
-                    let saved = try f.snapshot()
+                    let saved = try await f.snapshot()
                     let currentDefault = try await f.run("auth", "default", "--json=false")
                     let status = try await f.run("cloud", "status", "--json")
                     let facts = try f.object(Data(status.stdout.utf8))
@@ -148,7 +148,10 @@ struct `'wendy auth default'` {
                         "freshCurrent": current,
                     ])
                     print(String(decoding: observationBytes, as: UTF8.self))
-                    #expect(try f.snapshot() == saved, "inspection changed saved configuration")
+                    #expect(
+                        try await f.snapshot() == saved,
+                        "inspection changed saved configuration"
+                    )
                 }
                 for observation in observations {
                     withKnownIssue(

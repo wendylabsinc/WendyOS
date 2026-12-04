@@ -71,10 +71,10 @@
                 )
             )
             unknown["future"] = ["unknown": ["keep": 42]]
-            try fixture.write(unknown)
-            try fixture.expectConfig(unknown)
-            #expect(throws: ContextCLIAssertions.Fixture.Failure.changedConfiguration) {
-                try fixture.expectConfig(fixture.original)
+            try await fixture.write(unknown)
+            try await fixture.expectConfig(unknown)
+            await #expect(throws: ContextCLIAssertions.Fixture.Failure.changedConfiguration) {
+                try await fixture.expectConfig(fixture.original)
             }
             try FileManager.default.removeItem(at: executable)
             let compiler = try await WendyE2ESession.begin(
@@ -128,7 +128,7 @@
             }
             for _ in 0..<7 {
                 _ = try await fixture.run("none", fixture.endpoint, "--success")
-                #expect(try fixture.observe() == 0)
+                #expect(try await fixture.observe() == 0)
             }
             let details = try fixture.object(
                 Data(contentsOf: work.appendingPathComponent("child-details.json"))
@@ -158,10 +158,10 @@
             )
             #expect(kill(timedOutPID, 0) == -1 && errno == ESRCH)
             _ = try await fixture.run("primary", fixture.endpoint, "--success")
-            #expect(try fixture.observe() == 1)
-            #expect(try fixture.observe() == 1)
-            #expect(throws: ContextCLIAssertions.Fixture.Failure.endpointContacts(1)) {
-                try fixture.finish()
+            #expect(try await fixture.observe() == 1)
+            #expect(try await fixture.observe() == 1)
+            await #expect(throws: ContextCLIAssertions.Fixture.Failure.endpointContacts(1)) {
+                try await fixture.finish()
             }
             let pid = try #require(
                 Int32(String(contentsOf: work.appendingPathComponent("child-pid"), encoding: .utf8))
