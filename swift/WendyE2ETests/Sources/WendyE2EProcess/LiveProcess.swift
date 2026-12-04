@@ -80,6 +80,8 @@
         var timedOut = false
         var controlFailed = false
         var intervenedBeforeExit = false
+        var leaderInterruptDelivered = false
+        var otherIntervention = false
 
         // Any failure publishing startup must still drain and reap this exact group.
         do {
@@ -106,6 +108,7 @@
                     // The shared monitor has not observed leader exit yet. Any
                     // following exit is not evidence of pre-intervention behavior.
                     intervenedBeforeExit = true
+                    otherIntervention = true
                     // The shared monitor still holds the leader unreaped here.
                     if kill(-pid, SIGTERM) != 0 && errno != ESRCH { controlFailed = true }
                     terminationDeadline = tickNow.advanced(
@@ -129,6 +132,11 @@
                             } else {
                                 intervenedBeforeExit = true
                                 error = kill(pid, signal.number) == 0 ? 0 : errno
+                                if signal.number == SIGINT && error == 0 {
+                                    leaderInterruptDelivered = true
+                                } else {
+                                    otherIntervention = true
+                                }
                             }
                             try JSONEncoder().encode(
                                 WendyLiveSignalReceipt(sequence: signal.sequence, error: error)
@@ -153,7 +161,13 @@
                 signal: receipt.signal,
                 timedOut: timedOut || receipt.timedOut,
                 descendantCleanupRequired: intervenedBeforeExit
-                    ? nil : receipt.descendantCleanupRequired
+                    ? nil : receipt.descendantCleanupRequired,
+                // Reuse the monitor's pre-cleanup sample; this never upgrades
+                // the separate strict natural-exit guarantee after a signal.
+                descendantCleanupRequiredAfterLeaderInterrupt:
+                    leaderInterruptDelivered && !otherIntervention && !controlFailed
+                    && !timedOut && !receipt.timedOut && access(cancelURL.path, F_OK) != 0
+                    ? receipt.descendantCleanupRequired : nil
             )
         ).write(to: directory.appendingPathComponent("exit"), options: .atomic)
     }

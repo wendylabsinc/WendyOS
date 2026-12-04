@@ -44,6 +44,8 @@ public struct WendyE2EShellResult: Sendable {
     public internal(set) var timedOut = false
     /// Original-group observation before cleanup; nil is not a clean-exit claim.
     public internal(set) var descendantCleanupRequired: Bool? = nil
+    /// Separate pre-cleanup observation after an operator-directed leader SIGINT.
+    public internal(set) var descendantCleanupRequiredAfterLeaderInterrupt: Bool? = nil
     public let machine: WendyE2EMachine
     public let command: String
     public let processID: String?

@@ -1001,7 +1001,7 @@ The most useful environment variables are:
 | `WENDY_E2E_CLI_OS` / `WENDY_E2E_AGENT_OS` | Override machine OS metadata. |
 | `WENDY_E2E_ISOLATION` | Sandbox mode: `per-test`, `per-run`, or `none`. |
 | `WENDY_E2E_PARALLEL` | Enables parallel test execution when supported by the runner. |
-| `WENDY_E2E_TEST_TIMEOUT_SECONDS` | SwiftPM test process timeout in seconds; 0 disables. |
+| `WENDY_E2E_TEST_TIMEOUT_SECONDS` | Suite deadline in seconds (`--test-timeout`), starting with `swift test`; companion-tool and CLI/Agent builds are outside it. 0 disables. |
 | `WENDY_E2E_VERBOSE` | Print every machine command before it runs. |
 
 Sandbox isolation modes:
@@ -1110,6 +1110,22 @@ fallback. Remove a stale fixture to prepare a fresh one rather than repeatedly
 paying for fallback. Use a dedicated path, never your personal
 `~/.wendy/devices.json`. Do not commit fixture files. The PowerShell runner does
 not prepare these fixtures.
+
+Run `swift test --filter DeviceCachePreflightTests` to exercise the stock
+preflight and its native Swift replacement against disposable CLI homes.
+Set `WENDY_E2E_CACHE_TEST_CLI` to a built Wendy CLI and
+`WENDY_E2E_CACHE_TEST_SERVER` to a binary built from
+`swift/Scripts/Fixtures/E2EPlaintextAgent.go` to include the loopback test.
+It checks that a successful plaintext response cannot authenticate a saved
+target binding. These controls need no operator credentials.
+
+The Bash launcher still runs the Python preflight on the selected CLI machine.
+The native helper is being qualified with dedicated single-account fixtures.
+Switching the launcher requires cold and warm runs with a genuinely bound LAN
+target and a supported separate CLI host. For a separate CLI host, stage matching builds of `swift-e2e-testing` and
+`wendy-e2e-process` together. They require a compatible OS, architecture and
+runtime libraries on that host. The compiler stays on the build machine, and the
+dedicated auth config stays on the CLI machine.
 
 ## Artifacts
 

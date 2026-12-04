@@ -17,19 +17,23 @@ package struct WendyOwnedExit: Codable {
     package let pid, code, signal: Int32
     package let timedOut: Bool
     package let descendantCleanupRequired: Bool?
+    package let descendantCleanupRequiredAfterLeaderInterrupt: Bool?
 
     package init(
         pid: Int32,
         code: Int32,
         signal: Int32,
         timedOut: Bool,
-        descendantCleanupRequired: Bool? = nil
+        descendantCleanupRequired: Bool? = nil,
+        descendantCleanupRequiredAfterLeaderInterrupt: Bool? = nil
     ) {
         self.pid = pid
         self.code = code
         self.signal = signal
         self.timedOut = timedOut
         self.descendantCleanupRequired = descendantCleanupRequired
+        self.descendantCleanupRequiredAfterLeaderInterrupt =
+            descendantCleanupRequiredAfterLeaderInterrupt
     }
 }
 

@@ -34,6 +34,12 @@ import Subprocess
         /// the still-unreaped leader. Nil means indeterminate, intervened before
         /// observing exit, or a legacy receipt; it never claims a clean exit.
         public internal(set) var descendantCleanupRequired: Bool? = nil
+        /// Original-group observation after a successfully delivered leader-only
+        /// SIGINT and before automatic cleanup. False means no descendant was
+        /// observed; true means cleanup was needed. Nil covers no interrupt,
+        /// timeout, cancellation, other intervention, unknown or legacy receipts.
+        /// This does not establish a natural or successful foreground exit.
+        public internal(set) var descendantCleanupRequiredAfterLeaderInterrupt: Bool? = nil
         public var isSuccess: Bool { code == 0 && signal == 0 && !timedOut }
 
         /// Opt-in assertion for foreground journeys; ordinary cleanup semantics
@@ -535,7 +541,9 @@ import Subprocess
                         code: receipt.code,
                         signal: receipt.signal,
                         timedOut: receipt.timedOut,
-                        descendantCleanupRequired: receipt.descendantCleanupRequired
+                        descendantCleanupRequired: receipt.descendantCleanupRequired,
+                        descendantCleanupRequiredAfterLeaderInterrupt:
+                            receipt.descendantCleanupRequiredAfterLeaderInterrupt
                     )
                 } else {
                     failure = failure ?? .supervisorFailed(code: process.terminationStatus)
@@ -689,6 +697,8 @@ import Subprocess
             )
             result.timedOut = receipt.timedOut
             result.descendantCleanupRequired = receipt.descendantCleanupRequired
+            result.descendantCleanupRequiredAfterLeaderInterrupt =
+                receipt.descendantCleanupRequiredAfterLeaderInterrupt
             do { try FileManager.default.removeItem(at: directory) } catch {
                 failure = failure ?? .systemCall(operation: "remove-control-directory", code: EIO)
             }

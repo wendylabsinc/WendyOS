@@ -2,16 +2,6 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
-struct ServiceHookReceipt: Decodable {
-    struct Hook: Decodable {
-        let service: String
-        let pid: Int
-    }
-    let fast, slow: HTTPAppFixture.Response
-    let hooks: [String: Hook]
-    let fastHookPID: Int
-}
-
 actor HTTPBuildResources {
     private var cleanup: String?
     private var composeDirectory: (url: URL, identity: [UInt64])?

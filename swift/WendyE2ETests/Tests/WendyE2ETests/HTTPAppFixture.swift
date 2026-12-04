@@ -140,14 +140,19 @@ struct HTTPAppFixture: Sendable {
             WendyE2EEnvironment.isolation != .none,
             "HTTP app tests require an isolated HOME"
         )
-        let script = supportDirectory.appendingPathComponent("prepare_lan_auth.py").path
         return CLIAndAgentScenario(
             before: { cli, _ in
                 try #require(
                     cli.machine.isLocal && cli.machine.os != .windows,
                     "LAN fixture preparation requires a local POSIX CLI host"
                 )
-                try await cli.sh("python3 \(Self.quote(script))")
+                #if os(macOS) || os(Linux)
+                    let env = ProcessInfo.processInfo.environment
+                    let home = try #require(cli.env["HOME"])
+                    try await LANHeldCertificate.prepare(cli, home: URL(fileURLWithPath: home),
+                        override: cli.env["WENDY_CONFIG_DIR"] ?? env["WENDY_CONFIG_DIR"],
+                        socket: env["WENDY_AGENT_SOCKET"], timeout: env["WENDY_E2E_TEST_TIMEOUT_SECONDS"])
+                #endif
             },
             after: { cli, _ in
                 try await cli.sh(#"rm -f "$HOME/.wendy/config.json""#)
