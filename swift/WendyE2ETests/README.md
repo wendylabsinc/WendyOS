@@ -74,8 +74,8 @@ on each stream, clean finite exit, built image/source and container identities,
 replacement, unchanged project inputs and an unrelated live HTTP sentinel.
 Only natural completion is asserted; provider Ctrl-C/SIGTERM can leave apps running.
 The normal scenario after hook removes only the fixture's containers, images,
-project and private configuration. Offline controls:
-`python3 ../.github/ci-tests/docker-target/docker_target_test.py` from `swift/`.
+project and private configuration. Run the fixture controls with
+`swift test --package-path swift/WendyE2ETests --filter DockerTargetControlTests`.
 Compose remains a separate prerequisite-dependent case; this spec needs no plugin.
 
 ### Run a single test or suite

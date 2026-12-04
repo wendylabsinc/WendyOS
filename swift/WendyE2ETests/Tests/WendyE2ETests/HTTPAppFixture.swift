@@ -10,6 +10,7 @@ let managedHTTPAppTestsEnabled =
 let directHTTPAppTestsEnabled = httpAppTestsEnabled || managedHTTPAppTestsEnabled
 
 struct HTTPAppFixture: Sendable {
+    static let managedContainerd = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
     static let managedSelector = "127.0.0.1:50051"
     let app = "e2e-" + UUID().uuidString.lowercased()
     let port: Int

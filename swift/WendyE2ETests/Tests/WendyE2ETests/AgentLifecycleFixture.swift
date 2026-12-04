@@ -28,6 +28,44 @@ actor AgentLifecycleFixture {
         }
     }
 
+    struct OccupiedEndpoint: Error, Equatable { let port: Int }
+
+    func requireClosedEndpoints(_ cli: WendyE2ESession) async throws {
+        for port in [50051, 50052] {
+            let result = try await cli.run(
+                executable: "/usr/bin/env", arguments: ["ss", "-Hltnp", "sport = :\(port)"],
+                timeoutSeconds: 3
+            )
+            try result.requireSuccess()
+            guard result.stdout.isEmpty else { throw OccupiedEndpoint(port: port) }
+        }
+    }
+
+    static func privateNamespace(_ kind: String, current: String, outer: String) -> Bool {
+        let pattern = "^" + kind + #":\[[1-9][0-9]*\]$"#
+        return current != outer
+            && current.range(of: pattern, options: .regularExpression) == current.startIndex..<current.endIndex
+            && outer.range(of: pattern, options: .regularExpression) == outer.startIndex..<outer.endIndex
+    }
+
+    func requireIsolation(_ cli: WendyE2ESession) async throws {
+        #if os(Linux)
+            let hostname = try String(contentsOfFile: "/proc/sys/kernel/hostname", encoding: .utf8)
+            try #require(hostname == "wendy-e2e-lifecycle\n")
+            try #require(binaryUpdate || geteuid() != 0)
+            let interfaces = try files.contentsOfDirectory(atPath: "/sys/class/net")
+            try #require(interfaces == ["lo"])
+            for kind in ["pid", "mnt", "net", "uts"] {
+                let current = try files.destinationOfSymbolicLink(atPath: "/proc/self/ns/" + kind)
+                let outer = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_OUTER_" + kind.uppercased()])
+                try #require(Self.privateNamespace(kind, current: current, outer: outer), "Missing private \(kind) namespace")
+            }
+            try await requireClosedEndpoints(cli)
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
     func prepare(_ cli: WendyE2ESession) async throws {
         if binaryUpdate {
             try #require(managedHTTPAppTestsEnabled && !httpAppTestsEnabled)
@@ -37,7 +75,17 @@ actor AgentLifecycleFixture {
             try #require(WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal)
             try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
         }
-        _ = try await check(cli, [binaryUpdate ? "update-isolation" : "isolation"])
+        try await requireIsolation(cli)
+        if binaryUpdate {
+            let repo = try #require(WendyE2EEnvironment.cliRepoDirectory)
+            let python = ProcessInfo.processInfo.environment["VIRTUAL_ENV"].map { $0 + "/bin/python3" } ?? "python3"
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: [python, "-I", repo + "/.github/ci-tests/http-app-loop/verify_managed_agent.py", "--preflight"],
+                timeoutSeconds: 5
+            )
+            try result.requireSuccess()
+        }
         let home = try #require(cli.env["HOME"])
         let dir = URL(fileURLWithPath: home).appendingPathComponent("agent-state")
         try files.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -53,7 +101,7 @@ actor AgentLifecycleFixture {
     }
 
     func start(_ cli: WendyE2ESession) async throws {
-        _ = try await check(cli, ["closed"])
+        try await requireClosedEndpoints(cli)
         try await launch(cli)
         try await observe(cli)
     }
@@ -166,7 +214,7 @@ actor AgentLifecycleFixture {
         try #require(finished.count == 1 && finished[0]["host_shutdown"] as? Bool == false)
         try #require(!messages.contains("RPCs still open after the drain period were cancelled"))
         try #require(!messages.contains("Background tasks did not stop in time; exiting without them"))
-        _ = try await check(cli, ["closed"])
+        try await requireClosedEndpoints(cli)
         try recordExit(child, at: reaped)
     }
 
@@ -239,7 +287,7 @@ actor AgentLifecycleFixture {
             process = nil
         }
         if let state {
-            _ = try await check(cli, ["closed"])
+            try await requireClosedEndpoints(cli)
             try files.removeItem(at: state)
         }
     }
