@@ -144,6 +144,120 @@ struct `report command` {
     }
 
     @Test
+    func `joins native outcomes across filtered attempts with optional recordings`() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func write(_ contents: String, _ path: String) throws {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try contents.write(to: url, atomically: true, encoding: .utf8)
+        }
+
+        try write(
+            """
+            @Suite
+            struct `report security` {
+                @Test
+                func `escapes malicious target`() {}
+                @Test(arguments: [1, 2])
+                func `matches response`(id: Int) {}
+                @Test
+                func unavailable() {}
+                @Test
+                func broken() {}
+                @Test(.disabled("source trait"))
+                func omitted() {}
+            }
+            """,
+            "Tests/ReportSecurityTests.swift"
+        )
+
+        let first = "swift.filtered.local.0001"
+        let retry = "swift.filtered.local.0002"
+        // The retry passed its only native case but the process failed afterward.
+        try write(#"{"exitStatus":1}"#, first + "/attempt.json")
+        try write(#"{"exitStatus":1}"#, retry + "/attempt.json")
+        let recording = first + "/observations/report-security/escapes-malicious-target"
+        try write("# Recording\n\n## Command 1", recording + "/recording.md")
+        try writeReportTestMetadata(to: root.appendingPathComponent(recording))
+        let suite = "WendyE2ETests.`report security`"
+        try write(
+            """
+            <testsuite>
+              <testcase classname="\(suite)" name="`escapes malicious target`()"><failure message="first failure"/></testcase>
+              <testcase classname="\(suite)" name="`matches response`(id:)" time="0.125"/>
+              <testcase classname="\(suite)" name="unavailable()"><skipped>missing &amp; offline</skipped></testcase>
+              <testcase classname="\(suite)" name="broken()"><error><![CDATA[unexpected <EOF>]]></error></testcase>
+              <testcase classname="OtherTests.`report security`" name="omitted()"/>
+            </testsuite>
+            """,
+            first + "/test-results.xml"
+        )
+        let other = "<testsuite><testcase classname=\"\(suite)\" name=\"omitted()\"/></testsuite>"
+        try write(other, first + "/test-results-swift-testing.xml")
+        try write(other, retry + "/test-results.raw.xml")
+        try write(
+            """
+            <testsuite><testcase classname="\(suite)" name="`escapes malicious target`()"/></testsuite>
+            """,
+            retry + "/test-results-swift-testing.xml"
+        )
+
+        var aggregate = try AggregateCommand.parse([
+            "--package-dir", root.path, "--output-dir", root.path,
+            root.appendingPathComponent(retry).path, root.appendingPathComponent(first).path,
+        ])
+        try aggregate.run()
+        let run = root.appendingPathComponent("swift.filtered")
+        let overview = try #require(try loadRunOverview(in: run))
+        #expect(overview.summary.tests == 4)
+        #expect(overview.summary.attemptResults == 6)
+        #expect(overview.summary.commands == 1)
+        #expect(overview.summary.passed == 1)
+        #expect(overview.summary.skipped == 1)
+        #expect(overview.summary.failed == 2)
+        #expect(overview.summary.flaked == 1)
+        let flake = try #require(overview.noteworthy.flakes.first)
+        #expect(flake.attempts.map(\.status) == [.failed, .passed])
+        #expect(
+            flake.attempts.map(\.artifacts.testResults) == [
+                "attempts/local/0001/test-results.xml",
+                "attempts/local/0002/test-results-swift-testing.xml",
+            ]
+        )
+        #expect(flake.attempts.first?.artifacts.recording != nil)
+        #expect(flake.attempts.last?.artifacts.recording == nil)
+        #expect(
+            overview.noteworthy.deterministicFailures.first?.attempts.first?.detail
+                == "unexpected <EOF>"
+        )
+
+        var report = try ReportCommand.parse([
+            "--package-dir", root.path, "--template", productionReportTemplateURL().path,
+            "--run-dir", run.path,
+        ])
+        try report.run()
+        let html = try String(contentsOf: run.appendingPathComponent("index.html"), encoding: .utf8)
+        let cards = html.components(separatedBy: "<details class=\"test-details\" ").dropFirst()
+        #expect(cards.count == 5)
+        for (name, status) in [
+            ("escapes malicious target", "flaked"), ("matches response", "pass"),
+            ("unavailable", "skipped"), ("broken", "fail"), ("omitted", "unknown"),
+        ] {
+            let card = try #require(cards.first { $0.contains(" › " + name + "</span>") })
+            #expect(card.hasPrefix("data-test-status=\"\(status)\""))
+        }
+        #expect(html.contains(#"aria-label="1 passed, 1 flaked, 2 failed, 1 skipped, 0 unknown""#))
+        #expect(html.contains("first failure"))
+        #expect(html.contains("missing &amp; offline"))
+        #expect(html.contains("unexpected &lt;EOF&gt;"))
+    }
+
+    @Test
     func `renders failed target for failed attempt artifact without observations`() throws {
         let rootURL = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
