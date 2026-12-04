@@ -1,6 +1,7 @@
 package sessionbroker
 
 import (
+	"context"
 	"errors"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -27,6 +28,16 @@ func operatorUnavailable(reason, message string) error {
 	return with.Err()
 }
 
+// The detached broker can still join after the foreground wait expires.
+type operatorJoinPending struct{}
+
+func (operatorJoinPending) Error() string {
+	return "timed out waiting for the first authenticated router connection"
+}
+func (operatorJoinPending) Unwrap() error { return context.DeadlineExceeded }
+
+var errOperatorJoinPending = operatorJoinPending{}
+
 // OperatorRecovery recognizes only explicit local-broker readiness errors.
 // Generic Unavailable and authentication/policy failures retain their own class.
 // Details survive the private gRPC proxy boundary without matching error text.
@@ -45,6 +56,12 @@ func OperatorRecovery(err error) (bool, []string) {
 			return false, []string{"Verify that this is the expected device and investigate why its certificate differs from the saved certificate pin before reconnecting."}
 		default:
 			return false, []string{"Check that nearby routers have LAN or Bluetooth enabled and participate in the same Wendy Net organization, then retry automatic discovery."}
+		}
+	}
+	if errors.Is(err, errOperatorJoinPending) {
+		return true, []string{
+			"Run 'wendy net topology --local-cli' to see whether the background router has connected.",
+			"If there is no connection, check that a router from your organization is reachable over LAN or Bluetooth, then run 'wendy net connect --timeout 1m'.",
 		}
 	}
 	st, ok := status.FromError(err)

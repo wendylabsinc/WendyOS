@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
@@ -153,5 +154,20 @@ func TestLegacyDisconnectedRecipeDoesNotRejoin(t *testing.T) {
 	}
 	if *launches != 0 {
 		t.Fatal("legacy disconnected recipe launched a broker")
+	}
+}
+
+func TestOperatorJoinTimeoutBeforeSocketIsActionable(t *testing.T) {
+	certificate, _, _, _, _ := operatorIntentFixture(t, false)
+	launchOperatorBroker = func(Spec) error { return nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	_, err := EnableOperatorAutomatic(ctx, certificate)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "first authenticated router connection") || strings.Contains(err.Error(), ".sock") {
+		t.Fatalf("unexpected join timeout: %v", err)
+	}
+	retry, steps := OperatorRecovery(err)
+	if !retry || len(steps) == 0 || !strings.Contains(steps[0], "wendy net topology --local-cli") {
+		t.Fatalf("missing recovery after foreground timeout: %v", steps)
 	}
 }

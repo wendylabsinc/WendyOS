@@ -18,7 +18,13 @@ func PrepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 // EnableOperatorAutomatic retains an explicitly enabled router independently of
 // ordinary command leases. Passive cold discovery alone may still expire idle.
 func EnableOperatorAutomatic(ctx context.Context, certificate config.CertificateInfo) (*grpcclient.AgentConnection, error) {
-	return prepareOperatorAutomatic(ctx, certificate, true)
+	conn, err := prepareOperatorAutomatic(ctx, certificate, true)
+	// Contention on the discovery or startup lock can exhaust the caller's
+	// wait before it reaches the broker socket probe.
+	if err == context.DeadlineExceeded {
+		return nil, errOperatorJoinPending
+	}
+	return conn, err
 }
 func prepareOperatorAutomatic(ctx context.Context, certificate config.CertificateInfo, enabled bool) (*grpcclient.AgentConnection, error) {
 	operator, err := operatorPrincipal(certificate)

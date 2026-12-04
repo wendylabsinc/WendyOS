@@ -438,7 +438,16 @@ func connectOrStartOperator(ctx context.Context, spec Spec, certificate *config.
 		}
 		select {
 		case <-wait.Done():
-			return nil, operatorStartupError(spec, errors.Join(wait.Err(), last))
+			if wait.Err() == context.Canceled {
+				return nil, wait.Err()
+			}
+			cause := errors.Join(wait.Err(), last)
+			if errors.Is(last, os.ErrNotExist) {
+				// The broker publishes its socket only after authenticating a peer.
+				// A missing socket during startup is an expected readiness probe.
+				cause = errOperatorJoinPending
+			}
+			return nil, operatorStartupError(spec, cause)
 		case <-ticker.C:
 		}
 	}

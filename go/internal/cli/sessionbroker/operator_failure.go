@@ -160,7 +160,7 @@ func (e *operatorStartupFailure) Error() string {
 	if e.failure.Transport != "" {
 		phase = e.failure.Transport
 	}
-	return fmt.Sprintf("could not join Wendy Net from this computer; last %s connection attempt: %s: %v", phase, e.failure.message(), e.cause)
+	return fmt.Sprintf("could not join Wendy Net. Last %s attempt: %s", phase, e.failure.message())
 }
 func (e *operatorStartupFailure) Unwrap() error { return e.cause }
 
