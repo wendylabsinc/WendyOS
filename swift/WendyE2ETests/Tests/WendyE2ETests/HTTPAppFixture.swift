@@ -236,16 +236,20 @@ struct HTTPAppFixture: Sendable {
         try #require(
             managedHTTPAppTestsEnabled && WendyE2EEnvironment.deviceAddress == managedSelector
         )
-        let script = supportDirectory.appendingPathComponent("managed_port.py").path
-        let excluded = excluding.map { " " + String($0) } ?? ""
-        return try await cli.sh("python3 -I \(quote(script))\(excluded)") { result in
+        #if os(Linux)
+            try #require(cli.machine.isLocal && cli.machine.os == .linux)
+            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+            let result = try await cli.run(
+                executable: tool.path, arguments: ["managed-port"] + (excluding.map { [String($0)] } ?? []),
+                timeoutSeconds: 10, requireUTF8: true)
             try result.requireSuccess()
-            let port = try #require(
-                UInt16(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
-            )
+            let port = try #require(UInt16(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)))
             try #require(port >= 1024 && Int(port) != excluding)
             return Int(port)
-        }
+        #else
+            throw AppTerminalError("Managed HTTP port selection requires the local Linux CLI")
+        #endif
     }
 
     static func withProject<Output: Sendable>(

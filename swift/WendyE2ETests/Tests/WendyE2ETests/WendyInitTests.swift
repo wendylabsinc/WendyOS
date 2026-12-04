@@ -460,7 +460,7 @@ extension `'wendy init'` {
             let entitlements = try #require(manifest["entitlements"] as? [[String: Any]])
             #expect(entitlements.count == 1)
             #expect(entitlements[0]["type"] as? String == "network")
-            let parsed = try await FirstAppFixture.python(
+            let parsed = try await FirstAppFixture.scaffoldPython(
                 cli,
                 """
                 import json, pathlib, tomllib
@@ -478,11 +478,11 @@ extension `'wendy init'` {
             let build = try #require(package["build-system"] as? [String: Any])
             #expect(build["requires"] as? [String] == ["hatchling"])
             #expect(build["build-backend"] as? String == "hatchling.build")
-            let dockerfile = try await LocalCLIAssertions.read(cli, path: "Dockerfile")
+            let dockerfile = try await FirstAppWorkspace.read(cli, path: "Dockerfile")
             #expect(dockerfile.contains("COPY . ."))
             #expect(dockerfile.contains("uv sync"))
             #expect(dockerfile.contains(#"CMD ["uv", "run", "--no-sync", "first_app"]"#))
-            let execution = try await FirstAppFixture.python(
+            let execution = try await FirstAppFixture.scaffoldPython(
                 cli,
                 """
                 import first_app
@@ -518,6 +518,64 @@ extension `'wendy init'` {
             try await FirstAppFixture.requirePythonScaffoldTools(cli)
             let wheelhouse = try #require(FirstAppFixture.pythonWheelhouse)
             _ = try await FirstAppFixture.run(cli, FirstAppFixture.manual)
+            #if os(macOS) || os(Linux)
+                if FirstAppWorkspace.local(cli) {
+                    let work = try #require(cli.workingDirectory)
+                    let wheels = URL(
+                        fileURLWithPath: wheelhouse,
+                        relativeTo: URL(fileURLWithPath: work, isDirectory: true)
+                    )
+                    .standardizedFileURL.resolvingSymlinksInPath()
+                    var directory: ObjCBool = false
+                    try #require(
+                        FileManager.default.fileExists(atPath: wheels.path, isDirectory: &directory)
+                            && directory.boolValue,
+                        "The offline wheelhouse must be a directory"
+                    )
+                    let temporary = try #require(cli.env["TMPDIR"])
+                    let target = URL(fileURLWithPath: temporary).appendingPathComponent(
+                        "installed-first-app"
+                    )
+                    let scripts = target.appendingPathComponent("bin")
+                    func run(
+                        _ arguments: [String],
+                        in path: String
+                    ) async throws -> WendyE2EShellResult {
+                        let result = try await cli.run(
+                            executable: "/bin/sh",
+                            arguments: [
+                                "-c",
+                                #"cd "$1" && shift && exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" PIP_CONFIG_FILE=/dev/null PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 "$@""#,
+                                "package", path,
+                            ] + arguments,
+                            timeoutSeconds: 60,
+                            requireUTF8: true
+                        )
+                        try result.requireSuccess()
+                        return result
+                    }
+                    _ = try await run(["python3", "-m", "venv", target.path], in: work)
+                    _ = try await run(
+                        [
+                            scripts.appendingPathComponent("python").path, "-m", "pip", "install",
+                            "--no-index", "--no-cache-dir", "--find-links", wheels.path, ".",
+                        ],
+                        in: work
+                    )
+                    let outside = target.appendingPathComponent("outside-source")
+                    try FileManager.default.createDirectory(
+                        at: outside,
+                        withIntermediateDirectories: false
+                    )
+                    let result = try await run(
+                        [scripts.appendingPathComponent("first_app").path],
+                        in: outside.path
+                    )
+                    #expect(result.stdout == "Hello from first-app!\n")
+                    #expect(result.stderr.isEmpty)
+                    return
+                }
+            #endif
             let execution = try await FirstAppFixture.python(
                 cli,
                 """
@@ -575,11 +633,11 @@ extension `'wendy init'` {
             #expect(manifest["language"] as? String == "swift")
             #expect(manifest["python"] == nil)
             #expect(manifest["entitlements"] != nil)
-            let package = try await LocalCLIAssertions.read(cli, path: "Package.swift")
+            let package = try await FirstAppWorkspace.read(cli, path: "Package.swift")
             #expect(package.contains("name: \"first-app\""))
             #expect(package.contains(".executableTarget"))
             #expect(!package.contains("WendyLite"))
-            let source = try await LocalCLIAssertions.read(
+            let source = try await FirstAppWorkspace.read(
                 cli,
                 path: "Sources/first-app/main.swift"
             )
@@ -664,7 +722,7 @@ extension `'wendy init'` {
                 ),
                 (["--target", "wendy-lite", "--language", "python"], "wendy-lite requires swift"),
             ] {
-                try await LocalCLIAssertions.write(
+                try await FirstAppWorkspace.write(
                     cli,
                     path: "notes.txt",
                     text: "Keep my unrelated work.\n"
@@ -715,18 +773,24 @@ extension `'wendy init'` {
     @Test
     func `preserves partial Python projects and refuses repeated initialization`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            let setup = try await FirstAppFixture.python(
+            try await FirstAppWorkspace.change(
                 cli,
-                """
-                import pathlib
-                pathlib.Path('first_app').mkdir()
-                for name, text in {'first_app/__init__.py':'# valuable source\\n',
-                                   'Dockerfile':'# valuable recipe\\n', 'AGENTS.md':'Local instructions\\n',
-                                   'CLAUDE.md':'Local assistant instructions\\n', 'notes.txt':'Keep me\\n'}.items():
-                    pathlib.Path(name).write_text(text)
-                """
+                [
+                    .directory("first_app"), .text("first_app/__init__.py", "# valuable source\n"),
+                    .text("Dockerfile", "# valuable recipe\n"),
+                    .text("AGENTS.md", "Local instructions\n"),
+                    .text("CLAUDE.md", "Local assistant instructions\n"),
+                    .text("notes.txt", "Keep me\n"),
+                ],
+                legacy: """
+                    import pathlib
+                    pathlib.Path('first_app').mkdir()
+                    for name, text in {'first_app/__init__.py':'# valuable source\\n',
+                                       'Dockerfile':'# valuable recipe\\n', 'AGENTS.md':'Local instructions\\n',
+                                       'CLAUDE.md':'Local assistant instructions\\n', 'notes.txt':'Keep me\\n'}.items():
+                        pathlib.Path(name).write_text(text)
+                    """
             )
-            try setup.requireSuccess()
             let before = try FirstAppFixture.object(try await FirstAppFixture.snapshot(cli))
             _ = try await FirstAppFixture.run(cli, FirstAppFixture.manual)
             let after = try FirstAppFixture.object(try await FirstAppFixture.snapshot(cli))
@@ -767,20 +831,24 @@ extension `'wendy init'` {
     )
     func `preserves existing Swift sources when adding a package`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            let setup = try await FirstAppFixture.python(
+            try await FirstAppWorkspace.change(
                 cli,
-                """
-                from pathlib import Path
-                Path('Sources/first-app').mkdir(parents=True)
-                Path('Sources/first-app/main.swift').write_text('// valuable source\\n')
-                """
+                [
+                    .directory("Sources", allowExisting: true),
+                    .directory("Sources/first-app", allowExisting: true),
+                    .text("Sources/first-app/main.swift", "// valuable source\n"),
+                ],
+                legacy: """
+                    from pathlib import Path
+                    Path('Sources/first-app').mkdir(parents=True)
+                    Path('Sources/first-app/main.swift').write_text('// valuable source\\n')
+                    """
             )
-            try setup.requireSuccess()
             _ = try await FirstAppFixture.run(
                 cli,
                 FirstAppFixture.manual + ["--language", "swift"]
             )
-            let source = try await LocalCLIAssertions.read(
+            let source = try await FirstAppWorkspace.read(
                 cli,
                 path: "Sources/first-app/main.swift"
             )
@@ -812,12 +880,12 @@ extension `'wendy init'` {
                 import PackageDescription
                 let package = Package(name: "first-app", targets: [.executableTarget(name: "first-app")])
                 """
-            try await LocalCLIAssertions.write(cli, path: "Package.swift", text: package)
+            try await FirstAppWorkspace.write(cli, path: "Package.swift", text: package)
             _ = try await FirstAppFixture.run(
                 cli,
                 FirstAppFixture.manual + ["--language", "swift"]
             )
-            #expect(try await LocalCLIAssertions.read(cli, path: "Package.swift") == package)
+            #expect(try await FirstAppWorkspace.read(cli, path: "Package.swift") == package)
             let path = "Sources/first-app/main.swift"
             let source = try await cli.sh(
                 posix: """
