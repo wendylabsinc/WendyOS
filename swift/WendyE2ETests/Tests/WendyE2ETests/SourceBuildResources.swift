@@ -16,6 +16,7 @@ struct SourceBuildResources {
         case nativeLayers(port: Int, peerPort: Int)
         case serviceRecovery(port: Int, peerPort: Int)
         case stagefile
+        case http(HTTPBuildResources.Project, port: Int)
     }
 
     private struct Group {
@@ -44,11 +45,13 @@ struct SourceBuildResources {
                 throw AppTerminalError("Expected the local CLI scenario HOME for build resources")
             }
             let resources = try Self(app: app, scope: scope)
+            if resources.usesHTTPObserver { try HTTPDockerSocket.requireLocalPeer(cli) }
             try await resources.check(home: URL(fileURLWithPath: home), cleanup: cleanup) { argv in
                 let result = try await cli.run(
                     executable: "/usr/bin/env",
-                    arguments: argv,
-                    timeoutSeconds: 60,
+                    arguments: (resources.usesHTTPObserver
+                        ? ["DOCKER_HOST=unix:///run/docker.sock"] : []) + argv,
+                    timeoutSeconds: argv.first == "ss" ? 5 : 60,
                     requireUTF8: true
                 )
                 guard result.status.isSuccess else {
@@ -63,9 +66,26 @@ struct SourceBuildResources {
 
     private let app: String
     private var groups: [Group] = []
+    private var usesHTTPObserver = false
     private var ports: [Int] = []
 
+    private enum Command {
+        static let builds = ["docker", "buildx", "ls", "--format", "{{.Name}}"]
+        static let images = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
+        static let containers = ["docker", "ps", "-a", "--format", "{{.Names}}"]
+        static let volumes = ["docker", "volume", "ls", "-q"]
+        static let removeBuilder = ["docker", "buildx", "rm"]
+        static let removeContainer = ["docker", "container", "rm", "--force"]
+        static let removeVolume = ["docker", "volume", "rm"]
+        static let removeImage = ["docker", "image", "rm"]
+        static let ctr = ["ctr", "-n", "default"]
+    }
+
     init(app: String, scope: Scope) throws {
+        if case .http(let project, let port) = scope {
+            self = try Self(httpApp: app, project: project, port: port)
+            return
+        }
         self.app = app
         let stagefile: Bool
         if case .stagefile = scope { stagefile = true } else { stagefile = false }
@@ -76,31 +96,27 @@ struct SourceBuildResources {
                 (97...122).contains($0) || (48...57).contains($0) || $0 == 45
             })
         else { throw AppTerminalError("Expected a fixture-scoped build app name") }
-        let builds = ["docker", "buildx", "ls", "--format", "{{.Name}}"]
-        let images = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
-        let containers = ["docker", "ps", "-a", "--format", "{{.Names}}"]
-        let volumes = ["docker", "volume", "ls", "-q"]
-        let removeBuilder = ["docker", "buildx", "rm"]
-        let removeContainer = ["docker", "container", "rm", "--force"]
-        let removeVolume = ["docker", "volume", "rm"]
-        let removeImage = ["docker", "image", "rm"]
         if stagefile {
             let services = ["api", "worker", "extra"]
             let node = "buildx_buildkit_" + app + "0"
             groups = [
                 Group(
-                    list: containers,
-                    remove: removeContainer,
+                    list: Command.containers,
+                    remove: Command.removeContainer,
                     names: Set(services.map { app + "-check-" + $0 })
                 ),
                 Group(
-                    list: images,
-                    remove: removeImage,
+                    list: Command.images,
+                    remove: Command.removeImage,
                     names: Set(services.map { app + "-" + $0 + ":latest" })
                 ),
-                Group(list: builds, remove: removeBuilder, names: [app]),
-                Group(list: containers, remove: removeContainer, names: [node]),
-                Group(list: volumes, remove: removeVolume, names: [node + "_state"]),
+                Group(list: Command.builds, remove: Command.removeBuilder, names: [app]),
+                Group(list: Command.containers, remove: Command.removeContainer, names: [node]),
+                Group(
+                    list: Command.volumes,
+                    remove: Command.removeVolume,
+                    names: [node + "_state"]
+                ),
             ]
             return
         }
@@ -136,11 +152,10 @@ struct SourceBuildResources {
                 services = true
                 ports += [port + 1, port + 2]
             }
-        case .stagefile: return
+        case .stagefile, .http: return
         }
         let builders: Set<String> = [app, app + "-oci", app + "-mtls"]
         let nodes = Set(builders.map { "buildx_buildkit_" + $0 + "0" })
-        let ctr = ["ctr", "-n", "default"]
         var tags = Set(apps.map { $0 + ":latest" })
         if strictImages { tags.formUnion(tags.map { "docker.io/library/" + $0 }) }
         if services {
@@ -151,44 +166,121 @@ struct SourceBuildResources {
             }
             groups.append(
                 Group(
-                    list: ctr + ["tasks", "ls", "-q"],
-                    remove: ctr + ["tasks", "rm", "--force"],
+                    list: Command.ctr + ["tasks", "ls", "-q"],
+                    remove: Command.ctr + ["tasks", "rm", "--force"],
                     names: apps
                 )
             )
             groups.append(
                 Group(
-                    list: ctr + ["containers", "ls", "-q"],
-                    remove: ctr + ["containers", "rm"],
+                    list: Command.ctr + ["containers", "ls", "-q"],
+                    remove: Command.ctr + ["containers", "rm"],
                     names: apps
                 )
             )
         }
-        groups.append(Group(list: builds, remove: removeBuilder, names: builders))
+        groups.append(Group(list: Command.builds, remove: Command.removeBuilder, names: builders))
         groups.append(
             Group(
-                list: ctr + ["images", "ls", "-q"],
-                remove: ctr + ["images", "rm"],
+                list: Command.ctr + ["images", "ls", "-q"],
+                remove: Command.ctr + ["images", "rm"],
                 names: tags,
                 matchLastComponent: !strictImages
             )
         )
         groups.append(
-            Group(list: images, remove: removeImage, names: tags, matchLastComponent: !strictImages)
+            Group(
+                list: Command.images,
+                remove: Command.removeImage,
+                names: tags,
+                matchLastComponent: !strictImages
+            )
         )
         if !services {
-            groups.append(Group(list: ctr + ["containers", "ls", "-q"], remove: nil, names: apps))
+            groups.append(
+                Group(list: Command.ctr + ["containers", "ls", "-q"], remove: nil, names: apps)
+            )
         }
         groups.append(
-            Group(list: containers, remove: strictImages ? removeContainer : nil, names: nodes)
+            Group(
+                list: Command.containers,
+                remove: strictImages ? Command.removeContainer : nil,
+                names: nodes
+            )
         )
         groups.append(
             Group(
-                list: volumes,
-                remove: strictImages ? removeVolume : nil,
+                list: Command.volumes,
+                remove: strictImages ? Command.removeVolume : nil,
                 names: Set(nodes.map { $0 + "_state" })
             )
         )
+    }
+
+    private init(httpApp app: String, project: HTTPBuildResources.Project, port: Int) throws {
+        self.app = app
+        usesHTTPObserver = true
+        let suffix = String(app.dropFirst(4))
+        guard app.hasPrefix("e2e-"), UUID(uuidString: suffix)?.uuidString.lowercased() == suffix
+        else {
+            throw AppTerminalError("Expected a UUID-scoped HTTP build app name")
+        }
+        let roles: [String]
+        let matchLastComponent: Bool
+        switch project {
+        case .single:
+            roles = []
+            ports = [port]
+            matchLastComponent = true
+        case .serviceHooks(let slow):
+            roles = ["fast", "slow"]
+            ports = [port, slow]
+            matchLastComponent = true
+        case .composeArguments(let reporter):
+            roles = ["greeter", "reporter"]
+            ports = [port, reporter]
+            matchLastComponent = false
+        }
+        guard ports.allSatisfy({ (1...65535).contains($0) }) else {
+            throw AppTerminalError("Expected valid HTTP build ports")
+        }
+        let names = roles.isEmpty ? [app] : roles.map { app + "_" + $0 }
+        let tags = roles.isEmpty ? [app + ":latest"] : roles.map { app + "-" + $0 + ":latest" }
+        let prefixes = matchLastComponent ? [""] : ["", "localhost:5000/", "docker.io/library/"]
+        let refs = Set(prefixes.flatMap { prefix in tags.map { prefix + $0 } })
+        let builders = [app, app + "-oci", app + "-mtls"]
+        let nodes = builders.map { "buildx_buildkit_" + $0 + "0" }
+        groups = [
+            Group(list: Command.builds, remove: Command.removeBuilder, names: Set(builders)),
+            Group(
+                list: Command.ctr + ["tasks", "ls", "-q"],
+                remove: Command.ctr + ["tasks", "rm", "--force"],
+                names: Set(names)
+            ),
+            Group(
+                list: Command.ctr + ["containers", "ls", "-q"],
+                remove: Command.ctr + ["containers", "rm"],
+                names: Set(names)
+            ),
+            Group(
+                list: Command.ctr + ["images", "ls", "-q"],
+                remove: Command.ctr + ["images", "rm"],
+                names: refs,
+                matchLastComponent: matchLastComponent
+            ),
+            Group(
+                list: Command.images,
+                remove: Command.removeImage,
+                names: refs,
+                matchLastComponent: matchLastComponent
+            ),
+            Group(list: Command.containers, remove: Command.removeContainer, names: Set(nodes)),
+            Group(
+                list: Command.volumes,
+                remove: Command.removeVolume,
+                names: Set(nodes.map { $0 + "_state" })
+            ),
+        ]
     }
 
     #if os(macOS) || os(Linux)
@@ -234,7 +326,16 @@ struct SourceBuildResources {
                 }
             }
             for port in ports {
-                do { try Self.checkPort(port) } catch { failures.append("port \(port): \(error)") }
+                do {
+                    if usesHTTPObserver {
+                        let sockets = try await run(["ss", "-Hltn", "sport = :" + String(port)])
+                        guard sockets.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw AppTerminalError("HTTP listener remains on port " + String(port))
+                        }
+                    } else {
+                        try Self.checkPort(port)
+                    }
+                } catch { failures.append("port \(port): \(error)") }
             }
             guard failures.isEmpty else { throw AppTerminalError(failures.joined(separator: "\n")) }
         }

@@ -1,0 +1,1 @@
+../../../../../WendyAgentCore/Sources/WendyAgentGRPC/Proto/wendy/agent/services/v1/wendy_agent_v1_service.grpc.swift
