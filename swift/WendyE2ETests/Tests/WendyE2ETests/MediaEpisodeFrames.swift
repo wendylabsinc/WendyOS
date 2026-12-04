@@ -1,4 +1,5 @@
 #if os(Linux)
+    import CLocalChatPlatform
     import CameraDevice
     import Foundation
     import Testing
