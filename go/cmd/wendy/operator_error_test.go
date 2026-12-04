@@ -2,9 +2,12 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -63,5 +66,23 @@ func TestNetConnectStartupErrors(t *testing.T) {
 				t.Fatalf("unexpected JSON error: %+v", body)
 			}
 		})
+	}
+}
+
+func TestNetConnectExplainsMalformedSettingsBeforeStartup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("WENDY_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte("{invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := commands.NewRootCmd()
+	root.SetArgs([]string{"net", "connect", "--json=false"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("connect succeeded with invalid settings")
+	}
+	if text := renderError(err); !strings.Contains(text, path) || !strings.Contains(text, "editing mistakes") || strings.Contains(text, "invalid character") {
+		t.Fatalf("unexpected terminal message: %q", text)
 	}
 }

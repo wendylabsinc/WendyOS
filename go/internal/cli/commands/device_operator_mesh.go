@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		}
 		cfg, err := config.Load()
 		if err != nil {
-			return netConnectDiagnostic{err, "Wendy couldn’t read your settings. Run 'wendy net connect --json' to see which file needs attention."}
+			return netConnectSettingsError(err)
 		}
 		auth, err := config.ResolveAuth(cfg, "", nil)
 		if err != nil {
@@ -73,6 +74,19 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 	}}
 	cmd.Flags().DurationVar(&timeout, "timeout", operatormesh.JoinSetupTimeout, "Maximum time to wait for all local carrier startup attempts (10s in an interactive terminal, 1m otherwise)")
 	return cmd
+}
+
+func netConnectSettingsError(err error) error {
+	file := "your Wendy settings file"
+	if dir, dirErr := config.ConfigDir(); dirErr == nil {
+		file = filepath.Join(dir, "config.json")
+	}
+	var syntax *json.SyntaxError
+	var field *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &field) {
+		return netConnectDiagnostic{err, "Wendy couldn’t read your settings. Check " + file + " for editing mistakes, or restore it from a backup."}
+	}
+	return netConnectDiagnostic{err, "Wendy couldn’t open your settings. Check that your account can read " + file + "."}
 }
 
 // Keep the underlying cause for exit status and --json diagnostics.

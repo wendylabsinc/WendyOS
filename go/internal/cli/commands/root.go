@@ -65,6 +65,9 @@ func NewRootCmd() *cobra.Command {
 
 			cfg, err := config.Load()
 			if err != nil {
+				if cmd.CommandPath() == "wendy net connect" {
+					return netConnectSettingsError(err)
+				}
 				return err
 			}
 			premark("  prerun: config.Load")
