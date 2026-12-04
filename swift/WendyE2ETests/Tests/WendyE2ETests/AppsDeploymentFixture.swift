@@ -452,12 +452,7 @@ struct AppsDeploymentFixture: Sendable {
                 description: "Cloud-only fixtures do not observe device HTTP responses"
             )
         }
-        let result = try await command(
-            cli,
-            "curl --silent --show-error --fail --connect-timeout 2 --max-time 3 --noproxy '*' \(Self.quote(url))"
-        )
-        guard result.status.isSuccess else { return nil }
-        return try? JSONDecoder().decode(Response.self, from: Data(result.stdout.utf8))
+        return try await AppsHTTPFixture.response(cli, url: url)
     }
 
     func requireRunning(
