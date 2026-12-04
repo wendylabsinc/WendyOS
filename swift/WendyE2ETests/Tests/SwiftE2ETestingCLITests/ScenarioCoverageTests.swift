@@ -3,6 +3,8 @@ import Testing
 
 @testable import SwiftE2ETestingCLI
 
+private final class ScenarioCoverageToolLocation: NSObject {}
+
 @Suite(.serialized)
 struct `scenario coverage lifecycle` {
     @Test func `one real suite attributes CLI and managed Agent operations and cleanup`() throws {
@@ -62,6 +64,17 @@ struct `scenario coverage lifecycle` {
         env["WENDY_E2E_CLI_BIN_DIR"] = f.cli.deletingLastPathComponent().path
         env["WENDY_E2E_CLI_AUTH_CONFIG_PATH"] =
             f.repo.appendingPathComponent("missing-auth.json").path
+        // The extracted watchdog function is a caller of the already-built
+        // companion, just like the stock launcher's post-bootstrap lifecycle.
+        let toolDirectories = [
+            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent(),
+            Bundle(for: ScenarioCoverageToolLocation.self).bundleURL.deletingLastPathComponent(),
+        ]
+        env["SUITE_TOOL"] = try #require(
+            toolDirectories.map {
+                $0.appendingPathComponent("swift-e2e-testing")
+            }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        ).path
         let xml = f.run.appendingPathComponent("test-results.xml")
         let result = try CoverageIO.execute(
             [
@@ -189,7 +202,7 @@ struct `scenario coverage lifecycle` {
                     ] + arguments,
                     environment: env
                 )
-                #expect(exited.status == 124)
+                #expect(exited.status == 124, Comment(rawValue: exited.error + exited.text))
             } else {
                 exited = try CoverageIO.execute(arguments, environment: env)
                 #expect(exited.status != 0)

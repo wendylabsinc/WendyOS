@@ -247,7 +247,9 @@ struct SuiteWatchdogCommand: AsyncParsableCommand {
             }
         }
 
-        func revokeAndDrain() async throws -> Bool {
+        // The run body owns this lease until its final defer closes it. Inherit
+        // that caller's isolation without requiring newer Swift language syntax.
+        func revokeAndDrain(isolation: isolated (any Actor)? = #isolation) async throws -> Bool {
             if unlink(path) != 0 && errno != ENOENT {
                 throw SuiteWatchdogFailure("cannot revoke suite lease (errno \(errno))")
             }
