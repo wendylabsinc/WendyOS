@@ -158,7 +158,13 @@
             for document in [prepared, copy] {
                 #expect(document["version"] as? Int == 1)
                 let entry = try #require((document["devices"] as? [[String: Any]])?.only)
-                #expect(NSDictionary(dictionary: entry).isEqual(to: CacheFixture.entry))
+                #expect(
+                    try JSONSerialization.data(withJSONObject: entry, options: .sortedKeys)
+                        == JSONSerialization.data(
+                            withJSONObject: CacheFixture.entry,
+                            options: .sortedKeys
+                        )
+                )
             }
             for file in [f.seed, f.snapshot] {
                 #expect(
