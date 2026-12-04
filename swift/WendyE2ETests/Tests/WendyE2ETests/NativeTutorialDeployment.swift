@@ -73,13 +73,39 @@ struct NativeTutorialDeployment {
         }
     }
 
-    private func ctr(_ args: [String]) async throws -> String {
+    /// Shell stdout is text. Preserve the command's original bytes for the OCI decoder.
+    static func contentBytes(
+        _ cli: WendyE2ESession,
+        command: [String],
+        at file: URL
+    ) async throws -> Data {
+        let q = LocalCLIAssertions.quote
         try await cli.sh(
-            (["ctr", "-n", "default"] + args).map(LocalCLIAssertions.quote).joined(separator: " ")
+            "ulimit -f 32768 && " + command.map(q).joined(separator: " ") + " > " + q(file.path)
         ) {
             try $0.requireSuccess()
-            return $0.stdout
         }
+        return try AppsFixtureFiles.withDirectory(cli, path: file.deletingLastPathComponent().path)
+        {
+            try $0.read(file.lastPathComponent, limit: 16 << 20)
+        }
+    }
+
+    private func ctr(_ args: [String]) async throws -> String {
+        #if os(Linux) || os(macOS)
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: ["ctr", "-n", "default"] + args,
+                timeoutSeconds: 30,
+                requireUTF8: true
+            )
+            guard result.status.isSuccess else {
+                throw AppTerminalError("Read native tutorial inventory: \(result.status)")
+            }
+            return result.stdout
+        #else
+            throw AppsFixtureFiles.Failure.unsupportedSession
+        #endif
     }
 
     private func row(_ kind: String, _ id: String) async throws -> [Substring] {
@@ -120,14 +146,18 @@ struct NativeTutorialDeployment {
         let manifest = "wendy.json"
         guard
             var wanted = try JSONSerialization.jsonObject(
-                with: Data(contentsOf: example.appendingPathComponent(manifest))
+                with: NativeTutorialImage.strictJSON(
+                    Data(contentsOf: example.appendingPathComponent(manifest))
+                )
             ) as? [String: Any]
         else {
             throw AppTerminalError("Invalid tutorial manifest")
         }
         wanted["appId"] = app
         let actual = try JSONSerialization.jsonObject(
-            with: Data(contentsOf: url.appendingPathComponent(manifest))
+            with: NativeTutorialImage.strictJSON(
+                Data(contentsOf: url.appendingPathComponent(manifest))
+            )
         )
         try NativeTutorialImage.require(
             try JSONSerialization.data(withJSONObject: wanted, options: .sortedKeys)
@@ -183,14 +213,25 @@ struct NativeTutorialDeployment {
         }
         let manifestDigest = String(imageRow[2])
         try NativeTutorialImage.requireDigest(manifestDigest)
-        let manifest = try await JSONDecoder().decode(
-            NativeTutorialImage.Manifest.self,
-            from: Data(ctr(["content", "get", manifestDigest]).utf8)
+        let get = ["ctr", "-n", "default", "content", "get"]
+        let manifestBytes = try await Self.contentBytes(
+            cli,
+            command: get + [manifestDigest],
+            at: scratch.appendingPathComponent("manifest.json")
         )
+        try NativeTutorialImage.require(
+            try NativeTutorialImage.digest(manifestBytes) == manifestDigest,
+            "Deployed manifest digest differs"
+        )
+        let manifest = try NativeTutorialImage.manifest(manifestBytes)
         try NativeTutorialImage.requireDigest(manifest.config.digest)
-        let deployed = try await NativeTutorialImage.Configuration(
-            Data(ctr(["content", "get", manifest.config.digest]).utf8)
+        let configBytes = try await Self.contentBytes(
+            cli,
+            command: get + [manifest.config.digest],
+            at: scratch.appendingPathComponent("config.json")
         )
+        try NativeTutorialImage.check(configBytes, descriptor: manifest.config)
+        let deployed = try NativeTutorialImage.Configuration(configBytes)
         if contract == .deployedRuntime {
             let health = try deployed.declaredHealthcheck()
             let uid = try proc.effectiveUID()
@@ -257,14 +298,7 @@ struct NativeTutorialDeployment {
             let layer = try #require(manifest.layers.last)
             try NativeTutorialImage.requireDigest(layer.digest)
             let file = scratch.appendingPathComponent("deployed-layer")
-            try await cli.sh(
-                "ulimit -f 32768 && ctr -n default content get "
-                    + LocalCLIAssertions.quote(layer.digest) + " > "
-                    + LocalCLIAssertions.quote(file.path)
-            ) { try $0.requireSuccess() }
-            let bytes = try AppsFixtureFiles.withDirectory(cli, path: scratch.path) {
-                try $0.read(file.lastPathComponent, limit: 16 << 20)
-            }
+            let bytes = try await Self.contentBytes(cli, command: get + [layer.digest], at: file)
             try NativeTutorialImage.check(bytes, descriptor: layer)
             try await NativeTutorialArchive.verify(
                 bytes,

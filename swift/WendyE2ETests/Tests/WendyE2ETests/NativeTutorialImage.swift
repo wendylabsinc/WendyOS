@@ -48,6 +48,17 @@ enum NativeTutorialImage {
         #endif
     }
 
+    static func strictJSON(_ bytes: Data) throws -> Data {
+        guard FixtureJSONSyntax.problem(in: bytes) == nil else {
+            throw AppTerminalError("Expected strict UTF-8 tutorial JSON")
+        }
+        return bytes
+    }
+
+    static func manifest(_ bytes: Data) throws -> Manifest {
+        try JSONDecoder().decode(Manifest.self, from: strictJSON(bytes))
+    }
+
     static func requireDigest(_ value: String) throws {
         try require(
             value.hasPrefix("sha256:") && value.utf8.count == 71
@@ -71,7 +82,9 @@ enum NativeTutorialImage {
         let fields: [String: Any]
 
         init(_ data: Data) throws {
-            guard let image = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard
+                let image = try JSONSerialization.jsonObject(with: strictJSON(data))
+                    as? [String: Any],
                 let fields = image["config"] as? [String: Any],
                 let root = image["rootfs"] as? [String: Any],
                 let ids = root["diff_ids"] as? [String], !ids.isEmpty
@@ -130,9 +143,9 @@ enum NativeTutorialImage {
 
     static func cached(_ files: AppsFixtureFiles.Directory) throws -> Cached {
         let decode = JSONDecoder()
-        let state = try decode.decode(State.self, from: files.read("state.json"))
+        let state = try decode.decode(State.self, from: strictJSON(files.read("state.json")))
         try requireDigest(state.deps_hash)
-        let index = try decode.decode(Index.self, from: files.read("index.json"))
+        let index = try decode.decode(Index.self, from: strictJSON(files.read("index.json")))
         let matches = index.manifests.filter {
             $0.platform?.os == "linux" && $0.platform?.architecture == "arm64"
         }
@@ -149,10 +162,7 @@ enum NativeTutorialImage {
             try check(data, descriptor: descriptor)
             return data
         }
-        let manifest = try decode.decode(
-            Manifest.self,
-            from: blob(.init(digest: row.digest, size: row.size))
-        )
+        let manifest = try Self.manifest(blob(.init(digest: row.digest, size: row.size)))
         guard manifest.layers.count > 1, let app = manifest.layers.last,
             state.app_layer_positions == [manifest.layers.count - 1],
             state.app_layer_digests == [app.digest]

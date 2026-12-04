@@ -57,6 +57,80 @@
             }
         }
 
+        @Test func manifestAndConfigKeepOriginalProcessBytes() async throws {
+            let fm = FileManager.default
+            let root = fm.temporaryDirectory.appendingPathComponent(
+                "tutorial-json-" + UUID().uuidString
+            )
+            try fm.createDirectory(
+                at: root,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer { do { try fm.removeItem(at: root) } catch { Issue.record(error) } }
+            let cli = try await WendyE2ESession.begin(
+                for: .current,
+                workingDirectory: root.path,
+                env: ["HOME": root.path]
+            )
+            do {
+                for manifest in [true, false] {
+                    let object: [String: Any]
+                    if manifest {
+                        object = [
+                            "config": [
+                                "digest": "sha256:" + String(repeating: "0", count: 64), "size": 8,
+                            ], "layers": [], "comment": "�",
+                        ]
+                    } else {
+                        object = ["rootfs": ["diff_ids": ["one"]], "config": ["Comment": "�"]]
+                    }
+                    let valid = try JSONSerialization.data(
+                        withJSONObject: object,
+                        options: .sortedKeys
+                    )
+                    var malformed = valid
+                    malformed.replaceSubrange(
+                        try #require(valid.range(of: Data("�".utf8))),
+                        with: [0xff]
+                    )
+                    let extraComma = valid.dropLast() + Data(",}".utf8)
+                    for (data, accepted) in [
+                        (valid, true), (malformed, false), (extraComma, false),
+                    ] {
+                        let source = root.appendingPathComponent(UUID().uuidString)
+                        try data.write(to: source, options: .withoutOverwriting)
+                        let bytes = try await NativeTutorialDeployment.contentBytes(
+                            cli,
+                            command: ["/bin/cat", source.path],
+                            at: root.appendingPathComponent(UUID().uuidString)
+                        )
+                        try #require(bytes == data)
+                        func decode() throws {
+                            if manifest {
+                                _ = try NativeTutorialImage.manifest(bytes)
+                            } else {
+                                let config = try NativeTutorialImage.Configuration(bytes)
+                                try NativeTutorialImage.require(
+                                    config.fields["Comment"] as? String == "�",
+                                    "Literal Unicode replacement character changed"
+                                )
+                            }
+                        }
+                        if accepted {
+                            try decode()
+                        } else {
+                            #expect(throws: AppTerminalError.self) { try decode() }
+                        }
+                    }
+                }
+            } catch {
+                try await cli.end()
+                throw error
+            }
+            try await cli.end()
+        }
+
         @Test(arguments: Change.allCases)
         func tutorialGraph(_ change: Change) async throws {
             let fm = FileManager.default
