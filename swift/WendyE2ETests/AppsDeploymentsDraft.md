@@ -110,6 +110,14 @@ actions and device convergence are outside these controls. Filesystem/plugin
 refusal happens before Docker/body entry; body failures retain their diagnostics
 while cancellation-independent cleanup removes only the generated builder.
 
+`AppsDeploymentFilesFixtureTests` uses an exclusively reserved
+`WENDY_E2E_APPS_FILE_CONTROL_PORT` for its real local Go HTTP control; the
+other file controls need no port, account or engine. The session-file slice
+passed 23 affected checks and four final checks. Missing/unreadable/malformed
+regular receipt hints retain the previous best-effort decoding; unsafe content
+paths remain fixture errors. Marker checks are metadata-only POSIX predicates.
+These controls verify local files and the sample response, not Cloud cleanup.
+
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |
 | `WendyAppPublishTests.swift`, inline project JSON | Ported to `AppsProjectFixture.swift` / `AppsFixtureFiles.swift`; real init/settings, invalid data and scoped-file controls passed |
@@ -124,7 +132,7 @@ while cancellation-independent cleanup removes only the generated builder.
 | `go/cmd/e2e-apps-fixture/fleet.go` | Remaining: `AppsFleetFixture.swift` public clients, atomic leases and exact restoration |
 | `go/cmd/e2e-apps-fixture/selectors.go` | Remaining: `AppsFleetFixture.swift` owned empty sites and paginated selection observations |
 | `go/internal/cli/cloudrequest/e2e_apps_sites.go` | Remaining: equivalent constrained public signing client; no credential export |
-| `AppsDeploymentFixture.swift`, host ledger/project/last-applied files | Remaining: `AppsProjectFixture.swift` HTTP-project JSON and `AppsFixtureFiles.swift` ledger append, optional receipt reads/writes and owned-marker predicates; preserve partial cleanup and polling semantics. These local file operations do not require a new Cloud API |
+| `AppsDeploymentFixture.swift`, host ledger/project/last-applied files | Ported to `AppsProjectFixture.swift`, `AppsDeploymentFilesFixture.swift` and descriptor-scoped `AppsFixtureFiles.swift`; original HTTP fields/ledger bytes, append creation and write-permission failures retained. Missing/unreadable/malformed regular receipt hints remain optional; fresh runtime/revision assertions and retry loops remain unchanged. Metadata-only markers match `test -f`; content operations refuse links/FIFOs. Local session/HTTP/legacy-compatibility controls passed; Cloud cleanup unexecuted |
 | `AppsFleetFixture.swift`, lease-presence shell predicate | Remaining: native regular-file observation while retaining the actual Go restore action, exact owned lease and restoration checks |
 | `AppsDedicatedDeviceFixture.swift`, ordinary SSH/systemctl/ctr commands | Remaining argv orchestration and a separately authorized dedicated-target validation; retain real boot ID, service restoration and image-record assertions |
 | `AppsDeploymentFixture.swift`, inline socket probe | Ported to `AppsTCPFixture.swift`; actual hostname/numeric connections and occupied/refused states passed; signed target checks still precede Cloud writes |

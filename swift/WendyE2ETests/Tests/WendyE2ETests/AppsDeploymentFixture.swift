@@ -161,7 +161,7 @@ struct AppsDeploymentFixture: Sendable {
             let ledger =
                 "app=\(fixture.app)\ntenant=\(fixture.tenant)\nasset=\(fixture.asset)\n"
                 + "deployment=\(fixture.deployment)\nattempt=\(fixture.attempt)\nport=\(fixture.port)\n"
-            try await cli.sh("printf '%s' \(quote(ledger)) > owned-resources.txt")
+            try AppsDeploymentFilesFixture.writeLedger(cli, text: ledger)
             var primaryError: (any Error)?
             do {
                 try await body(cli, fixture)
@@ -207,7 +207,7 @@ struct AppsDeploymentFixture: Sendable {
                 "app=\(fixture.app)\ntenant=\(fixture.tenant)\n"
                 + (fixture.asset.isEmpty ? "" : "asset=\(fixture.asset)\n")
                 + "deployment=\(fixture.deployment)\nattempt=\(fixture.attempt)\nobserves-runtime=false\n"
-            try await cli.sh("printf '%s' \(quote(ledger)) > owned-resources.txt")
+            try AppsDeploymentFilesFixture.writeLedger(cli, text: ledger)
             var primaryError: (any Error)?
             do { try await body(cli, fixture) } catch { primaryError = error }
             do { try await fixture.cleanUpCatalog(cli) } catch {
@@ -338,23 +338,7 @@ struct AppsDeploymentFixture: Sendable {
     }
 
     func writeProject(_ cli: WendyE2ESession, version: String = "1.0.0") async throws {
-        let config: [String: Any] = [
-            "appId": app, "version": version, "language": "python",
-            "env": [
-                "E2E_APP_ID": app, "E2E_ATTEMPT": "", "E2E_HTTP_PORT": String(port),
-                "DISPLAY_UNIT": version == "1.0.0" ? "fahrenheit" : "kelvin",
-                "FILE_ONLY": "default",
-                "E2E_FAIL_ON_BOOT_ID": "",
-            ],
-            "requiredEnv": ["E2E_ATTEMPT"],
-            "entitlements": [
-                ["type": "network", "mode": "host"], ["type": "http", "port": port],
-            ],
-        ]
-        let data = try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
-        try await cli.sh(
-            "printf '%s' \(Self.quote(String(decoding: data, as: UTF8.self))) > wendy.json"
-        )
+        try AppsProjectFixture.writeHTTPProject(cli, app: app, version: version, port: port)
     }
 
     func publish(
@@ -407,8 +391,9 @@ struct AppsDeploymentFixture: Sendable {
             tag: version,
             digest: String(text[digestRange])
         )
-        try await cli.sh(
-            "printf '%s\\n' \(Self.quote("release=\(release.id) tag=\(version) digest=\(release.digest)")) >> owned-resources.txt"
+        try AppsDeploymentFilesFixture.appendLedger(
+            cli,
+            line: "release=\(release.id) tag=\(version) digest=\(release.digest)"
         )
         try await requireArtifact(cli, release: release)
         return release
@@ -509,11 +494,11 @@ struct AppsDeploymentFixture: Sendable {
                     try await Task.sleep(for: .seconds(2))
                     continue
                 }
-                let previous = try await cli.sh(
-                    "cat last-applied-\(app)-\(asset).json 2>/dev/null || true"
-                ) { $0.stdout }
-                if let data = previous.data(using: .utf8),
-                    let receipt = try? JSONDecoder().decode(AppliedReceipt.self, from: data),
+                if let receipt = try AppsDeploymentFilesFixture.appliedReceipt(
+                    cli,
+                    app: app,
+                    asset: asset
+                ),
                     receipt.revision != revision
                 {
                     guard receipt.entry != matching[0].state.postboxEntryId else {
@@ -525,9 +510,11 @@ struct AppsDeploymentFixture: Sendable {
                     revision: revision,
                     entry: matching[0].state.postboxEntryId
                 )
-                let data = try JSONEncoder().encode(receipt)
-                try await cli.sh(
-                    "printf '%s' \(Self.quote(String(decoding: data, as: UTF8.self))) > last-applied-\(app)-\(asset).json"
+                try AppsDeploymentFilesFixture.recordApplied(
+                    cli,
+                    app: app,
+                    asset: asset,
+                    receipt: receipt
                 )
                 #expect(rows[0].httpPort == port)
                 let config = try Self.configuration(in: status)
@@ -743,15 +730,14 @@ struct AppsDeploymentFixture: Sendable {
         // Delete is asynchronous. Give signed removal time to apply before a
         // direct cleanup, which is needed for the deliberately detached app.
         try await requireAbsentOrRemoveDetached(cli)
-        try await cli.sh(
-            "printf '%s\\n' 'catalog and runtime cleanup observed; image-only cleanup unverified' >> owned-resources.txt"
+        try AppsDeploymentFilesFixture.appendLedger(
+            cli,
+            line: "catalog and runtime cleanup observed; image-only cleanup unverified"
         )
     }
 
     private func requireAbsentOrRemoveDetached(_ cli: WendyE2ESession) async throws {
-        let detached = try await cli.sh("test -f detached-owned-app || test -f direct-owned-app") {
-            $0.status.isSuccess
-        }
+        let detached = try AppsDeploymentFilesFixture.hasDetachedMarker(cli)
         if detached {
             let rows = try await inventory(cli)
             if rows.contains(where: { $0.name == app }) {

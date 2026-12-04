@@ -3,6 +3,30 @@ import WendyE2ETesting
 
 /// Edits only the public, test-owned project files in the local session.
 enum AppsProjectFixture {
+    static func writeHTTPProject(
+        _ cli: WendyE2ESession,
+        app: String,
+        version: String = "1.0.0",
+        port: Int
+    ) throws {
+        let config: [String: Any] = [
+            "appId": app, "version": version, "language": "python",
+            "env": [
+                "E2E_APP_ID": app, "E2E_ATTEMPT": "", "E2E_HTTP_PORT": String(port),
+                "DISPLAY_UNIT": version == "1.0.0" ? "fahrenheit" : "kelvin",
+                "FILE_ONLY": "default",
+                "E2E_FAIL_ON_BOOT_ID": "",
+            ],
+            "requiredEnv": ["E2E_ATTEMPT"],
+            "entitlements": [
+                ["type": "network", "mode": "host"], ["type": "http", "port": port],
+            ],
+        ]
+        try AppsFixtureFiles.withRoot(cli) { files in
+            try files.overwrite(encode(config), to: "wendy.json")
+        }
+    }
+
     static func projectData(_ cli: WendyE2ESession, directory: String = ".") throws -> Data {
         try AppsFixtureFiles.withRoot(cli) { try $0.read(directory + "/wendy.json") }
     }
