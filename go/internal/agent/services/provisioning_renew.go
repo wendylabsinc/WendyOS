@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 )
 
 // Pre-expiry device certificate renewal against pki-core's renew frontend
@@ -142,10 +143,10 @@ func (s *ProvisioningService) RenewIfDue(ctx context.Context, now time.Time) (bo
 	// Fetch the optional issuer material before asking PKI to issue an
 	// identity. Once the response arrives, only local validation and durable
 	// writes stand between us and a recoverable renewal.
-	tenant, issuerEndpoint := liteIssuerEndpoint(directory)
+	tenant, issuerEndpoint := estcacerts.LiteIssuerEndpoint(directory)
 	var liteBundle string
 	if issuerEndpoint != nil {
-		liteBundle, _ = fetchLiteIssuers(ctx, issuerEndpoint)
+		liteBundle, _ = fetchLiteIssuers(ctx, issuerEndpoint, nil)
 	}
 	csrPEM, err := certs.GenerateCSR([]byte(keyPEM), leaf.Subject.CommonName, nil,
 		x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth)

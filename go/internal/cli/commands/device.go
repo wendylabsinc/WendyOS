@@ -719,6 +719,7 @@ func newDeviceEnrollCmd() *cobra.Command {
 	var cloudGRPC string
 	var orgID int32
 	var acmeDirectoryURL string
+	var offline bool
 	var liteOptions liteEnrollmentOptions
 
 	cmd := &cobra.Command{
@@ -727,6 +728,9 @@ func newDeviceEnrollCmd() *cobra.Command {
 		Short:       "Enroll this device in Wendy Cloud",
 		Long:        "Add the selected device to your organization using your saved sign-in. Run 'wendy cloud login' first. For Wendy Lite, connect over USB and keep it connected while the board reboots and completes enrollment.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("offline-proxy-port") && !offline {
+				return fmt.Errorf("--offline-proxy-port requires --offline")
+			}
 			ctx := cmd.Context()
 
 			auth, err := resolveEnrollmentAuthEntry(cloudGRPC, orgID)
@@ -749,6 +753,8 @@ func newDeviceEnrollCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&name, "name", "", "Device name")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Enroll a WendyOS device over USB Ethernet using this computer's internet connection")
+	cmd.Flags().Uint16("offline-proxy-port", 0, "Fixed TCP port for USB enrollment (requires --offline, 0 picks a free port)")
 	cmd.Flags().StringVar(&acmeDirectoryURL, "acme-directory-url", "", "ACME directory URL override for custom PKI deployments (OIDC accounts only)")
 	cmd.Flags().Int32Var(&orgID, "org", 0, "Organization ID override for legacy enrollment; OIDC enrollment uses the session's tenant")
 	cmd.Flags().StringVar(&cloudGRPC, "cloud-grpc", "", "Cloud API endpoint of the saved sign-in to use")
@@ -919,6 +925,9 @@ func runEnrollDevice(ctx context.Context, conn *grpcclient.AgentConnection, auth
 	if next != nil && next != conn {
 		next.Close()
 	}
+	if err == nil && offlineEnrollmentRequested(ctx) {
+		fmt.Printf("Device enrolled over USB (identity: %s).\n", identity.Principal)
+	}
 	return err
 }
 
@@ -938,6 +947,9 @@ func runEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConnecti
 	acmeDirectoryURL := ""
 	if len(acmeDirectoryURLs) > 0 {
 		acmeDirectoryURL = acmeDirectoryURLs[0]
+	}
+	if offlineEnrollmentRequested(ctx) && auth.OAuthIssuer == "" {
+		return nil, "", fmt.Errorf("--offline requires a current Wendy Cloud sign-in")
 	}
 	if auth.OAuthIssuer == "" && acmeDirectoryURL != "" {
 		return nil, "", fmt.Errorf("--acme-directory-url requires an OIDC login session")

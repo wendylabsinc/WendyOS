@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -50,6 +51,14 @@ const permanentIdentifier = "permanent-identifier"
 // Config is the enrollment material staged on the device. The JSON tags are the
 // on-disk shape written at provisioning time.
 type Config struct {
+	// HTTPClient scopes transport settings to this enrollment attempt.
+	// It is never written to the device's configuration.
+	HTTPClient *http.Client `json:"-"`
+
+	// BeforeAccountRegistration claims a staged attempt before sending a POST.
+	// Its optional undo releases a new claim only on a proven pre-payload failure.
+	BeforeAccountRegistration func(context.Context) (undo func() error, err error) `json:"-"`
+
 	// DirectoryURL is the tenant's ACME directory,
 	// https://<host>/<tenant-uuid>/acme/directory. The tenant is a canonical
 	// lower-case UUID and rides inside this URL, so there is no tenant field.
@@ -199,7 +208,7 @@ func Enroll(ctx context.Context, cfg Config, accountKeyPath string, deviceKeyPEM
 	// certURL means finalization succeeded; never retry a finalize failure here.
 	var problem *acme.Error
 	if certURL != "" && errors.As(err, &problem) && (problem.StatusCode == http.StatusNotFound || problem.StatusCode == http.StatusMethodNotAllowed) {
-		ders, err = fetchPKICertificate(ctx, cfg.DirectoryURL, certURL)
+		ders, err = fetchPKICertificate(ctx, cfg.DirectoryURL, certURL, cfg.HTTPClient)
 	}
 	if err != nil {
 		if certURL != "" {
@@ -250,9 +259,24 @@ func createDeviceOrder(ctx context.Context, cfg Config, keyPath string, hmacKey 
 	if err != nil {
 		return nil, nil, err
 	}
-	client := &acme.Client{Key: key, DirectoryURL: cfg.DirectoryURL}
+	client := &acme.Client{Key: key, DirectoryURL: cfg.DirectoryURL, HTTPClient: cfg.HTTPClient}
+	if cfg.BeforeAccountRegistration != nil {
+		base := cfg.HTTPClient
+		if base == nil {
+			base = http.DefaultClient
+		}
+		registration := *base
+		transport := registration.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		registration.Transport = accountRegistrationTransport{transport, cfg.BeforeAccountRegistration}
+		client.HTTPClient = &registration
+	}
 	account := &acme.Account{ExternalAccountBinding: &acme.ExternalAccountBinding{KID: cfg.EABKeyID, Key: hmacKey}}
-	if _, err := client.Register(ctx, account, acme.AcceptTOS); err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
+	_, err = client.Register(ctx, account, acme.AcceptTOS)
+	client.HTTPClient = cfg.HTTPClient
+	if err != nil && !errors.Is(err, acme.ErrAccountAlreadyExists) {
 		return nil, nil, fmt.Errorf("registering ACME account: %w", err)
 	}
 	order, err := client.AuthorizeOrder(ctx, []acme.AuthzID{{Type: permanentIdentifier, Value: cfg.DeviceID}})
@@ -262,9 +286,74 @@ func createDeviceOrder(ctx context.Context, cfg Config, keyPath string, hmacKey 
 	return client, order, nil
 }
 
+type accountRegistrationTransport struct {
+	base   http.RoundTripper
+	before func(context.Context) (func() error, error)
+}
+
+func (t accountRegistrationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodPost {
+		return t.base.RoundTrip(req)
+	}
+	undo, err := t.before(req.Context())
+	if err != nil {
+		_ = req.Body.Close()
+		return nil, err
+	}
+	if undo == nil {
+		// A previous POST on this attempt may have spent the credential.
+		return t.base.RoundTrip(req)
+	}
+	// The marker is durable before even the POST headers. PKI cannot redeem
+	// the EAB until the transport reads its signed JWS body. Synchronize the
+	// first read with rollback: a late asynchronous read must fail if the
+	// transport already returned a pre-send error and the claim was released.
+	var once sync.Once
+	var reading bool
+	allowRead := func() error {
+		once.Do(func() { reading = true })
+		if !reading {
+			return io.ErrClosedPipe
+		}
+		return nil
+	}
+	post := req.Clone(req.Context())
+	post.Body = registrationBody{req.Body, allowRead}
+	if req.GetBody != nil {
+		post.GetBody = func() (io.ReadCloser, error) {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			return registrationBody{body, allowRead}, nil
+		}
+	}
+	resp, err := t.base.RoundTrip(post)
+	if err != nil {
+		var undoErr error
+		once.Do(func() { undoErr = undo() })
+		if undoErr != nil {
+			return nil, undoErr
+		}
+	}
+	return resp, err
+}
+
+type registrationBody struct {
+	io.ReadCloser
+	allowRead func() error
+}
+
+func (b registrationBody) Read(p []byte) (int, error) {
+	if err := b.allowRead(); err != nil {
+		return 0, err
+	}
+	return b.ReadCloser.Read(p)
+}
+
 // fetchPKICertificate implements PKI's documented GET certificate endpoint.
 // Restrict the compatibility request to the selected tenant on the same origin.
-func fetchPKICertificate(ctx context.Context, directory, certURL string) ([][]byte, error) {
+func fetchPKICertificate(ctx context.Context, directory, certURL string, baseClient *http.Client) ([][]byte, error) {
 	dir, err := url.Parse(directory)
 	if err != nil {
 		return nil, errors.New("invalid ACME directory URL")
@@ -278,7 +367,11 @@ func fetchPKICertificate(ctx context.Context, directory, certURL string) ([][]by
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{}
+	if baseClient != nil {
+		client = *baseClient
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

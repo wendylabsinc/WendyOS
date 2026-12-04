@@ -618,3 +618,19 @@ func TestOIDCEnrollAlreadyEnrolledIsNotANameProblem(t *testing.T) {
 		t.Fatalf("got %v; want the already-enrolled refusal", err)
 	}
 }
+
+func TestOfflineEnrollmentRefusesOldAgentBeforeCloudReservation(t *testing.T) {
+	agent := &acmeProvisioningServer{}
+	cloud := &oidcEnrollmentServer{}
+	conn, endpoint := enrollmentServers(t, cloud, agent)
+	auth := oidcEnrollmentAuth(t)
+	auth.CloudGRPC = endpoint
+	ctx := context.WithValue(context.Background(), offlineEnrollmentKey{}, uint16(0))
+	_, _, err := runOIDCEnrollDeviceIdentity(ctx, conn, auth, "offline-device", 0, "")
+	if err == nil || !strings.Contains(err.Error(), "does not support --offline enrollment") {
+		t.Fatalf("old agent refusal = %v", err)
+	}
+	if cloud.req != nil || agent.req != nil {
+		t.Fatal("CLI attempted enrollment without negotiated proxy support")
+	}
+}

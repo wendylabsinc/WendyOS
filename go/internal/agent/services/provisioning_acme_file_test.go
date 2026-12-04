@@ -5,17 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/acmeenroll"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func bakedACMEFixture(t *testing.T) string {
@@ -112,6 +117,107 @@ func TestACMEFirstBootFailurePreservesMaterialAndBlocksRestartRetry(t *testing.T
 		if strings.Contains(entry.Message+string(data), acmeProvisionRequest().EabHmacKey) {
 			t.Fatal("upstream credential leaked to logs")
 		}
+	}
+}
+
+func TestStagedEnrollmentCancellationBeforeRegistrationAllowsRetry(t *testing.T) {
+	for _, phase := range []string{"issuer discovery", "ACME nonce"} {
+		t.Run(phase, func(t *testing.T) {
+			path := bakedACMEFixture(t)
+			dir := t.TempDir()
+			service := NewProvisioningServiceV2(NewProvisioningService(zap.NewNop(), dir))
+			bake, err := service.readStagedACME(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			oldFetch := fetchLiteIssuers
+			t.Cleanup(func() { fetchLiteIssuers = oldFetch })
+			if phase == "issuer discovery" {
+				fetchLiteIssuers = func(ctx context.Context, _ *url.URL, _ *http.Client) (string, error) {
+					cancel()
+					return "", ctx.Err()
+				}
+			} else {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.Method {
+					case http.MethodGet:
+						base := "http://" + r.Host
+						fmt.Fprintf(w, `{"newNonce":%q,"newAccount":%q,"newOrder":%q}`, base+"/nonce", base+"/account", base+"/order")
+					case http.MethodHead:
+						cancel()
+					default:
+						t.Errorf("unexpected ACME request %s %s", r.Method, r.URL.Path)
+						http.Error(w, "registration must not start", http.StatusBadRequest)
+					}
+				}))
+				defer server.Close()
+				reqURL, _ := url.Parse(bake.DirectoryURL)
+				bake.DirectoryURL = server.URL + reqURL.Path
+			}
+			if _, err := service.applyStagedACME(ctx, path, bake); status.Code(err) != codes.Canceled {
+				t.Fatalf("staged cancellation returned %v", err)
+			}
+			if _, err := os.Stat(service.stagedAttemptPath()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("cancellation left an attempt marker: %v", err)
+			}
+			if err := service.stagedACMEFinished.Err(); err != nil {
+				t.Fatal("cancellation stopped the first-boot waiter")
+			}
+
+			restarted := NewProvisioningServiceV2(NewProvisioningService(zap.NewNop(), dir))
+			bake, err = restarted.readStagedACME(path)
+			if err != nil {
+				t.Fatalf("credential is unavailable after restart: %v", err)
+			}
+			fetchLiteIssuers = func(context.Context, *url.URL, *http.Client) (string, error) { return "", nil }
+			stubACMEEnroll(t, func(context.Context, acmeenroll.Config, string, []byte) (string, string, error) {
+				return "leaf", "chain", nil
+			})
+			if _, err := restarted.applyStagedACME(t.Context(), path, bake); err != nil {
+				t.Fatalf("retry with the staged credential failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestStagedRegistrationDialFailureLeavesHandoffRetryable(t *testing.T) {
+	var posts, dials atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		// The directory supplies a nonce, then closes its connection. The
+		// next dial would carry the registration, and the cable is gone.
+		w.Header().Set("Connection", "close")
+		w.Header().Set("Replay-Nonce", "b2ZmbGluZS1maXh0dXJl")
+		base := "https://" + r.Host
+		fmt.Fprintf(w, `{"newNonce":%q,"newAccount":%q,"newOrder":%q}`, base+"/nonce", base+"/account", base+"/order")
+	}))
+	defer server.Close()
+	path := bakedACMEFixture(t)
+	service := NewProvisioningServiceV2(NewProvisioningService(zap.NewNop(), t.TempDir()))
+	bake, err := service.readStagedACME(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bake.DirectoryURL = server.URL + "/11111111-1111-4111-8111-111111111111/acme/directory"
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dials.Add(1) > 1 {
+			return nil, errors.New("USB disconnected before registration dial")
+		}
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, addr)
+	}
+	bake.HTTPClient = &http.Client{Transport: transport}
+	if _, err := service.applyStagedACME(t.Context(), path, bake); err == nil || dials.Load() != 2 || posts.Load() != 0 {
+		t.Fatalf("enrollment = %v, dials = %d, registration POSTs = %d", err, dials.Load(), posts.Load())
+	}
+	if _, err := service.readStagedACME(path); err != nil || service.stagedACMEFinished.Err() != nil {
+		t.Fatalf("handoff cannot be retried: %v", err)
 	}
 }
 
