@@ -106,24 +106,15 @@ func lanSource(self meshid.Device, transport string) Source {
 			}
 			candidates := make([]Candidate, 0, 256)
 			seen := make(map[string]bool)
-			collecting := true
-			for collecting {
-				select {
-				case <-query.Done():
-					collecting = false
-				case report, ok := <-reports:
-					if !ok {
-						collecting = false
-						break
-					}
-					if len(candidates) >= 256 {
-						continue
-					}
-					for _, candidate := range lanCandidates([]discovery.MDNSService{report}, self, transport) {
-						if !seen[candidate.key()] {
-							seen[candidate.key()] = true
-							candidates = append(candidates, candidate)
-						}
+			// The backend closes reports after releasing its browse handle.
+			for report := range reports {
+				if len(candidates) >= 256 {
+					continue
+				}
+				for _, candidate := range lanCandidates([]discovery.MDNSService{report}, self, transport) {
+					if !seen[candidate.key()] {
+						seen[candidate.key()] = true
+						candidates = append(candidates, candidate)
 					}
 				}
 			}

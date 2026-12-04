@@ -77,7 +77,7 @@ func connectBroker(ctx context.Context, spec Spec, allowStart bool, probe func(c
 					return nil, last
 				}
 			}
-			startup, err = lockOperatorStartup(wait, socket)
+			startup, err = waitOperatorFile(wait, socket+".startup")
 			if err != nil {
 				return nil, err
 			}
@@ -164,7 +164,7 @@ func launchBroker(ctx context.Context, socket, state string, spec *Spec, replaci
 			}
 		}()
 		if embeddedHost.Load() != nil {
-			owner, err := lockOperatorFile(ctx, socket)
+			owner, err := waitOperatorFile(ctx, socket)
 			if err != nil {
 				return err
 			}
@@ -174,7 +174,7 @@ func launchBroker(ctx context.Context, socket, state string, spec *Spec, replaci
 	}
 	if spec.Operator != nil {
 		// Explicit disconnect can publish stop intent while we wait for startup.
-		intent, err := lockOperatorFile(ctx, socket+".intent")
+		intent, err := waitOperatorFile(ctx, socket+".intent")
 		if err != nil {
 			return err
 		}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh/carriers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -168,13 +169,14 @@ func TestOperatorNativeRestartChild(t *testing.T) {
 			t.Fatal("disconnected restart opened an operator session")
 		}
 	} else {
-		prepare := PrepareOperatorAutomatic
+		var ready *grpcclient.AgentConnection
 		if phase == "enable-exit" || phase == "explicit-resume" {
-			prepare = EnableOperatorAutomatic
-		} else if phase != "passive-disconnect" && phase != "passive-cleanup" {
+			ready, err = EnableOperatorAutomatic(ctx, certificate, nil)
+		} else if phase == "passive-disconnect" || phase == "passive-cleanup" {
+			ready, err = PrepareOperatorAutomatic(ctx, certificate)
+		} else {
 			t.Fatalf("unknown native restart phase %q", phase)
 		}
-		ready, err := prepare(ctx, certificate)
 		if err != nil {
 			t.Fatal(err)
 		}

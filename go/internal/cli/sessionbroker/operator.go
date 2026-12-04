@@ -40,6 +40,8 @@ type OperatorSpec struct {
 	Disconnected bool   `json:"disconnected,omitempty"`
 	Enabled      bool   `json:"enabled,omitempty"`
 	Principal    string `json:"principal"`
+	Session      string `json:"session,omitempty"` // Changes after disconnect to fence delayed helpers.
+	Attempt      string `json:"attempt,omitempty"` // Most recent explicit connect in this session.
 }
 
 // MeshSelector is the canonical full tenant/device selector. Parsing conveys
@@ -134,7 +136,7 @@ func configuredOperator() (config.CertificateInfo, meshoperator.Operator, error)
 	return certificate, operator, err
 }
 
-func prepareOperatorRecipe(ctx context.Context, certificate config.CertificateInfo, recipe OperatorSpec, explicit bool) (*grpcclient.AgentConnection, error) {
+func prepareOperatorRecipe(ctx context.Context, certificate config.CertificateInfo, recipe OperatorSpec) (*grpcclient.AgentConnection, error) {
 	spec, err := operatorSpec(recipe, certificate)
 	if err != nil {
 		return nil, err
@@ -150,12 +152,12 @@ func prepareOperatorRecipe(ctx context.Context, certificate config.CertificateIn
 	if err = ensurePrivateDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	if err = writeOperatorRecipe(ctx, spec, path, recipe, explicit); err != nil {
+	if err = writeOperatorRecipe(ctx, spec, path, recipe); err != nil {
 		return nil, err
 	}
 	return connectOrStartOperator(ctx, spec, &certificate)
 }
-func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe OperatorSpec, explicit bool) error {
+func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe OperatorSpec) error {
 	if existing, migrated, err := readOperatorRecipeRecord(path); err == nil && !migrated && existing == recipe {
 		// Reusing unchanged intent must not wait behind another command's
 		// potentially slow join. The connection path rechecks stop intent.
@@ -180,24 +182,19 @@ func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe Ope
 	}
 	defer func() { releaseLock(intent); _ = intent.Close() }()
 	existing, migrated, err := readOperatorRecipeRecord(path)
-	if err == nil && existing.Disconnected && !explicit {
+	if err == nil && existing.Disconnected {
 		return errOperatorDisconnected
 	}
-	if err == nil && sameOperatorRecipe(existing, recipe) {
-		if !explicit && existing.Enabled {
-			if !migrated {
-				return nil
-			}
-			recipe.Enabled = true
+	if err == nil {
+		if !sameOperatorRecipe(existing, recipe) {
+			return errors.New("your Wendy Net connection settings changed while this command was running; retry the command")
 		}
-		// Enabling retained routing intent changes no identity or carrier.
-		// Publish it atomically without draining existing transit streams.
-		data, e := json.Marshal(recipe)
-		if e != nil {
-			return e
+		if !migrated {
+			return nil
 		}
-		return writePrivateFile(path, data)
-	} else if err != nil && !os.IsNotExist(err) {
+		return saveOperatorRecipe(path, existing)
+	}
+	if !os.IsNotExist(err) {
 		return err
 	}
 	owner, locked, err := acquireIdentityLock(socket)
@@ -208,6 +205,10 @@ func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe Ope
 		return errors.New("the previous Wendy Net connection is still closing; wait a few seconds, then run 'wendy net connect' again")
 	}
 	defer func() { releaseLock(owner); owner.Close() }()
+	return saveOperatorRecipe(path, recipe)
+}
+
+func saveOperatorRecipe(path string, recipe OperatorSpec) error {
 	data, err := json.Marshal(recipe)
 	if err != nil {
 		return err
@@ -222,6 +223,10 @@ func lockOperatorStartup(ctx context.Context, socket string) (*os.File, error) {
 func lockOperatorFile(ctx context.Context, path string) (*os.File, error) {
 	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	return waitOperatorFile(wait, path)
+}
+
+func waitOperatorFile(wait context.Context, path string) (*os.File, error) {
 	for {
 		if err := wait.Err(); err != nil {
 			return nil, err
@@ -403,15 +408,16 @@ func DisconnectOperator(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return stopOperator(ctx, path, recipe, spec)
+}
+
+// Caller holds the intent lock through owner shutdown.
+func stopOperator(ctx context.Context, path string, recipe OperatorSpec, spec Spec) error {
 	recipe.Disconnected = true
 	if err := ensurePrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	data, err := json.Marshal(recipe)
-	if err != nil {
-		return err
-	}
-	if err := writePrivateFile(path, data); err != nil {
+	if err := saveOperatorRecipe(path, recipe); err != nil {
 		return err
 	}
 	return disconnectOperatorSpec(ctx, spec)
@@ -644,4 +650,8 @@ func operatorTargetOptions(selector string) []grpc.DialOption {
 }
 
 // Enabled is local routing intent, not carrier identity or an authorization.
-func sameOperatorRecipe(a, b OperatorSpec) bool { a.Enabled = false; b.Enabled = false; return a == b }
+func sameOperatorRecipe(a, b OperatorSpec) bool {
+	a.Enabled, b.Enabled = false, false
+	a.Attempt, b.Attempt = "", ""
+	return a == b
+}

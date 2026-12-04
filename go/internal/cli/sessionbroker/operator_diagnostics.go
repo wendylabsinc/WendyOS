@@ -47,6 +47,20 @@ func (operatorCarrierPending) Unwrap() error { return context.DeadlineExceeded }
 
 var ErrCarrierStartupTimeout = operatorCarrierPending{}
 
+type operatorConnectTimeout struct {
+	message    string
+	cleanupErr error
+}
+
+func (e *operatorConnectTimeout) Error() string { return e.message + " " + e.step() }
+func (e *operatorConnectTimeout) Unwrap() error { return ErrCarrierStartupTimeout }
+func (e *operatorConnectTimeout) step() string {
+	if e.cleanupErr != nil {
+		return "Run 'wendy net disconnect' to finish stopping it."
+	}
+	return "Run 'wendy net connect' to try again."
+}
+
 // ErrNoReadyCarrier means every initial attempt finished and none succeeded.
 var ErrNoReadyCarrier = errors.New("Wendy Net couldn’t start a network connection on this computer.")
 
@@ -79,8 +93,12 @@ func OperatorRecovery(err error) (bool, []string) {
 			return false, []string{"Check that the router is on and belongs to your organization, then try again."}
 		}
 	}
+	var timeout *operatorConnectTimeout
+	if errors.As(err, &timeout) {
+		return true, []string{timeout.step()}
+	}
 	if errors.Is(err, ErrCarrierStartupTimeout) {
-		return true, []string{"If Wendy Net already started, it can still connect in the background. Check your network connection or turn on Bluetooth, then run 'wendy net connect' again."}
+		return true, []string{"Run 'wendy net connect' to try again."}
 	}
 	if errors.Is(err, ErrNoReadyCarrier) {
 		return true, []string{carrierRecovery}

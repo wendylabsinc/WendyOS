@@ -18,6 +18,14 @@ func bluetoothSource(self meshid.Device, preflight func(context.Context) error) 
 		defer cancel()
 		startup := time.AfterFunc(5*time.Second, cancel)
 		updates, err := scan.DiscoverBluetoothContinuous(scanCtx, scan.Options{MaxDevices: 256, Preflight: preflight})
+		// The stream closes after the platform scanner releases the adapter.
+		if updates != nil {
+			defer func() {
+				cancel()
+				for range updates {
+				}
+			}()
+		}
 		if !startup.Stop() {
 			return context.DeadlineExceeded
 		}

@@ -29,7 +29,7 @@ A C5 with PSRAM can route to other devices; C6 remains a leaf and cannot be the
 first router. `wendy net connect` tries every supported local carrier, then
 lists the ones that started successfully. It succeeds if at least one started,
 even before you power on a device. Discovery continues in the background.
-The interactive startup check waits up to 10 seconds.
+If startup times out (10 seconds in an interactive terminal), the CLI stops the attempt and reports when cleanup finishes.
 
 Commands share one background router for the selected sign-in profile. After
 `connect`, it stays running when commands exit and can forward traffic between

@@ -122,6 +122,10 @@ func TestOperatorCarrierStartsBeforeDevicePowersOn(t *testing.T) {
 	operatorBrokerNormal(t, "P256-late-peer", false)
 }
 
+func TestOperatorTimeoutStopsPartialCarrierStartup(t *testing.T) {
+	operatorBrokerNormal(t, "P256-start-timeout", false)
+}
+
 func TestOperatorBrokerNormalAutomaticLANAttachment(t *testing.T) {
 	operatorBrokerNormal(t, "P256-auto", false)
 }
@@ -520,6 +524,44 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		return ctx.Err()
 	}
 
+	if algorithm == "P256-start-timeout" {
+		stopped := make(chan string, 3)
+		source := func(name string, ready bool) carriers.Source {
+			return func(ctx context.Context, _ func([]carriers.Candidate)) error {
+				if ready {
+					carriers.ReportSourceReady(ctx, name, true)
+				}
+				<-ctx.Done()
+				stopped <- name
+				return ctx.Err()
+			}
+		}
+		fixtureSource = source(carriers.TCP, true)
+		extraSources = []carriers.Source{source(carriers.BLE, false), source("usb", true)}
+		startup, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		notified := false
+		_, err := EnableOperatorAutomatic(startup, certificate, func() {
+			notified = true
+			if len(stopped) != 0 {
+				t.Error("timeout notice followed cleanup")
+			}
+		})
+		if !notified {
+			t.Fatal("missing timeout notice")
+		}
+		if !errors.Is(err, ErrCarrierStartupTimeout) || !strings.Contains(err.Error(), "Wendy Net is stopped.") {
+			t.Fatalf("startup timeout: %v", err)
+		}
+		if len(stopped) != 3 {
+			t.Fatalf("returned after only %d of 3 sources stopped", len(stopped))
+		}
+		if _, err := PrepareOperatorAutomatic(ctx, certificate); !errors.Is(err, errOperatorDisconnected) {
+			t.Fatalf("passive discovery after timeout: %v", err)
+		}
+		return
+	}
+
 	if algorithm == "P256-late-peer" {
 		poweredOn := make(chan struct{})
 		scanning := make(chan struct{})
@@ -568,7 +610,7 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		}
 		releaseBLE := time.AfterFunc(750*time.Millisecond, func() { close(bluetooth) })
 		defer releaseBLE.Stop()
-		client, err := EnableOperatorAutomatic(ctx, certificate)
+		client, err := EnableOperatorAutomatic(ctx, certificate, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -641,11 +683,13 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 			} else if algorithm == "P256-enable" || algorithm == "P256-auto" || algorithm == "P256-roam" {
 				client, err = ConnectOperator(ctx, MeshSelector(router))
 			} else {
-				prepare := EnableOperatorAutomatic
+				var ready *grpcclient.AgentConnection
+				var enableErr error
 				if algorithm == "P256-legacy-passive" {
-					prepare = PrepareOperatorAutomatic
+					ready, enableErr = PrepareOperatorAutomatic(ctx, certificate)
+				} else {
+					ready, enableErr = EnableOperatorAutomatic(ctx, certificate, nil)
 				}
-				ready, enableErr := prepare(ctx, certificate)
 				if enableErr != nil {
 					err = enableErr
 				} else {
@@ -713,7 +757,7 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		results := make(chan error, 4)
 		for range cap(results) {
 			go func() {
-				client, err := EnableOperatorAutomatic(ctx, certificate)
+				client, err := EnableOperatorAutomatic(ctx, certificate, nil)
 				if client != nil {
 					client.Close()
 				}
@@ -761,7 +805,7 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		t.Fatal(err)
 	}
 	if algorithm == "P256-enable" {
-		enabled, e := EnableOperatorAutomatic(ctx, certificate)
+		enabled, e := EnableOperatorAutomatic(ctx, certificate, nil)
 		if e != nil {
 			t.Fatal(e)
 		}
