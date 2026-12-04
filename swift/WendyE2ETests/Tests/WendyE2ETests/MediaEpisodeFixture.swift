@@ -1,4 +1,5 @@
 #if os(Linux)
+    import CLocalChatPlatform
     import Foundation
     import Testing
     import WendyE2ETesting
