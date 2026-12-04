@@ -183,7 +183,7 @@ Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC). Preserve this dated 
 
 ## Published continuation — December 4
 
-The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The app head includes Docker, Compose, finite start and watch. Current device head `2b3518f1de5d0894b38fd771901bf0761a91042a` includes private-store receipt compatibility. Media top `5f3f07777a672aa53c5c4188645fd0c0e345d7db` includes that device parent and the published ROS graph/camera orchestration, with the original shared-IPC graph failure retained. The live PRs carry subsequent slices.
+The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The app head includes Docker, Compose, finite start and watch. Current device head `2b3518f1de5d0894b38fd771901bf0761a91042a` includes private-store receipt compatibility. At the ROS/camera checkpoint, media top `5f3f07777a672aa53c5c4188645fd0c0e345d7db` included that device parent and the published ROS graph/camera orchestration, with the original shared-IPC graph failure retained. The live PRs carry subsequent slices.
 
 | PR | Verified published head |
 |---|---|
@@ -308,7 +308,7 @@ The later [ordinary merge `bb419dada3`](https://github.com/wendylabsinc/WendyOS/
 
 The first build failed Linux imports before the public workflows ran. The second native suite passed but its outer inspector cleanup failed; both attempts remain preserved and neither qualifies final cleanup. The successful third attempt includes actual workflow, archival and postflight evidence. This slice adds no new Go coverage score.
 
-Both Go files remain: the [genuine device producer](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/producer/main.go) and [independent WDR verifier](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/verify/main.go). Retain their separate workload and WDR/protobuf/CRC32C/receipt-oracle roles. Source-builder and managed-runtime verifier dependencies also remain. ROS/camera host observers still need their own native fixtures and real qualification.
+At the store checkpoint, both Go files remained: the [genuine device producer](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/producer/main.go) and [independent WDR verifier](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/verify/main.go). The later Swift verifier below supersedes the host Go file while retaining independent workload and WDR/protobuf/CRC32C/receipt-oracle roles. Source-builder and managed-runtime verifier dependencies also remain. ROS/camera host observers still need their own native fixtures and real qualification.
 
 The recording slice adds one original Python path to the ledger: 28 original E2E paths retired and one retained cleanup-control file introduced, net 27 fewer E2E Python files. Auth's four were separate, for a combined E2E/Auth net reduction of 31 at that checkpoint. The later Apps padded-layout retirement is counted in the current cross-lane ledger below. No parent-layer retirements are credited again to the recording slice.
 
@@ -332,7 +332,7 @@ The full dated per-file map above remains the inventory. Current media host stat
 
 | Slice | Host capability / current status | Keep as workload / independent observation |
 |---|---|---|
-| Application recording | Qualified native store/archive and both public workflows at the recording head above. Preserve ownership checks, complete/partial archival, drained-versus-retained states and retirement only after verified archival; source-builder and managed-runtime verifier remain dependencies. | Separate Go producer and Go WDR/protobuf/CRC32C verifier, original receipts and exported bytes. |
+| Application recording | Qualified native store/archive and both public workflows at the recording head above. Preserve ownership checks, complete/partial archival, drained-versus-retained states and retirement only after verified archival; source-builder and managed-runtime verifier remain dependencies. | Deployed Go producer, independent Swift WDR/protobuf/CRC32C verifier, original receipts and exported bytes. |
 | ROS graph/perception | Published Swift graph polling retains the original shared-IPC failure; camera inventory/reopen/removal has the real pass above. Hybrid setup/kernel/participant/decoder/bag phases remain, with further fixtures and real qualification required. | Humble image, `image_source.py`, independent `peer.py`, bag storage and `read_bag.py` reader; valid finalized bag and failing CLI exit remain separate outcomes. |
 | V4L2 capture | Qualified native raw/encoded capture at the later V4L2 head below; original `observe-capture.py` retired. Provisioned ARM64 camera/kernel/module and exact owner/Agent bindings remain required. | External `v4l2-feed.py`, independent `pixels.py`, GStreamer and actual raw/encoded bytes. |
 | IP camera, audio | Native host session/identity/release logic for `ip_camera.py` and `alsa_capture.py`, with isolated camera-network or owned audio-loopback fixtures, remains. | Independent codec/PCM checks, camera peer and original receipts. |
@@ -348,6 +348,22 @@ For the remaining observers, offline controls compare existing tracked behavior;
 Ubuntu passed 3/3: the actual device raw/encoded V4L2 case in 1.836 seconds and two controls. Exact-head macOS host controls passed 96/96. Hosted CI on this exact head finished separately with six scheduled passes, including Linux Swift CLI, and five conditional skips. The independent original `pixels.py` replay checked eight decoded I420 frames and four exact YUYV frames; all phase observations and ABI matched the original receipt. The guest was restored, retired and stopped without remaining mounts. This qualifies the stated capture orchestration, not a coverage-score update or a portable camera fixture.
 
 Retain external [v4l2-feed.py](https://github.com/wendylabsinc/WendyOS/blob/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba/swift/WendyE2ETests/Support/v4l2/v4l2-feed.py), [pixels.py](https://github.com/wendylabsinc/WendyOS/blob/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba/swift/WendyE2ETests/Support/v4l2/pixels.py) and GStreamer. The current binding still requires a provisioned ARM64 Linux camera guest, matching kernel/module/codec inputs, a valid owner journal, loopback managed Agent and per-test serial isolation; it does not provision those fixtures. IP camera, ALSA, DHCP and ROS bag observers remain separate. This adds one original E2E Python retirement: 29 retired paths minus one retained cleanup-control addition, net 28 fewer E2E Python files.
+
+## Published independent Swift WDR verifier — December 4
+
+[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `1d6f70d8d38d53403dedfddfa7abd673b617b691`. [ApplicationRecordingVerifier](https://github.com/wendylabsinc/WendyOS/blob/1d6f70d8d38d53403dedfddfa7abd673b617b691/swift/WendyE2ETests/Tests/WendyE2ETests/ApplicationRecordingVerifier.swift) and [RecordingWire](https://github.com/wendylabsinc/WendyOS/blob/1d6f70d8d38d53403dedfddfa7abd673b617b691/swift/WendyE2ETests/Tests/WendyE2ETests/RecordingWire.swift) replace `.github/ci-tests/application-recording/verify/main.go` (**197 Go lines**), its host build and three call sites. The [Go producer](https://github.com/wendylabsinc/WendyOS/blob/1d6f70d8d38d53403dedfddfa7abd673b617b691/.github/ci-tests/application-recording/producer/main.go) remains deployed and byte-identical; shared managed-Agent and build fixtures are unchanged. The verifier remains independent of the Agent encoder and uses the pinned recording wire contract, without generated Swift recording types or a protobuf package dependency.
+
+Exact final Ubuntu validation passed **7/7**, including real export/reclaim in **2.579 s**, campaign pretrigger/drain in **52.394 s** and five controls, with no skips. macOS passed **98/98** selected controls. On archived, first-live and final-live sets, Swift and the original Go verifier agreed on four exports plus the sealed episode, two valid wire reorderings and **31 rejected variants**, covering framing/trailing bytes/CRC32C, wire/UTF-8 values, identity, samples, timing and episode alignment.
+
+The guest was restored and released. Hosted CI on this exact WDR head finished with six scheduled passes and five conditional skips. This retires one standalone Go fixture file, not the producer or any Python file; the Python ledger and Auth/Apps Go inventories are unchanged. No production Go or new code-coverage credit is claimed. Original receipts and exported bytes remain the independent evidence; ROS bag, camera and DHCP oracles retain their separate requirements.
+
+## Published native partial-service recovery — December 4
+
+[WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) published `c73d6e6b3dd26fcf4539f1cd9687d5774aaf6a57`, a deletion-only successor to qualified `b02f8e79e83e3627f6f369235d1331070f49c69a`. [ServiceBuildRecovery](https://github.com/wendylabsinc/WendyOS/blob/c73d6e6b3dd26fcf4539f1cd9687d5774aaf6a57/swift/WendyE2ETests/Tests/WendyE2ETests/ServiceBuildRecovery.swift) and its controls replace `.github/ci-tests/http-app-loop/service_build_recovery.py` (**78 Python lines**).
+
+All eight Ubuntu cases passed with zero skips: real partial/repaired group in **28.391 s**, shared Compose caller in **28.189 s**, plus six controls. The first deployment returned exit 6 and exposed only the API although the worker image was built; repair made all three services serve their own baked release while the peer kept its original process identity.
+
+The separate inline observers in [SourceBuildFixture+BuildRecovery](https://github.com/wendylabsinc/WendyOS/blob/c73d6e6b3dd26fcf4539f1cd9687d5774aaf6a57/swift/WendyE2ETests/Tests/WendyE2ETests/SourceBuildFixture+BuildRecovery.swift), shared preflight and resource-cleanup helpers still have callers. This retires one original Python path, not those dependencies. App `c73d6e6b3` is not an ancestor of media `1d6f70d8d`: the current retirement ledger is the union of the two published heads, not a claim that media already contains this deletion. Hosted CI on this exact app head finished with six scheduled passes and five conditional skips; no new coverage measurement is claimed.
 
 ## Device/Cloud files remaining at the published refresh
 
@@ -381,10 +397,10 @@ Each original path is counted once across the published slices. Inline launches 
 
 | Lane | Published source | Original Python paths retired | New retained Python paths | Net fewer Python files |
 |---|---|---:|---:|---:|
-| E2E | [media top `ba2184fb2`](https://github.com/wendylabsinc/WendyOS/commit/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba) | 29 | 1 | 28 |
+| E2E | [app `c73d6e6b3`](https://github.com/wendylabsinc/WendyOS/commit/c73d6e6b3dd26fcf4539f1cd9687d5774aaf6a57) + [media `1d6f70d8d`](https://github.com/wendylabsinc/WendyOS/commit/1d6f70d8d38d53403dedfddfa7abd673b617b691) | 30 | 1 | 29 |
 | Auth Modes | [Auth head `81e335b96`](https://github.com/wendylabsinc/WendyOS/commit/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f) | 4 | 0 | 4 |
 | Apps & Deployments | [source audit head `f5a214ecc`](https://github.com/wendylabsinc/WendyOS/commit/f5a214ecc3b7dd66a5494a601779235e0b5757c4) (tested code `ba88da044`) | 3 | 0 | 3 |
-| Total | These dated snapshots | 36 | 1 | 35 |
+| Total | These dated snapshots | 37 | 1 | 36 |
 
 Auth also retired one whole Go harness file and nine Go cases (211 lines) in four later pushes; six follow-ups removed another 68 net Go lines without whole-file retirement. The later journal slice retires two inline Python launches only (five to three). Those changes are separate from this standalone Python ledger and detailed in the [Auth inventory](HANDOVER-AUTH-INVENTORY.md).
 

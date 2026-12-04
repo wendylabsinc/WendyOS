@@ -92,6 +92,26 @@ Ubuntu passed 4/4 in 18.351 seconds: one real deploy-only app test with **zero a
 
 Hosted CI on this exact head finished **10 passed / 6 optional skips / 0 failed**. This qualifies local journal operations; recovery cleanup remains Python and physical/Cloud lifecycle proof still needs the original fixtures. No new hardware, Cloud or code-coverage credit is added.
 
+## Source-only wrapper and journey audit — December 4
+
+At `81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f`, [AuthModesAcceptanceTests.swift](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/swift/WendyE2ETests/Tests/WendyE2ETests/AuthModesAcceptanceTests.swift) has **25 `AuthModesFixture.isolated` invocations selecting 48 distinct Go package/test pairs**. Against merge base `4d893e285aa1efd38c883482dc634e009ee6bf61`, 12 calls are existing-only, 11 draft-added-only and two mixed; distinct selectors split into 34 existing and 14 draft-added. Wrapper calls/selectors differ from the eight remaining draft Go harness files. Existing Go product unit tests stay in their packages when wrappers move to Swift. These are source counts, with zero added runs or retirement credit.
+
+Five of the seven `agent_journey.py` entries assert historical in-place Closed-to-Open endings outside the approved wipe contract:
+
+| Entry / immutable source | Historical ending or distinction |
+|---|---|
+| Default: [L366](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L366), [L376](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L376) | Two successive owners reopen Closed state in place. |
+| [`--recover-store` / L460](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L460) | Recovered owner reopens; trusted store disappears. |
+| [`--seed` / L523](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L523) | Seeded owner reopens; a cold start with the consumed seed is expected to stay Open. |
+| [`--namespace-fixture` / L701](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L701) | Reopens after discovery, restarts and verifies Open. |
+| [`--interactive` / L941](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L941) | Terminal Yes reopens, followed by Open after restart. |
+| [`--sudo-fixture` / L952](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L952) | No reopen ending; scoped sudo identity proof is separate. |
+| [`--offline-enrolled` / L814](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L814) | Expects the Enrolled device to refuse Open, preserving its state. |
+
+Earlier [A30 seed consumption](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L492) precedes its historical ending. The stock Swift scenario and owned Agent inherit an externally provisioned private mount namespace. Existing [namespace-kind/inode observation at device head `2b3518f1d`](https://github.com/wendylabsinc/WendyOS/blob/2b3518f1de5d0894b38fd771901bf0761a91042a/swift/WendyE2ETests/Tests/WendyE2ETests/AgentLifecycleFixture.swift#L44) is available; Auth must provision/release private `/config` in its dedicated VM and prove Closed seed consumption. A30 needs no paired LAN/TXT, USB, Enrolled identity or new general-purpose namespace launcher. Those are separate other-case prerequisites.
+
+[A20 Closed LAN discovery](https://github.com/wendylabsinc/WendyOS/blob/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f/.github/ci-tests/auth-modes/agent_journey.py#L670) also precedes its ending and could qualify separately once paired namespace/real-TXT fixtures exist. Neither prefix establishes a wipe or the complete historical journey. This source classification adds no executed behavior or retirement credit.
+
 ## Current files and counts
 
 Current inventory: two Python drivers, seven original Agent journey entries, eight Go harness files, three inline Python launches, one shared shell watchdog and the separate 66-line target app. The three inline sites are live credential validation, recovery cleanup and the Cloud enrollment cycle. Separate TXT script calls remain, as does the target-side Go app. Standalone file counts are unchanged by the journal slice; inline retirements are separate from that ledger.
