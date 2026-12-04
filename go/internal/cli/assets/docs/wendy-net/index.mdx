@@ -16,8 +16,11 @@ To turn off Wendy Net on a WendyOS device, replace `DEVICE` with its hostname
 or address and run this command.
 
 ```sh
-wendy --device DEVICE net configure --participate=false --roam=false --share-uplink=false
+wendy net configure --device DEVICE --participate=false --roam=false --share-uplink=false
 ```
+
+To control how many peers connect over Wi-Fi, Bluetooth or another carrier,
+see [Peer connection limits](/docs/guides/wendy-net#peer-connection-limits).
 
 <YouTubeVideo id="zAoJwEpEK1Q" title="Wendy Net overview" />
 

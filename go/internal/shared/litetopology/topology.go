@@ -149,7 +149,20 @@ func normalizeStatus(page *lite.WendyComNetTopologyPage) *pb.LocalMeshStatus {
 	}
 	var configured *pb.LocalMeshConfiguration
 	if config != nil {
-		configured = &pb.LocalMeshConfiguration{Participate: config.GetEnabled(), Ble: config.GetBle(), Nan: config.GetNan(), InfrastructureWifi: config.GetInfrastructureWifi()}
+		configured = &pb.LocalMeshConfiguration{Participate: config.GetEnabled(), Ble: config.GetBle(), Nan: config.GetNan(), InfrastructureWifi: config.GetInfrastructureWifi(), Ethernet: config.GetEthernet()}
+		if config.WifiLimits != nil || config.BleLimits != nil || config.NanLimits != nil || config.EspnowLimits != nil || config.EthernetLimits != nil {
+			pair := func(limits *lite.WendyComNetLinkLimits) *pb.LocalMeshLinkLimits {
+				if limits == nil {
+					return nil
+				}
+				return &pb.LocalMeshLinkLimits{Outgoing: limits.Outgoing, Max: limits.Max}
+			}
+			configured.Limits = &pb.LocalMeshCarrierLimits{
+				Wifi: pair(config.WifiLimits), Ble: pair(config.BleLimits),
+				Nan: pair(config.NanLimits), Espnow: pair(config.EspnowLimits),
+				Ethernet: pair(config.EthernetLimits),
+			}
+		}
 	}
 	return &pb.LocalMeshStatus{RuntimeAvailable: page.RuntimeAvailable, State: state, Detail: detail, AuthenticatedPeers: net.GetActiveLinks(), Configured: configured}
 }

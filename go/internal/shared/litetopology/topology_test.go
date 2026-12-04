@@ -34,6 +34,49 @@ func fixture(t *testing.T) *lite.WendyComNetTopologyPage {
 	}
 	return message.GetResponse().GetNetTopology()
 }
+func TestTopologyReportsESPNowLimits(t *testing.T) {
+	page := fixture(t)
+	page.NextCursor = 0
+	read := func(context.Context, *lite.WendyComNetTopologyParams) (*lite.WendyComNetTopologyPage, error) {
+		return page, nil
+	}
+	snapshot, err := Read(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.GetStatus().GetConfigured().GetLimits() != nil {
+		t.Fatal("legacy report acquired carrier limits")
+	}
+	page.Status.Desired.EspnowLimits = &lite.WendyComNetLinkLimits{Outgoing: proto.Uint32(0), Max: proto.Uint32(3)}
+	snapshot, err = Read(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := snapshot.GetStatus().GetConfigured().GetLimits()
+	espnow := limits.GetEspnow()
+	if limits.GetWifi() != nil || espnow == nil || espnow.Outgoing == nil || espnow.GetOutgoing() != 0 || espnow.GetMax() != 3 {
+		t.Fatalf("unexpected reported limits %v", limits)
+	}
+}
+
+func TestTopologyReportsEthernetOnlyLimits(t *testing.T) {
+	page := fixture(t)
+	page.NextCursor = 0
+	page.Status.Desired.Ethernet = proto.Bool(true)
+	page.Status.Desired.EthernetLimits = &lite.WendyComNetLinkLimits{Outgoing: proto.Uint32(0), Max: proto.Uint32(3)}
+	snapshot, err := Read(context.Background(), func(context.Context, *lite.WendyComNetTopologyParams) (*lite.WendyComNetTopologyPage, error) {
+		return page, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := snapshot.GetStatus().GetConfigured()
+	limits := config.GetLimits().GetEthernet()
+	if !config.GetEthernet() || limits.GetMax() != 3 || limits.Outgoing == nil || limits.GetOutgoing() != 0 || config.GetLimits().GetWifi() != nil {
+		t.Fatalf("unexpected Ethernet report %v", config)
+	}
+}
+
 func TestNanopbPagesNormalizeLiteReports(t *testing.T) {
 	first := fixture(t)
 	calls := 0
