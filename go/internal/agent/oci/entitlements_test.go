@@ -247,7 +247,7 @@ func TestApplyGPU_NonJetsonDoesNotAddRenderGID(t *testing.T) {
 	}
 }
 
-// installFakeVCIO points vcioDevicePath at a temp file, makes statMajor report
+// installFakeVCIO points vcioDevicePath at a temp file, makes statGlobNode report
 // the given major for it, and reports the host as a Raspberry Pi — so the
 // vcio branch of applyGPU can be exercised without a real /dev/vcio (which only
 // exists on a Pi and whose major needs root/mknod to fake). Restored on cleanup.
@@ -259,21 +259,21 @@ func installFakeVCIO(t *testing.T, major int64) string {
 	}
 
 	origPath := vcioDevicePath
-	origStat := statMajor
+	origStat := statGlobNode
 	origBoard := boardDetect
 	t.Cleanup(func() {
 		vcioDevicePath = origPath
-		statMajor = origStat
+		statGlobNode = origStat
 		boardDetect = origBoard
 	})
 
 	vcioDevicePath = p
 	withHostGPUs(t, gpudiscovery.Device{Path: "/dev/dri/renderD128", Vendor: "broadcom", Driver: "v3d"})
-	statMajor = func(q string) (int64, error) {
+	statGlobNode = func(q string) (int64, int64, error) {
 		if q == p {
-			return major, nil
+			return major, 0, nil
 		}
-		return 0, os.ErrNotExist
+		return 0, 0, os.ErrNotExist
 	}
 	boardDetect = func() board.Info { return board.Info{Kind: board.RaspberryPi} }
 	return p
@@ -1664,7 +1664,7 @@ func TestApplyPersist_DotDotInDestination(t *testing.T) {
 // --- Camera CSI/libcamera extra majors ---
 
 // installFakeCameraGlobs redirects cameraExtraGlobs into a tempdir populated
-// with fake device files. statMajor is overridden to return canned majors
+// with fake device files. statGlobNode is overridden to return canned majors
 // keyed off the file basename. boardDetect is overridden to return Generic.
 // Returns the chosen majors so tests can assert on them.
 func installFakeCameraGlobs(t *testing.T, files map[string]int64) {
@@ -1698,12 +1698,12 @@ func installFakeCameraGlobs(t *testing.T, files map[string]int64) {
 
 	origCamera := cameraExtraGlobs
 	origJetson := jetsonExtraGlobs
-	origStat := statMajor
+	origStat := statGlobNode
 	origBoard := boardDetect
 	t.Cleanup(func() {
 		cameraExtraGlobs = origCamera
 		jetsonExtraGlobs = origJetson
-		statMajor = origStat
+		statGlobNode = origStat
 		boardDetect = origBoard
 	})
 
@@ -1716,11 +1716,11 @@ func installFakeCameraGlobs(t *testing.T, files map[string]int64) {
 		filepath.Join(dir, "nvhost-*"),
 		filepath.Join(dir, "nvmap"),
 	}
-	statMajor = func(p string) (int64, error) {
+	statGlobNode = func(p string) (int64, int64, error) {
 		if m, ok := majorsByPath[p]; ok {
-			return m, nil
+			return m, 0, nil
 		}
-		return 0, os.ErrNotExist
+		return 0, 0, os.ErrNotExist
 	}
 }
 
@@ -1873,7 +1873,7 @@ func TestApplyCamera_NonJetsonOmitsNvhost(t *testing.T) {
 }
 
 // installFakeDriGlobs redirects driGlobs at a tempdir of fake /dev/dri nodes and
-// stubs statMajor to report their majors, mirroring installFakeCameraGlobs.
+// stubs statGlobNode to report their majors, mirroring installFakeCameraGlobs.
 func installFakeDriGlobs(t *testing.T, files map[string]int64) {
 	t.Helper()
 	dir := t.TempDir()
@@ -1886,17 +1886,17 @@ func installFakeDriGlobs(t *testing.T, files map[string]int64) {
 		majorsByPath[p] = major
 	}
 	origGlobs := driGlobs
-	origStat := statMajor
+	origStat := statGlobNode
 	t.Cleanup(func() {
 		driGlobs = origGlobs
-		statMajor = origStat
+		statGlobNode = origStat
 	})
 	driGlobs = []string{filepath.Join(dir, "*")}
-	statMajor = func(p string) (int64, error) {
+	statGlobNode = func(p string) (int64, int64, error) {
 		if m, ok := majorsByPath[p]; ok {
-			return m, nil
+			return m, 0, nil
 		}
-		return 0, os.ErrNotExist
+		return 0, 0, os.ErrNotExist
 	}
 }
 
@@ -2139,37 +2139,32 @@ func TestApplyAdmin_NonAdminAppUnchanged(t *testing.T) {
 	}
 }
 
-func TestApplyNAN_MountsOnlyNANControlSocket(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "nan-")
-	if err != nil {
-		t.Fatal(err)
+// The app is handed the agent's filtered socket. wpa_supplicant's own control
+// socket for the interface also terminates the daemon and reconfigures it, so
+// it must never be mounted.
+func TestApplyNAN_MountsTheFilteredSocketNotTheSupplicants(t *testing.T) {
+	dir := t.TempDir()
+	socketDir, clientDir := filepath.Join(dir, "socket"), filepath.Join(dir, "client")
+	for _, d := range []string{socketDir, clientDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "nan0")
-	listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	oldPath := NANControlSocketHostPath
-	NANControlSocketHostPath = sock
-	t.Cleanup(func() { NANControlSocketHostPath = oldPath })
 
 	spec := DefaultSpec("/rootfs", []string{"/bin/sh"})
 	cfg := &appconfig.AppConfig{AppID: "nan-test", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementNAN}}}
-	clientDir := filepath.Join(dir, "client")
-	if err := os.Mkdir(clientDir, 0o700); err != nil {
+	opts := ApplyOptions{NANDataInterface: "wa0123456789ab", NANClientDirectory: clientDir, NANSocketDirectory: socketDir}
+	if err := ApplyEntitlements(spec, cfg, opts); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyEntitlements(spec, cfg, ApplyOptions{NANDataInterface: "wa0123456789ab", NANClientDirectory: clientDir}); err != nil {
-		t.Fatal(err)
+	m, ok := mountForDest(spec, filepath.Dir(ctrNANControlSocketPath))
+	if !ok || m.Source != socketDir || m.Type != "bind" || !slices.Contains(m.Options, "ro") {
+		t.Fatalf("NAN socket mount = %+v, present=%t; want the filtered socket's directory, read-only", m, ok)
 	}
-	m, ok := mountForDest(spec, ctrNANControlSocketPath)
-	if !ok || m.Source != sock || m.Type != "bind" {
-		t.Fatalf("NAN socket mount = %+v, present=%t", m, ok)
-	}
-	if hasMountDest(spec, filepath.Dir(ctrNANControlSocketPath)) || hasMountDest(spec, "/run/wpa_supplicant") {
-		t.Fatal("NAN entitlement exposed sibling wpa_supplicant sockets")
+	for _, m := range spec.Mounts {
+		if m.Source == NANControlSocketHostPath || strings.HasPrefix(m.Source, "/run/wpa_supplicant") {
+			t.Fatalf("wpa_supplicant's control socket is mounted: %+v", m)
+		}
 	}
 	clientMount, ok := mountForDest(spec, clientDir)
 	if !ok || clientMount.Source != clientDir {
@@ -2183,16 +2178,14 @@ func TestApplyNAN_MountsOnlyNANControlSocket(t *testing.T) {
 	}
 }
 
-func TestApplyNAN_FailsClosedWithoutProvisionedSocketAndNDI(t *testing.T) {
-	oldPath := NANControlSocketHostPath
-	NANControlSocketHostPath = filepath.Join(t.TempDir(), "missing")
-	t.Cleanup(func() { NANControlSocketHostPath = oldPath })
+func TestApplyNAN_FailsClosedWithoutItsPreparedSocket(t *testing.T) {
+	clientDir := t.TempDir()
 	spec := DefaultSpec("/rootfs", []string{"/bin/sh"})
 	cfg := &appconfig.AppConfig{AppID: "nan-test", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementNAN}}}
-	if err := ApplyEntitlements(spec, cfg, ApplyOptions{NANDataInterface: "wa0123456789ab"}); err == nil {
-		t.Fatal("missing NAN control socket accepted")
+	if err := ApplyEntitlements(spec, cfg, ApplyOptions{NANDataInterface: "wa0123456789ab", NANClientDirectory: clientDir}); err == nil {
+		t.Fatal("a NAN grant without a prepared control socket was accepted")
 	}
-	if hasMountDest(spec, ctrNANControlSocketPath) || hasGID(spec, NANControlGroupGID) {
+	if hasMountDest(spec, filepath.Dir(ctrNANControlSocketPath)) || hasMountDest(spec, clientDir) || hasGID(spec, NANControlGroupGID) {
 		t.Fatal("partial NAN grant on failure")
 	}
 }
