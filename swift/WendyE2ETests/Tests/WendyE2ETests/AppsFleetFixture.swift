@@ -26,6 +26,12 @@ struct AppsFleetLease: Decodable, Sendable {
 }
 
 extension AppsDeploymentFixture {
+    /// Presence only. The real Go restore action retains lease ownership,
+    /// validity, partial-retry and exact membership-restoration checks.
+    static func hasFleetLeaseFile(_ cli: WendyE2ESession) throws -> Bool {
+        try AppsFixtureFiles.withRoot(cli) { try $0.regularFileExists("fleet-lease.json") }
+    }
+
     func target(_ device: AppsFleetDevice, name: String? = nil) throws -> Self {
         try Self(
             deviceAddress: device.host,
@@ -84,7 +90,7 @@ extension AppsDeploymentFixture {
                 }
             }
             do {
-                let exists = try await cli.sh("test -f fleet-lease.json") { $0.status.isSuccess }
+                let exists = try hasFleetLeaseFile(cli)
                 if exists { _ = try await app.succeed(cli, app.observerCommand("fleet-restore")) }
                 let afterState = try await app.observe(
                     cli,
