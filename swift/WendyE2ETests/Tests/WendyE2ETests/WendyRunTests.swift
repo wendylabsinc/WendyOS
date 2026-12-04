@@ -542,18 +542,16 @@ struct `'wendy run'` {
      passes. The selected device serves an actual HTTP response identifying
      this deployment, and inventory names the same app, version, and HTTP port.
 
-     Requires `WENDY_E2E_HTTP_APP=true` and an explicit device. The image builds
-     on that same device, so the CLI host needs no container runtime.
+     Uses the prebuilt HTTP app on the private managed Linux Agent.
      */
-    @Test(
-        .disabled(
-            "CLI rejects --wait-ready with --build-host; this Mac has no local container runtime"
-        )
-    )
+    @Test(.enabled(if: managedHTTPAppTestsEnabled))
     func `'--wait-ready' confirms a responding HTTP app on the selected device`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
-            try await HTTPAppFixture.withApp(cli: cli, waitReady: true) { app in
-                _ = try await app.response(cli)
+        try await HTTPAppFixture.runDirect { cli, _ in
+            try await HTTPAppFixture.withProject(
+                cli: cli, imageMayBeImported: false, mode: .prebuiltCompose
+            ) { app in
+                try await app.deploy(cli, waitReady: true)
+                _ = try await app.response(cli, retryStartup: false)
                 try await app.requireState(cli, "RUNNING")
             }
         }
