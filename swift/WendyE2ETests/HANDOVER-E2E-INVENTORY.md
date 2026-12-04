@@ -183,7 +183,7 @@ Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC). Preserve this dated 
 
 ## Published continuation — December 4
 
-The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The app head includes Docker, Compose, finite start and watch. Current device head `2b3518f1de5d0894b38fd771901bf0761a91042a` includes the qualified private-store primitive and receipt compatibility. Media top `bb419dada303147db116ddd0e2af3d9c2462cb75` includes preceding device head `21dc13fdfe6c86b632891ab76c8ca70f955f2373` through ordinary merge, with no media implementation change; receipt-compatibility changes are not yet in that media top. The live PRs carry subsequent slices.
+The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The app head includes Docker, Compose, finite start and watch. Current device head `2b3518f1de5d0894b38fd771901bf0761a91042a` includes private-store receipt compatibility. Media top `5f3f07777a672aa53c5c4188645fd0c0e345d7db` includes that device parent and the published ROS graph/camera orchestration, with the original shared-IPC graph failure retained. The live PRs carry subsequent slices.
 
 | PR | Verified published head |
 |---|---|
@@ -191,7 +191,7 @@ The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, 
 | [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) | `fc1e1f2d234edd2fdd5a1e8014bb3d06fbc8dccf` |
 | [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `043d52d76e6e50e487a083503a56b380607bdb1c` |
 | [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `2b3518f1de5d0894b38fd771901bf0761a91042a` |
-| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `bb419dada303147db116ddd0e2af3d9c2462cb75` |
+| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `5f3f07777a672aa53c5c4188645fd0c0e345d7db` |
 
 This table records publication, not a new whole-suite or coverage result. The accepted integrated source above remains the functional qualification snapshot.
 
@@ -286,7 +286,7 @@ Ubuntu passed 3/3 tests, including two real Agents successively using one privat
 
 The first attempt failed Linux stat imports; the second exposed listener/shutdown guard failures. Both remain preserved. The corrected guard accepts only loopback endpoints for the expected PID, and cleanup requires a successful daemon exit and an absent process group. The private namespace, socket/store, groups and stages were drained or retired after qualification and restoration. Hosted CI on the exact private-store head then completed with six scheduled passes and five conditional skips. The unchanged signed-driver controls also passed 49/49; those controls and the local runtime tests are separate from a real signed enrollment journey.
 
-The later [receipt-compatibility head `2b3518f1de`](https://github.com/wendylabsinc/WendyOS/commit/2b3518f1de5d0894b38fd771901bf0761a91042a) changes two Swift files by +33/−4, with no Go or Python changes. The existing independent runtime checker accepted the actual Swift receipt, checking binary hashes, device/inode/UID, inventory and requested shutdown flags against separate drain and filesystem observations. Only its local-store portion ran. Real Ubuntu tests passed 3/3 with two production Agents and one private store; macOS controls passed 2/2. Signed Cloud calls, credentials and enrollment remained outside this run. No file-retirement or coverage-score credit is added.
+The later [receipt-compatibility head `2b3518f1de`](https://github.com/wendylabsinc/WendyOS/commit/2b3518f1de5d0894b38fd771901bf0761a91042a) changes two Swift files by +33/−4, with no Go or Python changes. The existing independent runtime checker accepted the actual Swift receipt, checking binary hashes, device/inode/UID, inventory and requested shutdown flags against separate drain and filesystem observations. Only its local-store portion ran. Real Ubuntu tests passed 3/3 with two production Agents and one private store; macOS controls passed 2/2. Signed Cloud calls, credentials and enrollment remained outside this run. No file-retirement or coverage-score credit is added. Hosted CI on this exact device head subsequently finished with six scheduled passes and five conditional skips; the media lane confirmed integration.
 
 This qualifies a local runtime primitive for the future Cloud workflow. The signed enrollment journey still runs through its original Python driver; integrating native store custody with issued identity, tenant/operator binding, roster checks and signed retirement remains separate work with its own fixture and authorization requirements.
 
@@ -304,7 +304,7 @@ On that exact Ubuntu head, both real workflows passed: export/reclaim in 3.152 s
 
 The later [publication refresh `991bdb264d`](https://github.com/wendylabsinc/WendyOS/commit/991bdb264d0d7c0bf4aa2bc7c77800eaf57086f7) adds three explicit Linux-only imports to fix the post-publication hosted compile diagnostic at the preceding head. Exact-head macOS controls passed 90/90 again. Hosted CI on that exact head then completed with six scheduled passes, including Swift CLI, and five conditional skips; these are separate from the prior two real Ubuntu recording workflows and three archive controls. It retires no additional files and claims no new recording, ROS/camera or Go coverage credit. The real Ubuntu qualification remains pinned to `482e701374fd112fde6f584f19ae3e450231bc78` above.
 
-The later [ordinary merge `bb419dada3`](https://github.com/wendylabsinc/WendyOS/commit/bb419dada303147db116ddd0e2af3d9c2462cb75) includes private-store device head `21dc13fdfe6c86b632891ab76c8ca70f955f2373` with no media source change. All 92 selected host controls passed, including both device Store controls. Hosted checks on that exact merged head finished with six scheduled passes, including Swift CLI, and five conditional skips. The same one recording Python file remains retired, with no additional retirement or coverage credit. Graph/camera observer work remains local and pending qualification. A separate local graph attempt recorded three passes and one original shared-IPC namespace failure, no skips and zero credit; it is not a qualified published graph port.
+The later [ordinary merge `bb419dada3`](https://github.com/wendylabsinc/WendyOS/commit/bb419dada303147db116ddd0e2af3d9c2462cb75) includes private-store device head `21dc13fdfe6c86b632891ab76c8ca70f955f2373` with no media source change. All 92 selected host controls passed, including both device Store controls. Hosted checks on that exact merged head finished with six scheduled passes, including Swift CLI, and five conditional skips. The same one recording Python file remains retired, with no additional retirement or coverage credit. At this merge checkpoint, graph/camera observer work was still local. The graph result was three passes and one original shared-IPC namespace failure, no skips and zero credit; the later publication below keeps that failure explicit.
 
 The first build failed Linux imports before the public workflows ran. The second native suite passed but its outer inspector cleanup failed; both attempts remain preserved and neither qualifies final cleanup. The successful third attempt includes actual workflow, archival and postflight evidence. This slice adds no new Go coverage score.
 
@@ -312,12 +312,28 @@ Both Go files remain: the [genuine device producer](https://github.com/wendylabs
 
 The recording slice adds one original Python path to the ledger: 28 original E2E paths retired and one retained cleanup-control file introduced, net 27 fewer E2E Python files. Auth's four were separate, for a combined E2E/Auth net reduction of 31 at that checkpoint. The later Apps padded-layout retirement is counted in the current cross-lane ledger below. No parent-layer retirements are credited again to the recording slice.
 
+
+### ROS graph and camera orchestration
+
+[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `5f3f07777a672aa53c5c4188645fd0c0e345d7db` on device parent `2b3518f1de5d0894b38fd771901bf0761a91042a`. macOS selected controls passed 94/94. [ROS2GraphObserver](https://github.com/wendylabsinc/WendyOS/blob/5f3f07777a672aa53c5c4188645fd0c0e345d7db/swift/WendyE2ETests/Tests/WendyE2ETests/ROS2GraphObserver.swift) now polls the graph in Swift; [ROS2CameraObserver](https://github.com/wendylabsinc/WendyOS/blob/5f3f07777a672aa53c5c4188645fd0c0e345d7db/swift/WendyE2ETests/Tests/WendyE2ETests/ROS2CameraObserver.swift) handles camera inventory, reopen and removal orchestration.
+
+At graph source `e739bc2df288c850797db63dcfe677b095ad5b25`, Ubuntu recorded three passes and one original [WDY-4445 — Shared-IPC startup separates the ROS 2 talker and listener network namespaces](https://linear.app/wendylabsinc/issue/WDY-4445/shared-ipc-startup-separates-the-ros-2-talker-and-listener-network) failure, with zero skips. The host-network workflow and two observer controls passed; the shared-IPC example failed the original namespace comparison before the observer could run. The graph attempt remains failed and earns zero credit.
+
+At camera source `5833e9e692d046063ba41b8a1bce8e03e946b31f`, the real camera case passed in 52.478 seconds. Independent FFmpeg replay decoded 23 view frames and 18 reopened frames, observing exposure markers 67, 88 and 91. This qualifies the stated camera orchestration, without converting the retained graph failure into a pass.
+
+| Hybrid Python file retained | Lines at published head | Boundary still present |
+|---|---:|---|
+| [swift/Scripts/E2EROS2Fixture.py](https://github.com/wendylabsinc/WendyOS/blob/5f3f07777a672aa53c5c4188645fd0c0e345d7db/swift/Scripts/E2EROS2Fixture.py) | 339 | Managed ROS/containerd setup, service/task observations, kernel/bus checks and cleanup remain. |
+| [swift/Scripts/ROS2Perception/journey.py](https://github.com/wendylabsinc/WendyOS/blob/5f3f07777a672aa53c5c4188645fd0c0e345d7db/swift/Scripts/ROS2Perception/journey.py) | 306 | Remaining participant/kernel/decoder and bag phases continue alongside native camera observations. |
+
+Across those two files, the publication changes Python by +6/−82 lines (net −76), with zero additional whole-file retirements. The recording observer remains the sole cumulative media-file retirement in this phase. ROS participants, kernel control, decoder and independent bag reader are retained. IP-camera, ALSA, V4L2 and DHCP candidates remain inventoried and need their own qualification. The cross-lane standalone-file ledger is unchanged, and no new campaign coverage percentage is claimed.
+
 The full dated per-file map above remains the inventory. Current media host status and retained oracles are:
 
 | Slice | Host capability / current status | Keep as workload / independent observation |
 |---|---|---|
 | Application recording | Qualified native store/archive and both public workflows at the recording head above. Preserve ownership checks, complete/partial archival, drained-versus-retained states and retirement only after verified archival; source-builder and managed-runtime verifier remain dependencies. | Separate Go producer and Go WDR/protobuf/CRC32C verifier, original receipts and exported bytes. |
-| ROS graph/perception | Native host phases for `E2EROS2Fixture.py` and `ROS2Perception/journey.py`, containerd task identity/cleanup and admitted Linux loopback-node ownership. Qualify graph, cancellation, reopen and bag behavior on a reserved bus and pinned image. | Humble image, `image_source.py`, independent `peer.py`, bag storage and `read_bag.py` reader; valid finalized bag and failing CLI exit remain separate outcomes. |
+| ROS graph/perception | Published Swift graph polling retains the original shared-IPC failure; camera inventory/reopen/removal has the real pass above. Hybrid setup/kernel/participant/decoder/bag phases remain, with further fixtures and real qualification required. | Humble image, `image_source.py`, independent `peer.py`, bag storage and `read_bag.py` reader; valid finalized bag and failing CLI exit remain separate outcomes. |
 | V4L2, IP camera, audio | Native host session/identity/release logic for `observe-capture.py`, `ip_camera.py` and `alsa_capture.py`, with real module/codec, isolated camera-network or owned audio-loopback fixtures. Existing Swift episode/inference tests remain. | External V4L2 input/probes, `pixels.py` byte oracle, actual raw/encoded streams, independent codec/PCM checks and camera peer. |
 | Camera DHCP | Native journey/topology after namespace/interface ownership is settled, with a real client exchange, competing-server and lease-withdrawal qualification. | `wire.py` packet oracle, real DHCP client and `bound.py` callback, pcap, kernel addresses and Agent reservation. |
 | Telemetry | Native orchestration and correlation observations after earlier containerd/HTTP helper handoffs; qualify both filtered streams and cleanup. | SDK workload and independent transcript assertions. |
@@ -356,7 +372,7 @@ Each original path is counted once across the published slices. Inline launches 
 
 | Lane | Published source | Original Python paths retired | New retained Python paths | Net fewer Python files |
 |---|---|---:|---:|---:|
-| E2E | [media top `bb419dada3`](https://github.com/wendylabsinc/WendyOS/commit/bb419dada303147db116ddd0e2af3d9c2462cb75) | 28 | 1 | 27 |
+| E2E | [media top `5f3f07777a`](https://github.com/wendylabsinc/WendyOS/commit/5f3f07777a672aa53c5c4188645fd0c0e345d7db) | 28 | 1 | 27 |
 | Auth Modes | [A09 head `437d4877e`](https://github.com/wendylabsinc/WendyOS/commit/437d4877e25bdb47c4060ef3db4c9b53ead31707) | 4 | 0 | 4 |
 | Apps & Deployments | [padded-layout head `179084e10`](https://github.com/wendylabsinc/WendyOS/commit/179084e1025b429e1bc50f5aea7a474f2f0043ea) | 1 | 0 | 1 |
 | Total | These dated snapshots | 33 | 1 | 32 |
