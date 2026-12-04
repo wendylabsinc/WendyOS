@@ -4,6 +4,7 @@ package localmesh
 
 import (
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,16 @@ func TestLANDiscoveryVersionCompatibility(t *testing.T) {
 	}
 }
 
+func TestLANMDNSLegacyReplyEchoesQuery(t *testing.T) {
+	var query dns.Msg
+	query.SetQuestion(tlsLANService+".local.", dns.TypePTR)
+	query.Id = 1234
+	reply, _ := lanMDNSResponse(&query, query.Question[0], nil, &net.UDPAddr{Port: 49152})
+	if reply.Id != query.Id || !slices.Equal(reply.Question, query.Question) {
+		t.Fatalf("legacy reply did not echo ID and question: %v", reply)
+	}
+}
+
 func TestLANDiscoveryPublishedDNSRoundTrip(t *testing.T) {
 	self, peer := lanDevice(t, 445), lanDevice(t, 460)
 	selected := lanInterface{iface: net.Interface{Index: 3}, ip: net.IPv4(192, 168, 2, 3)}
@@ -78,8 +89,10 @@ func TestLANDiscoveryPublishedDNSRoundTrip(t *testing.T) {
 	if lanService != "_wendy-net._udp" {
 		t.Fatalf("wrong native UDP discovery service: %s", lanService)
 	}
-	question := dns.Question{Name: lanService + ".local.", Qtype: dns.TypePTR, Qclass: dns.ClassINET}
-	message := &dns.Msg{Answer: zone.Records(question)}
+	var query dns.Msg
+	query.SetQuestion(lanService+".local.", dns.TypePTR)
+	question := query.Question[0]
+	message, _ := lanMDNSResponse(&query, question, zone.Records(question), &net.UDPAddr{Port: 5353})
 	wire, err := message.Pack()
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +100,9 @@ func TestLANDiscoveryPublishedDNSRoundTrip(t *testing.T) {
 	var received dns.Msg
 	if err := received.Unpack(wire); err != nil {
 		t.Fatal(err)
+	}
+	if len(received.Question) != 0 {
+		t.Fatalf("multicast reply echoed the question: %v", received.Question)
 	}
 	entries := entriesFromLANResponse(&received)
 	if len(entries) != 1 {

@@ -517,25 +517,31 @@ func serveLANMDNS(ctx context.Context, selected lanInterface, conn *net.UDPConn,
 			if len(records) == 0 {
 				continue
 			}
-			response := new(dns.Msg)
-			response.SetReply(&query)
-			response.Authoritative = true
-			response.RecursionDesired = false
-			response.Compress = true
-			response.Answer = records
-			unicast := question.Qclass&(1<<15) != 0 || from.Port != 5353
-			destination := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
-			if unicast {
-				destination = from
-			} else {
-				response.Id = 0
-			}
+			response, destination := lanMDNSResponse(&query, question, records, from)
 			packet, err := response.Pack()
 			if err == nil {
 				_, _ = conn.WriteToUDP(packet, destination)
 			}
 		}
 	}
+}
+
+func lanMDNSResponse(query *dns.Msg, question dns.Question, records []dns.RR, from *net.UDPAddr) (*dns.Msg, *net.UDPAddr) {
+	response := &dns.Msg{
+		MsgHdr:   dns.MsgHdr{Response: true, Authoritative: true},
+		Compress: true,
+		Answer:   records,
+	}
+	// Only legacy unicast replies echo the query ID and questions (RFC 6762 §§6, 6.7).
+	if from.Port != 5353 {
+		response.Id = query.Id
+		response.Question = query.Question
+		return response, from
+	}
+	if question.Qclass&(1<<15) != 0 {
+		return response, from
+	}
+	return response, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
 }
 
 // queryLAN uses an ephemeral, interface-bound UDP socket and requests unicast
