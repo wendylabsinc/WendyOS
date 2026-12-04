@@ -230,9 +230,10 @@ actor LegacyResourceFixture {
         agent: WendyE2ESession,
         action: String
     ) async throws -> WendyE2EShellResult {
-        let args =
-            [script, action, name, app, agent.machine.address, "--owner", owner]
-            + (managedHTTPAppTestsEnabled ? ["--managed"] : [])
+        guard !managedHTTPAppTestsEnabled else {
+            throw AppTerminalError("Expected the native managed resource workflow")
+        }
+        let args = [script, action, name, app, agent.machine.address, "--owner", owner]
         return try await cli.sh(
             posix: "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "),
             power: "python -I " + args.map(LocalCLIAssertions.powerQuote).joined(separator: " ")
