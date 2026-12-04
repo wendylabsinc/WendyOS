@@ -26,8 +26,12 @@ Tracker titles and states checked December 4, 2026. A filed defect is not necess
 | [WDY-4471 — Compose app inventory ignores the version in companion wendy.json](https://linear.app/wendylabsinc/issue/WDY-4471/compose-app-inventory-ignores-the-version-in-companion-wendyjson) | Backlog |
 | [WDY-4472 — Wendy Lite simulator crashes repeatedly while device info waits for TLS](https://linear.app/wendylabsinc/issue/WDY-4472/wendy-lite-simulator-crashes-repeatedly-while-device-info-waits-for) | Backlog |
 | [WDY-4490 — Swift GPU E2E reports a pass when the workload never ran and selects the wrong CUDA fixture](https://linear.app/wendylabsinc/issue/WDY-4490/swift-gpu-e2e-reports-a-pass-when-the-workload-never-ran-and-selects) | Backlog |
+| [WDY-4491 — Swift E2E workspace comparison misses a change to a symlink target](https://linear.app/wendylabsinc/issue/WDY-4491/swift-e2e-workspace-comparison-misses-a-change-to-a-symlink-target) | Backlog |
+| [WDY-4492 — Stable CLI hardware gate omits four registered integration tests](https://linear.app/wendylabsinc/issue/WDY-4492/stable-cli-hardware-gate-omits-four-registered-integration-tests) | Backlog |
 
 The GPU finding is a harness defect reproduced by two independent suite/gate replays: a failed identity/capability probe can report a pass without running the workload, and AMD/Thor fixture selection differs. An independent replay confirmed one false pass on main. These are replay results, not hardware qualification.
+
+The Stable gate finding concerns selection: the default forwards 29 of 33 registered names, omitting three Compose fixtures and host-sensor-loopback, while explicit requests work. This is gate evidence, not 29 hardware passes or a coverage measurement.
 
 ## Auth Modes — filed by the lane
 
