@@ -57,6 +57,12 @@
                 attributes: [.posixPermissions: 0o700]
             )
             let expected = try DevCloudPrivateStore.Identity(owned)
+            let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(expected))
+            let fields = try #require(encoded as? [String: NSNumber])
+            #expect(Set(fields.keys) == ["dev", "ino", "uid"])
+            #expect(fields["dev"]?.uint64Value == expected.device)
+            #expect(fields["ino"]?.uint64Value == expected.inode)
+            #expect(fields["uid"]?.uint32Value == expected.uid)
             let alias = root.appendingPathComponent("alias")
             try files.createSymbolicLink(at: alias, withDestinationURL: owned)
             #expect(throws: AppTerminalError.self) { try DevCloudPrivateStore.Identity(alias) }
@@ -178,13 +184,20 @@
                     struct Removed: Decodable {
                         let privateState: String
                         let privateStateRemoved: Bool
+                        let binarySHA256: [String: String]
+                        let forcedCleanup: Bool
+                        let inspectionFailed: Bool
+                        let exit: Int32
                     }
                     let finished = try JSONDecoder().decode(
                         Removed.self,
                         from: Data(contentsOf: receipt)
                     )
                     try #require(
-                        finished.privateStateRemoved
+                        Set(finished.binarySHA256.keys) == ["containerd", "ctr"]
+                            && finished.exit == 0 && !finished.forcedCleanup
+                            && !finished.inspectionFailed
+                            && finished.privateStateRemoved
                             && !FileManager.default.fileExists(atPath: finished.privateState)
                     )
                 }
