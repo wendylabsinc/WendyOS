@@ -285,6 +285,8 @@ if __name__ == "__main__":
     scenario = Recording(app)
     if step in ("recording", "before-remove", "departed"):
         scenario.observe(step)
+    elif step in ("phase-1", "phase-2"):
+        scenario.set_phase(int(step[-1]))
     elif step in ("view-camera", "reopen-camera"):
         camera = json.loads((scenario.art / "camera.json").read_text())
         print(json.dumps(scenario.view(camera, step == "reopen-camera")))

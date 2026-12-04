@@ -78,14 +78,7 @@ struct ROS2CameraObserver {
             }
         )
 
-        func view(_ step: String) async throws -> [[Int]] {
-            try await cli.sh("\(helper) \(step)") { result in
-                try result.requireSuccess()
-                return try JSONDecoder().decode([[Int]].self, from: Data(result.stdout.utf8))
-            }
-        }
-
-        let first = try await view("view-camera")
+        let first = try await view(reopen: false, helper: helper)
         let listing = try await inventory()
         let rows = try Self.rows(listing)
         let matches = rows.filter { $0["topic"] as? String == topic }
@@ -101,7 +94,7 @@ struct ROS2CameraObserver {
         try #require(try Self.encode(others) == baseline)
         try save(listing, "cameras-after-cancel.json")
 
-        let later = try await view("reopen-camera")
+        let later = try await view(reopen: true, helper: helper)
         let seen = first + later
         try #require(seen.map(\.count) == [2, 2, 2] && seen.map(\.first) == [0, 1, 2])
         try #require(seen[0][1] < seen[1][1] && seen[1][1] < seen[2][1])

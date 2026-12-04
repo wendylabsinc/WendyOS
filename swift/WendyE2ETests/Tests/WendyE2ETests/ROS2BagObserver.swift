@@ -13,15 +13,15 @@
         let app: String
         let helper: String
         let directory: URL
-        let topic: String
+        let camera: ROS2CameraObserver
+        var topic: String { camera.topic }
 
         init(_ cli: WendyE2ESession, app: String, helper: String) throws {
             self.cli = cli
             self.app = app
             self.helper = helper
-            let camera = try ROS2CameraObserver(cli, app: app)
+            camera = try ROS2CameraObserver(cli, app: app)
             directory = camera.directory
-            topic = camera.topic
         }
 
         func record() async throws {
@@ -54,17 +54,8 @@
                 do {
                     try await recorder.closeStdin()
                     try await cli.sh("\(helper) recording")
-                    func view(_ step: String) async throws -> [[Int]] {
-                        try await cli.sh("\(helper) \(step)") { result in
-                            try result.requireSuccess()
-                            return try JSONDecoder().decode(
-                                [[Int]].self,
-                                from: Data(result.stdout.utf8)
-                            )
-                        }
-                    }
-                    let first = try await view("view-camera")
-                    let second = try await view("reopen-camera")
+                    let first = try await camera.view(reopen: false, helper: helper)
+                    let second = try await camera.view(reopen: true, helper: helper)
                     seen = first + second
                     try #require(seen.map(\.count) == [2, 2, 2] && seen.map(\.first) == [0, 1, 2])
                     try #require(seen[0][1] < seen[1][1] && seen[1][1] < seen[2][1])
