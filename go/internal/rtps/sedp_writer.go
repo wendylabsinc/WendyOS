@@ -41,7 +41,13 @@ func resendable(history map[SequenceNumber][]byte) []SequenceNumber {
 // GAP for each run in between that is not available. available must be
 // ascending. The heartbeat is addressed to no reader in particular and marked
 // final, so only a reader that is missing something answers it.
-func (p *Participant) announcerHeartbeatLocked(writer uint32, available []SequenceNumber) [][]byte {
+//
+// reader is the reader the GAPs name: entityUnknown for every reader, or the
+// one whose ACKNACK is being answered, which needs an INFO_DST for its
+// participant before them. CycloneDDS drops a GAP that does not name one of
+// its readers, so only the answer to its ACKNACK gets it past a number that
+// can no longer be sent.
+func (p *Participant) announcerHeartbeatLocked(writer, reader uint32, available []SequenceNumber) [][]byte {
 	last := p.seqByWriter[writer]
 	first := last + 1
 	if len(available) > 0 {
@@ -51,12 +57,12 @@ func (p *Participant) announcerHeartbeatLocked(writer uint32, available []Sequen
 	next := first
 	for _, sn := range available {
 		if sn > next {
-			subs = append(subs, buildGap(entityUnknown, writer, next, sn-1))
+			subs = append(subs, buildGap(reader, writer, next, sn-1))
 		}
 		next = sn + 1
 	}
 	if next <= last {
-		subs = append(subs, buildGap(entityUnknown, writer, next, last))
+		subs = append(subs, buildGap(reader, writer, next, last))
 	}
 	p.hbCount[writer]++
 	return append(subs, buildHeartbeat(entityUnknown, writer, first, last, p.hbCount[writer], true))
@@ -87,7 +93,7 @@ func (p *Participant) subscriptionsLocked() []*subscription {
 // subscription announcements they can ask for. That is always one run of
 // sequence numbers with none missing, so it carries no GAP: see Unsubscribe.
 func (p *Participant) subscriptionHeartbeatLocked() []byte {
-	return buildMessage(p.prefix, p.announcerHeartbeatLocked(entitySEDPSubWriter, resendable(p.subHistory))...)
+	return buildMessage(p.prefix, p.announcerHeartbeatLocked(entitySEDPSubWriter, entityUnknown, resendable(p.subHistory))...)
 }
 
 // subscriptionSyncLocked returns the datagrams that bring peers' view of our

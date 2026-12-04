@@ -148,6 +148,56 @@ func TestPublicationAcknackIsAnsweredWithWhatTheReaderLacks(t *testing.T) {
 	}
 }
 
+// CycloneDDS acts on a GAP only if it finds the reader the GAP names among its
+// own. One that names no reader leaves its reader waiting for the numbers of
+// closed writers, and holding back every announcement after them.
+func TestPublicationAcknackIsAnsweredWithGapsThatNameTheReader(t *testing.T) {
+	p := publishingParticipant(t)
+	meta, metaLoc := listener(t)
+	peer := GUIDPrefix{1, 16, 99}
+	addPeer(t, p, peer, meta, metaLoc)
+	var writers []*Writer
+	for _, topic := range []string{testTopic, "rt/a", "rt/b", "rt/c", "rt/d"} { // announcements 1 to 5
+		w, err := p.NewWriter(Publication{Topic: topic, Type: testType})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writers = append(writers, w)
+	}
+	_ = writers[1].Close() // announcement 2 can no longer be sent
+	_ = writers[3].Close() // nor can 4
+	readSubmessages(t, meta)
+
+	p.handle(ackMessage(peer, &p.prefix, entitySEDPPubReader, entitySEDPPubWriter, 1, []SequenceNumber{1, 2, 3, 4, 5}, 1), nil)
+	subs := readSubmessages(t, meta)
+	var named int
+	for i, r := range subs {
+		if r.sub.Kind != subGAP {
+			continue
+		}
+		gap, err := ParseGap(r.sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gap.ReaderID != entitySEDPPubReader {
+			t.Fatalf("gap %d..%d names reader %#x, want the reader that asked, %#x", gap.Start, gap.ListBase-1, gap.ReaderID, uint32(entitySEDPPubReader))
+		}
+		// The reader's entity ID is the same in every participant. The
+		// INFO_DST before the GAPs says whose reader is meant.
+		before := i
+		for before > 0 && subs[before].sub.Kind == subGAP {
+			before--
+		}
+		if dst := subs[before].sub; dst.Kind != subINFO_DST || string(dst.Body) != string(peer[:]) {
+			t.Fatalf("gap %d..%d does not follow an INFO_DST for the reader's participant: kinds %#x", gap.Start, gap.ListBase-1, kinds(subs))
+		}
+		named++
+	}
+	if named != 2 {
+		t.Fatalf("answer carries %d gaps, want one each for announcements 2 and 4", named)
+	}
+}
+
 func TestAcknackThatIsStaleCompleteOrForSomeoneElseIsNotAnswered(t *testing.T) {
 	p := publishingParticipant(t)
 	meta, metaLoc := listener(t)

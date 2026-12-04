@@ -317,7 +317,7 @@ func (p *Participant) resendableLocked() []SequenceNumber {
 // publication announcements which of them it can ask for. available must be
 // ascending.
 func (p *Participant) publicationHeartbeatLocked(available []SequenceNumber) [][]byte {
-	return p.announcerHeartbeatLocked(entitySEDPPubWriter, available)
+	return p.announcerHeartbeatLocked(entitySEDPPubWriter, entityUnknown, available)
 }
 
 // publicationSyncLocked returns the datagrams that bring peers' view of our
@@ -436,7 +436,7 @@ func (p *Participant) handleAcknack(prefix GUIDPrefix, s Submessage) {
 			resent++
 		}
 	}
-	send(buildMessage(p.prefix, append([][]byte{buildInfoDst(prefix)}, p.announcerHeartbeatLocked(ack.WriterID, resendable(history))...)...))
+	send(buildMessage(p.prefix, append([][]byte{buildInfoDst(prefix)}, p.announcerHeartbeatLocked(ack.WriterID, ack.ReaderID, resendable(history))...)...))
 }
 
 // setPeerUserLocatorsLocked records where a peer's readers take samples.

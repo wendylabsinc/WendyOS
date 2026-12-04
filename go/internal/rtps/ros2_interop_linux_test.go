@@ -248,6 +248,59 @@ func TestROS2NodesReceiveTemperatureSamples(t *testing.T) {
 	}
 }
 
+// A node that starts after a writer was closed has to be told of the writers
+// announced after that one. The closed writer leaves a sequence number among
+// the announcements that can no longer be sent, and a node that is not told so
+// in a way it accepts waits for that number and holds back what follows it.
+func TestROS2NodeReceivesATopicAnnouncedAfterAClosedOne(t *testing.T) {
+	if os.Getenv(interopSubscriberEnv) == "" {
+		t.Skip("needs a ROS 2 install; run .github/scripts/test-rtps-publisher-ros2.sh")
+	}
+	const count = 10
+	domain := 90
+	for _, rmw := range []string{"rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"} {
+		domain++
+		domain := domain
+		t.Run(rmw, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			const typ = "sensor_msgs::msg::dds_::Temperature_"
+			first := interopPublisher(ctx, t, domain, Publication{Topic: "rt/wendy_interop/kept", Type: typ})
+			closed, err := first.p.NewWriter(Publication{Topic: "rt/wendy_interop/closed", Type: typ})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := first.p.NewWriter(Publication{Topic: "rt/wendy_interop/after_closed", Type: typ})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := closed.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			s := startInteropSubscriber(ctx, t, rmw, domain, "/wendy_interop/after_closed", "temperature", "reliable", count)
+			<-s.ready
+			var next float64
+			publishUntil(t, s, func() error {
+				next++
+				return w.Write(temperaturePayload("after-closed", next))
+			})
+
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			var messages int
+			for _, r := range s.records {
+				if r.Temperature != nil {
+					messages++
+				}
+			}
+			if s.err != nil || messages < count {
+				t.Fatalf("subscriber received %d of %d messages from a topic announced after a closed one: %v", messages, count, s.err)
+			}
+		})
+	}
+}
+
 func TestROS2NodesReceiveRawByteSamples(t *testing.T) {
 	if os.Getenv(interopSubscriberEnv) == "" {
 		t.Skip("needs a ROS 2 install; run .github/scripts/test-rtps-publisher-ros2.sh")
