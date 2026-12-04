@@ -482,6 +482,13 @@ sandbox. Prefer a dedicated E2E fixture config instead of your live
 credential-related values directly in shell history. If the variable is not set,
 the runner uses the current CLI user's `~/.wendy/config.json` where possible.
 
+On a POSIX CLI host, the harness tool accepts `_limited-auth SOURCE` for
+validation alone and `_limited-auth SOURCE DESTINATION` for a private copy.
+Run it as the original CLI user before changing `HOME`. Both paths belong to
+that machine. Validation is silent on success, and the copy contains exactly
+the bytes checked. The native cache preflight uses the same validation and
+also requires the Wendy CLI's UTF-8 config and saved target principal.
+
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or
 `WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE`) alongside `--device-address`. The first
