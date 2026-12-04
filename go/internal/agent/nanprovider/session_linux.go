@@ -72,7 +72,12 @@ func (p Provider) Run(parent context.Context) error {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	schedule := nanSchedule{settings: p.DataSchedule.Effective()}
+	schedule := nanSchedule{
+		settings: p.DataSchedule.Effective(),
+		recoverHighBand: func(ctx context.Context, frequency uint32) {
+			scanForNANRegulatoryDomain(ctx, frequency, logger)
+		},
+	}
 	if !schedule.settings.LowBand.Enabled && !schedule.settings.HighBand.Enabled {
 		if p.Status != nil {
 			p.Status(localmesh.CarrierStatus{Waiting: true, Detail: "both Wi-Fi Aware data bands are disabled"})

@@ -13,8 +13,9 @@ import (
 )
 
 type nanSchedule struct {
-	settings localmesh.NANSchedule
-	detail   string
+	settings        localmesh.NANSchedule
+	detail          string
+	recoverHighBand func(context.Context, uint32)
 }
 
 func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Context, ...string) error) error {
@@ -56,9 +57,9 @@ func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Co
 			}
 		}
 		if highBitmap == "" {
-			preferredErr = applyPreferredSchedule(ctx, run, args...)
+			preferredErr = s.applyPreferredSchedule(ctx, highFrequency, run, args...)
 		} else {
-			preferredErr = applyPreferredSchedule(ctx, run, "schedule", "map_id=1",
+			preferredErr = s.applyPreferredSchedule(ctx, highFrequency, run, "schedule", "map_id=1",
 				"2437:04040400", fmt.Sprintf("%d:%s", highFrequency, highBitmap))
 			if preferredErr != nil && ctx.Err() == nil {
 				// Radios that reject a distributed map can still use both bands.
@@ -97,7 +98,7 @@ func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Co
 	return errors.Join(preferredErr, lowErr, ctx.Err())
 }
 
-func applyPreferredSchedule(ctx context.Context, run func(context.Context, ...string) error, args ...string) error {
+func (s *nanSchedule) applyPreferredSchedule(ctx context.Context, frequency uint32, run func(context.Context, ...string) error, args ...string) error {
 	firstErr := run(ctx, args...)
 	if firstErr == nil {
 		return nil
@@ -111,6 +112,12 @@ func applyPreferredSchedule(ctx context.Context, run func(context.Context, ...st
 	case <-ctx.Done():
 		return errors.Join(firstErr, ctx.Err())
 	case <-timer.C:
+		if s.recoverHighBand != nil {
+			s.recoverHighBand(ctx, frequency)
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(firstErr, err)
+		}
 		return run(ctx, args...)
 	}
 }
