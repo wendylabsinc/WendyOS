@@ -1,0 +1,108 @@
+package commands
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+)
+
+func TestTopologyGraphParallelCarriers(t *testing.T) {
+	snapshot := &pb.LocalMeshTopology{
+		SelfPrincipal: "robot", SelfDeviceId: "r",
+		Peers: []*pb.LocalMeshPeerLink{
+			{Principal: "operator", DeviceId: "1", Transport: "infrastructure-wifi"},
+			{Principal: "operator", DeviceId: "2", Transport: "ethernet"},
+			{Principal: "operator", DeviceId: "1", Transport: "ble"},
+		},
+		Announcements: []*pb.LocalMeshAnnouncement{
+			{Principal: "robot", DeviceId: "r", Name: "rover"},
+			{Principal: "operator", DeviceId: "1", Name: "camera"},
+			{Principal: "operator", DeviceId: "2", Name: "console"},
+			{Principal: "remote", DeviceId: "x", Name: "indirect"},
+		},
+		Routes: []*pb.LocalMeshRoute{{OriginPrincipal: "remote"}},
+	}
+	name, peers := topologyNodes(snapshot, topologyReporter{platform: "wendyos", fallback: "192.0.2.1"})
+	if name != "rover" || !reflect.DeepEqual(peers, []topologyPeer{
+		{"camera", []string{"BLE", "Wi-Fi"}}, {"console", []string{"Ethernet"}},
+	}) {
+		t.Fatalf("unexpected graph nodes %q %+v", name, peers)
+	}
+	r := lipgloss.NewRenderer(io.Discard)
+	r.SetColorProfile(termenv.Ascii)
+	plain := renderTopologyGraph(r, 80, name, peers)
+	want := `╭────────╮         ╔══════════╗            ╭─────────╮
+│ camera ├─ BLE ───╢  rover   ╟─ Ethernet ─┤ console │
+│        ├─ Wi-Fi ─╢ reporter ║            ╰─────────╯
+╰────────╯         ╚══════════╝`
+	if plain != want {
+		t.Fatalf("unexpected graph:\n%s", plain)
+	}
+	r.SetColorProfile(termenv.TrueColor)
+	colored := renderTopologyGraph(r, 80, name, peers)
+	if colored == plain || ansi.Strip(colored) != plain {
+		t.Fatalf("terminal styling altered the graph:\n%q", colored)
+	}
+}
+
+func TestTopologyGraphHumanCommands(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("CLICOLOR_FORCE", "1")
+	oldRead, oldResolve, oldJSON := readLocalOperatorTopology, resolveLocalMeshTopologyTarget, jsonOutput
+	t.Cleanup(func() {
+		readLocalOperatorTopology, resolveLocalMeshTopologyTarget, jsonOutput = oldRead, oldResolve, oldJSON
+	})
+	jsonOutput = false
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readLocalOperatorTopology = func(context.Context) (*pb.LocalMeshTopology, error) { return operatorTopologyFixture(t), nil }
+	resolveLocalMeshTopologyTarget = func(context.Context, ...resolveOption) (*SelectedDevice, error) {
+		return &SelectedDevice{External: &models.ExternalDevice{ID: "wendy-lite:physical", ConnectionInfo: map[string]string{"hostname": "sensor.local"}}, Provider: &liteTopologyFixtureProvider{}}, nil
+	}
+	for _, tc := range []struct {
+		args             []string
+		hostname, detail string
+	}{
+		{[]string{"topology"}, "sensor.local", "No direct peers observed."},
+		{[]string{"topology", "--local-cli"}, hostname, "BLE"},
+	} {
+		cmd := newNetCmd()
+		cmd.SetArgs(tc.args)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		_, graph, ok := strings.Cut(out.String(), "Use --json for peer, route and proof details.\n\nDirect connections\n")
+		if !ok || !strings.Contains(graph, tc.hostname) || !strings.Contains(graph, tc.detail) || strings.Contains(graph, "\x1b") {
+			t.Fatalf("%v produced:\n%s", tc.args, out.String())
+		}
+	}
+}
+
+func TestTopologyGraphNarrowTerminal(t *testing.T) {
+	r := lipgloss.NewRenderer(io.Discard)
+	p := topologyPeer{"カメラ-long-device-id", []string{"BLE", "Ethernet", "Wi-Fi Aware"}}
+	graph := renderTopologyGraph(r, 40, "a-computer-with-a-long-hostname.local", []topologyPeer{p, p, p, p})
+	if !strings.Contains(graph, "1  Ethernet") || !strings.Contains(graph, "2  Wi-Fi Aware") ||
+		strings.Count(graph, "─ 1 ") != 4 || strings.Count(graph, "─ 2 ") != 4 {
+		t.Fatalf("narrow graph lost carrier labels:\n%s", graph)
+	}
+	for _, line := range strings.Split(graph, "\n") {
+		if lipgloss.Width(line) > 40 {
+			t.Errorf("line wraps at 40 columns: %q", line)
+		}
+	}
+}
