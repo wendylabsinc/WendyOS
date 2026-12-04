@@ -42,10 +42,8 @@ const NANLinkCost uint16 = 512
 // the shared localmesh Node. Recreate this provider when enrolled identity or
 // trust material changes. Run bounds recovery within each outage; a minute
 // with an authenticated neighbor rearms its private-interface retry. Radio-wide
-// management recovery is limited to one attempt per Run. An error after a
-// recovery attempt waits for cancellation
-// instead of letting a caller restart that budget. It drains owned NDPs before
-// removing the NDI; the caller may retry initial setup and radio failures.
+// management recovery is limited to one attempt per supplicant session.
+// It drains owned NDPs before removing the NDI.
 type Provider struct {
 	neighbors    *nanNeighborRefs
 	Credentials  *localmesh.Credentials
@@ -115,6 +113,13 @@ func (p Provider) Run(parent context.Context) error {
 	// still has no RX, an agent-owned nan0 gets one stop/start. The helper's
 	// stop preserves the supplicant and station Wi-Fi; P2P restoration is an
 	// explicit, separate operation. External nan0 is never restarted here.
+	// Pin the global socket across NDI and nan0 resets. Only replacement of
+	// the supplicant itself should give a parked provider a new recovery budget.
+	const globalControl = "/run/wpa_supplicant/global"
+	supplicant := pinControlSocket(globalControl)
+	if supplicant != nil {
+		defer supplicant.Close()
+	}
 	recovery := nanRecovery{ownsSession: ownsSession}
 	for {
 		err := p.runNDIEpoch(ctx, id, logger, &recovery)
@@ -131,17 +136,57 @@ func (p Provider) Run(parent context.Context) error {
 				if err = restartOwnedNAN(ctx, id, &schedule); err == nil {
 					continue
 				}
-				logger.Error("NAN interface recovery failed; preserving supplicant and Wi-Fi until carrier configuration changes", zap.Error(err))
+				logger.Warn("NAN interface recovery failed", zap.Error(err))
 			}
 		}
 		if recovery.attempted() && err != nil && ctx.Err() == nil {
-			// A failed recovery stays in place until the carrier config changes.
-			// The provider's deferred cleanup will stop only its own nan0.
-			logger.Error("NAN soft recovery failed; keeping supplicant and Wi-Fi up until carrier configuration changes", zap.Error(err))
-			<-ctx.Done()
-			return ctx.Err()
+			logger.Error("NAN recovery exhausted; waiting for supplicant replacement or carrier reconfiguration", zap.Error(err))
+			if err := waitForSupplicantReplacement(ctx, supplicant, globalControl, 2*time.Second); err != nil {
+				return err
+			}
+			return fmt.Errorf("supplicant replaced after NAN recovery: %w", err)
 		}
 		return err
+	}
+}
+
+// An O_PATH descriptor keeps the old inode from being reused after unlink.
+// It neither connects to the daemon nor changes its control socket permissions.
+func pinControlSocket(path string) *os.File {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil
+	}
+	f := os.NewFile(uintptr(fd), path)
+	if st, err := f.Stat(); err != nil || st.Mode()&os.ModeSocket == 0 {
+		f.Close()
+		return nil
+	}
+	return f
+}
+
+func waitForSupplicantReplacement(ctx context.Context, original *os.File, path string, interval time.Duration) error {
+	if original == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	previous, err := original.Stat()
+	if err != nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		current, err := os.Lstat(path)
+		if err == nil && current.Mode()&os.ModeSocket != 0 && !os.SameFile(previous, current) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 
