@@ -192,7 +192,11 @@ func hashicorpQueryInterface(ctx context.Context, iface *net.Interface, serviceT
 	if iface != nil {
 		ifName = iface.Name
 	}
-	logMDNSQueryErr(ifName, sweepQueryFn(queryCtx, iface, serviceType, entriesCh, hashicorpSweepTimeout))
+	if err := sweepQueryFn(queryCtx, iface, serviceType, entriesCh, hashicorpSweepTimeout); err != nil {
+		logMDNSQueryErr(ifName, err)
+	} else {
+		reportMDNSBrowseReady(queryCtx, iface)
+	}
 	close(entriesCh)
 
 	for _, entry := range <-collected {

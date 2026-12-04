@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,8 +84,12 @@ func lanSource(self meshid.Device, transport string) Source {
 		service = quicService
 	}
 	return func(ctx context.Context, emit func([]Candidate)) error {
+		defer ReportSourceReady(ctx, transport, false)
 		for ctx.Err() == nil {
 			query, cancel := context.WithTimeout(ctx, 3*time.Second)
+			signal := make(chan struct{})
+			started := signal
+			query = discovery.WithMDNSBrowseReady(query, sync.OnceFunc(func() { close(signal) }))
 			reports, err := browseMDNS(query, service)
 			if err != nil {
 				cancel()
@@ -95,6 +100,9 @@ func lanSource(self meshid.Device, transport string) Source {
 			collecting := true
 			for collecting {
 				select {
+				case <-started:
+					ReportSourceReady(ctx, transport, true)
+					started = nil
 				case <-query.Done():
 					collecting = false
 				case report, ok := <-reports:
@@ -116,6 +124,14 @@ func lanSource(self meshid.Device, transport string) Source {
 			cancel()
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if started != nil {
+				select {
+				case <-started:
+					ReportSourceReady(ctx, transport, true)
+				default:
+					ReportSourceReady(ctx, transport, false)
+				}
 			}
 			emit(candidates)
 			timer := time.NewTimer(10 * time.Second)

@@ -55,6 +55,8 @@ type Info struct {
 	Revision uint64 `json:"revision" cbor:"R"`
 }
 type Session struct {
+	carrierMu    sync.Mutex
+	readySources map[string]bool
 	agentMu      sync.Mutex
 	agentClients map[meshid.Device]*grpcclient.AgentConnection
 	certificate  config.CertificateInfo

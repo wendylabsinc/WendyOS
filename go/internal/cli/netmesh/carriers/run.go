@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -57,6 +58,17 @@ func Run(parent context.Context, cfg Config) error {
 		return err
 	}
 	ctx, cancel := context.WithCancel(parent)
+	if cfg.SourceReady != nil {
+		ctx = context.WithValue(ctx, sourceReadyKey{}, func(name string, up bool) {
+			transport := name
+			if name == "usb" {
+				transport = TCP
+			}
+			if slices.Contains(cfg.SupportedTransports, transport) {
+				cfg.SourceReady(name, up)
+			}
+		})
+	}
 	clockNow := cfg.now
 	if clockNow == nil {
 		clockNow = time.Now

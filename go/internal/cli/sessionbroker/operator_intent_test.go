@@ -163,11 +163,11 @@ func TestOperatorJoinTimeoutBeforeSocketIsActionable(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	_, err := EnableOperatorAutomatic(ctx, certificate)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "first authenticated router connection") || strings.Contains(err.Error(), ".sock") {
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "ready local carrier") || strings.Contains(err.Error(), ".sock") {
 		t.Fatalf("unexpected join timeout: %v", err)
 	}
 	retry, steps := OperatorRecovery(err)
-	if !retry || len(steps) == 0 || !strings.Contains(steps[0], "wendy net topology --local-cli") {
+	if !retry || len(steps) == 0 || !strings.Contains(steps[0], "enable Bluetooth") {
 		t.Fatalf("missing recovery after foreground timeout: %v", steps)
 	}
 }

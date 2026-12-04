@@ -17,6 +17,17 @@ import (
 // Readiness requires the authenticated link and a usable signed first-hop
 // route, so an immediately following management call does not race gossip.
 func (s *Session) WaitForPeer(ctx context.Context) error {
+	return s.waitUntil(ctx, s.hasPeerRoute)
+}
+
+// An explicit connect can enable an already-starting passive discovery.
+func (s *Session) WaitForStartup(ctx context.Context, carrierSuffices func() bool) error {
+	return s.waitUntil(ctx, func() bool {
+		return s.hasPeerRoute() || (len(s.ReadyCarriers()) > 0 && carrierSuffices())
+	})
+}
+
+func (s *Session) waitUntil(ctx context.Context, ready func() bool) error {
 	s.runMu.Lock()
 	started, done := s.started, s.runDone
 	s.runMu.Unlock()
@@ -29,19 +40,8 @@ func (s *Session) WaitForPeer(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if peer, ok := s.AdjacentPeer(); ok {
-			snapshot := s.Snapshot()
-			for _, manifest := range snapshot.Devices {
-				owner, err := manifest.Peer(peer.Tenant())
-				if err != nil || owner != peer || manifest.Withdraw || manifest.Expires <= time.Now().UnixMilli() || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] {
-					continue
-				}
-				for _, route := range snapshot.ForwardingRoutes {
-					if !route.Unreachable && !route.Local && route.Prefix == manifest.Route.Prefix && route.RouterID == manifest.Route.RouterID && route.Seqno == manifest.Route.Seqno {
-						return nil
-					}
-				}
-			}
+		if ready() {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
@@ -51,6 +51,24 @@ func (s *Session) WaitForPeer(ctx context.Context) error {
 		case <-tick.C:
 		}
 	}
+}
+
+func (s *Session) hasPeerRoute() bool {
+	if peer, ok := s.AdjacentPeer(); ok {
+		snapshot := s.Snapshot()
+		for _, manifest := range snapshot.Devices {
+			owner, err := manifest.Peer(peer.Tenant())
+			if err != nil || owner != peer || manifest.Withdraw || manifest.Expires <= time.Now().UnixMilli() || manifest.Route == nil || !snapshot.RouteAuthorizations[*manifest.Route] {
+				continue
+			}
+			for _, route := range snapshot.ForwardingRoutes {
+				if !route.Unreachable && !route.Local && route.Prefix == manifest.Route.Prefix && route.RouterID == manifest.Route.RouterID && route.Seqno == manifest.Route.Seqno {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // AgentConnection reuses the actual adjacent router's pinned operator TLS

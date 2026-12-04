@@ -47,6 +47,9 @@ func ExecutionErrorClass(err error) string {
 	}
 	// These errors are produced before an operation reaches a device. Retrying
 	// route preparation is safe even when its local join deadline elapsed.
+	if errors.Is(err, sessionbroker.ErrNoReadyCarrier) {
+		return "readiness_timeout"
+	}
 	if retryable, _ := sessionbroker.OperatorRecovery(err); retryable {
 		return "device_unreachable"
 	}

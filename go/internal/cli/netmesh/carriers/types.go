@@ -86,6 +86,16 @@ func (c Candidate) sameAdvertisement(d Candidate) bool {
 // must honor cancellation and bound the number of retained observations.
 type Source func(context.Context, func([]Candidate)) error
 
+type sourceReadyKey struct{}
+
+// ReportSourceReady records local setup by the source that owns this name.
+// A scan can start successfully before any device is advertising.
+func ReportSourceReady(ctx context.Context, name string, up bool) {
+	if report, ok := ctx.Value(sourceReadyKey{}).(func(string, bool)); ok {
+		report(name, up)
+	}
+}
+
 type Limits struct {
 	Candidates       int
 	Connections      int
@@ -112,6 +122,8 @@ type Config struct {
 	SupportedTransports []string
 	Limits              Limits
 	Status              func(error)
+	// SourceReady reports changes in local discovery readiness, independent of TLS peers.
+	SourceReady func(string, bool)
 	// now permits deterministic local scheduling tests; production uses time.Now.
 	now func() time.Time
 }

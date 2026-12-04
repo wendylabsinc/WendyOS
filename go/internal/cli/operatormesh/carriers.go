@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,8 +26,38 @@ type managedCarrier struct {
 	cost uint16
 }
 
+func (s *Session) setSourceReady(name string, up bool) {
+	s.carrierMu.Lock()
+	defer s.carrierMu.Unlock()
+	if up {
+		if s.readySources == nil {
+			s.readySources = make(map[string]bool)
+		}
+		s.readySources[name] = true
+	} else {
+		delete(s.readySources, name)
+	}
+}
+
+// ReadyCarriers lists initialized local discovery sources and working routed links.
+func (s *Session) ReadyCarriers() []string {
+	names := []string{}
+	s.carrierMu.Lock()
+	for name := range s.readySources {
+		names = append(names, name)
+	}
+	s.carrierMu.Unlock()
+	for _, link := range s.Snapshot().Links {
+		if link.ForwardingReady && !link.Retiring && link.Transport != "" {
+			names = append(names, link.Transport)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 func (s *Session) carrierConfig() carriers.Config {
-	return carriers.Config{Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
+	return carriers.Config{SourceReady: s.setSourceReady, Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
 }
 
 func (s *Session) runCarriers(ctx context.Context) error {

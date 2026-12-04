@@ -39,6 +39,7 @@ type operatorTarget struct {
 	used   time.Time
 }
 type operatorTargets struct {
+	readyCarriers   func() []string
 	localSnapshot   func() localmesh.NodeSnapshot
 	mu              sync.Mutex
 	pins            profilePins

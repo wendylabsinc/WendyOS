@@ -38,6 +38,18 @@ func (operatorJoinPending) Unwrap() error { return context.DeadlineExceeded }
 
 var errOperatorJoinPending = operatorJoinPending{}
 
+type operatorCarrierPending struct{}
+
+func (operatorCarrierPending) Error() string {
+	return "Wendy Net could not confirm a ready local carrier"
+}
+func (operatorCarrierPending) Unwrap() error { return context.DeadlineExceeded }
+
+// ErrNoReadyCarrier means local transport readiness could not be confirmed.
+var ErrNoReadyCarrier = operatorCarrierPending{}
+
+const carrierRecovery = "Connect this computer to a LAN, enable Bluetooth, or attach a USB network device, then run 'wendy net connect' again."
+
 // OperatorRecovery recognizes only explicit local-broker readiness errors.
 // Generic Unavailable and authentication/policy failures retain their own class.
 // Details survive the private gRPC proxy boundary without matching error text.
@@ -48,6 +60,8 @@ func OperatorRecovery(err error) (bool, []string) {
 	var startup *operatorStartupFailure
 	if errors.As(err, &startup) {
 		switch startup.failure.Kind {
+		case "no_local_carrier":
+			return true, []string{carrierRecovery}
 		case "timeout", "connection_closed":
 			return true, []string{"Check that nearby Wendy Net routers are reachable over LAN or Bluetooth and participating, then retry the connection."}
 		case "issuer_chain", "certificate":
@@ -57,6 +71,9 @@ func OperatorRecovery(err error) (bool, []string) {
 		default:
 			return false, []string{"Check that nearby routers have LAN or Bluetooth enabled and participate in the same Wendy Net organization, then retry automatic discovery."}
 		}
+	}
+	if errors.Is(err, ErrNoReadyCarrier) {
+		return true, []string{carrierRecovery}
 	}
 	if errors.Is(err, errOperatorJoinPending) {
 		return true, []string{

@@ -13,6 +13,7 @@ func mdnsStreamBackend(ctx context.Context, serviceType string, emit func(MDNSSe
 	if err := androidhost.Call("mdns.start", map[string]any{"type": serviceType}, &id); err != nil {
 		return err
 	}
+	reportMDNSBrowseReady(ctx, nil)
 	defer androidhost.Call("mdns.stop", map[string]any{"id": id}, nil)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()

@@ -1,8 +1,12 @@
 package operatormesh
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperator"
 )
@@ -70,5 +74,27 @@ func TestOperatorEndpointStateNormalRestartAndContexts(t *testing.T) {
 	}
 	if len(revisions) != callers {
 		t.Fatal("concurrent invocations repeated a revision")
+	}
+}
+
+func TestCarrierReadinessWithoutPeers(t *testing.T) {
+	session := &Session{started: true, runDone: make(chan struct{})}
+	session.setSourceReady("usb", false)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if err := session.WaitForStartup(ctx, func() bool { return true }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("no carrier: %v", err)
+	}
+	session.setSourceReady("tcp", true)
+	session.setSourceReady("ble", true)
+	if err := session.WaitForStartup(context.Background(), func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.ReadyCarriers(); !slices.Equal(got, []string{"ble", "tcp"}) {
+		t.Fatal(got)
+	}
+	session.setSourceReady("ble", false)
+	if got := session.ReadyCarriers(); !slices.Equal(got, []string{"tcp"}) {
+		t.Fatal(got)
 	}
 }

@@ -115,6 +115,8 @@ func operatorFailureKind(err error) string {
 	var invalid x509.CertificateInvalidError
 	var network net.Error
 	switch {
+	case errors.Is(err, ErrNoReadyCarrier):
+		return "no_local_carrier"
 	case errors.As(err, &issuer):
 		return "issuer_chain"
 	case errors.As(err, &pin):
@@ -132,6 +134,8 @@ func operatorFailureKind(err error) string {
 
 func (f operatorFailure) message() string {
 	switch f.Kind {
+	case "no_local_carrier":
+		return ErrNoReadyCarrier.Error()
 	case "issuer_chain":
 		return "the router certificate issuer chain could not be verified"
 	case "device_pin":
@@ -156,6 +160,9 @@ type operatorStartupFailure struct {
 }
 
 func (e *operatorStartupFailure) Error() string {
+	if e.failure.Kind == "no_local_carrier" {
+		return e.failure.message()
+	}
 	phase := "connection"
 	if e.failure.Transport != "" {
 		phase = e.failure.Transport

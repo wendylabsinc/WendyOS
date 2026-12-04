@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperator"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshview"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -30,12 +31,16 @@ func ReadOperatorTopology(ctx context.Context) (*pb.LocalMeshTopology, error) {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer client.Close()
+	return readOperatorTopology(ctx, client)
+}
+
+func readOperatorTopology(ctx context.Context, client *grpcclient.AgentConnection) (*pb.LocalMeshTopology, error) {
 	request, reply := rawMessage{}, rawMessage{}
-	if err = client.Conn.Invoke(ctx, operatorTopologyMethod, &request, &reply, grpc.ForceCodec(rawCodec{}), grpc.MaxCallRecvMsgSize(operatorTopologyBytes)); err != nil {
+	if err := client.Conn.Invoke(ctx, operatorTopologyMethod, &request, &reply, grpc.ForceCodec(rawCodec{}), grpc.MaxCallRecvMsgSize(operatorTopologyBytes)); err != nil {
 		return nil, err
 	}
 	view := new(pb.LocalMeshTopology)
-	if err = proto.Unmarshal(reply, view); err != nil {
+	if err := proto.Unmarshal(reply, view); err != nil {
 		return nil, err
 	}
 	operator, err := meshoperator.ParsePrincipal(view.SelfPrincipal)

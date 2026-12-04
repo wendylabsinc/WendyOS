@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,7 +16,7 @@ import (
 // Joining the local mesh is independent of selecting a destination device.
 func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 	var timeout time.Duration
-	cmd := &cobra.Command{Use: "connect", Short: "Join Wendy Net automatically and stay connected", Long: "Join Wendy Net from this computer using your selected sign-in profile. The CLI automatically finds and authenticates nearby routers over LAN and Bluetooth, can keep multiple connections, and stays connected between commands. Use wendy discover to choose a destination device. No router address or Bluetooth identifier is needed. Run wendy net disconnect to leave the mesh.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "connect", Short: "Start local Wendy Net carriers and keep discovering routers", Long: "Join Wendy Net from this computer using your selected sign-in profile. The CLI automatically finds and authenticates nearby routers over LAN and Bluetooth, can keep multiple connections, and stays connected between commands. Use wendy discover to choose a destination device. No router address or Bluetooth identifier is needed. Run wendy net disconnect to leave the mesh.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		wait := timeout
 		if !cmd.Flags().Changed("timeout") && !jsonOutput && isInteractiveTerminal() {
 			wait = 10 * time.Second
@@ -35,7 +36,7 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 			return fmt.Errorf("the selected sign-in profile has no certificate for joining Wendy Net; run 'wendy auth login' for your organization")
 		}
 		if !jsonOutput {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Connecting to a nearby Wendy Net router (waiting up to %s)…\n", wait)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Starting local Wendy Net carriers (waiting up to %s)…\n", wait)
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), wait)
 		defer cancel()
@@ -46,14 +47,15 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		defer client.Close()
 		if jsonOutput {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-				Selector  string `json:"selector"`
-				Transport string `json:"transport"`
-			}{client.Host, "operator-attachment"})
+				Selector  string   `json:"selector"`
+				Transport string   `json:"transport"`
+				Carriers  []string `json:"carriers"`
+			}{client.Host, "operator-attachment", client.OperatorCarriers})
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Wendy Net is connected. Use wendy discover to select a reachable device.\n")
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Wendy Net is enabled with %s.\n", strings.ToUpper(strings.Join(client.OperatorCarriers, ", ")))
 		return err
 	}}
-	cmd.Flags().DurationVar(&timeout, "timeout", operatormesh.JoinSetupTimeout, "Maximum time to wait for a connection (10s in an interactive terminal, 1m otherwise)")
+	cmd.Flags().DurationVar(&timeout, "timeout", operatormesh.JoinSetupTimeout, "Maximum time to wait for a local carrier (10s in an interactive terminal, 1m otherwise)")
 	return cmd
 }
 

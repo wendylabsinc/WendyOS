@@ -181,6 +181,9 @@ func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe Ope
 		return errOperatorDisconnected
 	}
 	if err == nil && sameOperatorRecipe(existing, recipe) {
+		if !explicit && existing.Enabled {
+			return nil
+		}
 		// Enabling retained routing intent changes no identity or carrier.
 		// Publish it atomically without draining existing transit streams.
 		data, e := json.Marshal(recipe)
@@ -443,7 +446,7 @@ func connectOrStartOperator(ctx context.Context, spec Spec, certificate *config.
 			}
 			cause := errors.Join(wait.Err(), last)
 			if errors.Is(last, os.ErrNotExist) {
-				// The broker publishes its socket only after authenticating a peer.
+				// The broker publishes its socket after local startup completes.
 				// A missing socket during startup is an expected readiness probe.
 				cause = errOperatorJoinPending
 			}
@@ -621,6 +624,7 @@ func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.Ce
 	client.RegistryDialer = func(ctx context.Context, port int) (net.Conn, error) {
 		return openOperatorTCP(ctx, client.Conn, host, port, nil)
 	}
+	client.OperatorCarriers = observation.Carriers
 	client.OperatorMeshTarget, _, _ = ParseMeshSelector(host)
 	client.AppDialer = func(ctx context.Context, port uint16) (net.Conn, error) {
 		return meshappstream.Dial(ctx, client.Conn, port)
@@ -665,6 +669,13 @@ func runOperator(ctx context.Context, dir string, spec Spec, idleTTL time.Durati
 	defer func() { cancel(); <-finished }()
 	remotes := newOperatorTargets(initial.session, nil, selected, directory, spec)
 	remotes.currentAdjacent = attachment.adjacent
+	remotes.readyCarriers = func() []string {
+		current, err := attachment.snapshot()
+		if err != nil {
+			return []string{}
+		}
+		return current.session.ReadyCarriers()
+	}
 	remotes.localSnapshot = func() localmesh.NodeSnapshot {
 		current, err := attachment.snapshot()
 		if err != nil {

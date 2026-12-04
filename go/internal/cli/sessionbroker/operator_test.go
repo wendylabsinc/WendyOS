@@ -113,6 +113,10 @@ func TestOperatorBrokerLegacyPinnedPassiveDiscoveryKeepsEnabled(t *testing.T) {
 func TestOperatorBrokerEnableAutomaticKeepsExistingOwner(t *testing.T) {
 	operatorBrokerNormal(t, "P256-enable", false)
 }
+func TestOperatorCarrierStartsBeforeDevicePowersOn(t *testing.T) {
+	operatorBrokerNormal(t, "P256-late-peer", false)
+}
+
 func TestOperatorBrokerNormalAutomaticLANAttachment(t *testing.T) {
 	operatorBrokerNormal(t, "P256-auto", false)
 }
@@ -509,6 +513,74 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 			}
 		}
 		return ctx.Err()
+	}
+
+	if algorithm == "P256-late-peer" {
+		poweredOn := make(chan struct{})
+		scanning := make(chan struct{})
+		discoverDevice := fixtureSource
+		fixtureSource = func(ctx context.Context, emit func([]carriers.Candidate)) error {
+			carriers.ReportSourceReady(ctx, carriers.TCP, true)
+			defer carriers.ReportSourceReady(ctx, carriers.TCP, false)
+			close(scanning)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-poweredOn:
+				return discoverDevice(ctx, emit)
+			}
+		}
+		// A passive discover may already hold the startup and discovery locks.
+		// Explicit connect must be able to enable that same scanning owner.
+		passive := make(chan error, 1)
+		go func() {
+			client, err := PrepareOperatorAutomatic(ctx, certificate)
+			if client != nil {
+				client.Close()
+			}
+			passive <- err
+		}()
+		select {
+		case <-scanning:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		client, err := EnableOperatorAutomatic(ctx, certificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+		if len(client.OperatorCarriers) != 1 || client.OperatorCarriers[0] != carriers.TCP || admitted.Load() != 0 {
+			t.Fatalf("carrier-only startup: %v, admissions %d", client.OperatorCarriers, admitted.Load())
+		}
+		select {
+		case err := <-passive:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		close(poweredOn)
+		spareWait(t, ctx, "same broker attaches when the device powers on", func() bool {
+			view, err := ReadOperatorTopology(ctx)
+			if err != nil {
+				return false
+			}
+			for _, link := range view.Peers {
+				if link.DeviceId == router.UUID().String() {
+					return true
+				}
+			}
+			return false
+		})
+		if starts.Load() != 1 {
+			t.Fatalf("started %d brokers", starts.Load())
+		}
+		if err := DisconnectOperator(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 
 	if spare != nil {
