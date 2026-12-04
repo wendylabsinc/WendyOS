@@ -839,6 +839,11 @@ throws after cleanup. Under the stock suite watchdog, each supervisor also
 registers before spawning so it can drain its group on the outer suite deadline.
 SSH and Windows sessions are rejected before launch.
 
+For live local children, `signal(_:deadline:)` targets the leader only.
+`interruptGroup(deadline:)` sends SIGINT to the original owned group while its
+leader remains unreaped. Neither operation establishes a natural foreground exit;
+group interruption also leaves the leader-only interrupt observation indeterminate.
+
 For CLI validation that must avoid network contact, local macOS and Linux
 sessions can use `runObservingConnections(executable:arguments:savedDefault:)`.
 It replaces the `127.0.0.1:1` argument sentinel with an owned loopback listener,
