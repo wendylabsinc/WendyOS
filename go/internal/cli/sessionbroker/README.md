@@ -18,7 +18,8 @@ profile, marked disconnected until an explicit `wendy net connect`.
 Ordinary mesh selections and Nearby discovery do not undo an explicit disconnect.
 Connect enables automatic discovery; saved first-hop choices are ignored.
 After a CLI update, the first command that uses a running broker replaces it.
-Observational reads leave stopped contexts stopped.
+Observational reads leave stopped contexts stopped. Credential replacement
+drains the old owner before rejoin.
 
 Private startup and principal-scoped lifetime locks serialize concurrent callers.
 macOS and Linux use private Unix sockets; Windows uses per-user named pipes,

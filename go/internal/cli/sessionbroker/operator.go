@@ -175,13 +175,16 @@ func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe Ope
 		return err
 	}
 	defer func() { releaseLock(intent); _ = intent.Close() }()
-	existing, err := readOperatorRecipe(path)
+	existing, migrated, err := readOperatorRecipeRecord(path)
 	if err == nil && existing.Disconnected && !explicit {
 		return errOperatorDisconnected
 	}
 	if err == nil && sameOperatorRecipe(existing, recipe) {
 		if !explicit && existing.Enabled {
-			return nil
+			if !migrated {
+				return nil
+			}
+			recipe.Enabled = true
 		}
 		// Enabling retained routing intent changes no identity or carrier.
 		// Publish it atomically without draining existing transit streams.
