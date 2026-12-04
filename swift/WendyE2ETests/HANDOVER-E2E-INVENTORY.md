@@ -183,7 +183,7 @@ Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC). Preserve this dated 
 
 ## Published continuation — December 4
 
-The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The current app head includes Docker, Compose, finite start and watch; the device head merges that app head and adds the qualified lifecycle guards. These layers are not yet propagated into the recorded media top `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e`, which includes the earlier device refresh `40a0d81db1f883311ce05f8acc128e372c0ed3f5`. The live PRs carry subsequent slices.
+The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The current app head includes Docker, Compose, finite start and watch; the device head merges that app head and adds the qualified lifecycle guards. The media top `482e701374fd112fde6f584f19ae3e450231bc78` includes final device head `cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698` through ordinary ancestry and adds the qualified recording store. The live PRs carry subsequent slices.
 
 | PR | Verified published head |
 |---|---|
@@ -191,7 +191,7 @@ The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, 
 | [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) | `fc1e1f2d234edd2fdd5a1e8014bb3d06fbc8dccf` |
 | [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `043d52d76e6e50e487a083503a56b380607bdb1c` |
 | [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698` |
-| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e` |
+| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `482e701374fd112fde6f584f19ae3e450231bc78` |
 
 This table records publication, not a new whole-suite or coverage result. The accepted integrated source above remains the functional qualification snapshot.
 
@@ -266,7 +266,7 @@ At the finite-start checkpoint, the E2E file union had 25 original Python paths 
 
 The Ubuntu selection passed five tests with no skips or failures; the actual watch scenario took 14.230 seconds. Editing web replaced its PID, HTTP instance and version, while the sibling PID/birth/UUID stayed stable; both services kept serving after SIGINT. The original Python driver stayed present through that live pass. The published successor differs from the qualified source only by these two deletions (345 lines), with no other callers; exact-head macOS controls passed 8/8. Earlier offline review was separate from live qualification and must not be relabeled as an additional live pass.
 
-The qualified E2E retirement ledger now contains 27 original Python paths retired and one new retained cleanup-control file: net 26 fewer files. Auth's four remain separate, for a combined net reduction of 30; Apps' inline replacements retire no standalone files. No callers of the two retired watch files remain, but the distinct service-recovery, process/resource and device/Cloud observers in the inventory are still required.
+At the watch checkpoint, the qualified E2E retirement ledger contained 27 original Python paths retired and one new retained cleanup-control file: net 26 fewer files. Auth's four were separate, for a combined net reduction of 30 at that checkpoint; Apps' inline replacements retire no standalone files. No callers of the two retired watch files remain, but the distinct service-recovery, process/resource and device/Cloud observers in the inventory are still required.
 
 ### Agent lifecycle guards and publication refresh
 
@@ -278,23 +278,35 @@ The published device head is now `cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698`, mer
 
 `agent-lifecycle/check.py` remains for direct owner pre/post checks, serving PID/executable/environment and binary hash, gRPC status/version, app-task evidence and pidfd-bound signaling. Signed Dev enrollment still requires a separately authorized fixture: private enrollment store continuity, issued identity, tenant/operator binding, roster refusal, signed retirement and retained state on uncertain retirement are still required. This slice changes no standalone-file retirement totals.
 
-### Media and Local Chat refresh
+### Earlier media and Local Chat checkpoint
 
-[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e` over the device head recorded above. All six scheduled checks passed and five conditional checks skipped; the hosted Linux job passed 67/67 and the focused macOS run passed 83/83. Local Chat now consumes the shared terminal screen with its own phase matcher. All 12 captured frames matched an independent renderer; this replay is not a new live model run.
+[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e` over the earlier device refresh `40a0d81db1f883311ce05f8acc128e372c0ed3f5`. All six scheduled checks passed and five conditional checks skipped; the hosted Linux job passed 67/67 and the focused macOS run passed 83/83. Local Chat now consumes the shared terminal screen with its own phase matcher. All 12 captured frames matched an independent renderer; this replay is not a new live model run.
 
 This update retires no additional Python files. The four terminal driver/control retirements belong to the parent layers and must not be credited again to media. Earlier actual camera, inference and recording-cancellation cases passed. Earlier Local Chat results remain three passes and three failures: cancellation failed coverage finalization after its public assertions and earned zero credit. No new Go coverage measurement is claimed.
 
-The qualified Agent lifecycle handoff is recorded above. Recording/ROS/camera host observers still require consumer integration and their own real fixture qualification; it does not qualify those media cases by itself. The existing per-file map above remains the path inventory; the current dependencies and retained oracles are:
+### Application recording store
 
-| Slice | Swift fixture capability still needed | Keep as workload / independent observation |
+[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `482e701374fd112fde6f584f19ae3e450231bc78`, including final device head `cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698` through ordinary ancestry. It retires `.github/ci-tests/application-recording/store.py` (119 Python lines) and replaces its Python command dispatcher in `ApplicationRecordingFixture` with [ApplicationRecordingStore](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/swift/WendyE2ETests/Tests/WendyE2ETests/ApplicationRecordingStore.swift) and [ApplicationRecordingArchive](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/swift/WendyE2ETests/Tests/WendyE2ETests/ApplicationRecordingArchive.swift). The dispatcher is not a second standalone file retirement.
+
+On that exact Ubuntu head, both real workflows passed: export/reclaim in 3.152 seconds and campaign pretrigger/drain in 47.184 seconds, plus three archive controls, with zero skips or failures. Four real stream exports and the episode reopened against original producer receipts using the independent verifier. Private journal/socket checks and inspector postflight passed; complete/partial archival and drained-versus-retained journal requirements remain distinct. The macOS package discovered 1,304 declarations and passed all 90 selected checks.
+
+The first build failed Linux imports before the public workflows ran. The second native suite passed but its outer inspector cleanup failed; both attempts remain preserved and neither qualifies final cleanup. The successful third attempt includes actual workflow, archival and postflight evidence. This slice adds no new Go coverage score.
+
+Both Go files remain: the [genuine device producer](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/producer/main.go) and [independent WDR verifier](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/verify/main.go). Retain their separate workload and WDR/protobuf/CRC32C/receipt-oracle roles. Source-builder and managed-runtime verifier dependencies also remain. ROS/camera host observers still need their own native fixtures and real qualification.
+
+The recording slice adds one original Python path to the ledger: 28 original E2E paths retired and one retained cleanup-control file introduced, net 27 fewer E2E Python files. Auth's four remain separate, for a combined net reduction of 31; Apps' inline replacements retire no standalone files. No parent-layer retirements are credited again to the recording slice.
+
+The full dated per-file map above remains the inventory. Current media host status and retained oracles are:
+
+| Slice | Host capability / current status | Keep as workload / independent observation |
 |---|---|---|
-| Application recording | Extend `ApplicationRecordingFixture` with native store checks, link-safe complete/partial archival and journal retirement only after verified archival. Reuse earlier private Agent/Docker identity and cleanup. Qualify both public export-stream and campaign-trigger cases; drained versus retained journal states differ. | Separate Go producer and Go WDR/protobuf/CRC32C verifier, original receipts and exported bytes. |
+| Application recording | Qualified native store/archive and both public workflows at the recording head above. Preserve ownership checks, complete/partial archival, drained-versus-retained states and retirement only after verified archival; source-builder and managed-runtime verifier remain dependencies. | Separate Go producer and Go WDR/protobuf/CRC32C verifier, original receipts and exported bytes. |
 | ROS graph/perception | Native host phases for `E2EROS2Fixture.py` and `ROS2Perception/journey.py`, containerd task identity/cleanup and admitted Linux loopback-node ownership. Qualify graph, cancellation, reopen and bag behavior on a reserved bus and pinned image. | Humble image, `image_source.py`, independent `peer.py`, bag storage and `read_bag.py` reader; valid finalized bag and failing CLI exit remain separate outcomes. |
 | V4L2, IP camera, audio | Native host session/identity/release logic for `observe-capture.py`, `ip_camera.py` and `alsa_capture.py`, with real module/codec, isolated camera-network or owned audio-loopback fixtures. Existing Swift episode/inference tests remain. | External V4L2 input/probes, `pixels.py` byte oracle, actual raw/encoded streams, independent codec/PCM checks and camera peer. |
 | Camera DHCP | Native journey/topology after namespace/interface ownership is settled, with a real client exchange, competing-server and lease-withdrawal qualification. | `wire.py` packet oracle, real DHCP client and `bound.py` callback, pcap, kernel addresses and Agent reservation. |
 | Telemetry | Native orchestration and correlation observations after earlier containerd/HTTP helper handoffs; qualify both filtered streams and cleanup. | SDK workload and independent transcript assertions. |
 
-Offline controls compare existing tracked observers, not a completed Swift port or a new live journey. Any item without its parent interface, real fixture or actual outcome remains open at the cutoff.
+For the remaining observers, offline controls compare existing tracked behavior; they do not qualify a Swift port or a new live journey. Any item without its parent interface, real fixture or actual outcome remains open at the cutoff.
 
 ## Device/Cloud files remaining at the published refresh
 
