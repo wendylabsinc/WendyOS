@@ -56,26 +56,22 @@ struct DeviceCacheCommand: AsyncParsableCommand {
             let personal = home.appendingPathComponent(".wendy")
             let config = personal.appendingPathComponent("config.json")
             let inventory = personal.appendingPathComponent("devices.json")
-            guard !Self.sameFile(source, config),
+            guard !CLIFixtureFile.sameFile(source, config),
                 ![config, inventory, source].contains(where: {
-                    Self.sameFile(seed, $0) || Self.sameFile(snapshot, $0)
+                    CLIFixtureFile.sameFile(seed, $0) || CLIFixtureFile.sameFile(snapshot, $0)
                 }),
-                !Self.sameFile(seed, snapshot)
+                !CLIFixtureFile.sameFile(seed, snapshot)
             else {
                 throw ValidationError(
                     "Use separate dedicated auth, fixture and snapshot files on the CLI machine."
                 )
             }
-            // Stage the validated object from this single read, never reopen the auth path.
-            let profile = try Self.object(Data(contentsOf: source))
-            let accounts = profile.filter { $0.key.lowercased() == "auth" }
-            guard !Self.containsPersistentCredential(profile), accounts.count <= 1,
-                accounts.values.allSatisfy({ ($0 as? [Any]).map { $0.count <= 1 } == true })
-            else {
-                throw ValidationError(
-                    "Supply a dedicated single-account fixture without refresh or registry credentials."
-                )
-            }
+            let auth = try LimitedAuthFixture(
+                source: source,
+                personalConfig: config,
+                requireCLIEncoding: true
+            )
+            let profile = auth.document
             guard profile.keys.filter({ $0.lowercased() == "devicepins" }) == ["devicePins"],
                 let pins = profile["devicePins"] as? [String: [String: Any]], let pin = pins[host],
                 pin.keys.filter({ $0.lowercased() == "principal" }) == ["principal"],
@@ -87,7 +83,7 @@ struct DeviceCacheCommand: AsyncParsableCommand {
             }
             var initial: Data?
             if files.fileExists(atPath: seed.path) {
-                let prepared = try Self.object(Data(contentsOf: seed))
+                let prepared = try CLIFixtureFile.object(Data(contentsOf: seed))
                 guard prepared["e2eTarget"] as? String == target,
                     (prepared["devices"] as? [Any])?.count == 1
                 else {
@@ -116,12 +112,12 @@ struct DeviceCacheCommand: AsyncParsableCommand {
                     withIntermediateDirectories: false,
                     attributes: [.posixPermissions: 0o700]
                 )
-                try Self.publish(
-                    try JSONSerialization.data(withJSONObject: profile),
-                    to: directory.appendingPathComponent("config.json")
-                )
+                try auth.copy(to: directory.appendingPathComponent("config.json"))
                 if let initial {
-                    try Self.publish(initial, to: directory.appendingPathComponent("devices.json"))
+                    try CLIFixtureFile.publish(
+                        initial,
+                        to: directory.appendingPathComponent("devices.json")
+                    )
                 }
                 let session = try await WendyE2ESession.begin(
                     for: .current,
@@ -144,10 +140,12 @@ struct DeviceCacheCommand: AsyncParsableCommand {
                         "The CLI refused device cache preflight (\(result.status))."
                     )
                 }
-                _ = try Self.object(Data(result.stdout.utf8))
+                _ = try CLIFixtureFile.object(Data(result.stdout.utf8))
                 info = result.stdout
                 refreshed = try Self.cache(
-                    Self.object(Data(contentsOf: directory.appendingPathComponent("devices.json"))),
+                    CLIFixtureFile.object(
+                        Data(contentsOf: directory.appendingPathComponent("devices.json"))
+                    ),
                     host: host
                 )
             } catch {
@@ -155,11 +153,14 @@ struct DeviceCacheCommand: AsyncParsableCommand {
                 throw error
             }
             try files.removeItem(at: temp)
-            try Self.publish(try JSONSerialization.data(withJSONObject: refreshed), to: snapshot)
+            try CLIFixtureFile.publish(
+                try JSONSerialization.data(withJSONObject: refreshed),
+                to: snapshot
+            )
             if initial == nil {
                 var prepared = refreshed
                 prepared["e2eTarget"] = target
-                try Self.publish(
+                try CLIFixtureFile.publish(
                     try JSONSerialization.data(withJSONObject: prepared),
                     to: seed,
                     exclusive: true
@@ -176,31 +177,6 @@ struct DeviceCacheCommand: AsyncParsableCommand {
     }
 
     #if os(macOS) || os(Linux)
-        // Match the dedicated read-only fixture contract, including nested credential fields.
-        private static func containsPersistentCredential(_ value: Any) -> Bool {
-            if let object = value as? [String: Any] {
-                return object.contains { key, child in
-                    ["refreshtoken", "registryprivatekey", "registrykeyid"].contains(
-                        key.lowercased()
-                    )
-                        || containsPersistentCredential(child)
-                }
-            }
-            return (value as? [Any])?.contains(where: containsPersistentCredential) ?? false
-        }
-
-        private static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {
-            if lhs.standardizedFileURL.resolvingSymlinksInPath().path
-                == rhs.standardizedFileURL.resolvingSymlinksInPath().path
-            {
-                return true
-            }
-            var a = stat()
-            var b = stat()
-            return stat(lhs.path, &a) == 0 && stat(rhs.path, &b) == 0 && a.st_dev == b.st_dev
-                && a.st_ino == b.st_ino
-        }
-
         private static func normalized(_ value: String) -> String {
             var host = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if host.hasSuffix(".") { host.removeLast() }
@@ -246,42 +222,6 @@ struct DeviceCacheCommand: AsyncParsableCommand {
             return key
         }
 
-        private static func object(_ bytes: Data) throws -> [String: Any] {
-            let invalid = ValidationError("Expected a UTF-8 JSON object in device cache preflight.")
-            guard String(validating: bytes, as: UTF8.self) != nil, !bytes.contains(0),
-                !bytes.starts(with: [0xef, 0xbb, 0xbf])
-            else { throw invalid }
-            // Foundation accepts trailing commas. The CLI writes strict JSON.
-            var quoted = false
-            var escaped = false
-            var previous: UInt8?
-            for byte in bytes {
-                if quoted {
-                    if escaped {
-                        escaped = false
-                    } else if byte == UInt8(ascii: "\\") {
-                        escaped = true
-                    } else if byte == UInt8(ascii: "\"") {
-                        quoted = false
-                    }
-                } else {
-                    switch byte {
-                    case 0x09, 0x0A, 0x0D, 0x20: continue
-                    case UInt8(ascii: "\""): quoted = true
-                    case UInt8(ascii: "]"), UInt8(ascii: "}"):
-                        if previous == UInt8(ascii: ",") { throw invalid }
-                    default: break
-                    }
-                    previous = byte
-                }
-            }
-            guard let object = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
-            else {
-                throw ValidationError("Expected a JSON object in device cache preflight.")
-            }
-            return object
-        }
-
         private static func integer(_ value: Any?) -> Int? {
             guard let number = value as? NSNumber,
                 CFGetTypeID(number) != CFBooleanGetTypeID(),
@@ -323,37 +263,5 @@ struct DeviceCacheCommand: AsyncParsableCommand {
             return ["version": 1, "devices": [route]]
         }
 
-        /// The same-directory inode is complete and private before it acquires a visible name.
-        private static func publish(
-            _ bytes: Data,
-            to destination: URL,
-            exclusive: Bool = false
-        ) throws {
-            let parent = destination.deletingLastPathComponent()
-            if !FileManager.default.fileExists(atPath: parent.path) {
-                try FileManager.default.createDirectory(
-                    at: parent,
-                    withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o700]
-                )
-            }
-            var template = Array(
-                parent.appendingPathComponent(".wendy-cache-XXXXXX").path.utf8CString
-            )
-            let fd = mkstemp(&template)
-            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            let temp = template.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-            defer { _ = unlink(temp) }
-            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try handle.write(contentsOf: bytes)
-            try handle.close()
-            let status = exclusive ? link(temp, destination.path) : rename(temp, destination.path)
-            if status != 0 {
-                if exclusive && errno == EEXIST {
-                    throw ValidationError("Fixture appeared during preparation; retry the run.")
-                }
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
-        }
     #endif
 }
