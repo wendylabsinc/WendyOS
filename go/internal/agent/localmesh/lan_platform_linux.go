@@ -14,6 +14,14 @@ import (
 	"time"
 )
 
+func tcpLANCarrier(name string) string {
+	_, carrier, ok := classifyLANCarrier(name, "/sys/class/net", true, true, managedWiFi)
+	if !ok {
+		return "tcp"
+	}
+	return carrier
+}
+
 func scanLANInterfaces(ethernet, wifi bool) (lanScan, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -97,13 +105,18 @@ func classifyLANCarrier(name, sysfs string, ethernet, wifi bool, isManaged func(
 func managedWiFi(name string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "iw", "dev", name, "info").Output()
+	iw, err := exec.LookPath("iw")
+	if err != nil {
+		// User-session brokers may omit sbin from PATH.
+		iw = "/usr/sbin/iw"
+	}
+	out, err := exec.CommandContext(ctx, iw, "dev", name, "info").Output()
 	if err != nil {
 		return false
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.TrimSpace(line) == "type managed" {
-			link, err := exec.CommandContext(ctx, "iw", "dev", name, "link").Output()
+			link, err := exec.CommandContext(ctx, iw, "dev", name, "link").Output()
 			return err == nil && strings.Contains(string(link), "Connected to ")
 		}
 	}
