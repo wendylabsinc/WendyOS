@@ -141,7 +141,7 @@ extension AppsDeploymentFixture {
     }
 
     func catalog(_ cli: WendyE2ESession) async throws -> AppsCatalog {
-        try await observe(cli, "catalog", as: AppsCatalog.self)
+        try await observe(cli, AppsCatalog.operation, as: AppsCatalog.self)
     }
 
     func snapshot(_ cli: WendyE2ESession) async throws -> AppsDeploymentSnapshot {

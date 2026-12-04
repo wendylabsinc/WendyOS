@@ -139,6 +139,11 @@ passed, alongside 14 existing OCI/deadline checks; no authenticated GetArtifact
 call was run for this slice. Run with `--filter AppsArtifactTests`; normal Go,
 tar and system SHA-256 tools suffice, without Docker, Cloud or a device.
 
+`AppsCatalogTests` has five local public-principal interpretation controls.
+Run with `--filter AppsCatalogTests`; no Cloud account or device is needed.
+The operator spec retains its app-owner binding assertion; these controls and
+separate isolated adapter parity checks do not establish live authentication.
+
 `AppsSelectionStateTests` has eight local paging/projection controls. Run with
 `--filter AppsSelectionStateTests`; no Cloud account or device is needed.
 The real selector spec keeps its independent catalog assertion and requests
@@ -157,6 +162,7 @@ validate interpretation and command failures, not authenticated API behavior.
 | `go/cmd/e2e-apps-fixture/main.go` | Remaining: Swift public Cloud/registry reads, pagination and cleanup with normal native auth |
 | `main.go::artifact`, current proof derivation | Current Swift consumers request `artifact-raw`; `AppsArtifact.swift` decodes the original manifest bytes once, derives SHA-256 with Crypto, checks the registry claim and separately observed release digest, and retains exact bytes/image naming. `AppsArtifactTests.swift` uses real ARM64/tar/OCI inputs and independent system hashes. Legacy `artifact` and its `computedDigest` remain for historical readers; compatibility computation is not retired or accepted as current proof. Authenticated GetArtifact remains Go |
 | `main.go::material`, identifier normalization | Current `material` remains the single identifiers-only operation. `AppsKeyMaterial` derives sorted unique arrays in Swift with exact UTF-8 ordering; Go sorting/deduplication is removed. Only key identifiers cross the adapter boundary, never wrap/sealed-key contents. Five local normalization controls and isolated actual-adapter parity/privacy checks passed; authenticated GetMyWraps and its narrow privacy projection remain Go |
+| `main.go::catalog`, public self identity | Current `catalog` observations return only self-binding principal type/ID; `AppsCatalog.swift` derives the unique nonempty user using exact byte equality, ignoring any legacy `operatorId` claim. Five native controls and actual-adapter legacy/raw parity, missing-user, ambiguity and ordinary RPC-failure controls passed locally. Go’s unique-user projection is removed after checking that historical readers use their own preserved binaries; authenticated reads, paging and app-scoped bindings remain Go. No native authentication or Cloud acceptance result is claimed |
 | `go/cmd/e2e-apps-fixture/auxiliary.go` | Remaining: Swift disposable-asset fixture with exact ownership and absence checks |
 | `go/cmd/e2e-apps-fixture/approved_devices.go` | Remaining: Swift signed-identity fixture; preserve declared target pins |
 | `go/cmd/e2e-apps-fixture/fleet.go` | Remaining: `AppsFleetFixture.swift` public clients, atomic leases and exact restoration |

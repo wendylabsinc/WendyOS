@@ -376,22 +376,17 @@ func catalog(ctx context.Context, c grpc.ClientConnInterface, a *config.AuthConf
 	if err != nil {
 		return nil, err
 	}
-	users := map[string]bool{}
+	// Only public principal identifiers cross this boundary. Swift decides
+	// whether these rows identify one user; no role or permission payload
+	// is serialized as self-identity evidence.
+	principals := make([]map[string]string, 0)
 	for _, permission := range self.Permissions {
 		for _, binding := range permission.Bindings {
-			if binding.GetPrincipal().GetType() == pb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER && binding.GetPrincipal().GetId() != "" {
-				users[binding.Principal.Id] = true
-			}
+			principal := binding.GetPrincipal()
+			principals = append(principals, map[string]string{"type": principal.GetType().String(), "id": principal.GetId()})
 		}
 	}
-	if len(users) != 1 {
-		return nil, errors.New("self-permissions must identify one directly bound Cloud user")
-	}
-	var operatorID string
-	for id := range users {
-		operatorID = id
-	}
-	return map[string]any{"appCode": "OK", "app": wire(app), "operatorId": operatorID, "bindings": wires(bs), "releases": wires(rs), "deployments": wires(ds)}, nil
+	return map[string]any{"appCode": "OK", "app": wire(app), "selfPrincipals": principals, "bindings": wires(bs), "releases": wires(rs), "deployments": wires(ds)}, nil
 }
 func ownedDeployment(ctx context.Context, c grpc.ClientConnInterface, o options) (*pb.Deployment, error) {
 	if o.deployment != "" {
