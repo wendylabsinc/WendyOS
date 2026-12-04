@@ -924,6 +924,120 @@ struct AuthModesLocalRoleTests {
         #endif
     }
 
+    /// Passive saved inputs are installed only while this private Agent is
+    /// stopped. Recovery uses its own valid backup; Closed state is disposed.
+    @Test(.timeLimit(.minutes(3)))
+    func `A29 passive saved state retains protective Closed startup and recovers its own backup`()
+        async throws
+    {
+        #if os(Linux)
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let agent = try AuthModesOwnedAgent(cli: cli, artifacts: artifacts)
+                try await agent.withCleanup { agent in
+                    let owner = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "recovery-owner",
+                        address: agent.address
+                    )
+                    let operatorKey = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "recovery-operator",
+                        address: agent.address
+                    )
+                    try await agent.start()
+                    _ = try await owner.success(["device", "access", "close", "--yes"])
+                    try await agent.restartAfterMutation()
+                    _ = try await owner.success([
+                        "device", "keys", "add", operatorKey.publicExport.path,
+                        "--role", "operator", "--label", operatorKey.name,
+                    ])
+                    let state = agent.config.appendingPathComponent("trusted-keys.json")
+                    let before = try Data(contentsOf: state)
+                    let inventory = try await owner.success(["device", "keys", "list"])
+                    let backup = agent.root.appendingPathComponent("trusted-keys.backup.json")
+                    try before.write(to: backup, options: .withoutOverwriting)
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o600],
+                        ofItemAtPath: backup.path
+                    )
+                    try await agent.finish()
+                    var incompatible = try #require(
+                        AuthModesJSON.object(String(decoding: before, as: UTF8.self))
+                            as? [String: Any]
+                    )
+                    var keys = try #require(incompatible["keys"] as? [[String: Any]])
+                    try #require(keys.count == 2)
+                    // The second row is the operator added above; preserve every
+                    // other field from this fixture's actual valid saved state.
+                    try #require(keys[1]["role"] as? String == "operator")
+                    keys[1]["role"] = "retired-role"
+                    incompatible["keys"] = keys
+                    let incompatibleBytes = try JSONSerialization.data(withJSONObject: incompatible)
+                    let inputs: [(String, Data, Int, String)] = [
+                        (
+                            "truncated", Data(before.prefix(before.count / 2)), 0o600,
+                            "parsing trusted keys"
+                        ),
+                        ("group writable", before, 0o660, "writable by group or others"),
+                        ("incompatible saved role", incompatibleBytes, 0o600, "unknown role"),
+                    ]
+                    for (name, data, mode, diagnostic) in inputs {
+                        try data.write(to: state)
+                        try FileManager.default.setAttributes(
+                            [.posixPermissions: mode],
+                            ofItemAtPath: state.path
+                        )
+                        try await agent.start()
+                        let refused = try await owner.refused(
+                            ["device", "apps", "list"],
+                            diagnostic: "does not trust this computer's key"
+                        )
+                        let exit = try #require(refused.result.status.exitCode)
+                        try #require(exit != 0)
+                        try #require(refused.stdoutBytes.isEmpty)
+                        _ = try AuthModesJSON.object(refused.stderr)
+                        try await agent.requireUnusableStoreDiagnostic(diagnostic)
+                        let retained = try Data(contentsOf: state) == data
+                        try #require(retained)
+                        let actualMode =
+                            try FileManager.default.attributesOfItem(atPath: state.path)[
+                                .posixPermissions
+                            ] as? NSNumber
+                        try #require(actualMode?.intValue == mode)
+                        print(
+                            "A29 passive saved-state case: " + name
+                                + ", retained input and live protective Closed PID verified"
+                        )
+                        try await agent.finish()
+                    }
+                    try Data(contentsOf: backup).write(to: state)
+                    try FileManager.default.setAttributes(
+                        [.posixPermissions: 0o600],
+                        ofItemAtPath: state.path
+                    )
+                    try await agent.start()
+                    try await owner.access(shape: "closed", role: "owner", display: true)
+                    try await operatorKey.access(shape: "closed", role: "operator", display: true)
+                    let restored = try Data(contentsOf: state) == before
+                    try #require(restored)
+                    let recoveredInventory = try await owner.success(["device", "keys", "list"])
+                    let inventoryRestored = recoveredInventory.stdoutBytes == inventory.stdoutBytes
+                    try #require(inventoryRestored)
+                    print("A29 own valid backup restored identical owners and metadata")
+                }
+            }
+        #endif
+    }
+
     #if os(Linux)
         private func expectKeyInputRefusal(
             owner: AuthModesComputer,

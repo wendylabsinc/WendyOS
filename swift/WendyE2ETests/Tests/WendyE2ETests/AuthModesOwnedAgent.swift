@@ -336,6 +336,22 @@
             }
         }
 
+        /// Inspect startup diagnostics privately. Never persist raw Agent streams;
+        /// only the required protective-state observations reach the scenario.
+        func requireUnusableStoreDiagnostic(_ detail: String) async throws {
+            try await requireRunning()
+            let process = try #require(child)
+            let stderr = Data(try await process.stderrSnapshot())
+            try AuthModesDirectCLI.requirePublic(Data(), stderr)
+            let text = String(decoding: stderr, as: UTF8.self)
+            for fragment in [
+                "device access file is unusable", "Closed with no trusted key", detail,
+            ] {
+                let observed = text.range(of: fragment) != nil
+                try #require(observed, "Expected the protective Closed startup diagnostic")
+            }
+        }
+
         private func saveReceipts() throws {
             let name =
                 legacy
