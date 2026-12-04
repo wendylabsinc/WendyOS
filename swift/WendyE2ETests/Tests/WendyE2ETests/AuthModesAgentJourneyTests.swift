@@ -62,22 +62,276 @@ struct `'Auth Modes production Agent journey'` {
 
     @Test(
         .enabled(
-            if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE"] != nil
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_LAN_FIXTURE"] != nil
         )
     )
     func `A20 observes private LAN discovery local socket status and the real remote contact PID`()
         async throws
     {
-        try await runJourney(
-            arguments: ["--namespace-fixture"],
-            fixtureEnvironment: "WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE",
-            expected:
-                "Private LAN discovery, local socket operator status and authenticated viewer contact verified",
-            checksWarmDiscovery: true,
-            filePath: #filePath,
-            function: #function,
-            line: #line
-        )
+        #if os(Linux)
+            do {
+                try #require(WendyE2EEnvironment.isolation != .none)
+                let requested = ProcessInfo.processInfo.environment["WENDY_E2E_AGENT_BIN_DIR"]
+                let directory = try #require(requested)
+                let binary = URL(fileURLWithPath: directory + "/wendy-agent")
+                try #require(FileManager.default.isExecutableFile(atPath: binary.path))
+                let artifacts = URL(
+                    fileURLWithPath: try WendyE2ERecorder(
+                        filePath: #filePath,
+                        function: #function,
+                        line: #line
+                    ).testDirectoryPath
+                )
+                try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                    let fixture = try AuthModesLANFixture(artifacts: artifacts)
+                    var agent: AuthModesOwnedAgent?
+                    var failure: (any Error)?
+                    do {
+                        try await fixture.verifyClient(cli)
+                        let owned = try AuthModesOwnedAgent(
+                            cli: cli,
+                            artifacts: artifacts,
+                            binary: binary,
+                            lanScope: fixture.scope
+                        )
+                        agent = owned
+                        try await owned.withCleanup { agent in
+                            let owner = try await AuthModesComputer.create(
+                                cli: cli,
+                                root: agent.root,
+                                name: "lan-owner",
+                                address: agent.address,
+                                prefix: fixture.scope.clientPrefix
+                            )
+                            let viewer = try await AuthModesComputer.create(
+                                cli: cli,
+                                root: agent.root,
+                                name: "lan-viewer",
+                                address: agent.address,
+                                prefix: fixture.scope.clientPrefix
+                            )
+                            let local = try await AuthModesComputer.create(
+                                cli: cli,
+                                root: agent.root,
+                                name: "socket-operator",
+                                address: agent.address
+                            ).scoped(socketPath: "/var/lib/wendy/agent-control/agent.sock")
+                            try await agent.start()
+                            _ = try await agent.actualPID()
+                            _ = try await owner.success(["device", "access", "close", "--yes"])
+                            try await agent.restartAfterMutation()
+                            try await owner.access(shape: "closed", role: "owner", display: true)
+                            _ = try await owner.success([
+                                "device", "keys", "add", viewer.publicExport.path, "--role",
+                                "viewer", "--label", viewer.name,
+                            ])
+                            try await agent.finish()
+                            try await agent.start()
+                            let actualPID = try await agent.actualPID()
+                            try await local.access(shape: "closed", role: "operator", display: true)
+                            let socket = try FileManager.default.attributesOfItem(
+                                atPath: "/var/lib/wendy/agent-control/agent.sock"
+                            )
+                            try #require(socket[.type] as? FileAttributeType == .typeSocket)
+                            try #require(
+                                (socket[.posixPermissions] as? NSNumber)?.intValue == 0o660
+                            )
+                            try #require(try fixture.marker() != actualPID)
+                            try await viewer.access(shape: "closed", role: "viewer", display: true)
+                            let info = try await viewer.success(["device", "info"])
+                            struct Info: Decodable { let version: String }
+                            let version = try JSONDecoder().decode(
+                                Info.self,
+                                from: info.stdoutBytes
+                            ).version
+                            try #require(!version.isEmpty)
+                            let observedMarker = try fixture.marker()
+                            let marker = try #require(observedMarker)
+                            try #require(marker == actualPID)
+                            let replay = try await viewer.success(
+                                ["device", "logs", "--no-follow", "--tail", "100"],
+                                json: false,
+                                stderr: "Requesting up to 100 recent log batches from the device.\n"
+                            )
+                            let fresh = replay.stdout.split(whereSeparator: \.isNewline).contains {
+                                $0.contains(viewer.identity.fingerprint)
+                                    && $0.contains("key added as viewer")
+                            }
+                            try #require(fresh)
+                            let xml = try fixture.advertisement()
+                            let port = try #require(
+                                Int(agent.address.split(separator: ":").last ?? "")
+                            )
+                            try #require(
+                                xml.port == port && xml.txt["access"] == "closed"
+                                    && xml.txt["tls"] == "false"
+                            )
+                            let resolved = try await fixture.resolve(cli)
+                            try #require(
+                                resolved.port == xml.port
+                                    && resolved.host == fixture.scope.nativeInstance + ".local"
+                            )
+                            try #require(resolved.txt == xml.txt)
+                            var displayName =
+                                resolved.txt["displayname"]
+                                ?? String(resolved.host.dropLast(".local".count))
+                            if displayName.isEmpty { displayName = resolved.instance }
+                            struct Row: Decodable {
+                                let displayName, hostname, ipAddress: String
+                                let port: Int
+                                let access: String?
+                            }
+                            struct Discovery: Decodable { let lanDevices: [Row] }
+                            var observations = 0
+                            for attempt in 0..<3 {
+                                let output = try await viewer.run(
+                                    ["discover", "--type", "lan", "--timeout", "5s"],
+                                    device: false
+                                )
+                                try output.result.requireSuccess()
+                                try #require(output.stderr.isEmpty)
+                                _ = try AuthModesJSON.object(output.stdout)
+                                let rows = try JSONDecoder().decode(
+                                    Discovery.self,
+                                    from: output.stdoutBytes
+                                ).lanDevices
+                                observations += 1
+                                if rows.isEmpty && attempt < 2 { continue }
+                                try #require(rows.count == 1)
+                                let row = rows[0]
+                                try #require(
+                                    row.displayName == displayName && row.hostname == resolved.host
+                                        && row.ipAddress == resolved.address
+                                        && row.port == resolved.port && row.access == "closed"
+                                )
+                                break
+                            }
+                            let browser = try await AuthModesComputer.create(
+                                cli: cli,
+                                root: agent.root,
+                                name: "fresh-browser",
+                                address: agent.address,
+                                prefix: fixture.scope.clientPrefix
+                            )
+                            try #require(
+                                !FileManager.default.fileExists(
+                                    atPath: browser.directory.appendingPathComponent(
+                                        "known_devices.json"
+                                    ).path
+                                )
+                            )
+                            let cachePath = browser.directory.appendingPathComponent("devices.json")
+                            try #require(!FileManager.default.fileExists(atPath: cachePath.path))
+                            _ = try await owner.success([
+                                "device", "keys", "add", browser.publicExport.path, "--role",
+                                "viewer", "--label", browser.name,
+                            ])
+                            let cold = try await AuthModesTerminal.call(
+                                browser,
+                                arguments: ["discover", "--type", "lan", "--timeout", "5s"],
+                                prompt: "Scanning for WendyOS devices|Closed",
+                                answer: []
+                            )
+                            try #require(cold.exit.isSuccess)
+                            let coldDisplay = try AuthModesDiscovery.closedDisplay(
+                                cold.text,
+                                service: displayName,
+                                address: resolved.address
+                            )
+                            try #require(coldDisplay == .closed)
+                            try await browser.access(shape: "closed", role: "viewer")
+                            struct CacheEntry: Decodable {
+                                let hostname, ip, displayName: String
+                                let port: Int
+                            }
+                            struct Cache: Decodable {
+                                let version: Int
+                                let devices: [CacheEntry]
+                            }
+                            let cacheBytes = try Data(contentsOf: cachePath)
+                            _ = try AuthModesJSON.object(
+                                String(decoding: cacheBytes, as: UTF8.self)
+                            )
+                            let cache = try JSONDecoder().decode(Cache.self, from: cacheBytes)
+                            try #require(cache.version == 1 && cache.devices.count == 1)
+                            let cached = cache.devices[0]
+                            try #require(
+                                cached.hostname == resolved.host && cached.ip == resolved.address
+                                    && cached.displayName == displayName
+                                    && cached.port == resolved.port
+                            )
+                            let state = agent.config.appendingPathComponent("trusted-keys.json")
+                            let saved = try Data(contentsOf: state)
+                            let keys = try await owner.success(["device", "keys", "list"])
+                            let warm = try await AuthModesTerminal.call(
+                                browser,
+                                arguments: ["discover", "--type", "lan", "--timeout", "5s"],
+                                prompt: "Scanning for WendyOS devices|" + displayName,
+                                answer: []
+                            )
+                            try #require(warm.exit.isSuccess)
+                            try await browser.access(shape: "closed", role: "viewer")
+                            try await agent.requireRunning()
+                            let unchanged = try Data(contentsOf: state) == saved
+                            try #require(unchanged)
+                            let retained = try await owner.success(["device", "keys", "list"])
+                            let unchangedInventory = retained.stdoutBytes == keys.stdoutBytes
+                            try #require(unchangedInventory)
+                            let afterXML = try fixture.advertisement()
+                            try #require(afterXML == xml)
+                            try #require(try fixture.marker() == actualPID)
+                            let warmDisplay = try AuthModesDiscovery.closedDisplay(
+                                warm.text,
+                                service: displayName,
+                                address: resolved.address
+                            )
+                            try JSONSerialization.data(
+                                withJSONObject: [
+                                    "publication":
+                                        "ordinary native Avahi service in private rootfs",
+                                    "browserCache": [
+                                        "hostname": cached.hostname, "ip": cached.ip,
+                                        "displayName": cached.displayName, "port": cached.port,
+                                    ],
+                                    "observedInstance": resolved.instance,
+                                    "observedServer": resolved.host,
+                                    "observedAddress": resolved.address,
+                                    "observedInterface": resolved.interface,
+                                    "observedPort": resolved.port, "observedTXT": resolved.txt,
+                                    "publicDisplayName": displayName,
+                                    "agentAuthoredAccess": xml.txt["access"] ?? "",
+                                    "agentAuthoredTLS": xml.txt["tls"] ?? "",
+                                    "agentAuthoredPort": xml.port, "AgentPID": actualPID,
+                                    "markerPID": marker, "JSONAttempts": observations,
+                                    "coldClosed": coldDisplay == .closed,
+                                    "warmClosed": warmDisplay == .closed,
+                                    "browserFingerprint": browser.identity.fingerprint,
+                                ],
+                                options: [.sortedKeys]
+                            ).write(
+                                to: artifacts.appendingPathComponent("auth-modes-lan-result.json")
+                            )
+                            withKnownIssue(
+                                "[WDY-4450 — Repeated LAN discovery drops the Closed marker for a trusted device](https://linear.app/wendylabsinc/issue/WDY-4450/repeated-lan-discovery-drops-the-closed-marker-for-a-trusted-device)"
+                            ) {
+                                #expect(warmDisplay == .closed)
+                            }
+                        }
+                    } catch { failure = error }
+                    let pids = await agent?.observedPIDs() ?? []
+                    do { try fixture.cleanup(pids: pids) } catch {
+                        if failure == nil {
+                            failure = error
+                        } else {
+                            Issue.record(error, "LAN namespace cleanup also failed")
+                        }
+                    }
+                    if let failure { throw failure }
+                }
+            }
+        #else
+            try #require(Bool(false), "Private LAN discovery requires Linux")
+        #endif
     }
 
     @Test(
@@ -292,7 +546,6 @@ struct `'Auth Modes production Agent journey'` {
         arguments: [String],
         fixtureEnvironment: String? = nil,
         expected: String,
-        checksWarmDiscovery: Bool = false,
         filePath: String,
         function: String,
         line: Int
@@ -324,13 +577,7 @@ struct `'Auth Modes production Agent journey'` {
                 #expect(result.status.isSuccess)
                 #expect(result.stderr.isEmpty)
                 #expect(result.stdout.contains(expected))
-                if checksWarmDiscovery {
-                    try AuthModesKnownIssues.warmDiscovery(
-                        commandSucceeded: result.status.isSuccess,
-                        stdout: result.stdout,
-                        stderr: result.stderr
-                    )
-                }
+
             }
         }
     }

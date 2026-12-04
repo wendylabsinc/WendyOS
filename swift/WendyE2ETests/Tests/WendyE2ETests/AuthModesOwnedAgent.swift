@@ -18,6 +18,7 @@
         private let legacy: Bool
         private let containerdAddress: String?
         private let registryAddress: String?
+        private let lanScope: AuthModesLANFixture.Scope?
         private var child: WendyE2ELiveProcess?
         private var binaryHash = ""
         private var records: [Receipt] = []
@@ -55,7 +56,8 @@
             binary: URL? = nil,
             legacy: Bool = false,
             containerdAddress: String? = nil,
-            registryAddress: String? = nil
+            registryAddress: String? = nil,
+            lanScope: AuthModesLANFixture.Scope? = nil
         ) throws {
             guard geteuid() != 0, cli.machine.isLocal,
                 ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"]
@@ -66,6 +68,8 @@
             self.legacy = legacy
             self.containerdAddress = containerdAddress
             self.registryAddress = registryAddress
+            self.lanScope = lanScope
+            try lanScope?.requireAgent()
             try FileManager.default.createDirectory(
                 at: artifacts,
                 withIntermediateDirectories: true
@@ -84,7 +88,7 @@
                 "auth-modes-owned-agent-" + UUID().uuidString
             )
             self.config = root.appendingPathComponent("agent-config")
-            self.address = "127.0.0.1:\(try Self.portPair())"
+            self.address = "\(lanScope?.agentIP ?? "127.0.0.1"):\(try Self.portPair())"
             try FileManager.default.createDirectory(
                 at: root,
                 withIntermediateDirectories: false,
@@ -100,7 +104,9 @@
                         attributes: [.posixPermissions: 0o700]
                     )
                 }
-                try Data("local\n".utf8).write(to: config.appendingPathComponent("network-access"))
+                try Data((lanScope == nil ? "local\n" : "network\n").utf8).write(
+                    to: config.appendingPathComponent("network-access")
+                )
             } catch {
                 try FileManager.default.removeItem(at: root)
                 throw error
@@ -190,6 +196,10 @@
                     ?? root.appendingPathComponent("unused-containerd.sock").path,
                 "WENDY_REGISTRY_ADDR": registryAddress ?? "127.0.0.1:0",
             ]
+            if lanScope != nil {
+                environment["WENDY_LOCAL_SOCKET"] = "on"
+                environment["WENDY_AGENT_SUPERVISOR"] = "1"
+            }
             if let native { environment["GOCOVERDIR"] = native }
             let registered = try Self.nowNanoseconds()
             let process = try await cli.startProcess(
@@ -246,6 +256,31 @@
                 (try? Self.startTicks(record.pid)) == record.startTicks
             else { throw Failure.unexpectedExit }
         }
+
+        /// Direct exec in the inherited scope: verify the actual executable and
+        /// lifetime before using its PID for socket/remote-contact observations.
+        func actualPID() async throws -> Int32 {
+            try await requireRunning()
+            let pid = try #require(records.last?.pid)
+            let actual = try FileManager.default.destinationOfSymbolicLink(
+                atPath: "/proc/\(pid)/exe"
+            )
+            try #require(actual == binary.resolvingSymlinksInPath().path)
+            if let lanScope {
+                let net = try FileManager.default.destinationOfSymbolicLink(
+                    atPath: "/proc/\(pid)/ns/net"
+                )
+                let mount = try FileManager.default.destinationOfSymbolicLink(
+                    atPath: "/proc/\(pid)/ns/mnt"
+                )
+                try #require(
+                    net == lanScope.agentNetworkNamespace && mount == lanScope.agentMountNamespace
+                )
+            }
+            return pid
+        }
+
+        func observedPIDs() -> [Int32] { records.map(\.pid) }
 
         /// Independent backend proof before delivery: the exact IPv4 loopback
         /// registry listener belongs to this live, identity-qualified Agent PID.
@@ -384,8 +419,7 @@
 
         private static func ownsListener(pid: Int32, port: UInt16, ipv4: String? = nil) -> Bool {
             guard
-                let names = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd"),
-                let table = try? String(contentsOfFile: "/proc/\(pid)/net/tcp", encoding: .utf8)
+                let names = try? FileManager.default.contentsOfDirectory(atPath: "/proc/\(pid)/fd")
             else { return false }
             let sockets = Set(
                 names.compactMap {
@@ -394,16 +428,27 @@
                     )
                 }
             )
-            return table.split(separator: "\n").dropFirst().contains { line in
-                let fields = line.split(whereSeparator: \.isWhitespace)
-                guard fields.count > 9, fields[3] == "0A",
-                    let local = fields[1].split(separator: ":").last,
-                    UInt16(local, radix: 16) == port
+            // Network policy binds ::; local policy binds IPv4 loopback. An
+            // explicit IPv4 registry check must never accept an IPv6 listener.
+            let tables = ipv4 == nil ? ["tcp", "tcp6"] : ["tcp"]
+            return tables.contains { name in
+                guard
+                    let table = try? String(
+                        contentsOfFile: "/proc/\(pid)/net/" + name,
+                        encoding: .utf8
+                    )
                 else { return false }
-                if let ipv4, fields[1].split(separator: ":").first != Substring(ipv4) {
-                    return false
+                return table.split(separator: "\n").dropFirst().contains { line in
+                    let fields = line.split(whereSeparator: \.isWhitespace)
+                    guard fields.count > 9, fields[3] == "0A",
+                        let local = fields[1].split(separator: ":").last,
+                        UInt16(local, radix: 16) == port
+                    else { return false }
+                    if let ipv4, fields[1].split(separator: ":").first != Substring(ipv4) {
+                        return false
+                    }
+                    return sockets.contains("socket:[\(fields[9])]")
                 }
-                return sockets.contains("socket:[\(fields[9])]")
             }
         }
 

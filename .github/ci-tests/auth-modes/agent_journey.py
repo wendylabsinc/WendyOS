@@ -12,13 +12,7 @@ import json
 import os
 from pathlib import Path
 import pwd
-import pty
 import re
-import select
-import fcntl
-import struct
-import termios
-import selectors
 import shutil
 import signal
 import socket
@@ -368,158 +362,6 @@ def namespace_cleanup(fixture, pids):
     return namespace_files(fixture, cleanup)
 
 
-def warm_discovery_marker(table, service, address):
-    name = re.compile(r"(?<![\w.-])" + re.escape(service) + r"(?![\w.-])")
-    ip = re.compile(r"(?<![\d.])" + re.escape(address) + r"(?![\d.])")
-    rows = [line for line in table.splitlines() if name.search(line) and ip.search(line)]
-    require(len(rows) == 1, "warm discovery omitted or duplicated the exact target")
-    require(not re.search(r"warning|error|failed|timed out|panic:", table, re.IGNORECASE),
-            "warm discovery contains an unrelated diagnostic")
-    legends = [line.strip() for line in table.splitlines() if line.strip().startswith("● provisioned")]
-    if ("◐" in rows[0] and "○" not in rows[0] and "●" not in rows[0]
-            and legends == ["● provisioned  ○ unprovisioned  ◐ closed (trusted keys only)"]):
-        return "WARM_DISCOVERY_CLOSED_CONTRACT_PASSED"
-    require("○" in rows[0] and "◐" not in rows[0] and "●" not in rows[0]
-            and "◐ closed (trusted keys only)" not in table
-            and legends == ["● provisioned  ○ unprovisioned"],
-            "warm discovery failed differently from WDY-4450")
-    return "AUTH_MODES_WARM_DISCOVERY_LOST_CLOSED"
-
-
-def namespace_journey(root, agent, cli_binary, fixture):
-    observed = namespace_files(fixture, "import pathlib,json; paths=['/var/lib/wendy/agent-control/agent.sock','/var/lib/wendy/sensor-read/sensors.sock','/run/wendy-agent/remote-seen.lan'];print(json.dumps({p:pathlib.Path(p).exists() for p in paths}))")
-    require(not any(observed.values()), "private namespace already has a socket or remote marker")
-    owner = Computer(root, "lan-owner", cli_binary, agent.address, fixture["clientPrefix"])
-    viewer = Computer(root, "lan-viewer", cli_binary, agent.address, fixture["clientPrefix"])
-    local = Computer(root, "socket-operator", cli_binary, agent.address, fixture["agentPrefix"])
-    local.environment["WENDY_AGENT_SOCKET"] = "/var/lib/wendy/agent-control/agent.sock"
-    publisher = None
-    publisher_receipt = {"started": False, "reaped": False, "forcedCleanup": False}
-    try:
-        agent.start()
-        owner.call("device", "access", "close", "--yes")
-        agent.restart()
-        access(owner, "closed", "owner", display=True)
-        owner.call("device", "keys", "add", str(viewer.public), "--role", "viewer", "--label", viewer.name)
-        agent.reap()
-        agent.start()
-        # Only public GetAccess has been used since cold start. The UDS
-        # represents the documented local operator, and must not count as LAN.
-        access(local, "closed", "operator", display=True)
-        facts = namespace_files(fixture, "import os,json,pathlib,stat;p=pathlib.Path('/run/wendy-agent/remote-seen.lan');s=pathlib.Path('/var/lib/wendy/agent-control/agent.sock');print(json.dumps({'marker':p.read_text() if p.exists() else '', 'socket':stat.S_ISSOCK(s.stat().st_mode),'mode':oct(s.stat().st_mode&0o777)}))")
-        require(facts["socket"] and facts["mode"] == "0o660" and facts["marker"].strip() != str(agent.pid),
-                "local socket mode or non-LAN accounting differs")
-        access(viewer, "closed", "viewer", display=True)
-        viewer.call("device", "info")
-        marker = namespace_files(fixture, "import pathlib,json;print(json.dumps(pathlib.Path('/run/wendy-agent/remote-seen.lan').read_text()))")
-        require(marker.strip() == str(agent.pid), "remote contact marker is not this actual Agent PID")
-        logs = viewer.call("device", "logs", "--no-follow", "--tail", "100", as_json=False,
-                           expected_stderr="Requesting up to 100 recent log batches from the device.\n")
-        require(any(viewer.fingerprint in line and "key added as viewer" in line for line in logs.splitlines()),
-                "authenticated LAN viewer did not replay its fresh event")
-        xml = namespace_avahi(fixture)
-        require(xml["txt"].get("access") == "closed" and xml["txt"].get("tls") == "false"
-                and xml["port"] == int(agent.address.rsplit(":", 1)[1]),
-                "actual Agent-authored advertisement disagrees with its observed Closed listener")
-        service = "AuthModes-" + root.name.rsplit("-", 1)[-1]
-        publisher_source = """import json,os,signal,socket,sys,time
-from zeroconf import Zeroconf,ServiceInfo
-name,ip,port,txt=sys.argv[1:];properties=json.loads(txt);properties["displayname"]=name;z=Zeroconf(interfaces=[ip]);s=ServiceInfo('_wendyos._udp.local.',name+'._wendyos._udp.local.',addresses=[socket.inet_aton(ip)],port=int(port),properties=properties,server=name.lower()+'.local.')
-def stop(a,b):raise KeyboardInterrupt
-signal.signal(signal.SIGTERM,stop)
-try:
- z.register_service(s);print(json.dumps({'ready':True,'pid':os.getpid(),'group':os.getpgrp()}),flush=True)
- sys.stdin.readline()
-except KeyboardInterrupt:pass
-finally:z.unregister_service(s);z.close()
-"""
-        publisher = subprocess.Popen(fixture["agentPrefix"] + ["/usr/bin/env", "PYTHONPATH=" + fixture["publisherPythonPath"],
-            "/usr/bin/python3", "-u", "-c", publisher_source,
-            service, fixture["agentIP"], str(xml["port"]), json.dumps(xml["txt"])],
-            env={"PATH": os.environ["PATH"]},
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-        publisher_receipt.update(started=True, launcherPID=publisher.pid)
-        with selectors.DefaultSelector() as ready:
-            ready.register(publisher.stdout, selectors.EVENT_READ)
-            require(ready.select(8), "private mDNS publisher not ready")
-            announcement = json.loads(publisher.stdout.readline())
-            require(announcement.get("ready") is True and announcement.get("group") == publisher.pid,
-                    "private mDNS publisher did not register in its owned process group")
-            publisher_receipt["publisherPID"] = announcement["pid"]
-        # Discovery is read-only. Allow bounded multicast convergence, retrying
-        # only an empty target observation, never a command/setup failure.
-        for _ in range(3):
-            discovered = viewer.call("discover", "--type", "lan", "--timeout", "5s", device=False)
-            targets = [row for row in discovered["lanDevices"] if row["displayName"] == service]
-            if targets:
-                break
-        require(len(targets) == 1 and targets[0]["ipAddress"] == fixture["agentIP"]
-                and targets[0].get("access") == "closed", "JSON discovery omitted the selected Closed target")
-        # A separately fresh computer proves initial human discovery. Cached
-        # rediscovery is a distinct contract; do not infer it from this table.
-        browser = Computer(root, "lan-discovery", cli_binary, agent.address, fixture["clientPrefix"])
-        owner.call("device", "keys", "add", str(browser.public), "--role", "viewer", "--label", browser.name)
-        status, table = terminal_call(browser, ["discover", "--type", "lan", "--timeout", "5s"],
-                                      r"Scanning for WendyOS devices|Closed", b"", device=False)
-        require(status == 0 and any(service in row and fixture["agentIP"] in row and "◐" in row
-                                    for row in table.splitlines())
-                and "◐ closed (trusted keys only)" in table,
-                "public discovery omitted declared target, address or exact Closed glyph/legend")
-        access(browser, "closed", "viewer")
-        unchanged = (agent.config / "trusted-keys.json").read_bytes()
-        status, warm = terminal_call(browser, ["discover", "--type", "lan", "--timeout", "5s"],
-                                     r"Scanning for WendyOS devices|AuthModes", b"", device=False)
-        require(status == 0, "warm discovery command failed")
-        access(browser, "closed", "viewer")
-        require((agent.config / "trusted-keys.json").read_bytes() == unchanged
-                and namespace_avahi(fixture) == xml, "rediscovery changed the authoritative Closed state")
-        print(warm_discovery_marker(warm, service, fixture["agentIP"]), flush=True)
-        print(json.dumps({"declaredAdvertisement":service,"AgentPID":agent.pid,"markerPID":int(marker),
-                          "AgentAuthoredAccessTXT":xml["txt"]["access"],"AgentAuthoredPort":xml["port"],
-                          "publicationInstanceDeclared":True,"authenticatedViewer":viewer.fingerprint}), flush=True)
-        owner.call("device", "access", "open", "--yes")
-        agent.restart()
-        access(owner, "open", display=True)
-        print("Private LAN discovery, local socket operator status and authenticated viewer contact verified", flush=True)
-    finally:
-        try:
-            if publisher is not None:
-                try:
-                    stdout, stderr = publisher.communicate(input="stop\n", timeout=8)
-                except subprocess.TimeoutExpired:
-                    publisher_receipt["forcedCleanup"] = True
-                    # The externally provisioned prefix can contain sudo monitors.
-                    # Signal all ordinary-user descendants in this owned session;
-                    # their launchers then exit and are reaped by communicate.
-                    for sig in (signal.SIGTERM, signal.SIGKILL):
-                        cleanup = ("import os,signal;\ntry:os.killpg(" + str(publisher.pid)
-                                   + "," + str(int(sig)) + ")\nexcept ProcessLookupError:pass\nexcept PermissionError:pass")
-                        result = subprocess.run(fixture["agentPrefix"] + ["/usr/bin/python3", "-c", cleanup],
-                                                capture_output=True, text=True, timeout=5)
-                        require(result.returncode == 0 and not result.stderr, "publisher cleanup command failed")
-                        try:
-                            stdout, stderr = publisher.communicate(timeout=5)
-                            break
-                        except subprocess.TimeoutExpired:
-                            if sig == signal.SIGKILL:
-                                raise
-                finally:
-                    publisher_receipt.update(reaped=publisher.poll() is not None, exit=publisher.returncode)
-                    scan = ("import pathlib,json;found=[]\nfor p in pathlib.Path('/proc').iterdir():\n"
-                            " if p.name.isdigit():\n  try:\n   fields=(p/'stat').read_text().rsplit(')',1)[1].split()\n"
-                            "   if int(fields[2])==" + str(publisher.pid) + ":found.append(int(p.name))\n"
-                            "  except (FileNotFoundError,ProcessLookupError,PermissionError):pass\nprint(json.dumps(found))")
-                    publisher_receipt["remainingGroupPIDs"] = namespace_files(fixture, scan)
-                    (agent.receipt.parent / "auth-modes-mdns-cleanup.json").write_text(
-                        json.dumps(publisher_receipt, indent=2) + "\n")
-                    print(json.dumps({"publisherCleanup":publisher_receipt}), flush=True)
-                require(publisher.returncode == 0 and not stderr and not publisher_receipt["forcedCleanup"]
-                        and not publisher_receipt["remainingGroupPIDs"],
-                        "mDNS publisher did not stop normally: " + stderr)
-        finally:
-            agent.reap()
-
-
 def credential_fixtures(root, test_name):
     repo = Path(__file__).resolve().parents[3]
     setup = root / "credential-fixture"
@@ -620,63 +462,6 @@ def offline_enrolled_journey(root, agent, cli_binary, fixture):
         print("Offline Enrolled startup and six Cloud-managed refusals preserve the legitimate isolated tenant and dormant keys", flush=True)
     finally:
         agent.reap()
-
-
-def terminal_call(computer, args, prompt, answer, device=True, target=None):
-    command = computer.prefix + [str(computer.binary), "--json=false"]
-    if device:
-        command += ["--device", computer.address]
-    command += list(args)
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.execvpe(command[0], command, dict(computer.environment, TERM="xterm-256color"))
-    transcript, answered, status = bytearray(), False, None
-    navigation_offset = None
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 140, 0, 0))
-    deadline = time.monotonic() + 30
-    try:
-        while status is None:
-            require(time.monotonic() < deadline, "bounded terminal fixture did not finish")
-            if select.select([fd], [], [], 0.05)[0]:
-                try:
-                    data = os.read(fd, 65536)
-                except OSError:
-                    data = b""
-                transcript += data
-                require(len(transcript) <= 2 * 1024 * 1024, "unexpectedly large terminal transcript")
-                if not answered and navigation_offset is None and re.search(prompt, transcript.decode(errors="replace")):
-                    os.write(fd, answer)
-                    if target is None:
-                        answered = True
-                    else:
-                        navigation_offset = len(transcript)
-                elif navigation_offset is not None and not answered:
-                    fresh = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", transcript[navigation_offset:].decode(errors="replace"))
-                    if target in fresh:
-                        os.write(fd, b"\r")
-                        answered = True
-            child, observed = os.waitpid(pid, os.WNOHANG)
-            if child:
-                status = os.waitstatus_to_exitcode(observed)
-        require(answered, "expected terminal choice/consent was not observed")
-        text = transcript.decode(errors="replace")
-        require("PRIVATE KEY" not in text, "private key in terminal output")
-        print(json.dumps({"terminalCommand":args,"exit":status,"transcript":text}), flush=True)
-        return status, re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text).replace("\r", "")
-    finally:
-        if status is None:
-            os.kill(pid, signal.SIGTERM)
-            until = time.monotonic() + 5
-            while True:
-                child, _ = os.waitpid(pid, os.WNOHANG)
-                if child:
-                    break
-                if time.monotonic() >= until:
-                    os.kill(pid, signal.SIGKILL)
-                    os.waitpid(pid, 0)
-                    break
-                time.sleep(0.05)
-        os.close(fd)
 
 
 def sudo_identity_journey(cli_binary, receipt_root, fixture_path):
@@ -882,6 +667,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not (args.sudo_fixture or args.offline_enrolled or args.namespace_fixture or args.recover_store):
         parser.error("select an explicit remaining journey; the default ownership journey is native Swift")
+    if args.namespace_fixture and not args.offline_enrolled:
+        parser.error("private Closed LAN discovery is native Swift; namespace fixture remains for offline Enrolled")
     receipt_root = args.artifacts.resolve()
     receipt_root.mkdir(parents=True, exist_ok=True)
     if os.environ.get("GOCOVERDIR"):
@@ -916,8 +703,6 @@ if __name__ == "__main__":
                     if args.offline_enrolled:
                         require(namespace is not None, "offline Enrolled setup requires its private LAN fixture")
                         offline_enrolled_journey(Path(directory), fixture, args.cli.resolve(), namespace)
-                    elif args.namespace_fixture:
-                        namespace_journey(Path(directory), fixture, args.cli.resolve(), namespace)
                     elif args.recover_store:
                         recover_store_journey(Path(directory), fixture, args.cli.resolve())
             finally:

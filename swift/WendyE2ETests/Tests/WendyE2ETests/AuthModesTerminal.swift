@@ -45,15 +45,17 @@ enum AuthModesTerminal {
             (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin") + "/wendy"
         var environment = AuthModesDirectCLI.privateEnvironment(
             computer.cli,
-            configDirectory: computer.directory
+            configDirectory: computer.directory,
+            socketPath: computer.socketPath
         )
         // The supported plain-colour mode renders an explicit > cursor. Keep
         // selection observable instead of discarding a coloured highlight.
         environment["NO_COLOR"] = "1"
+        let command = ["--json=false"] + (device ? ["--device", computer.address] : []) + arguments
         return try await computer.cli.withProcess(
-            executable: binary,
-            arguments: ["--json=false"] + (device ? ["--device", computer.address] : [])
-                + arguments,
+            executable: computer.commandPrefix.first ?? binary,
+            arguments: computer.commandPrefix.isEmpty
+                ? command : Array(computer.commandPrefix.dropFirst()) + [binary] + command,
             environment: environment,
             mode: .pty(rows: 45, columns: 140, term: "xterm-256color"),
             timeoutSeconds: Double(timeoutSeconds),

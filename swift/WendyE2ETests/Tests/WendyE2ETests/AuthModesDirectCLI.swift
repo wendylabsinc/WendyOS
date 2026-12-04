@@ -36,15 +36,22 @@ enum AuthModesDirectCLI {
         _ cli: WendyE2ESession,
         _ arguments: [String],
         configDirectory: URL,
-        timeoutSeconds: Int = 20
+        timeoutSeconds: Int = 20,
+        prefix: [String] = [],
+        socketPath: String? = nil
     ) async throws -> Output {
         try #require(cli.machine.isLocal && WendyE2EEnvironment.isolation != .none)
         let binary =
             (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin") + "/wendy"
-        let environment = privateEnvironment(cli, configDirectory: configDirectory)
+        let environment = privateEnvironment(
+            cli,
+            configDirectory: configDirectory,
+            socketPath: socketPath
+        )
         let result = try await cli.run(
-            executable: binary,
-            arguments: arguments,
+            executable: prefix.first ?? binary,
+            arguments: prefix.isEmpty
+                ? arguments : Array(prefix.dropFirst()) + [binary] + arguments,
             environment: environment,
             timeoutSeconds: timeoutSeconds,
             recording: .privateCommand
@@ -56,8 +63,11 @@ enum AuthModesDirectCLI {
         return Output(result: result, stdoutBytes: out, stderrBytes: err)
     }
 
-    static func privateEnvironment(_ cli: WendyE2ESession, configDirectory: URL) -> [String: String]
-    {
+    static func privateEnvironment(
+        _ cli: WendyE2ESession,
+        configDirectory: URL,
+        socketPath: String? = nil
+    ) -> [String: String] {
         var environment = [
             "HOME": configDirectory.path,
             "WENDY_CONFIG_DIR": configDirectory.path,
@@ -65,6 +75,7 @@ enum AuthModesDirectCLI {
             "WENDY_ANALYTICS": "false",
             "WENDY_RUN_NO_CLOUD_FALLBACK": "1",
         ]
+        if let socketPath { environment["WENDY_AGENT_SOCKET"] = socketPath }
         if let native = cli.env["GOCOVERDIR"] { environment["GOCOVERDIR"] = native }
         return environment
     }
@@ -79,13 +90,15 @@ enum AuthModesDirectCLI {
 
     static func identity(
         _ cli: WendyE2ESession,
-        configDirectory: URL
+        configDirectory: URL,
+        prefix: [String] = []
     ) async throws -> PublicIdentity {
         try #require(cli.machine.isLocal && WendyE2EEnvironment.isolation != .none)
         let result = try await run(
             cli,
             ["auth", "local-key", "show", "--json"],
-            configDirectory: configDirectory
+            configDirectory: configDirectory,
+            prefix: prefix
         )
         try result.result.requireSuccess()
         try #require(result.stderr.isEmpty)

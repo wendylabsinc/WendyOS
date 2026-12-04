@@ -11,12 +11,22 @@ struct AuthModesComputer: Sendable {
     let address: String
     let identity: AuthModesDirectCLI.PublicIdentity
     let publicExport: URL
+    private(set) var commandPrefix: [String] = []
+    private(set) var socketPath: String?
+
+    func scoped(prefix: [String] = [], socketPath: String? = nil) -> Self {
+        var copy = self
+        copy.commandPrefix = prefix
+        copy.socketPath = socketPath
+        return copy
+    }
 
     static func create(
         cli: WendyE2ESession,
         root: URL,
         name: String,
-        address: String
+        address: String,
+        prefix: [String] = []
     ) async throws -> Self {
         let directory = root.appendingPathComponent(name)
         try FileManager.default.createDirectory(
@@ -30,11 +40,16 @@ struct AuthModesComputer: Sendable {
             options: .withoutOverwriting
         )
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
-        let identity = try await AuthModesDirectCLI.identity(cli, configDirectory: directory)
+        let identity = try await AuthModesDirectCLI.identity(
+            cli,
+            configDirectory: directory,
+            prefix: prefix
+        )
         let output = try await AuthModesDirectCLI.run(
             cli,
             ["--json=false", "auth", "local-key", "show"],
-            configDirectory: directory
+            configDirectory: directory,
+            prefix: prefix
         )
         try output.result.requireSuccess()
         try #require(output.stderr.isEmpty && output.stdout.contains(identity.fingerprint))
@@ -46,7 +61,8 @@ struct AuthModesComputer: Sendable {
             name: name,
             address: address,
             identity: identity,
-            publicExport: publicExport
+            publicExport: publicExport,
+            commandPrefix: prefix
         )
     }
 
@@ -88,7 +104,9 @@ struct AuthModesComputer: Sendable {
             cli,
             ["--json=" + String(json)] + (device ? ["--device", address] : []) + arguments,
             configDirectory: directory,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            prefix: commandPrefix,
+            socketPath: socketPath
         )
     }
 
@@ -208,14 +226,20 @@ struct AuthModesComputer: Sendable {
         try AuthModesDirectCLI.requirePublic(input, Data())
         let binary =
             (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin") + "/wendy"
+        let arguments = [
+            "--json=" + String(json), "--device", address, "device", "keys", "add", "-",
+            "--role", role,
+            "--label", label,
+        ]
         return try await cli.withProcess(
-            executable: binary,
-            arguments: [
-                "--json=" + String(json), "--device", address, "device", "keys", "add", "-",
-                "--role", role,
-                "--label", label,
-            ],
-            environment: AuthModesDirectCLI.privateEnvironment(cli, configDirectory: directory),
+            executable: commandPrefix.first ?? binary,
+            arguments: commandPrefix.isEmpty
+                ? arguments : Array(commandPrefix.dropFirst()) + [binary] + arguments,
+            environment: AuthModesDirectCLI.privateEnvironment(
+                cli,
+                configDirectory: directory,
+                socketPath: socketPath
+            ),
             mode: .pipes,
             timeoutSeconds: Double(timeoutSeconds),
             recording: .privateCommand

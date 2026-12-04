@@ -213,4 +213,90 @@ enum AuthModesDiscovery {
         else { throw Failure.unexpectedDisplay }
         return .missingClosedMarker
     }
+
+    struct AvahiService: Equatable, Sendable {
+        let instance, host, address, interface: String
+        let port: Int
+        let txt: [String: String]
+    }
+
+    /// Native avahi-browse -prtk: bind the resolved instance, SRV and TXT from
+    /// the selected client interface. Presence-only rows never prove resolution.
+    static func avahiService(
+        _ output: String,
+        instance: String,
+        interface: String,
+        address: String,
+        serviceType: String = "_wendyos._udp"
+    ) throws -> AvahiService {
+        var resolved: [AvahiService] = []
+        for line in output.split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: ";", maxSplits: 9, omittingEmptySubsequences: false)
+                .map(String.init)
+            guard fields.count >= 6 else { throw Failure.unrelatedResponse }
+            let foundInstance = try presentationName(fields[3])
+            guard ["+", "="].contains(fields[0]), fields[1] == interface,
+                fields[2] == "IPv4", foundInstance == instance,
+                fields[4] == serviceType, fields[5] == "local"
+            else { throw Failure.unrelatedResponse }
+            if fields[0] == "+" {
+                guard fields.count == 6 else { throw Failure.unrelatedResponse }
+                continue
+            }
+            guard fields.count == 10, fields[7] == address, let port = Int(fields[8]), port > 0,
+                port < 65536
+            else { throw Failure.unrelatedResponse }
+            var tail = fields[9][...]
+            var txt: [String: String] = [:]
+            while !tail.isEmpty {
+                guard tail.first == "\"" else { throw Failure.unrelatedResponse }
+                tail.removeFirst()
+                var raw = ""
+                var closed = false
+                while let character = tail.first {
+                    tail.removeFirst()
+                    if character == "\"" {
+                        closed = true
+                        break
+                    }
+                    raw.append(character)
+                    if character == "\\" {
+                        guard let escaped = tail.first else { throw Failure.unrelatedResponse }
+                        raw.append(escaped)
+                        tail.removeFirst()
+                    }
+                }
+                guard closed else { throw Failure.unrelatedResponse }
+                let value = try presentationName(raw)
+                let pair = value.split(
+                    separator: "=",
+                    maxSplits: 1,
+                    omittingEmptySubsequences: false
+                )
+                guard pair.count == 2, !pair[0].isEmpty, txt[String(pair[0])] == nil,
+                    !value.utf8.contains(where: { [0, 10, 13].contains($0) })
+                else { throw Failure.unrelatedResponse }
+                txt[String(pair[0])] = String(pair[1])
+                if !tail.isEmpty {
+                    guard tail.first == " " || tail.first == "\t" else {
+                        throw Failure.unrelatedResponse
+                    }
+                    while tail.first == " " || tail.first == "\t" { tail.removeFirst() }
+                }
+            }
+            resolved.append(
+                AvahiService(
+                    instance: foundInstance,
+                    host: try presentationName(fields[6]),
+                    address: fields[7],
+                    interface: fields[1],
+                    port: port,
+                    txt: txt
+                )
+            )
+        }
+        guard resolved.count == 1 else { throw Failure.missingOrDuplicatedTarget }
+        return resolved[0]
+    }
+
 }

@@ -1063,29 +1063,31 @@ changed identity stay red. Swift classifies the existing sanitized route records
 the Python launch fixture retains its 20-second watchdog and identity checks.
 Agent-only Linux Desktop/Unitree installation previews remain no-write checks.
 
-An additional `WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE=/private/namespaces.json`
-opts into pre-provisioned Agent/client network namespaces outside the runner
-namespace, both executing as the ordinary guest user with no default route.
-The JSON declares `disposable: true`, `agentPrefix` and `clientPrefix` argument
-arrays for external exec launchers, `agentIP`, and `publisherPythonPath` for the
-publishing fixture only. Private Agent runtime views must provide its admin and
-sensor socket directories and `/run/wendy-agent`; no existing nodes or PID
-markers may be present. The test verifies actual descendant Agent executable,
-UID and native counter PID even when a launcher has a monitor. Local UDS status
-must report operator and leave the LAN marker unchanged; authenticated viewer
-info/logs must record the actual Agent PID. The fixture installs the packaged Avahi service only if absent, then checks
-the real Agent-authored access/TLS/port (and Enrolled principal) XML. The private
-publisher uses those values with a declared instance/display name. Public CLI
-fresh-computer PTY discovery must show the name, address and ◐ in one row and
-the literal `◐ closed (trusted keys only)` legend; ordinary pipe JSON independently
-checks target identity/access. The owner trusts the fresh browser as viewer
-before its first scan. The same viewer then re-discovers unchanged Closed state.
-Only WDY-4450’s exact successful-command/missing-marker result is known through
-unconditional strict `withKnownIssue`; a fixed result is an unexpected pass.
-Setup, transport, cleanup and mixed or different functional failures stay red.
-Publisher cleanup bounds shutdown, reaps launchers and verifies no
-process-group members remain, with its own cleanup receipt. There is no Avahi daemon
-or physical advertising claim. Only the owned template is removed in cleanup.
+`WENDY_E2E_AUTH_MODES_LAN_FIXTURE=/private/lan.json` selects native Linux
+Closed discovery. Start the stock runner as the ordinary user inside the
+provisioned Agent mount/network scope, with the disposable-Agent flag and explicit
+Agent binary directory. The descriptor supplies distinct typed Agent/client/outer
+namespace IDs, `agentIP`, `clientIP`, `clientPrefix`, `nativeInstance`,
+`avahiBrowse`, `avahiLibraryPath` and `clientBus`. Both peers have no default route.
+Private `/var/lib/wendy` and `/run/wendy-agent` tmpfs directories are empty 0700;
+`/etc/avahi/services` is empty 0755 on a private tmpfs. The provisioner supplies
+normal Avahi and D-Bus services in disposable root filesystems with private
+accounts/runtime paths, restricted to the paired interfaces, and owns teardown.
+The test installs only its absent packaged service template. A real client-side
+DNS-SD resolution binds the instance/address to Agent-authored access/TLS/port XML.
+Local UDS status reports operator without setting the LAN marker; authenticated
+viewer info/log replay records the actual Agent PID. Fresh trusted-browser PTY
+and pipe JSON discovery check the exact target. The browser starts without a
+discovery cache; its own cached target is checked before the second view. Only
+WDY-4450's exact warm missing-marker result is inside strict `withKnownIssue`;
+correct behavior is an unexpected pass. Setup, parser, transport, state and
+cleanup checks remain ordinary failures. Per-PID lifetime and exact owned-path
+cleanup receipts are saved. This is private virtual LAN evidence, not physical
+advertising or Cloud proof.
+
+`WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE=/private/namespaces.json` remains the
+separate synthetic offline Enrolled fixture. Its descriptor supplies external
+`agentPrefix`/`clientPrefix`, `agentIP` and private runtime/XML paths.
 
 The namespace tier also exercises offline Enrolled startup using the existing
 first-party `deliverypki` utility. An uninstrumented setup-only Go test creates

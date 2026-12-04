@@ -2,12 +2,10 @@ import Foundation
 import Testing
 
 /// Launch fixtures enforce watchdogs, sanitize output and finish cleanup. Swift
-/// classifies actual desktop records; discovery retains its producer marker.
+/// classifies actual desktop records.
 /// Only the positive contract assertion belongs inside each strict issue scope.
 enum AuthModesKnownIssues {
     enum InvalidObservation: Error {
-        case commandFailed
-        case unexpectedMarkers
         case unexpectedDesktopResult
         case mixedDesktopResults
     }
@@ -54,28 +52,6 @@ enum AuthModesKnownIssues {
         return passed[0]
     }
 
-    static func contractPassed(
-        commandSucceeded: Bool,
-        stdout: String,
-        stderr: String,
-        defect: String,
-        correct: String
-    ) throws -> Bool {
-        guard commandSucceeded && stderr.isEmpty else {
-            throw InvalidObservation.commandFailed
-        }
-        let lines = stdout.split(separator: "\n")
-        let defects = lines.filter { $0 == defect }.count
-        let passes = lines.filter { $0 == correct }.count
-        guard defects + passes == 1,
-            stdout.components(separatedBy: defect).count - 1 == defects,
-            stdout.components(separatedBy: correct).count - 1 == passes
-        else {
-            throw InvalidObservation.unexpectedMarkers
-        }
-        return passes == 1
-    }
-
     static func desktopClose(_ results: [DesktopResult], fingerprint: String) throws {
         let passed = try desktopClosePassed(results, fingerprint: fingerprint)
         withKnownIssue(
@@ -85,18 +61,4 @@ enum AuthModesKnownIssues {
         }
     }
 
-    static func warmDiscovery(commandSucceeded: Bool, stdout: String, stderr: String) throws {
-        let passed = try contractPassed(
-            commandSucceeded: commandSucceeded,
-            stdout: stdout,
-            stderr: stderr,
-            defect: "AUTH_MODES_WARM_DISCOVERY_LOST_CLOSED",
-            correct: "WARM_DISCOVERY_CLOSED_CONTRACT_PASSED"
-        )
-        withKnownIssue(
-            "[WDY-4450 — Repeated LAN discovery drops the Closed marker for a trusted device](https://linear.app/wendylabsinc/issue/WDY-4450/repeated-lan-discovery-drops-the-closed-marker-for-a-trusted-device)"
-        ) {
-            #expect(passed)
-        }
-    }
 }
