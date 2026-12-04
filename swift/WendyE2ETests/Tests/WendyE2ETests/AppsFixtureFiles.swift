@@ -6,6 +6,9 @@ import WendyE2ETesting
 #elseif canImport(Glibc)
     import Glibc
     import CoreFoundation
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
 #endif
 
 /// Files owned by a local Apps session. Content operations never follow a
