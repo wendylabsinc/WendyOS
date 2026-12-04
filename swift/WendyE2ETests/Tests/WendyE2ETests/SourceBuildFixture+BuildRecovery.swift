@@ -7,7 +7,9 @@ extension SourceBuildFixture {
         let verifyAgent = try HTTPAppFixture.managedAgentVerification()
         return CLIAndAgentScenario(
             before: { cli, agent in
-                try await cli.sh("test -z \"${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}\"")
+                try await cli.sh(
+                    "test -z \"${CONTAINERD_ADDRESS:-}${CONTAINERD_NAMESPACE:-}${BUILDKIT_HOST:-}${WENDY_BUILDKIT_HOST:-}\""
+                )
                 try await verifyAgent(cli, agent)
                 try await self.preparePrivateBuild(cli, agent: agent)
             },
@@ -129,6 +131,59 @@ extension SourceBuildFixture {
         try #require(raw.contains(step) && raw.contains(cause))
     }
 
+    static func deployedManifest(app: String, container: Data, images: String) throws -> String {
+        struct Info: Decodable { let ID, Image: String }
+        let info = try JSONDecoder().decode(Info.self, from: container)
+        let reference = "docker.io/library/" + app + ":latest"
+        guard info.ID == app, info.Image == reference else {
+            throw AppTerminalError("Unexpected container or image for " + app)
+        }
+        let rows = images.split(separator: "\n").map { $0.split(whereSeparator: \.isWhitespace) }
+            .filter { $0.first == Substring(reference) }
+        guard rows.count == 1, rows[0].count >= 3 else {
+            throw AppTerminalError("Expected one deployed image digest")
+        }
+        let digest = String(rows[0][2])
+        guard digest.range(of: #"^sha256:[0-9a-f]{64}$"#, options: .regularExpression) != nil else {
+            throw AppTerminalError("Malformed deployed manifest digest")
+        }
+        return digest
+    }
+
+    /// Check the exact containerd content bytes, including any final newline.
+    static func requireManifestBytes(
+        _ cli: WendyE2ESession,
+        bytes: Data,
+        digest: String
+    ) async throws {
+        #if os(macOS) || os(Linux)
+            #if os(macOS)
+                let args = ["shasum", "-a", "256"]
+            #else
+                let args = ["sha256sum"]
+            #endif
+            try await cli.withProcess(
+                executable: "/usr/bin/env",
+                arguments: args,
+                timeoutSeconds: 10
+            ) { checksum in
+                try await checksum.write(Array(bytes), deadline: .now + .seconds(5))
+                try await checksum.closeStdin()
+                let exit = try await checksum.wait(deadline: .now + .seconds(5))
+                let output = try await checksum.stdoutSnapshot()
+                guard exit.isSuccess, try await checksum.stderrSnapshot().isEmpty,
+                    Data(output) == Data((String(digest.dropFirst("sha256:".count)) + "  -\n").utf8)
+                else {
+                    throw AppTerminalError(
+                        "Containerd content bytes differ from the deployed digest"
+                    )
+                }
+            }
+        #else
+            throw AppTerminalError("A local POSIX containerd fixture is required")
+        #endif
+    }
+
     private struct ServedRelease: Equatable {
         let process, instance, image: String
     }
@@ -141,30 +196,23 @@ extension SourceBuildFixture {
         -> ServedRelease
     {
         let pidAndStart = try await process(cli, app: id, port: port)
-        let probe = try await FirstAppFixture.python(
-            cli,
-            """
-            import hashlib, json, pathlib, re, subprocess, sys
-            app, process, expected = sys.argv[1:]
-            pid, start = process.split()
-            assert pid.isdecimal() and start.isdecimal()
-            proc = pathlib.Path("/proc") / pid
-            assert (proc / "root/app/release.txt").read_bytes() == expected.encode()
-            ctr = ["ctr", "-n", "default"]
-            container = json.loads(subprocess.check_output(ctr + ["containers", "info", app]))
-            ref = "docker.io/library/" + app + ":latest"
-            assert container["ID"] == app and container["Image"] == ref
-            rows = subprocess.check_output(ctr + ["images", "ls"], text=True).splitlines()
-            digest, = [r.split()[2] for r in rows if r.split()[:1] == [ref]]
-            assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-            manifest = subprocess.check_output(ctr + ["content", "get", digest])
-            assert "sha256:" + hashlib.sha256(manifest).hexdigest() == digest
-            assert (proc / "stat").read_text().rsplit(")", 1)[1].split()[19] == start
-            print(digest)
-            """,
-            arguments: [id, pidAndStart, release]
+        let identity = pidAndStart.split(whereSeparator: \.isWhitespace)
+        let pid = try #require(identity.count == 2 ? Int(identity[0]) : nil)
+        let birth = try #require(UInt64(identity[1]))
+        let root = URL(fileURLWithPath: "/proc/\(pid)/root/app")
+        try #require(
+            try Data(contentsOf: root.appendingPathComponent("release.txt")) == Data(release.utf8)
         )
-        try probe.requireSuccess()
+        let ctr = HTTPAppFixture.managedContainerd
+        let image = try await ComposeBuildArguments.output(cli, ctr + ["containers", "info", id])
+        let table = try await ComposeBuildArguments.output(cli, ctr + ["images", "ls"])
+        let digest = try Self.deployedManifest(app: id, container: Data(image.utf8), images: table)
+        let manifest = try await ComposeBuildArguments.output(
+            cli,
+            ctr + ["content", "get", digest]
+        )
+        try await Self.requireManifestBytes(cli, bytes: Data(manifest.utf8), digest: digest)
+        try #require(try HTTPAppFixture.taskStartTicks(pid) == birth)
         let http = try await cli.sh(
             "curl --silent --show-error --fail --noproxy '*' --max-time 4 "
                 + LocalCLIAssertions.quote(url + "/ready")
@@ -183,7 +231,7 @@ extension SourceBuildFixture {
         return ServedRelease(
             process: pidAndStart,
             instance: http.instance,
-            image: probe.normalizedStdout
+            image: digest
         )
     }
 }

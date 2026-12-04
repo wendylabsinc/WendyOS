@@ -1,0 +1,247 @@
+import Foundation
+import WendyE2ETesting
+
+#if os(macOS) || os(Linux)
+    #if os(Linux)
+        #if canImport(CDispatch)
+            import CDispatch
+        #endif
+        import CoreFoundation
+        import Glibc
+    #else
+        import Darwin
+    #endif
+
+    /// Observe the real release's storage before its first boot and after its last shutdown.
+    struct SimulatorStorage {
+        struct Identity: Equatable {
+            let createdAt: String
+            let mac: String
+            let device, inode: UInt64
+        }
+
+        let name: String
+        let root: URL
+        static let imageHash = "f4237e58fbded13f661d9c053680ef3622fc0525a7f9fb76df13bb9354e3d762"
+        var config: URL { root.appendingPathComponent("config") }
+        var machine: URL { config.appendingPathComponent("vms/" + name) }
+        var metadataFile: URL { machine.appendingPathComponent("meta.json") }
+        var disk: URL { machine.appendingPathComponent("disk.img") }
+
+        init(name: String, parent: URL) throws {
+            guard
+                name.range(of: #"^e2e-[0-9a-f]{8}-[0-9a-f]{3}$"#, options: .regularExpression)
+                    != nil
+            else { throw AppTerminalError("Invalid owned simulator name") }
+            self.name = name
+            root = parent.appendingPathComponent(name)
+        }
+
+        func requireOwner(work: String) throws {
+            var info = stat()
+            let marker = root.appendingPathComponent("scenario-owner")
+            guard lstat(root.path, &info) == 0, info.st_uid == getuid(),
+                info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o7777 == 0o700,
+                lstat(marker.path, &info) == 0, info.st_uid == getuid(),
+                info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+                try String(contentsOf: marker, encoding: .utf8) == work
+            else { throw AppTerminalError("Simulator root belongs to another scenario") }
+        }
+
+        private func diskStat() throws -> stat {
+            var info = stat()
+            guard lstat(disk.path, &info) == 0, info.st_uid == getuid(),
+                info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o7777 == 0o600,
+                info.st_size == 16 << 30
+            else {
+                throw AppTerminalError("Unexpected simulator disk identity, size or permissions")
+            }
+            return info
+        }
+
+        func identity() throws -> Identity {
+            struct Metadata: Decodable {
+                let name, imageSource, imageVersion, arch, mac, createdAt: String
+                let diskBytes: Int64
+            }
+            struct Guest: Decodable { let arch: String }
+            let metadata = try Data(contentsOf: metadataFile)
+            let meta = try JSONDecoder().decode(Metadata.self, from: metadata)
+            let guest = try JSONDecoder().decode(
+                Guest.self,
+                from: Data(contentsOf: machine.appendingPathComponent("guest-arch.json"))
+            )
+            guard meta.name == name, meta.imageSource == "release", meta.imageVersion == "0.21.0",
+                meta.arch == "arm64", guest.arch == meta.arch,
+                meta.diskBytes == 16 << 30, !meta.createdAt.isEmpty,
+                meta.mac.range(
+                    of: #"^(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}$"#,
+                    options: .regularExpression
+                ) != nil,
+                let first = UInt8(meta.mac.prefix(2), radix: 16), first & 3 == 2
+            else { throw AppTerminalError("Unexpected created simulator metadata") }
+            var efi = stat()
+            guard lstat(machine.appendingPathComponent("efivars.fd").path, &efi) == 0,
+                efi.st_mode & S_IFMT == S_IFREG,
+                efi.st_size == 64 << 20
+            else { throw AppTerminalError("Missing or incorrect EFI variables") }
+            let info = try diskStat()
+            return Identity(
+                createdAt: meta.createdAt,
+                mac: meta.mac,
+                device: UInt64(info.st_dev),
+                inode: UInt64(info.st_ino)
+            )
+        }
+
+        func changeTime() throws -> [Int] {
+            let info = try diskStat()
+            #if os(Linux)
+                let time = info.st_ctim
+            #else
+                let time = info.st_ctimespec
+            #endif
+            return [time.tv_sec, time.tv_nsec]
+        }
+
+        private func run(
+            _ cli: WendyE2ESession,
+            _ args: [String],
+            exit: Int = 0,
+            timeout: Int = 30
+        ) async throws -> String {
+            let files = FileManager.default
+            guard let work = cli.workingDirectory, let bin = WendyE2EEnvironment.cliBinDirectory,
+                bin.hasPrefix("/")
+            else {
+                throw AppTerminalError(
+                    "Missing scenario working directory or absolute CLI binary directory"
+                )
+            }
+            try requireOwner(work: work)
+            // Resolve PATH inside the scenario so simulator commands use the same qualified CLI.
+            let search = try await cli.run(
+                executable: "/usr/bin/printenv",
+                arguments: ["PATH"],
+                timeoutSeconds: 5
+            )
+            try search.requireSuccess()
+            let path = search.stdout.trimmingCharacters(in: .newlines)
+            let binary = URL(fileURLWithPath: bin).appendingPathComponent("wendy")
+                .resolvingSymlinksInPath()
+            let found = path.split(separator: ":").map {
+                URL(fileURLWithPath: String($0)).appendingPathComponent("wendy")
+            }.first { files.isExecutableFile(atPath: $0.path) }
+            guard found?.resolvingSymlinksInPath() == binary else {
+                throw AppTerminalError("Simulator CLI differs from the qualified executable")
+            }
+            var environment = [
+                "HOME": root.path, "WENDY_CONFIG_DIR": config.path,
+                "XDG_CACHE_HOME": root.appendingPathComponent("cache").path,
+                "PATH": path, "WENDY_NO_UPDATE_CHECK": "1", "WENDY_ANALYTICS": "false",
+                "WENDY_RUN_NO_CLOUD_FALLBACK": "1",
+                "WENDY_SECRET_STORE": "file", "CI": "1", "NO_COLOR": "1",
+            ]
+            if let native = cli.env["GOCOVERDIR"] { environment["GOCOVERDIR"] = native }
+            let journal = URL(fileURLWithPath: work).appendingPathComponent(
+                "simulator-commands.jsonl"
+            )
+            if !files.fileExists(atPath: journal.path) {
+                try Data().write(to: journal, options: .withoutOverwriting)
+            }
+            let handle = try FileHandle(forWritingTo: journal)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: JSONEncoder().encode(["args": args]) + Data([10]))
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: ["-i", "--chdir", root.path]
+                    + environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+                    + [binary.path] + args,
+                timeoutSeconds: timeout,
+                requireUTF8: true
+            )
+            guard !result.timedOut, result.status.exitCode == exit else {
+                throw AppTerminalError(
+                    "Simulator command returned \(result.status), expected \(exit)"
+                )
+            }
+            return exit == 0 ? result.stdout : result.stderr
+        }
+
+        private func inventory(_ cli: WendyE2ESession, removed: Bool) async throws {
+            struct Entry: Decodable {
+                let name, version, source, arch, state: String
+                let pid: Int?
+                let address: String?
+            }
+            let out = try await run(cli, ["vm", "list", "--json"])
+            let rows = try JSONDecoder().decode([Entry].self, from: Data(out.utf8))
+            if removed {
+                guard rows.isEmpty else {
+                    throw AppTerminalError("Removed simulator remains in inventory")
+                }
+            } else {
+                guard rows.count == 1, let entry = rows.first, entry.name == name,
+                    entry.version == "0.21.0", entry.source == "release",
+                    entry.arch == "arm64", entry.state == "stopped", entry.pid == nil,
+                    entry.address == nil
+                else {
+                    throw AppTerminalError("Incorrect stopped simulator inventory")
+                }
+            }
+        }
+
+        func create(_ cli: WendyE2ESession) async throws -> Identity {
+            let args = [
+                "vm", "create", name, "--profile", "generic", "--arch", "arm64", "--version",
+                "0.21.0", "--disk", "16",
+            ]
+            _ = try await run(cli, args, timeout: 180)
+            let saved = try identity()
+            try await inventory(cli, removed: false)
+            // A refused create cannot change even the serialized metadata. A boot can
+            // record the last bound Agent port and learned hostname.
+            let beforeDuplicate = try Data(contentsOf: metadataFile)
+            let modified = try changeTime()
+            let error = try await run(cli, args, exit: 1)
+            guard error.contains("already exists"), error.contains(name),
+                try changeTime() == modified, try Data(contentsOf: metadataFile) == beforeDuplicate,
+                try identity() == saved
+            else {
+                throw AppTerminalError(
+                    "Duplicate create altered the simulator or omitted the original error"
+                )
+            }
+            return saved
+        }
+
+        func remove(_ cli: WendyE2ESession, original: Identity) async throws {
+            guard try identity() == original else {
+                throw AppTerminalError("Simulator storage changed across boots")
+            }
+            _ = try await run(cli, ["vm", "rm", name])
+            try await inventory(cli, removed: true)
+            var info = stat()
+            let note = machine.deletingLastPathComponent().appendingPathComponent("notes.txt")
+            guard lstat(machine.path, &info) == -1, errno == ENOENT,
+                try String(contentsOf: note, encoding: .utf8) == name
+            else {
+                throw AppTerminalError("Removal affected the wrong simulator store entry")
+            }
+            let cache = root.appendingPathComponent(
+                "cache/wendy/os-images/vm-sha256-" + Self.imageHash + ".image"
+            )
+            let hash = try await cli.run(
+                executable: "/usr/bin/sha256sum",
+                arguments: [cache.path],
+                timeoutSeconds: 120,
+                requireUTF8: true
+            )
+            try hash.requireSuccess()
+            guard
+                hash.stdout.split(whereSeparator: \.isWhitespace).first == Substring(Self.imageHash)
+            else { throw AppTerminalError("Removal changed the cached release image") }
+        }
+    }
+#endif

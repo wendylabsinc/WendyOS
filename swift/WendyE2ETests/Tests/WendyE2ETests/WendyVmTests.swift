@@ -31,7 +31,14 @@ struct `'wendy vm'` {
             after: { cli, _ in try await cli.sh(fixture + " cleanup") }
         )
         try await scenario.run(authenticated: false) { cli, _ in
-            try await cli.sh(fixture + " lifecycle")
+            #if os(Linux) || os(macOS)
+                let storage = try SimulatorStorage(name: name, parent: URL(fileURLWithPath: "/tmp"))
+                let original = try await storage.create(cli)
+                try await cli.sh(fixture + " boots")
+                try await storage.remove(cli, original: original)
+            #else
+                throw AppTerminalError("Linux simulator required")
+            #endif
         }
     }
 

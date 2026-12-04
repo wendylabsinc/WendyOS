@@ -135,9 +135,6 @@ class Simulator:
 
     def inventory(self, state, pid=None):
         rows = json.loads(self.run("vm", "list", "--json").stdout)
-        if state is None:
-            assert rows == [], rows
-            return
         [entry] = rows
         assert (entry["name"], entry["version"], entry["source"], entry["arch"]) == (
             self.name,
@@ -206,23 +203,11 @@ class Simulator:
                 return True
             return False
 
-    def lifecycle(self):
-        create = ["vm", "create", self.name, "--profile", "generic", "--arch", "arm64"]
-        create += ["--version", "0.21.0", "--disk", "16"]
+    def boots(self):
+        saved = self.identity()
+        assert digest(self.disk, RAW_SIZE) == RAW_SHA, "created disk differs from pinned image"
         start = ["vm", "start", self.name, "--net", "user", "--port", str(PORT)]
         start += ["--memory", "4096", "--cpus", "4", "--detach"]
-        self.run(*create, timeout=180)
-        saved = self.identity()
-        self.inventory("stopped")
-        meta = (self.vm / "meta.json").read_bytes()
-        modified = self.disk.stat().st_ctime_ns
-        duplicate = self.run(*create, codes=(1,))
-        assert "already exists" in duplicate.stderr and self.name in duplicate.stderr
-        assert self.disk.stat().st_ctime_ns == modified and (self.vm / "meta.json").read_bytes() == meta
-        assert self.identity() == saved and digest(self.disk, RAW_SIZE) == RAW_SHA, (
-            "created disk differs from pinned image"
-        )
-
         first_process = first_agent = None
         for boot in range(2):
             self.run(*start)
@@ -262,10 +247,6 @@ class Simulator:
             if boot == 0:
                 self.run("vm", "stop", self.name)
                 assert self.identity() == saved
-        self.run("vm", "rm", self.name)
-        self.inventory(None)
-        assert not self.vm.exists() and self.unrelated.read_text() == self.name
-        assert digest(self.cache) == IMAGE_SHA
 
     def cleanup(self):
         if not self.root.exists():
@@ -301,4 +282,4 @@ if __name__ == "__main__":
         raise RuntimeError("simulator observations require assertions")
     os.umask(0o077)
     sim = Simulator(sys.argv[1])
-    {"prepare": sim.prepare, "lifecycle": sim.lifecycle, "cleanup": sim.cleanup}[sys.argv[2]]()
+    {"prepare": sim.prepare, "boots": sim.boots, "cleanup": sim.cleanup}[sys.argv[2]]()
