@@ -40,9 +40,9 @@ struct `'wendy device ros2'` {
             )
             let payloads = try Self.chatter(echo)
             try await fixture.requireLogMatch(cli, payloads)
-            try await fixture.runtime(cli, "observe")
+            try await fixture.observeGraph(cli, departed: false)
             try await fixture.remove(cli)
-            try await fixture.runtime(cli, "departed")
+            try await fixture.observeGraph(cli, departed: true)
         }
     }
 
@@ -96,9 +96,9 @@ struct `'wendy device ros2'` {
             try #require(edges.contains(#""/talker" -> "/listener" [label="/chatter"];"#))
             let echo = try await fixture.output(cli, "timeout -k 5s 35s \(ros) echo /chatter --count 2 --json=false")
             try await fixture.requireLogMatch(cli, try Self.chatter(echo))
-            try await fixture.runtime(cli, "device-bus-observe")
+            try await fixture.observeGraph(cli, departed: false)
             try await fixture.remove(cli)
-            try await fixture.runtime(cli, "departed")
+            try await fixture.observeGraph(cli, departed: true)
         }
     }
 

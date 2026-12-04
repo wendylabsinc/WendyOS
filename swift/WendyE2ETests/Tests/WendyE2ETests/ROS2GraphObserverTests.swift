@@ -1,0 +1,40 @@
+import Foundation
+import Testing
+
+struct ROS2GraphObserverTests {
+    private let observer = "/test_observer"
+
+    private func sample(_ stamp: Double, _ names: [String]) throws -> ROS2GraphSample {
+        try JSONDecoder().decode(
+            ROS2GraphSample.self,
+            from: JSONSerialization.data(withJSONObject: [stamp, names])
+        )
+    }
+
+    @Test func presenceRequiresFreshObserverAndBothPeers() throws {
+        var window = ROS2GraphWindow(observer: observer, departed: false, start: 5)
+        func accepts(_ sample: ROS2GraphSample?, at now: Double) -> Bool { window.accepts(sample, at: now) }
+        let all = [observer, "/talker", "/listener"]
+        #expect(!accepts(try sample(4.9, all), at: 5))
+        #expect(!accepts(try sample(5.1, all), at: 5))
+        #expect(!accepts(try sample(5, all), at: 6))
+        #expect(!accepts(try sample(6, ["/talker", "/listener"]), at: 6))
+        #expect(!accepts(try sample(6, [observer, "/listener"]), at: 6))
+        #expect(accepts(try sample(6, all), at: 6))
+    }
+
+    @Test func disappearanceRequiresThreeContinuousSecondsFromSameObserver() throws {
+        var window = ROS2GraphWindow(observer: observer, departed: true, start: 0)
+        func accepts(_ sample: ROS2GraphSample?, at now: Double) -> Bool { window.accepts(sample, at: now) }
+        for t in stride(from: 0.0, through: 2.5, by: 0.5) {
+            #expect(!accepts(try sample(t, [observer]), at: t))
+        }
+        #expect(!accepts(nil, at: 2.6))
+        #expect(!accepts(try sample(3, [observer, "/talker"]), at: 3))
+        #expect(!accepts(try sample(3.1, [observer]), at: 3.1))
+        for t in stride(from: 5.0, to: 8, by: 0.5) {
+            #expect(!accepts(try sample(t, [observer]), at: t))
+        }
+        #expect(accepts(try sample(8, [observer]), at: 8))
+    }
+}

@@ -147,6 +147,25 @@ actor ROS2Fixture {
         try #require(errors.isEmpty, "\(errors)")
     }
 
+    func observeGraph(_ cli: WendyE2ESession, departed: Bool) async throws {
+        #if os(Linux)
+            let phase = departed ? "departed" : (deviceBus ? "device-bus-observe" : "observe")
+            let script = Self.repo.appendingPathComponent("swift/Scripts/E2EROS2Fixture.py")
+            let result = try await cli.run(
+                executable: "/usr/bin/python3", arguments: ["-I", script.path, app, phase],
+                timeoutSeconds: 100, requireUTF8: true
+            )
+            try result.requireSuccess()
+            let observer = try JSONDecoder().decode(ROS2GraphObserver.self, from: Data(result.stdout.utf8))
+            try await observer.wait(
+                for: "/" + (app + "-observer").replacingOccurrences(of: "-", with: "_"),
+                departed: departed, recorder: cli.recorder?.testDirectoryPath
+            )
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
     func runtime(_ cli: WendyE2ESession, _ phase: String, argument: String? = nil) async throws {
         let script = Self.repo.appendingPathComponent("swift/Scripts/E2EROS2Fixture.py")
         let args = [script.path, app, phase] + [argument].compactMap { $0 }

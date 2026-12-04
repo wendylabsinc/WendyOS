@@ -11,7 +11,6 @@ import socket
 import struct
 import subprocess
 import sys
-import time
 
 CTR = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
 DOCKER = ["docker", "--host", "unix:///run/docker.sock"]
@@ -257,38 +256,7 @@ def observe(app, departed, device_bus=False):
         pid_file.write_text(json.dumps(identity()))
     process = json.loads(pid_file.read_text())
     require(identity() == process and info(observer)["Labels"]["e2e.observer"] == app, "observer replaced")
-    pid = process[0]
-    graph = Path(f"/proc/{pid}/root/tmp/graph.json")
-    since, names = wait_for_graph(graph, node, departed)
-    print(f"observer pid {pid}, sample {since}, nodes {names}")
-
-
-def wait_for_graph(graph, node, departed):
-    start = time.monotonic()
-    quiet_since = previous = None
-    names = []
-    while time.monotonic() - start < 35:
-        if graph.exists():
-            stamp, names = json.loads(graph.read_text())
-            current = start <= stamp <= time.monotonic() and time.monotonic() - stamp < 1
-            if current and "/" + node in names:
-                peers = {"/talker", "/listener"}.intersection(names)
-                if not departed and len(peers) == 2:
-                    return stamp, names
-                if departed and not peers:
-                    if quiet_since is None or previous is None or stamp - previous >= 1:
-                        quiet_since = stamp
-                    if stamp - quiet_since >= 3:
-                        return stamp, names
-                    previous = stamp
-                else:
-                    quiet_since = None
-            else:
-                quiet_since = None
-        else:
-            quiet_since = None
-        time.sleep(0.2)
-    raise RuntimeError(f"observer failed to see expected graph transition, last nodes {names}")
+    print(json.dumps({"pid": process[0], "startTicks": int(process[1])}))
 
 
 def cleanup(app):
