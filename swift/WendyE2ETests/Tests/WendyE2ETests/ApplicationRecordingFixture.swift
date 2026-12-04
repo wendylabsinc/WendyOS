@@ -16,6 +16,9 @@ actor ApplicationRecordingFixture {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
     private var initialApps: [HTTPAppFixture.App]?
+    #if os(Linux)
+    private var recordingStore: ApplicationRecordingStore?
+    #endif
     private var finishedExports = false
     private var files: String { repository.appendingPathComponent(".github/ci-tests/application-recording").path }
     private var command: String {
@@ -36,7 +39,7 @@ actor ApplicationRecordingFixture {
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
         let guardPath = repository.appendingPathComponent(".github/ci-tests/http-app-loop/verify_managed_agent.py").path
         try await cli.sh("python3 -I " + [guardPath, run, bin].map(LocalCLIAssertions.quote).joined(separator: " "))
-        try await store(cli, phase: "before")
+        try await store(cli, phase: .before)
         let before = try await inventory(cli)
         try #require(!before.contains { $0.name == app })
         let episodes: TelemetryEpisodeFixture.Inventory = try await TelemetryEpisodeFixture().json(cli, "episodes")
@@ -116,7 +119,7 @@ actor ApplicationRecordingFixture {
         try await cli.sh("\(command) device apps remove \(app) --force --cleanup")
         let remaining = try await inventory(cli)
         try #require(remaining == initialApps)
-        try await store(cli, phase: "removed")
+        try await store(cli, phase: .removed)
     }
 
     func cleanUp(_ cli: WendyE2ESession) async throws {
@@ -124,11 +127,7 @@ actor ApplicationRecordingFixture {
         var failures: [String] = []
         var outputsSaved = false
         do {
-            if episode != nil {
-                try await store(cli, phase: verifiedEpisode ? "save-episode-complete" : "save-episode")
-            } else {
-                try await store(cli, phase: finishedExports ? "save-complete" : "save")
-            }
+            try await store(cli, phase: .save)
             outputsSaved = true
         } catch { failures.append("Preserving operator files: \(error)") }
         if let episode {
@@ -140,8 +139,7 @@ actor ApplicationRecordingFixture {
             let remaining = try await inventory(cli)
             try #require(remaining == before)
             if outputsSaved {
-                let journal = verifiedEpisode ? "retained" : (finishedExports ? "drained" : "preserve")
-                try await store(cli, phase: journal)
+                try await store(cli, phase: .retire)
             }
         } catch { failures.append("App, socket or journal cleanup: \(error)") }
         do { try await resources(cli, phase: "cleanup") }
@@ -153,10 +151,28 @@ actor ApplicationRecordingFixture {
         try #require(failures.isEmpty, "\(failures.joined(separator: "\n"))")
     }
 
-    private func store(_ cli: WendyE2ESession, phase: String) async throws {
-        let run = try #require(WendyE2EEnvironment.runDirectory)
-        let args = [files + "/store.py", run, app, phase]
-        try await cli.sh("python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
+    private enum StorePhase { case before, removed, save, retire }
+
+    private func store(_ cli: WendyE2ESession, phase: StorePhase) async throws {
+        #if os(Linux)
+        if phase == .before { recordingStore = try await ApplicationRecordingStore(cli: cli, app: app) }
+        let store = try #require(recordingStore)
+        try store.requireOwner()
+        if phase == .save {
+            try store.archive.save(from: store.work, episode: episode != nil, complete: verifiedEpisode || finishedExports)
+            return
+        }
+        try store.requireAbsentSockets()
+        switch phase {
+        case .before:
+            try #require(try ApplicationRecordingArchive.type(of: store.journal) == nil, "Journal already exists")
+        case .retire:
+            try store.archive.retire(store.journal, expecting: verifiedEpisode ? .retained : (finishedExports ? .drained : .preserve))
+        case .removed, .save: break
+        }
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
     }
 
     private func inventory(_ cli: WendyE2ESession) async throws -> [HTTPAppFixture.App] {
