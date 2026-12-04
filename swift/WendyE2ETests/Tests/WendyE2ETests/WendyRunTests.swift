@@ -664,20 +664,14 @@ struct `'wendy run'` {
      passes. The selected device serves an actual HTTP response identifying
      this deployment, and inventory names the same app, version, and HTTP port.
 
-     Requires `WENDY_E2E_HTTP_APP=true` and an explicit device. The image builds
-     on that same device, so the CLI host needs no container runtime.
+     Uses the single-container Dockerfile fixture and the private local builder.
      */
-    @Test(
-        .disabled(
-            "CLI rejects --wait-ready with --build-host; this Mac has no local container runtime"
-        )
-    )
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
     func `'--wait-ready' confirms a responding HTTP app on the selected device`() async throws {
-        try await HTTPAppFixture.scenario().run { cli, _ in
-            try await HTTPAppFixture.withApp(cli: cli, waitReady: true) { app in
-                _ = try await app.response(cli)
-                try await app.requireState(cli, "RUNNING")
-            }
+        let fixture = SourceBuildFixture(project: .dockerfileRecovery)
+        let scenario = try fixture.managedBuildScenario()
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseReleaseReadiness(cli)
         }
     }
 

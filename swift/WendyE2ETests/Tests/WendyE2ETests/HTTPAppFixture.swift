@@ -629,6 +629,11 @@ struct HTTPAppFixture: Sendable {
             try #require(output.app == app)
             #expect(output.status == (waitReady ? "ready" : "started"))
             #expect(output.readiness == (waitReady ? "passed" : "not_checked"))
+            if waitReady {
+                // Check the declared TCP readiness condition immediately. Retrying here
+                // would conceal a CLI that reports ready before the port accepts connections.
+                try await checkTCP(cli, .ready)
+            }
             let endpoint = try #require(output.url)
             if mode != .sourceBuild && !waitReady {
                 try #require(output.endpoints == [.init(app: app, url: endpoint)])
@@ -641,11 +646,6 @@ struct HTTPAppFixture: Sendable {
                 reportedDevice: output.device,
                 urlHost: host
             )
-            if waitReady {
-                // Check the declared TCP readiness condition immediately. Retrying here
-                // would conceal a CLI that reports ready before the port accepts connections.
-                try await checkTCP(cli, .ready)
-            }
             let reported = try await response(
                 cli,
                 endpoint: endpoint + "/ready",

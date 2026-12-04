@@ -17,8 +17,13 @@ extension SourceBuildFixture {
         )
     }
 
-    func exerciseBuildRecovery(_ cli: WendyE2ESession) async throws {
-        let peer = try await startPeer(cli)
+    func exerciseReleaseReadiness(_ cli: WendyE2ESession) async throws {
+        _ = try await deployInitialRelease(cli)
+    }
+
+    private func deployInitialRelease(_ cli: WendyE2ESession) async throws
+        -> (String, ServedRelease, [HTTPAppFixture.App])
+    {
         try await prepareReleaseProject(cli)
         let releasePath = id + "/release.txt"
         try await LocalCLIAssertions.write(cli, path: releasePath, text: "1.0.0")
@@ -28,6 +33,13 @@ extension SourceBuildFixture {
         let installed = inventoryBefore.filter { $0.name == id }
         try #require(installed.count == 1 && installed[0].runningState == "RUNNING")
         try #require(installed[0].httpPort == port && installed[0].version == "1.0.0")
+        return (url, original, inventoryBefore)
+    }
+
+    func exerciseBuildRecovery(_ cli: WendyE2ESession) async throws {
+        let peer = try await startPeer(cli)
+        let (url, original, inventoryBefore) = try await deployInitialRelease(cli)
+        let releasePath = id + "/release.txt"
         try await requirePeer(cli, processID: peer)
 
         let invalid = "invalid-" + id
