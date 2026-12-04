@@ -183,7 +183,7 @@ Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC). Preserve this dated 
 
 ## Published continuation — December 4
 
-The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The current app head includes Docker, Compose, finite start and watch; the device head merges that app head and adds the qualified lifecycle guards. The media top `482e701374fd112fde6f584f19ae3e450231bc78` includes final device head `cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698` through ordinary ancestry and adds the qualified recording store. The live PRs carry subsequent slices.
+The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The current app head includes Docker, Compose, finite start and watch; the device head merges that app head and adds the qualified lifecycle guards. The media top `991bdb264d0d7c0bf4aa2bc7c77800eaf57086f7` includes final device head `cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698` through ordinary ancestry and adds the qualified recording store. The live PRs carry subsequent slices.
 
 | PR | Verified published head |
 |---|---|
@@ -191,7 +191,7 @@ The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, 
 | [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) | `fc1e1f2d234edd2fdd5a1e8014bb3d06fbc8dccf` |
 | [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `043d52d76e6e50e487a083503a56b380607bdb1c` |
 | [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698` |
-| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `482e701374fd112fde6f584f19ae3e450231bc78` |
+| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `991bdb264d0d7c0bf4aa2bc7c77800eaf57086f7` |
 
 This table records publication, not a new whole-suite or coverage result. The accepted integrated source above remains the functional qualification snapshot.
 
@@ -290,6 +290,8 @@ This update retires no additional Python files. The four terminal driver/control
 
 On that exact Ubuntu head, both real workflows passed: export/reclaim in 3.152 seconds and campaign pretrigger/drain in 47.184 seconds, plus three archive controls, with zero skips or failures. Four real stream exports and the episode reopened against original producer receipts using the independent verifier. Private journal/socket checks and inspector postflight passed; complete/partial archival and drained-versus-retained journal requirements remain distinct. The macOS package discovered 1,304 declarations and passed all 90 selected checks.
 
+The later [publication refresh `991bdb264d`](https://github.com/wendylabsinc/WendyOS/commit/991bdb264d0d7c0bf4aa2bc7c77800eaf57086f7) adds three explicit Linux-only imports to fix the post-publication hosted compile diagnostic at the preceding head. Exact-head macOS controls passed 90/90 again; fresh hosted CI was still running when the refresh receipt was issued. It retires no additional files and claims no new recording, ROS/camera or Go coverage credit. The real Ubuntu qualification remains pinned to `482e701374fd112fde6f584f19ae3e450231bc78` above.
+
 The first build failed Linux imports before the public workflows ran. The second native suite passed but its outer inspector cleanup failed; both attempts remain preserved and neither qualifies final cleanup. The successful third attempt includes actual workflow, archival and postflight evidence. This slice adds no new Go coverage score.
 
 Both Go files remain: the [genuine device producer](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/producer/main.go) and [independent WDR verifier](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/verify/main.go). Retain their separate workload and WDR/protobuf/CRC32C/receipt-oracle roles. Source-builder and managed-runtime verifier dependencies also remain. ROS/camera host observers still need their own native fixtures and real qualification.
@@ -340,7 +342,7 @@ Each original path is counted once across the published slices. Inline launches 
 
 | Lane | Published source | Original Python paths retired | New retained Python paths | Net fewer Python files |
 |---|---|---:|---:|---:|
-| E2E | [media top `482e701374`](https://github.com/wendylabsinc/WendyOS/commit/482e701374fd112fde6f584f19ae3e450231bc78) | 28 | 1 | 27 |
+| E2E | [media top `991bdb264d`](https://github.com/wendylabsinc/WendyOS/commit/991bdb264d0d7c0bf4aa2bc7c77800eaf57086f7) | 28 | 1 | 27 |
 | Auth Modes | [A09 head `437d4877e`](https://github.com/wendylabsinc/WendyOS/commit/437d4877e25bdb47c4060ef3db4c9b53ead31707) | 4 | 0 | 4 |
 | Apps & Deployments | [padded-layout head `179084e10`](https://github.com/wendylabsinc/WendyOS/commit/179084e1025b429e1bc50f5aea7a474f2f0043ea) | 1 | 0 | 1 |
 | Total | These dated snapshots | 33 | 1 | 32 |
