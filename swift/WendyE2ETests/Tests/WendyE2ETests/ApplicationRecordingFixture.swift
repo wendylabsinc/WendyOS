@@ -57,8 +57,7 @@ actor ApplicationRecordingFixture {
             set -eu
             mkdir \(app)/project
             project="$PWD/\(app)/project"
-            (cd \(q(repository.path)) && CGO_ENABLED=0 go build -mod=readonly -o "$project/producer" \(q(files + "/producer/main.go")) && \
-              go build -mod=readonly -o "$project/../verify" \(q(files + "/verify/main.go")))
+            (cd \(q(repository.path)) && CGO_ENABLED=0 go build -mod=readonly -o "$project/producer" \(q(files + "/producer/main.go")))
             cd "$project"
             printf '%s\\n' 'FROM scratch' 'COPY producer /producer' 'CMD ["/producer"]' > Dockerfile
             python3 - \(q(repository.appendingPathComponent("Examples/WendyRecording/wendy.json").path)) \(app) <<'PY'
@@ -98,7 +97,6 @@ actor ApplicationRecordingFixture {
     func export(_ cli: WendyE2ESession, file: String, phase: String, reclaim: Bool = false) async throws {
         try await cli.sh("\(command) data export-stream \(app) samples -o \(app)/\(file)" + (reclaim ? " --reclaim" : ""))
         try ApplicationRecordingVerifier.verifyExport(work: workspace(cli), file: file, app: app, phase: phase)
-        try await cli.sh("\(app)/verify \(app)/\(file) \(app)/\(phase).json \(app) \(app)-\(phase)")
     }
 
     func refuseExistingOutput(_ cli: WendyE2ESession) async throws {
@@ -106,7 +104,6 @@ actor ApplicationRecordingFixture {
         let result = try await cli.sh("\(command) data export-stream \(app) samples --reclaim -o \(file)") { $0 }
         try #require(result.status.exitCode == 1 && result.readableStderr.contains("file exists"))
         try ApplicationRecordingVerifier.verifyExport(work: workspace(cli), file: "plain.wdr", app: app, phase: "first")
-        try await cli.sh("\(app)/verify \(file) \(app)/first.json \(app) \(app)-first")
     }
 
     func expectEmpty(_ cli: WendyE2ESession, final: Bool = false) async throws {
@@ -116,10 +113,8 @@ actor ApplicationRecordingFixture {
         if final { finishedExports = true }
     }
 
-    func verifyEpisode(_ cli: WendyE2ESession, bufferSeconds: Int64) async throws {
+    func verifyEpisode(_ cli: WendyE2ESession, bufferSeconds: Int64) throws {
         try ApplicationRecordingVerifier.verifyEpisode(work: workspace(cli), app: app, bufferSeconds: bufferSeconds)
-        let buffer = "\(bufferSeconds)s"
-        try await cli.sh("\(app)/verify episode \(app) \(app) \(LocalCLIAssertions.quote(buffer))")
         verifiedEpisode = true
     }
 

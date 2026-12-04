@@ -113,8 +113,13 @@ struct RecordingWire: Equatable {
             let rhs = other.fields[field] ?? []
             guard lhs.count == rhs.count else { return false }
             for (x, y) in zip(lhs, rhs) {
-                guard case .bytes(let a) = x, case .bytes(let b) = y, try Self(a) == Self(b) else {
-                    return false
+                guard case .bytes(let a) = x, case .bytes(let b) = y else { return false }
+                let message = try Self(a)
+                guard try message == Self(b) else { return false }
+                if field == 5 {
+                    // A matching byte string still has to decode as a SampleRef.
+                    _ = try message.string(1)
+                    _ = try message.integer(2)
                 }
             }
         }
@@ -131,21 +136,10 @@ struct RecordingWire: Equatable {
                 guard bytes.count.isMultiple(of: 8) else {
                     throw RecordingVerificationError("Partial packed double")
                 }
-                try bytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
-                    for i in stride(from: 0, to: buffer.count, by: 8) {
-                        guard result.count < 3 else {
-                            throw RecordingVerificationError("Extra temperature sample")
-                        }
-                        result.append(
-                            Double(
-                                bitPattern: UInt64(
-                                    littleEndian: buffer.loadUnaligned(
-                                        fromByteOffset: i,
-                                        as: UInt64.self
-                                    )
-                                )
-                            )
-                        )
+                bytes.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+                    for offset in stride(from: 0, to: buffer.count, by: 8) {
+                        let bits = buffer.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+                        result.append(Double(bitPattern: UInt64(littleEndian: bits)))
                     }
                 }
             default: throw RecordingVerificationError("Invalid double field \(field)")

@@ -74,6 +74,9 @@ enum ApplicationRecordingVerifier {
             "Export identity or record differs from sender envelope"
         )
         let descriptor = try stored.message(5)
+        // The descriptor's optional timestamp field, event and model are strings
+        // even when a particular campaign does not select them.
+        for field: UInt32 in [5, 6, 7] { _ = try descriptor.string(field) }
         let channel = try descriptor.message(3)
         try require(
             descriptor.string(1) == "application/protobuf"
