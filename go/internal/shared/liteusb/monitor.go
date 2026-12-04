@@ -23,8 +23,6 @@ var errHandoff = errors.New("USB released for installer")
 
 var errUnenrolled = errors.New("Lite USB board is not enrolled")
 
-// Attach receives the untrusted identity hint from WendyCom. The host must
-// authenticate that peer with its own mesh TLS role before admitting the link.
 type admittedKey struct{}
 
 // MarkAdmitted publishes the tenant of a USB identity only after the routing
@@ -35,6 +33,8 @@ func MarkAdmitted(ctx context.Context) {
 	}
 }
 
+// Attach receives the untrusted identity hint from WendyCom. The host must
+// authenticate that peer with its own mesh TLS role before admitting the link.
 type Attach func(ctx context.Context, port string, peer meshid.Device, stream net.Conn) error
 
 // Run joins every worker and releases every serial port on cancellation.
@@ -69,6 +69,9 @@ func connect(ctx context.Context, path string, self meshid.Device, attach Attach
 		return err
 	}
 	defer client.Close()
+	if !gate.Board.MatchesPort(path) {
+		return errors.New("USB device changed during carrier setup")
+	}
 	child, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	closeOnCancel := context.AfterFunc(child, func() { client.Close() })

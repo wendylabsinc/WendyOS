@@ -46,7 +46,7 @@ func Resolve(path string) Board {
 			continue
 		}
 		for _, other := range ports {
-			if other.Name != p.Name && other.VID == p.VID && other.SerialNumber == p.SerialNumber {
+			if other.Name != p.Name && strings.EqualFold(other.VID, p.VID) && other.SerialNumber == p.SerialNumber {
 				return b
 			}
 		}
@@ -54,6 +54,22 @@ func Resolve(path string) Board {
 		break
 	}
 	return b
+}
+
+// MatchesPort checks the physical selection before using a freshly opened
+// path. A board without a unique serial must still own the original tty node.
+func (b Board) MatchesPort(path string) bool {
+	current := Resolve(path)
+	if current.ID != b.ID {
+		return false
+	}
+	if strings.HasPrefix(b.ID, "usb:") {
+		return true
+	}
+	if b.instance == nil || current.instance == nil {
+		return b.instance == nil && current.instance == nil
+	}
+	return os.SameFile(b.instance, current.instance)
 }
 
 // CurrentPort follows only the selected USB serial number. If the OS exposes
@@ -95,7 +111,8 @@ type Lease struct {
 	Board         Board
 	socket        string
 	privateSocket string
-	file          *os.File
+	privateGate   *os.File
+	sharedGate    *os.File
 	system        bool
 }
 
@@ -112,7 +129,12 @@ func locate(path string) (*Lease, error) {
 		return nil, err
 	}
 	owner := sha256.Sum256([]byte(current.Uid))
-	private := filepath.Join(os.TempDir(), fmt.Sprintf("wendy-usb-%x", owner[:6]))
+	root := os.TempDir()
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		// CLI and broker may inherit different TMPDIR values.
+		root = "/tmp"
+	}
+	private := filepath.Join(root, fmt.Sprintf("wendy-usb-%x", owner[:6]))
 	if err := os.Mkdir(private, 0700); err == nil {
 		if err := useripc.EnsureDirectory(private); err != nil {
 			return nil, err
@@ -130,16 +152,33 @@ func locate(path string) (*Lease, error) {
 	if !system {
 		dir = private
 	}
-	lockPath := filepath.Join(dir, name+".lock")
-	flags := os.O_RDWR
-	if !system {
-		flags |= os.O_CREATE
-	}
-	f, err := os.OpenFile(lockPath, flags, 0600)
+	l := &Lease{Board: b, privateSocket: filepath.Join(private, name+".sock"), socket: filepath.Join(dir, name+".sock"), system: system}
+	l.privateGate, err = os.OpenFile(filepath.Join(private, name+".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
-	return &Lease{Board: b, privateSocket: filepath.Join(private, name+".sock"), socket: filepath.Join(dir, name+".sock"), file: f, system: system}, nil
+	if system {
+		l.sharedGate, err = os.OpenFile(filepath.Join(dir, name+".lock"), os.O_RDWR, 0600)
+		if err != nil {
+			l.Close()
+			return nil, err
+		}
+	}
+	return l, nil
+}
+
+// Always take the same user's gate, even when a system Agent has started
+// publishing shared gates since an earlier foreground operation began.
+func (l *Lease) tryLock() (bool, error) {
+	ok, err := flock.TryLock(l.privateGate)
+	if !ok || err != nil || l.sharedGate == nil {
+		return ok, err
+	}
+	ok, err = flock.TryLock(l.sharedGate)
+	if !ok || err != nil {
+		err = errors.Join(err, flock.Unlock(l.privateGate))
+	}
+	return ok, err
 }
 
 var ErrBusy = errors.New("USB board is reserved by another operation")
@@ -160,7 +199,7 @@ func TryAcquire(path string) (*Lease, error) {
 	if err != nil {
 		return nil, err
 	}
-	ok, err := flock.TryLock(l.file)
+	ok, err := l.tryLock()
 	if !ok || err != nil {
 		l.Close()
 		if err == nil {
@@ -178,7 +217,7 @@ func Acquire(ctx context.Context, path string) (*Lease, error) {
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		ok, err := flock.TryLock(l.file)
+		ok, err := l.tryLock()
 		if err != nil {
 			l.Close()
 			return nil, err
@@ -198,7 +237,12 @@ func Acquire(ctx context.Context, path string) (*Lease, error) {
 	l.Close()
 	return nil, ctx.Err()
 }
-func (l *Lease) Close() error { return l.file.Close() }
+func (l *Lease) Close() error {
+	if l.sharedGate != nil {
+		return errors.Join(l.sharedGate.Close(), l.privateGate.Close())
+	}
+	return l.privateGate.Close()
+}
 
 // Dial returns nil when the board has no live carrier.
 func (l *Lease) Dial(ctx context.Context) (net.Conn, error) {

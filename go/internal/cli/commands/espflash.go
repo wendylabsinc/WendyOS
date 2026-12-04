@@ -1207,7 +1207,7 @@ func openPortRetryingContext(ctx context.Context, portPath string, mode *serial.
 		if err == nil {
 			port, err = serialOpenFn(current, mode)
 		}
-		if err == nil && lease != nil && serialsession.Resolve(current).ID != lease.Board.ID {
+		if err == nil && lease != nil && !lease.Board.MatchesPort(current) {
 			port.Close()
 			return nil, fmt.Errorf("selected USB board changed before flashing")
 		}

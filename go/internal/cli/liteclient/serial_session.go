@@ -19,11 +19,21 @@ type localManagementLink struct{ *directLink }
 func (l *localManagementLink) preferredChunkSize() int { return chunkSizeForSerial }
 
 func (c *WendyLiteClient) connectPhysicalSession(ctx context.Context, port string, probe bool, open func() error) error {
-	if reserved := serialsession.Reserved(ctx); reserved != nil {
-		if serialsession.Resolve(port).ID != reserved.Board.ID {
-			return errors.New("selected USB board changed during installation")
+	openSelected := func(board serialsession.Board) error {
+		if !board.MatchesPort(port) {
+			return fmt.Errorf("%w: selected USB board changed while waiting", ErrSerialPortUnavailable)
 		}
-		return open()
+		if err := open(); err != nil {
+			return err
+		}
+		if !board.MatchesPort(port) {
+			c.Close()
+			return fmt.Errorf("%w: selected USB board changed while connecting", ErrSerialPortUnavailable)
+		}
+		return nil
+	}
+	if reserved := serialsession.Reserved(ctx); reserved != nil {
+		return openSelected(reserved.Board)
 	}
 	var lease *serialsession.Lease
 	var err error
@@ -45,15 +55,8 @@ func (c *WendyLiteClient) connectPhysicalSession(ctx context.Context, port strin
 		return fmt.Errorf("%w: %w", ErrSerialPortUnavailable, err)
 	}
 	if conn == nil {
-		if serialsession.Resolve(port).ID != lease.Board.ID {
-			return errors.New("selected USB board changed while waiting")
-		}
-		if err = open(); err != nil {
+		if err := openSelected(lease.Board); err != nil {
 			return err
-		}
-		if serialsession.Resolve(port).ID != lease.Board.ID {
-			c.Close()
-			return errors.New("selected USB board changed while connecting")
 		}
 	} else {
 		if err = serialsession.Request(ctx, conn, serialsession.Manage); err != nil {

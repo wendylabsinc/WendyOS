@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -83,4 +84,57 @@ func TestFlashWaitsForOwnerAndReservesOnlyItsBoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	again.Close()
+}
+
+func TestSystemGatePublicationDuringPrivateSession(t *testing.T) {
+	dir := t.TempDir()
+	gate := func(name string) *os.File {
+		t.Helper()
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	private := &Lease{privateGate: gate("user")}
+	both := &Lease{privateGate: gate("user"), sharedGate: gate("agent")}
+	other := &Lease{privateGate: gate("other"), sharedGate: gate("agent")}
+	try := func(l *Lease, want bool) {
+		t.Helper()
+		if ok, err := l.tryLock(); ok != want || err != nil {
+			t.Fatalf("tryLock = %v, %v; want %v", ok, err, want)
+		}
+	}
+	try(private, true)
+	try(both, false)
+	private.Close()
+	try(other, true)
+	try(both, false)
+	// A shared-gate conflict must also release the user's gate.
+	private = &Lease{privateGate: gate("user")}
+	try(private, true)
+	private.Close()
+	other.Close()
+	try(both, true)
+}
+
+func TestSelectionWithoutUSBSerialRejectsReusedPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tty")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	board := Resolve(path)
+	if !board.MatchesPort(path) {
+		t.Fatal("original board does not match its port")
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if board.MatchesPort(path) {
+		t.Fatal("replacement board matched selected port")
+	}
 }
