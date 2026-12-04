@@ -2,6 +2,7 @@ package localmesh
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"sync"
@@ -11,12 +12,65 @@ import (
 	quic "github.com/quic-go/quic-go"
 )
 
+func TestNANIPWaitsForQueueCredit(t *testing.T) {
+	wire := &admissionFixture{outcomes: []error{quic.ErrDatagramQueueFull}}
+	sender := &carrierIPSender{sender: wire}
+	frame := []byte("fixture")
+	if err := sender.admitNANIP(context.Background(), func() bool { return true }, frame); err != nil {
+		t.Fatal(err)
+	}
+	stats := sender.snapshot()
+	if stats.QueueWaits != 1 || stats.QueueWaitAccepted != 1 || len(wire.accepted) != 1 ||
+		!bytes.Equal(wire.accepted[0], frame) {
+		t.Fatalf("wrong queue recovery: %+v and %q", stats, wire.accepted)
+	}
+}
+
+func TestNANIPWaitStopsWhenRouteIsNoLongerSelected(t *testing.T) {
+	wire := &admissionFixture{outcomes: []error{quic.ErrDatagramQueueFull}}
+	sender := &carrierIPSender{sender: wire}
+	if err := sender.admitNANIP(context.Background(), func() bool { return false }, []byte("fixture")); !errors.Is(err, errCarrierRouteChanged) {
+		t.Fatalf("wanted changed-route result, got %v", err)
+	}
+	if len(wire.calls) != 1 || len(wire.accepted) != 0 {
+		t.Fatalf("stale frame was offered again: %q", wire.calls)
+	}
+}
+
+func TestNANIPWaitIsBounded(t *testing.T) {
+	wire := &admissionFixture{
+		outcomes: []error{quic.ErrDatagramQueueFull},
+		writable: make(chan struct{}),
+	}
+	sender := &carrierIPSender{sender: wire}
+	err := sender.admitNANIP(t.Context(), func() bool { return true }, []byte("fixture"))
+	if !errors.Is(err, quic.ErrDatagramQueueFull) {
+		t.Fatalf("wanted queue full after the wait budget, got %v", err)
+	}
+	if len(wire.calls) != 1 || sender.snapshot().QueueWaits != 1 {
+		t.Fatalf("wanted no repeated attempts while the queue is full, got %d offers", len(wire.calls))
+	}
+}
+
 type admissionFixture struct {
 	mu              sync.Mutex
 	capacity        int64
 	capacityErr     error
 	calls, accepted [][]byte
 	outcomes        []error
+	writable        <-chan struct{}
+}
+
+func (f *admissionFixture) WaitForDatagramSendSpace(ctx context.Context) error {
+	if f.writable == nil {
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.writable:
+		return nil
+	}
 }
 
 func (f *admissionFixture) CurrentMaxDatagramPayloadSize() (int64, error) {

@@ -195,7 +195,8 @@ func newNode(parent context.Context, dir string, credentials *Credentials, name 
 	ctx, cancel := context.WithCancel(parent)
 	n := &Node{controlHub: NewControlHub(cache.Certificates()), Credentials: credentials, kernel: kernel, cache: cache, directory: directory, bundleHints: newBundleHintCache(), store: store, state: state, peers: map[babel.LinkID]*nodePeer{}, events: make(chan nodeEvent, 256), ctx: ctx, cancel: cancel, started: now,
 		advertisement: Manifest{Version: ManifestVersionRoute, Device: credentials.Device.UUID(), Name: name, AgentPort: agentPort, AgentTransport: AgentMTLS, Platform: PlatformWendyOS, AppEndpoints: endpoints},
-		diagnostics:   carrierDiagnostics{enabled: os.Getenv("WENDY_NET_CARRIER_DIAGNOSTICS") == "1"}}
+		diagnostics:   carrierDiagnostics{enabled: os.Getenv("WENDY_NET_CARRIER_DIAGNOSTICS") == "1"},
+	}
 	if credentials.Device.IsOperator() {
 		n.advertisement.Device = [16]byte{}
 		n.advertisement.Owner = &OperatorOwner{Principal: credentials.Device.Principal(), Instance: credentials.Device.UUID()}
@@ -1198,7 +1199,19 @@ func (n *Node) readTUN(ctx context.Context, p *nodePeer) error {
 				talker.noteTalker(packet, true)
 			}
 			if stream, ok := p.link.(interface{ SendIP(uint32, []byte) error }); ok {
-				if err := stream.SendIP(sequence, packet); err != nil {
+				var err error
+				if carrier, ok := stream.(*quicNodeLink); ok && p.transport == "nan" {
+					err = carrier.sendIP.sendIPWithAdmission(sequence, packet, func(frame []byte) error {
+						return carrier.sendIP.admitNANIP(ctx, func() bool {
+							n.gate.RLock()
+							defer n.gate.RUnlock()
+							return ctx.Err() == nil && !n.stopped && tunCarries(n, p.id, packet)
+						}, frame)
+					})
+				} else {
+					err = stream.SendIP(sequence, packet)
+				}
+				if err != nil && !errors.Is(err, errCarrierRouteChanged) {
 					_ = p.link.Close()
 					return err
 				}

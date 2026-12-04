@@ -1,8 +1,10 @@
 package localmesh
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"time"
 
 	quic "github.com/quic-go/quic-go"
 )
@@ -11,7 +13,10 @@ const (
 	// WholeIPDatagramLimit fits a complete tunnel packet and its carrier header.
 	WholeIPDatagramLimit = TunnelMTU + fragmentHeader
 	carrierPacketLimit   = 1400
+	nanIPQueueWait       = 96 * time.Millisecond
 )
+
+var errCarrierRouteChanged = errors.New("carrier packet no longer uses the selected route")
 
 // carrierDatagrams is the nonblocking admission and current-capacity contract.
 // Accepted payloads can still be lost after admission; none is a wire receipt.
@@ -20,6 +25,7 @@ const (
 // admitted bytes and returns immediately without retaining rejected buffers.
 type carrierDatagrams interface {
 	TrySendDatagram([]byte) error
+	WaitForDatagramSendSpace(context.Context) error
 	CurrentMaxDatagramPayloadSize() (int64, error)
 }
 
@@ -43,6 +49,7 @@ type CarrierIPStats struct {
 	// WholeFallbacks counts size-refused whole attempts that try fixed form.
 	// PartialDrops is the subset of final IP refusals after an admitted piece.
 	QueueDrops, SizeDrops, WholeFallbacks, PartialDrops uint64
+	QueueWaits, QueueWaitAccepted                       uint64
 }
 
 type carrierIPSender struct {
@@ -81,6 +88,12 @@ func (s *carrierIPSender) add(update func(*CarrierIPStats)) {
 // whole enqueue refusal has sent nothing; once any fallback piece is admitted
 // this attempt never restarts or changes its layout.
 func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
+	return s.sendIPWithAdmission(id, packet, func(frame []byte) error {
+		return s.sender.TrySendDatagram(frame)
+	})
+}
+
+func (s *carrierIPSender) sendIPWithAdmission(id uint32, packet []byte, admit func([]byte) error) error {
 	if !validIP(packet) {
 		return errors.New("invalid carrier IP packet")
 	}
@@ -93,7 +106,7 @@ func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
 	if len(packet)+fragmentHeader <= s.negotiated && int64(len(packet)+fragmentHeader) <= capacity && len(packet) > DatagramLimit-fragmentHeader {
 		whole := s.frame[:fragmentHeader+len(packet)]
 		writeIPFragment(whole, id, packet, 0)
-		err = s.sender.TrySendDatagram(whole)
+		err = admit(whole)
 		if err == nil {
 			s.add(func(c *CarrierIPStats) { c.WholePackets++; c.Fragments++; c.Bytes += uint64(len(whole)) })
 			return nil
@@ -111,7 +124,7 @@ func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
 		n := min(DatagramLimit-fragmentHeader, len(packet)-offset)
 		fragment := s.frame[:fragmentHeader+n]
 		writeIPFragment(fragment, id, packet, offset)
-		if err = s.sender.TrySendDatagram(fragment); err != nil {
+		if err = admit(fragment); err != nil {
 			return s.refusal(err, offset > 0)
 		}
 		s.add(func(c *CarrierIPStats) {
@@ -128,6 +141,41 @@ func (s *carrierIPSender) sendIP(id uint32, packet []byte) error {
 		offset += n
 	}
 	return nil
+}
+
+// admitNANIP lets the TUN retain backpressure briefly when QUIC's
+// send queue is full. Recheck the route after waiting, since writable
+// capacity does not reserve a slot or a route.
+func (s *carrierIPSender) admitNANIP(ctx context.Context, selected func() bool, data []byte) error {
+	err := s.sender.TrySendDatagram(data)
+	if !errors.Is(err, quic.ErrDatagramQueueFull) {
+		return err
+	}
+	s.add(func(c *CarrierIPStats) { c.QueueWaits++ })
+	wait, cancel := context.WithTimeout(ctx, nanIPQueueWait)
+	defer cancel()
+	for {
+		err = s.sender.WaitForDatagramSendSpace(wait)
+		if ctx.Err() != nil {
+			return errCarrierRouteChanged
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return quic.ErrDatagramQueueFull
+		}
+		if err != nil {
+			return err
+		}
+		if !selected() {
+			return errCarrierRouteChanged
+		}
+		err = s.sender.TrySendDatagram(data)
+		if err == nil {
+			s.add(func(c *CarrierIPStats) { c.QueueWaitAccepted++ })
+		}
+		if !errors.Is(err, quic.ErrDatagramQueueFull) {
+			return err
+		}
+	}
 }
 
 func (s *carrierIPSender) refusal(err error, partial bool) error {
