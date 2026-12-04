@@ -99,16 +99,8 @@ enum AppsOCIFixture {
     }
 
     static func digest(_ files: AppsFixtureFiles.Directory, path: String) throws -> Layer {
-        #if canImport(Crypto)
-            var hasher = SHA256()
-            let size = try files.chunks(path, limit: 1_073_741_824) { hasher.update(data: $0) }
-            return Layer(
-                digest: "sha256:" + hasher.finalize().map { String(format: "%02x", $0) }.joined(),
-                size: size
-            )
-        #else
-            throw AppsFixtureFiles.Failure.unsupportedSession
-        #endif
+        let result = try files.sha256(path, limit: 1_073_741_824)
+        return Layer(digest: "sha256:" + result.hex, size: result.size)
     }
 
     #if canImport(Crypto)
