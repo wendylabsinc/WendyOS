@@ -91,8 +91,13 @@ actor ApplicationRecordingFixture {
         try #require(!(Data(base64Encoded: receipt.envelope)?.isEmpty ?? true))
     }
 
+    private func workspace(_ cli: WendyE2ESession) throws -> URL {
+        URL(fileURLWithPath: try #require(cli.workingDirectory)).appendingPathComponent(app)
+    }
+
     func export(_ cli: WendyE2ESession, file: String, phase: String, reclaim: Bool = false) async throws {
         try await cli.sh("\(command) data export-stream \(app) samples -o \(app)/\(file)" + (reclaim ? " --reclaim" : ""))
+        try ApplicationRecordingVerifier.verifyExport(work: workspace(cli), file: file, app: app, phase: phase)
         try await cli.sh("\(app)/verify \(app)/\(file) \(app)/\(phase).json \(app) \(app)-\(phase)")
     }
 
@@ -100,6 +105,7 @@ actor ApplicationRecordingFixture {
         let file = app + "/plain.wdr"
         let result = try await cli.sh("\(command) data export-stream \(app) samples --reclaim -o \(file)") { $0 }
         try #require(result.status.exitCode == 1 && result.readableStderr.contains("file exists"))
+        try ApplicationRecordingVerifier.verifyExport(work: workspace(cli), file: "plain.wdr", app: app, phase: "first")
         try await cli.sh("\(app)/verify \(file) \(app)/first.json \(app) \(app)-first")
     }
 
@@ -110,7 +116,9 @@ actor ApplicationRecordingFixture {
         if final { finishedExports = true }
     }
 
-    func verifyEpisode(_ cli: WendyE2ESession, buffer: String) async throws {
+    func verifyEpisode(_ cli: WendyE2ESession, bufferSeconds: Int64) async throws {
+        try ApplicationRecordingVerifier.verifyEpisode(work: workspace(cli), app: app, bufferSeconds: bufferSeconds)
+        let buffer = "\(bufferSeconds)s"
         try await cli.sh("\(app)/verify episode \(app) \(app) \(LocalCLIAssertions.quote(buffer))")
         verifiedEpisode = true
     }

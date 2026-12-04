@@ -55,9 +55,10 @@ struct `'wendy data campaign trigger'` {
         )
         try await scenario.run(authenticated: false) { cli, _ in
             try await fixture.deploy(cli)
+            let bufferSeconds: Int64 = 30
             let drainSeconds = 15
             let plan = try await campaign.deploy(cli, event: "commissioning_fault", state: "armed",
-                                                 buffer: "30s", drain: "\(drainSeconds)s")
+                                                 buffer: "\(bufferSeconds)s", drain: "\(drainSeconds)s")
             try await fixture.send(cli, phase: "first", acknowledgements: ["COMMITTED", "DUPLICATE", "REJECTED"])
             let episode: TelemetryEpisodeFixture.Episode = try await campaign.json(cli, "campaign trigger \(plan.name) --reason commissioning")
             try #require(episode.name == plan.name && episode.state == "recording")
@@ -75,7 +76,7 @@ struct `'wendy data campaign trigger'` {
             try #require(TelemetryEpisodeFixture.acceptsDrain(captureStop: manifest.capture_stopped_episode_nanos,
                                                               sealed: manifest.stopped_episode_nanos,
                                                               configuredSeconds: drainSeconds))
-            try await fixture.verifyEpisode(cli, buffer: plan.capture.buffer)
+            try await fixture.verifyEpisode(cli, bufferSeconds: bufferSeconds)
         }
     }
 
