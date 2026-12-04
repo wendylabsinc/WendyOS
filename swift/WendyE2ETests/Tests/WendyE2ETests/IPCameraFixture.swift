@@ -18,6 +18,11 @@
         let binary: String
         let target: String
 
+        private static func loginIntent(_ cli: WendyE2ESession) throws -> URL {
+            URL(fileURLWithPath: try #require(cli.workingDirectory))
+                .appendingPathComponent("ip-camera-login-id")
+        }
+
         init(_ cli: WendyE2ESession) throws {
             self.cli = cli
             try mediaRequire(
@@ -27,8 +32,7 @@
             agent = try MediaEpisodeFixture.managedMediaAgent()
             binary = try #require(WendyE2EEnvironment.cliBinDirectory) + "/wendy"
             target = try #require(WendyE2EEnvironment.deviceAddress)
-            intent = URL(fileURLWithPath: try #require(cli.workingDirectory))
-                .appendingPathComponent("ip-camera-login-id")
+            intent = try Self.loginIntent(cli)
             try Self.owned(Self.root, mode: S_IFDIR | 0o700)
             let path = Self.root + "/owner.json"
             try Self.owned(path, mode: S_IFREG | 0o600)
@@ -176,17 +180,19 @@
             try mediaRequire(login.status.isSuccess, "Camera login failed")
         }
 
-        func cleanup() async throws {
+        static func cleanup(_ cli: WendyE2ESession) async throws {
+            let intent = try loginIntent(cli)
             guard FileManager.default.fileExists(atPath: intent.path) else { return }
+            let camera = try Self(cli)
             let id = try #require(Int(try MediaEpisodeFixture.text(intent.path)))
-            _ = try record(id)
+            _ = try camera.record(id)
             let forget = try await cli.run(
-                executable: binary,
-                arguments: ["--device", target, "device", "camera", "forget", String(id)],
+                executable: camera.binary,
+                arguments: ["--device", camera.target, "device", "camera", "forget", String(id)],
                 timeoutSeconds: 12
             )
             try forget.requireSuccess()
-            try mediaRequire(credentials()[Self.mac] == nil, "Camera credential retained")
+            try mediaRequire(camera.credentials()[Self.mac] == nil, "Camera credential retained")
             try FileManager.default.removeItem(at: intent)
         }
     }

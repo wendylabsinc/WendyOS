@@ -169,7 +169,7 @@ struct `'wendy device camera view'` {
             let wendy = #"exec "$WENDY_E2E_CLI_BIN_DIR/wendy" --device "$WENDY_E2E_DEVICE_ADDRESS""#
             let camera = CLIAndAgentScenario(
                 before: { cli, _ in try await IPCameraFixture(cli).prepare() },
-                after: { cli, _ in try await IPCameraFixture(cli).cleanup() }
+                after: { cli, _ in try await IPCameraFixture.cleanup(cli) }
             )
             struct Camera: Decodable {
                 let id: Int
