@@ -47,7 +47,11 @@ struct `'wendy device ros2 bag record'` {
         try await scenario.run(authenticated: false) { cli, _ in
             try await fixture.deployApp(cli)
             try await cli.sh("\(helper) start-peer")
-            try await cli.sh("\(helper) record")
+            #if os(Linux)
+                try await ROS2BagObserver(cli, app: app, helper: helper).record()
+            #else
+                throw CocoaError(.featureUnsupported)
+            #endif
             let bag = fixture.command + " device ros2 bag"
             let result = try await fixture.output(cli, "\(bag) list --json")
             struct Bag: Decodable {

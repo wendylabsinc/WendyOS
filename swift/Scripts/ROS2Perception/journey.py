@@ -295,7 +295,7 @@ if __name__ == "__main__":
     app, step = sys.argv[1:]
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
     scenario = Recording(app)
-    if step in ("before-remove", "departed"):
+    if step in ("recording", "before-remove", "departed"):
         scenario.observe(step)
     elif step in ("view-camera", "reopen-camera"):
         camera = json.loads((scenario.art / "camera.json").read_text())
