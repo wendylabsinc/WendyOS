@@ -166,7 +166,7 @@
         static func matchesBars(_ frame: Data, phase: Int, toggle: Int) -> Bool {
             frame.withUnsafeBytes { bytes in
                 let pixels = bytes.bindMemory(to: UInt8.self)
-                for (bar, target) in lumas(phase, toggle).enumerated() {
+                for (bar, target) in V4L2Frame.lumas(phase, toggle).enumerated() {
                     let x = bar * 80 + 16
                     var sum = 0
                     for y in 16..<224 {

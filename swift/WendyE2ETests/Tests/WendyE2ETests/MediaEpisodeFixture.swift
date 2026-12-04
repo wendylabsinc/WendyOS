@@ -1,4 +1,7 @@
 #if os(Linux)
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
     import CLocalChatPlatform
     import Foundation
     import Testing
