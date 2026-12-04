@@ -615,14 +615,48 @@ class Journey:
         principal(facts['principal'], 'device')
         return facts
 
+    def receipt(self, phase, response):
+        state = self.state
+        tool = getattr(self, 'receipt_tool', None)
+        if tool is not None:
+            # Only command responses and expected public bindings cross this boundary.
+            request = dict(tenant=TENANT, endpoint=ENDPOINT, response=response)
+            if phase in ('issued', 'roster'):
+                request['name'] = state['name']
+            if phase == 'roster':
+                request['deviceId'] = state['deviceId']
+            if phase != 'issued':
+                request.update(principal=state['principal'], assetId=state['assetId'])
+            if phase == 'retired':
+                request.update(certificateSHA256=state['leaf']['fingerprint'], certificateSerial=state['leaf']['serial'])
+            result = subprocess.run([str(tool), '_dev-enrollment-receipt', phase],
+                                    input=json.dumps(request), text=True, capture_output=True,
+                                    env={'PATH': os.defpath}, timeout=10)
+            require(result.returncode == 0 and not result.stderr, 'Unexpected Dev enrollment ' + phase + ' receipt')
+            return load(result.stdout)
+        # Standalone invocations retain the existing verifier.
+        if phase == 'issued':
+            identity, device, asset = enrollment_result(response, state['name'])
+            return dict(principal=identity, deviceId=device, assetId=asset)
+        if phase == 'roster':
+            return selected(response, state['name'], state['assetId'], state['deviceId'])
+        if phase == 'retired':
+            revoked_and_reset(response, state['principal'], state['assetId'], state['leaf'])
+        elif phase == 'preflight':
+            require(response.get('principal') == state['principal'] and response.get('cloudBindingVerified') is True
+                    and all(response.get(k) is False for k in ('revocationAttempted', 'assetDeleted', 'deviceReset')),
+                    'Read-only retirement preflight must preserve this enrolled identity')
+        else:
+            raise AssertionError('Unknown receipt phase')
+        return response
+
     def retire(self):
         require(self.state['retirementInvocations'] == 0 and self.state['retirementAttempts'] < 2 and self.state.get('assetId')
                 and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
         self.state['retirementAttempts'] += 1; self.save()
         result = self.call(['device', 'unenroll', '--asset-id', self.state['assetId'],
                             '--cloud-grpc', ENDPOINT, '--yes'])
-        out = load(result.stdout)
-        revoked_and_reset(out, self.state['principal'], self.state['assetId'], self.state['leaf'])
+        out = self.receipt('retired', load(result.stdout))
         atomic(self.artifacts/'dev-cloud-unenrollment.json', {key:out[key] for key in
                ('cloud', 'principal', 'assetId', 'certificateSHA256', 'certificateSerial',
                 'certificateRevoked', 'assetDeleted', 'deviceReset')})
@@ -658,27 +692,26 @@ class Journey:
         if len(set(recovery)) == 1:
             self.state['reservedAssetId'] = recovery[0]; self.save()
         require(enrolled.returncode == 0, 'Enrollment failed; exact journal retained, no second enrollment attempted')
-        identity, device, asset = enrollment_result(enrolled.stdout, self.state['name'])
+        issued = self.receipt('issued', enrolled.stdout)
+        identity, device, asset = issued['principal'], issued['deviceId'], issued['assetId']
         require(asset not in previous, 'Enrollment returned a pre-existing Cloud asset')
         self.state.update(principal=identity, deviceId=device, assetId=asset); self.save()
         leaf = self.leaf()
         require(leaf['principal'] == identity, 'CLI result differs from the actual installed device leaf')
         self.state['leaf'] = {k:leaf[k] for k in ('principal', 'fingerprint', 'serial')}; self.save()
         self.no_operator_in_agent_state()
-        row = selected(self.roster(), self.state['name'], asset, device)
+        row = self.receipt('roster', self.roster())
         atomic(self.artifacts/'dev-cloud-roster-row.json', {key:row[key] for key in
                ('id', 'name', 'pkiDeviceName', 'selector')})
         require(load(self.call(['device', 'access']).stdout).get('shape') == 'enrolled', 'Same live Agent must be Enrolled')
         info = load(self.call(['device', 'info', '--read-only']).stdout)
         require(info.get('os') == 'ubuntu' and info.get('cpuArchitecture') == 'arm64', 'Fresh Linux Agent metadata differs')
         checked = load(self.call(['device', 'unenroll', '--check', '--asset-id', asset, '--cloud-grpc', ENDPOINT]).stdout)
-        require(checked.get('principal') == identity and checked.get('cloudBindingVerified') is True
-                and all(checked.get(k) is False for k in ('revocationAttempted', 'assetDeleted', 'deviceReset')),
-                'Read-only retirement preflight must preserve this enrolled identity')
+        checked = self.receipt('preflight', checked)
         atomic(self.artifacts/'dev-cloud-preflight.json', {key:checked[key] for key in
                ('principal', 'cloudBindingVerified', 'revocationAttempted', 'assetDeleted', 'deviceReset')})
         require(self.leaf()['fingerprint'] == leaf['fingerprint'], 'Read-only check changed the installed certificate')
-        selected(self.roster(), self.state['name'], asset, device)
+        self.receipt('roster', self.roster())
         self.retire()
         print(SUCCESS, flush=True)
 
@@ -751,12 +784,14 @@ def main():
     parser.add_argument('--cli', type=Path, required=True)
     parser.add_argument('--agent', type=Path, required=True)
     parser.add_argument('--artifacts', type=Path, required=True)
+    parser.add_argument('--receipt-tool', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     def interrupted(signum, frame):
         raise InterruptedError('Fixture interrupted; no second enrollment')
     signal.signal(signal.SIGTERM, interrupted)
     journey = Journey.__new__(Journey)
+    journey.receipt_tool = args.receipt_tool
     try:
         journey.__init__(args.cli, args.agent, args.artifacts)
         journey.exercise()
