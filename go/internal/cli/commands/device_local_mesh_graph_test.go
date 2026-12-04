@@ -26,15 +26,15 @@ func TestTopologyGraphParallelCarriers(t *testing.T) {
 		},
 		Announcements: []*pb.LocalMeshAnnouncement{
 			{Principal: "robot", DeviceId: "r", Name: "rover"},
-			{Principal: "operator", DeviceId: "1", Name: "camera"},
-			{Principal: "operator", DeviceId: "2", Name: "console"},
+			{Principal: "operator", DeviceId: "1", Name: "camera", Platform: "Lite"},
+			{Principal: "operator", DeviceId: "2", Name: "console", Platform: "WendyOS"},
 			{Principal: "remote", DeviceId: "x", Name: "indirect"},
 		},
 		Routes: []*pb.LocalMeshRoute{{OriginPrincipal: "remote"}},
 	}
 	name, peers := topologyNodes(snapshot, topologyReporter{platform: "wendyos", fallback: "192.0.2.1"})
-	if name != "rover" || !reflect.DeepEqual(peers, []topologyPeer{
-		{"camera", []string{"BLE", "Wi-Fi"}}, {"console", []string{"Ethernet"}},
+	if name != "rover\nWendyOS" || !reflect.DeepEqual(peers, []topologyPeer{
+		{"camera\nLite", []string{"BLE", "Wi-Fi"}}, {"console\nWendyOS", []string{"Ethernet"}},
 	}) {
 		t.Fatalf("unexpected graph nodes %q %+v", name, peers)
 	}
@@ -43,8 +43,8 @@ func TestTopologyGraphParallelCarriers(t *testing.T) {
 	plain := renderTopologyGraph(r, 80, name, peers)
 	want := `╭────────╮         ╔══════════╗            ╭─────────╮
 │ camera ├─ BLE ───╢  rover   ╟─ Ethernet ─┤ console │
-│        ├─ Wi-Fi ─╢ reporter ║            ╰─────────╯
-╰────────╯         ╚══════════╝`
+│  Lite  ├─ Wi-Fi ─╢ WendyOS  ║            │ WendyOS │
+╰────────╯         ╚══════════╝            ╰─────────╯`
 	if plain != want {
 		t.Fatalf("unexpected graph:\n%s", plain)
 	}
@@ -72,11 +72,11 @@ func TestTopologyGraphHumanCommands(t *testing.T) {
 		return &SelectedDevice{External: &models.ExternalDevice{ID: "wendy-lite:physical", ConnectionInfo: map[string]string{"hostname": "sensor.local"}}, Provider: &liteTopologyFixtureProvider{}}, nil
 	}
 	for _, tc := range []struct {
-		args             []string
-		hostname, detail string
+		args                       []string
+		hostname, platform, detail string
 	}{
-		{[]string{"topology"}, "sensor.local", "No direct peers observed."},
-		{[]string{"topology", "--local-cli"}, hostname, "BLE"},
+		{[]string{"topology"}, "sensor.local", "Lite", "No direct peers observed."},
+		{[]string{"topology", "--local-cli"}, hostname, "Wendy CLI", "BLE"},
 	} {
 		cmd := newNetCmd()
 		cmd.SetArgs(tc.args)
@@ -86,7 +86,7 @@ func TestTopologyGraphHumanCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, graph, ok := strings.Cut(out.String(), "Use --json for peer, route and proof details.\n\nDirect connections\n")
-		if !ok || !strings.Contains(graph, tc.hostname) || !strings.Contains(graph, tc.detail) || strings.Contains(graph, "\x1b") {
+		if !ok || !strings.Contains(graph, tc.hostname) || !strings.Contains(graph, tc.platform) || strings.Contains(graph, "reporter") || !strings.Contains(graph, tc.detail) || strings.Contains(graph, "\x1b") {
 			t.Fatalf("%v produced:\n%s", tc.args, out.String())
 		}
 	}
@@ -94,8 +94,8 @@ func TestTopologyGraphHumanCommands(t *testing.T) {
 
 func TestTopologyGraphNarrowTerminal(t *testing.T) {
 	r := lipgloss.NewRenderer(io.Discard)
-	p := topologyPeer{"カメラ-long-device-id", []string{"BLE", "Ethernet", "Wi-Fi Aware"}}
-	graph := renderTopologyGraph(r, 40, "a-computer-with-a-long-hostname.local", []topologyPeer{p, p, p, p})
+	p := topologyPeer{"カメラ-long-device-id\nLite", []string{"BLE", "Ethernet", "Wi-Fi Aware"}}
+	graph := renderTopologyGraph(r, 40, "a-computer-with-a-long-hostname.local\nWendy CLI", []topologyPeer{p, p, p, p})
 	if !strings.Contains(graph, "1  Ethernet") || !strings.Contains(graph, "2  Wi-Fi Aware") ||
 		strings.Count(graph, "─ 1 ") != 4 || strings.Count(graph, "─ 2 ") != 4 {
 		t.Fatalf("narrow graph lost carrier labels:\n%s", graph)

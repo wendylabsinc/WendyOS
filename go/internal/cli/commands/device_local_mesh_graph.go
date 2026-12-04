@@ -11,12 +11,13 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshoperator"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"golang.org/x/term"
 )
 
 type topologyPeer struct {
-	name     string
+	label    string
 	carriers []string
 }
 
@@ -24,15 +25,31 @@ func topologyLabel(s string) string {
 	return strings.TrimSpace(tui.StripControl(ansi.Strip(s)))
 }
 
+func topologyPlatform(platform, principal string) string {
+	if _, err := meshoperator.ParsePrincipal(principal); err == nil {
+		return "Wendy CLI"
+	}
+	switch platform {
+	case "wendyos", "WendyOS":
+		return "WendyOS"
+	case "wendy-lite", "Lite":
+		return "Lite"
+	case "wendy-cli":
+		return "Wendy CLI"
+	default:
+		return cmp.Or(topologyLabel(platform), "Unknown platform")
+	}
+}
+
 // A single operator principal can own several installations. Match the same
 // principal and instance in both the link table and the announcement directory.
 func topologyNodes(snapshot *pb.LocalMeshTopology, reporter topologyReporter) (string, []topologyPeer) {
 	type identity struct{ principal, device string }
-	names := map[identity]string{}
+	announcements := map[identity]*pb.LocalMeshAnnouncement{}
 	for _, a := range snapshot.GetAnnouncements() {
-		names[identity{a.GetPrincipal(), a.GetDeviceId()}] = topologyLabel(a.GetName())
+		announcements[identity{a.GetPrincipal(), a.GetDeviceId()}] = a
 	}
-	self := cmp.Or(topologyLabel(reporter.hostname), names[identity{snapshot.GetSelfPrincipal(), snapshot.GetSelfDeviceId()}],
+	self := cmp.Or(topologyLabel(reporter.hostname), topologyLabel(announcements[identity{snapshot.GetSelfPrincipal(), snapshot.GetSelfDeviceId()}].GetName()),
 		topologyLabel(reporter.fallback), topologyLabel(snapshot.GetSelfDeviceId()), topologyLabel(snapshot.GetSelfMeshAddress()), "Unknown device")
 
 	var peers []topologyPeer
@@ -42,7 +59,8 @@ func topologyNodes(snapshot *pb.LocalMeshTopology, reporter topologyReporter) (s
 			continue
 		}
 		id := identity{link.GetPrincipal(), link.GetDeviceId()}
-		name := cmp.Or(names[id], topologyLabel(id.device), topologyLabel(link.GetMeshAddress()), topologyLabel(id.principal), "Unknown peer")
+		announcement := announcements[id]
+		name := cmp.Or(topologyLabel(announcement.GetName()), topologyLabel(id.device), topologyLabel(link.GetMeshAddress()), topologyLabel(id.principal), "Unknown peer")
 		if id.device == "" {
 			id.device = link.GetMeshAddress()
 		}
@@ -53,7 +71,7 @@ func topologyNodes(snapshot *pb.LocalMeshTopology, reporter topologyReporter) (s
 		if !found {
 			i = len(peers)
 			indices[id] = i
-			peers = append(peers, topologyPeer{name: name})
+			peers = append(peers, topologyPeer{label: name + "\n" + topologyPlatform(announcement.GetPlatform(), link.GetPrincipal())})
 		}
 		carrier := topologyLabel(link.GetTransport())
 		peers[i].carriers = append(peers[i].carriers, cmp.Or(topologyCarrierNames[carrier], carrier, "unknown"))
@@ -61,8 +79,8 @@ func topologyNodes(snapshot *pb.LocalMeshTopology, reporter topologyReporter) (s
 	for _, p := range peers {
 		slices.Sort(p.carriers)
 	}
-	slices.SortStableFunc(peers, func(a, b topologyPeer) int { return strings.Compare(a.name, b.name) })
-	return self, peers
+	slices.SortStableFunc(peers, func(a, b topologyPeer) int { return strings.Compare(a.label, b.label) })
+	return self + "\n" + topologyPlatform(reporter.platform, snapshot.GetSelfPrincipal()), peers
 }
 
 var topologyCarrierNames = map[string]string{
@@ -71,24 +89,23 @@ var topologyCarrierNames = map[string]string{
 	"tcp": "TCP", "tls-stream": "TLS stream", "usb": "USB",
 }
 
-func printTopologyGraph(w io.Writer, name string, peers []topologyPeer) error {
+func printTopologyGraph(w io.Writer, title string, peers []topologyPeer) error {
 	width := 80
 	if f, ok := w.(*os.File); ok {
 		if cols, _, err := term.GetSize(int(f.Fd())); err == nil && cols > 0 {
 			width = cols
 		}
 	}
-	_, err := fmt.Fprintln(w, "\nDirect connections\n"+renderTopologyGraph(lipgloss.NewRenderer(w), width, name, peers))
+	_, err := fmt.Fprintln(w, "\nDirect connections\n"+renderTopologyGraph(lipgloss.NewRenderer(w), width, title, peers))
 	return err
 }
 
 // Give each link its own row and attachment on both boxes, including when
 // several links have the same endpoints. Lip Gloss sizes and aligns the boxes.
-func renderTopologyGraph(r *lipgloss.Renderer, width int, name string, peers []topologyPeer) string {
+func renderTopologyGraph(r *lipgloss.Renderer, width int, title string, peers []topologyPeer) string {
 	box := r.NewStyle().Border(lipgloss.RoundedBorder()).Align(lipgloss.Center, lipgloss.Center)
 	highlight := r.NewStyle().Foreground(tui.ColorPrimary)
-	title := name + "\nreporter"
-	hub := box.Border(lipgloss.DoubleBorder()).Width(min(max(8, width/3-2), max(10, lipgloss.Width(name)+2)))
+	hub := box.Border(lipgloss.DoubleBorder()).Width(min(max(8, width/3-2), max(10, lipgloss.Width(title)+2)))
 	if len(peers) == 0 {
 		return highlight.Render(hub.Render(title)) + "\nNo direct peers observed."
 	}
@@ -156,8 +173,8 @@ func (wing *topologyWing) addPeer(box, edgeStyle lipgloss.Style, width int, peer
 	}
 	// Reserve two columns for the border and four for the strokes and spaces
 	// around the carrier label. Long device names wrap within the box.
-	cellWidth := max(2, min(lipgloss.Width(peer.name)+2, width-labelWidth-6))
-	node := box.Width(cellWidth).Height(len(labels)).Render(peer.name)
+	cellWidth := max(2, min(lipgloss.Width(peer.label)+2, width-labelWidth-6))
+	node := box.Width(cellWidth).Height(len(labels)).Render(peer.label)
 	lines := strings.Split(node, "\n")
 	first := (len(lines) - len(labels)) / 2
 	for i, line := range lines {
