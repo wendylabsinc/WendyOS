@@ -50,11 +50,15 @@ var ErrCarrierStartupTimeout = operatorCarrierPending{}
 type operatorConnectTimeout struct {
 	message    string
 	cleanupErr error
+	superseded bool
 }
 
 func (e *operatorConnectTimeout) Error() string { return e.message + " " + e.step() }
 func (e *operatorConnectTimeout) Unwrap() error { return ErrCarrierStartupTimeout }
 func (e *operatorConnectTimeout) step() string {
+	if e.superseded {
+		return "Wait for that attempt to finish."
+	}
 	if e.cleanupErr != nil {
 		return "Run 'wendy net disconnect' to finish stopping it."
 	}

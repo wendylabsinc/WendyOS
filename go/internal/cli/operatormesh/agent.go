@@ -12,20 +12,13 @@ import (
 	"google.golang.org/grpc"
 )
 
-// WaitForStartup waits for every initial source attempt. An explicitly enabled
-// router can then publish the local results before any peer is authenticated.
+// WaitForStartup publishes a reachable peer as soon as it can serve requests.
+// An enabled router can also publish once all local source attempts finish.
 func (s *Session) WaitForStartup(ctx context.Context, enabled func() bool) error {
 	s.runMu.Lock()
 	started, done, scanned := s.started, s.runDone, s.initialScanDone
 	s.runMu.Unlock()
 	if !started {
-		return io.ErrClosedPipe
-	}
-	select {
-	case <-scanned:
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-done:
 		return io.ErrClosedPipe
 	}
 	tick := time.NewTicker(250 * time.Millisecond)
@@ -34,7 +27,7 @@ func (s *Session) WaitForStartup(ctx context.Context, enabled func() bool) error
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if s.hasPeerRoute() || (enabled() && (!s.pendingCandidates || len(s.ReadyCarriers()) > 0)) {
+		if s.hasPeerRoute() || (scanned == nil && enabled() && (!s.pendingCandidates || len(s.ReadyCarriers()) > 0)) {
 			return nil
 		}
 		select {
@@ -42,6 +35,8 @@ func (s *Session) WaitForStartup(ctx context.Context, enabled func() bool) error
 			return ctx.Err()
 		case <-done:
 			return io.ErrClosedPipe
+		case <-scanned:
+			scanned = nil
 		case <-tick.C:
 		}
 	}

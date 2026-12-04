@@ -90,7 +90,11 @@ class PlatformServices(private val context: Context) {
                 val id = ids.getAndIncrement(); connections[id] = connection; return id
             }
             "mdns.start" -> { check(browsers.size < 32) { "Too many network discovery requests" }; val id = ids.getAndIncrement(); val browser = Browser(args.getString("type")); browsers[id] = browser; main.post { browser.start() }; return id }
-            "mdns.snapshot" -> { val browser = browsers[args.getLong("id")] ?: error("Discovery ended"); browser.error?.let { error(it) }; return JSONArray(browser.rows.values.toList()) }
+            "mdns.snapshot" -> {
+                val browser = browsers[args.getLong("id")] ?: error("Discovery ended")
+                browser.error?.let { error(it) }
+                return if (browser.started) JSONArray(browser.rows.values.toList()) else JSONObject.NULL
+            }
             "mdns.stop" -> { browsers.remove(args.getLong("id"))?.let { main.post { it.close() } }; return null }
         }
         val id = args.getLong("id")
@@ -221,11 +225,12 @@ class PlatformServices(private val context: Context) {
     private inner class Browser(private val type: String) : NsdManager.DiscoveryListener {
         val rows = ConcurrentHashMap<String, JSONObject>()
         @Volatile var error: String? = null
+        @Volatile var started = false
         var closed = false
         fun start() { if (!closed) try { nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, this) } catch (e: Exception) { error = e.message } }
         fun close() { closed = true; try { nsd.stopServiceDiscovery(this) } catch (_: Exception) {} }
-        override fun onDiscoveryStarted(type: String) {}
-        override fun onDiscoveryStopped(type: String) {}
+        override fun onDiscoveryStarted(type: String) { started = true }
+        override fun onDiscoveryStopped(type: String) { started = false }
         override fun onStartDiscoveryFailed(type: String, code: Int) { error = "Network discovery failed ($code)" }
         override fun onStopDiscoveryFailed(type: String, code: Int) {}
         override fun onServiceLost(info: NsdServiceInfo) { rows.remove(info.serviceName) }

@@ -39,8 +39,17 @@ func (s *Session) setSourceReady(name string, up bool) {
 	}
 }
 
-// ReadyCarriers lists initialized local discovery sources and working routed links.
+// ReadyCarriers returns nil until every source finishes its initial attempt.
+// A completed scan with no usable carriers returns an empty list.
 func (s *Session) ReadyCarriers() []string {
+	s.runMu.Lock()
+	scanned := s.initialScanDone
+	s.runMu.Unlock()
+	select {
+	case <-scanned:
+	default:
+		return nil
+	}
 	names := []string{}
 	s.carrierMu.Lock()
 	for name := range s.readySources {

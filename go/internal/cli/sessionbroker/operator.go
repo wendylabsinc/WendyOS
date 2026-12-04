@@ -579,7 +579,7 @@ func runOperator(ctx context.Context, dir string, spec Spec, idleTTL time.Durati
 	remotes.readyCarriers = func() []string {
 		current, err := attachment.snapshot()
 		if err != nil {
-			return []string{}
+			return nil
 		}
 		return current.session.ReadyCarriers()
 	}

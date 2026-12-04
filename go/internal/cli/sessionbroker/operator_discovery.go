@@ -76,7 +76,14 @@ func prepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 		if err := attempt.enable(ctx, path, socket, recipe, certificate); err != nil {
 			return nil, err
 		}
-		return connectOrStartOperator(ctx, attempt.spec, &certificate)
+		return connectBroker(ctx, attempt.spec, true, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
+			client, err := connectOperatorProxy(ctx, dir, attempt.spec, &certificate)
+			if err == nil && client.OperatorCarriers == nil {
+				client.Close()
+				return nil, errors.New("Wendy Net is still checking its local connections")
+			}
+			return client, err
+		})
 	}
 	var lock *os.File
 	for lock == nil {
@@ -177,7 +184,7 @@ func (a *operatorConnectAttempt) abort(ctx context.Context) error {
 		current, err = readOperatorRecipe(a.path)
 		if err == nil {
 			if current.Attempt != a.spec.Operator.Attempt {
-				return &operatorConnectTimeout{message: "Another connection attempt took over. This attempt has ended."}
+				return &operatorConnectTimeout{message: "Another connection attempt took over.", superseded: true}
 			}
 			err = stopOperator(ctx, a.path, current, a.spec)
 		}

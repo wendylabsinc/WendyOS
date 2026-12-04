@@ -41,7 +41,7 @@ type operatorContextStatus struct {
 	Principal string   `json:"principal"`
 	State     string   `json:"state"`
 	Source    string   `json:"source,omitempty"`
-	Carriers  []string `json:"carriers"`
+	Carriers  []string `json:"carriers"` // null while starting, [] when all attempts failed
 }
 
 type OperatorTargetInfo struct {

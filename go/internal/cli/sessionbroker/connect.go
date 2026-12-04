@@ -63,6 +63,18 @@ func connectBroker(ctx context.Context, spec Spec, allowStart bool, probe func(c
 			return client, last
 		}
 
+		if !lastLaunch.IsZero() && spec.Operator != nil && errors.Is(last, os.ErrNotExist) {
+			// A detached helper can exit before publishing its socket. Retrying
+			// the same rejected identity would hide the recovery advice at timeout.
+			var failure *operatorStartupFailure
+			if errors.As(operatorStartupError(spec, ErrUnavailable), &failure) && failure.failure.ExitReason == "startup_failed" {
+				switch failure.failure.Kind {
+				case "issuer_chain", "device_pin", "certificate":
+					return nil, failure
+				}
+			}
+		}
+
 		var obsolete *obsoleteBroker
 		buildChanged := errors.As(last, &obsolete)
 		stale := buildChanged || errors.Is(last, errOperatorProtocolChanged) || errors.Is(last, errOperatorCredentialsChanged)
@@ -163,13 +175,10 @@ func launchBroker(ctx context.Context, socket, state string, spec *Spec, replaci
 				_ = os.Remove(ticket)
 			}
 		}()
-		if embeddedHost.Load() != nil {
-			owner, err := waitOperatorFile(ctx, socket)
-			if err != nil {
+		if host := embeddedHost.Load(); host != nil {
+			if err := host.drainForReplacement(ctx, spec.Key); err != nil {
 				return err
 			}
-			releaseLock(owner)
-			_ = owner.Close()
 		}
 	}
 	if spec.Operator != nil {

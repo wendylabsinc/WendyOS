@@ -122,6 +122,10 @@ func TestOperatorCarrierStartsBeforeDevicePowersOn(t *testing.T) {
 	operatorBrokerNormal(t, "P256-late-peer", false)
 }
 
+func TestPassivePeerAvailableDuringCarrierStartup(t *testing.T) {
+	operatorBrokerNormal(t, "P256-early-peer", false)
+}
+
 func TestOperatorTimeoutStopsPartialCarrierStartup(t *testing.T) {
 	operatorBrokerNormal(t, "P256-start-timeout", false)
 }
@@ -562,7 +566,7 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		return
 	}
 
-	if algorithm == "P256-late-peer" {
+	if algorithm == "P256-late-peer" || algorithm == "P256-early-peer" {
 		poweredOn := make(chan struct{})
 		scanning := make(chan struct{})
 		// TCP starts immediately, Bluetooth finishes later, and USB fails.
@@ -608,6 +612,21 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		waitPassive := func() {
+			t.Helper()
+			select {
+			case err := <-passive:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("passive discovery did not return the available router")
+			}
+		}
+		if algorithm == "P256-early-peer" {
+			close(poweredOn)
+			waitPassive()
+		}
 		releaseBLE := time.AfterFunc(750*time.Millisecond, func() { close(bluetooth) })
 		defer releaseBLE.Stop()
 		client, err := EnableOperatorAutomatic(ctx, certificate, nil)
@@ -615,18 +634,13 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 			t.Fatal(err)
 		}
 		client.Close()
-		if !slices.Equal(client.OperatorCarriers, []string{carriers.BLE, carriers.TCP}) || admitted.Load() != 0 {
+		if !slices.Equal(client.OperatorCarriers, []string{carriers.BLE, carriers.TCP}) || (algorithm == "P256-late-peer" && admitted.Load() != 0) {
 			t.Fatalf("carrier-only startup: %v, admissions %d", client.OperatorCarriers, admitted.Load())
 		}
-		select {
-		case err := <-passive:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+		if algorithm == "P256-late-peer" {
+			waitPassive()
+			close(poweredOn)
 		}
-		close(poweredOn)
 		spareWait(t, ctx, "same broker attaches when the device powers on", func() bool {
 			view, err := ReadOperatorTopology(ctx)
 			if err != nil {

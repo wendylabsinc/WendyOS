@@ -146,7 +146,7 @@ func TestTimeoutOnlyWithdrawsItsOwnConnect(t *testing.T) {
 		return a
 	}
 	old, newer := enable(), enable()
-	if err := old.abort(context.Background()); !strings.Contains(err.Error(), "Another connection attempt took over") {
+	if err := old.abort(context.Background()); !strings.Contains(err.Error(), "Another connection attempt took over. Wait for that attempt to finish.") {
 		t.Fatal(err)
 	}
 	if err := operatorRecipeCurrent(newer.spec); err != nil {
