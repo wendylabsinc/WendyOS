@@ -41,6 +41,29 @@
             #expect(!match(pair.replacingOccurrences(of: "/tmp/owned", with: "/tmp/peer")))
         }
 
+        @Test func readsAgentAccessAndReadOnlyPlatformFromTheirOwnFields() throws {
+            typealias Observation = DevCloudEnrollmentFixture.DeviceObservation
+            try Observation.accessOpen.check(#"{"shape":"open"}"#)
+            try Observation.accessEnrolled.check(#"{"shape":"enrolled"}"#)
+            try Observation.readOnlyInfo.check(#"{"os":"ubuntu","cpuArchitecture":"arm64"}"#)
+            #expect(throws: AppTerminalError.self) {
+                try Observation.accessOpen.check(#"{"shape":"enrolled","note":"open"}"#)
+            }
+            #expect(throws: AppTerminalError.self) {
+                try Observation.accessEnrolled.check(#"{"shape":"open","note":"enrolled"}"#)
+            }
+            for output in [
+                #"{"os":"ubuntu","architecture":"arm64"}"#,
+                #"{"os":"linux","cpuArchitecture":"arm64"}"#,
+                #"{"os":"ubuntu","cpuArchitecture":"amd64"}"#,
+            ] {
+                #expect(throws: AppTerminalError.self) { try Observation.readOnlyInfo.check(output) }
+            }
+            #expect(throws: WendyFixtureJSON.Failure.self) {
+                try Observation.accessOpen.check(#"{"shape":"enrolled","shape":"open"}"#)
+            }
+        }
+
         @Test func storeCustodyRejectsRedirectedOrPermissivePaths() throws {
             let files = FileManager.default
             let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -107,7 +130,10 @@
                     fileURLWithPath: try #require(env["WENDY_E2E_DEV_STORE_ARTIFACTS"])
                 )
                 let bins = URL(fileURLWithPath: try #require(env["WENDY_E2E_DEV_STORE_BIN_DIR"]))
-                try await WendyE2ESession.with(.cli) { cli in
+                try await CLIAndAgentScenario().run(
+                    authenticated: false,
+                    isolation: .perTest
+                ) { cli, _ in
                     let receipt = artifacts.appendingPathComponent("dev-cloud-containerd.json")
                     let store = try DevCloudPrivateStore(cli: cli, receipt: receipt)
                     do {
@@ -272,16 +298,22 @@
                             atPath: "/proc/\(pid)/exe"
                         ) == binary.path
                     )
+                    let client = bins.appendingPathComponent("wendy")
+                    let clientEnvironment = [
+                        "HOME": native.path, "PATH": "/usr/bin:/bin", "WENDY_ANALYTICS": "false",
+                        "WENDY_RUN_NO_CLOUD_FALLBACK": "1", "WENDY_NO_UPDATE_CHECK": "1",
+                    ]
+                    for observation in [DevCloudEnrollmentFixture.DeviceObservation.accessOpen, .readOnlyInfo] {
+                        try await observation.read(
+                            cli: cli, binary: client, port: 50051, environment: clientEnvironment
+                        )
+                    }
                     let apps = try await cli.run(
-                        executable: bins.appendingPathComponent("wendy").path,
+                        executable: client.path,
                         arguments: [
                             "--device", "127.0.0.1:50051", "--json", "device", "apps", "list",
                         ],
-                        environment: [
-                            "HOME": native.path, "PATH": "/usr/bin:/bin",
-                            "WENDY_ANALYTICS": "false",
-                            "WENDY_RUN_NO_CLOUD_FALLBACK": "1", "WENDY_NO_UPDATE_CHECK": "1",
-                        ],
+                        environment: clientEnvironment,
                         timeoutSeconds: 10,
                         recording: .privateCommand
                     )
