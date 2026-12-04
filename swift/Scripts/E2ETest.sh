@@ -469,8 +469,6 @@ if [[ -n "${WENDY_E2E_TELEMETRY_SDK_ARCHIVE:-}" ]]; then
     echo "ERROR: the telemetry SDK fixture requires managed HTTP isolation." >&2
     exit 64
   fi
-  managed_otel_port=$(python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/managed_port.py" 50051)
-  export WENDY_E2E_TELEMETRY_GRPC_PORT="$managed_otel_port"
 fi
 
 if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
@@ -1326,6 +1324,10 @@ fi
 echo "==> Building Swift E2E tools"
 swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
 SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
+if [[ -n "${WENDY_E2E_TELEMETRY_SDK_ARCHIVE:-}" ]]; then
+  managed_otel_port=$("$SUITE_TOOL" managed-port 50051)
+  export WENDY_E2E_TELEMETRY_GRPC_PORT="$managed_otel_port"
+fi
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()
   [[ "$MANAGED_AGENT" != "true" && "$GUEST_AGENTS" != true ]] || coverage_prepare_args+=(--managed-agent)
