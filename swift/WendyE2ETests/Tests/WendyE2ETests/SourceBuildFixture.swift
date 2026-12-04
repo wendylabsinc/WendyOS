@@ -213,6 +213,7 @@ actor SourceBuildFixture {
         }
         try #require(outcome.app == app && outcome.device == "127.0.0.1")
         try #require(outcome.status == "ready" && outcome.readiness == "passed")
+        try await HTTPAppFixture.checkTCP(cli, .ready, host: "127.0.0.1", port: port)
         let url = try #require(outcome.url)
         let parts = try #require(URLComponents(string: url))
         let host = try #require(parts.host)
