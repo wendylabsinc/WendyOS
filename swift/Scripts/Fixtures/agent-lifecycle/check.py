@@ -109,10 +109,6 @@ if __name__ == "__main__":
         isolation(update=True)
         verifier = HTTP_FIXTURE/"verify_managed_agent.py"
         subprocess.run([sys.executable, "-I", str(verifier), "--preflight"], check=True, timeout=5)
-    elif sys.argv[1] == "serving-task":
-        sys.path.insert(0, str(HTTP_FIXTURE))
-        from compose_build_args import sentinel
-        print(json.dumps(sentinel(sys.argv[2], int(sys.argv[3])), sort_keys=True))
     elif sys.argv[1:] == ["closed"]:
         require(not listeners(50051) and not listeners(50052), "endpoint still listening")
     elif sys.argv[1] in ("term", "kill"):
