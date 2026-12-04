@@ -5,7 +5,7 @@ import WendyE2ETesting
 enum ComposeBuildArguments {
     static let defaults = ["greeter": "welcome", "reporter": "report"]
     static let override = "rc 2,a=b"
-    static let ctr = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
+    private static let ctr = HTTPAppFixture.managedContainerd
 
     static func prepare(at project: URL, app: String, ports: [String: Int]) throws {
         let support = HTTPAppFixture.supportDirectory
