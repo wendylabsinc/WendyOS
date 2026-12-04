@@ -78,7 +78,8 @@
             let result = try await session.run(
                 executable: "/bin/bash",
                 arguments: [
-                    runner.path, "--output-dir", root.path, "--cli-address", "fixture.invalid",
+                    runner.path, "--output-dir", root.path, "--run-id", "missing-cache",
+                    "--cli-address", "fixture.invalid",
                     "--cli-repo-dir", "/fixture", "--device-address", "cache-test.local",
                     "--device-cache-fixture", "/fixture/seed", "--no-managed-agent",
                 ],
@@ -86,12 +87,21 @@
                     "PATH": root.path + ":/usr/bin:/bin", "HOME": root.path,
                     "WENDY_E2E_LAN_READ_ONLY": "true",
                 ],
-                timeoutSeconds: 5,
+                // The launcher writes the attempt receipt, including Git and toolchain metadata, on exit.
+                timeoutSeconds: 60,
                 recording: .privateCommand
             )
             #expect(result.status.exitCode == 1 && !result.timedOut)
             #expect((result.stdout + result.stderr).contains("explicit limited --cli-auth-config"))
             #expect(!FileManager.default.fileExists(atPath: called.path))
+            let receipt = try Data(
+                contentsOf: root.appendingPathComponent("missing-cache/attempt.json")
+            )
+            let attempt = try #require(
+                JSONSerialization.jsonObject(with: receipt) as? [String: Any]
+            )
+            #expect(attempt["attemptID"] as? String == "missing-cache")
+            #expect(attempt["exitStatus"] as? Int == 1)
         }
 
         @Test func `only owned macOS Agent cleanup invokes quit and opens its log`() async throws {
