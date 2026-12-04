@@ -130,7 +130,8 @@ struct AuthModesLocalRoleTests {
                         diagnostic: "does not trust this computer's key"
                     )
                     let untrustedExit = try #require(initialStrangerRefusal.result.status.exitCode)
-                    try #require(untrustedExit != 0 && initialStrangerRefusal.stdoutBytes.isEmpty)
+                    try #require(untrustedExit != 0)
+                    try #require(initialStrangerRefusal.stdoutBytes.isEmpty)
                     _ = try AuthModesJSON.object(initialStrangerRefusal.stderr)
                     let untrusted = try JSONDecoder().decode(
                         CLIRefusal.self,
@@ -141,13 +142,19 @@ struct AuthModesLocalRoleTests {
                     let jsonHasOwnerGuidance = untrusted.message.range(of: "owner") != nil
                     let jsonHidesTrustedOwner =
                         initialStrangerRefusal.stderr.range(of: owner.identity.fingerprint) == nil
-                    let expectedUntrusted =
-                        untrusted.code == "device_auth_required"
-                        && untrusted.retryable == false
-                        && jsonNamesComputer && jsonHasOwnerGuidance && jsonHidesTrustedOwner
+                    try #require(untrusted.code == "device_auth_required")
+                    try #require(untrusted.retryable == false)
                     try #require(
-                        expectedUntrusted,
-                        "Signed-out key refusal must identify this computer and owner guidance without exposing the trusted owner"
+                        jsonNamesComputer,
+                        "Signed-out refusal must identify this computer"
+                    )
+                    try #require(
+                        jsonHasOwnerGuidance,
+                        "Signed-out refusal must explain owner assistance"
+                    )
+                    try #require(
+                        jsonHidesTrustedOwner,
+                        "Refusal must not disclose the trusted owner"
                     )
                     let humanRefusal = try await stranger.run(["device", "access"], json: false)
                     let humanExit = try #require(humanRefusal.result.status.exitCode)
@@ -157,10 +164,10 @@ struct AuthModesLocalRoleTests {
                     let humanHasOwnerGuidance = humanDiagnostic.range(of: "owner") != nil
                     let humanHidesTrustedOwner =
                         humanDiagnostic.range(of: owner.identity.fingerprint) == nil
-                    let expectedHumanRefusal =
-                        humanExit != 0
-                        && humanNamesComputer && humanHasOwnerGuidance && humanHidesTrustedOwner
-                    try #require(expectedHumanRefusal)
+                    try #require(humanExit != 0)
+                    try #require(humanNamesComputer)
+                    try #require(humanHasOwnerGuidance)
+                    try #require(humanHidesTrustedOwner)
                     print(
                         "A05 signed-out refusal: human fingerprint/guidance, JSON device_auth_required/retryable=false, no trusted-owner disclosure verified"
                     )
@@ -309,7 +316,8 @@ struct AuthModesLocalRoleTests {
                     for (operation, arguments, message) in consentCommands {
                         let refused = try await owner.refused(arguments, diagnostic: "pass --yes")
                         let exit = try #require(refused.result.status.exitCode)
-                        try #require(exit != 0 && refused.stdoutBytes.isEmpty)
+                        try #require(exit != 0)
+                        try #require(refused.stdoutBytes.isEmpty)
                         _ = try AuthModesJSON.object(refused.stderr)
                         let diagnostic = try JSONDecoder().decode(
                             CLIRefusal.self,
