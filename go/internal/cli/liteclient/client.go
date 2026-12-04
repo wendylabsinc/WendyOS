@@ -25,6 +25,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/literelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshalpn"
 	"github.com/wendylabsinc/wendy/go/internal/shared/seriallock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	wendypb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"go.bug.st/serial"
@@ -36,7 +37,7 @@ import (
 // The major number must match the device's; minor is informational.
 const (
 	versionMajor = 2
-	versionMinor = 0
+	versionMinor = 1
 )
 
 type protocolVersion struct {
@@ -121,12 +122,15 @@ type sensorDataListener struct {
 // WendyLiteClient drives one connection to one device: connect once, then
 // Close is terminal — create a new client to reconnect.
 type WendyLiteClient struct {
-	link                wcomLink
-	serialLock          *seriallock.Lock
-	requestIdGen        atomic.Uint32
-	eventIdGen          atomic.Uint32
-	peerProtocolVersion protocolVersion
-	peerCert            *x509.Certificate // set by a verified connect; see PeerCertificate
+	link                 wcomLink
+	serialLock           *seriallock.Lock
+	foregroundLease      *serialsession.Lease
+	foreground           atomic.Pointer[foreground]
+	requestIdGen         atomic.Uint32
+	eventIdGen           atomic.Uint32
+	peerProtocolVersion  protocolVersion
+	peerUSBMeshSupported bool
+	peerCert             *x509.Certificate // set by a verified connect; see PeerCertificate
 
 	closeOnce sync.Once
 	closeErr  error
@@ -232,6 +236,22 @@ func (c *WendyLiteClient) ConnectToSerial(device string) error {
 
 // ConnectToSerialContext allows cancellation of the serial WendyCom handshake.
 func (c *WendyLiteClient) ConnectToSerialContext(ctx context.Context, device string) error {
+	return c.connectSerialSession(ctx, device, false)
+}
+
+func (c *WendyLiteClient) ConnectToSerialProbe(ctx context.Context, device string) error {
+	return c.connectSerialSession(ctx, device, true)
+}
+
+func (c *WendyLiteClient) connectSerialSession(ctx context.Context, device string, probe bool) error {
+	return c.connectPhysicalSession(ctx, device, probe, func() error {
+		return c.connectToSerial(ctx, device, func(device string) (io.ReadWriteCloser, error) {
+			return serial.Open(device, &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+		})
+	})
+}
+
+func (c *WendyLiteClient) connectToSerial(ctx context.Context, device string, open func(string) (io.ReadWriteCloser, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -239,18 +259,12 @@ func (c *WendyLiteClient) ConnectToSerialContext(ctx context.Context, device str
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrSerialPortUnavailable, err)
 	}
-	mode := &serial.Mode{
-		BaudRate: 115200,
-		DataBits: 8,
-		Parity:   serial.NoParity,
-		StopBits: serial.OneStopBit,
-	}
-	port, err := serial.Open(device, mode)
+	port, err := open(device)
 	if err != nil {
 		lock.Release()
 		return fmt.Errorf("%w: open serial: %w", ErrSerialPortUnavailable, err)
 	}
-	link := newSerialLink(port)
+	link := newSerialLinkConn(port)
 	c.link = link
 	c.serialLock = lock
 	if err := c.handshakeSerialContext(ctx, link); err != nil {
@@ -357,6 +371,9 @@ func (c *WendyLiteClient) Close() error {
 		c.closeErr = c.link.close()
 		c.readDone.Wait()
 		c.serialLock.Release()
+		if c.foregroundLease != nil {
+			c.foregroundLease.Close()
+		}
 	})
 	return c.closeErr
 }
@@ -408,7 +425,8 @@ const rebootDrainTimeout = 5 * time.Second
 // once the peer drops the link, after rebootDrainTimeout, or when ctx ends.
 // Other transports send no escape, so it returns at once.
 func (c *WendyLiteClient) WaitReboot(ctx context.Context) {
-	if link, ok := c.link.(*directLink); !ok || !link.isSerial {
+	_, local := c.link.(*localManagementLink)
+	if link, ok := c.link.(*directLink); !local && (!ok || !link.isSerial) {
 		return
 	}
 	timer := time.NewTimer(rebootDrainTimeout)
@@ -1081,6 +1099,9 @@ func (c *WendyLiteClient) readLoop(link wcomLink) {
 }
 
 func (c *WendyLiteClient) dispatch(msg *wendypb.WendyComMessage) {
+	if f := c.foreground.Load(); f != nil && f.deliver(msg) {
+		return
+	}
 	// Sensor data arrives at video rates and goes to its listeners right
 	// here, on this goroutine: the subscription path below would put a mutex
 	// and a blocking channel send in front of every chunk. Handling it before
@@ -1210,6 +1231,7 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 	}
 	ver := hs.GetVersion()
 	c.peerProtocolVersion = protocolVersion{Major: ver.GetMajor(), Minor: ver.GetMinor()}
+	c.peerUSBMeshSupported = hs.GetUsbMeshSupported()
 	return nil
 }
 

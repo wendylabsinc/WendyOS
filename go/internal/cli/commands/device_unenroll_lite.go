@@ -25,8 +25,8 @@ type liteUnenrollmentDevice interface {
 }
 
 var (
-	connectLiteUnenrollmentFn = func(target models.ExternalDevice) (liteUnenrollmentDevice, error) {
-		return (&providers.MicroWendyProvider{}).ConnectEnrollment(target)
+	connectLiteUnenrollmentFn = func(ctx context.Context, target models.ExternalDevice) (liteUnenrollmentDevice, error) {
+		return (&providers.MicroWendyProvider{}).ConnectEnrollmentContext(ctx, target)
 	}
 	unenrollLiteCloudFn = runCloudDeviceUnenrollWithResetForTenant
 )
@@ -35,7 +35,7 @@ func runLiteDeviceUnenroll(cmd *cobra.Command, target models.ExternalDevice, clo
 	if target.ConnectionType() != "USB" {
 		return fmt.Errorf("clearing a Wendy Lite enrollment requires a USB connection; select the USB device with --device, or use --cloud-only to revoke its cloud enrollment while keeping its local identity")
 	}
-	device, err := connectLiteUnenrollmentFn(target)
+	device, err := connectLiteUnenrollmentFn(cmd.Context(), target)
 	if err != nil {
 		return fmt.Errorf("connecting to Wendy Lite device: %w; if its firmware is unavailable, use 'wendy device unenroll --cloud-only --device <asset-id-or-name>'", err)
 	}

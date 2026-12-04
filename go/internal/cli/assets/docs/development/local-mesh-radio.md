@@ -20,15 +20,12 @@ wendy discover --type mesh
 wendy net services
 ```
 
-The CLI automatically finds and authenticates nearby WendyOS and supported
-PSRAM Lite routers over LAN and Bluetooth. It retries suitable neighbours after
-a connection failure. LAN connections use
-TCP with TLS; macOS and Linux also support outgoing Bluetooth connections.
-Direct Lite connections require firmware with native operator-router support.
-A C5 with PSRAM can route to other devices; C6 remains a leaf and cannot be the
-first router. The CLI can keep several connections and waits for a verified
-route before reporting readiness. You do not need to supply router addresses
-or Bluetooth identifiers.
+The CLI discovers nearby WendyOS and supported Lite routers on LAN, on
+Bluetooth with a macOS or Linux adapter, and on [native Lite USB](#native-lite-usb).
+It can keep several connections and reconnect as devices come and go. A Lite
+first hop requires firmware that supports operator routing. The standalone C6
+is a leaf. Use `wendy net topology --local-cli` to check this computer’s peers
+and routes. `wendy net connect` can start before the first peer is attached.
 
 Commands share one background router for the selected sign-in profile. After
 `connect`, it stays running when commands exit and can forward traffic between
@@ -155,6 +152,31 @@ path. Maximum power requires an explicit request.
 
 For existing WendyOS Bluetooth links, see
 [Wendy Net over Bluetooth](/docs/hardware/bluetooth#wendy-net-over-bluetooth).
+
+## Native Lite USB
+
+Plug an enrolled board running USB mesh firmware into its native ESP32 USB port.
+Sign in to the same organization and run `wendy net connect` on the laptop.
+A participating WendyOS Agent discovers attached boards with its device identity.
+New installations enable USB discovery by default. On an upgraded Agent with
+saved carrier settings, enable it with `wendy net configure --device <host>
+--lite-usb=true` if the settings omit Lite USB.
+On either host, each board is authenticated independently and
+appears as a `lite-usb` peer. New ports are checked every five seconds. A failed
+connection is retried after 30 seconds. An unenrolled board is checked once a
+minute and the port is free for enrollment between checks.
+
+Use `wendy net topology --local-cli` on the laptop, or `wendy net topology
+--device <host>` for the WendyOS Agent. A camera behind the USB relay appears
+under its own identity. Use its selector from `wendy discover --type mesh` with
+`wendy --device <camera-selector> device camera list`.
+
+Wendy Lite USB commands share the selected board with the local broker or
+Agent. `wendy os install` waits for foreground USB work, releases that board’s
+mesh link for flashing and provisioning, and lets it reconnect afterward.
+Other attached boards stay available. To use an external serial flasher, free
+the port with `wendy net disconnect` on the laptop or
+`wendy net configure --device <host> --lite-usb=false` on the Agent.
 
 ## Operator routers
 

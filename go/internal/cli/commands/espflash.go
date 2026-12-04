@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/seriallock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"go.bug.st/serial"
 )
 
@@ -1187,9 +1189,28 @@ var (
 // disappear as "no such file"), so that has to be retried rather than
 // treated as a hard failure.
 func openPortRetrying(portPath string, mode *serial.Mode, budget time.Duration) (serial.Port, error) {
+	return openPortRetryingContext(context.Background(), portPath, mode, budget)
+}
+func openPortRetryingContext(ctx context.Context, portPath string, mode *serial.Mode, budget time.Duration) (serial.Port, error) {
 	deadline := time.Now().Add(budget)
 	for {
-		port, err := serialOpenFn(portPath, mode)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var port serial.Port
+		var err error
+		current := portPath
+		lease := serialsession.Reserved(ctx)
+		if lease != nil {
+			current, err = lease.Board.CurrentPort()
+		}
+		if err == nil {
+			port, err = serialOpenFn(current, mode)
+		}
+		if err == nil && lease != nil && !lease.Board.MatchesPort(current) {
+			port.Close()
+			return nil, fmt.Errorf("selected USB board changed before flashing")
+		}
 		if err == nil {
 			return port, nil
 		}
@@ -1218,7 +1239,10 @@ var connectAttemptRetries = 5
 // while it resets the ESP32 behind it, so that transport retains the same
 // locked handle across reset attempts.
 func connectAttempt(portPath string, mode *serial.Mode, transport discovery.SerialTransport) (*espFlasher, error) {
-	port, err := openPortRetrying(portPath, mode, portOpenRetryBudget)
+	return connectAttemptContext(context.Background(), portPath, mode, transport)
+}
+func connectAttemptContext(ctx context.Context, portPath string, mode *serial.Mode, transport discovery.SerialTransport) (*espFlasher, error) {
+	port, err := openPortRetryingContext(ctx, portPath, mode, portOpenRetryBudget)
 	if err != nil {
 		if isPermissionDenied(err) {
 			if group := serialPortGroup(portPath); group != "" {
@@ -1254,7 +1278,7 @@ func connectAttempt(portPath string, mode *serial.Mode, transport discovery.Seri
 			f.port.Close()
 			time.Sleep(500 * time.Millisecond)
 
-			newPort, err := openPortRetrying(portPath, mode, portOpenRetryBudget)
+			newPort, err := openPortRetryingContext(ctx, portPath, mode, portOpenRetryBudget)
 			if err != nil {
 				if errors.Is(err, errPortBusy) {
 					return nil, err
@@ -1299,16 +1323,15 @@ func flashFirmware(portPath, firmwarePath string, transport discovery.SerialTran
 	return flashFirmwareBytes(portPath, firmware, transport, expectedChip, progressFn)
 }
 
-func flashFirmwareImage(portPath string, img *EspFlashImage, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
-	return flashFirmwareBytes(portPath, img.Bytes(), transport, expectedChip, progressFn)
-}
-
 func flashFirmwareBytes(portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
+	return flashFirmwareBytesContext(context.Background(), portPath, firmware, transport, expectedChip, progressFn)
+}
+func flashFirmwareBytesContext(ctx context.Context, portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
 	if len(firmware) > maxFlashSize {
 		return fmt.Errorf("firmware too large (%d bytes, max %d)", len(firmware), maxFlashSize)
 	}
 
-	f, detectedFlashSize, err := openFlasher(portPath, transport, expectedChip)
+	f, detectedFlashSize, err := openFlasherContext(ctx, portPath, transport, expectedChip)
 	if err != nil {
 		return err
 	}
@@ -1318,7 +1341,7 @@ func flashFirmwareBytes(portPath string, firmware []byte, transport discovery.Se
 	if len(firmware) > int(detectedFlashSize) {
 		return fmt.Errorf("firmware too large (%d bytes, max %d)", len(firmware), detectedFlashSize)
 	}
-	if err := f.writeFlashChunks(firmware, progressFn); err != nil {
+	if err := f.writeFlashChunksContext(ctx, firmware, progressFn); err != nil {
 		return err
 	}
 
@@ -1341,6 +1364,9 @@ func flashFirmwareBytes(portPath string, firmware []byte, transport discovery.Se
 // flash commands (steps 1–7 of flashing). It returns the flasher, whose port
 // the caller must close, and the flash size read from the chip.
 func openFlasher(portPath string, transport discovery.SerialTransport, expectedChip chipModel) (*espFlasher, uint32, error) {
+	return openFlasherContext(context.Background(), portPath, transport, expectedChip)
+}
+func openFlasherContext(ctx context.Context, portPath string, transport discovery.SerialTransport, expectedChip chipModel) (*espFlasher, uint32, error) {
 	mode := &serial.Mode{
 		BaudRate: initialBaudRate,
 		DataBits: 8,
@@ -1349,7 +1375,7 @@ func openFlasher(portPath string, transport discovery.SerialTransport, expectedC
 	}
 
 	// Step 1: Enter bootloader and verify that it responds.
-	f, err := connectAttempt(portPath, mode, transport)
+	f, err := connectAttemptContext(ctx, portPath, mode, transport)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1418,12 +1444,18 @@ func (f *espFlasher) prepareFlash(expectedChip chipModel) (uint32, error) {
 // FLASH_BEGIN costs about 1 s of erase time (measured on ESP32-P4), so chunks
 // are 512 KiB rather than smaller.
 func (f *espFlasher) writeFlashChunks(firmware []byte, progressFn func(pct float64)) error {
+	return f.writeFlashChunksContext(context.Background(), firmware, progressFn)
+}
+func (f *espFlasher) writeFlashChunksContext(ctx context.Context, firmware []byte, progressFn func(pct float64)) error {
 	if espFlashChunkSize%espFlashBlockSize != 0 {
 		return fmt.Errorf("flash chunk size 0x%x is not a multiple of the block size 0x%x", espFlashChunkSize, espFlashBlockSize)
 	}
 	total := len(firmware)
 	block := make([]byte, espFlashBlockSize)
 	for start := 0; start < total; start += espFlashChunkSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		chunk := firmware[start:min(start+espFlashChunkSize, total)]
 		blockCount := (len(chunk) + espFlashBlockSize - 1) / espFlashBlockSize
 		eraseOnly := isErasedFlash(chunk)

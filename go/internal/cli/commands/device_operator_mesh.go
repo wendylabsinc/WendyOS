@@ -11,7 +11,7 @@ import (
 
 // Joining the local mesh is independent of selecting a destination device.
 func newDeviceOperatorMeshConnectCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "connect", Short: "Join Wendy Net automatically and stay connected", Long: "Join Wendy Net from this computer using your selected sign-in profile. The CLI automatically finds and authenticates nearby routers over LAN and Bluetooth, can keep multiple connections, and stays connected between commands. Use wendy discover to choose a destination device. No router address or Bluetooth identifier is needed. Run wendy net disconnect to leave the mesh.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "connect", Short: "Join Wendy Net automatically and stay connected", Long: "Join Wendy Net from this computer with your selected sign-in profile. The background router discovers and authenticates nearby routers on LAN, supported Bluetooth adapters, and attached Wendy Lite boards with USB mesh firmware. It stays active between commands and picks up boards plugged in later. USB discovery and management share each board. The Wendy installer releases only the selected board for flashing. Run wendy net topology --local-cli to check connections, wendy discover --type mesh to find a destination, and wendy net disconnect to leave.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		cfg, err := config.Load()
 		if err != nil {
 			return err
@@ -34,7 +34,7 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 				Transport string `json:"transport"`
 			}{client.Host, "operator-attachment"})
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Wendy Net is connected. Use wendy discover to select a reachable device.\n")
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Wendy Net is enabled. Nearby routers will connect automatically. Use wendy discover to select a reachable device.\n")
 		return err
 	}}
 	return cmd

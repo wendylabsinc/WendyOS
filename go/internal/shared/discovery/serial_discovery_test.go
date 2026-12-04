@@ -3,26 +3,18 @@ package discovery
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
-
-// newTestSerialDiscovery returns a fresh, unshared SerialDiscovery so tests
-// don't race on the package singleton returned by GetSerialDiscovery.
-func newTestSerialDiscovery() *SerialDiscovery {
-	return &SerialDiscovery{
-		probing:         make(map[string]bool),
-		probeSem:        make(chan struct{}, 4),
-		listeners:       make(map[ListenerID]func([]SerialDevice)),
-		contended:       make(map[string]bool),
-		watchdogStrikes: make(map[string]int),
-		wedgedUntil:     make(map[string]time.Time),
-	}
-}
 
 // waitForDevices polls d.Devices() until want(devices) reports true or the
 // timeout elapses, returning the last observed snapshot.
@@ -63,7 +55,7 @@ func TestSerialDiscoveryAddsUnresponsivePort(t *testing.T) {
 		return nil, true, errProbeTimeout
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 
 	devices := waitForDevices(t, d, 2*time.Second, func(devices []SerialDevice) bool {
@@ -155,7 +147,7 @@ func TestSerialDiscoveryReprobesUnresponsivePort(t *testing.T) {
 		return nil, true, errProbeTimeout
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 	waitForDevices(t, d, 2*time.Second, func(devices []SerialDevice) bool {
 		return len(devices) == 1 && !devices[0].Responsive
@@ -193,7 +185,7 @@ func TestSerialDiscoveryDoesNotReprobeResponsivePort(t *testing.T) {
 		return &liteclient.DeviceIdentity{ID: "esp", Name: "esp", DisplayName: "esp"}, true, nil
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 	waitForDevices(t, d, 2*time.Second, func(devices []SerialDevice) bool {
 		return len(devices) == 1 && devices[0].Responsive
@@ -236,7 +228,7 @@ func TestSerialDiscoveryRemovesUnpluggedPorts(t *testing.T) {
 		return nil, true, errProbeTimeout
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 	waitForDevices(t, d, 2*time.Second, func(devices []SerialDevice) bool {
 		return len(devices) == 2
@@ -274,7 +266,7 @@ func TestSerialDiscoveryMarksContendedPortBusy(t *testing.T) {
 		return nil, false, errPortBusy
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -308,7 +300,7 @@ func TestSerialDiscoveryKeepsKnownEntryWhenPortTurnsBusy(t *testing.T) {
 		return nil, true, errors.New("no handshake")
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	for _, nowBusy := range []bool{false, true} {
 		mu.Lock()
 		busy = nowBusy
@@ -344,7 +336,7 @@ func TestSerialDiscoveryWaitForIdleWaitsForInFlightProbe(t *testing.T) {
 		return &liteclient.DeviceIdentity{ID: "esp", Name: "esp", DisplayName: "esp"}, true, nil
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 
 	// The probe takes 150ms; reading immediately after StartScan (which
@@ -383,7 +375,7 @@ func TestSerialDiscoveryReportsContendedPort(t *testing.T) {
 		return nil, false, errPortBusy
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -418,7 +410,7 @@ func TestSerialDiscoveryClearsContendedOncePortOpens(t *testing.T) {
 		return &liteclient.DeviceIdentity{ID: "esp", Name: "esp", DisplayName: "esp"}, true, nil
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -470,7 +462,7 @@ func TestSerialDiscoveryDoesNotHangOnStuckProbe(t *testing.T) {
 		select {} // never returns: simulates the uninterruptible kernel hang
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	d.StartScan(0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -514,7 +506,7 @@ func TestSerialDiscoveryBacksOffAfterRepeatedWatchdogTimeouts(t *testing.T) {
 		select {} // never returns: simulates the uninterruptible kernel hang
 	}
 
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	for i := 0; i < 3; i++ {
 		d.StartScan(0)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -541,3 +533,123 @@ var errPortBusy = &probeError{"open serial: resource busy"}
 type probeError struct{ msg string }
 
 func (e *probeError) Error() string { return e.msg }
+
+func TestSerialDiscoveryReplacedTTY(t *testing.T) {
+	origResolve, origProbe := resolvePortsFn, probeIdentityFn
+	defer func() { resolvePortsFn, probeIdentityFn = origResolve, origProbe }()
+	path := filepath.Join(t.TempDir(), "tty")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	resolvePortsFn = func() ([]SerialPortInfo, error) {
+		node, err := os.Stat(path)
+		return []SerialPortInfo{{Port: path, deviceNode: node}}, err
+	}
+	var calls atomic.Int32
+	probeIdentityFn = func(string) (*liteclient.DeviceIdentity, bool, error) {
+		return &liteclient.DeviceIdentity{ID: fmt.Sprint(calls.Add(1))}, true, nil
+	}
+	d := NewSerialDiscovery()
+	scan := func(want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		d.StartScan(0)
+		devs := d.WaitForIdle(ctx)
+		if len(devs) != 1 || devs[0].ID != want {
+			t.Fatalf("discovered %+v; want %s", devs, want)
+		}
+	}
+	scan("1")
+	scan("1")
+	// Keep the first inode allocated while the OS creates a new tty of the same name.
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	scan("2")
+}
+
+func TestSerialDiscoveryDropsResultFromDetachedBoard(t *testing.T) {
+	origResolve, origProbe := resolvePortsFn, probeIdentityFn
+	defer func() { resolvePortsFn, probeIdentityFn = origResolve, origProbe }()
+	var attached atomic.Bool
+	attached.Store(true)
+	resolvePortsFn = func() ([]SerialPortInfo, error) {
+		if attached.Load() {
+			return []SerialPortInfo{{Port: "tty", instanceID: "old"}}, nil
+		}
+		return []SerialPortInfo{{Port: "tty", instanceID: "new"}}, nil
+	}
+	started, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	probeIdentityFn = func(string) (*liteclient.DeviceIdentity, bool, error) {
+		if attached.Load() {
+			close(started)
+			<-release
+			close(returned)
+			return &liteclient.DeviceIdentity{ID: "old"}, true, nil
+		}
+		return &liteclient.DeviceIdentity{ID: "new"}, true, nil
+	}
+	d := NewSerialDiscovery()
+	d.StartScan(0)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe did not start")
+	}
+	attached.Store(false)
+	d.StartScan(0)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	devs := d.WaitForIdle(ctx)
+	close(release)
+	<-returned
+	// Wait for the old probe worker to finish applying or discarding its result.
+	for len(d.probeSem) != 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if len(devs) != 1 || devs[0].ID != "new" || len(d.Devices()) != 1 || d.Devices()[0].ID != "new" {
+		t.Fatalf("replacement snapshot %+v, final %+v", devs, d.Devices())
+	}
+}
+
+func TestSerialDiscoveryRefreshesIncompleteEnrollment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		origResolve, origProbe := resolvePortsFn, probeIdentityFn
+		defer func() { resolvePortsFn, probeIdentityFn = origResolve, origProbe }()
+		resolvePortsFn = func() ([]SerialPortInfo, error) { return []SerialPortInfo{{Port: "tty"}}, nil }
+		var calls int
+		probeIdentityFn = func(string) (*liteclient.DeviceIdentity, bool, error) {
+			calls++
+			id := &liteclient.DeviceIdentity{ID: "board"}
+			if calls > 1 {
+				id.EnrolledDeviceID, id.TenantID = "enrolled", "tenant"
+			}
+			return id, true, nil
+		}
+		d := NewSerialDiscovery()
+		scan := func() []SerialDevice {
+			d.StartScan(0)
+			return d.WaitForIdle(t.Context())
+		}
+		scan()
+		time.Sleep(50 * time.Second)
+		scan()
+		if calls != 1 {
+			t.Fatalf("queried USB %d times before retry", calls)
+		}
+		time.Sleep(10 * time.Second)
+		devs := scan()
+		if len(devs) != 1 || devs[0].TenantID != "tenant" {
+			t.Fatalf("enrollment change did not surface: %+v", devs)
+		}
+		time.Sleep(time.Minute)
+		scan()
+		if calls != 2 {
+			t.Fatalf("fully identified board was probed again: %d calls", calls)
+		}
+	})
+}

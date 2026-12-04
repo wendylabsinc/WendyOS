@@ -24,6 +24,8 @@ only use Nearby discovery.
 
 Local discovery combines these mechanisms and merges their results:
 
+- **Wendy Lite USB discovery** lists attached boards with `wendy discover --type usb`. An active USB mesh link supplies the board’s identity. A fresh scan shows a port reserved for flashing as busy. Keep the picker open during enrollment and it checks for the new identity once a minute.
+
 - **Ethernet (USB NCM) discovery** — enumerates host network adapters and
   returns those whose name or interface description contains "wendy"
   (case-insensitive).
@@ -82,8 +84,8 @@ end a session. Each installation has an independent, persistent router identity,
 so multiple computers can participate with the same operator account. Routing
 stays inside the private session; it does not install host routes or change DNS.
 
-The CLI discovers nearby routers over LAN and Bluetooth, then follows routes
-across the mesh. When capacity allows, it can keep both connections to a neighbour,
+The CLI discovers nearby routers over LAN, supported Bluetooth adapters, and
+[native Lite USB](/docs/advanced/development/local-mesh-radio#native-lite-usb). It then follows routes across the mesh. When capacity allows, it can keep both connections to a neighbour,
 with the slower connection ready as a backup. See
 [backup connections and recovery](/docs/advanced/development/local-mesh-radio#backup-connections-and-recovery)
 for connection limits and recovery timing.

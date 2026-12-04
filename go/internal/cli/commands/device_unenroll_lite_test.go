@@ -106,7 +106,7 @@ func TestLiteUnenrollResetsAfterCloudCleanup(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			target := liteUnenrollUSBTarget()
 			device := &fakeLiteUnenrollmentDevice{identity: &liteclient.DeviceIdentity{ID: "441bf6804824", Name: "old-name"}}
-			connectLiteUnenrollmentFn = func(got models.ExternalDevice) (liteUnenrollmentDevice, error) {
+			connectLiteUnenrollmentFn = func(_ context.Context, got models.ExternalDevice) (liteUnenrollmentDevice, error) {
 				if !reflect.DeepEqual(got, target) {
 					t.Fatalf("connected to %v, want %v", got, target)
 				}
@@ -161,7 +161,7 @@ func TestLiteUnenrollUsesReportedUUIDAndKeepsHardwareResetBinding(t *testing.T) 
 			DeviceId: deviceID, TenantId: "11111111-1111-4111-8111-111111111111", NonceHex: strings.Repeat("12", 32),
 		},
 	}
-	connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) { return d, nil }
+	connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) { return d, nil }
 	called := false
 	unenrollLiteCloudFn = func(_ *cobra.Command, _, id, tenantID, hardwareID string, _ bool, reset func() error) error {
 		called = true
@@ -204,7 +204,7 @@ func TestLiteUnenrollRequiresUsableIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			device := &fakeLiteUnenrollmentDevice{identity: tc.identity, err: tc.identityErr}
-			connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) {
+			connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) {
 				if tc.connectErr != nil {
 					return nil, tc.connectErr
 				}
@@ -230,7 +230,7 @@ func TestLiteUnenrollRequiresUsableIdentity(t *testing.T) {
 
 func TestLiteUnenrollPreservesCloudConfirmation(t *testing.T) {
 	preserveLiteUnenrollmentHooks(t)
-	connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) {
+	connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) {
 		return &fakeLiteUnenrollmentDevice{identity: &liteclient.DeviceIdentity{ID: "441bf6804824"}}, nil
 	}
 	called := false
@@ -262,7 +262,7 @@ func TestLiteUnenrollPreflightPreservesCloud(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			preserveLiteUnenrollmentHooks(t)
 			device := &fakeLiteUnenrollmentDevice{identity: &liteclient.DeviceIdentity{ID: "441bf6804824"}, challenge: tc.challenge, challengeErr: tc.challengeErr}
-			connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) {
+			connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) {
 				if tc.transport != "USB" {
 					t.Fatal("non-USB reset connected")
 				}
@@ -307,7 +307,7 @@ func TestLiteUnenrollChecksResetAndReboot(t *testing.T) {
 				device.rebootErr = failure
 				wantCalls += ",verify,reboot"
 			}
-			connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) { return device, nil }
+			connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) { return device, nil }
 			unenrollLiteCloudFn = func(_ *cobra.Command, _, _, _, _ string, _ bool, reset func() error) error { return reset() }
 			cmd := &cobra.Command{}
 			cmd.SetContext(context.Background())
@@ -343,7 +343,7 @@ func TestLiteUnenrollChecksConfiguredTenantBeforeAbsentAssetReset(t *testing.T) 
 				challenge.DeviceId, challenge.TenantId = "", ""
 			}
 			d := &fakeLiteUnenrollmentDevice{identity: &liteclient.DeviceIdentity{ID: "80456b2d29b4"}, challenge: challenge}
-			connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) { return d, nil }
+			connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) { return d, nil }
 			cmd := &cobra.Command{}
 			cmd.SetContext(context.Background())
 			err := runLiteDeviceUnenroll(cmd, liteUnenrollUSBTarget(), "", true)
@@ -377,7 +377,7 @@ func TestLiteUnenrollRejectsChangedUUIDAfterCloudCleanup(t *testing.T) {
 			NonceHex: strings.Repeat("12", 32),
 		},
 	}
-	connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) { return d, nil }
+	connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) { return d, nil }
 	unenrollLiteCloudFn = func(_ *cobra.Command, _, _, _, _ string, _ bool, reset func() error) error {
 		d.challenge.DeviceId = "55555555-5555-4555-8555-555555555555"
 		return reset()
@@ -393,7 +393,7 @@ func TestLiteUnenrollRefusesFirmwareWithoutUUIDIdentity(t *testing.T) {
 	preserveLiteUnenrollmentHooks(t)
 	// Such firmware reports no configured identity; never derive lite-<hw>.
 	device := &fakeLiteUnenrollmentDevice{identity: &liteclient.DeviceIdentity{ID: "441bf6804824"}, challenge: &litepb.WendyComEnrollmentChallenge{Enrolled: true, EnrollmentResetSupported: true}}
-	connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) { return device, nil }
+	connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) { return device, nil }
 	unenrollLiteCloudFn = func(*cobra.Command, string, string, string, string, bool, func() error) error {
 		t.Fatal("firmware without a UUID identity reached Cloud")
 		return nil
@@ -411,7 +411,7 @@ func TestLiteUnenrollFindsAnUnconfiguredBoardBySerial(t *testing.T) {
 	device := &fakeLiteUnenrollmentDevice{identity: &liteclient.DeviceIdentity{ID: "441bf6804824"}, challenge: &litepb.WendyComEnrollmentChallenge{
 		EnrollmentResetSupported: true, UuidEnrollmentSupported: true, NonceHex: strings.Repeat("12", 32),
 	}}
-	connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) { return device, nil }
+	connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) { return device, nil }
 	called := false
 	unenrollLiteCloudFn = func(_ *cobra.Command, _, deviceID, tenantID, hardwareID string, _ bool, reset func() error) error {
 		called = true

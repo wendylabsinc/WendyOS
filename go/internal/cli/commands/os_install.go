@@ -33,6 +33,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
@@ -3664,30 +3665,19 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 		return fmt.Errorf("writing config to firmware image: %w", err)
 	}
 
+	var flashLease *serialsession.Lease
+	defer func() {
+		if flashLease != nil {
+			flashLease.Close()
+		}
+	}()
+
 	// Flash with progress bar. Retries on failure: a busy port gets an extra
 	// offer to identify and kill whatever holds it; any other failure just
 	// gets the plain retry prompt. Prompting is skipped entirely when the run
 	// isn't interactive or is producing JSON, so those fail immediately on the
 	// first attempt, unchanged from before this loop existed.
 	for attempt := 1; ; attempt++ {
-		// Native USB reset can re-enumerate at a different path (macOS:
-		// /dev/cu.usbmodem101 → /dev/cu.usbmodem1101). Re-scan install-capable
-		// ports before each retry so both the path and transport stay current.
-		// A failed re-scan keeps the last known candidate and lets the attempt
-		// report the real error.
-		if attempt > 1 && autoDiscoverPort {
-			if devices, rescanErr := discovery.ResolveESP32InstallSerialPorts(); rescanErr == nil && len(devices) > 0 {
-				selected, selectErr := selectESP32InstallDevice(devices, serialDevice, interactive, pickFromItems)
-				if selectErr != nil {
-					return selectErr
-				}
-				if selected.Port != serialDevice.Port {
-					fmt.Println(esp32InstallCandidateMessage(selected))
-				}
-				serialDevice = selected
-			}
-		}
-
 		if enrollmentAuth != nil && serialDevice.Transport != discovery.SerialTransportNativeUSB {
 			return fmt.Errorf("ESP32 enrollment requires native USB; select the board's native USB port, or install with --pre-enroll=false")
 		}
@@ -3702,18 +3692,33 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 			}
 		}
 
+		if flashLease == nil {
+			ctx, flashLease, err = serialsession.ReserveFlash(ctx, serialDevice.Port)
+			if err != nil {
+				return fmt.Errorf("reserving USB board for installation: %w", err)
+			}
+		}
+		if current, resolveErr := flashLease.Board.CurrentPort(); resolveErr == nil {
+			serialDevice.Port = current
+		}
+
 		fmt.Println()
 		flashProg := tui.NewProgress(fmt.Sprintf("Flashing to %s...", serialDevice.Port))
 		fp := tui.NewProgressProgram(flashProg)
 
+		flashCtx, stopFlash := context.WithCancel(ctx)
+		flashDone := make(chan struct{})
 		go func() {
-			flashErr := flashFirmwareImage(serialDevice.Port, img, serialDevice.Transport, expectedChip, func(pct float64) {
+			defer close(flashDone)
+			flashErr := flashFirmwareBytesContext(flashCtx, serialDevice.Port, img.Bytes(), serialDevice.Transport, expectedChip, func(pct float64) {
 				fp.Send(tui.ProgressUpdateMsg{Percent: pct})
 			})
 			fp.Send(tui.ProgressDoneMsg{Err: flashErr})
 		}()
 
 		flashFinal, err := tui.RunProgram(fp)
+		stopFlash()
+		<-flashDone // keep the physical reservation until the ROM writer has released its port
 		if err != nil {
 			return fmt.Errorf("flash TUI: %w", err)
 		}

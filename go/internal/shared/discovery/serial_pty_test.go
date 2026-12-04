@@ -55,7 +55,7 @@ func TestSerialPTYLifecycle(t *testing.T) {
 		return []SerialPortInfo{{Port: path}}, nil
 	}
 	defer func() { resolvePortsFn = old }()
-	d := newTestSerialDiscovery()
+	d := NewSerialDiscovery()
 	var mu sync.Mutex
 	var snapshots [][]SerialDevice
 	listener := d.AddListener(func(devices []SerialDevice) {

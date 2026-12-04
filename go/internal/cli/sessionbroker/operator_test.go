@@ -780,8 +780,19 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = next.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{}); err != nil {
-			t.Fatal(err)
+		// Renewal starts a fresh broker. Its IPC endpoint is ready before
+		// background carrier discovery has authenticated the router again.
+		ready, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		for {
+			_, err = next.AgentService.GetAgentVersion(ready, &agentpb.GetAgentVersionRequest{})
+			if err == nil {
+				break
+			}
+			if status.Code(err) != codes.Unavailable || ready.Err() != nil {
+				t.Fatalf("management after credential renewal: %v", err)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 		warm.Close()
 		warm = next

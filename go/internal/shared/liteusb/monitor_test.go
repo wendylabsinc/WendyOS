@@ -1,0 +1,112 @@
+package liteusb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+)
+
+func TestMonitorAllPortsAndRetryIndependently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var all []discovery.SerialPortInfo
+		for i := range 80 {
+			all = append(all, discovery.SerialPortInfo{Port: fmt.Sprint(i)})
+		}
+
+		var mu sync.Mutex
+		var ports []discovery.SerialPortInfo
+		scans := 0
+		attempts, stops := map[string]int{}, map[string]int{}
+		setPorts := func(next []discovery.SerialPortInfo) {
+			mu.Lock()
+			defer mu.Unlock()
+			ports = slices.Clone(next)
+		}
+		list := func() ([]discovery.SerialPortInfo, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			scans++
+			return slices.Clone(ports), nil
+		}
+		observe := func(elapsed time.Duration) (int, map[string]int, map[string]int) {
+			time.Sleep(elapsed)
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			return scans, maps.Clone(attempts), maps.Clone(stops)
+		}
+		connect := func(ctx context.Context, path string) error {
+			mu.Lock()
+			attempts[path]++
+			attemptsForPort := attempts[path]
+			mu.Unlock()
+			if path == "3" && attemptsForPort == 1 {
+				return errUnenrolled
+			}
+			if path == "0" {
+				return errors.New("busy")
+			}
+			<-ctx.Done()
+			mu.Lock()
+			stops[path]++
+			mu.Unlock()
+			return ctx.Err()
+		}
+
+		setPorts(append(slices.Clone(all), all[1], discovery.SerialPortInfo{Port: "uart", Transport: discovery.SerialTransportUARTBridge}))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			run(ctx, list, 5*time.Second, 30*time.Second, connect, func(error) {})
+		}()
+		_, tried, _ := observe(0)
+		if len(tried) != 80 || tried["1"] != 1 || tried["uart"] != 0 {
+			t.Fatalf("initial native ports: %v", tried)
+		}
+		n, tried, _ := observe(25 * time.Second)
+		if n != 6 || tried["0"] != 1 || tried["1"] != 1 {
+			t.Fatalf("scan cadence or busy retry: %d, %v", n, tried)
+		}
+		setPorts(all[2:])
+		_, _, stopped := observe(10 * time.Second)
+		if stopped["1"] != 1 || stopped["2"] != 0 {
+			t.Fatalf("removed port still owned or another port stopped: %v", stopped)
+		}
+		setPorts(all)
+		_, tried, _ = observe(5 * time.Second)
+		if tried["1"] != 2 || tried["2"] != 1 {
+			t.Fatalf("reattachment: %v", tried)
+		}
+		if tried["3"] != 1 {
+			t.Fatal("unenrolled board retried before one minute")
+		}
+		before := tried["0"]
+		_, tried, _ = observe(29 * time.Second)
+		if tried["0"] != before {
+			t.Fatal("busy port retried early")
+		}
+		_, tried, _ = observe(time.Second)
+		if tried["3"] != 2 {
+			t.Fatal("newly enrolled board was not retried after one minute")
+		}
+		if tried["0"] != before+1 {
+			t.Fatal("busy port not retried after 30 seconds")
+		}
+		cancel()
+		<-done
+		_, _, stopped = observe(0)
+		if stopped["1"] != 2 || stopped["2"] != 1 {
+			t.Fatal("workers not joined", stopped)
+		}
+	})
+}
