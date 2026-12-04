@@ -486,7 +486,7 @@ On a POSIX CLI host, the harness tool accepts `_limited-auth SOURCE` for
 validation alone and `_limited-auth SOURCE DESTINATION` for a private copy.
 Run it as the original CLI user before changing `HOME`. Both paths belong to
 that machine. Validation is silent on success, and the copy contains exactly
-the bytes checked. The native cache preflight uses the same validation and
+the bytes checked. The limited-mode cache preflight uses the same validation and
 also requires the Wendy CLI's UTF-8 config and saved target principal.
 
 For repeated explicit-device inner loops with the Bash runner, add
@@ -529,13 +529,17 @@ Set `WENDY_E2E_CACHE_TEST_CLI` to a built Wendy CLI and
 It checks that a successful plaintext response cannot authenticate a saved
 target binding. These controls need no operator credentials.
 
-For the limited-auth Cloud, LAN, HTTP app and Dev enrollment fixtures, the
-Bash runner uses the native cache helper on macOS and Linux. For SSH, stage
-matching target builds of `swift-e2e-testing` and `wendy-e2e-process` beside
-`wendy` in the CLI machine's `--cli-bin-dir`, with compatible runtime libraries.
-The Swift compiler stays on the builder. The CLI host still builds Wendy with
-Go and keeps the dedicated auth file locally. Without the staged pair the runner uses Python with limited validation.
-Ordinary profiles retain the existing Python cache preflight. A selected
+On macOS and Linux, the Bash runner uses the native cache helper. Ordinary
+preflight stages the CLI-side profile byte-for-byte, including multiple
+accounts. Wendy selects the account. The Cloud read-only, LAN read-only, HTTP
+app and Dev enrollment fixtures require a dedicated limited profile instead.
+Both modes require the selected target's saved principal.
+
+For SSH, stage matching target builds of `swift-e2e-testing` and
+`wendy-e2e-process` beside `wendy` in the CLI machine's `--cli-bin-dir`,
+with compatible runtime libraries. The Swift compiler stays on the builder.
+The CLI host still builds Wendy with Go and keeps the profile locally. Hosts
+without the native pair use Python with the same profile mode. A selected
 backend's failure ends the preflight.
 
 ## Artifacts
