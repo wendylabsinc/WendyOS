@@ -31,8 +31,24 @@ struct IPCameraFrames: Codable {
     }
 }
 
+#if os(Linux) || os(macOS)
+    #if os(Linux)
+        import Glibc
+    #else
+        import Darwin
+    #endif
+
+    func cameraViewerStopped(code: Int32, signal: Int32, timedOut: Bool, diagnostic: String) -> Bool
+    {
+        guard !timedOut else { return false }
+        if signal != 0 { return signal == SIGINT }
+        if code == 0 || code == 130 { return true }
+        let text = diagnostic.lowercased()
+        return code == 1 && (text.contains("context canceled") || text.contains("context_canceled"))
+    }
+#endif
+
 #if os(Linux)
-    import Glibc
     import Testing
     import WendyE2ETesting
 
@@ -76,15 +92,13 @@ struct IPCameraFrames: Codable {
                 while let chunk = try await viewer.readStdout(deadline: end) { try append(chunk) }
                 let exit = try await viewer.wait(deadline: end)
                 let diagnostic = String(decoding: try await viewer.stderrSnapshot(), as: UTF8.self)
-                    .lowercased()
                 try mediaRequire(
-                    !exit.timedOut
-                        && (exit.signal == SIGINT
-                            || (exit.signal == 0
-                                && (exit.code == 0 || exit.code == 130
-                                    || (exit.code == 1
-                                        && (diagnostic.contains("context canceled")
-                                            || diagnostic.contains("context_canceled")))))),
+                    cameraViewerStopped(
+                        code: exit.code,
+                        signal: exit.signal,
+                        timedOut: exit.timedOut,
+                        diagnostic: diagnostic
+                    ),
                     "Unexpected camera viewer termination"
                 )
                 return stream
