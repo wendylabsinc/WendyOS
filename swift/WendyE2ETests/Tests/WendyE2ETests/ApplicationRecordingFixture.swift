@@ -44,7 +44,7 @@ actor ApplicationRecordingFixture {
         let episodes: TelemetryEpisodeFixture.Inventory = try await TelemetryEpisodeFixture().json(cli, "episodes")
         try #require(episodes.episodes.isEmpty && episodes.in_progress.isEmpty)
         try await episode?.checkCampaignBaseline(cli)
-        try await resources(cli, phase: "preflight")
+        try await SourceBuildResources.check(cli, app: app, scope: .single, cleanup: false)
         // mkdir is exclusive. Only a successful preflight arms the after hook.
         try await cli.sh("mkdir \(app)")
         initialApps = before
@@ -151,7 +151,7 @@ actor ApplicationRecordingFixture {
                 try await store(cli, phase: .retire)
             }
         } catch { failures.append("App, socket or journal cleanup: \(error)") }
-        do { try await resources(cli, phase: "cleanup") }
+        do { try await SourceBuildResources.check(cli, app: app, scope: .single, cleanup: true) }
         catch { failures.append("Builder/image cleanup: \(error)") }
         do {
             let work = try #require(cli.workingDirectory)
@@ -190,10 +190,5 @@ actor ApplicationRecordingFixture {
             return try JSONDecoder().decode([HTTPAppFixture.App].self, from: Data(result.stdout.utf8))
                 .sorted { $0.name < $1.name }
         }
-    }
-
-    private func resources(_ cli: WendyE2ESession, phase: String) async throws {
-        let script = repository.appendingPathComponent("swift/Scripts/E2ESourceBuildResources.py").path
-        try await cli.sh("python3 -I \(LocalCLIAssertions.quote(script)) \(app) \(phase)")
     }
 }
