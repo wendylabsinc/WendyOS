@@ -21,6 +21,7 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-subprocess.git", from: "0.4.0"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.6.0"),
         .package(url: "https://github.com/apple/swift-system", from: "1.6.0"),
+        .package(url: "https://github.com/ajevans99/swift-json-schema.git", exact: "0.15.0"),
     ],
     targets: [
         .target(
@@ -47,6 +48,8 @@ let package = Package(
             dependencies: [
                 "WendyE2ETesting",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
+                .product(name: "SystemPackage", package: "swift-system"),
             ],
             path: "Sources/SwiftE2ETestingCLI",
             swiftSettings: swiftSettings
@@ -60,7 +63,10 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftE2ETestingCLITests",
-            dependencies: ["SwiftE2ETestingCLI"],
+            dependencies: [
+                "SwiftE2ETestingCLI",
+                .product(name: "JSONSchema", package: "swift-json-schema"),
+            ],
             path: "Tests/SwiftE2ETestingCLITests",
             swiftSettings: swiftSettings
         ),
