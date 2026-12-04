@@ -165,7 +165,7 @@ func TestConfiguredTCPPairIsolatedNamespaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		tcpData, _ := json.Marshal(TCPConfig{Listen: listen, Peers: []TCPPeer{{Device: peer.UUID().String(), Address: address}}})
-		if err := os.WriteFile(filepath.Join(configDir, tcpConfigName), tcpData, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(configDir, CarrierConfigName), tcpData, 0600); err != nil {
 			t.Fatal(err)
 		}
 		processData, _ := json.Marshal(tcpProcessConfig{Identity: TCPIdentity{Name: "test", AgentPort: 50052, Certificate: cert, Chain: chain, Key: key}, Device: device.Principal(), Peer: peer.Principal(), Dir: configDir})

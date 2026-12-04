@@ -58,7 +58,7 @@ func runConfiguredNetCarriers(ctx context.Context, configDir string, id localmes
 }
 
 func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.TCPIdentity, logger *zap.Logger, catalog *meshCatalogManager, vips *mesh.VIPTable, sharing *meshSharingManager, observe func(func() localmesh.NodeSnapshot), agent ...func(context.Context, net.Conn) error) (runErr error) {
-	path := filepath.Join(configDir, "local-mesh.json")
+	path := filepath.Join(configDir, localmesh.CarrierConfigName)
 	initial, err := localmesh.ReadTCPConfigSnapshot(path)
 	if err != nil {
 		epoch := sharing.carriers.begin("unreadable configuration", []string{"local-net"})
@@ -108,7 +108,7 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		sharing.carriers.fail(epoch, err)
 		return err
 	}
-	if parsed == nil {
+	if !parsed.HasCarrier() {
 		sharing.carriers.end(epoch)
 		return nil
 	}
@@ -192,14 +192,14 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 			}()
 		}
 		if cfg.NAN {
-			provider := nanprovider.Provider{Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger}
+			provider := nanprovider.Provider{Limits: cfg.Limits, Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger}
 			start([]string{"nan"}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
 				provider.Status = status
 				return provider.Run(ctx)
 			})
 		}
 		// The BLE runtime owns the physical adapter setup and connection limits.
-		blePolicy := localmesh.NewConnectionPolicy(node.Credentials.Device, false, localmesh.ConnectionLimits{Outgoing: localmesh.BLEMaxOutgoing, Attempts: localmesh.BLEMaxOutgoingAttempts, Total: localmesh.BLEMaxConnections})
+		blePolicy := localmesh.NewConnectionPolicy(node.Credentials.Device, false, cfg.Limits.Effective("ble"))
 		bleCandidates := &localmesh.CandidateQueue{}
 		blePacer := &bleprovider.DialPacer{}
 
@@ -211,7 +211,7 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 			})
 		}
 		if names := lanCarrierNames(cfg); len(names) != 0 {
-			lan := localmesh.LANConfig{Credentials: node.Credentials, Node: node, Ethernet: cfg.Ethernet, InfrastructureWiFi: cfg.InfrastructureWiFi, Selection: selection, Logger: logger}
+			lan := localmesh.LANConfig{Limits: cfg.Limits, Credentials: node.Credentials, Node: node, Ethernet: cfg.Ethernet, InfrastructureWiFi: cfg.InfrastructureWiFi, Selection: selection, Logger: logger}
 			lan.TransportStatus = func(name string, status localmesh.CarrierStatus) {
 				sharing.carriers.report(epoch, name, status)
 			}

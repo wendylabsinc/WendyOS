@@ -11,10 +11,11 @@ It does not open a catalogue connection to every remote device.
 
 ## Explicit links and activation
 
-Enrolled Linux agents use Ethernet, infrastructure Wi-Fi, Bluetooth, and
-Wi-Fi Aware by default. Saved carrier choices in `local-mesh.json` take
-precedence. The explicit all-carriers-off marker `local-mesh.json.disabled`
-applies when the settings file is absent. In the agent configuration directory
+Enrolled Linux agents enable Ethernet, infrastructure Wi-Fi, Bluetooth,
+Wi-Fi Aware and Lite USB discovery on fresh installations. The Agent reads
+`local-mesh-v2.json` and its all-off marker (`.disabled`) before checking
+`local-mesh.json` and its marker. A saved configuration must explicitly enable
+Lite USB discovery. In the agent configuration directory
 (`/etc/wendy-agent` by default), both files must be regular and belong to the
 agent's effective user (root for the system service). The directory must have
 the same owner. Group and other write permissions are forbidden, and reads are
@@ -65,16 +66,17 @@ pending handshakes and attached links before restart. Existing link costs,
 control stream, carrier DATAGRAM framing, Babel/TUN and MTU remain unchanged.
 
 Connection scheduling shares `ConnectionPolicy` and `CandidateQueue` across all
-providers, with separate limits:
+providers, with these default limits:
 
 | Transport | Outgoing connections | Concurrent outgoing setup | Total incoming + outgoing |
 | --- | ---: | ---: | ---: |
 | BLE | 2 | 1 | 3 |
 | Wi-Fi Aware | 2 | 2 | 4 |
-| Ethernet + infrastructure Wi-Fi | 2 | 2 | 64 |
+| Ethernet, infrastructure Wi-Fi or configured TCP (each) | 2 | 2 | 64 |
 
-Ethernet and infrastructure Wi-Fi share their budget across interfaces. The
-configured TCP test carrier uses the LAN limits in its own policy instance.
+Interfaces of the same carrier share a budget. Ethernet and infrastructure
+Wi-Fi use independent policies. The CLI can change outgoing and total limits
+independently for each carrier.
 Pending setup reserves outgoing and total capacity, preventing concurrent
 attempts from overshooting the established-connection limits. Incoming attempts
 can use remaining total capacity after the outgoing target is reached. The node

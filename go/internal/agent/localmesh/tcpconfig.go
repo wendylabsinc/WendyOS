@@ -1,26 +1,30 @@
 package localmesh
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
+const CarrierConfigName = "local-mesh-v2.json"
+
 // TCPConfig retains explicit TCP simulation links and independently enables
 // discovered wendy net carriers. Each explicit edge is configured at both ends.
 type TCPConfig struct {
-	Listen string    `json:"listen" cbor:"l"`
-	Peers  []TCPPeer `json:"peers" cbor:"p"`
-	NAN    bool      `json:"nan,omitempty" cbor:"n,omitempty"`
-	BLE    bool      `json:"ble,omitempty" cbor:"b,omitempty"`
+	Limits  CarrierLimits `json:"limits,omitempty" cbor:"L,omitempty"`
+	Listen  string        `json:"listen" cbor:"l"`
+	Peers   []TCPPeer     `json:"peers" cbor:"p"`
+	NAN     bool          `json:"nan,omitempty" cbor:"n,omitempty"`
+	BLE     bool          `json:"ble,omitempty" cbor:"b,omitempty"`
+	LiteUSB *bool         `json:"liteUSB,omitempty" cbor:"u,omitempty"`
 	// TLSListen enables native TLS packet attachments without per-device configuration.
 	TLSListen string `json:"tls_listen,omitempty" cbor:"e,omitempty"`
 
@@ -63,6 +67,17 @@ func (id TCPIdentity) MeshCredentials() (*Credentials, error) {
 	return NewCredentials(id.Certificate, id.Chain, id.Key)
 }
 
+// LiteUSBEnabled reports the saved choice. Existing carrier documents that
+// omit Lite USB keep discovery off.
+func (c *TCPConfig) LiteUSBEnabled() bool {
+	return c != nil && c.LiteUSB != nil && *c.LiteUSB
+}
+
+// HasCarrier reports whether any configured provider should run.
+func (c *TCPConfig) HasCarrier() bool {
+	return c != nil && (c.Listen != "" || c.TLSListen != "" || c.Ethernet || c.InfrastructureWiFi || c.BLE || c.NAN || c.LiteUSBEnabled())
+}
+
 // Devices returns the parsed peers of a config loaded for self.
 func (c *TCPConfig) Devices() []meshid.Device { return c.devices }
 
@@ -91,15 +106,25 @@ func DisabledCarrierConfigPath(path string) string { return path + ".disabled" }
 // ReadTCPConfigSnapshot returns the effective carrier document. A nil
 // snapshot means the administrator explicitly disabled all carriers.
 func ReadTCPConfigSnapshot(path string) ([]byte, error) {
+	// Read the new settings (including an all-off marker) first. A rollback
+	// can still read both legacy files exactly as the old Agent left them.
+	data, err := readCarrierOverride(path)
+	if errors.Is(err, os.ErrNotExist) && filepath.Base(path) == CarrierConfigName {
+		data, err = readCarrierOverride(filepath.Join(filepath.Dir(path), "local-mesh.json"))
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		data, err = json.Marshal(TCPConfig{Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true, LiteUSB: new(true)})
+		return append(data, '\n'), err
+	}
+	return data, err
+}
+
+func readCarrierOverride(path string) ([]byte, error) {
 	data, err := ReadTCPConfigFile(path)
 	if !errors.Is(err, os.ErrNotExist) {
 		return data, err
 	}
 	override, err := ReadTCPConfigFile(DisabledCarrierConfigPath(path))
-	if errors.Is(err, os.ErrNotExist) {
-		data, err := json.Marshal(TCPConfig{Ethernet: true, InfrastructureWiFi: true, BLE: true, NAN: true})
-		return append(data, '\n'), err
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -122,31 +147,31 @@ func ParseTCPConfig(data []byte, self meshid.Device) (*TCPConfig, error) {
 	if data == nil {
 		return nil, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	// The disk format accepts leaf-only fields. They do not enable a carrier
 	// and are omitted when settings are saved.
-	var stored struct {
+	var stored *struct {
 		TCPConfig
 		LeafListen   json.RawMessage `json:"leafListen"`
 		LeafBLEPeers json.RawMessage `json:"leafBLEPeers"`
 		LeafTimeURL  json.RawMessage `json:"leafTimeURL"`
 	}
-	if err := dec.Decode(&stored); err != nil {
+	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, fmt.Errorf("wendy net config: %w", err)
 	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("wendy net config has trailing data")
+	if stored == nil {
+		return nil, errors.New("wendy net config must be an object")
 	}
 	cfg := stored.TCPConfig
+	if err := cfg.Limits.Validate(); err != nil {
+		return nil, err
+	}
 	retired := len(stored.LeafListen) != 0 || len(stored.LeafBLEPeers) != 0 || len(stored.LeafTimeURL) != 0
 	hasCarrier := cfg.NAN || cfg.BLE || cfg.Ethernet || cfg.InfrastructureWiFi || cfg.TLSListen != ""
-	if retired && !hasCarrier && cfg.Listen == "" && len(cfg.Peers) == 0 {
+	if retired && !hasCarrier && cfg.LiteUSB == nil && cfg.Listen == "" && len(cfg.Peers) == 0 {
 		return nil, nil
 	}
 	if cfg.Listen == "" {
-		if !hasCarrier || len(cfg.Peers) != 0 {
+		if len(cfg.Peers) != 0 {
 			return nil, errors.New("listen is required for configured TCP peers; enable a carrier for discovery-only networking")
 		}
 	} else if err := validateTCPAddress(cfg.Listen, true); err != nil {

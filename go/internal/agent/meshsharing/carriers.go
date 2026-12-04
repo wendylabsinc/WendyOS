@@ -14,7 +14,7 @@ import (
 // An explicit all-off override prevents the defaults from taking effect.
 func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConfig) error {
 	dir := filepath.Dir(path)
-	if config.Listen == "" && config.TLSListen == "" && len(config.Peers) == 0 && !config.NAN && !config.BLE && !config.Ethernet && !config.InfrastructureWiFi {
+	if !config.HasCarrier() && len(config.Peers) == 0 && len(config.Limits) == 0 {
 		// Persist the override before removing the active config. The active
 		// file always wins, so an interrupted write preserves the old state.
 		if err := atomicConfigFile(localmesh.DisabledCarrierConfigPath(path), []byte("disabled\n")); err != nil {
@@ -32,8 +32,7 @@ func SaveCarrierConfig(path string, self meshid.Device, config localmesh.TCPConf
 	if err != nil {
 		return err
 	}
-	// Reuse the runtime's strict schema and peer validation before replacing
-	// the active document; unknown or invalid TCP topology never gets written.
+	// Validate the file with the runtime loader before replacing the active document.
 	check, err := os.CreateTemp(dir, ".local-mesh-check-*")
 	if err != nil {
 		return err
