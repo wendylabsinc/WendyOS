@@ -15,7 +15,7 @@ import WendyE2ETesting
     /// Observe the real release's storage before its first boot and after its last shutdown.
     struct SimulatorStorage {
         struct Identity: Equatable {
-            let metadata: Data
+            let createdAt: String
             let mac: String
             let device, inode: UInt64
         }
@@ -25,6 +25,7 @@ import WendyE2ETesting
         static let imageHash = "f4237e58fbded13f661d9c053680ef3622fc0525a7f9fb76df13bb9354e3d762"
         var config: URL { root.appendingPathComponent("config") }
         var machine: URL { config.appendingPathComponent("vms/" + name) }
+        var metadataFile: URL { machine.appendingPathComponent("meta.json") }
         var disk: URL { machine.appendingPathComponent("disk.img") }
 
         init(name: String, parent: URL) throws {
@@ -64,7 +65,7 @@ import WendyE2ETesting
                 let diskBytes: Int64
             }
             struct Guest: Decodable { let arch: String }
-            let metadata = try Data(contentsOf: machine.appendingPathComponent("meta.json"))
+            let metadata = try Data(contentsOf: metadataFile)
             let meta = try JSONDecoder().decode(Metadata.self, from: metadata)
             let guest = try JSONDecoder().decode(
                 Guest.self,
@@ -86,7 +87,7 @@ import WendyE2ETesting
             else { throw AppTerminalError("Missing or incorrect EFI variables") }
             let info = try diskStat()
             return Identity(
-                metadata: metadata,
+                createdAt: meta.createdAt,
                 mac: meta.mac,
                 device: UInt64(info.st_dev),
                 inode: UInt64(info.st_ino)
@@ -199,10 +200,14 @@ import WendyE2ETesting
             _ = try await run(cli, args, timeout: 180)
             let saved = try identity()
             try await inventory(cli, removed: false)
+            // A refused create cannot change even the serialized metadata. A boot can
+            // record the last bound Agent port and learned hostname.
+            let beforeDuplicate = try Data(contentsOf: metadataFile)
             let modified = try changeTime()
             let error = try await run(cli, args, exit: 1)
             guard error.contains("already exists"), error.contains(name),
-                try changeTime() == modified, try identity() == saved
+                try changeTime() == modified, try Data(contentsOf: metadataFile) == beforeDuplicate,
+                try identity() == saved
             else {
                 throw AppTerminalError(
                     "Duplicate create altered the simulator or omitted the original error"

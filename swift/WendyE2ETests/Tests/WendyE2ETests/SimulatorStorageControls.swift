@@ -54,6 +54,18 @@ import Testing
             try metadata("02:01:02:03:04:05")
             let original = try storage.identity()
             #expect(try storage.identity() == original)
+            let initialMetadata = try Data(contentsOf: storage.metadataFile)
+            var booted = try #require(
+                JSONSerialization.jsonObject(with: initialMetadata) as? [String: Any]
+            )
+            booted["agentPort"] = 25151
+            booted["hostname"] = "wendyos-vm"
+            try JSONSerialization.data(withJSONObject: booted).write(to: storage.metadataFile)
+            #expect(try Data(contentsOf: storage.metadataFile) != initialMetadata)
+            #expect(try storage.identity() == original)
+            booted["createdAt"] = "2026-12-05T00:00:00Z"
+            try JSONSerialization.data(withJSONObject: booted).write(to: storage.metadataFile)
+            #expect(try storage.identity() != original)
             for mac in ["01:01:02:03:04:05", "00:01:02:03:04:05", "02:00:bad"] {
                 try metadata(mac)
                 #expect(throws: (any Error).self) { try storage.identity() }
