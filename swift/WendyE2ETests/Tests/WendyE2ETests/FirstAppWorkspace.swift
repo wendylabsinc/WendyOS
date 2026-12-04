@@ -214,8 +214,8 @@ enum FirstAppWorkspace {
                 var info = stat()
                 guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw failure() }
                 let value: [String]
-                switch info.st_mode & mode_t(S_IFMT) {
-                case mode_t(S_IFDIR):
+                switch info.st_mode & S_IFMT {
+                case S_IFDIR:
                     value = ["directory"]
                     try files.subdirectory(name) { nested in
                         let child = openat(
@@ -226,7 +226,7 @@ enum FirstAppWorkspace {
                         guard child >= 0 else { throw failure() }
                         try visit(child, files: nested, prefix: path + "/", into: &entries)
                     }
-                case mode_t(S_IFLNK):
+                case S_IFLNK:
                     var buffer = [CChar](repeating: 0, count: max(256, Int(info.st_size) + 1))
                     while true {
                         let count = readlinkat(fd, name, &buffer, buffer.count)
@@ -243,7 +243,7 @@ enum FirstAppWorkspace {
                         }
                         buffer += Array(repeating: 0, count: buffer.count)
                     }
-                case mode_t(S_IFREG):
+                case S_IFREG:
                     let digest = try files.sha256(name, limit: Int64.max)
                     guard digest.size == info.st_size else {
                         throw AppTerminalError("Workspace file changed during snapshot")
