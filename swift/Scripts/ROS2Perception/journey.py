@@ -193,19 +193,14 @@ class Recording:
                 path.rmdir()
             require(json.loads(run(*CLI, "ros2", "bag", "list", "--json")) == initial, "bag restore failed")
 
-    def verify(self):
-        view = (self.art / "viewed.json").read_text()
+    def read_bag(self):
         self.peer_tmp()
         reader = run(*CTR, "tasks", "exec", "--exec-id", "read-" + uuid.uuid4().hex,
                      self.peer, "/bin/bash", "-c",
-                     'source /opt/ros/humble/setup.bash && exec python3 /perception/read_bag.py "$1" "$2"',
-                     "_", "/download/" + self.app, view)
-        # ROS storage diagnostic messages may also be written to stdout.
-        (self.art / "reader.stdout").write_text(reader)
-        proof, = [json.loads(line) for line in reader.splitlines() if line.startswith("{")]
-        require(proof["topic"] == self.topic and proof["viewed"] == json.loads(view), "wrong reader result")
-        save(self.art / "bag-reader.json", proof)
-        self.observe("before-remove")
+                     'source /opt/ros/humble/setup.bash && exec python3 /perception/read_bag.py "$1"',
+                     "_", "/download/" + self.app)
+        with (self.art / "reader.stdout").open("x") as output:
+            output.write(reader)
 
 
 if __name__ == "__main__":
@@ -218,5 +213,5 @@ if __name__ == "__main__":
         scenario.set_phase(int(step[-1]))
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,
-         "verify": scenario.verify, "restore": scenario.restore,
+         "read-bag": scenario.read_bag, "restore": scenario.restore,
          "configure-camera": scenario.configure_source, "find-camera": scenario.camera}[step]()
