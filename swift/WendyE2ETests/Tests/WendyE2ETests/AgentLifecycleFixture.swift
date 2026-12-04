@@ -231,8 +231,11 @@ actor AgentLifecycleFixture {
         try #require(process?.processIdentifier != child.processIdentifier)
     }
 
-    func servingTask(_ app: HTTPAppFixture, on cli: WendyE2ESession) async throws -> String {
-        try await check(cli, ["serving-task", app.app, String(app.port)])
+    func servingTask(
+        _ app: HTTPAppFixture,
+        on cli: WendyE2ESession
+    ) async throws -> ComposeBuildArguments.Process {
+        try await ComposeBuildArguments.sentinel(cli, peer: app)
     }
 
     func uploadAndReconnect(_ cli: WendyE2ESession) async throws {
