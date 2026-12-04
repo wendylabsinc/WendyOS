@@ -80,23 +80,7 @@ extension AppsDeploymentFixture {
     }
 
     private func waitForAgentPort(_ cli: WendyE2ESession, open: Bool, seconds: Int) async throws {
-        let code = #"""
-            import datetime,json,socket,sys,time
-            host,want,seconds=sys.argv[1],sys.argv[2]=='open',int(sys.argv[3])
-            deadline=time.monotonic()+seconds
-            while True:
-                try:
-                    with socket.create_connection((host,50052),timeout=1): current=True
-                except OSError: current=False
-                if current==want:
-                    print(json.dumps({'utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'host':host,'port':50052,'open':current}));break
-                if time.monotonic()>=deadline: raise RuntimeError('Expected bounded Agent port state was not observed')
-                time.sleep(.25)
-            """#
-        _ = try await succeed(
-            cli,
-            "python3 -c \(Self.quote(code)) \(Self.quote(device)) \(open ? "open" : "closed") \(seconds)"
-        )
+        try await AppsTCPFixture.wait(cli, host: device, port: 50052, open: open, seconds: seconds)
     }
 
     private func systemdOutageCommand(mode: String) -> String {

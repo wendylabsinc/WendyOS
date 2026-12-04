@@ -43,7 +43,7 @@ import WendyE2ETesting
                         }
                     }
                 }
-                let listener = try Self.listener(port: UInt16(port))
+                let listener = try AppsLoopbackListener.make(port: UInt16(port))
                 defer { _ = Darwin.close(listener) }
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     // Blocking POSIX polling is bounded to 100ms between cancellation checks;
@@ -316,42 +316,6 @@ import WendyE2ETesting
         }
 
         private enum ReceiverFailure: Error { case socket, timeout, request, closed }
-
-        private static func listener(port: UInt16) throws -> Int32 {
-            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-            guard fd >= 0 else { throw ReceiverFailure.socket }
-            do {
-                var one: Int32 = 1
-                guard
-                    setsockopt(
-                        fd,
-                        SOL_SOCKET,
-                        SO_REUSEADDR,
-                        &one,
-                        socklen_t(MemoryLayout<Int32>.size)
-                    ) == 0,
-                    fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
-                    fcntl(fd, F_SETFL, O_NONBLOCK) == 0
-                else { throw ReceiverFailure.socket }
-                var address = sockaddr_in()
-                address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-                address.sin_family = sa_family_t(AF_INET)
-                address.sin_port = port.bigEndian
-                address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-                let result = withUnsafePointer(to: &address) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
-                }
-                guard result == 0, Darwin.listen(fd, 1) == 0 else {
-                    throw ReceiverFailure.socket
-                }
-                return fd
-            } catch {
-                _ = Darwin.close(fd)
-                throw error
-            }
-        }
 
         private static func ready(
             _ fd: Int32,

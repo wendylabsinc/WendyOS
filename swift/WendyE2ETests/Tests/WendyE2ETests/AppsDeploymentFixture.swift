@@ -151,10 +151,11 @@ struct AppsDeploymentFixture: Sendable {
             let before = try await fixture.inventory(cli)
             try #require(!before.contains { $0.name == fixture.app })
             // Fail before creating Cloud resources if another app owns the port.
-            let probe =
-                "import socket; s=socket.socket(); s.settimeout(2); "
-                + "assert s.connect_ex((\(String(reflecting: fixture.device)), \(fixture.port))) != 0, 'fixture port is occupied'"
-            try await cli.sh("python3 -c \(quote(probe))")
+            try await AppsTCPFixture.requireUnusedPort(
+                cli,
+                host: fixture.device,
+                port: fixture.port
+            )
             try await fixture.writeProject(cli)
             // This ledger is public, per-test and survives a failed cleanup.
             let ledger =

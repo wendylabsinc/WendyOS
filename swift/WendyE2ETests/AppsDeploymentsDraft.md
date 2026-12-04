@@ -68,8 +68,8 @@ bash swift/Scripts/E2ETest.sh --output-dir Build/apps-command-controls \
 ## Swift port inventory
 
 Swift paths below are under `Tests/WendyE2ETests/`. Device workloads and
-package-level Go timing tests remain in their original languages. Twenty-nine
-local macOS checks passed (7 observer, 2 large-layout, 6 OCI, 5 project,
+package-level Go timing tests remain in their original languages. Thirty-three
+local macOS checks passed (4 TCP, 7 observer, 2 large-layout, 6 OCI, 5 project,
 8 deadline, 1 coverage lifecycle), alongside a real default-size preparation,
 including real CLI init, compiled A/B samples, independently hashed ARM64/AMD64
 OCI bytes, an exported image and real padded single-layer output. Cloud/device bodies compiled but were not run
@@ -81,6 +81,13 @@ requires `WENDY_E2E_APPS_NETWORK_CONTROL_PORT` set to an exclusively reserved
 local port; command/EOF/CSV controls need no Cloud account or port. Run these
 through the normal harness with `--no-managed-agent --no-parallel --filter
 AppsPublishNetworkFixtureTests`.
+
+`AppsTCPFixtureTests` uses an exclusively reserved
+`WENDY_E2E_APPS_TCP_CONTROL_PORT` for its three socket controls. TCP probes use
+macOS system `nc`/`dscacheutil`, or Linux `netcat-openbsd` (`nc.openbsd`)/`getent`,
+under the native 180-second operation budget. Linux execution and stalled
+DNS/blackholed-route timing remain unverified; Mac listener/refusal/retry and
+logical-deadline controls passed. No device restart was run for this port.
 
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |
@@ -96,9 +103,9 @@ AppsPublishNetworkFixtureTests`.
 | `go/cmd/e2e-apps-fixture/fleet.go` | Remaining: `AppsFleetFixture.swift` public clients, atomic leases and exact restoration |
 | `go/cmd/e2e-apps-fixture/selectors.go` | Remaining: `AppsFleetFixture.swift` owned empty sites and paginated selection observations |
 | `go/internal/cli/cloudrequest/e2e_apps_sites.go` | Remaining: equivalent constrained public signing client; no credential export |
-| `AppsDeploymentFixture.swift`, inline socket probe | Remaining: Swift bounded reachability fixture; real occupied/refused/timeout controls |
+| `AppsDeploymentFixture.swift`, inline socket probe | Ported to `AppsTCPFixture.swift`; actual hostname/numeric connections and occupied/refused states passed; signed target checks still precede Cloud writes |
 | `AppsBuilderFixture.swift`, shell config/plugin/builder guards | Remaining host orchestration; preserve normal Docker commands and owned-builder cleanup |
-| `AppsSystemdOutageFixture.swift`, inline host probe | Remaining: Swift bounded connectivity observation |
+| `AppsSystemdOutageFixture.swift`, inline host probe | Ported to `AppsTCPFixture.swift`; retry transition/logical expiry controls passed; target-side timer/control remains unchanged |
 | `AppsSystemdOutageFixture.swift`, inline target control | Remaining: supported target recovery timer and verified restoration, under separate run authorization |
 | `.github/ci-tests/apps-deployments/browser/observe-dom.mjs` | Remaining: shared Swift browser fixture with real loaded DOM, privacy and bounded polling |
 | `.github/ci-tests/apps-deployments/main.py` | Retained device HTTP workload and its Dockerfile |
