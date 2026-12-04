@@ -1,0 +1,56 @@
+rosbag2_bagfile_information:
+    version: 5
+    storage_identifier: mcap
+    duration:
+        nanoseconds: 4874965000
+    starting_time:
+        nanoseconds_since_epoch: 1796259141429227000
+    message_count: 240
+    topics_with_message_count:
+        - topic_metadata:
+            name: /sensorlink/wall_left/thermal
+            type: sensor_msgs/msg/Image
+            serialization_format: cdr
+            offered_qos_profiles: ""
+          message_count: 40
+        - topic_metadata:
+            name: /sensorlink/wall_left/thermal/timing
+            type: diagnostic_msgs/msg/DiagnosticArray
+            serialization_format: cdr
+            offered_qos_profiles: ""
+          message_count: 40
+        - topic_metadata:
+            name: /sensorlink/wall_mid/thermal
+            type: sensor_msgs/msg/Image
+            serialization_format: cdr
+            offered_qos_profiles: ""
+          message_count: 40
+        - topic_metadata:
+            name: /sensorlink/wall_mid/thermal/timing
+            type: diagnostic_msgs/msg/DiagnosticArray
+            serialization_format: cdr
+            offered_qos_profiles: ""
+          message_count: 40
+        - topic_metadata:
+            name: /sensorlink/wall_right/thermal
+            type: sensor_msgs/msg/Image
+            serialization_format: cdr
+            offered_qos_profiles: ""
+          message_count: 40
+        - topic_metadata:
+            name: /sensorlink/wall_right/thermal/timing
+            type: diagnostic_msgs/msg/DiagnosticArray
+            serialization_format: cdr
+            offered_qos_profiles: ""
+          message_count: 40
+    compression_format: ""
+    compression_mode: ""
+    relative_file_paths:
+        - ros2_sensorlink_domain-0_0.mcap
+    files:
+        - path: ros2_sensorlink_domain-0_0.mcap
+          starting_time:
+            nanoseconds_since_epoch: 1796259141429227000
+          duration:
+            nanoseconds: 4874965000
+          message_count: 240

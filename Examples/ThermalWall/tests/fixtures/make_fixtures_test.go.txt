@@ -1,0 +1,281 @@
+package services
+
+// The generator of the two episode fixtures beside this file. It is kept
+// here as text, not as part of the Go tree. To run it again, copy it to
+// go/internal/agent/services/zz_thermalwall_fixture_tmp_test.go, run
+//
+//   cd go && THERMAL_WALL_FIXTURE_OUT=<dir> go test ./internal/agent/services \
+//       -run TestTmpThermalWallFixtures -count=1 -v
+//
+// and delete the copy afterwards. See README.md in this directory.
+
+import (
+	"context"
+	"encoding/binary"
+	"io"
+	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	"github.com/wendylabsinc/wendy/go/internal/agent/mcusource"
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
+	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
+	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
+)
+
+const (
+	twWidth, twHeight = 32, 24
+	twFramePeriod     = 125 * time.Millisecond
+)
+
+type twSensor struct {
+	name      string
+	publish   func(*sensorlink.SensorFrame) bool
+	bracketed func(sensorlink.ClockBracket)
+	boardBoot time.Time
+	// lag is how long before its arrival a reading was taken on the board.
+	lag time.Duration
+	// stamps: the board stamps its frames; echoes: it answers clock pings.
+	stamps, echoes bool
+	uncertaintyUs  uint32
+}
+
+func twBlob(x, y int, cx, cy, amplitude, sigma float64) float64 {
+	d2 := (float64(x)-cx)*(float64(x)-cx) + (float64(y)-cy)*(float64(y)-cy)
+	return amplitude * math.Exp(-d2/(2*sigma*sigma))
+}
+
+// twGrid is one reading of sensor index at s seconds from the planned trigger.
+// lighter selects the story of the hot sensor (index 1): a hand moves in and
+// lights a lighter just before the trigger, or a spot that warms up steadily
+// after it.
+func twGrid(index int, s float64, lighter bool, noise *rand.Rand) ([]byte, float64) {
+	out := make([]byte, twWidth*twHeight*2)
+	ambient := 21.5 + 0.7*float64(index)
+	maximum := -1000.0
+	for y := 0; y < twHeight; y++ {
+		for x := 0; x < twWidth; x++ {
+			c := ambient + 0.02*float64(x) + noise.Float64()*0.2 - 0.1
+			// Something lukewarm that every sensor looks at.
+			c += twBlob(x, y, 8+7*float64(index), 16-3*float64(index), 3.5, 4.5)
+			if index == 1 && lighter {
+				// The hand comes in from the left and stops.
+				hx := -8.0 + 22.0*math.Min(1, math.Max(0, (s+3.0)/1.8))
+				if s > 1.4 {
+					hx -= 30 * math.Min(1, (s-1.4)/0.5)
+				}
+				c += twBlob(x, y, hx, 13, 10.5, 4.5)
+				// The flame: lit 0.4 s before the trigger, out 1.2 s after.
+				flame := 0.0
+				if s >= -0.4 && s < 1.2 {
+					flame = math.Min(1, (s+0.4)/0.4) * (0.9 + 0.1*math.Sin(s*40))
+				} else if s >= 1.2 {
+					flame = math.Max(0, 1-(s-1.2)/0.3)
+				}
+				c += twBlob(x, y, 17, 8, 150*flame, 1.5)
+			}
+			if index == 1 && !lighter {
+				// A spot that keeps warming once the episode runs.
+				c += twBlob(x, y, 20, 10, 7+7.5*math.Max(0, s), 3.2)
+			}
+			maximum = math.Max(maximum, c)
+			binary.LittleEndian.PutUint16(out[(y*twWidth+x)*2:], uint16(int16(math.Round(c*50))))
+		}
+	}
+	return out, maximum
+}
+
+func twCopyTree(t *testing.T, from, to string) {
+	t.Helper()
+	err := filepath.Walk(from, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(from, path)
+		target := filepath.Join(to, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer out.Close()
+		_, err = io.Copy(out, in)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// twFixture records one episode through the real data service and sensor
+// bridge. before is how many readings each sensor sends ahead of the trigger.
+// With preRoll, a second bag is recorded by the adapter's own startBag from
+// the first reading on, and takes the place of the episode's bag.
+func twFixture(t *testing.T, dest, yaml string, total, before int, lighter, preRoll bool, threshold float64) {
+	root := t.TempDir()
+	manager, err := data.NewManager(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewDataService(manager)
+	bridge := ros2sensor.New(zap.NewNop(), nil, nil)
+	service.SetSensorBridge(bridge)
+
+	start := time.Now()
+	sensors := []*twSensor{
+		{name: "wall-left", boardBoot: start.Add(-1234 * time.Second), lag: 40 * time.Millisecond, stamps: true, echoes: true, uncertaintyUs: 300},
+		{name: "wall-mid", boardBoot: start.Add(-77 * time.Second), lag: 25 * time.Millisecond, stamps: true, uncertaintyUs: 1500},
+		{name: "wall-right"},
+	}
+	for i, s := range sensors {
+		accepted, publish, release, bracketed := bridge.MountClocked(
+			mcusource.SensorPairing{SourceAssetID: int32(11 + i), Name: s.name},
+			[]*sensorlinkpb.SensorDescriptor{{ChannelId: 1, Name: "thermal",
+				Format: &sensorlinkpb.SensorDescriptor_Sensor{Sensor: &sensorlinkpb.SensorFormat{Schema: "dev.wendy.mlx90642.celsius-times50.v1", SampleBytes: 2}}}})
+		if len(accepted) != 1 {
+			t.Fatalf("%s: accepted %v", s.name, accepted)
+		}
+		t.Cleanup(release)
+		s.publish, s.bracketed = publish, bracketed
+	}
+	echo := func(s *twSensor) {
+		now := time.Now()
+		board := func(at time.Time) time.Duration { return at.Sub(s.boardBoot) }
+		s.bracketed(sensorlink.ClockBracket{Sent: now.Add(-1600 * time.Microsecond), Received: now,
+			PeerRx: board(now.Add(-900 * time.Microsecond)), PeerTx: board(now.Add(-700 * time.Microsecond))})
+	}
+	for range 3 {
+		echo(sensors[0])
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if _, err := service.CampaignDeploy(context.Background(), &agentpbv2.DataCampaignDeployRequest{CampaignYaml: []byte(yaml)}); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+
+	var shadow *sensorROS2Capture
+	shadowDir := t.TempDir()
+	adapter := newSensorROS2DataAdapter(bridge).(*sensorROS2DataAdapter)
+	if preRoll {
+		if shadow, err = adapter.startBag(data.CaptureSession{ID: "pre-roll", Directory: shadowDir}, adapter.Discover(context.Background())); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	noise := rand.New(rand.NewSource(7))
+	ticker := time.NewTicker(twFramePeriod)
+	defer ticker.Stop()
+	for i := 0; i < total; i++ {
+		<-ticker.C
+		s := float64(i-before) * twFramePeriod.Seconds()
+		var hottest float64
+		for index, sensor := range sensors {
+			grid, maximum := twGrid(index, s, lighter, noise)
+			if index == 1 {
+				hottest = maximum
+			}
+			frame := &sensorlink.SensorFrame{ChannelID: 1, Seq: uint32(i), Payload: grid}
+			if sensor.stamps {
+				frame.TsUs = uint64(time.Now().Add(-sensor.lag).Sub(sensor.boardBoot) / time.Microsecond)
+				uncertainty := sensor.uncertaintyUs
+				frame.TsUncertaintyUs = &uncertainty
+			}
+			if !sensor.publish(frame) {
+				t.Fatalf("%s: frame %d was not turned into a message", sensor.name, i)
+			}
+		}
+		if i%4 == 0 {
+			echo(sensors[0])
+		}
+		if i == before {
+			// What the Thermal Wall app sends when a rule fires.
+			state, err := manager.RecordApplication("sh.wendy.examples.thermalwall", data.ApplicationRecord{Version: 1, Type: "event", Name: "thermal_alert",
+				Attributes: map[string]any{"sensor_id": "/sensorlink/wall_mid/thermal", "sensor_name": "wall_mid · thermal", "metric": "max",
+					"value": math.Round(hottest*100) / 100, "threshold": threshold, "rule_id": "f1x7ure0"}})
+			if err != nil {
+				t.Fatalf("event: %s, %v", state, err)
+			}
+		}
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	var id string
+	for {
+		episodes, err := manager.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(episodes) == 1 && len(manager.ActiveEpisodeKeys()) == 0 && manager.Status() == nil {
+			id = episodes[0].ID
+			t.Logf("episode %s is %s, %d bytes", id, episodes[0].State, episodes[0].SizeBytes)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no sealed episode: %+v, active %v", episodes, manager.ActiveEpisodeKeys())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if preRoll {
+		if _, err := shadow.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(dest); err != nil {
+		t.Fatal(err)
+	}
+	twCopyTree(t, filepath.Join(root, id), dest)
+	if preRoll {
+		key := safeCaptureName(sensorBridgeDomainID)
+		bag := filepath.Join(dest, "ros2", key)
+		if err := os.RemoveAll(bag); err != nil {
+			t.Fatal(err)
+		}
+		twCopyTree(t, filepath.Join(shadowDir, "ros2", key), bag)
+	}
+}
+
+func twCampaign(after string) string {
+	return `version: 1
+name: thermal-wall-alerts
+sources:
+  - ros2: /sensorlink/wall_left/thermal
+  - ros2: /sensorlink/wall_mid/thermal
+  - ros2: /sensorlink/wall_right/thermal
+capture:
+  buffer: 5s
+  drain: 0s
+  after_trigger: ` + after + `
+  triggers:
+    - event: thermal_alert
+upload:
+  when: manual
+export:
+  annotation: cvat
+`
+}
+
+func TestTmpThermalWallFixtures(t *testing.T) {
+	out := os.Getenv("THERMAL_WALL_FIXTURE_OUT")
+	if out == "" {
+		t.Skip("set THERMAL_WALL_FIXTURE_OUT to a directory")
+	}
+	// 1: what today's agent records. The bag starts at the trigger.
+	twFixture(t, filepath.Join(out, "episode-from-trigger"), twCampaign("5s"), 44, 3, false, false, 28)
+	// 2: the same recorder started before the trigger, as an agent with
+	// sensor pre-roll will record it.
+	twFixture(t, filepath.Join(out, "episode-with-preroll"), twCampaign("2s"), 40, 24, true, true, 60)
+}
