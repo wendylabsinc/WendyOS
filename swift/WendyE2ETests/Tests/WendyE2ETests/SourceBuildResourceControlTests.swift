@@ -118,6 +118,130 @@
             }
         }
 
+        @Test func pairedCleanupReportsBothOccupiedPortsAndIndependentInventoryFailures()
+            async throws
+        {
+            let home = try temporaryHome()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let inv = Inventory()
+            var sockets = [Int32]()
+            var ports = [Int]()
+            defer { for fd in sockets { _ = close(fd) } }
+            for _ in 0..<2 {
+                #if os(Linux)
+                    let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+                #else
+                    let fd = socket(AF_INET, SOCK_STREAM, 0)
+                #endif
+                try #require(fd >= 0)
+                sockets.append(fd)
+                var address = sockaddr_in()
+                address.sin_family = sa_family_t(AF_INET)
+                var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+                try withUnsafeMutablePointer(to: &address) { ptr in
+                    try ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        try #require(bind(fd, $0, length) == 0)
+                        try #require(getsockname(fd, $0, &length) == 0)
+                    }
+                }
+                ports.append(Int(UInt16(bigEndian: address.sin_port)))
+            }
+            let cache = home.appendingPathComponent("cache-" + app)
+            try Data().write(to: cache)
+            let owned = "local.registry/" + app + ":latest"
+            let peer = "local.registry/" + app + "-peer:latest"
+            inv.rows[inv.agent] = [owned, peer, "unrelated:latest"]
+            let remove = ["ctr", "-n", "default", "images", "rm", owned]
+            inv.faults = [remove, inv.docker]
+            let resource = try SourceBuildResources(
+                app: app,
+                scope: .pair(port: ports[0], peerPort: ports[1])
+            )
+            do {
+                try await resource.check(home: home, cleanup: true, run: inv.run)
+                Issue.record("Lost cleanup failures")
+            } catch {
+                let text = String(describing: error)
+                for fragment in [
+                    "remove cache", "list with docker image", "remove " + owned,
+                    "port " + String(ports[0]), "port " + String(ports[1]),
+                ] {
+                    #expect(text.contains(fragment))
+                }
+            }
+            #expect(inv.calls.last == inv.volumes)
+            #expect(inv.rows[inv.agent] == [owned, "unrelated:latest"])
+            #expect(inv.calls.filter { $0 == inv.agent }.count == 2)
+        }
+
+        @Test func attachedResourceGroupsUseExactPrivateIDsAndRecoverIndependently() async throws {
+            let app = "e2e-res-12345678-9abc-4def-8012-3456789abcde"
+            let ctr = HTTPAppFixture.managedContainerd
+            for multi in [false, true] {
+                let resource = try SourceBuildResources(resourceApp: app, multiservice: multi)
+                let owned = multi ? app + "-db:latest" : app + ":latest"
+                let names: Set<String> = multi ? [app, app + "_api", app + "_db"] : [app]
+                let inv = Inventory()
+                let node = "buildx_buildkit_" + app + "-oci0"
+                let foreign = "other.registry/" + owned
+                inv.rows = [
+                    inv.tasks: names.union([app + "_peer"]), inv.containers: names.union(["peer"]),
+                    inv.nodes: [node, "peer"], inv.volumes: [node + "_state", "peer"],
+                    inv.builders: [app + "-oci", "peer"], inv.agent: [owned, foreign],
+                    inv.docker: [owned, foreign],
+                ]
+                func run(_ argv: [String]) throws -> String {
+                    if argv.first == "ctr" {
+                        try #require(argv.starts(with: ctr))
+                        return try inv.run(["ctr", "-n", "default"] + argv.dropFirst(ctr.count))
+                    }
+                    return try inv.run(argv)
+                }
+                let before = inv.rows
+                let collisions = await resource.reconcileGroups(cleanup: false, run: run)
+                #expect(collisions.count == 7 && inv.rows == before)
+                #expect(!inv.calls.contains { $0.contains("rm") })
+                inv.faults = [inv.builders, ["ctr", "-n", "default", "images", "rm", owned]]
+                let errors = await resource.reconcileGroups(cleanup: true, run: run).joined(
+                    separator: "\n"
+                )
+                #expect(
+                    errors.contains("list with docker buildx") && errors.contains("remove " + owned)
+                )
+                #expect(
+                    inv.rows[inv.tasks] == [app + "_peer"] && inv.rows[inv.containers] == ["peer"]
+                )
+                #expect(inv.rows[inv.nodes] == ["peer"] && inv.rows[inv.volumes] == ["peer"])
+                #expect(
+                    inv.rows[inv.docker] == [foreign] && inv.rows[inv.agent] == [owned, foreign]
+                )
+                inv.faults = []
+                let final = await resource.reconcileGroups(cleanup: true, run: run)
+                #expect(
+                    final.isEmpty && inv.rows[inv.builders] == ["peer"]
+                        && inv.rows[inv.agent] == [foreign]
+                )
+            }
+        }
+
+        @Test func resourceLimitsRequireFourActualBooleans() throws {
+            let keys = ["MemoryLimit", "CpuCfsPeriod", "CpuCfsQuota", "PidsLimit"]
+            let base: [String: Any] = Dictionary(uniqueKeysWithValues: keys.map { ($0, true) })
+            try ManagedResourceCapabilities.requireLimits(
+                JSONSerialization.data(withJSONObject: base)
+            )
+            for key in keys {
+                for invalid: Any? in [nil, false, 1, "true"] {
+                    var value = base
+                    value[key] = invalid
+                    let data = try JSONSerialization.data(withJSONObject: value)
+                    #expect(throws: (any Error).self) {
+                        try ManagedResourceCapabilities.requireLimits(data)
+                    }
+                }
+            }
+        }
+
         @Test func independentlyRemovesAndRelistsEveryMatchingGroup() async throws {
             let home = try temporaryHome()
             defer { try? FileManager.default.removeItem(at: home) }
