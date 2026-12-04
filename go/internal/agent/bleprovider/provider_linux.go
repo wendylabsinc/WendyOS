@@ -451,7 +451,7 @@ func (r *runtime) acceptTimeLoop(ctx context.Context, listener *l2Listener) erro
 func (r *runtime) acceptLoop(ctx context.Context, listener *l2Listener) error {
 	// Bound unauthenticated workers too; policy reservations also include
 	// established and pending outgoing connections.
-	sem := make(chan struct{}, localmesh.BLEMaxConnections)
+	sem := make(chan struct{}, r.connectionPolicy().Limits().Total)
 	for ctx.Err() == nil {
 		conn, err := listener.Accept(ctx)
 		if err != nil {
@@ -833,7 +833,7 @@ const scanToggleDwell = 10 * time.Second
 // advertising (inbound joins still work) but stop spending ~half the radio
 // on active scanning. Returns whether scanning is currently enabled.
 func (r *runtime) governDiscovery(ctx context.Context, bus *dbus.Conn, adapter dbus.ObjectPath) bool {
-	target := localmesh.BLEMaxOutgoing
+	target := r.connectionPolicy().Limits().Outgoing
 	paused := r.scanPaused
 	if now := time.Now(); now.Sub(r.lastScanToggle) >= scanToggleDwell {
 		if wantPaused := !r.connectionPolicy().OutgoingDiscoveryAvailable(); wantPaused != paused {

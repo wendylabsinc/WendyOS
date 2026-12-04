@@ -47,7 +47,7 @@ func TestTCPConfigRequiresReciprocalConcretePeers(t *testing.T) {
 		{`{"listen":"127.0.0.1:7001","peers":[{"device":"2b1c0000-0000-4000-8000-000000000460","address":"127.0.0.1:7002"}]}`, true},
 		{`{"listen":"127.0.0.1:7001","peers":[{"device":"orin","address":"127.0.0.1:7002"}]}`, false},
 		{`{"listen":"127.0.0.1:7001","peers":[{"asset":2,"address":"127.0.0.1:7002"}]}`, false},
-		{`{"listen":"127.0.0.1:7001","peers":[],"unknown":true}`, false},
+		{`{"listen":"127.0.0.1:7001","peers":[],"unknown":true}`, true},
 		{`{"listen":"127.0.0.1:7001","peers":[]} {}`, false},
 		{`{"nan":true}`, true},
 		{`{"ble":true}`, true},
@@ -57,7 +57,7 @@ func TestTCPConfigRequiresReciprocalConcretePeers(t *testing.T) {
 		{`{"ethernet":true,"infrastructureWifi":true}`, true},
 		{`{"tls_listen":"0.0.0.0:43024"}`, true},
 		{`{"ethernet":true,"leafListen":"0.0.0.0:43024"}`, true},
-		{`{"ethernet":true,"leafListen":"0.0.0.0:43024","unknown":true}`, false},
+		{`{"ethernet":true,"leafListen":"0.0.0.0:43024","unknown":true}`, true},
 		{`{"leafListen":"0.0.0.0:43024","peers":[{"device":"` + peer.UUID().String() + `","address":"127.0.0.1:7002"}]}`, false},
 		{`{"leafListen":"0.0.0.0:43024","tls_listen":"missing-port"}`, false},
 		{`{"leafListen":"0.0.0.0:43024"} {}`, false},
@@ -69,7 +69,11 @@ func TestTCPConfigRequiresReciprocalConcretePeers(t *testing.T) {
 		{`{"tls_listen":"missing-port"}`, false},
 		{`{"listen":"0.0.0.0:43024","tls_listen":"0.0.0.0:43024"}`, false},
 		{`{"nan":true,"peers":[{"asset":2,"address":"127.0.0.1:7002"}]}`, false},
-		{`{"peers":[]}`, false},
+		{`{"peers":[]}`, true},
+		{`{"peers":[{"device":"` + peer.UUID().String() + `","address":"127.0.0.1:7002"}]}`, false},
+		{`null`, false},
+		{`{"liteUSB":true}`, true},
+		{`{"liteUSB":false}`, true},
 	} {
 		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
 			t.Fatal(err)

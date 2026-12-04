@@ -271,8 +271,8 @@ not an all-false configuration. It also reports:
 
 - `state`: `off`, `starting`, `running`, `stopping` or `failed` (the corresponding
   `WendyComNetState` enum values).
-- `ble_supported`, `wifi_supported` and `nan_supported`: the board's carrier
-  capabilities, rather than proof that any carrier is connected.
+- `ble_supported`, `wifi_supported`, `nan_supported` and the optional
+  `espnow_supported` report which connection types the board supports.
 - `psram` and `memory_limit_bytes`: resource profile information.
 - Optional `allocated_bytes` and `internal_bytes`: current network allocation
   measurements. An absent measurement is unknown, not zero.
@@ -284,10 +284,12 @@ not an all-false configuration. It also reports:
 ### NetSet
 
 Applies the complete `WendyComNetConfig` supplied in `net_set.config` (command
-field 23). The policy contains `enabled`, `ble`, `infrastructure_wifi` and `nan`,
-plus `max_links`, `ble_links`, `wifi_links` and `nan_links`. Firmware validates
-carrier support and profile limits before saving the policy. The response's
-`net_status` distinguishes the saved policy from the currently applied policy.
+field 23). Look for a carrier’s limit pair in `desired` to see whether the board
+supports configuring it. Current Lite firmware reports `wifi_limits`,
+`ble_limits` and `espnow_limits` where supported. Each pair contains
+`outgoing` (connections the board starts) and `max`
+(connections in both directions), including setup. In a shared topology report,
+the ESP-NOW pair appears as `LocalMeshCarrierLimits.espnow`.
 
 A direct protocol client must read the current desired policy with `NetGet` and
 preserve options it is not changing. `NetSet` is a complete configuration, not a

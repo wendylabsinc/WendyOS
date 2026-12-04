@@ -847,12 +847,13 @@ func TestRestoreLeavesWhatIsNotOnTheListAlone(t *testing.T) {
 		return string(data)
 	}
 	write("local-mesh.json", "old mesh")
+	write("local-mesh-v2.json.disabled", "disabled\n")
 	write("mesh-disabled", "")
 	write("mesh/a", "old a")
 	write("provisioning.json", "unenrolled")
 	write("cloud-relay/lease.pb", "L1")
 	write("postbox.json", "cursor 1")
-	dirs := []SnapshotDir{{Path: src, Only: []string{"local-mesh.json", "local-mesh.json.disabled", "nan-mesh.json", "mesh-disabled", "mesh"}}}
+	dirs := []SnapshotDir{{Path: src, Only: []string{"local-mesh-v2.json", "local-mesh-v2.json.disabled", "local-mesh.json", "local-mesh.json.disabled", "nan-mesh.json", "mesh-disabled", "mesh"}}}
 	snap := filepath.Join(t.TempDir(), "snapshot")
 	if err := snapshot(snap, dirs); err != nil {
 		t.Fatal(err)
@@ -860,6 +861,8 @@ func TestRestoreLeavesWhatIsNotOnTheListAlone(t *testing.T) {
 
 	// The trial changes settings and also enrolls, renews its lease and moves its cursor.
 	os.Remove(filepath.Join(src, "local-mesh.json"))
+	os.Remove(filepath.Join(src, "local-mesh-v2.json.disabled"))
+	write("local-mesh-v2.json", "new mesh")
 	write("local-mesh.json.disabled", "disabled\n")
 	write("nan-mesh.json", "added by the trial")
 	os.Remove(filepath.Join(src, "mesh-disabled"))
@@ -873,16 +876,18 @@ func TestRestoreLeavesWhatIsNotOnTheListAlone(t *testing.T) {
 	}
 
 	for rel, want := range map[string]string{
-		"local-mesh.json":          "old mesh",
-		"local-mesh.json.disabled": "<missing>",
-		"nan-mesh.json":            "<missing>",
-		"mesh-disabled":            "",
-		"mesh/a":                   "old a",
-		"mesh/b":                   "<missing>",
-		"provisioning.json":        "enrolled",
-		"device-key.pem":           "key",
-		"cloud-relay/lease.pb":     "L2",
-		"postbox.json":             "cursor 2",
+		"local-mesh.json":             "old mesh",
+		"local-mesh-v2.json":          "<missing>",
+		"local-mesh-v2.json.disabled": "disabled\n",
+		"local-mesh.json.disabled":    "<missing>",
+		"nan-mesh.json":               "<missing>",
+		"mesh-disabled":               "",
+		"mesh/a":                      "old a",
+		"mesh/b":                      "<missing>",
+		"provisioning.json":           "enrolled",
+		"device-key.pem":              "key",
+		"cloud-relay/lease.pb":        "L2",
+		"postbox.json":                "cursor 2",
 	} {
 		if got := read(rel); got != want {
 			t.Errorf("%s = %q, want %q", rel, got, want)

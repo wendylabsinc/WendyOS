@@ -14,6 +14,16 @@ test('inherits flags from every ancestor and honors the local override', () => {
   assert.equal(flags[1].default, '30');
 });
 
+test('mesh configuration keeps saved device settings when a flag is omitted', () => {
+  const configure = {
+    path: 'wendy net configure', use: 'configure',
+    local_flags: [{ name: 'wifi-max-links', type: 'uint32', default: '0' }],
+  };
+  const doc = renderCommand(configure, [commands[0], configure]);
+  assert.match(doc, /\| `--wifi-max-links` \| uint32 \| Keep saved value \|/);
+  assert.match(doc, /\| `--device` \| string \| \(empty\) \|/);
+});
+
 test('renders predictable reference sections with MDX-safe flag text', () => {
   const doc = renderCommand(commands[2], commands, '/docs/advanced/clients/wendy-cli/commands/device/info');
   assert.deepEqual([...doc.matchAll(/^## (.+)$/gm)].map((m) => m[1]), [

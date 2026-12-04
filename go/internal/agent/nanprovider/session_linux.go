@@ -47,6 +47,7 @@ const NANLinkCost uint16 = 512
 // instead of letting a caller restart that budget. It drains owned NDPs before
 // removing the NDI; the caller may retry initial setup and radio failures.
 type Provider struct {
+	Limits      localmesh.CarrierLimits
 	neighbors   *nanNeighborRefs
 	Credentials *localmesh.Credentials
 	Node        LinkNode
@@ -384,7 +385,9 @@ func (p Provider) runNDIEpoch(parent context.Context, id meshid.Device, logger *
 	peers := make(chan radioPeer, 8)
 	health := make(chan radioHealth, 32)
 	radioDone := make(chan error, 1)
-	go func() { radioDone <- runRadio(ctx, id, peers, health, p.Selection, recovery, logger, p.Status) }()
+	go func() {
+		radioDone <- runRadio(ctx, id, peers, health, p.Selection, recovery, logger, p.Status, p.Limits)
+	}()
 	// runRadio drains NDPs before returning. Do not remove the NDI until then.
 	defer func() { cancel(); <-radioDone }()
 	type worker struct {
@@ -425,7 +428,7 @@ func (p Provider) runNDIEpoch(parent context.Context, id meshid.Device, logger *
 				<-previous.done
 				delete(running, key)
 			}
-			if peer.NDI == "" || len(running) >= localmesh.NANMaxConnections || (p.Selection != nil && !p.Selection.AllowRadio(peer.Device, localmesh.RadioNAN)) {
+			if peer.NDI == "" || len(running) >= p.Limits.Effective("nan").Total || (p.Selection != nil && !p.Selection.AllowRadio(peer.Device, localmesh.RadioNAN)) {
 				continue
 			}
 			peerCtx, peerCancel := context.WithCancel(ctx)

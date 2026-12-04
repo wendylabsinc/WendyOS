@@ -142,7 +142,7 @@ func TestThreeNodeForwardingFromDisabledBaseline(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		write(filepath.Join(dir, tcpConfigName), TCPConfig{Listen: "0.0.0.0:43020", Peers: peers[i]})
+		write(filepath.Join(dir, CarrierConfigName), TCPConfig{Listen: "0.0.0.0:43020", Peers: peers[i]})
 		cfg := multihopProcessConfig{Identity: TCPIdentity{Name: "multihop", AgentPort: 50052, Certificate: cert, Chain: testPKI().chainPEM, Key: key}, Dir: dir, Address: device.MeshAddress().String(), Stop: filepath.Join(dir, "stop")}
 		path := filepath.Join(dir, "child.json")
 		write(path, cfg)

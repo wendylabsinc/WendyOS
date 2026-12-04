@@ -102,6 +102,8 @@ func (p *ConnectionPolicy) counts() (c ConnectionCounts) {
 	return c
 }
 
+func (p *ConnectionPolicy) Limits() ConnectionLimits { return p.limits }
+
 func (p *ConnectionPolicy) Counts() ConnectionCounts {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -199,8 +201,7 @@ func (p *ConnectionPolicy) Reserve(key string, peer meshid.Device, outgoing bool
 	return p.ReserveGroup(key, peer, outgoing, "")
 }
 
-// Ethernet and infrastructure Wi-Fi share a budget, but their different costs
-// must coexist during a cheaper-carrier replacement.
+// ReserveGroup distinguishes parallel connection classes within a provider.
 func (p *ConnectionPolicy) ReserveGroup(key string, peer meshid.Device, outgoing bool, group string) *ConnectionLease {
 	return p.reserveGroup(key, peer, outgoing, group, false)
 }
