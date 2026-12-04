@@ -68,9 +68,10 @@ bash swift/Scripts/E2ETest.sh --output-dir Build/apps-command-controls \
 ## Swift port inventory
 
 Swift paths below are under `Tests/WendyE2ETests/`. Device workloads and
-package-level Go timing tests remain in their original languages. Thirty-three
-local macOS checks passed (4 TCP, 7 observer, 2 large-layout, 6 OCI, 5 project,
-8 deadline, 1 coverage lifecycle), alongside a real default-size preparation,
+package-level Go timing tests remain in their original languages. Thirty-six
+local macOS checks passed (3 small-builder, 4 TCP, 7 observer, 2 large-layout,
+6 OCI, 5 project, 8 deadline, 1 coverage lifecycle), alongside real small-image
+build/export/runtime verification and a default-size padded preparation,
 including real CLI init, compiled A/B samples, independently hashed ARM64/AMD64
 OCI bytes, an exported image and real padded single-layer output. Cloud/device bodies compiled but were not run
 for this port. Other platforms remain unverified. Swift Crypto is attached only to the Apps
@@ -89,12 +90,20 @@ under the native 180-second operation budget. Linux execution and stalled
 DNS/blackholed-route timing remain unverified; Mac listener/refusal/retry and
 logical-deadline controls passed. No device restart was run for this port.
 
+`AppsSmallLayoutPreparation` builds the retained Go/Dockerfile samples through
+normal Docker commands; [small fixture instructions](../../.github/ci-tests/apps-deployments-small/README.md)
+list the new output, public socket/plugin references and exclusively reserved
+port. It retains the versioned tags, A/B/fail layouts and `local-verification.json`
+contract while removing only its containers and temporary builder.
+`AppsSmallLayoutFixtureTests` additionally needs the successful output root for
+its real response-mismatch cleanup control. No Cloud account is needed.
+
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |
 | `WendyAppPublishTests.swift`, inline project JSON | Ported to `AppsProjectFixture.swift` / `AppsFixtureFiles.swift`; real init/settings, invalid data and scoped-file controls passed |
 | `WendyAppPromoteTests.swift`, inline config/bake-A/edit-B | Ported to `AppsProjectFixture.swift`; actual sample binaries report A/B while the retained A binary stays A |
 | `WendyAppPromoteTests.swift`, inline cached OCI rehash | Ported to `AppsOCIFixture.swift` / `AppsFixtureFiles.swift`; chunked Crypto SHA-256, exact descriptor sizes, nested/platform selection and corruption/FIFO controls passed; no Docker inspection |
-| `.github/ci-tests/apps-deployments-small/build.py` | Remaining: extend `AppsBuilderFixture.swift` with owned OCI build/export and actual sample HTTP checks; reuse shared Docker inspection |
+| `.github/ci-tests/apps-deployments-small/build.py` | Retired; `AppsSmallLayoutFixture.swift` / `AppsSmallLayoutPreparation.swift` use actual Go/Buildx/Docker, streamed OCI validation, baked versions, independent HTTP, boot-ID controls and wait/log failures; owned image Os/Architecture/ordered RootFS.Layers match the exported config. Real macOS preparation and refusal/cleanup controls passed |
 | `.github/ci-tests/apps-deployments-small/large-layout.py` | Retired; `AppsLargeLayoutFixture.swift` / `AppsLargeLayoutPreparation.swift` prepare padded single-layer images through the normal harness; real filesystem/overlay, incompressible bytes, independent hashes/sizes and refusal controls passed on macOS |
 | `.github/ci-tests/apps-deployments-small/observe-publish.py` | Retired; `AppsPublishNetworkFixture.swift` uses canonical owned processes, actual PID-scoped nettop rows and native timeline reads; real loopback bytes, command exits/EOF/timeout/cleanup and passive observer-failure controls passed on macOS; no Cloud regression rerun claimed |
 | `go/cmd/e2e-apps-fixture/main.go` | Remaining: Swift public Cloud/registry reads, pagination and cleanup with normal native auth |

@@ -16,23 +16,42 @@ From the repository root, using the installed Go toolchain and local Docker
 Engine/Buildx:
 
 ```sh
-python3 .github/ci-tests/apps-deployments-small/build.py \
-  --output-root /absolute/new/fixture-directory
+WENDY_E2E_APPS_DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}')" \
+WENDY_E2E_APPS_DOCKER_PLUGIN_DIR=/absolute/docker-cli-plugins \
+WENDY_E2E_APPS_SMALL_CONTROL_PORT=49363 \
+WENDY_E2E_APPS_PREPARE_SMALL_OUTPUT=/absolute/new/fixture-directory \
+  bash swift/Scripts/E2ETest.sh --no-managed-agent --no-parallel \
+    --filter AppsSmallLayoutPreparation
 ```
 
-The output directory must not exist. The script cross-compiles with CGO off,
+Run on a local macOS CLI with system bsdtar/curl, a local Unix Docker socket,
+and the directory containing the installed `docker-buildx` plugin. Exclusively
+reserve the engine/builder and selected loopback port before running. The output
+directory must not exist; its parent must exist. Swift cross-compiles with CGO off,
 strips symbols, and builds `A` (`1.0.0`), `B` (`2.0.0`) and `fail` (`3.0.0`)
 layouts. The same build exports OCI and loads the local engine without a push,
 base image pull or network build step. Go dependencies are standard library only.
+Buildx may bootstrap its ordinary BuildKit tool image in the local engine.
 
 It verifies ELF ARM64 headers, OCI content hashes and sizes, image architecture,
 loaded/exported filesystem equivalence, baked versions and real HTTP responses
 from local containers for A and B on the same port. It verifies both intentional
 failure modes and a nonmatching-host response. An env version override cannot
-alter the served version. Owned verification containers are removed in `finally`;
-versioned image tags and layouts remain available for reproducibility. Results,
+alter the served version. Only the owned tag is inspected: `Os=linux`,
+`Architecture=arm64` and exact
+ordered `RootFS.Layers` equality with exported `config.rootfs.diff_ids`.
+Verification containers and the unique temporary Buildx builder are removed
+on success, failure and cancellation; versioned image tags and layouts remain available for reproducibility. Results,
 digests, layer sizes, actual responses and compiler version are recorded in
-`local-verification.json`.
+`local-verification.json`, written only after verification and cleanup succeed.
+A failed attempt retains partial output for diagnosis without a successful report.
+No native Docker credentials or account configuration are copied.
+
+`AppsSmallLayoutFixtureTests` checks existing/unsafe input refusals, a real
+Buildx parser failure and container cleanup after actual HTTP mismatch/local
+verification failure. Set `WENDY_E2E_APPS_VERIFIED_SMALL_ROOT` to a successful
+output root plus the same Docker references/reserved port to run those controls
+through the normal harness with `--filter AppsSmallLayoutFixtureTests`.
 
 Point a separate authorized official-harness run at the new `A`, `B` and `fail`
 paths through `WENDY_E2E_APPS_LAYOUT_A`, `_B` and `_FAIL`. Keep the old large-image
