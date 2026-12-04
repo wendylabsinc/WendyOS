@@ -79,10 +79,7 @@ struct `'wendy app promote'` {
     }
 
     private struct PromotionImage: Decodable {
-        struct Layer: Decodable, Equatable {
-            let digest: String
-            let size: Int
-        }
+        typealias Layer = AppsOCIFixture.Layer
         let digest: String?
         let layers: [Layer]
     }
@@ -116,49 +113,10 @@ struct `'wendy app promote'` {
                     "wendy --json --device \(AppsDeploymentFixture.quote(app.device)) run --builder docker --stagefile-backend=dockerfile --build-arg APP_VERSION=1.0.0 --detach"
                 )
                 try await app.requireResponse(cli, version: "1.0.0", unit: "fahrenheit")
-                let cachedLayout = "\(cli.wendyCacheDirectory)/ocilayout/\(app.app)-linux_arm64"
-                let rehash = #"""
-                    import hashlib, json, pathlib, sys
-                    root = pathlib.Path(sys.argv[1])
-                    def blob(digest):
-                        algorithm, value = digest.split(':', 1)
-                        assert algorithm == 'sha256'
-                        data = (root / 'blobs' / algorithm / value).read_bytes()
-                        assert hashlib.sha256(data).hexdigest() == value
-                        return data
-                    matches = {}
-                    def visit(descriptor):
-                        raw = blob(descriptor['digest'])
-                        document = json.loads(raw)
-                        if 'manifests' in document:
-                            for child in document['manifests']: visit(child)
-                        elif 'config' in document:
-                            config = json.loads(blob(document['config']['digest']))
-                            if config.get('architecture') == 'arm64' and config.get('os') == 'linux':
-                                digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
-                                layers = []
-                                for layer in document['layers']:
-                                    assert len(blob(layer['digest'])) == layer['size']
-                                    layers.append({'digest': layer['digest'], 'size': layer['size']})
-                                matches[digest] = {'digest': digest, 'layers': layers}
-                    for descriptor in json.loads((root / 'index.json').read_bytes())['manifests']:
-                        visit(descriptor)
-                    assert len(matches) == 1
-                    print(json.dumps(next(iter(matches.values()))))
-                    """#
-                let cachedJSON = try await cli.sh(
-                    "python3 -c \(AppsDeploymentFixture.quote(rehash)) \(AppsDeploymentFixture.quote(cachedLayout))"
-                ) { $0.stdout.trimmingCharacters(in: .whitespacesAndNewlines) }
-                let cachedA = try JSONDecoder().decode(
-                    PromotionImage.self,
-                    from: Data(cachedJSON.utf8)
-                )
-                try #require(
-                    (cachedA.digest ?? "").hasPrefix("sha256:")
-                        && (cachedA.digest ?? "").count == 71
-                )
+                let cachedA = try AppsOCIFixture.cachedARM64Image(cli, app: app.app)
+                let cachedDigest = cachedA.digest
+                try #require(cachedDigest.hasPrefix("sha256:") && cachedDigest.count == 71)
                 try #require(!cachedA.layers.isEmpty)
-                let cachedDigest = try #require(cachedA.digest)
                 // Edit source without a subsequent image build. Promotion must use A.
                 try AppsProjectFixture.editSourceToVersionB(cli)
                 // Compile B's changed executable in the build context, without any

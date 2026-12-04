@@ -68,16 +68,19 @@ bash swift/Scripts/E2ETest.sh --output-dir Build/apps-command-controls \
 ## Swift port inventory
 
 Swift paths below are under `Tests/WendyE2ETests/`. Device workloads and
-package-level Go timing tests remain in their original languages. The project
-slice passed 14 local macOS controls (5 project, 8 deadline, 1 coverage lifecycle),
-including real CLI init and compiled sample A/B versions. Cloud/device bodies
-compiled; they were not run for this port. Other platforms remain unverified.
+package-level Go timing tests remain in their original languages. Twenty local
+macOS controls passed (6 OCI, 5 project, 8 deadline, 1 coverage lifecycle),
+including real CLI init, compiled A/B samples, independently hashed ARM64/AMD64
+OCI bytes and an exported image. Cloud/device bodies compiled but were not run
+for this port. Other platforms remain unverified. Swift Crypto is attached only to the Apps
+test target. `AppsOCIFixtureTests` runs without Docker; optionally set
+`WENDY_E2E_APPS_OCI_LAYOUT` to a real exported layout for its additional control.
 
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |
 | `WendyAppPublishTests.swift`, inline project JSON | Ported to `AppsProjectFixture.swift` / `AppsFixtureFiles.swift`; real init/settings, invalid data and scoped-file controls passed |
 | `WendyAppPromoteTests.swift`, inline config/bake-A/edit-B | Ported to `AppsProjectFixture.swift`; actual sample binaries report A/B while the retained A binary stays A |
-| `WendyAppPromoteTests.swift`, inline cached OCI rehash | Next: `AppsOCIFixture.swift`, streamed on-disk index/manifest/config/layer hashes and sizes; no Docker inspection |
+| `WendyAppPromoteTests.swift`, inline cached OCI rehash | Ported to `AppsOCIFixture.swift` / `AppsFixtureFiles.swift`; chunked Crypto SHA-256, exact descriptor sizes, nested/platform selection and corruption/FIFO controls passed; no Docker inspection |
 | `.github/ci-tests/apps-deployments-small/build.py` | Remaining: extend `AppsBuilderFixture.swift` with owned OCI build/export and actual sample HTTP checks; reuse shared Docker inspection |
 | `.github/ci-tests/apps-deployments-small/large-layout.py` | Remaining: `AppsOCIFixture.swift` layout/layer padding and descriptor updates; validate real compressed content |
 | `.github/ci-tests/apps-deployments-small/observe-publish.py` | Remaining: Swift transfer observer using owned processes; real macOS nettop samples and publisher exit required |

@@ -20,7 +20,7 @@ enum AppsFixtureFiles {
             _ body: (Directory) throws -> Result
         ) throws -> Result {
             guard cli.machine.isLocal, cli.machine.os != .windows,
-                let path = cli.workingDirectory, path.hasPrefix("/")
+                let path = cli.workingDirectory, path.hasPrefix("/"), !path.utf8.contains(0)
             else { throw Failure.unsupportedSession }
             let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { throw Failure.unsafePath }
@@ -28,10 +28,38 @@ enum AppsFixtureFiles {
             return try body(Directory(fd: fd))
         }
 
+        static func withCacheRoot<Result>(
+            _ cli: WendyE2ESession,
+            _ body: (Directory) throws -> Result
+        ) throws -> Result {
+            guard cli.machine.isLocal, cli.machine.os != .windows,
+                let home = cli.env["HOME"], home.hasPrefix("/"), !home.utf8.contains(0),
+                cli.wendyCacheDirectory.hasPrefix(home + "/")
+            else { throw Failure.unsupportedSession }
+            let fd = open(home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw Failure.unsafePath }
+            defer { _ = close(fd) }
+            let path = String(cli.wendyCacheDirectory.dropFirst(home.count + 1))
+            return try Directory(fd: fd).subdirectory(path, body)
+        }
+
         struct Directory {
             fileprivate let fd: Int32
 
             func read(_ path: String, limit: Int = 1_048_576) throws -> Data {
+                var data = Data()
+                _ = try chunks(path, limit: Int64(limit)) { data.append($0) }
+                return data
+            }
+
+            /// Stream exact bytes from a regular descriptor, with a fixed memory
+            /// budget and cancellation between reads. No digest implementation here.
+            @discardableResult
+            func chunks(
+                _ path: String,
+                limit: Int64,
+                consume: (Data) throws -> Void
+            ) throws -> Int64 {
                 try parent(of: path) { directory, name in
                     let file = openat(
                         directory,
@@ -40,25 +68,36 @@ enum AppsFixtureFiles {
                     )
                     guard file >= 0 else { throw Failure.unsafePath }
                     defer { _ = close(file) }
-                    var info = stat()
-                    guard fstat(file, &info) == 0 else { throw Failure.io }
-                    guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                    var before = stat()
+                    guard fstat(file, &before) == 0 else { throw Failure.io }
+                    guard before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
                         throw Failure.notRegular
                     }
-                    guard limit >= 0, info.st_size >= 0, info.st_size <= Int64(limit) else {
+                    guard limit >= 0, before.st_size >= 0, before.st_size <= limit else {
                         throw Failure.tooLarge
                     }
                     let handle = FileHandle(fileDescriptor: file, closeOnDealloc: false)
-                    var data = Data()
-                    while let chunk = try handle.read(
-                        upToCount: min(65_536, limit - data.count + 1)
-                    ),
-                        !chunk.isEmpty
-                    {
-                        data.append(chunk)
-                        guard data.count <= limit else { throw Failure.tooLarge }
+                    var count: Int64 = 0
+                    while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+                        try Task.checkCancellation()
+                        guard Int64(chunk.count) <= limit - count else { throw Failure.tooLarge }
+                        count += Int64(chunk.count)
+                        try consume(chunk)
                     }
-                    return data
+                    var after = stat()
+                    guard fstat(file, &after) == 0, before.st_size == count,
+                        after.st_size == before.st_size
+                    else { throw Failure.io }
+                    return count
+                }
+            }
+
+            fileprivate func subdirectory<Result>(
+                _ path: String,
+                _ body: (Directory) throws -> Result
+            ) throws -> Result {
+                try parent(of: path + "/.apps-directory") { directory, _ in
+                    try body(Directory(fd: directory))
                 }
             }
 
@@ -136,7 +175,20 @@ enum AppsFixtureFiles {
             throw Failure.unsupportedSession
         }
 
+        static func withCacheRoot<Result>(
+            _ cli: WendyE2ESession,
+            _ body: (Directory) throws -> Result
+        ) throws -> Result { throw Failure.unsupportedSession }
+
         struct Directory {
+            func chunks(
+                _ path: String,
+                limit: Int64,
+                consume: (Data) throws -> Void
+            ) throws -> Int64 {
+                throw Failure.unsupportedSession
+            }
+
             func read(_ path: String, limit: Int = 1_048_576) throws -> Data {
                 throw Failure.unsupportedSession
             }
