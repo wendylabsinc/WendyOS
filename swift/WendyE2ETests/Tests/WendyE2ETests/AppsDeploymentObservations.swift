@@ -255,6 +255,22 @@ struct AppsAssetApps: Decodable, Sendable {
 struct AppsKeyMaterial: Decodable, Sendable {
     let keyIds: [String]
     let sealedKeyIds: [String]
+
+    init(from decoder: any Decoder) throws {
+        let value = try decoder.container(keyedBy: CodingKeys.self)
+        keyIds = Self.normalized(try value.decode([String].self, forKey: .keyIds))
+        sealedKeyIds = Self.normalized(try value.decode([String].self, forKey: .sealedKeyIds))
+    }
+
+    private enum CodingKeys: String, CodingKey { case keyIds, sealedKeyIds }
+
+    private static func normalized(_ identifiers: [String]) -> [String] {
+        // Match Go's exact UTF-8 ordering/equality, without conflating distinct
+        // Unicode representations through Swift String's canonical equality.
+        Set(identifiers.map { Data($0.utf8) })
+            .sorted { $0.lexicographicallyPrecedes($1) }
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
 }
 
 struct AppsOperatorProfile: Decodable, Sendable {

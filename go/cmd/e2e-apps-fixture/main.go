@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -513,9 +512,5 @@ func material(ctx context.Context, c grpc.ClientConnInterface, o options) (any, 
 	for _, s := range r.SealedContentKeys {
 		sealed = append(sealed, s.DeploymentKeyId)
 	}
-	slices.Sort(ids)
-	ids = slices.Compact(ids)
-	slices.Sort(sealed)
-	sealed = slices.Compact(sealed)
 	return map[string]any{"keyIds": ids, "sealedKeyIds": sealed}, nil
 }
