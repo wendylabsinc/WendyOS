@@ -4,7 +4,29 @@ December 3, 2026. [Draft #3072](https://github.com/wendylabsinc/WendyOS/pull/307
 
 ## December 4 handover
 
-The #3072 owner continues the Apps Swift port through Monday evening, December 7 (Europe/Berlin). Push each validated slice to the same draft. The December 3 counts below are a historical baseline. The public source for the live inventory is [the Apps test guide on the draft](https://github.com/wendylabsinc/WendyOS/blob/cbca6475dd65b6f3864fa2ad8bdd917add1ee4ca/swift/WendyE2ETests/AppsDeploymentsDraft.md).
+The #3072 owner continues the Apps Swift port through Monday evening, December 7 (Europe/Berlin). Push each validated slice to the same draft. The December 3 counts below are a historical baseline. The public source for the live inventory is [the Apps test guide on the draft](https://github.com/wendylabsinc/WendyOS/blob/b4c6e9040518a781080b26f3651fa014985e9e3f/swift/WendyE2ETests/AppsDeploymentsDraft.md#swift-port-inventory).
+
+
+## Published project-fixture slice — December 4
+
+[WendyOS #3072 — test: add Apps and Deployments operator acceptance specs](https://github.com/wendylabsinc/WendyOS/pull/3072) published `b4c6e9040518a781080b26f3651fa014985e9e3f`. The [public Swift port inventory](https://github.com/wendylabsinc/WendyOS/blob/b4c6e9040518a781080b26f3651fa014985e9e3f/swift/WendyE2ETests/AppsDeploymentsDraft.md#swift-port-inventory) is the stable source for current status. This slice retires no files and changes no standalone Python/Go/shell paths: the dated extension counts below remain unchanged.
+
+Four inline Python launches moved to native fixtures:
+
+| Caller / launch | Published Swift replacement |
+|---|---|
+| `WendyAppPublishTests.swift`: project JSON merge | [AppsProjectFixture](https://github.com/wendylabsinc/WendyOS/blob/b4c6e9040518a781080b26f3651fa014985e9e3f/swift/WendyE2ETests/Tests/WendyE2ETests/AppsProjectFixture.swift) and [AppsFixtureFiles](https://github.com/wendylabsinc/WendyOS/blob/b4c6e9040518a781080b26f3651fa014985e9e3f/swift/WendyE2ETests/Tests/WendyE2ETests/AppsFixtureFiles.swift). |
+| `WendyAppPromoteTests.swift`: project JSON setup | Same session-local project fixture and scoped file operations. |
+| `WendyAppPromoteTests.swift`: bake source A | Native project/sample update through `AppsProjectFixture`. |
+| `WendyAppPromoteTests.swift`: edit source B | Native project/sample update, preserving the retained A binary. |
+
+Session-local bounded reads and atomic writes reject symlinks, FIFOs, traversal and invalid input. Actual stock-runner validation passed 14/14 on macOS: five project controls, eight deadline controls and one coverage lifecycle case, including real CLI init and native Go sample A/B builds. The retained A binary still reported `1.0.0` after editing and building B. This establishes no Cloud/device/Docker, Linux or Windows run. Device HTTP samples and package-local Go timing tests remain in their original languages; the E2E file-retirement count is unchanged.
+
+Next is chunked on-disk cached OCI verification in `AppsOCIFixture`, using streamed Swift Crypto in the Apps test target only. It must verify index/manifest/config/layer hashes and sizes from cached bytes, without adding Docker inspection or duplicating diff-ID checks. Existing Python OCI verification remains until equivalent controls qualify the replacement. Other remaining boundaries are the OCI build/padding and publisher observer, Cloud/registry/signing/fleet clients, bounded socket probes, service recovery, builder guards and real browser state; their file mappings remain below and in the public inventory.
+
+## Baseline embedded helpers — December 3
+
+The following table describes callers before the project slice; its first two rows are superseded by the four-launch retirement above.
 
 Alongside the standalone files listed below, the following Swift callers still contained embedded helpers at the baseline. Paths in the first column are relative to [swift/WendyE2ETests/Tests/WendyE2ETests/](https://github.com/wendylabsinc/WendyOS/blob/cbca6475dd65b6f3864fa2ad8bdd917add1ee4ca/swift/WendyE2ETests/Tests/WendyE2ETests/).
 
@@ -150,4 +172,4 @@ The extension counts omit snippets embedded in Swift. Apps still uses a session-
 
 ## Continuation and cross-lane accounting
 
-Use [WendyOS #3072 — test: add Apps and Deployments operator acceptance specs](https://github.com/wendylabsinc/WendyOS/pull/3072) and its [public fixture and operator guide](https://github.com/wendylabsinc/WendyOS/blob/cbca6475dd65b6f3864fa2ad8bdd917add1ee4ca/swift/WendyE2ETests/AppsDeploymentsDraft.md) for later slices. The 425 Python additions include 383 host-harness lines and 42 device-workload lines; the other device app contributes 85 Go lines. The 1,610 Go additions split into 1,152 fixture-binary lines, 47 signing-adapter lines, 326 internal package-test lines and that 85-line workload. The 31 shell additions belong to the inherited E2E runner; the Apps-only diff has zero shell additions. Do not count the canonical dependency again, or treat the removed product/generated paths as outstanding harness work. Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC) and maintain remaining drivers and required fixtures in this inventory.
+Use [WendyOS #3072 — test: add Apps and Deployments operator acceptance specs](https://github.com/wendylabsinc/WendyOS/pull/3072) and its [public fixture and operator guide](https://github.com/wendylabsinc/WendyOS/blob/b4c6e9040518a781080b26f3651fa014985e9e3f/swift/WendyE2ETests/AppsDeploymentsDraft.md#swift-port-inventory) for later slices. The 425 Python additions include 383 host-harness lines and 42 device-workload lines; the other device app contributes 85 Go lines. The 1,610 Go additions split into 1,152 fixture-binary lines, 47 signing-adapter lines, 326 internal package-test lines and that 85-line workload. The 31 shell additions belong to the inherited E2E runner; the Apps-only diff has zero shell additions. Do not count the canonical dependency again, or treat the removed product/generated paths as outstanding harness work. Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC) and maintain remaining drivers and required fixtures in this inventory.
