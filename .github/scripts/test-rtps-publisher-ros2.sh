@@ -3,6 +3,8 @@
 # on both CycloneDDS and Fast DDS, to receive and decode the samples. Two tests
 # run the whole SensorLink path: a simulated board with only a temperature
 # channel, the agent's supervisor and bridge, and a ROS 2 node subscribed to it.
+# One test reads instead: a real node publishes, is restarted, and has to be
+# read again by the client that outlived it.
 #
 # Needs Docker and Go. The ROS 2 image is the pinned base the other ROS runtime
 # checks use, plus the CycloneDDS middleware. The tests run in three
@@ -37,7 +39,7 @@ esac
 
 (cd "$root/go" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go test -c -o "$work/rtps.test" ./internal/rtps)
 (cd "$root/go" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go test -c -o "$work/ros2sensor.test" ./internal/agent/ros2sensor)
-cp "$root/go/internal/rtps/testdata/ros2_interop_subscriber.py" "$work/"
+cp "$root/go/internal/rtps/testdata/ros2_interop_subscriber.py" "$root/go/internal/rtps/testdata/ros2_interop_talker.py" "$work/"
 
 docker build --quiet --tag "$image" - <<EOF
 FROM $base
@@ -111,7 +113,7 @@ if [[ $# -gt 0 ]]; then
   exit 0
 fi
 
-shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodeReceivesAPairedTemperatureSensor'
+shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodeIsReadAgainAfterItRestarts TestROS2NodeReceivesAPairedTemperatureSensor'
 loopback_only '^TestROS2Node' "$shared"
 wider_discovery '^TestROS2Node' "$shared"
 isolated_app '^TestIsolatedROS2App' 'TestIsolatedROS2AppReceivesAPairedTemperatureSensor'

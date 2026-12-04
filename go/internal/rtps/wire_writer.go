@@ -7,7 +7,7 @@ import (
 )
 
 // Submessages only a writer sends or receives. A participant that does not
-// publish never builds or parses these.
+// publish has one writer that does: the one announcing its subscriptions.
 
 // putSequenceNumber writes a sequence number as its high int32 and low uint32.
 func putSequenceNumber(b []byte, sn SequenceNumber) {

@@ -20,6 +20,7 @@ func FuzzPublishingParticipantDatagrams(f *testing.F) {
 	f.Add(buildMessage(peer, buildHeartbeat(entitySEDPSubReader, entitySEDPSubWriter, 1, 300, 1, false)), buildMessage(peer, buildGap(entitySEDPSubReader, entitySEDPSubWriter, 2, 9)))
 	f.Add(ackMessage(peer, nil, entitySEDPPubReader, entitySEDPPubWriter, 1, []SequenceNumber{1}, 1), buildMessage(peer, buildDispose(entitySEDPSubWriter, 2, reader)))
 	f.Add(buildMessage(peer, buildSubmessage(subACKNACK, 0, acknackBody(1, 256, make([]uint32, 8), 1))), buildMessage(peer, buildSubmessage(subGAP, 0, make([]byte, 60))))
+	f.Add(ackMessage(peer, &self, entitySEDPSubReader, entitySEDPSubWriter, 1, nil, 0), ackMessage(peer, &self, entitySEDPSubReader, entitySEDPSubWriter, 0, []SequenceNumber{1, 2, 3}, 1))
 
 	f.Fuzz(func(t *testing.T, first, second []byte) {
 		if len(first) > 4096 || len(second) > 4096 {
@@ -47,6 +48,11 @@ func FuzzPublishingParticipantDatagrams(f *testing.F) {
 		b.addLocator(pidMetatrafficUnicastLocator, loc)
 		b.addLocator(pidDefaultUnicastLocator, loc)
 		p.handleSPDP(peer, &DataSubmessage{WriterID: entitySPDPWriter, WriterSN: 1, Payload: b.finish()})
+		// Subscriptions that came and went, for requests to resend them.
+		viewOnce(t, p, cameraWriter(peer))
+		if err := p.Subscribe(cameraWriter(peer)); err != nil {
+			t.Fatal(err)
+		}
 
 		for _, dgram := range [][]byte{first, second, first} {
 			p.handle(append([]byte(nil), dgram...), nil)
@@ -71,9 +77,9 @@ func FuzzPublishingParticipantDatagrams(f *testing.F) {
 				t.Fatalf("samples aimed at %s", addr)
 			}
 		}
-		// Request state exists only for the publication announcer and for
+		// Request state exists only for the two discovery announcers and for
 		// readers this writer is matched to.
-		if len(p.acks) > len(w.matched)+len(p.peers) {
+		if len(p.acks) > len(w.matched)+2*len(p.peers) {
 			t.Fatalf("%d request states for %d matched readers and %d peers", len(p.acks), len(w.matched), len(p.peers))
 		}
 		if len(p.subReaders) > len(p.peers) {
