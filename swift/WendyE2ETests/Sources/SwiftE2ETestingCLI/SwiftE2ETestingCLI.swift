@@ -9,7 +9,8 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
         abstract: "Utilities for Swift E2E behavioral specs.",
         subcommands: [
             ReferenceCommand.self,
-            DeviceCacheCommand.self, LimitedAuthCommand.self, ManagedPortCommand.self, ManagedAgentCommand.self,
+            DeviceCacheCommand.self, LimitedAuthCommand.self, ManagedPortCommand.self,
+            HTTPAppTCPProbe.self, ManagedAgentCommand.self,
             CaptureCommand.self, SourceCommand.self,
             SuiteWatchdogCommand.self,
             AggregateCommand.self,

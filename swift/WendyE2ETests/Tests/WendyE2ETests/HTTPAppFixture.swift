@@ -317,9 +317,7 @@ struct HTTPAppFixture: Sendable {
             initialVolumes = volumes
         }
         // A pre-existing listener must never be mistaken for this service's readiness.
-        try await cli.sh(
-            "python3 -c \(quote("import socket; s=socket.socket(); s.settimeout(2); assert s.connect_ex((\(String(reflecting: fixture.httpHost)), \(fixture.port))) != 0, 'fixture port already in use'"))"
-        )
+        try await fixture.checkTCP(cli, .unused)
 
         let cleanVolume: (@Sendable (WendyE2ESession) async throws -> Void)?
         if let volume = fixture.volume, let initialVolumes {
@@ -628,9 +626,7 @@ struct HTTPAppFixture: Sendable {
             if waitReady {
                 // Check the declared TCP readiness condition immediately. Retrying here
                 // would conceal a CLI that reports ready before the port accepts connections.
-                try await cli.sh(
-                    "python3 -c \(Self.quote("import socket; s=socket.socket(); s.settimeout(0.2); assert s.connect_ex((\(String(reflecting: httpHost)), \(port))) == 0, 'CLI claimed readiness before declared TCP probe passed'"))"
-                )
+                try await checkTCP(cli, .ready)
             }
             let reported = try await response(
                 cli,
