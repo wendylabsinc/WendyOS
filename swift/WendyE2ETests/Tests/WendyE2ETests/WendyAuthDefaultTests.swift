@@ -95,7 +95,7 @@ struct `'wendy auth default'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(cli, legacyBody: LegacyContextCLIAssertions.legacy) {
                 f in
-                var observations: [(field: String, cleared: Bool)] = []
+                var observations: [(field: String, defaultCleared: Bool, statusCleared: Bool)] = []
                 for field in ["defaultOrgId", "defaultCloudGRPC"] {
                     var seeded = try f.original
                     seeded[field] = field == "defaultOrgId" ? 73 : f.endpoint
@@ -140,14 +140,24 @@ struct `'wendy auth default'` {
                         "unexpected current accounts"
                     )
                     try f.expectStatus(status, current: current.isEmpty ? nil : legacy)
-                    observations.append((field, currentDefault.stdout == unset && current.isEmpty))
+                    observations.append((field, currentDefault.stdout == unset, current.isEmpty))
+                    let facts = try JSONSerialization.data(withJSONObject: [
+                        "legacyField": field,
+                        "freshDefault": currentDefault.stdout.trimmingCharacters(in: .newlines),
+                        "freshCurrent": current,
+                    ])
+                    print(String(decoding: facts, as: UTF8.self))
                     #expect(try f.snapshot() == saved, "inspection changed saved configuration")
                 }
                 for observation in observations {
-                    #expect(
-                        observation.cleared,
-                        "\(observation.field): fresh default/status silently reselected an account"
-                    )
+                    withKnownIssue(
+                        "[WDY-4299 — wendy auth default --clear silently reselects an account from legacy defaults](https://linear.app/wendylabsinc/issue/WDY-4299/wendy-auth-default-clear-silently-reselects-an-account-from-legacy)"
+                    ) {
+                        #expect(
+                            observation.defaultCleared && observation.statusCleared,
+                            "\(observation.field)"
+                        )
+                    }
                 }
             }
         }

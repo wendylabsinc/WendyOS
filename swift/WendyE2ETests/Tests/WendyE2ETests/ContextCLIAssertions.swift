@@ -16,9 +16,7 @@ enum ContextCLIAssertions {
         body: @Sendable (Fixture) async throws -> Void
     ) async throws {
         #if os(macOS) || os(Linux)
-            // Only macOS has the complete real saved-context replay so far.
-            // Linux/remote/Windows keep their original on-session backend.
-            if cli.supportsConnectionObservation && cli.machine.os == .macOS {
+            if cli.supportsConnectionObservation {
                 let prepared = try await cli.run(executable: "/usr/bin/true", timeoutSeconds: 2)
                 try prepared.requireSuccess()
                 let fixture = try Fixture(cli)
