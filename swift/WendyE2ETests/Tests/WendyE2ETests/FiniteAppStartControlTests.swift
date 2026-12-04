@@ -138,6 +138,51 @@
             #expect(throws: (any Error).self) { try failed.requireSuccess() }
         }
 
+        @Test(.enabled(if: WendyE2EEnvironment.cliBinDirectory != nil, "Requires Wendy CLI"))
+        func finiteProjectParsesWithCLI() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+                UUID().uuidString
+            )
+            try FileManager.default.createDirectory(
+                at: root,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer { try? FileManager.default.removeItem(at: root) }
+            let config = [
+                "services": [
+                    "web": ["image": HTTPAppFixture.prebuiltImage, "network_mode": "host"]
+                ]
+            ]
+            let file = root.appendingPathComponent("compose.yml")
+            try JSONSerialization.data(withJSONObject: config, options: .withoutEscapingSlashes)
+                .write(to: file)
+            try FiniteAppStart.prepare(root, app: "fixture")
+            let session = try await WendyE2ESession.begin(for: .current)
+            let binary = URL(fileURLWithPath: try #require(WendyE2EEnvironment.cliBinDirectory))
+                .appendingPathComponent("wendy").path
+            let result = try await session.run(
+                executable: "/usr/bin/env",
+                arguments: [
+                    "HOME=" + root.path, "WENDY_CONFIG_DIR=" + root.path + "/config",
+                    "WENDY_SECRET_STORE=file", "WENDY_NO_UPDATE_CHECK=1", "WENDY_ANALYTICS=false",
+                    binary, "--json", "project", "validate", root.path,
+                ],
+                timeoutSeconds: 10,
+                requireUTF8: true
+            )
+            try result.requireSuccess()
+            let yaml =
+                try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+            let services = try #require(yaml?["services"] as? [String: [String: Any]])
+            #expect(services["web"]?["image"] as? String == HTTPAppFixture.prebuiltImage)
+            #expect(
+                services["web"]?["command"] as? [String] == [
+                    "python3", "-u", "-c", FiniteAppStart.payload,
+                ]
+            )
+        }
+
         @Test func subscriptionScopes() throws {
             let args = FiniteAppStart.subscription(for: container)
             #expect(

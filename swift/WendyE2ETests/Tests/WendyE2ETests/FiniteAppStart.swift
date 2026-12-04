@@ -124,12 +124,8 @@
             }
         }
 
-        static func run(_ cli: WendyE2ESession, app: HTTPAppFixture) async throws {
-            guard let work = cli.workingDirectory else {
-                throw AppTerminalError("Missing scenario working directory")
-            }
-            let project = URL(fileURLWithPath: work).appendingPathComponent(app.app)
-            let manifest = ["appId": app.app, "version": "1.0.0", "language": "python"]
+        static func prepare(_ project: URL, app: String) throws {
+            let manifest = ["appId": app, "version": "1.0.0", "language": "python"]
             try JSONEncoder().encode(manifest).write(
                 to: project.appendingPathComponent("wendy.json"),
                 options: .atomic
@@ -144,7 +140,18 @@
             web["command"] = ["python3", "-u", "-c", payload]
             services["web"] = web
             compose["services"] = services
-            try JSONSerialization.data(withJSONObject: compose).write(to: path, options: .atomic)
+            try JSONSerialization.data(
+                withJSONObject: compose,
+                options: [.sortedKeys, .withoutEscapingSlashes]
+            ).write(to: path, options: .atomic)
+        }
+
+        static func run(_ cli: WendyE2ESession, app: HTTPAppFixture) async throws {
+            guard let work = cli.workingDirectory else {
+                throw AppTerminalError("Missing scenario working directory")
+            }
+            let project = URL(fileURLWithPath: work).appendingPathComponent(app.app)
+            try prepare(project, app: app.app)
             let container = app.app + "_web"
             let command = [
                 "WENDY_RUN_NO_CLOUD_FALLBACK=1", "wendy", "--json", "--device", app.device,
