@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
@@ -15,6 +16,9 @@ import (
 // The site-only lease uses the existing atomic fleet receipt and public Site
 // APIs. No device tags or site memberships are written by this fixture.
 func selectionFixture(ctx context.Context, c grpc.ClientConnInterface, a *config.AuthConfig, o options) (any, error) {
+	if o.operation == "selection-state-raw" {
+		return selectionEvidence(ctx, c, o)
+	}
 	if o.operation == "selection-state" {
 		ds, err := deployments(ctx, c, o)
 		if err != nil {
@@ -100,4 +104,86 @@ func selectionFixture(ctx context.Context, c grpc.ClientConnInterface, a *config
 		return nil, err
 	}
 	return map[string]any{"removed": true}, nil
+}
+
+// Only nonsecret row identities and paging metadata cross this boundary. Swift
+// validates completeness/scope and derives acceptance counts; legacy callers of
+// selection-state retain their original projection above.
+type selectionDeploymentRow struct {
+	ID             string `json:"id"`
+	OrganizationID string `json:"organizationId"`
+	AppID          string `json:"appId"`
+}
+type selectionFrame struct {
+	Total       int32                    `json:"total"`
+	Deployments []selectionDeploymentRow `json:"deployments"`
+}
+type selectionDeploymentPage struct {
+	Offset         int32            `json:"offset"`
+	Limit          int32            `json:"limit"`
+	IncludeRemoved bool             `json:"includeRemoved"`
+	Frames         []selectionFrame `json:"frames"`
+}
+type selectionDeviceRow struct {
+	AssetID string `json:"assetId"`
+	AppID   string `json:"appId"`
+}
+type selectionDevicePage struct {
+	PageToken     string               `json:"pageToken"`
+	NextPageToken string               `json:"nextPageToken"`
+	Rows          []selectionDeviceRow `json:"rows"`
+}
+
+func selectionEvidence(ctx context.Context, c grpc.ClientConnInterface, o options) (any, error) {
+	client := pb.NewDeploymentServiceClient(c)
+	deploymentPages := make([]selectionDeploymentPage, 0)
+	for offset := int32(0); ; {
+		request := &pb.ListDeploymentsRequest{OrganizationId: o.tenant, AppId: o.app, Offset: offset, Limit: 2, IncludeRemoved: true}
+		stream, err := client.ListDeployments(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		page := selectionDeploymentPage{Offset: request.Offset, Limit: request.Limit, IncludeRemoved: request.IncludeRemoved, Frames: make([]selectionFrame, 0)}
+		var count, total int32
+		for {
+			response, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			frame := selectionFrame{Total: response.Total, Deployments: make([]selectionDeploymentRow, 0, len(response.Deployments))}
+			for _, row := range response.Deployments {
+				frame.Deployments = append(frame.Deployments, selectionDeploymentRow{ID: row.GetId(), OrganizationID: row.GetOrganizationId(), AppID: row.GetAppId()})
+			}
+			page.Frames = append(page.Frames, frame)
+			count += int32(len(response.Deployments))
+			total = response.Total
+		}
+		deploymentPages = append(deploymentPages, page)
+		offset += count
+		// Preserve an empty page as evidence: Swift rejects it if an advertised
+		// total remains outstanding instead of treating it as proven absence.
+		if count == 0 || offset >= total {
+			break
+		}
+	}
+	devicePages := make([]selectionDevicePage, 0)
+	_, err := pages(func(token string) ([]*pb.AppDeviceState, string, error) {
+		response, err := client.ListAppDeviceStates(ctx, &pb.ListAppDeviceStatesRequest{OrganizationId: o.tenant, AppId: o.app, PageSize: 2, PageToken: token})
+		if err != nil {
+			return nil, "", err
+		}
+		page := selectionDevicePage{PageToken: token, NextPageToken: response.NextPageToken, Rows: make([]selectionDeviceRow, 0, len(response.Rows))}
+		for _, row := range response.Rows {
+			page.Rows = append(page.Rows, selectionDeviceRow{AssetID: row.GetAssetId(), AppID: row.GetState().GetAppId()})
+		}
+		devicePages = append(devicePages, page)
+		return response.Rows, response.NextPageToken, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"organizationId": o.tenant, "appId": o.app, "deploymentPages": deploymentPages, "devicePages": devicePages}, nil
 }

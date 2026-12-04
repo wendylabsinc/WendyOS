@@ -165,7 +165,7 @@ func run(o options) (any, error) {
 			}
 		case "catalog":
 			out, err = catalog(ctx, conn, auth, o)
-		case "selection-state", "empty-site-prepare", "empty-site-cleanup":
+		case "selection-state", "selection-state-raw", "empty-site-prepare", "empty-site-cleanup":
 			out, err = selectionFixture(ctx, conn, auth, o)
 		case "deployment":
 			out, err = deployment(ctx, conn, o)

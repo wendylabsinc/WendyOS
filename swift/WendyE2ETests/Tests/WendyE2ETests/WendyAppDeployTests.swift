@@ -457,10 +457,6 @@ struct `'wendy app deploy'` {
     @Test(.enabled(if: appsDeploymentTestsEnabled))
     func `refuses unmatched tags and sites without creating assignments`() async throws {
         try await AppsDeploymentFixture.withCloudApp { cli, app in
-            struct SelectionState: Decodable {
-                let deploymentCount: Int
-                let assignmentCount: Int
-            }
             struct EmptySite: Decodable {
                 let id: String
                 let name: String
@@ -477,7 +473,7 @@ struct `'wendy app deploy'` {
                 try #require(catalog.app?.id == app.app)
                 #expect(catalog.deployments?.isEmpty == true)
                 #expect(catalog.releases?.map(\.id) == [release.id])
-                let state = try await app.observe(cli, "selection-state", as: SelectionState.self)
+                let state = try await app.selectionState(cli)
                 #expect(state.deploymentCount == 0)
                 #expect(state.assignmentCount == 0)
             }
