@@ -250,21 +250,6 @@ func TestAuthModesA06Roles(t *testing.T) {
 		}
 	}
 }
-func TestAuthModesA07ChangeRole(t *testing.T) {
-	d, o := authClosed(t)
-	c := authComputerFor(t)
-	authAdd(t, d, o, c, "operator")
-	b := authSnapshot(t, d)
-	o.refused(t, d.Addr, "already", "device", "keys", "add", c.public, "--role", "viewer")
-	authUnchanged(t, d, b)
-	c.ok(t, d.Addr, "Your role: operator", "device", "access")
-	o.ok(t, d.Addr, "Removed", "device", "keys", "remove", c.fingerprint, "--yes")
-	d.Restart(t)
-	authAdd(t, d, o, c, "viewer")
-	b = authSnapshot(t, d)
-	o.refused(t, d.Addr, "no trusted key", "device", "keys", "remove", "sha256:"+strings.Repeat("0", 64), "--yes")
-	authUnchanged(t, d, b)
-}
 func TestAuthModesA08LastOwner(t *testing.T) {
 	d, o := authClosed(t)
 	b := authSnapshot(t, d)
@@ -460,50 +445,4 @@ func TestAuthModesA10Inputs(t *testing.T) {
 		}
 		authUnchanged(t, d, before)
 	}
-}
-
-func TestAuthModesA01PublicOutput(t *testing.T) {
-	d, o := authClosed(t)
-	c := authComputerFor(t)
-	shown := c.ok(t, "", c.fingerprint, "auth", "local-key", "show")
-	if err := os.WriteFile(c.public, []byte(shown), 0600); err != nil {
-		t.Fatal(err)
-	}
-	authAdd(t, d, o, c, "operator")
-	o.ok(t, d.Addr, "Removed", "device", "keys", "remove", c.fingerprint, "--yes")
-	d.Restart(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, o.binary, "--device", d.Addr, "device", "keys", "add", "-", "--role", "viewer")
-	cmd.Env = o.environment()
-	cmd.Stdin = strings.NewReader(shown)
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), c.fingerprint) {
-		t.Fatalf("whole show output via stdin: %v %s", err, out)
-	}
-	c.ok(t, d.Addr, "Your role: viewer", "device", "access")
-}
-
-func TestAuthModesA01UnreadableIdentity(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read mode-000 files; unreadable-key tier requires an unprivileged user")
-	}
-	c := authComputerFor(t)
-	path := filepath.Join(c.dir, localkey.FileName)
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(path, 0); err != nil {
-		t.Fatal(err)
-	}
-	c.refused(t, "", "permission", "auth", "local-key", "show")
-	if err = os.Chmod(path, 0600); err != nil {
-		t.Fatal(err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("unreadable key was replaced")
-	}
-	c.ok(t, "", c.fingerprint, "auth", "local-key", "show")
 }

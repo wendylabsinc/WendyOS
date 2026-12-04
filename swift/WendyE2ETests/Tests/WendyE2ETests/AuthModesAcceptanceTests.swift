@@ -123,14 +123,6 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A07 changes a role by removing and adding the same public key`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/commands",
-            ["TestAuthModesA07ChangeRole"]
-        )
-    }
-
-    @Test
     func `A08 retains a usable owner after refusing removal of the last owner`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/cli/commands",

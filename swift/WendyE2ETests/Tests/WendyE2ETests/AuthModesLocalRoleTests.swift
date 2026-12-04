@@ -230,6 +230,14 @@ struct AuthModesLocalRoleTests {
                     #expect(!FileManager.default.fileExists(atPath: marker.path))
 
                     let beforeRefusals = try Data(contentsOf: state)
+                    _ = try await owner.refused(
+                        [
+                            "device", "keys", "add", operatorKey.publicExport.path, "--role",
+                            "viewer",
+                        ],
+                        diagnostic: "already trusted"
+                    )
+                    try await operatorKey.access(shape: "closed", role: "operator", display: true)
                     for computer in [viewer, operatorKey] {
                         _ = try await computer.refused(
                             ["device", "keys", "list"],
@@ -321,7 +329,20 @@ struct AuthModesLocalRoleTests {
                         imported.fingerprint == operatorKey.identity.fingerprint
                             && imported.role == "viewer"
                     )
-                    try await operatorKey.access(shape: "closed", role: "viewer")
+                    try await operatorKey.access(shape: "closed", role: "viewer", display: true)
+                    let beforeUnknownRemoval = try Data(contentsOf: state)
+                    let beforeUnknownKeys = try await owner.keys()
+                    _ = try await owner.refused(
+                        [
+                            "device", "keys", "remove",
+                            "sha256:" + String(repeating: "0", count: 64), "--yes",
+                        ],
+                        diagnostic: "no trusted key"
+                    )
+                    let unknownRemovalUnchanged =
+                        try Data(contentsOf: state) == beforeUnknownRemoval
+                    #expect(unknownRemovalUnchanged)
+                    #expect(try await owner.keys() == beforeUnknownKeys)
                     let removed = try await other.success([
                         "device", "keys", "remove", owner.identity.fingerprint, "--yes",
                     ])

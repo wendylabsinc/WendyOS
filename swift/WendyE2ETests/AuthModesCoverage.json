@@ -193,20 +193,21 @@
       ],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A07 changes a role by removing and adding the same public key"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A01 accepts whole public output by file and stdin"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Agent preserves state on duplicate key, unknown removal and overlong label; removing and re-adding the same public key changes its returned role"
+        "production Agent preserves full state and the operator's text/JSON role on duplicate addition; removing and re-adding the same public key changes its returned role to viewer; an unknown fingerprint refusal preserves complete state and key inventory",
+        "normal file/stdin public-key exchange checks human Trusted/Removed receipts and both operator/viewer access output without changing either private identity"
       ]
     },
     {
