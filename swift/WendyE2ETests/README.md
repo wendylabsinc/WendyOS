@@ -514,6 +514,20 @@ paying for fallback. Use a dedicated path, never your personal
 `~/.wendy/devices.json`. Do not commit fixture files. The PowerShell runner does
 not prepare these fixtures.
 
+Run `swift test --filter DeviceCachePreflightTests` to exercise the stock
+preflight and its native Swift replacement against disposable CLI homes.
+Set `WENDY_E2E_CACHE_TEST_CLI` to a built Wendy CLI and
+`WENDY_E2E_CACHE_TEST_SERVER` to a binary built from
+`swift/Scripts/Fixtures/E2EPlaintextAgent.go` to include the loopback test.
+It checks that a successful plaintext response cannot authenticate a saved
+target binding. These controls need no operator credentials.
+
+The Bash launcher still runs the Python preflight on the selected CLI machine.
+The native helper is being qualified with dedicated single-account fixtures.
+Switching the launcher requires cold and warm runs with a genuinely bound LAN
+target and a supported separate CLI host. A remote CLI host need not have the
+Swift toolchain used by the test coordinator.
+
 ## Artifacts
 
 The E2E workflow uses two artifact layouts: attempt directories from individual

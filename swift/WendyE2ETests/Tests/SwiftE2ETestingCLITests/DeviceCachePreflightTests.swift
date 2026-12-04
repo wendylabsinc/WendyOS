@@ -3,9 +3,16 @@
     import Testing
     import WendyE2ETesting
 
+    // Keep the shipped launcher implementation under the same controls until its replacement
+    // has been qualified on a bound target and a supported separate CLI host.
+    enum CacheBackend: String, CaseIterable, Sendable {
+        case stock, swift
+    }
+
     private final class CacheFixture: Sendable {
         // Short enough for the Unix socket control on macOS and Linux.
         let root = URL(fileURLWithPath: "/tmp/wendy-cache-" + UUID().uuidString.prefix(12))
+        let backend: CacheBackend
         let cli: URL
         let auth: URL
         let seed: URL
@@ -15,11 +22,13 @@
         static let principal =
             "spiffe://wendy.sh/tenant/11111111-1111-1111-1111-111111111111/device/cache-test"
         static let entry: [String: any Sendable] = [
-            "id": "test", "hostname": "Orin.LOCAL.", "ip": "192.0.2.1", "port": 50052, "mtls": true,
+            "id": "test", "displayName": #"edge ",} ]"#, "hostname": "Orin.LOCAL.",
+            "ip": "192.0.2.1", "port": 50052, "mtls": true,
             "orgId": 42, "interfaceName": "en0", "lastSeen": "2026-11-13T00:00:00Z",
         ]
 
-        init() async throws {
+        init(_ backend: CacheBackend) async throws {
+            self.backend = backend
             cli = root.appendingPathComponent("controlled wendy")
             auth = root.appendingPathComponent("auth.json")
             seed = root.appendingPathComponent("fixture.json")
@@ -48,7 +57,8 @@
                 fi
                 case "$BEHAVIOR" in
                     refuse) exit 7 ;;
-                    hang) exec sleep 80 ;;
+                    hang) echo "$$" > "$CONTROL/pid"; exec sleep 80 ;;
+                    together) touch "$CONTROL/ready"; until test -f "$PEER_READY"; do sleep 0.05; done ;;
                     race) ln "$CONTROL/other-winner" "$CONTROL/fixture.json" ;;
                 esac
                 cp "$CONTROL/discovery" "$WENDY_CONFIG_DIR/devices.json"
@@ -67,6 +77,10 @@
 
         static func write(_ value: [String: Any], to url: URL) throws {
             try JSONSerialization.data(withJSONObject: value).write(to: url)
+        }
+
+        static func canonical(_ entry: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: entry, options: .sortedKeys)
         }
 
         func object(_ url: URL) throws -> [String: Any] {
@@ -93,7 +107,9 @@
             _ target: String = "orin.local",
             behavior: String = "",
             socket: String? = nil,
-            executable: String? = nil
+            executable: String? = nil,
+            sharedSeed: URL? = nil,
+            peerReady: URL? = nil
         ) async throws -> WendyE2EShellResult {
             let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .deletingLastPathComponent()
@@ -103,12 +119,24 @@
             var env = environment()
             env["BEHAVIOR"] = behavior
             env["WENDY_AGENT_SOCKET"] = socket
+            env["PEER_READY"] = peerReady?.path
+            let tool: String
+            let prefix: [String]
+            switch backend {
+            case .stock:
+                tool = "python3"
+                prefix = [script.path]
+            case .swift:
+                tool =
+                    URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing").path
+                prefix = ["_device-cache"]
+            }
             return try await session.run(
-                executable: "python3",
-                arguments: [
-                    script.path, "--cli", executable ?? cli.path,
-                    "--auth-config", auth.path, "--target", target, "--fixture", seed.path,
-                    "--output", snapshot.path,
+                executable: tool,
+                arguments: prefix + [
+                    "--cli", executable ?? cli.path, "--auth-config", auth.path, "--target", target,
+                    "--fixture", (sharedSeed ?? seed).path, "--output", snapshot.path,
                 ],
                 environment: env,
                 timeoutSeconds: 45,
@@ -136,8 +164,11 @@
 
     @Suite
     struct DeviceCachePreflightTests {
-        @Test func `cold preparation emits one target and retires its private HOME`() async throws {
-            let f = try await CacheFixture()
+        @Test(arguments: CacheBackend.allCases)
+        func `cold preparation emits one target and retires its private HOME`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
             let result = try await f.prepare()
             try #require(result.status.isSuccess)
             #expect(
@@ -159,11 +190,7 @@
                 #expect(document["version"] as? Int == 1)
                 let entry = try #require((document["devices"] as? [[String: Any]])?.only)
                 #expect(
-                    try JSONSerialization.data(withJSONObject: entry, options: .sortedKeys)
-                        == JSONSerialization.data(
-                            withJSONObject: CacheFixture.entry,
-                            options: .sortedKeys
-                        )
+                    try CacheFixture.canonical(entry) == CacheFixture.canonical(CacheFixture.entry)
                 )
             }
             for file in [f.seed, f.snapshot] {
@@ -179,10 +206,13 @@
             )
         }
 
-        @Test func `warm preparation consumes an immutable seed and refreshes the snapshot`()
+        @Test(arguments: CacheBackend.allCases)
+        func `warm preparation consumes an immutable seed and refreshes the snapshot`(
+            _ backend: CacheBackend
+        )
             async throws
         {
-            let f = try await CacheFixture()
+            let f = try await CacheFixture(backend)
             try #require(try await f.prepare().status.isSuccess)
             var stale = CacheFixture.entry
             stale["ip"] = "192.0.2.99"
@@ -207,13 +237,16 @@
             try f.expectRetired()
         }
 
-        @Test func `host matching trims whitespace one trailing dot and one local suffix`()
+        @Test(arguments: CacheBackend.allCases)
+        func `host matching trims whitespace one trailing dot and one local suffix`(
+            _ backend: CacheBackend
+        )
             async throws
         {
             for (target, key) in [
                 ("Orin.LOCAL.", "orin"), ("orin.local..", "orin.local."), ("orin...", "orin.."),
             ] {
-                let f = try await CacheFixture()
+                let f = try await CacheFixture(backend)
                 try CacheFixture.write(
                     ["devicePins": [key: ["principal": CacheFixture.principal]]],
                     to: f.auth
@@ -228,12 +261,17 @@
             }
         }
 
-        @Test func `malformed and foreign target fixtures fail before invoking the CLI`()
+        @Test(arguments: CacheBackend.allCases)
+        func `malformed and foreign target fixtures fail before invoking the CLI`(
+            _ backend: CacheBackend
+        )
             async throws
         {
-            let f = try await CacheFixture()
+            let f = try await CacheFixture(backend)
             for text in [
                 "{", #"{"version":2}"#, #"{"version":1,"e2eTarget":"foreign","devices":[]}"#,
+                #"{"version":1,"e2eTarget":"orin.local","devices":[{"hostname":"orin","ip":"192.0.2.1","port":50052},]}"#,
+                #"{"version":1,"e2eTarget":"orin.local","devices":[{"hostname":"orin","ip":"192.0.2.1","port":50052.0}]}"#,
             ] {
                 try Data(text.utf8).write(to: f.seed)
                 #expect(try await !f.prepare().status.isSuccess)
@@ -246,8 +284,11 @@
             }
         }
 
-        @Test func `unusable entries and multiple devices fail before launch`() async throws {
-            let f = try await CacheFixture()
+        @Test(arguments: CacheBackend.allCases)
+        func `unusable entries and multiple devices fail before launch`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
             let entry = CacheFixture.entry
             var entries = [[entry, entry]]
             for (key, value): (String, any Sendable) in [
@@ -276,26 +317,37 @@
             #expect(!FileManager.default.fileExists(atPath: f.snapshot.path))
         }
 
-        @Test func `a failed CLI publishes nothing and retires its HOME`() async throws {
-            let f = try await CacheFixture()
+        @Test(arguments: CacheBackend.allCases)
+        func `a failed CLI publishes nothing and retires its HOME`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
             #expect(try await !f.prepare(behavior: "refuse").status.isSuccess)
             f.expectUnpublished()
             try f.expectRetired()
         }
 
-        @Test func `the real preflight deadline expires and retires its HOME`() async throws {
-            let f = try await CacheFixture()
+        @Test(arguments: CacheBackend.allCases)
+        func `the real preflight deadline expires and retires its HOME`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
             let result = try await f.prepare(behavior: "hang")
-            #expect(!result.status.isSuccess && !result.timedOut)
+            #expect(result.status.exitCode == 1 && !result.timedOut)
             #expect(result.stderr.lowercased().contains("timed out"))
+            let pid = try #require(try f.lines("pid").only.flatMap { Int32($0) })
+            #expect(kill(pid, 0) == -1 && errno == ESRCH)
             f.expectUnpublished()
             try f.expectRetired()
         }
 
-        @Test func `cached metadata and aliases cannot supply a missing selected binding`()
+        @Test(arguments: CacheBackend.allCases)
+        func `cached metadata and aliases cannot supply a missing selected binding`(
+            _ backend: CacheBackend
+        )
             async throws
         {
-            let f = try await CacheFixture()
+            let f = try await CacheFixture(backend)
             try #require(try await f.prepare().status.isSuccess)
             try FileManager.default.removeItem(at: f.snapshot)
             try FileManager.default.removeItem(at: f.root.appendingPathComponent("argv"))
@@ -313,8 +365,11 @@
             }
         }
 
-        @Test func `ambient socket is rejected before explicit target launch`() async throws {
-            let f = try await CacheFixture()
+        @Test(arguments: CacheBackend.allCases)
+        func `ambient socket is rejected before explicit target launch`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
             #expect(
                 try await !f.prepare(socket: f.root.appendingPathComponent("other.sock").path)
                     .status.isSuccess
@@ -325,8 +380,11 @@
             )
         }
 
-        @Test func `a competing cold publisher keeps its complete inode and bytes`() async throws {
-            let f = try await CacheFixture()
+        @Test(arguments: CacheBackend.allCases)
+        func `a competing cold publisher keeps its complete inode and bytes`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
             let other = f.root.appendingPathComponent("other-winner")
             try CacheFixture.write(
                 ["version": 1, "e2eTarget": "orin.local", "devices": [CacheFixture.entry]],
@@ -342,8 +400,11 @@
             )
         }
 
-        @Test func `scope-qualified IPv6 hints survive a bracketed target`() async throws {
-            let f = try await CacheFixture()
+        @Test(arguments: CacheBackend.allCases)
+        func `scope-qualified IPv6 hints survive a bracketed target`(
+            _ backend: CacheBackend
+        ) async throws {
+            let f = try await CacheFixture(backend)
             let host = "fe80::4"
             try CacheFixture.write(
                 ["devicePins": [host: ["principal": CacheFixture.principal]]],
@@ -362,18 +423,127 @@
                     == "fe80::4%en0"
             )
         }
+        @Test(arguments: CacheBackend.allCases)
+        func `two cold preparations publish one complete seed and independent snapshots`(
+            _ backend: CacheBackend
+        ) async throws {
+            let first = try await CacheFixture(backend)
+            let second = try await CacheFixture(backend)
+            var entry = CacheFixture.entry
+            entry["ip"] = "192.0.2.2"
+            try CacheFixture.write(
+                ["version": 1, "devices": [entry]],
+                to: second.root.appendingPathComponent("discovery")
+            )
+            async let one = first.prepare(
+                behavior: "together",
+                peerReady: second.root.appendingPathComponent("ready")
+            )
+            async let two = second.prepare(
+                behavior: "together",
+                sharedSeed: first.seed,
+                peerReady: first.root.appendingPathComponent("ready")
+            )
+            let (left, right) = try await (one, two)
+            try #require(left.status.isSuccess != right.status.isSuccess)
+            let losing = left.status.isSuccess ? right : left
+            #expect(losing.stderr.lowercased().contains("fixture appeared"))
+            let winner = left.status.isSuccess ? first : second
+            let published = try first.object(first.seed)
+            #expect(published["e2eTarget"] as? String == "orin.local")
+            let route = try #require((published["devices"] as? [[String: Any]])?.only)
+            let snapshot = try #require(
+                (try winner.object(winner.snapshot)["devices"] as? [[String: Any]])?.only
+            )
+            #expect(try CacheFixture.canonical(route) == CacheFixture.canonical(snapshot))
+            for (fixture, ip) in [(first, "192.0.2.1"), (second, "192.0.2.2")] {
+                #expect(
+                    (try fixture.object(fixture.snapshot)["devices"] as? [[String: Any]])?.only?[
+                        "ip"
+                    ] as? String == ip
+                )
+                try fixture.expectRetired()
+            }
+        }
+
+        @Test
+        func `Swift stages only a dedicated limited profile and publishes only routing fields`()
+            async throws
+        {
+            let f = try await CacheFixture(.swift)
+            let canary = "synthetic-private-marker"
+            let pins = ["orin": ["principal": CacheFixture.principal]]
+            for invalid: [String: Any] in [
+                ["auth": [["nested": ["RefreshToken": canary]]]], ["auth": [[:], [:]]],
+                ["auth": [["registryPrivateKey": canary]]],
+            ] {
+                var document = invalid
+                document["devicePins"] = pins
+                try CacheFixture.write(document, to: f.auth)
+                let result = try await f.prepare()
+                #expect(
+                    !result.status.isSuccess && !result.stderr.contains(canary)
+                        && result.stdout.isEmpty
+                )
+                #expect(
+                    !FileManager.default.fileExists(
+                        atPath: f.root.appendingPathComponent("argv").path
+                    )
+                )
+                f.expectUnpublished()
+            }
+            try CacheFixture.write(["devicePins": pins], to: f.auth)
+            var entry = CacheFixture.entry
+            entry["unrelatedConfig"] = ["token": canary]
+            try CacheFixture.write(
+                ["version": 1, "devices": [entry]],
+                to: f.root.appendingPathComponent("discovery")
+            )
+            let success = try await f.prepare()
+            try #require(success.status.isSuccess)
+            #expect(!success.stdout.contains(canary) && !success.stderr.contains(canary))
+            for path in [f.seed, f.snapshot] {
+                #expect(try !String(contentsOf: path, encoding: .utf8).contains(canary))
+            }
+        }
+
+        @Test
+        func `Swift rejects aliased fixtures and does not decode a selector into a saved pin`()
+            async throws
+        {
+            let f = try await CacheFixture(.swift)
+            let files = FileManager.default
+            let personal = f.root.appendingPathComponent(".wendy")
+            try files.createDirectory(at: personal, withIntermediateDirectories: false)
+            try files.linkItem(at: f.auth, to: personal.appendingPathComponent("config.json"))
+            let bytes = try Data(contentsOf: f.auth)
+            #expect(try await f.prepare().status.exitCode == 1)
+            f.expectUnpublished()
+            try files.removeItem(at: personal.appendingPathComponent("config.json"))
+            try files.linkItem(at: f.auth, to: f.seed)
+            #expect(try await f.prepare().status.exitCode == 1)
+            #expect(try Data(contentsOf: f.auth) == bytes)
+            #expect(!files.fileExists(atPath: f.snapshot.path))
+            try files.removeItem(at: f.seed)
+            #expect(try await f.prepare("%6Frin.local").status.exitCode == 1)
+            #expect(!files.fileExists(atPath: f.root.appendingPathComponent("argv").path))
+        }
+
         @Test(
             .enabled(
                 if: ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"] != nil
                     && ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_SERVER"] != nil
-            )
+            ),
+            arguments: CacheBackend.allCases
         )
-        func `real CLI retains authority over a cached plaintext address`() async throws {
+        func `real CLI retains authority over a cached plaintext address`(
+            _ backend: CacheBackend
+        ) async throws {
             let cli = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_CLI"])
             let server = try #require(
                 ProcessInfo.processInfo.environment["WENDY_E2E_CACHE_TEST_SERVER"]
             )
-            let f = try await CacheFixture()
+            let f = try await CacheFixture(backend)
             let config = f.root.appendingPathComponent(".wendy")
             try FileManager.default.createDirectory(
                 at: config,
