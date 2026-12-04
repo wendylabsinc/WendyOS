@@ -65,7 +65,7 @@ func TestGlobalCapacityClosingLeasePreventsSecondProviderRetirement(t *testing.T
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		done := make(chan error, 1)
-		go func() { done <- n.attachLink(WithConnectionLease(ctx, lease), peer, cost, link) }()
+		go func() { done <- n.attachLink(WithConnectionLease(ctx, lease), peer, cost, time.Time{}, link) }()
 		var add nodeEvent
 		select {
 		case add = <-n.events:
@@ -189,7 +189,7 @@ func TestOwnedCapacityRetirementReturnsIntentionalCauseThroughAttach(t *testing.
 			link := &capacityCauseLink{done: make(chan struct{}), started: make(chan struct{})}
 			defer link.Close()
 			done := make(chan error, 1)
-			go func() { done <- n.attachLink(outer, credentials.Device, 512, link) }()
+			go func() { done <- n.attachLink(outer, credentials.Device, 512, time.Time{}, link) }()
 			var add nodeEvent
 			select {
 			case add = <-n.events:

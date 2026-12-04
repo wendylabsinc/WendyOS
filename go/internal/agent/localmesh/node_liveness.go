@@ -32,6 +32,23 @@ func (n *Node) retireExpiredBabelPeers(snapshot babel.Snapshot) {
 	}
 }
 
+// Handshake verification admits a link; it does not keep it. Like operator
+// links, a device link ends with the earlier certificate that admitted it. The
+// maintenance tick compares that end with the local certificate clock, never a
+// peer-supplied time, and signals the same per-link lifetime owner.
+func (n *Node) retireExpiredCertificatePeers() {
+	policy := n.Credentials.CertificateTimePolicy()
+	now := policy.BaseTime(policy.WallTime())
+	for _, p := range n.peers {
+		if p.certificateEnd.IsZero() || now.Before(p.certificateEnd) || p.retiring() {
+			continue
+		}
+		p.signalRetire()
+		asyncdiag.Print(fmt.Sprintf("wendy net local carrier retirement peer=%q link=%d transport=%q reason=%q",
+			p.device.Principal(), p.id, diagnosticText(p.transport, 32), "certificate-expired"))
+	}
+}
+
 func (p *nodePeer) signalRetire() {
 	p.retireOnce.Do(func() { close(p.retire) })
 }
