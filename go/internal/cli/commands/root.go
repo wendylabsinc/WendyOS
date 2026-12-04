@@ -63,11 +63,8 @@ func NewRootCmd() *cobra.Command {
 			// provider at all.
 			premark := phaseTimer()
 
-			cfg, err := config.Load()
+			cfg, err := loadCLISettings()
 			if err != nil {
-				if cmd.CommandPath() == "wendy net connect" {
-					return netConnectSettingsError(err)
-				}
 				return err
 			}
 			premark("  prerun: config.Load")
