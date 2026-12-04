@@ -542,18 +542,14 @@ struct `'wendy run'` {
      passes. The selected device serves an actual HTTP response identifying
      this deployment, and inventory names the same app, version, and HTTP port.
 
-     Uses the prebuilt HTTP app on the private managed Linux Agent.
+     Uses the single-container Dockerfile fixture and the private local builder.
      */
-    @Test(.enabled(if: managedHTTPAppTestsEnabled))
+    @Test(.enabled(if: SourceBuildFixture.nativeDockerRoot != nil))
     func `'--wait-ready' confirms a responding HTTP app on the selected device`() async throws {
-        try await HTTPAppFixture.runDirect { cli, _ in
-            try await HTTPAppFixture.withProject(
-                cli: cli, imageMayBeImported: false, mode: .prebuiltCompose
-            ) { app in
-                try await app.deploy(cli, waitReady: true)
-                _ = try await app.response(cli, retryStartup: false)
-                try await app.requireState(cli, "RUNNING")
-            }
+        let fixture = SourceBuildFixture(project: .dockerfileRecovery)
+        let scenario = try fixture.managedBuildScenario()
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await fixture.exerciseReleaseReadiness(cli)
         }
     }
 
