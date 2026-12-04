@@ -430,6 +430,24 @@ struct HTTPAppFixture: Sendable {
     }
 
     func setVersion(_ cli: WendyE2ESession, _ version: String) async throws {
+        if FirstAppWorkspace.local(cli) {
+            try AppsFixtureFiles.withRoot(cli) { root in
+                let path = app + "/wendy.json"
+                let document = try JSONSerialization.jsonObject(with: root.read(path))
+                guard var config = document as? [String: Any], var env = config["env"] as? [String: Any]
+                else {
+                    throw AppTerminalError("Expected HTTP app manifest with an environment object")
+                }
+                config["version"] = version
+                env["E2E_HTTP_VERSION"] = version
+                config["env"] = env
+                let bytes = try JSONSerialization.data(
+                    withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
+                try root.overwrite(bytes, to: path)
+            }
+            return
+        }
+        // Keep the manifest on its CLI machine when this session uses another host.
         let script = """
             import json
             from pathlib import Path
