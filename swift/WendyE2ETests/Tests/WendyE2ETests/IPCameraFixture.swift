@@ -1,4 +1,7 @@
 #if os(Linux)
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
     import Foundation
     import Glibc
     import Testing
