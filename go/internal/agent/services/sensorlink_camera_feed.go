@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"image/jpeg"
-	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +36,49 @@ import (
 type SensorFrameFeed struct {
 	mu   sync.Mutex
 	subs map[string]map[chan ros2camera.Frame]struct{}
+	// sent is what the camera at each path sent last. A capture source says
+	// what it hands on from it, since the node it would otherwise ask is a
+	// loopback node that lists what the agent wrote into it.
+	sent map[string]sensorCameraFrames
+}
+
+// sensorCameraFrames describes the frames a SensorLink camera sends.
+type sensorCameraFrames struct {
+	codec ros2camera.Codec
+	// declared is the size its board declared at pairing. width and height
+	// are the size of the picture itself for a JPEG frame that could be read,
+	// and zero for one that could not.
+	declared      [2]int
+	width, height uint32
+	framerate     uint32
+}
+
+func describeSensorFrame(frame ros2camera.Frame) sensorCameraFrames {
+	sent := sensorCameraFrames{codec: frame.Codec, declared: [2]int{frame.Width, frame.Height}, framerate: frame.FrameRate}
+	if frame.Codec != ros2camera.CodecMJPEG {
+		sent.width, sent.height = uint32(max(frame.Width, 0)), uint32(max(frame.Height, 0))
+	} else if cfg, err := jpeg.DecodeConfig(bytes.NewReader(frame.Data)); err == nil {
+		sent.width, sent.height = uint32(cfg.Width), uint32(cfg.Height)
+	}
+	return sent
+}
+
+// note records what a capture read off a frame of the camera at path.
+func (f *SensorFrameFeed) note(path string, sent sensorCameraFrames) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sent == nil {
+		f.sent = make(map[string]sensorCameraFrames)
+	}
+	f.sent[path] = sent
+}
+
+// framesAt is what the camera at path sent last, since the agent started.
+func (f *SensorFrameFeed) framesAt(path string) (sent sensorCameraFrames, known bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sent, known = f.sent[path]
+	return sent, known
 }
 
 // sensorFrameBuffer is how many frames a subscriber may fall behind before the
@@ -54,7 +96,7 @@ var sensorFrameStall = 30 * time.Second
 // startup: VideoService.SetSensorFrameFeed, and WrapWriters around the frame
 // writer factory mcusource is given.
 func NewSensorFrameFeed() *SensorFrameFeed {
-	return &SensorFrameFeed{subs: make(map[string]map[chan ros2camera.Frame]struct{})}
+	return &SensorFrameFeed{subs: make(map[string]map[chan ros2camera.Frame]struct{}), sent: make(map[string]sensorCameraFrames)}
 }
 
 // WrapWriters returns a writer factory that offers every frame written to a
@@ -104,6 +146,15 @@ func (f *SensorFrameFeed) subscribe(path string) (<-chan ros2camera.Frame, func(
 func (f *SensorFrameFeed) publish(path string, frame ros2camera.Frame) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// A picture's header is read again only when what the board declares
+	// changes: it is not read for every frame of a camera nobody captures.
+	if last, known := f.sent[path]; !known || last.codec != frame.Codec || last.declared != [2]int{frame.Width, frame.Height} ||
+		last.framerate != frame.FrameRate || last.width == 0 {
+		if f.sent == nil {
+			f.sent = make(map[string]sensorCameraFrames)
+		}
+		f.sent[path] = describeSensorFrame(frame)
+	}
 	subs := f.subs[path]
 	if len(subs) == 0 {
 		return
@@ -151,19 +202,79 @@ func isSensorLinkCameraPath(path string) bool {
 	return err == nil && id >= ipcam.MCUBandStart && id <= ipcam.MCUBandEnd
 }
 
-// errSensorFeedNotJPEG sends a SensorLink camera that streams H.264 back to
-// the node path: the feed encodes JPEG only, and no board sends H.264 yet to
-// verify a pass-through against.
+// errSensorFeedNotJPEG hands a SensorLink camera that streams H.264 on to the
+// sources that read its node: pictures and H.264 are derived here from JPEG
+// frames only, and no board sends H.264 yet to verify a pass-through against.
 var errSensorFeedNotJPEG = errors.New("SensorLink camera does not send JPEG")
 
 const (
-	sensorLinkRawWhy    = "SensorLink camera sends JPEG; raw frames are not offered"
-	sensorLinkNativeWhy = "SensorLink camera frames arrive over the sensor link and the agent re-encodes them"
+	sensorLinkRawWhy = "SensorLink camera sends JPEG; raw frames are not offered"
+	// sensorLinkArrivalClock is the clock domain of a frame its board did not
+	// stamp, or that nothing placed: its time is when it arrived at the agent.
+	sensorLinkArrivalClock = "SENSORLINK_CAMERA/AGENT_RECEIPT"
 )
 
-// streamSensorLinkCamera encodes a SensorLink camera's JPEG frames from the
-// feed onto the hub, without opening its node.
-func (s *VideoService) streamSensorLinkCamera(ctx context.Context, broadcast func([]byte, frameTimestamp, agentpb.VideoCodec) bool, path string, req *agentpb.StreamVideoRequest, sink rawSink) error {
+// nativeSensorLinkSource hands on the whole JPEG frames of a camera paired
+// over SensorLink as that camera's own, from the feed and never from its node.
+var nativeSensorLinkSource = nativeCaptureSource{
+	format: "SensorLink JPEG",
+	applies: func(s *VideoService, path string) bool {
+		return s.sensorFrames != nil && isSensorLinkCameraPath(path)
+	},
+	frames: (*VideoService).sensorLinkFrames,
+	accept: func(s *VideoService, cam localCamera) (func(context.Context) error, string) {
+		if cam.hub == nil {
+			return nil, "the capture does not feed a camera hub"
+		}
+		return func(ctx context.Context) error { return s.captureSensorLinkCamera(ctx, cam) }, ""
+	},
+	gaveWay: func(_ *VideoService, _ localCamera, err error) (string, bool) {
+		return errSensorFeedNotJPEG.Error(), errors.Is(err, errSensorFeedNotJPEG)
+	},
+}
+
+// sensorLinkFrames goes by what the camera sent last: its board sends one
+// size at the rate it declared, and a capture can ask it for no other.
+func (s *VideoService) sensorLinkFrames(path string, req *agentpb.StreamVideoRequest) (frames ownFrames, declined string, passes bool) {
+	sent, known := s.sensorFrames.framesAt(path)
+	switch {
+	case !known:
+		return ownFrames{}, "the camera has sent no frame since the agent started, so what it sends is known only once it does", false
+	case sent.codec != ros2camera.CodecMJPEG:
+		return ownFrames{}, errSensorFeedNotJPEG.Error(), true
+	case sent.width == 0 || sent.height == 0:
+		return ownFrames{}, "the last frame the camera sent is not a JPEG picture that can be read", false
+	}
+	if why := sensorLinkRequestNotServed(req, sent.width, sent.height); why != nil {
+		return ownFrames{}, status.Convert(why).Message(), false
+	}
+	if _, err := s.derivedLayerFor(nil, videoCodecMJPEG, path, sent.width, sent.height, 0); err != nil {
+		return ownFrames{}, fmt.Sprintf("pictures and H.264 cannot be derived from its frames on this device: %v", err), false
+	}
+	return ownFrames{codec: videoCodecMJPEG, width: sent.width, height: sent.height, framerate: sent.framerate}, "", false
+}
+
+// sensorLinkRequestNotServed is why a camera that sends width x height JPEG
+// frames is not captured as req asks, or nil.
+func sensorLinkRequestNotServed(req *agentpb.StreamVideoRequest, width, height uint32) error {
+	switch {
+	case req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW:
+		return errRawUnavailable(sensorLinkRawWhy)
+	case req.GetFramerate() != 0:
+		return status.Error(codes.InvalidArgument, "SensorLink camera capture uses the source's frame timing; omit the requested frame rate")
+	case (req.GetWidth() != 0 || req.GetHeight() != 0) && (req.GetWidth() != width || req.GetHeight() != height):
+		return status.Errorf(codes.InvalidArgument, "SensorLink camera sends %dx%d and no other size; omit the requested size", width, height)
+	}
+	return nil
+}
+
+// captureSensorLinkCamera hands a SensorLink camera's JPEG frames from the
+// feed to its hub, each with the time and the number it arrived with, until
+// ctx ends, the camera goes silent for sensorFrameStall, or its format
+// changes: the derived layer's caps are fixed for the life of a stream, so
+// another format needs another producer.
+func (s *VideoService) captureSensorLinkCamera(ctx context.Context, cam localCamera) error {
+	path := cam.path
 	frames, unsubscribe := s.sensorFrames.subscribe(path)
 	defer unsubscribe()
 	first, err := nextSensorFrame(ctx, frames)
@@ -176,49 +287,62 @@ func (s *VideoService) streamSensorLinkCamera(ctx context.Context, broadcast fun
 	if first.Codec != ros2camera.CodecMJPEG {
 		return errSensorFeedNotJPEG
 	}
-	if req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
-		return errRawUnavailable(sensorLinkRawWhy)
+	// The frame's own header is authoritative for the layer's caps; the size
+	// the board declared at pairing is only what it promised.
+	sent := describeSensorFrame(first)
+	if sent.width == 0 || sent.height == 0 {
+		if cam.req.GetCodec() == agentpb.VideoCodec_VIDEO_CODEC_RAW {
+			return errRawUnavailable(sensorLinkRawWhy)
+		}
+		return status.Errorf(codes.DataLoss, "SensorLink camera %s sent an unreadable JPEG", path)
 	}
-	// The frame's own header is authoritative for the pipeline's caps; the
-	// size the board declared at pairing is only what it promised.
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(first.Data))
-	if err != nil {
-		return status.Errorf(codes.DataLoss, "SensorLink camera %s sent an unreadable JPEG: %v", path, err)
-	}
-	gst, enc, err := resolveJPEGFeedEncoder()
-	if err != nil {
+	s.sensorFrames.note(path, sent)
+	if err := sensorLinkRequestNotServed(cam.req, sent.width, sent.height); err != nil {
 		return err
 	}
-	plan, err := planJPEGFeedPipeline(gst, path, req, enc, cfg.Width, cfg.Height, "SensorLink camera capture", sensorLinkRawWhy)
+	layer, err := s.derivedLayerFor(cam.hub, videoCodecMJPEG, path, sent.width, sent.height, sent.framerate)
 	if err != nil {
-		return status.Error(codes.InvalidArgument, err.Error())
+		return status.Errorf(codes.FailedPrecondition, "pictures and H.264 cannot be derived from the frames of SensorLink camera %s on this device: %v", path, err)
 	}
-	plan.nativeWhy = sensorLinkNativeWhy
-	pump := func(ctx context.Context, w io.Writer) error {
-		return pumpSensorFrames(ctx, w, frames, first)
-	}
-	return s.runJPEGFeed(ctx, broadcast, path, sink, enc, plan, pump, fmt.Sprintf("SensorLink camera %s stopped", path))
+	clock := readProducedClock()
+	send := cam.sendDeciding(func() { layer.offerTo(cam.sink) })
+	return s.captureDeriving(ctx, cam.hub, layer, func(ctx context.Context) error {
+		for frame := first; ; {
+			if !send(frame.Data, sensorFrameStamp(frame, clock, time.Now()), videoCodecMJPEG) {
+				return nil
+			}
+			next, err := nextSensorFrame(ctx, frames)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return status.Errorf(codes.Unavailable, "SensorLink camera %s stopped: %v", path, err)
+			}
+			if next.Codec != first.Codec || next.Width != first.Width || next.Height != first.Height {
+				return fmt.Errorf("SensorLink camera %s changed from %dx%d to %dx%d", path, first.Width, first.Height, next.Width, next.Height)
+			}
+			frame = next
+		}
+	})
 }
 
-// pumpSensorFrames writes first and every following frame to out until ctx
-// ends, the camera goes silent for sensorFrameStall, or its format changes:
-// the pipeline's caps are fixed for the life of the stream, so a new format
-// needs a new producer.
-func pumpSensorFrames(ctx context.Context, out io.Writer, frames <-chan ros2camera.Frame, first ros2camera.Frame) error {
-	frame := first
-	for {
-		if _, err := out.Write(frame.Data); err != nil {
-			return err
-		}
-		next, err := nextSensorFrame(ctx, frames)
-		if err != nil {
-			return err
-		}
-		if next.Codec != first.Codec || next.Width != first.Width || next.Height != first.Height {
-			return fmt.Errorf("camera changed from %dx%d to %dx%d", first.Width, first.Height, next.Width, next.Height)
-		}
-		frame = next
+// sensorFrameStamp is the capture time and the source's own number of a frame
+// from the feed. A frame placed by its board's clock carries that time on
+// CLOCK_MONOTONIC too, as a produced frame does, so a recording times it by
+// when it was taken; one that was not is timed by its arrival, which is now
+// for a frame that arrived with no time at all.
+func sensorFrameStamp(frame ros2camera.Frame, clock producedClock, now time.Time) frameTimestamp {
+	taken := frame.Captured
+	if taken.IsZero() {
+		taken = now
 	}
+	stamp := frameTimestamp{wallNs: uint64(taken.UnixNano()), nativeNs: taken.UnixNano(), nativeClock: sensorLinkArrivalClock,
+		sequence: frame.Sequence, sequenceValid: frame.Sequenced, auAligned: true, native: true}
+	if frame.SourceTimed && clock.monotonicNs != 0 {
+		stamp.nativeNs, stamp.nativeClock = clock.monotonic(taken), producedFrameClock
+		stamp.placedWithinNanos, stamp.placedOneWay = frame.CaptureUncertainty.Nanoseconds(), !frame.EchoPlaced
+	}
+	return stamp
 }
 
 func nextSensorFrame(ctx context.Context, frames <-chan ros2camera.Frame) (ros2camera.Frame, error) {

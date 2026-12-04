@@ -518,6 +518,11 @@ type videoFrame struct {
 	// half-width is receiptUncertaintyNanos. Zero when the clock read failed.
 	receiptBootNanos        int64
 	receiptUncertaintyNanos int64
+	// placedWithinNanos is how well the time a SensorLink source's clock
+	// placed this frame at is known. placedOneWay says no ping the source
+	// answered measured the link, so its transit time is left out of that.
+	placedWithinNanos int64
+	placedOneWay      bool
 	// rawFmt describes a VIDEO_CODEC_RAW frame's layout; nil for encoded video.
 	rawFmt *agentpb.RawFormat
 	// webmJoin, on a VP8 frame, is where a viewer that joined after the stream
@@ -550,6 +555,9 @@ type frameTimestamp struct {
 	sequenceValid bool
 	auAligned     bool
 	native        bool
+	// See videoFrame.
+	placedWithinNanos int64
+	placedOneWay      bool
 }
 
 func realtimeFrameTimestamp(now time.Time) frameTimestamp {
@@ -1046,11 +1054,13 @@ func (h *deviceHub) broadcastDerivedFrom(source, derived *videoFrame) (keepProdu
 	derived.nativeNs, derived.nativeClock, derived.nativeFlags = source.nativeNs, source.nativeClock, source.nativeFlags
 	derived.sequence, derived.sequenceValid = source.sequence, source.sequenceValid
 	derived.receiptBootNanos, derived.receiptUncertaintyNanos = source.receiptBootNanos, source.receiptUncertaintyNanos
+	derived.placedWithinNanos, derived.placedOneWay = source.placedWithinNanos, source.placedOneWay
 	return h.broadcast(derived), nil
 }
 
 func (h *deviceHub) produceCaptured(payload []byte, stamp frameTimestamp, codec agentpb.VideoCodec) bool {
-	return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned, native: stamp.native})
+	return h.produce(&videoFrame{data: payload, tsNs: stamp.wallNs, codec: codec, nativeNs: stamp.nativeNs, nativeClock: stamp.nativeClock, nativeFlags: stamp.nativeFlags, sequence: stamp.sequence, sequenceValid: stamp.sequenceValid, auAligned: stamp.auAligned, native: stamp.native,
+		placedWithinNanos: stamp.placedWithinNanos, placedOneWay: stamp.placedOneWay})
 }
 
 // sampleGap reports that frames were lost between two a subscriber took in
@@ -2538,9 +2548,9 @@ func (s *VideoService) runProducer(ctx context.Context, h *deviceHub, path strin
 }
 
 // captureSource captures the camera a hub key names, in its turn (holdCamera),
-// until ctx ends or the capture fails: a network camera's stream, a SensorLink
-// camera's feed, or a node, by the native sources in order
-// (nativeCaptureSources) and by GStreamer when none delivers. The device is
+// until ctx ends or the capture fails: a network camera's stream, or a local
+// camera, by the native sources in order (nativeCaptureSources) and by
+// GStreamer when none delivers. The device is
 // released when it returns. A hub that ends before its turn captures nothing.
 func (s *VideoService) captureSource(ctx context.Context, h *deviceHub, path string, req *agentpb.StreamVideoRequest) error {
 	release, held := s.holdCamera(ctx, path, &h.cameraWait)
@@ -2564,13 +2574,6 @@ func (s *VideoService) captureSource(ctx context.Context, h *deviceHub, path str
 	}
 	if strings.HasPrefix(path, producedHubKeyPrefix) {
 		return s.captureProducedSource(ctx, h, path)
-	}
-	if s.sensorFrames != nil && isSensorLinkCameraPath(path) {
-		err := s.streamSensorLinkCamera(ctx, broadcast, path, req, h)
-		if !errors.Is(err, errSensorFeedNotJPEG) {
-			return err
-		}
-		s.logger.Info("SensorLink camera sends H.264, reading its node", zap.String("device", path))
 	}
 	return s.captureNode(ctx, broadcast, path, req, h)
 }

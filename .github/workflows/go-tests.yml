@@ -1184,6 +1184,8 @@ jobs:
         run: bash .github/scripts/test-thermal-raw-capture.sh
       - name: Decode shared SensorLink capture and reject loopback opens
         run: bash .github/scripts/test-sensorlink-capture.sh
+      - name: Share one SensorLink camera with two apps through kernel nodes and require a regression control
+        run: bash .github/scripts/test-sensorlink-camera-shares.sh
       - name: Decode shared app-owned camera capture and reject camera reopens
         run: bash .github/scripts/test-shared-camera-capture.sh
       - name: Pair derived camera pictures and H264 with their source frames and require a regression control

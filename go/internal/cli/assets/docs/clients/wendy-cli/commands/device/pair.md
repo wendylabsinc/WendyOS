@@ -104,14 +104,19 @@ spacing the source took them in, however unevenly the link delayed them.
 Readings sent together in one frame are stamped one sample period apart, the
 last of them no later than the frame arrived.
 
-A source that answers pings is placed more closely. On a transport that
-exchanges SensorLink envelopes (raw TCP), the agent sends the source a ping
-every two seconds on the connection the readings come over. A source whose
-firmware follows the SensorLink contract sends it back with the reading of its
-own clock when the ping arrived and when the answer left. That measures the
-round trip, and so gives the offset between the clocks without the time a
-frame spends on the link. A source that does not answer, and every Wendy Lite
-and agent-hosted source for now, is placed from its fastest frames, as above.
+A source that answers pings is placed more closely. The agent pings the source
+every two seconds on the connection the readings come over: with a SensorLink
+ping on a raw TCP connection, and with the ping command on a Wendy Lite's
+WendyCom connection. A source whose firmware follows the contract answers with
+the reading of its own clock when the ping arrived and when the answer left.
+That measures the round trip, and so gives the offset between the clocks
+without the time a frame spends on the link. A source that does not answer
+that way is placed from its fastest frames, as above: a Wendy Lite whose
+firmware predates the ping reply, and every agent-hosted source for now. The
+agent stops pinging a Wendy Lite for the rest of the connection when its
+firmware refuses the ping or answers without those readings. A Wendy Lite that
+does not answer at all keeps being pinged, and is placed from its fastest
+frames until it answers again.
 
 Each channel has a second topic, `/sensorlink/<source>/<channel>/timing`, that
 says how that time is known. It carries one

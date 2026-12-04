@@ -42,6 +42,7 @@ type Supervisor struct {
 	newWriter     func(path string) ros2camera.CameraWriter
 	audioLoop     AudioLoop
 	resolveSource SourceResolver
+	newFrameClock func(opened time.Time) FrameClock
 
 	statusMu  sync.Mutex
 	connected map[string]bool
@@ -76,6 +77,23 @@ func mountGeneric(sink GenericSink, p SensorPairing, descriptors []*sensorlinkpb
 
 // SetGenericSink must be called before starting pairings.
 func (s *Supervisor) SetGenericSink(sink GenericSink) { s.generic = sink }
+
+// FrameClock places the time a source stamped a camera frame with on this
+// device's clock, from the frames' arrivals and from the pings the source
+// answered. Place reports placed false for a frame it has no source time for,
+// and returns its arrival. within is how well taken is known, and echoed
+// whether it rests on a ping the source answered.
+type FrameClock interface {
+	Bracketed(sensorlink.ClockBracket)
+	Place(tsUs uint64, arrival time.Time, period time.Duration) (taken time.Time, within time.Duration, echoed, placed bool)
+}
+
+// SetFrameClocks must be called before starting pairings. newClock makes the
+// clock of one camera channel for one connection, started at the time given.
+// Without it a camera frame is timed by its arrival.
+func (s *Supervisor) SetFrameClocks(newClock func(opened time.Time) FrameClock) {
+	s.newFrameClock = newClock
+}
 
 // SourceResolver locates the current endpoints for a saved source identity.
 // Resolution is repeated on reconnect; addresses are never persisted.
@@ -400,6 +418,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 			aw.Close()
 		}
 	}()
+	clocks := make(map[uint32]FrameClock, len(cams))
 	subs := make([]uint32, 0, len(cams)+len(mics))
 	usedInputs := make(map[uint32]bool)
 	for _, ch := range cams {
@@ -420,6 +439,9 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 		}
 		path, _ := s.lb.NodePath(id)
 		writers[ch.ChannelId] = s.newWriter(path)
+		if s.newFrameClock != nil {
+			clocks[ch.ChannelId] = s.newFrameClock(time.Now())
+		}
 		subs = append(subs, ch.ChannelId)
 		usedInputs[ch.InputId] = true
 	}
@@ -454,13 +476,17 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	}
 	var genericSamples map[uint32]uint32
 	var publishGeneric func(*sensorlink.SensorFrame) bool
+	var clocked []func(sensorlink.ClockBracket)
+	for _, clock := range clocks {
+		clocked = append(clocked, clock.Bracketed)
+	}
 	if len(selectedGeneric) > 0 {
 		var accepted []uint32
 		var release func()
 		var bracketed func(sensorlink.ClockBracket)
 		accepted, publishGeneric, release, bracketed = mountGeneric(genericSink, p, selectedGeneric)
-		if pinging, ok := tr.(clockTransport); ok && bracketed != nil {
-			pinging.setClockBrackets(bracketed)
+		if bracketed != nil {
+			clocked = append(clocked, bracketed)
 		}
 		subs = append(subs, accepted...)
 		defer release()
@@ -476,6 +502,13 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	}
 	if len(subs) == 0 {
 		return false, nil
+	}
+	if pinging, ok := tr.(clockTransport); ok && len(clocked) > 0 {
+		pinging.setClockBrackets(func(b sensorlink.ClockBracket) {
+			for _, take := range clocked {
+				take(b)
+			}
+		})
 	}
 	mixed := mediaCount > 0 && len(genericSamples) > 0
 
@@ -513,9 +546,19 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 			break
 		}
 		if w := writers[f.ChannelID]; w != nil {
+			// Read the clock first: the frame is placed by when it arrived.
+			arrival := time.Now()
 			frame, ok := frameToCamera(f, cams)
 			if !ok {
 				continue
+			}
+			frame.Captured = arrival
+			if clock := clocks[f.ChannelID]; clock != nil {
+				var period time.Duration
+				if frame.FrameRate > 0 {
+					period = time.Second / time.Duration(frame.FrameRate)
+				}
+				frame.Captured, frame.CaptureUncertainty, frame.EchoPlaced, frame.SourceTimed = clock.Place(f.TsUs, arrival, period)
 			}
 			if err := w.WriteFrame(frame); err != nil {
 				return delivered, err
@@ -603,7 +646,8 @@ func frameToCamera(f *sensorlink.SensorFrame, cams []*sensorlinkpb.SensorDescrip
 		if !ok {
 			return ros2camera.Frame{}, false
 		}
-		return ros2camera.Frame{Data: f.Payload, Width: int(v.Width), Height: int(v.Height), Codec: codec}, true
+		return ros2camera.Frame{Data: f.Payload, Width: int(v.Width), Height: int(v.Height), Codec: codec,
+			Sequence: f.Seq, Sequenced: true, FrameRate: v.Fps}, true
 	}
 	return ros2camera.Frame{}, false
 }

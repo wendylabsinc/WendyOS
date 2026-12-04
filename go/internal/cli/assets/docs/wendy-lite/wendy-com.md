@@ -213,7 +213,7 @@ A handshake message is sent automatically when a connection is established. The 
 
 ### Ping
 
-Checks that the device is reachable and responsive. The device replies with `OK` and no payload.
+Checks that the device is reachable and responsive. The device replies with `OK` and a `ping` payload holding `rx_us` and `tx_us`: its clock when the command arrived and when the reply left, in microseconds on the clock that stamps `SensorData.ts_us`. The host pairs the reply with its command by `request_id` and keeps its own send time, so it can relate the device's clock to its own. Firmware from before this reply answers `OK` with no payload, and refuses the command from a paired device with `BAD_STATE`.
 
 ### Reboot
 

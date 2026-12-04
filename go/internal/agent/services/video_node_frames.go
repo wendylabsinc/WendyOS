@@ -40,8 +40,12 @@ var isDepthOrInfraredNode = isRealSenseDepthNode
 
 // notCapturedForNodes is why the agent's capture of a camera has nothing for a
 // node, or "": the captures that hand on whole frames or tap pictures are those
-// of USB cameras that are not depth, infrared or thermal sensors.
+// of USB cameras that are not depth, infrared or thermal sensors, and those of
+// a source that takes a camera's frames from elsewhere than its node.
 func (s *VideoService) notCapturedForNodes(dev *agentpb.VideoDevice) string {
+	if s.capturedOffNode(dev.GetPath()) {
+		return ""
+	}
 	switch dev.GetTransport() {
 	case agentpb.VideoTransport_VIDEO_TRANSPORT_USB:
 	case agentpb.VideoTransport_VIDEO_TRANSPORT_CSI:
