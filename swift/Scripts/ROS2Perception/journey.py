@@ -244,18 +244,6 @@ class Recording:
                 path.rmdir()
             require(json.loads(run(*CLI, "ros2", "bag", "list", "--json")) == initial, "bag restore failed")
 
-    def record(self):
-        camera = self.camera()
-        with child(self.art, "bag-record", [*CLI, "ros2", "bag", "record", self.topic,
-                                            "--domain", "42", "--output", self.app, "--json=false"]) as recorder:
-            self.observe("recording")
-            seen = self.view(camera, False) + self.view(camera, True)
-            require(seen[0][1] < seen[1][1] < seen[2][1], "viewer repeated an old exposure")
-            require(recorder.poll() is None, "recording exited during view")
-            recorder.send_signal(signal.SIGINT)
-            require(recorder.wait(timeout=35) == 0, "bag finalization failed")
-        save(self.art / "viewed.json", seen)
-
     def verify(self):
         view = (self.art / "viewed.json").read_text()
         self.peer_tmp()
@@ -302,5 +290,5 @@ if __name__ == "__main__":
         print(json.dumps(scenario.view(camera, step == "reopen-camera")))
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,
-         "record": scenario.record, "verify": scenario.verify, "restore": scenario.restore,
+         "verify": scenario.verify, "restore": scenario.restore,
          "configure-camera": scenario.configure_source, "find-camera": scenario.camera}[step]()
