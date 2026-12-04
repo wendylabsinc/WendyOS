@@ -78,65 +78,7 @@ struct `'wendy run'` {
             try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
                 let slow = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
                 try await resources.claim(cli, app: app, project: .serviceHooks(slow))
-                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("service_hooks.py").path
-                let run = "\(app.command) run --prefix \(app.app) --builder docker --skip-cloud-registration --no-restart"
-                let command = """
-                    env WENDY_BUILDX_BUILDER=\(app.app) DOCKER_HOST=unix:///run/docker.sock \
-                    XDG_CACHE_HOME="$HOME/cache-\(app.app)" python3 -I \(HTTPAppFixture.quote(driver)) \
-                    run \(app.app) \(app.port) \(slow) \(HTTPAppFixture.prebuiltImage) \(run)
-                    """
-                let receipt = try await cli.withProcess(
-                    executable: "/bin/sh", arguments: ["-c", "exec " + command],
-                    timeoutSeconds: 370, terminationGraceSeconds: 20
-                ) { hooks in
-                    // The fixture requests release only after observing both early hooks and the closed slow port.
-                    let deadline = ContinuousClock.now + .seconds(255)
-                    var request = Data()
-                    while request.last != 0x0a {
-                        guard let chunk = try await hooks.readStdout(deadline: deadline) else {
-                            throw MCPFailure("Hook driver exited before requesting release: " +
-                                String(decoding: try await hooks.stderrSnapshot(), as: UTF8.self))
-                        }
-                        request.append(contentsOf: chunk)
-                        try #require(request.count <= 16_384)
-                    }
-                    let gate = try MCPClient.frameObject(request)
-                    try #require(gate["app"] as? String == app.app)
-                    let program = try #require(gate["program"] as? String)
-                    try await withMCP(cli) { mcp, _ in
-                        try await mcp.connect(HTTPAppFixture.managedSelector)
-                        let exec = try await mcp.object("container_exec", [
-                            "app_name": app.app + "_slow", "command": ["python3", "-c", program],
-                            "timeout_seconds": 10,
-                        ])
-                        try #require(MCPClient.integer(exec["exit_code"]) == 0)
-                        try #require(MCPClient.boolean(exec["truncated"]) == false && exec["stderr"] as? String == "")
-                        let body = try #require(exec["stdout"] as? String)
-                        let release = try MCPClient.frameObject(Data(body.utf8))
-                        try #require(release["app"] as? String == app.app && release["service"] as? String == "slow")
-                        let started = try #require(MCPClient.integer(release["started"]))
-                        let released = try #require(MCPClient.integer(release["released"]))
-                        try #require(started > 0 && released > started && released - started < 120_000_000_000)
-                        let disconnected = try await mcp.text("device_disconnect")
-                        try #require(disconnected == "disconnected")
-                        var data = try JSONSerialization.data(withJSONObject: release)
-                        data.append(0x0a)
-                        try await hooks.write(Array(data), deadline: .now + .seconds(5))
-                    }
-                    try await hooks.closeStdin()
-                    let exit = try await hooks.wait(deadline: .now + .seconds(75))
-                    try #require(exit.isSuccess, "Service hook driver exit: \(exit)")
-                    let output = Data(try await hooks.stdoutSnapshot())
-                    let lines = output.split(separator: 0x0a)
-                    try #require(lines.count == 2)
-                    return try JSONDecoder().decode(ServiceHookReceipt.self, from: Data(lines[1]))
-                }
-                #expect(receipt.fast.app == app.app && receipt.slow.app == app.app)
-                #expect(receipt.fast.version == "fast" && receipt.slow.version == "slow")
-                #expect(receipt.fast.instance != receipt.slow.instance)
-                #expect(receipt.hooks["group"]?.service == "")
-                for name in ["fast", "slow"] { #expect(receipt.hooks[name]?.service == name) }
-                #expect(receipt.hooks["fast"]?.pid == receipt.fastHookPID)
+                try await ServicePostStart.run(cli, app: app, slow: slow)
             }
         }
         #endif
