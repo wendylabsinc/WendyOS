@@ -217,6 +217,50 @@ struct SourceBuildResources {
         )
     }
 
+    /// Legacy attached runs keep their cache inside the separately claimed project root.
+    init(resourceApp app: String, multiservice: Bool) throws {
+        self.app = app
+        let suffix = String(app.dropFirst("e2e-res-".count))
+        guard app.hasPrefix("e2e-res-"), UUID(uuidString: suffix)?.uuidString.lowercased() == suffix
+        else { throw AppTerminalError("Expected the UUID-scoped resource app") }
+        let services = multiservice ? ["api", "db"] : []
+        let ids = Set([app] + services.map { app + "_" + $0 })
+        let repos = multiservice ? services.map { app + "-" + $0 } : [app]
+        let tags = Set(
+            ["", "localhost:5000/", "docker.io/library/"].flatMap { prefix in
+                repos.map { prefix + $0 + ":latest" }
+            }
+        )
+        let builders = [app, app + "-oci", app + "-mtls"]
+        let nodes = builders.map { "buildx_buildkit_" + $0 + "0" }
+        let ctr = HTTPAppFixture.managedContainerd
+        groups = [
+            Group(
+                list: ctr + ["tasks", "ls", "-q"],
+                remove: ctr + ["tasks", "rm", "--force"],
+                names: ids
+            ),
+            Group(
+                list: ctr + ["containers", "ls", "-q"],
+                remove: ctr + ["containers", "rm"],
+                names: ids
+            ),
+            Group(
+                list: ctr + ["images", "ls", "-q"],
+                remove: ctr + ["images", "rm"],
+                names: tags
+            ),
+            Group(list: Command.images, remove: Command.removeImage, names: tags),
+            Group(list: Command.builds, remove: Command.removeBuilder, names: Set(builders)),
+            Group(list: Command.containers, remove: Command.removeContainer, names: Set(nodes)),
+            Group(
+                list: Command.volumes,
+                remove: Command.removeVolume,
+                names: Set(nodes.map { $0 + "_state" })
+            ),
+        ]
+    }
+
     private init(httpApp app: String, project: HTTPBuildResources.Project, port: Int) throws {
         self.app = app
         usesHTTPObserver = true
@@ -305,6 +349,27 @@ struct SourceBuildResources {
                 }
             } catch { failures.append("inspect cache \(cache.path): \(error)") }
 
+            failures += await reconcileGroups(cleanup: cleanup, run: run)
+            for port in ports {
+                do {
+                    if usesHTTPObserver {
+                        let sockets = try await run(["ss", "-Hltn", "sport = :" + String(port)])
+                        guard sockets.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw AppTerminalError("HTTP listener remains on port " + String(port))
+                        }
+                    } else {
+                        try Self.checkPort(port)
+                    }
+                } catch { failures.append("port \(port): \(error)") }
+            }
+            guard failures.isEmpty else { throw AppTerminalError(failures.joined(separator: "\n")) }
+        }
+
+        func reconcileGroups(
+            cleanup: Bool,
+            run: ([String]) async throws -> String
+        ) async -> [String] {
+            var failures: [String] = []
             for group in groups {
                 do {
                     var found = group.owned(in: try await run(group.list))
@@ -325,19 +390,7 @@ struct SourceBuildResources {
                     failures.append("list with \(group.list.joined(separator: " ")): \(error)")
                 }
             }
-            for port in ports {
-                do {
-                    if usesHTTPObserver {
-                        let sockets = try await run(["ss", "-Hltn", "sport = :" + String(port)])
-                        guard sockets.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                            throw AppTerminalError("HTTP listener remains on port " + String(port))
-                        }
-                    } else {
-                        try Self.checkPort(port)
-                    }
-                } catch { failures.append("port \(port): \(error)") }
-            }
-            guard failures.isEmpty else { throw AppTerminalError(failures.joined(separator: "\n")) }
+            return failures
         }
 
         private func cacheType(_ url: URL) throws -> FileAttributeType? {

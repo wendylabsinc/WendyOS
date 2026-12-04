@@ -733,6 +733,43 @@ admit_limited_cli_auth_fixture() {
   run_cli_command "$LIMITED_AUTH_COMMAND $(shell_quote "$CLI_AUTH_CONFIG_PATH")"
 }
 
+# Only the two runner executables travel to the CLI machine. Their startup
+# probes take no fixture arguments and run before choosing a cache backend.
+run_cache_command() {
+  local tool="$1" command="$2" platform
+  local default_command="tool=$(shell_quote "$tool")"$'\n'"$command"
+  if [[ -n "$CLI_ADDRESS" && -x "$SUITE_TOOL" && -x "${SUITE_TOOL%/*}/wendy-e2e-process" ]] && command -v tar >/dev/null; then
+    local installed="[[ -x $(shell_quote "$tool") && -x $(shell_quote "${tool%/*}/wendy-e2e-process") ]]"
+    platform="$(run_cli_command "if ! $installed && command -v tar >/dev/null && command -v mktemp >/dev/null; then uname -sm; fi")" || return 1
+    case "$platform" in
+      Darwin\ *|Linux\ *)
+        if [[ "$platform" == "$(uname -sm)" ]]; then
+          local staging
+          IFS= read -r -d '' staging <<'EOF' || true
+set -eu
+if stage=$(mktemp -d "${TMPDIR:-/tmp}/wendy-cache-tools.XXXXXXXX"); then
+  trap 'rm -rf -- "$stage"' EXIT
+  trap 'exit 1' HUP INT TERM
+  (umask 077; tar -xof - -C "$stage" swift-e2e-testing wendy-e2e-process)
+  if (ulimit -c 0; "$stage/swift-e2e-testing" _device-cache --help &&
+      "$stage/wendy-e2e-process" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
+    tool="$stage/swift-e2e-testing"
+  fi
+else
+  cat >/dev/null
+fi
+EOF
+          # The subshell lets the regular command exec its backend while the
+          # outer shell still retires the stage on success or refusal.
+          COPYFILE_DISABLE=1 tar -chf - -C "${SUITE_TOOL%/*}" swift-e2e-testing wendy-e2e-process |
+            run_cli_command "tool=$(shell_quote "$tool")"$'\n'"$staging"$'\n('"$command"$'\n)'
+          return
+        fi ;;
+    esac
+  fi
+  run_cli_command "$default_command"
+}
+
 preflight_cli_auth_fixture() {
   if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" ]]; then
     echo "==> Checking device address hints against the saved target binding"
@@ -752,7 +789,6 @@ preflight_cli_auth_fixture() {
     IFS= read -r -d '' cache_command <<EOF || true
 set -eu
 set -- --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")
-tool=$(shell_quote "$cache_tool")
 case "\$(uname -s)" in
   Darwin|Linux)
     if [[ -x "\$tool" && -x "\${tool%/*}/wendy-e2e-process" ]]; then
@@ -763,7 +799,7 @@ esac
 if [[ $(shell_quote "$LIMITED_AUTH") == true ]]; then set -- --limited-auth "\$@"; fi
 exec python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") "\$@"
 EOF
-    if ! AGENT_INFO_JSON="$(run_cli_command "$cache_command")"; then
+    if ! AGENT_INFO_JSON="$(run_cache_command "$cache_tool" "$cache_command")"; then
       echo "ERROR: CLI device cache fixture cannot validate $DEVICE_ADDRESS." >&2
       exit 1
     fi
@@ -1363,7 +1399,7 @@ fi
 # The watchdog must exist before it can supervise the SwiftPM test/build process.
 # Coverage already uses this same tool; ordinary runs need the bootstrap too.
 if [[ -z "$SUITE_TOOL" ]]; then build_suite_tool; fi
-if [[ -z "$CLI_ADDRESS" && ( -n "$CLI_DEVICE_CACHE_FIXTURE" || "$LIMITED_AUTH" == true ) ]]; then
+if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" || ( -z "$CLI_ADDRESS" && "$LIMITED_AUTH" == true ) ]]; then
   swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
 fi
 if [[ "$LIMITED_AUTH" == true ]]; then
