@@ -104,12 +104,8 @@ struct `'wendy app promote'` {
                 try await cli.sh(
                     "cp \(AppsDeploymentFixture.quote(source))/main.go \(AppsDeploymentFixture.quote(source))/Dockerfile ."
                 )
-                let configure =
-                    "import json; p='wendy.json'; c=json.load(open(p)); c['language']='go'; c['env']['E2E_ATTEMPT']=\(String(reflecting: app.attempt)); json.dump(c,open(p,'w'))"
-                try await cli.sh("python3 -c \(AppsDeploymentFixture.quote(configure))")
-                let bakeA =
-                    #"from pathlib import Path; p=Path('main.go'); s=p.read_text(); assert 'var imageVersion string' in s; p.write_text(s.replace('var imageVersion string', 'var imageVersion = \"1.0.0\"')); Path('version.txt').write_text('1.0.0\n')"#
-                try await cli.sh("python3 -c \(AppsDeploymentFixture.quote(bakeA))")
+                try AppsProjectFixture.configurePromotion(cli, attempt: app.attempt)
+                try AppsProjectFixture.bakeCachedVersionA(cli)
                 let compile =
                     "env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags '-s -w' -o server main.go"
                 _ = try await app.succeed(cli, compile)
@@ -164,9 +160,7 @@ struct `'wendy app promote'` {
                 try #require(!cachedA.layers.isEmpty)
                 let cachedDigest = try #require(cachedA.digest)
                 // Edit source without a subsequent image build. Promotion must use A.
-                let edit =
-                    #"from pathlib import Path; p=Path('main.go'); s=p.read_text(); assert 'var imageVersion = \"1.0.0\"' in s; p.write_text(s.replace('var imageVersion = \"1.0.0\"', 'var imageVersion = \"2.0.0\"')); Path('version.txt').write_text('2.0.0\n')"#
-                try await cli.sh("python3 -c \(AppsDeploymentFixture.quote(edit))")
+                try AppsProjectFixture.editSourceToVersionB(cli)
                 // Compile B's changed executable in the build context, without any
                 // subsequent image build or direct run. Cached image A must win.
                 _ = try await app.succeed(cli, compile)

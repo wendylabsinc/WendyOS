@@ -65,6 +65,38 @@ bash swift/Scripts/E2ETest.sh --output-dir Build/apps-command-controls \
   --isolation per-test
 ```
 
+## Swift port inventory
+
+Swift paths below are under `Tests/WendyE2ETests/`. Device workloads and
+package-level Go timing tests remain in their original languages. The project
+slice passed 14 local macOS controls (5 project, 8 deadline, 1 coverage lifecycle),
+including real CLI init and compiled sample A/B versions. Cloud/device bodies
+compiled; they were not run for this port. Other platforms remain unverified.
+
+| Source / remaining boundary | Swift fixture / status and next validation |
+| --- | --- |
+| `WendyAppPublishTests.swift`, inline project JSON | Ported to `AppsProjectFixture.swift` / `AppsFixtureFiles.swift`; real init/settings, invalid data and scoped-file controls passed |
+| `WendyAppPromoteTests.swift`, inline config/bake-A/edit-B | Ported to `AppsProjectFixture.swift`; actual sample binaries report A/B while the retained A binary stays A |
+| `WendyAppPromoteTests.swift`, inline cached OCI rehash | Next: `AppsOCIFixture.swift`, streamed on-disk index/manifest/config/layer hashes and sizes; no Docker inspection |
+| `.github/ci-tests/apps-deployments-small/build.py` | Remaining: extend `AppsBuilderFixture.swift` with owned OCI build/export and actual sample HTTP checks; reuse shared Docker inspection |
+| `.github/ci-tests/apps-deployments-small/large-layout.py` | Remaining: `AppsOCIFixture.swift` layout/layer padding and descriptor updates; validate real compressed content |
+| `.github/ci-tests/apps-deployments-small/observe-publish.py` | Remaining: Swift transfer observer using owned processes; real macOS nettop samples and publisher exit required |
+| `go/cmd/e2e-apps-fixture/main.go` | Remaining: Swift public Cloud/registry reads, pagination and cleanup with normal native auth |
+| `go/cmd/e2e-apps-fixture/auxiliary.go` | Remaining: Swift disposable-asset fixture with exact ownership and absence checks |
+| `go/cmd/e2e-apps-fixture/approved_devices.go` | Remaining: Swift signed-identity fixture; preserve declared target pins |
+| `go/cmd/e2e-apps-fixture/fleet.go` | Remaining: `AppsFleetFixture.swift` public clients, atomic leases and exact restoration |
+| `go/cmd/e2e-apps-fixture/selectors.go` | Remaining: `AppsFleetFixture.swift` owned empty sites and paginated selection observations |
+| `go/internal/cli/cloudrequest/e2e_apps_sites.go` | Remaining: equivalent constrained public signing client; no credential export |
+| `AppsDeploymentFixture.swift`, inline socket probe | Remaining: Swift bounded reachability fixture; real occupied/refused/timeout controls |
+| `AppsBuilderFixture.swift`, shell config/plugin/builder guards | Remaining host orchestration; preserve normal Docker commands and owned-builder cleanup |
+| `AppsSystemdOutageFixture.swift`, inline host probe | Remaining: Swift bounded connectivity observation |
+| `AppsSystemdOutageFixture.swift`, inline target control | Remaining: supported target recovery timer and verified restoration, under separate run authorization |
+| `.github/ci-tests/apps-deployments/browser/observe-dom.mjs` | Remaining: shared Swift browser fixture with real loaded DOM, privacy and bounded polling |
+| `.github/ci-tests/apps-deployments/main.py` | Retained device HTTP workload and its Dockerfile |
+| `.github/ci-tests/apps-deployments-small/main.go` | Retained versioned device HTTP workload and its Dockerfile |
+| `go/internal/agent/services/apps_operator_isolation_test.go` | Retained through `AppsIsolationFixture.swift`; internal timing has no equivalent public operator control |
+| `go/internal/cli/commands/apps_resume_isolation_test.go` | Retained through `AppsIsolationFixture.swift`; deterministic confirmation/signing barrier remains package-local |
+
 ## Known product issues and genuine fixtures
 
 Only the observed assertion is inside each linked `withKnownIssue` block, using

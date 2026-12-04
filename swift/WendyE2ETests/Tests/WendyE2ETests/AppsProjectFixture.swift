@@ -1,0 +1,77 @@
+import Foundation
+import WendyE2ETesting
+
+/// Edits only the public, test-owned project files in the local session.
+enum AppsProjectFixture {
+    static func projectData(_ cli: WendyE2ESession, directory: String = ".") throws -> Data {
+        try AppsFixtureFiles.withRoot(cli) { try $0.read(directory + "/wendy.json") }
+    }
+
+    static func copyHTTPSettings(_ cli: WendyE2ESession, to directory: String) throws {
+        try AppsFixtureFiles.withRoot(cli) { files in
+            let source = try object(files.read("wendy.json"))
+            let path = directory + "/wendy.json"
+            var target = try object(files.read(path))
+            for key in ["env", "requiredEnv", "entitlements"] {
+                guard let value = source[key] else { throw AppsFixtureFiles.Failure.invalidJSON }
+                target[key] = value
+            }
+            try files.write(encode(target), to: path)
+        }
+    }
+
+    static func configurePromotion(_ cli: WendyE2ESession, attempt: String) throws {
+        try AppsFixtureFiles.withRoot(cli) { files in
+            var project = try object(files.read("wendy.json"))
+            guard var environment = project["env"] as? [String: Any] else {
+                throw AppsFixtureFiles.Failure.invalidJSON
+            }
+            project["language"] = "go"
+            environment["E2E_ATTEMPT"] = attempt
+            project["env"] = environment
+            try files.write(encode(project), to: "wendy.json")
+        }
+    }
+
+    static func bakeCachedVersionA(_ cli: WendyE2ESession) throws {
+        try replaceVersion(cli, expected: "var imageVersion string", version: "1.0.0")
+    }
+
+    static func editSourceToVersionB(_ cli: WendyE2ESession) throws {
+        try replaceVersion(cli, expected: "var imageVersion = \"1.0.0\"", version: "2.0.0")
+    }
+
+    private static func replaceVersion(
+        _ cli: WendyE2ESession,
+        expected: String,
+        version: String
+    ) throws {
+        try AppsFixtureFiles.withRoot(cli) { files in
+            let data = try files.read("main.go")
+            guard let source = String(data: data, encoding: .utf8), source.contains(expected) else {
+                throw AppsFixtureFiles.Failure.invalidSource
+            }
+            // Refuse an unsafe second destination before changing either file.
+            try files.validateDestination("version.txt")
+            let changed = source.replacingOccurrences(
+                of: expected,
+                with: "var imageVersion = \"\(version)\""
+            )
+            try files.write(Data(changed.utf8), to: "main.go")
+            try files.write(Data((version + "\n").utf8), to: "version.txt")
+        }
+    }
+
+    private static func object(_ data: Data) throws -> [String: Any] {
+        guard let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw AppsFixtureFiles.Failure.invalidJSON
+        }
+        return value
+    }
+
+    private static func encode(_ object: [String: Any]) throws -> Data {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        else { throw AppsFixtureFiles.Failure.invalidJSON }
+        return data
+    }
+}

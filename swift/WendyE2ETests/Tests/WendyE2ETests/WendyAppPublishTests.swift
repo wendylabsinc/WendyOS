@@ -51,18 +51,15 @@ struct `'wendy app publish'` {
                         prefix
                             + "wendy init --here --target wendyos --language python --git-init no --assistant skip --no-extra-entitlements </dev/null"
                     )
-                    let result = try await cli.sh(prefix + "cat wendy.json") { $0.stdout }
                     let initialized = try JSONDecoder().decode(
                         InitializedProject.self,
-                        from: Data(result.utf8)
+                        from: AppsProjectFixture.projectData(cli, directory: directory)
                     )
                     #expect(initialized.appId == app.app)
                     #expect(initialized.platform == "linux")
                     // Keep init's generated identity and scaffold; supply this
                     // ordinary project's public HTTP settings before building.
-                    let configure =
-                        "import json; p=\(String(reflecting: directory + "/wendy.json")); c=json.load(open(p)); f=json.load(open('wendy.json')); c.update({k:f[k] for k in ['env','requiredEnv','entitlements']}); json.dump(c,open(p,'w'))"
-                    try await cli.sh("python3 -c \(AppsDeploymentFixture.quote(configure))")
+                    try AppsProjectFixture.copyHTTPSettings(cli, to: directory)
                     try await cli.sh(prefix + "git init -b e2e-first-publish")
                 }
                 try await AppsBuilderFixture.writeSmallContext(cli, directory: directory)
