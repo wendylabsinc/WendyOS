@@ -372,7 +372,7 @@ The separate inline observers in [SourceBuildFixture+BuildRecovery](https://gith
 
 Ubuntu qualification at `f14c89109f40c18097cb385d35ee31902caafd58` passed 3/3, zero skips, including the real grouped top workflow in **37.121 s** and two failure controls. The four top files and consumed shared fixture paths match the published head; merged-head macOS controls passed 2/2. Swift samples task PIDs/cgroups, anonymous/peak memory, user/system CPU and host totals before/after real JSON/plain CLI observations across running, stopped and restarted phases. Restarted services have fresh PIDs and HTTP identities.
 
-[Interactive top](https://github.com/wendylabsinc/WendyOS/blob/c0a20aba0862fa030157434b8d459e21705089ff/.github/ci-tests/http-app-loop/interactive_top.py) still identifies the selected row by the status glyph's background. The [shared terminal screen at this head](https://github.com/wendylabsinc/WendyOS/blob/c0a20aba0862fa030157434b8d459e21705089ff/swift/WendyE2ETests/Sources/WendyE2ETesting/WendyE2ETerminalScreen.swift#L383) ignores SGR styling, so that oracle and its controls remain Python. Managed HTTP provisioning also retains Python/shell dependencies. Hosted checks on this exact device head finished six passed/five conditional skips. The [initial CLI setup failure — run 47409843965, job 145310098269](https://github.com/wendylabsinc/WendyOS/actions/runs/47409843965/job/145310098269) stopped before tests during Swift setup (exit 100); it remains historical evidence separate from the native passes.
+[Interactive top](https://github.com/wendylabsinc/WendyOS/blob/c0a20aba0862fa030157434b8d459e21705089ff/.github/ci-tests/http-app-loop/interactive_top.py) still identifies the selected row by the status glyph's background. The [shared terminal screen at this head](https://github.com/wendylabsinc/WendyOS/blob/c0a20aba0862fa030157434b8d459e21705089ff/swift/WendyE2ETests/Sources/WendyE2ETesting/WendyE2ETerminalScreen.swift#L383) ignores SGR styling, so that oracle and its controls remain Python. Managed HTTP provisioning also retains Python/shell dependencies. Hosted checks on this exact device head finished six passed/five conditional skips. The [initial CLI setup failure — run 47409843965, job 145310098269](https://github.com/wendylabsinc/WendyOS/actions/runs/47409843965/job/145310098269) stopped before tests during apt package lookup in Swift setup (exit 100), before compilation. [Swift E2E CLI Tests — run 47409843965, attempt 2](https://github.com/wendylabsinc/WendyOS/actions/runs/47409843965/attempts/2) passed the same head; both outcomes remain separate from the native passes.
 
 ## Published native ALSA listen — December 4
 
@@ -382,13 +382,21 @@ Ubuntu passed 2/2, including real audio listen in **3.037 s**. Genuine `aplay` p
 
 The guest was restored and released. Hosted CI on this exact audio head finished with six scheduled passes and five conditional skips. IP camera remains separate, with its five shared Python functions retained; neither this partial reduction nor the device-top reduction changes the standalone Python ledger. No production Go or new code-coverage credit is added.
 
+## Published paired network-camera observer — December 4
+
+[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `ce77cd092842ddd672bddd8d6472fd576bf40e83`. [IPCameraFixture](https://github.com/wendylabsinc/WendyOS/blob/ce77cd092842ddd672bddd8d6472fd576bf40e83/swift/WendyE2ETests/Tests/WendyE2ETests/IPCameraFixture.swift) and [IPCameraViewer](https://github.com/wendylabsinc/WendyOS/blob/ce77cd092842ddd672bddd8d6472fd576bf40e83/swift/WendyE2ETests/Tests/WendyE2ETests/IPCameraViewer.swift) replace `Support/ip_camera.py` (171 lines) and its last shared `Support/alsa_capture.py` (99), now both deleted. This adds two whole-file retirements / 270 lines; the earlier 162-line ALSA reduction remains a separate historical measure.
+
+Ubuntu at `33fd7ee06298f0d37726f38bb8974fa1d94cd4b6` passed 3/3, zero skips, including actual authenticated ONVIF/RTSP stable-ID viewing in **5.634 s**. The published successor only deletes the two drivers; all Swift, package, runner and peer bytes match the tested predecessor. The original pixel oracle, Swift matcher and independent FFmpeg/OpenH264 decoders agreed on **32 byte-identical frames**, phases 0,1,2,3,0,1,2. Empty/frozen/invalid-phase streams and cancellation remain controls. macOS on the published head passed **105/105**, 1,319 declarations discovered.
+
+The original Linux import failure remains recorded. The inner suite passed; the first outer restoration inspection failed, then the owner completed restoration and released the fixture. The independent camera peer, publisher, external decoders and pixel oracle remain; ROS bag and DHCP observers remain open, and [WDY-4456 — Stopping a ROS bag recording with Ctrl-C reports EOF despite a valid finalized bag](https://linear.app/wendylabsinc/issue/WDY-4456/stopping-a-ros-bag-recording-with-ctrl-c-reports-eof-despite-a-valid) stays a separate defect. Hosted CI is pending; no Go production or new coverage claim is added.
+
 ## Published native failed-build recovery probe — December 4
 
 [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) published `652295073c197a39a49f10da474c6be635b42355`. [SourceBuildFixture+BuildRecovery](https://github.com/wendylabsinc/WendyOS/blob/652295073c197a39a49f10da474c6be635b42355/swift/WendyE2ETests/Tests/WendyE2ETests/SourceBuildFixture+BuildRecovery.swift) retires its inline Python process/image/manifest host probe. Linux passed 3/3, including a real failed Dockerfile followed by repair in **34.094 s**, plus exact-byte/digest/ownership negatives; macOS passed two controls. The in-image `validate_release.py` remains an application build input and separate shared driver helpers retain callers. No standalone file retirement is added. Hosted app CI is pending; this is separate from the earlier partial-service recovery slice.
 
 ## Published native stagefile context setup — December 4
 
-[WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) published `d938b729e15d1e1022ed91ce881c0fa9af38fcdc`. [StagefileBuildFixture.prepare](https://github.com/wendylabsinc/WendyOS/blob/d938b729e15d1e1022ed91ce881c0fa9af38fcdc/swift/WendyE2ETests/Tests/WendyE2ETests/StagefileBuildFixture.swift) retires the inline Python construction of three service contexts. Ubuntu passed 2/2, including selected-worker/API then the full group in **9.887 s**; real entrypoint, locked recipe/base and non-root packaged source were checked. Resource cleanup still uses `E2ESourceBuildResources.py`. No standalone Python file retirement or new coverage measurement is added; hosted app CI is pending.
+[WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) published `d938b729e15d1e1022ed91ce881c0fa9af38fcdc`. [StagefileBuildFixture.prepare](https://github.com/wendylabsinc/WendyOS/blob/d938b729e15d1e1022ed91ce881c0fa9af38fcdc/swift/WendyE2ETests/Tests/WendyE2ETests/StagefileBuildFixture.swift) retires the inline Python construction of three service contexts. Ubuntu passed 2/2, including selected-worker/API then the full group in **9.887 s**; real entrypoint, locked recipe/base and non-root packaged source were checked. Resource cleanup still uses `E2ESourceBuildResources.py`. No standalone Python file retirement or new coverage measurement is added. Hosted CI on this exact stagefile head finished with six passes and five conditional skips.
 
 ## Device/Cloud files remaining at the published refresh
 
@@ -416,18 +424,61 @@ The following whole-file line counts and immutable blobs are from `c0a20aba0862f
 
 The Agent lifecycle guard slice is qualified above. Reuse shared session/observation APIs only where their semantics match; the containerd task-exit witness does not own the Dev enrollment store. Real Cloud enrollment still needs an authorized disposable issued identity, integration of native store custody into the signed journey, exact binding/roster checks and signed retirement with uncertain-state retention. The original signed Python journey remains in use. The remaining process/RPC/task/signal and service-recovery observers retain their distinct callers and parity requirements. This inventory grants no live-operation authority.
 
+## Additional host Python outside the additions ledger — source audit
+
+The following five paths already exist at main snapshot `38bf070c4034d427575f513a1c179e103fb954dc` and are absent from a draft-additions inventory. Counts below are whole-file lines and source control counts; this audit adds no executions or retirements.
+
+| Retained file | Lines / controls | Caller and replacement requirement |
+|---|---|---|
+| [prepare_lan_auth.py](https://github.com/wendylabsinc/WendyOS/blob/38bf070c4034d427575f513a1c179e103fb954dc/.github/ci-tests/http-app-loop/prepare_lan_auth.py) | 94 | `HTTPAppFixture.scenario()` before real LAN CLI contact. Use only the isolated POSIX scenario home and eligible held certificate; preserve signed validity, timeout/renewal margin, renewable-material exclusion even when expiry rejects the prepared copy, and refusal of conflicting socket/config overrides. |
+| [test_prepare_lan_auth.py](https://github.com/wendylabsinc/WendyOS/blob/38bf070c4034d427575f513a1c179e103fb954dc/.github/ci-tests/http-app-loop/test_prepare_lan_auth.py) | 121 / 8 cases | Retain disposable-input preparation/refusal controls with the host driver. |
+| [test_lan_no_cloud.py](https://github.com/wendylabsinc/WendyOS/blob/38bf070c4034d427575f513a1c179e103fb954dc/.github/ci-tests/http-app-loop/test_lan_no_cloud.py) | 150 / 2 cases | Independently observe zero Cloud contacts when the real CLI cannot reach its LAN target. |
+| [run_host_check.py](https://github.com/wendylabsinc/WendyOS/blob/38bf070c4034d427575f513a1c179e103fb954dc/.github/ci-tests/host-sensor-loopback/run_host_check.py) | 43 | Separate release gate called by [go/scripts/test-ci.sh](https://github.com/wendylabsinc/WendyOS/blob/38bf070c4034d427575f513a1c179e103fb954dc/go/scripts/test-ci.sh) and [Go tests workflow](https://github.com/wendylabsinc/WendyOS/blob/38bf070c4034d427575f513a1c179e103fb954dc/.github/workflows/go-tests.yml); device shell deadline 60 s, exit zero plus final verdict for the selected board scope. |
+| [check_test.py](https://github.com/wendylabsinc/WendyOS/blob/38bf070c4034d427575f513a1c179e103fb954dc/.github/ci-tests/host-sensor-loopback/check_test.py) | 257 / 20 controls | Host modules/endpoints, board selection and failure paths. A suite-only port does not replace the release gate or its CI callers. |
+
+[E2EReadOnlyAuth.py](https://github.com/wendylabsinc/WendyOS/blob/c0a20aba0862fa030157434b8d459e21705089ff/swift/Scripts/E2EReadOnlyAuth.py) has separate cache-preparation, POSIX/PowerShell-launcher and scenario callers; replacing LAN preparation does not retire it. The sensor wrapper is separate from deployed device test apps.
+
+## Published reporting, cache and launcher controls — December 4
+
+[WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) published `63f42d36a1dcef43087f1959f06ccf016387a2c1`. Two Python control files retired: `swift/Scripts/E2EDeviceCache_test.py` (250 lines, ten cache controls) and `swift/Scripts/E2ETest_test.py` (50 lines, two launcher controls), now in normal Swift Testing. [Device cache controls](https://github.com/wendylabsinc/WendyOS/blob/63f42d36a1dcef43087f1959f06ccf016387a2c1/swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/DeviceCachePreflightTests.swift) exercise isolated cold/warm publication, deadlines, cleanup and races. The earlier [schema-control port — 3a7b771b5](https://github.com/wendylabsinc/WendyOS/commit/3a7b771b5aa9318a59a29feeb4670a72b1a25584) separately retired `swift/Scripts/E2ECoverageSchemas_test.py`. All three donor paths are absent at this head; these main-branch controls are outside the original additions-ledger scope below.
+
+[The 124-line stock cache preparer](https://github.com/wendylabsinc/WendyOS/blob/63f42d36a1dcef43087f1959f06ccf016387a2c1/swift/Scripts/E2EDeviceCache.py) and local/SSH callers remain active. Native `_device-cache` qualifies dedicated fixtures only: private CLI HOME, ordinary CLI verification, discovery-only snapshot and refusal of personal/renewable credential profiles. Real CLI plus owned loopback refusal passed on macOS for both backends, alongside both native launcher controls; this proves no authenticated bound-target preflight. Cutover still needs an authorized authenticated target and a supported separate CLI host, including helper/toolchain placement on that host.
+
+[Swift E2E CLI Tests — run 47414909134, job 145327943331](https://github.com/wendylabsinc/WendyOS/actions/runs/47414909134/job/145327943331) passed on hosted Ubuntu: 94 discovered, optional real-CLI case skipped. The initial Linux JSON-bridging failure and sorted-key correction remain separate. The first full macOS run passed 94 tests with real-CLI opt-in; a repeat recorded one independent watchdog exit 1 versus expected 124, then the isolated repeat passed. Both outcomes are retained. Normal parent intake awaits the separate Linux watchdog repair; no full cache-runtime migration or product/coverage credit is claimed.
+
+## Legacy deploy completion versus app verdict — December 4
+
+At main `fdee4a08d014adca1c24dd9a65ab299bfd71433b`, the opt-in [Swift python-hello scenario](https://github.com/wendylabsinc/WendyOS/blob/fdee4a08d014adca1c24dd9a65ab299bfd71433b/swift/WendyE2ETests/Tests/WendyE2ETests/LegacyIntegrationTests.swift#L73) calls [assertWendyRunSucceeds](https://github.com/wendylabsinc/WendyOS/blob/fdee4a08d014adca1c24dd9a65ab299bfd71433b/swift/WendyE2ETests/Tests/WendyE2ETests/LegacyIntegrationTests.swift#L408), which checks CLI exit success. The release [run_container_test / app-verdict check](https://github.com/wendylabsinc/WendyOS/blob/fdee4a08d014adca1c24dd9a65ab299bfd71433b/go/scripts/test-ci.sh#L161) additionally reads the app's recorded exit or printed verdict and rejects an absent app. Legacy deploy-only checks therefore do not establish equivalent app-verdict evidence.
+
+An independent controlled replay ran the actual opt-in Swift test and release shell against four CLI/app outcomes, eight results total:
+
+| Controlled outcome | Swift test | Release shell |
+|---|---|---|
+| Healthy app, CLI exit 0 | Pass | Pass |
+| App exit 23, CLI exit 0 | Pass | Fail |
+| App never appears, CLI exit 0 | Pass | Fail |
+| CLI error | Fail | Fail |
+
+This reproduces the known November harness-parity gap on main. It is controlled harness evidence, not a product defect, real-board result or new code-coverage measurement. Retain the independent app-verdict requirement when migrating these scenarios.
+
+## CI bootstrap and automation — separate remaining scope
+
+At documentation base `fdee4a08d014adca1c24dd9a65ab299bfd71433b`, [the Unix host-setup failure reporter](https://github.com/wendylabsinc/WendyOS/blob/fdee4a08d014adca1c24dd9a65ab299bfd71433b/.github/actions/swift-e2e-run/action.yml#L317) uses embedded Python **before Swift is available**. A real-action-shell synthetic check without Swift on PATH preserved the failure log and `attempt.json` exit 23 for setup failure; setup success created no failure attempt. This is bootstrap evidence, not product E2E behavior or coverage.
+
+[swift_e2e_gate_test.py](https://github.com/wendylabsinc/WendyOS/blob/fdee4a08d014adca1c24dd9a65ab299bfd71433b/.github/scripts/swift_e2e_gate_test.py) has 13 workflow-level controls and a caller in [repository automation regressions](https://github.com/wendylabsinc/WendyOS/blob/fdee4a08d014adca1c24dd9a65ab299bfd71433b/.github/scripts/run-automation-regressions.py). Keep this automation layer and the pre-Swift failure record separate from suite scenarios; a replacement must still function when Swift setup fails. No source/workflow change or retirement is credited by this audit.
+
 ## Current cross-lane standalone Python ledger — December 4
 
-Each original path is counted once across the published slices. Inline launches and the separate Local Chat shell dispatcher are excluded. The new retained cleanup-control module offsets one retired E2E path in the net count. Historical added-line tables and the earlier 22-file migration target are different measures.
+This scoped ledger covers the dated three-lane port inventories and their recorded successor retirements. The five pre-existing-main paths and reporting/cache/launcher control donors above have a separate scope. Each original path here is counted once across the published slices. Inline launches and the separate Local Chat shell dispatcher are excluded. The new retained cleanup-control module offsets one retired E2E path in the net count. Historical added-line tables and the earlier 22-file migration target are different measures.
 
 | Lane | Published source | Original Python paths retired | New retained Python paths | Net fewer Python files |
 |---|---|---:|---:|---:|
-| E2E | [integrated media `d9e1cfe5f`](https://github.com/wendylabsinc/WendyOS/commit/d9e1cfe5f83e362e514d5af906e309818153445c) | 30 | 1 | 29 |
-| Auth Modes | [Auth head `81e335b96`](https://github.com/wendylabsinc/WendyOS/commit/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f) | 4 | 0 | 4 |
-| Apps & Deployments | [artifact proof head `e9006ab29`](https://github.com/wendylabsinc/WendyOS/commit/e9006ab290f263cb5cba71f0701549d039086581) | 3 | 0 | 3 |
-| Total | These dated snapshots | 37 | 1 | 36 |
+| E2E | [integrated media `ce77cd092`](https://github.com/wendylabsinc/WendyOS/commit/ce77cd092842ddd672bddd8d6472fd576bf40e83) | 32 | 1 | 31 |
+| Auth Modes | [Auth head `2a68d5343`](https://github.com/wendylabsinc/WendyOS/commit/2a68d5343b405bafc17861e4b9172a0b6637e3a9) | 4 | 0 | 4 |
+| Apps & Deployments | [selection head `11fc06ed6`](https://github.com/wendylabsinc/WendyOS/commit/11fc06ed6618f0259e39d9225108207fce49aa20) | 3 | 0 | 3 |
+| Total | These dated snapshots | 39 | 1 | 38 |
 
-Auth also retired one whole Go harness file and nine Go cases (211 lines) in four later pushes; six follow-ups removed another 68 net Go lines without whole-file retirement. The later journal slice retires two inline Python launches only (five to three). Those changes are separate from this standalone Python ledger and detailed in the [Auth inventory](HANDOVER-AUTH-INVENTORY.md).
+Auth also retired one whole Go harness file and nine Go cases (211 lines) in four later pushes; six follow-ups removed another 68 net Go lines without whole-file retirement. The journal slice retires two inline Python launches (five to three); A09 later retires one further 99-line Go harness file and its wrapper. Those changes are separate from this standalone Python ledger and detailed in the [Auth inventory](HANDOVER-AUTH-INVENTORY.md).
 
 The Apps retirements are `.github/ci-tests/apps-deployments-small/build.py`, `large-layout.py` and `observe-publish.py`; its seven embedded-program removals and retired standalone invocation earn no additional file count. See the [Apps inventory](HANDOVER-APPS-INVENTORY.md) for qualification and remaining fixtures.
 
