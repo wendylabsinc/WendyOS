@@ -95,12 +95,11 @@ struct `'wendy device telemetry-stream'` {
         try await scenario.run(authenticated: false) { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { selected in
                 try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { peer in
-                    let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("telemetry_stream.py").path
-                    let recording = try #require(cli.recorder?.testDirectoryPath)
-                    try await cli.sh("""
-                        python3 -I \(quote(driver)) \(selected.app) \(selected.port) \(peer.app) \(peer.port) \(quote(recording))
-                        """)
-                    try TelemetryStreamSignals.verifyRecording(URL(fileURLWithPath: recording))
+                    #if os(Linux)
+                        try await TelemetryServingApps.observe(cli, selected: selected, peer: peer)
+                    #else
+                        throw CocoaError(.featureUnsupported)
+                    #endif
                 }
             }
         }

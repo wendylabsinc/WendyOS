@@ -15,10 +15,9 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compose_pair import read_service
 from inspect_top import require
 from owned_process import owned_process
-from runtime_dashboard import App, request, task_pids
+from runtime_dashboard import App
 
 CLI = ["wendy", "--device", "127.0.0.1:50051", "--json", "device"]
 COUNTER = "app.digest.requests"
@@ -103,19 +102,6 @@ def wait_for(process, predicate, label):
     raise TimeoutError(label)
 
 
-def task_identity(app):
-    pid = task_pids()[app.name + "_web"]
-    proc = Path("/proc") / str(pid)
-    env = (proc / "environ").read_bytes().split(b"\0")
-    expected = {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:" + os.environ["WENDY_E2E_TELEMETRY_GRPC_PORT"],
-                "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc", "OTEL_SERVICE_NAME": app.name + "_web",
-                "OTEL_RESOURCE_ATTRIBUTES": "wendy.app.name=" + app.name}
-    for key, value in expected.items():
-        require([v for v in env if v.startswith(key.encode()+b"=")] == [f"{key}={value}".encode()],
-                f"incorrect injected {key}")
-    return [pid, int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])]
-
-
 def digest_request(app, previous):
     nonce = str(uuid.uuid4())
     conn = http.client.HTTPConnection("127.0.0.1", app.port, timeout=12)
@@ -138,16 +124,7 @@ def digest_request(app, previous):
 
 
 def main(selected, peer, recording):
-    apps = []
-    initial_http = []
-    for name, port in (selected, peer):
-        data = read_service(name, int(port))
-        app = App(name, port, data["instance"])
-        initial_http.append(app.validate(data))
-        apps.append(app)
-    require(apps[0].name != apps[1].name and apps[0].instance != apps[1].instance
-            and apps[0].port != apps[1].port, "shared app identity")
-    before = [task_identity(a) for a in apps]
+    apps = [App(name, port, instance) for name, port, instance in (selected, peer)]
     history = [[], []]
     observers = []
     transcripts = [recording/(label+".jsonl") for label in ("selected", "peer")]
@@ -187,26 +164,17 @@ def main(selected, peer, recording):
             print("Cancelled observer", proc.pid, "exit", code, flush=True)
             require(code == 0, f"observer cancellation exit {code}")
             require(not transcripts[i].with_suffix(".stderr").read_bytes(), "observer diagnostic")
-    after = []
-    final_http = []
-    for i, proc in enumerate(observers):
+    for proc in observers:
         try:
             os.killpg(proc.pid, 0)
         except ProcessLookupError:
             pass
         else:
             raise ValueError("observer group survived cancellation")
-        after.append(task_identity(apps[i]))
-        final_http.append(request(apps[i]))
-        require(after[i] == before[i] and final_http[i]["instance"] == apps[i].instance
-                and final_http[i]["requests"] > initial_http[i]["requests"], "serving app changed")
-    result = dict(apps=[a.name for a in apps], initialTasks=before, finalTasks=after,
-                  initialHTTP=initial_http, finalHTTP=final_http, responses=history,
-                  observers=[dict(pid=p.pid,exit=p.returncode) for p in observers])
-    (recording/"telemetry-receipt.json").write_text(json.dumps(result, indent=2))
-    print("Final telemetry receipt", json.dumps(result))
+    print(json.dumps(dict(responses=history, observers=[dict(pid=p.pid, exit=p.returncode) for p in observers])))
+
 
 
 if __name__ == "__main__":
-    selected, port, peer, other, directory = sys.argv[1:]
-    main((selected, port), (peer, other), Path(directory))
+    selected, port, instance, peer, other, peer_instance, directory = sys.argv[1:]
+    main((selected, port, instance), (peer, other, peer_instance), Path(directory))
