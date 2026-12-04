@@ -1,6 +1,14 @@
 import Foundation
 import WendyE2ETesting
 
+#if os(Linux)
+    import Glibc
+    import CoreFoundation
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
+#endif
+
 struct ROS2ServiceProcesses {
     struct Lifetime: Equatable, Codable {
         let pid: Int
