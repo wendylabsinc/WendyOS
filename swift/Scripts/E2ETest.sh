@@ -1070,109 +1070,8 @@ run_swift_test_with_timeout() {
   local timeout_path="$2"
   shift 2
 
-  python3 - "$timeout_seconds" "$timeout_path" "$@" <<'PY'
-import atexit
-import tempfile
-import json
-import os
-import signal
-import subprocess
-import sys
-import time
-
-
-def utc_now():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-def github_annotation_escape(value):
-    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-
-
-timeout_seconds = int(sys.argv[1])
-timeout_path = sys.argv[2]
-command = sys.argv[3:]
-started_at = time.time()
-# SwiftPM can launch the test worker in a new process group. Its owned
-# supervisors take shared locks before spawning. Unlink closes admission;
-# the exclusive lock below proves their registered commands have drained.
-lease = None
-env = os.environ.copy()
-if os.name == "posix" and timeout_seconds > 0:
-    import fcntl
-    lease_dir = os.path.dirname(os.path.abspath(timeout_path))
-    os.makedirs(lease_dir, exist_ok=True)
-    lease = tempfile.NamedTemporaryFile(prefix=".owned-process-", dir=lease_dir, delete=False)
-    def remove_lease():
-        if os.path.exists(lease.name):
-            os.unlink(lease.name)
-    atexit.register(remove_lease)
-    env["WENDY_E2E_PROCESS_LEASE"] = lease.name
-process = subprocess.Popen(command, start_new_session=True, env=env)
-try:
-    exit_status = process.wait(timeout=None if timeout_seconds == 0 else timeout_seconds)
-except subprocess.TimeoutExpired:
-    if lease is not None:
-        remove_lease()
-        drain_deadline = time.monotonic() + 5
-        while True:
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                print("==> Owned command supervisors released their suite leases", flush=True)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= drain_deadline:
-                    print("==> ERROR: owned supervisor drain was not verified", flush=True)
-                    break
-                time.sleep(0.01)
-    elapsed = time.time() - started_at
-    message = (
-        f"Swift E2E test process exceeded {timeout_seconds} seconds and was "
-        "terminated before the GitHub Actions job timeout."
-    )
-    print(f"::error::{github_annotation_escape(message)}", flush=True)
-    print(f"==> {message}", flush=True)
-    try:
-        # start_new_session=True calls setsid(), so the child PID is also its process group ID.
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    killed_with = "SIGTERM"
-    try:
-        process.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        print("==> Swift E2E test process did not exit after SIGTERM; sending SIGKILL", flush=True)
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        killed_with = "SIGKILL"
-        try:
-            process.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            print("==> WARNING: Swift E2E test process did not exit after SIGKILL", flush=True)
-
-    os.makedirs(os.path.dirname(timeout_path), exist_ok=True)
-    with open(timeout_path, "w", encoding="utf-8") as handle:
-        json.dump(
-            {
-                "kind": "wendy-e2e-timeout",
-                "phase": "swift test",
-                "timeoutSeconds": timeout_seconds,
-                "elapsedSeconds": round(elapsed, 3),
-                "terminatedAt": utc_now(),
-                "signal": killed_with,
-                "exitStatus": 124,
-                "message": message,
-            },
-            handle,
-            indent=2,
-            sort_keys=True,
-        )
-        handle.write("\n")
-    exit_status = 124
-sys.exit(exit_status)
-PY
+  "$SUITE_TOOL" _suite --timeout-seconds "$timeout_seconds" \
+    --timeout-path "$timeout_path" -- "$@"
 }
 
 write_attempt_info() {
@@ -1320,11 +1219,15 @@ if [[ -z "$CLI_ADDRESS" ]]; then
 fi
 prepare_managed_agent_auth_fixture
 
+# The watchdog must exist before it can supervise the SwiftPM test/build process.
+# Coverage already uses this same tool; ordinary runs need the bootstrap too.
+echo "==> Building Swift E2E tools"
+swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()
   [[ "$MANAGED_AGENT" != "true" ]] || coverage_prepare_args+=(--managed-agent)
-  swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
-  COVERAGE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
+  COVERAGE_TOOL="$SUITE_TOOL"
   "$COVERAGE_TOOL" _capture --phase prepare --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${coverage_prepare_args[@]+"${coverage_prepare_args[@]}"}
   # Setup, version checks and readiness polling are outside test intervals.
   export GOCOVERDIR="$RUN_DIR/coverage/bootstrap"
@@ -1392,8 +1295,8 @@ echo "    Managed agent: $MANAGED_AGENT"
 set +e
 (
   cd "$PACKAGE_DIR"
-  # Export is intentional: run_swift_test_with_timeout launches python3, which
-  # inherits this environment before spawning swift test.
+  # Export is intentional: the native watchdog inherits the suite environment
+  # before starting SwiftPM in its own session.
   export "${SWIFT_TEST_ENV[@]}"
   if [[ "$COVERAGE" == "true" ]]; then
     capture_start_args=()
