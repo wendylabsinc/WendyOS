@@ -82,27 +82,20 @@ struct `'wendy device telemetry-stream'` {
     @Test(.enabled(if: managedHTTPAppTestsEnabled
         && ProcessInfo.processInfo.environment["WENDY_E2E_TELEMETRY_SDK_ARCHIVE"] != nil))
     func `streams telemetry as JSONL`() async throws {
-        let verify = try HTTPAppFixture.managedAgentVerification()
-        let run = try #require(WendyE2EEnvironment.runDirectory)
-        let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        let quote = HTTPAppFixture.quote
-        let image = HTTPAppFixture.supportDirectory.appendingPathComponent("telemetry_image.py").path
-        let setup = "python3 -I \(quote(image)) \(UUID().uuidString.lowercased())"
-        let scenario = CLIAndAgentScenario(before: { cli, agent in
-            try await verify(cli, agent)
-            try await cli.sh("\(setup) prepare \(quote(run)) \(quote(bin))")
-        }, after: { cli, _ in try await cli.sh("\(setup) clean") })
+        #if os(Linux)
+        let image = TelemetrySDKImage()
+        let scenario = CLIAndAgentScenario(before: { cli, _ in try await image.prepare(cli) },
+                                          after: { cli, _ in try await image.clean(cli) })
         try await scenario.run(authenticated: false) { cli, _ in
             try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { selected in
                 try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { peer in
-                    #if os(Linux)
-                        try await TelemetryServingApps.observe(cli, selected: selected, peer: peer)
-                    #else
-                        throw CocoaError(.featureUnsupported)
-                    #endif
+                    try await TelemetryServingApps.observe(cli, selected: selected, peer: peer)
                 }
             }
         }
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
     }
 
     /**
