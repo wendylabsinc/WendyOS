@@ -28,6 +28,21 @@ enum AppsFixtureFiles {
             return try body(Directory(fd: fd))
         }
 
+        /// Explicit local fixture input/output directory, never native account data.
+        static func withDirectory<Result>(
+            _ cli: WendyE2ESession,
+            path: String,
+            _ body: (Directory) throws -> Result
+        ) throws -> Result {
+            guard cli.machine.isLocal, path.hasPrefix("/"), !path.utf8.contains(0) else {
+                throw Failure.unsupportedSession
+            }
+            let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw Failure.unsafePath }
+            defer { _ = close(fd) }
+            return try body(Directory(fd: fd))
+        }
+
         static func withCacheRoot<Result>(
             _ cli: WendyE2ESession,
             _ body: (Directory) throws -> Result
@@ -116,6 +131,15 @@ enum AppsFixtureFiles {
 
             func write(_ data: Data, to path: String) throws {
                 guard data.count <= 1_048_576 else { throw Failure.tooLarge }
+                try writeFile(to: path, limit: 1_048_576) { try $0.write(contentsOf: data) }
+            }
+
+            /// Stream into a sibling temporary; a failed producer leaves the destination intact.
+            func writeFile(
+                to path: String,
+                limit: Int64,
+                _ produce: (FileHandle) throws -> Void
+            ) throws {
                 try validateDestination(path)
                 try parent(of: path) { directory, name in
                     let temporary = ".apps-fixture-" + UUID().uuidString
@@ -130,10 +154,12 @@ enum AppsFixtureFiles {
                         _ = close(file)
                         _ = unlinkat(directory, temporary, 0)
                     }
-                    let handle = FileHandle(fileDescriptor: file, closeOnDealloc: false)
-                    try handle.write(contentsOf: data)
-                    // Rename within the opened parent; neither source nor destination
-                    // can redirect this operation outside the session directory.
+                    try produce(FileHandle(fileDescriptor: file, closeOnDealloc: false))
+                    var info = stat()
+                    guard fstat(file, &info) == 0 else { throw Failure.io }
+                    guard limit >= 0, info.st_size >= 0, info.st_size <= limit else {
+                        throw Failure.tooLarge
+                    }
                     guard renameat(directory, temporary, directory, name) == 0 else {
                         throw Failure.io
                     }
@@ -175,6 +201,12 @@ enum AppsFixtureFiles {
             throw Failure.unsupportedSession
         }
 
+        static func withDirectory<Result>(
+            _ cli: WendyE2ESession,
+            path: String,
+            _ body: (Directory) throws -> Result
+        ) throws -> Result { throw Failure.unsupportedSession }
+
         static func withCacheRoot<Result>(
             _ cli: WendyE2ESession,
             _ body: (Directory) throws -> Result
@@ -190,6 +222,14 @@ enum AppsFixtureFiles {
             }
 
             func read(_ path: String, limit: Int = 1_048_576) throws -> Data {
+                throw Failure.unsupportedSession
+            }
+
+            func writeFile(
+                to path: String,
+                limit: Int64,
+                _ produce: (FileHandle) throws -> Void
+            ) throws {
                 throw Failure.unsupportedSession
             }
 

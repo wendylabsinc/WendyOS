@@ -47,17 +47,25 @@ layout from verified A. This preserves the real HTTP filesystem and baked
 version while adding incompressible file data; it does not deploy anything.
 
 ```sh
-python3 .github/ci-tests/apps-deployments-small/large-layout.py \
-  --base-layout /absolute/verified/A \
-  --output /absolute/new/large-layout --padding-mib 48
+WENDY_E2E_APPS_PREPARE_LARGE_BASE=/absolute/verified/A \
+WENDY_E2E_APPS_PREPARE_LARGE_OUTPUT=/absolute/new/large-layout \
+  bash swift/Scripts/E2ETest.sh --no-managed-agent --no-parallel \
+    --filter AppsLargeLayoutPreparation
 export WENDY_E2E_APPS_LAYOUT_LARGE=/absolute/new/large-layout
 ```
 
-The output must not exist. The script verifies base descriptors and builds in
-an owned staging directory, exposing the new layout only after completion.
-The scratch base must contain no whiteouts. Its files, modes and final contents
-are preserved when the base layers are combined with padding into one layer.
-Descriptor sizes/digests, rootfs diff IDs and history are updated together.
+Run this offline preparation on macOS with its system `bsdtar` and `gzip`.
+The output must not exist or be inside the base. Swift verifies descriptors,
+streams random padding and stages a single-layer layout before atomic
+no-replace publication. Archive entries are copied in layer order without
+extracting the source; original bytes, modes and metadata are retained, and
+later entries preserve the final overlay contents. Whiteouts are refused.
+Descriptor hashes/sizes, rootfs diff ID and history are updated together.
+Padding defaults to 48 MiB; `WENDY_E2E_APPS_PREPARE_LARGE_PADDING_MIB` accepts
+32–256. The result prints the output path, descriptors and padding digest.
+No Cloud, Docker or device is contacted. `AppsLargeLayoutFixtureTests` uses
+`WENDY_E2E_APPS_OCI_LAYOUT` pointing to the verified small A layout for its
+independent offline controls.
 
 The normal Swift declaration uses `observe-publish.py` to run the real CLI and
 record **only its PID's** nettop TCP counters. The observer changes no transport,

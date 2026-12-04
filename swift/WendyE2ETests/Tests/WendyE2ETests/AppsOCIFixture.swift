@@ -46,45 +46,66 @@ enum AppsOCIFixture {
     static func cachedARM64Image(_ cli: WendyE2ESession, app: String) throws -> Image {
         #if canImport(Crypto)
             return try AppsFixtureFiles.withCacheRoot(cli) { files in
-                let root = "ocilayout/\(app)-linux_arm64"
-                let index = try decode(Index.self, files.read(root + "/index.json"))
-                guard index.schemaVersion == 2 else { throw Failure.invalidLayout }
-                var matches: [String: Image] = [:]
-                var remainingNodes = 256
-                func visit(_ descriptor: Descriptor, depth: Int) throws {
-                    guard depth <= 16, remainingNodes > 0 else { throw Failure.invalidLayout }
-                    remainingNodes -= 1
-                    let data = try blob(files, root: root, descriptor: descriptor, capture: true)
-                    let node = try decode(Node.self, data)
-                    guard node.schemaVersion == 2 else { throw Failure.invalidLayout }
-                    if let children = node.manifests {
-                        for child in children { try visit(child, depth: depth + 1) }
-                    } else if let config = node.config, let layers = node.layers {
-                        let configuration = try decode(
-                            Configuration.self,
-                            blob(files, root: root, descriptor: config, capture: true)
-                        )
-                        guard configuration.architecture == "arm64", configuration.os == "linux"
-                        else { return }
-                        for layer in layers {
-                            _ = try blob(files, root: root, descriptor: layer, capture: false)
-                        }
-                        matches[descriptor.digest] = Image(
-                            digest: descriptor.digest,
-                            configDigest: config.digest,
-                            layers: layers.map { Layer(digest: $0.digest, size: $0.size) }
-                        )
-                    } else {
-                        throw Failure.invalidLayout
-                    }
-                }
-                for descriptor in index.manifests { try visit(descriptor, depth: 0) }
-                guard !matches.isEmpty else { throw Failure.noARM64Image }
-                guard matches.count == 1, let image = matches.values.first else {
-                    throw Failure.ambiguousARM64Image
-                }
-                return image
+                try arm64Image(files, root: "ocilayout/\(app)-linux_arm64")
             }
+        #else
+            throw AppsFixtureFiles.Failure.unsupportedSession
+        #endif
+    }
+
+    static func arm64Image(_ files: AppsFixtureFiles.Directory, root: String = ".") throws -> Image
+    {
+        #if canImport(Crypto)
+            let index = try decode(Index.self, files.read(root + "/index.json"))
+            guard index.schemaVersion == 2 else { throw Failure.invalidLayout }
+            var matches: [String: Image] = [:]
+            var remainingNodes = 256
+            func visit(_ descriptor: Descriptor, depth: Int) throws {
+                guard depth <= 16, remainingNodes > 0 else { throw Failure.invalidLayout }
+                remainingNodes -= 1
+                let data = try blob(files, root: root, descriptor: descriptor, capture: true)
+                let node = try decode(Node.self, data)
+                guard node.schemaVersion == 2 else { throw Failure.invalidLayout }
+                if let children = node.manifests {
+                    for child in children { try visit(child, depth: depth + 1) }
+                } else if let config = node.config, let layers = node.layers {
+                    let configuration = try decode(
+                        Configuration.self,
+                        blob(files, root: root, descriptor: config, capture: true)
+                    )
+                    guard configuration.architecture == "arm64", configuration.os == "linux"
+                    else { return }
+                    for layer in layers {
+                        _ = try blob(files, root: root, descriptor: layer, capture: false)
+                    }
+                    matches[descriptor.digest] = Image(
+                        digest: descriptor.digest,
+                        configDigest: config.digest,
+                        layers: layers.map { Layer(digest: $0.digest, size: $0.size) }
+                    )
+                } else {
+                    throw Failure.invalidLayout
+                }
+            }
+            for descriptor in index.manifests { try visit(descriptor, depth: 0) }
+            guard !matches.isEmpty else { throw Failure.noARM64Image }
+            guard matches.count == 1, let image = matches.values.first else {
+                throw Failure.ambiguousARM64Image
+            }
+            return image
+        #else
+            throw AppsFixtureFiles.Failure.unsupportedSession
+        #endif
+    }
+
+    static func digest(_ files: AppsFixtureFiles.Directory, path: String) throws -> Layer {
+        #if canImport(Crypto)
+            var hasher = SHA256()
+            let size = try files.chunks(path, limit: 1_073_741_824) { hasher.update(data: $0) }
+            return Layer(
+                digest: "sha256:" + hasher.finalize().map { String(format: "%02x", $0) }.joined(),
+                size: size
+            )
         #else
             throw AppsFixtureFiles.Failure.unsupportedSession
         #endif

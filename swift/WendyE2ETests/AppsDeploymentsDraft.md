@@ -68,10 +68,11 @@ bash swift/Scripts/E2ETest.sh --output-dir Build/apps-command-controls \
 ## Swift port inventory
 
 Swift paths below are under `Tests/WendyE2ETests/`. Device workloads and
-package-level Go timing tests remain in their original languages. Twenty local
-macOS controls passed (6 OCI, 5 project, 8 deadline, 1 coverage lifecycle),
+package-level Go timing tests remain in their original languages. Twenty-three
+local macOS checks passed (2 large-layout controls, 1 real preparation, 6 OCI,
+5 project, 8 deadline, 1 coverage lifecycle),
 including real CLI init, compiled A/B samples, independently hashed ARM64/AMD64
-OCI bytes and an exported image. Cloud/device bodies compiled but were not run
+OCI bytes, an exported image and real padded single-layer output. Cloud/device bodies compiled but were not run
 for this port. Other platforms remain unverified. Swift Crypto is attached only to the Apps
 test target. `AppsOCIFixtureTests` runs without Docker; optionally set
 `WENDY_E2E_APPS_OCI_LAYOUT` to a real exported layout for its additional control.
@@ -82,7 +83,7 @@ test target. `AppsOCIFixtureTests` runs without Docker; optionally set
 | `WendyAppPromoteTests.swift`, inline config/bake-A/edit-B | Ported to `AppsProjectFixture.swift`; actual sample binaries report A/B while the retained A binary stays A |
 | `WendyAppPromoteTests.swift`, inline cached OCI rehash | Ported to `AppsOCIFixture.swift` / `AppsFixtureFiles.swift`; chunked Crypto SHA-256, exact descriptor sizes, nested/platform selection and corruption/FIFO controls passed; no Docker inspection |
 | `.github/ci-tests/apps-deployments-small/build.py` | Remaining: extend `AppsBuilderFixture.swift` with owned OCI build/export and actual sample HTTP checks; reuse shared Docker inspection |
-| `.github/ci-tests/apps-deployments-small/large-layout.py` | Remaining: `AppsOCIFixture.swift` layout/layer padding and descriptor updates; validate real compressed content |
+| `.github/ci-tests/apps-deployments-small/large-layout.py` | Retired; `AppsLargeLayoutFixture.swift` / `AppsLargeLayoutPreparation.swift` prepare padded single-layer images through the normal harness; real filesystem/overlay, incompressible bytes, independent hashes/sizes and refusal controls passed on macOS |
 | `.github/ci-tests/apps-deployments-small/observe-publish.py` | Remaining: Swift transfer observer using owned processes; real macOS nettop samples and publisher exit required |
 | `go/cmd/e2e-apps-fixture/main.go` | Remaining: Swift public Cloud/registry reads, pagination and cleanup with normal native auth |
 | `go/cmd/e2e-apps-fixture/auxiliary.go` | Remaining: Swift disposable-asset fixture with exact ownership and absence checks |
@@ -192,17 +193,21 @@ Build a new layout from the verified small A image without changing A or any
 old large-image regression evidence:
 
 ```sh
-python3 .github/ci-tests/apps-deployments-small/large-layout.py \
-  --base-layout /absolute/verified/A \
-  --output /absolute/new/large-layout --padding-mib 48
+WENDY_E2E_APPS_PREPARE_LARGE_BASE=/absolute/verified/A \
+WENDY_E2E_APPS_PREPARE_LARGE_OUTPUT=/absolute/new/large-layout \
+  bash swift/Scripts/E2ETest.sh --no-managed-agent --no-parallel \
+    --filter AppsLargeLayoutPreparation
 export WENDY_E2E_APPS_LAYOUT_LARGE=/absolute/new/large-layout
 ```
 
-The builder preserves the actual ARM64 HTTP executable and baked version,
+Offline preparation requires macOS system `bsdtar`/`gzip`; it defaults to
+48 MiB padding (`WENDY_E2E_APPS_PREPARE_LARGE_PADDING_MIB`, 32–256). The new
+output must be outside the base and absent. The builder preserves the actual ARM64 HTTP executable and baked version,
 combines the scratch filesystem and incompressible padding into **one** OCI
 layer, and updates all content hashes, sizes and config diff IDs. A staged
 layout is renamed into the new output only after successful construction.
 The ordinary CLI encrypts and publishes it; no product behavior is modified.
+Preparation itself contacts no Cloud, Docker or device.
 
 The in-tree `observe-publish.py` runs that normal CLI unchanged and observes
 only its owned PID's TCP byte counters with macOS `nettop`. It never intercepts
