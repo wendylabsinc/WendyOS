@@ -164,13 +164,21 @@ These are local fixture checks, not additional operator declarations or coverage
 The remaining Go adapter uses `wendycloud.v2`. The checked-in
 [Swift Cloud clients](../WendyAgentCore/Sources/WendyCloudGRPC/Proto/cloud)
 use `wendycloud.v1` with integer organization IDs, so matching RPC names do
-not establish compatibility with UUID-based v2 requests. The separate E2E
+not establish compatibility with UUID-based v2 requests. This finding is limited
+to WendyAgentCore, not all available Swift generation. A replacement must match
+the exact [shared-contract pin](../../Proto/shared-grpc-api-contracts.sh), including
+`SignedRequest` mutations, streamed offset pages and token-paged bindings,
+history, device rows and artifacts. Removed-history visibility, revision/config,
+lifecycle and site fields must survive decoding. The separate E2E
 package does not currently link that client target; registry, IAM and Site
 clients were not found in the inspected generated Swift target. Each remaining
 capability still needs an equivalent supported CLI surface or v2 client
 integration, normal credential references, pagination and the existing
-verification/signing/cleanup behavior. Per-capability CLI/client integration
-remains to be validated.
+verification/signing/cleanup behavior. Generated stubs do not supply a tested
+saved-account selector, TLS/DPoP transport or operator signer; a backend package
+is not a fixture dependency. The existing Go CLI/fixture path supplies these
+today. Per-capability native integration remains to be validated; this source
+audit adds no runtime pass or retirement.
 
 ## Known product issues and genuine fixtures
 
