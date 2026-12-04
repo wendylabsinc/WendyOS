@@ -1,0 +1,106 @@
+import ArgumentParser
+
+#if os(Linux)
+    import Glibc
+#endif
+
+struct ManagedAgentCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "managed-agent",
+        abstract: "Verify the isolated Linux runtime before starting the managed Agent.",
+        subcommands: [Preflight.self]
+    )
+
+    struct Preflight: ParsableCommand {
+        mutating func run() throws {
+            #if os(Linux)
+                try ManagedAgentRuntime.preflight()
+            #else
+                throw ValidationError("Managed Agent preflight requires Linux")
+            #endif
+        }
+    }
+}
+
+#if os(Linux)
+    enum ManagedAgentRuntime {
+        static func preflight() throws {
+            let mountNamespace = "/proc/self/ns/mnt"
+            guard try !sameFile(mountNamespace, "/proc/1/ns/mnt") else {
+                throw ValidationError("Managed Agent requires a private mount namespace")
+            }
+            for path in ["/run", "/var", "/etc"] {
+                guard try !sameFile(path, "/proc/1/root" + path) else {
+                    throw ValidationError("Managed Agent has shared " + path)
+                }
+            }
+
+            let peer = try containerdPeer()
+            guard try sameFile(mountNamespace, "/proc/\(peer)/ns/mnt") else {
+                throw ValidationError("containerd belongs to a different mount namespace")
+            }
+
+            let fd = try streamSocket(AF_INET)
+            defer { _ = close(fd) }
+            var loopback = sockaddr_in()
+            loopback.sin_family = sa_family_t(AF_INET)
+            loopback.sin_port = UInt16(50051).bigEndian
+            loopback.sin_addr.s_addr = in_addr_t(INADDR_LOOPBACK).bigEndian
+            let result = withUnsafePointer(to: &loopback) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard result == 0 else { throw systemError("bind 127.0.0.1:50051") }
+        }
+
+        private static func sameFile(_ first: String, _ second: String) throws -> Bool {
+            func identity(_ path: String) throws -> stat {
+                var value = stat()
+                guard fstatat(AT_FDCWD, path, &value, 0) == 0 else { throw systemError("stat " + path) }
+                return value
+            }
+            let a = try identity(first)
+            let b = try identity(second)
+            return a.st_dev == b.st_dev && a.st_ino == b.st_ino
+        }
+
+        private static func streamSocket(_ family: Int32) throws -> Int32 {
+            let fd = socket(family, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
+            guard fd >= 0 else { throw systemError("socket") }
+            return fd
+        }
+
+        private static func containerdPeer() throws -> Int32 {
+            let fd = try streamSocket(AF_UNIX)
+            defer { _ = close(fd) }
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutableBytes(of: &address.sun_path) {
+                $0.copyBytes(from: "/run/containerd/containerd.sock".utf8)
+            }
+            let connected = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard connected == 0 else { throw systemError("connect private containerd socket") }
+            // Linux struct ucred consists of a signed PID and two 32-bit user/group IDs.
+            var credentials = [Int32](repeating: 0, count: 3)
+            let expected = socklen_t(credentials.count * MemoryLayout<Int32>.size)
+            var length = expected
+            let result = credentials.withUnsafeMutableBytes {
+                getsockopt(fd, SOL_SOCKET, SO_PEERCRED, $0.baseAddress, &length)
+            }
+            guard result == 0 else { throw systemError("get containerd peer credentials") }
+            guard length == expected && credentials[0] > 0 else {
+                throw ValidationError("Missing containerd peer PID")
+            }
+            return credentials[0]
+        }
+
+        private static func systemError(_ operation: String) -> ValidationError {
+            ValidationError("Managed Agent \(operation): " + String(cString: strerror(errno)))
+        }
+    }
+#endif

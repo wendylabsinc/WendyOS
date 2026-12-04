@@ -450,6 +450,13 @@ if [[ "$SCENARIO_AGENT" == true ]]; then
   fi
 fi
 
+build_suite_tool() {
+  echo "==> Building Swift E2E tools"
+  swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+  SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
+}
+SUITE_TOOL=""
+
 if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
         -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
@@ -457,7 +464,8 @@ if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
     echo "ERROR: managed container apps require a local Linux --managed-agent at 127.0.0.1:50051, serial per-test isolation, and no supplied credentials, socket override or LAN/Cloud opt-ins." >&2
     exit 64
   fi
-  python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/verify_managed_agent.py" --preflight
+  build_suite_tool
+  "$SUITE_TOOL" managed-agent preflight
 fi
 
 if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
@@ -1308,9 +1316,7 @@ fi
 
 # The watchdog must exist before it can supervise the SwiftPM test/build process.
 # Coverage already uses this same tool; ordinary runs need the bootstrap too.
-echo "==> Building Swift E2E tools"
-swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
-SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
+if [[ -z "$SUITE_TOOL" ]]; then build_suite_tool; fi
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()
   [[ "$MANAGED_AGENT" != "true" && "$GUEST_AGENTS" != true ]] || coverage_prepare_args+=(--managed-agent)
