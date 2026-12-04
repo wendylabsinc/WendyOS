@@ -3,13 +3,16 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -26,23 +29,36 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		}
 		cfg, err := config.Load()
 		if err != nil {
-			return err
+			return netConnectDiagnostic{err, "Wendy couldn’t read your settings. Run 'wendy net connect --json' to see which file needs attention."}
 		}
 		auth, err := config.ResolveAuth(cfg, "", nil)
 		if err != nil {
-			return err
+			if errors.Is(err, config.ErrMultipleSessions) {
+				return netConnectDiagnostic{err, "Choose which account to use with 'wendy auth use', then run 'wendy net connect' again."}
+			}
+			return netConnectDiagnostic{err, "Sign in to your organization with 'wendy auth login', then run 'wendy net connect' again."}
 		}
 		if len(auth.Certificates) == 0 {
-			return fmt.Errorf("the selected sign-in profile has no certificate for joining Wendy Net; run 'wendy auth login' for your organization")
+			return withNextSteps(errors.New("Wendy Net couldn’t verify your sign-in on this computer."), "Run 'wendy auth login' to sign in to your organization again.")
 		}
 		if !jsonOutput {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Starting local Wendy Net carriers (waiting up to %s)…\n", wait)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Checking how this computer can connect to Wendy Net (waiting up to %s)…\n", wait)
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), wait)
 		defer cancel()
 		client, err := sessionbroker.EnableOperatorAutomatic(ctx, auth.Certificates[0])
 		if err != nil {
-			return err
+			if _, steps := sessionbroker.OperatorRecovery(err); len(steps) > 0 {
+				return err
+			}
+			switch {
+			case errors.Is(err, context.Canceled):
+				return netConnectDiagnostic{err, "Connecting to Wendy Net was canceled."}
+			case errors.Is(err, os.ErrPermission):
+				return netConnectDiagnostic{err, "Wendy Net couldn’t access its settings. Check that your account can read and write your Wendy settings folder."}
+			default:
+				return netConnectDiagnostic{err, "Wendy Net couldn’t start on this computer. Try again. If it still fails, run 'wendy net connect --json' for details."}
+			}
 		}
 		defer client.Close()
 		if jsonOutput {
@@ -58,6 +74,15 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&timeout, "timeout", operatormesh.JoinSetupTimeout, "Maximum time to wait for all local carrier startup attempts (10s in an interactive terminal, 1m otherwise)")
 	return cmd
 }
+
+// Keep the underlying cause for exit status and --json diagnostics.
+type netConnectDiagnostic struct {
+	error
+	message string
+}
+
+func (e netConnectDiagnostic) Unwrap() error      { return e.error }
+func (e netConnectDiagnostic) CLIMessage() string { return tui.ErrorMessage(e.message) }
 
 func newDeviceOperatorMeshDisconnectCmd() *cobra.Command {
 	return &cobra.Command{Use: "disconnect", Short: "Disconnect this computer from Wendy Net", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return sessionbroker.DisconnectOperator(cmd.Context()) }}

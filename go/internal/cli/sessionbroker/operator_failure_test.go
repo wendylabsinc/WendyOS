@@ -56,7 +56,7 @@ func TestOperatorFailureRecordPrivateBoundedAndGenerationScoped(t *testing.T) {
 	}
 	err = operatorStartupError(spec, context.DeadlineExceeded)
 	var startup *operatorStartupFailure
-	if !errors.As(err, &startup) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "issuer chain") || strings.Contains(err.Error(), secret) {
+	if !errors.As(err, &startup) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "who issued") || strings.Contains(err.Error(), secret) {
 		t.Fatalf("concrete safe carrier cause was lost: %v", err)
 	}
 	if retry, steps := OperatorRecovery(err); retry || len(steps) == 0 {
@@ -171,7 +171,7 @@ func TestOperatorFailureChildStartupCauseSurvivesDetachedBoundary(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Millisecond)
 	defer cancel()
 	_, err = connectOrStartOperator(ctx, spec, &credential)
-	if !strings.Contains(err.Error(), "issuer chain") || !strings.Contains(err.Error(), "ble") || strings.Contains(err.Error(), "sensitive original error") {
+	if !strings.Contains(err.Error(), "who issued") || !strings.Contains(err.Error(), "Bluetooth") || strings.Contains(err.Error(), "sensitive original error") {
 		t.Fatalf("detached cause is still hidden: %v", err)
 	}
 	dir, dirErr := brokerDir()

@@ -137,9 +137,9 @@ func (f operatorFailure) message() string {
 	case "no_local_carrier":
 		return ErrCarrierStartupTimeout.Error()
 	case "issuer_chain":
-		return "the router certificate issuer chain could not be verified"
+		return "Wendy couldn’t verify who issued the router’s certificate"
 	case "device_pin":
-		return "the peer does not match the saved device identity"
+		return "the device’s identity has changed since you last connected"
 	case "certificate":
 		return "the router certificate is not valid for this connection"
 	case "timeout":
@@ -163,11 +163,14 @@ func (e *operatorStartupFailure) Error() string {
 	if e.failure.Kind == "no_local_carrier" {
 		return e.failure.message()
 	}
-	phase := "connection"
-	if e.failure.Transport != "" {
-		phase = e.failure.Transport
+	connection := "connect"
+	switch e.failure.Transport {
+	case carriers.BLE:
+		connection = "connect over Bluetooth"
+	case carriers.TCP, carriers.QUIC:
+		connection = "connect over the network"
 	}
-	return fmt.Sprintf("could not join Wendy Net. Last %s attempt: %s", phase, e.failure.message())
+	return fmt.Sprintf("Wendy Net couldn’t %s because %s.", connection, e.failure.message())
 }
 func (e *operatorStartupFailure) Unwrap() error { return e.cause }
 

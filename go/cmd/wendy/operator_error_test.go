@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -39,5 +41,27 @@ func TestOperatorRecoveryJSONIsRetryableWithNextSteps(t *testing.T) {
 		if env.Error.Retryable {
 			t.Fatalf("authentication failure became retryable: %+v", env.Error)
 		}
+	}
+}
+
+func TestNetConnectStartupErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err                       error
+		code, explanation, action string
+	}{
+		{sessionbroker.ErrNoReadyCarrier, "no_ready_carrier", "start a network connection", "turn on Bluetooth"},
+		{sessionbroker.ErrCarrierStartupTimeout, "readiness_timeout", "ran out of time", "wendy net connect --timeout 1m"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			text := renderError(tc.err)
+			if !strings.Contains(text, tc.explanation) || !strings.Contains(text, tc.action) || strings.Contains(text, tc.code) {
+				t.Fatalf("unexpected terminal message: %q", text)
+			}
+			class := errorClass(tc.err)
+			body := newErrorEnvelope(tc.err, class, outcomeForClass(class), nil).Error
+			if body.Code != tc.code || body.Exit != exitNotReady || !body.Retryable || !strings.Contains(strings.Join(body.NextSteps, " "), tc.action) {
+				t.Fatalf("unexpected JSON error: %+v", body)
+			}
+		})
 	}
 }

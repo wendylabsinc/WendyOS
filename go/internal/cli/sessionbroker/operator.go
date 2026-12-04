@@ -68,13 +68,17 @@ func ParseMeshSelector(text string) (meshid.Device, bool, error) {
 func operatorPrincipal(cert config.CertificateInfo) (meshoperator.Operator, error) {
 	chain, err := certs.ParseCertsFromPEM([]byte(cert.PemCertificate))
 	if err != nil || len(chain) == 0 {
-		return meshoperator.Operator{}, errors.New("the selected sign-in profile has no usable Wendy Net certificate; run 'wendy auth login' for your organization")
+		return meshoperator.Operator{}, errOperatorProfile
 	}
 	id, known, err := certs.IdentityFromCert(chain[0])
 	if err != nil || !known {
-		return meshoperator.Operator{}, errors.New("the selected certificate cannot identify your Wendy account for mesh access; check the sign-in profile")
+		return meshoperator.Operator{}, errOperatorProfile
 	}
-	return meshoperator.ParsePrincipal(id.Principal)
+	operator, err := meshoperator.ParsePrincipal(id.Principal)
+	if err != nil {
+		return meshoperator.Operator{}, errOperatorProfile
+	}
+	return operator, nil
 }
 func operatorExpected(device meshid.Device) certs.WendyIdentity {
 	return certs.WendyIdentity{EntityType: certs.EntityAsset, EntityID: device.UUID().String(), TenantUUID: device.Tenant().String(), Principal: device.Principal()}
