@@ -294,7 +294,7 @@ The first build failed Linux imports before the public workflows ran. The second
 
 Both Go files remain: the [genuine device producer](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/producer/main.go) and [independent WDR verifier](https://github.com/wendylabsinc/WendyOS/blob/482e701374fd112fde6f584f19ae3e450231bc78/.github/ci-tests/application-recording/verify/main.go). Retain their separate workload and WDR/protobuf/CRC32C/receipt-oracle roles. Source-builder and managed-runtime verifier dependencies also remain. ROS/camera host observers still need their own native fixtures and real qualification.
 
-The recording slice adds one original Python path to the ledger: 28 original E2E paths retired and one retained cleanup-control file introduced, net 27 fewer E2E Python files. Auth's four remain separate, for a combined net reduction of 31; Apps' inline replacements retire no standalone files. No parent-layer retirements are credited again to the recording slice.
+The recording slice adds one original Python path to the ledger: 28 original E2E paths retired and one retained cleanup-control file introduced, net 27 fewer E2E Python files. Auth's four were separate, for a combined E2E/Auth net reduction of 31 at that checkpoint. The later Apps padded-layout retirement is counted in the current cross-lane ledger below. No parent-layer retirements are credited again to the recording slice.
 
 The full dated per-file map above remains the inventory. Current media host status and retained oracles are:
 
@@ -333,6 +333,19 @@ The following whole-file line counts and immutable blobs are from `cbdbb4a0c597e
 | [swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py](https://github.com/wendylabsinc/WendyOS/blob/cbdbb4a0c597e2c6983a3de400d7ffe18b5c7698/swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py) | 773 | Native issued-identity enrollment and two-Agent lifecycle with one private store; exact tenant/operator binding, roster checks and signed retirement, retaining state when retirement is uncertain. |
 
 The Agent lifecycle guard slice is qualified above. Reuse shared session/observation APIs only where their semantics match; the containerd task-exit witness does not own the Dev enrollment store. Real Cloud enrollment still needs an authorized disposable issued identity, one retained private store across Agent lifetimes, exact binding/roster checks and signed retirement with uncertain-state retention. The remaining process/RPC/task/signal and service-recovery observers retain their distinct callers and parity requirements. This inventory grants no live-operation authority.
+
+## Current cross-lane standalone Python ledger — December 4
+
+Each original path is counted once across the published slices. Inline launches and the separate Local Chat shell dispatcher are excluded. The new retained cleanup-control module offsets one retired E2E path in the net count. Historical added-line tables and the earlier 22-file migration target are different measures.
+
+| Lane | Published source | Original Python paths retired | New retained Python paths | Net fewer Python files |
+|---|---|---:|---:|---:|
+| E2E | [media top `482e701374`](https://github.com/wendylabsinc/WendyOS/commit/482e701374fd112fde6f584f19ae3e450231bc78) | 28 | 1 | 27 |
+| Auth Modes | [A09 head `437d4877e`](https://github.com/wendylabsinc/WendyOS/commit/437d4877e25bdb47c4060ef3db4c9b53ead31707) | 4 | 0 | 4 |
+| Apps & Deployments | [padded-layout head `179084e10`](https://github.com/wendylabsinc/WendyOS/commit/179084e1025b429e1bc50f5aea7a474f2f0043ea) | 1 | 0 | 1 |
+| Total | These dated snapshots | 33 | 1 | 32 |
+
+The Apps retirement is `.github/ci-tests/apps-deployments-small/large-layout.py`; its five earlier inline launch removals earn no additional file count. See the [Apps inventory](HANDOVER-APPS-INVENTORY.md) for qualification and remaining fixtures.
 
 ## Coverage scope
 
