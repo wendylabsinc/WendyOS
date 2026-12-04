@@ -183,13 +183,13 @@ Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC). Preserve this dated 
 
 ## Published continuation — December 4
 
-The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted integrated source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The refreshed heads below include the hosted-Linux import fix and the later Docker and Compose slices. Each is a separate immutable snapshot: the media top includes the device refresh, while the newer Docker and Compose changes are on the app draft and are not yet propagated through this recorded top. Live PRs carry subsequent slices.
+The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted integrated source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The refreshed heads below include the hosted-Linux import fix and the later Docker, Compose and finite-start slices. Each is a separate immutable snapshot: the media top includes the device refresh, while the newer Docker, Compose and finite-start changes are on the app draft and are not yet propagated through this recorded top. Live PRs carry subsequent slices.
 
 | PR | Verified published head |
 |---|---|
 | [WendyOS #3227 — test(e2e): add owned POSIX process and PTY support](https://github.com/wendylabsinc/WendyOS/pull/3227) | `36c775bc8e616120469e73e658cf1efa45ace8d7` |
 | [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) | `fc1e1f2d234edd2fdd5a1e8014bb3d06fbc8dccf` |
-| [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `18af114fafef6bbeff94bc5b127e6c775daa743b` |
+| [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `be78bd9715f5740be80097bd049673d50ed1cba3` |
 | [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `40a0d81db1f883311ce05f8acc128e372c0ed3f5` |
 | [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e` |
 
@@ -226,7 +226,7 @@ The same app draft then published `e9e016daeb026031a44e4c9708b927f8887e245e`. It
 
 Five Swift controls and the real private-Docker replacement passed on Ubuntu; the actual scenario took 2.836 seconds. It verified two invocations, exact streams, clean exit, stopped bytes, ordered locked-base layers, replacement identities and an independent HTTP peer. An earlier packet setup exited 1 before the suite and remains a setup failure, not a scenario result. Image inventory and listeners were restored after qualification. These are functional results, with no additional Go coverage claim.
 
-At the Docker checkpoint, the E2E retirement union was 22 Python paths: the original 16, four terminal files and these two Docker files. Auth's four remain separate (26 across those lanes); Apps' inline watchdog replacement removed no standalone Python file. Shared observation modules, device workloads and product code to retain are excluded from retirement credit. The Compose successor is recorded below. Finite attached containerd start and the device/Cloud lifecycle handoff remain dependencies, not completed ports.
+At the Docker checkpoint, the E2E retirement union was 22 Python paths: the original 16, four terminal files and these two Docker files. Auth's four remain separate (26 across those lanes); Apps' inline watchdog replacement removed no standalone Python file. Shared observation modules, device workloads and product code to retain are excluded from retirement credit. The Compose and finite attached-start successors are recorded below. The device/Cloud lifecycle handoff still needs its separate fixture qualification.
 
 ### Compose redeployment
 
@@ -238,9 +238,22 @@ At the Docker checkpoint, the E2E retirement union was 22 Python paths: the orig
 | [.github/ci-tests/http-app-loop/compose_build_args.py](https://github.com/wendylabsinc/WendyOS/blob/18af114fafef6bbeff94bc5b127e6c775daa743b/.github/ci-tests/http-app-loop/compose_build_args.py) | Retained as 37 lines of containerd/HTTP observations used by `service_build_recovery` and Agent lifecycle observers; this file is not retired. |
 | [.github/ci-tests/http-app-loop/test_compose_resource_cleanup.py](https://github.com/wendylabsinc/WendyOS/blob/18af114fafef6bbeff94bc5b127e6c775daa743b/.github/ci-tests/http-app-loop/test_compose_resource_cleanup.py) | New 34-line home for the remaining Python resource-cleanup control. Retain with the resource observer until its equivalent replacement is qualified. |
 
-Across these three paths, Git reports 287 removed and 35 added Python lines (net −252), including comments and blanks. One original path retired and one retained-control path was added, so this slice has zero net Python file reduction. The E2E union now has 23 original paths retired and one replacement control file added: net 22 fewer Python files. Auth's four standalone retirements are unchanged; the combined net reduction remains 26. Do not count the moved Python cleanup control as Swift port credit.
+Across these three paths, Git reports 287 removed and 35 added Python lines (net −252), including comments and blanks. One original path retired and one retained-control path was added, so this slice has zero net Python file reduction. At the Compose checkpoint, the E2E union had 23 original paths retired and one replacement control file added: net 22 fewer Python files. Auth's four standalone retirements are unchanged; the combined net reduction remains 26. Do not count the moved Python cleanup control as Swift port credit.
 
-The corrected Ubuntu selection passed 4/4 with zero skips, including the actual two-service redeployment in 25.160 seconds and exact peer/resource checks. Independent recheck cleared the prior findings and verified real parser acceptance, changed service image/process/HTTP identities and an unchanged peer, followed by owned cleanup. The initial `7fe8bf443aa04ad6902d3ec5e94c7ee21c8ee8bc` red result remains preserved; it is not replaced by the successful rerun. No new Go coverage measurement is claimed. Finite attached containerd start is next; the retained service-recovery and Agent lifecycle observations still need their own native fixtures and equivalent qualification.
+The corrected Ubuntu selection passed 4/4 with zero skips, including the actual two-service redeployment in 25.160 seconds and exact peer/resource checks. Independent recheck cleared the prior findings and verified real parser acceptance, changed service image/process/HTTP identities and an unchanged peer, followed by owned cleanup. The initial `7fe8bf443aa04ad6902d3ec5e94c7ee21c8ee8bc` red result remains preserved; it is not replaced by the successful rerun. No new Go coverage measurement is claimed. The finite attached-start successor follows below; the retained service-recovery and Agent lifecycle observations still need their own native fixtures and equivalent qualification.
+
+### Finite attached containerd start
+
+[WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) published `be78bd9715f5740be80097bd049673d50ed1cba3`. The finite attached-start path now uses [FiniteAppStart](https://github.com/wendylabsinc/WendyOS/blob/be78bd9715f5740be80097bd049673d50ed1cba3/swift/WendyE2ETests/Tests/WendyE2ETests/FiniteAppStart.swift) and [FiniteAppStartControlTests](https://github.com/wendylabsinc/WendyOS/blob/be78bd9715f5740be80097bd049673d50ed1cba3/swift/WendyE2ETests/Tests/WendyE2ETests/FiniteAppStartControlTests.swift).
+
+| Retired Python path | Lines removed |
+|---|---:|
+| `.github/ci-tests/http-app-loop/finite_start.py` | 89 |
+| `.github/ci-tests/http-app-loop/test_finite_start.py` | 86 |
+
+Both files are absent at the published head: 175 Python lines retired, with zero new Go files. Seven tests passed on disposable Ubuntu; one unrelated same-name Cloud selector remained disabled. The actual attached-start case took 9.409 seconds: CLI exit 0 remained distinct from the crashed app's exit 23, verified from the exact init-task PID and inventory; both markers were observed on stderr and the peer was preserved. An extra Compose parser control runs the worktree's real Wendy CLI. Original red attempt 0001 and wrapper-only attempt 0002 remain preserved and are not live-success evidence; actual qualification and cleanup belong to attempt 0003. This adds no Go coverage or Cloud execution claim.
+
+The current E2E file union has 25 original Python paths retired and one new retained cleanup-control file, a net reduction of 24. With Auth's four retirements, the combined net reduction is 28; Apps' inline replacements retire no standalone files. The [optional watch driver](https://github.com/wendylabsinc/WendyOS/blob/be78bd9715f5740be80097bd049673d50ed1cba3/.github/ci-tests/http-app-loop/watch_compose.py) and [watch controls](https://github.com/wendylabsinc/WendyOS/blob/be78bd9715f5740be80097bd049673d50ed1cba3/.github/ci-tests/http-app-loop/test_watch_compose.py) remain Python. Their future replacement must preserve source-edit/redeploy observations, cancellation windows, peer preservation and owned-child shutdown; no watch-port qualification is claimed here. Device/Cloud lifecycle observers retain their distinct ownership, identity and retirement requirements.
 
 ### Media and Local Chat refresh
 
