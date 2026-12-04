@@ -29,6 +29,8 @@ func EnableOperatorAutomatic(ctx context.Context, certificate config.Certificate
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		err = ErrCarrierStartupTimeout
+	case errors.Is(ctx.Err(), context.Canceled) && attempt.spec.Operator != nil:
+		err = context.Canceled
 	case err != nil:
 		return nil, err
 	case len(conn.OperatorCarriers) == 0:

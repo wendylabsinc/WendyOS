@@ -171,3 +171,20 @@ func TestOperatorJoinTimeoutBeforeSocketIsActionable(t *testing.T) {
 		t.Fatalf("missing recovery after foreground timeout: %v", steps)
 	}
 }
+
+func TestCanceledExplicitConnectWithdrawsSavedIntent(t *testing.T) {
+	certificate, _, _, _, _ := operatorIntentFixture(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	launchOperatorBroker = func(Spec) error {
+		cancel()
+		return context.Canceled
+	}
+	_, err := EnableOperatorAutomatic(ctx, certificate, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("connect returned %v", err)
+	}
+	if _, err := PrepareOperatorAutomatic(context.Background(), certificate); !errors.Is(err, errOperatorDisconnected) {
+		t.Fatalf("passive discovery after cancel returned %v", err)
+	}
+}
