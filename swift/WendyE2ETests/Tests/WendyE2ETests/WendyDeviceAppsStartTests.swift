@@ -176,63 +176,16 @@ struct `'wendy device apps start'` {
                     mode: .prebuiltCompose,
                     allowKeylessInventoryWarning: true
                 ) { app in
-                    let script = HTTPAppFixture.supportDirectory.appendingPathComponent(
-                        "finite_start.py"
-                    ).path
-                    try await cli.sh(
-                        "python3 -I \(HTTPAppFixture.quote(script)) \(app.app) \(app.command)"
-                    ) { result in
-                        try result.requireSuccess()
-                        let observation = try JSONDecoder().decode(
-                            StartObservation.self,
-                            from: Data(result.stdout.utf8)
-                        )
-                        try observation.check(app)
-                    }
+                    #if os(Linux) || os(macOS)
+                        try await FiniteAppStart.run(cli, app: app)
+                    #else
+                        throw AppTerminalError("Requires the managed Linux containerd fixture")
+                    #endif
                 }
                 let after = try await peer.response(cli, retryStartup: false)
                 #expect(after.instance == before.instance)
                 #expect(after.requests > before.requests)
             }
-        }
-    }
-
-    private struct StartObservation: Decodable {
-        struct Result: Decodable {
-            let app, action, status, terminationReason: String
-            let exitCode: Int
-            let detached: Bool?
-        }
-        struct App: Decodable {
-            let name, runningState, terminationReason: String
-            let exitCode: Int
-        }
-        let cliExit, taskExit, pid: Int
-        let stdout, stderr: String
-        let inventory: App
-
-        func check(_ fixture: HTTPAppFixture) throws {
-            let app = fixture.app
-            try #require(cliExit == 0)
-            try #require(taskExit == 23 && pid > 1)
-            let result = try JSONDecoder().decode(Result.self, from: Data(stdout.utf8))
-            #expect(result.app == app && result.action == "start" && result.status == "stopped")
-            #expect(
-                result.detached != true && result.exitCode == taskExit
-                    && result.terminationReason == "crashed"
-            )
-            #expect(inventory.name == app && inventory.runningState == "STOPPED")
-            #expect(
-                inventory.exitCode == taskExit
-                    && inventory.terminationReason == result.terminationReason
-            )
-
-            var lines = stderr.components(separatedBy: "\n")
-            for marker in ["stdout " + app, "stderr " + app] {
-                let index = try #require(lines.firstIndex(of: marker))
-                lines.remove(at: index)
-            }
-            #expect(fixture.inventoryDiagnosticIsAllowed(lines.joined(separator: "\n")))
         }
     }
 

@@ -158,14 +158,8 @@ struct `'wendy run'` {
                 try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
                     let port = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
                     try await resources.claim(cli, app: app, project: .composeArguments(port))
-                    let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("compose_build_args.py").path
-                    let args = [driver, app.app, String(app.port), String(port), peer.app, String(peer.port),
-                                HTTPAppFixture.prebuiltImage].map(HTTPAppFixture.quote).joined(separator: " ")
-                    try await cli.sh("""
-                        env DOCKER_HOST=unix:///run/docker.sock WENDY_BUILDX_BUILDER=\(app.app) \
-                        XDG_CACHE_HOME="$HOME/cache-\(app.app)" python3 -IB \(args) \
-                        \(app.command) run --builder docker --detach --no-restart --skip-cloud-registration
-                        """)
+                    let project = try await resources.createComposeDirectory(cli, app: app.app)
+                    try await ComposeBuildArguments.run(cli, app: app, peer: peer, secondPort: port, directory: project)
                 }
                 try await resources.clean(cli)
                 let remaining = try await peer.response(cli, retryStartup: false)
