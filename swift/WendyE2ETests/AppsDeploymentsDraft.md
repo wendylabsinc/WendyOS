@@ -77,7 +77,7 @@ real compiled A/B binaries, independent system-hash receipt equality and
 regular-marker preservation/refusal. The full builder run also included
 real CLI init, compiled A/B samples, independently hashed ARM64/AMD64
 OCI bytes, an exported image and real padded single-layer output. Cloud/device bodies compiled but were not run
-for this port. Other platforms remain unverified. Swift Crypto is attached only to the Apps
+for this port. Unlisted platform/runtime paths remain unverified. Swift Crypto is attached only to the Apps
 test target. `AppsOCIFixtureTests` runs without Docker; optionally set
 `WENDY_E2E_APPS_OCI_LAYOUT` to a real exported layout for its additional control.
 For `AppsPublishNetworkFixtureTests`, only the real loopback-upload control
@@ -123,6 +123,14 @@ without an account, engine or port. Its final affected cohort passed 23 checks;
 `AppsFleetLeaseFileTests` separately validates eight metadata cases in one
 control, with the actual Go restore left intact. Workspace tests stop before
 Cloud creation/publication; lease tests do not establish fleet restoration.
+
+The portable session-file, project, lease, CLI/Git workspace and native deadline
+cohort passed 21 controls on Ubuntu 24.04 ARM64, including the real local HTTP
+sample, permission failures, receipt decoding, FIFO deadlines and private
+recording. The deadline control holds its unrelated process in a separate native
+scope. Its eight controls also passed on macOS. No fixture skips occurred;
+macOS-only observers/preparation, Docker, Cloud and device cases were not selected.
+These are local fixture checks, not additional operator declarations or coverage.
 
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |

@@ -100,20 +100,34 @@ struct AppsDeploymentCommandTests {
     @Test
     func `removes timed out descendants without killing an unrelated process`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            // This process is created outside the timed command's process group.
-            // Its finite lifetime is a fallback if a regression prevents cleanup.
-            try await cli.sh("sleep 30 </dev/null >/dev/null 2>&1 & echo $! > unrelated.pid")
-            let cleanup =
-                "if test -f unrelated.pid; then kill \"$(cat unrelated.pid)\" 2>/dev/null || true; fi"
-            do {
-                try await cli.sh("kill -0 \"$(cat unrelated.pid)\"")
+            // Hold a separate native process scope open throughout the timed
+            // command. Shell background-list precedence must not decide its cwd.
+            let unrelatedPID = try await cli.withProcess(
+                executable: "/bin/sleep",
+                arguments: ["30"],
+                timeoutSeconds: 30,
+                transcriptLimit: 1024
+            ) { unrelated in
+                try await unrelated.closeStdin()
+                let pid = await unrelated.pid
+                let before = try await cli.run(
+                    executable: "/bin/kill",
+                    arguments: ["-0", String(pid)],
+                    timeoutSeconds: 5
+                )
+                try before.requireSuccess()
                 let result = try await AppsDeploymentFixture.command(
                     cli,
                     #"/bin/sh -c 'sleep 30 & echo $! > grandchild.pid; wait' & echo $! > child.pid; wait"#,
                     timeoutSeconds: 1
                 )
                 try #require(result.status.exitCode == 124 && result.timedOut)
-                try await cli.sh("kill -0 \"$(cat unrelated.pid)\"")
+                let after = try await cli.run(
+                    executable: "/bin/kill",
+                    arguments: ["-0", String(pid)],
+                    timeoutSeconds: 5
+                )
+                try after.requireSuccess()
                 for file in ["child.pid", "grandchild.pid"] {
                     let gone = try await cli.sh(
                         """
@@ -129,11 +143,14 @@ struct AppsDeploymentCommandTests {
                     ) { $0 }
                     #expect(gone.status.isSuccess, "The timed command's descendant must be gone")
                 }
-            } catch {
-                try await cli.sh(cleanup)
-                throw error
+                return pid
             }
-            try await cli.sh(cleanup)
+            let stopped = try await cli.run(
+                executable: "/bin/kill",
+                arguments: ["-0", String(unrelatedPID)],
+                timeoutSeconds: 5
+            )
+            #expect(stopped.status.exitCode != 0)
         }
     }
 
