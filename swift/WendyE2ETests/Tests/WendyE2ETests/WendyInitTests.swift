@@ -275,19 +275,35 @@ struct `'wendy init'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             let args = FirstAppFixture.manual.dropLast(2) + ["--git-init", "yes"]
             _ = try await FirstAppFixture.run(cli, Array(args))
-            let probe = try await FirstAppFixture.python(
-                cli,
-                "from pathlib import Path; print(Path('.git').is_dir())"
-            )
-            try probe.requireSuccess()
+            let hasGitDirectory: Bool
+            if cli.machine.isLocal {
+                let workspace = try await cli.sh(
+                    posix: "pwd -P",
+                    power: "(Get-Location).ProviderPath"
+                ) { result in
+                    try result.requireSuccess()
+                    return result.normalizedStdout.trimmingCharacters(in: .newlines)
+                }
+                let git = URL(fileURLWithPath: workspace).appendingPathComponent(".git")
+                do {
+                    hasGitDirectory = try git.resolvingSymlinksInPath()
+                        .resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                } catch CocoaError.fileReadNoSuchFile {
+                    hasGitDirectory = false
+                }
+            } else {
+                // SSH workspaces live on the CLI machine. Enumerate directory names there.
+                hasGitDirectory = try await cli.sh("find -L . ! -name . -prune -type d -print0") { result in
+                    try result.requireSuccess()
+                    return result.stdout.split(separator: "\0").contains("./.git")
+                }
+            }
             withKnownIssue(
                 "[WDY-1936 — CLI: 'wendy init --git-init' is ignored by the non-template scaffold](https://linear.app/wendylabsinc/issue/WDY-1936/cli-wendy-init-git-init-is-ignored-by-the-non-template-scaffold)"
             ) {
-                #expect(
-                    probe.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines) == "True"
-                )
+                #expect(hasGitDirectory)
             }
-            if probe.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines) == "True" {
+            if hasGitDirectory {
                 try await cli.sh("git rev-parse --is-inside-work-tree") { result in
                     try result.requireSuccess()
                     #expect(result.normalizedStdout == "true\n")
