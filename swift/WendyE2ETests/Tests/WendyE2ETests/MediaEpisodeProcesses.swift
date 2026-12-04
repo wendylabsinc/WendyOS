@@ -94,6 +94,30 @@
             try requireAgentListeners(pid, primaryPort: 50051, companionPort: 50052)
         }
 
+        static func managedMediaAgent() throws -> Int32 {
+            let env = ProcessInfo.processInfo.environment
+            let address = try #require(WendyE2EEnvironment.deviceAddress)
+            let match = try #require(address.wholeMatch(of: /127\.0\.0\.1:([0-9]{1,5})/))
+            let port = try #require(UInt16(match.1))
+            try mediaRequire(
+                ["WENDY_AGENT_SOCKET", "WENDY_E2E_CLI_ADDRESS", "WENDY_E2E_AGENT_ADDRESS"]
+                    .allSatisfy { (env[$0] ?? "").isEmpty },
+                "Unexpected target override"
+            )
+            let run = try #require(WendyE2EEnvironment.runDirectory)
+            let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
+            let pid = try #require(
+                Int32(try Self.text(run + "/managed-agent/pid"))
+            )
+            try mediaRequire(
+                pid > 1
+                    && Self.sameFile("/proc/\(pid)/exe", bin + "/wendy-agent"),
+                "Unexpected managed Agent"
+            )
+            try Self.requireAgentListeners(pid, primaryPort: port)
+            return pid
+        }
+
         static func requireAgentListeners(_ pid: Int32, primaryPort: UInt16, companionPort: UInt16? = nil) throws {
             let proc = "/proc/\(pid)"
             var sockets = Set<String>()

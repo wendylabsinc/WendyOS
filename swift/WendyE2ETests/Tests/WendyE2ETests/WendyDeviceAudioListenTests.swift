@@ -89,35 +89,16 @@ struct `'wendy device audio listen'` {
      */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_ALOOP_CARD"] != nil))
     func `writes raw PCM to stdout when requested`() async throws {
-        let checkIdle: CLIAndAgentScenario.Hook = { cli, agent in
-            try #require(cli.machine.isLocal && agent.machine.isLocal && cli.machine.os == .linux)
-            try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
-            try await cli.sh(
-                #"python3 -I "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/alsa_capture.py" idle"#
-            )
-        }
-        struct Capture: Decodable {
-            let input: UInt32
-            let samples: Int
-            let pcmSHA256: String
-            let periodSHA256: String
-        }
-        let capture = CLIAndAgentScenario(before: checkIdle, after: checkIdle)
-        try await capture.run(authenticated: false) { cli, _ in
-            try await cli.sh(
-                #"LC_ALL=C python3 -I "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/alsa_capture.py" capture"#
-            ) { result in
-                try result.requireSuccess()
-                let recordings = try result.stdout.split(separator: "\n").map {
-                    try JSONDecoder().decode(Capture.self, from: Data($0.utf8))
-                }
-                try #require(recordings.count == 2)
-                #expect(recordings[0].input == recordings[1].input)
-                #expect(recordings.allSatisfy { $0.samples >= 4096 })
-                #expect(recordings[0].periodSHA256 != recordings[1].periodSHA256)
-                #expect(recordings[0].pcmSHA256 != recordings[1].pcmSHA256)
+        #if os(Linux)
+            let idle: CLIAndAgentScenario.Hook = { cli, agent in
+                try await ALSACapture(cli, agent: agent).idle(seconds: 3)
             }
-        }
+            try await CLIAndAgentScenario(before: idle, after: idle).run(authenticated: false) { cli, agent in
+                try await ALSACapture(cli, agent: agent).capture(cli)
+            }
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
     }
 
     /**
