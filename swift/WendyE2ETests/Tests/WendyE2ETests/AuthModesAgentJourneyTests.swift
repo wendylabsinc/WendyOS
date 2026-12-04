@@ -288,32 +288,6 @@ struct `'Auth Modes production Agent journey'` {
         #endif
     }
 
-    /**
-     The closing computer manages four real local identities across production
-     Agent restarts. Owner-only refusals preserve the trusted list, keyless
-     changes preserve every role, and reopening restores Open without old keys.
-
-     A disposable Agent uses the runner's binary and private directories/ports.
-     Its per-process native counters are checked separately from the runner's
-     managed Agent, whose coverage reset/export PID remains unchanged. This
-     proves an isolated Linux journey, not physical installation or Cloud.
-     */
-    @Test(
-        .enabled(
-            if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"]
-                == "true"
-        )
-    )
-    func `restores Open after trusted roles and actual keyless restarts`() async throws {
-        try await runJourney(
-            arguments: [],
-            expected: "Open restoration",
-            filePath: #filePath,
-            function: #function,
-            line: #line
-        )
-    }
-
     private func runJourney(
         arguments: [String],
         fixtureEnvironment: String? = nil,

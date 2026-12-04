@@ -79,7 +79,18 @@ struct AuthModesLocalRoleTests {
                         ["device", "access", "close"],
                         diagnostic: "pass --yes"
                     )
-                    #expect(!FileManager.default.fileExists(atPath: state.path))
+                    let humanClose = try await owner.run(
+                        ["device", "access", "close"],
+                        json: false
+                    )
+                    let humanCloseExit = try #require(humanClose.result.status.exitCode)
+                    try #require(humanCloseExit != 0 && humanClose.stdoutBytes.isEmpty)
+                    let expectedCloseRefusal =
+                        "✗ Closing the device lets only trusted keys in: this computer's key becomes its owner, and every other computer needs an owner to add its key; pass --yes to go ahead\n"
+                    try #require(humanClose.stderr == expectedCloseRefusal)
+                    try #require(!FileManager.default.fileExists(atPath: state.path))
+                    try await owner.access(shape: "open")
+                    try await agent.requireRunning()
                     struct Closed: Decodable {
                         let shape: String
                         let owner: AuthModesComputer.Key
@@ -314,6 +325,17 @@ struct AuthModesLocalRoleTests {
                         ),
                     ]
                     for (operation, arguments, message) in consentCommands {
+                        // --yes is diagnostic text here, never an argv flag.
+                        let human = try await owner.run(arguments, json: false)
+                        let humanExit = try #require(human.result.status.exitCode)
+                        try #require(humanExit != 0 && human.stdoutBytes.isEmpty)
+                        try #require(human.stderr == "✗ " + message + "\n")
+                        let humanStateUnchanged = try Data(contentsOf: state) == beforeConsent
+                        try #require(humanStateUnchanged)
+                        let humanInventory = try await owner.success(["device", "keys", "list"])
+                        let humanInventoryUnchanged =
+                            humanInventory.stdoutBytes == inventoryBeforeConsent.stdoutBytes
+                        try #require(humanInventoryUnchanged)
                         let refused = try await owner.refused(arguments, diagnostic: "pass --yes")
                         let exit = try #require(refused.result.status.exitCode)
                         try #require(exit != 0)
@@ -363,10 +385,11 @@ struct AuthModesLocalRoleTests {
                         json: false,
                         stderr: enabledNotice
                     )
-                    let markerMode =
-                        try FileManager.default.attributesOfItem(atPath: marker.path)[
-                            .posixPermissions
-                        ] as? NSNumber
+                    let markerAttributes = try FileManager.default.attributesOfItem(
+                        atPath: marker.path
+                    )
+                    try #require(markerAttributes[.type] as? FileAttributeType == .typeRegular)
+                    let markerMode = markerAttributes[.posixPermissions] as? NSNumber
                     #expect(markerMode?.intValue == 0o600)
                     #expect(try await builderStatus().builder_enabled)
                     _ = try await operatorKey.refused(
@@ -375,10 +398,11 @@ struct AuthModesLocalRoleTests {
                     )
                     // Observe the enabled state and exact marker immediately after
                     // refusal, before the owner's normal disable can change it.
-                    let retainedMode =
-                        try FileManager.default.attributesOfItem(atPath: marker.path)[
-                            .posixPermissions
-                        ] as? NSNumber
+                    let retainedAttributes = try FileManager.default.attributesOfItem(
+                        atPath: marker.path
+                    )
+                    try #require(retainedAttributes[.type] as? FileAttributeType == .typeRegular)
+                    let retainedMode = retainedAttributes[.posixPermissions] as? NSNumber
                     #expect(retainedMode?.intValue == 0o600)
                     #expect(try await builderStatus().builder_enabled)
                     _ = try await owner.success(
@@ -473,6 +497,25 @@ struct AuthModesLocalRoleTests {
                     }
                     let refusalsUnchanged = try Data(contentsOf: state) == beforeRefusals
                     #expect(refusalsUnchanged)
+                    // Preserve the default journey's four-identity context for
+                    // normal unsupported public-export refusals, in both formats.
+                    for (name, pem) in AuthModesPublicKeyInputs.unsupported.sorted(by: {
+                        $0.key < $1.key
+                    }) {
+                        let input = agent.root.appendingPathComponent("four-key-" + name + ".pem")
+                        let data = Data((pem + "\n").utf8)
+                        try AuthModesDirectCLI.requirePublic(data, Data())
+                        try data.write(to: input, options: .withoutOverwriting)
+                        try await expectKeyInputRefusal(
+                            owner: owner,
+                            agent: agent,
+                            arguments: ["device", "keys", "add", input.path, "--role", "viewer"],
+                            diagnostic: "trusted keys must be ML-DSA-65",
+                            state: state,
+                            expectedState: beforeRefusals,
+                            expectedInventory: inventoryBeforeRefusals.stdoutBytes
+                        )
+                    }
                     let beforeKeylessKeys = try await owner.keys()
                     let beforeKeylessStore = try Data(contentsOf: state)
                     func expectOnlyKeylessChange(_ enabled: Bool) throws {
@@ -500,6 +543,9 @@ struct AuthModesLocalRoleTests {
                         let changed = try await owner.success([
                             "device", "access", "keyless", enabled ? "on" : "off",
                         ])
+                        let parsedSwitch = try AuthModesJSON.object(changed.stdout)
+                        let switchObject = try #require(parsedSwitch as? [String: Any])
+                        try #require(Set(switchObject.keys) == ["keylessApps"])
                         struct Keyless: Decodable { let keylessApps: Bool }
                         #expect(
                             try JSONDecoder().decode(Keyless.self, from: changed.stdoutBytes)
@@ -601,7 +647,7 @@ struct AuthModesLocalRoleTests {
                     _ = try await owner.refused(
                         [
                             "device", "keys", "remove",
-                            "sha256:" + String(repeating: "0", count: 64), "--yes",
+                            stranger.identity.fingerprint, "--yes",
                         ],
                         diagnostic: "no trusted key"
                     )
@@ -612,6 +658,9 @@ struct AuthModesLocalRoleTests {
                     let removed = try await other.success([
                         "device", "keys", "remove", owner.identity.fingerprint, "--yes",
                     ])
+                    let parsedRemoval = try AuthModesJSON.object(removed.stdout)
+                    let removalObject = try #require(parsedRemoval as? [String: Any])
+                    try #require(Set(removalObject.keys) == ["removed"])
                     struct Removal: Decodable { let removed: String }
                     #expect(
                         try JSONDecoder().decode(Removal.self, from: removed.stdoutBytes).removed

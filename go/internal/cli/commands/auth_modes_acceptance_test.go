@@ -154,28 +154,6 @@ func authUnchanged(t *testing.T, d *closedtest.Device, b []byte) {
 	}
 }
 
-func TestAuthModesA04Consent(t *testing.T) {
-	c := authComputerFor(t)
-	d := authDevice(t)
-	c.refused(t, d.Addr, "--yes", "device", "access", "close")
-	if d.Keys.Closed() {
-		t.Fatal("close without consent changed Open state")
-	}
-	c.ok(t, d.Addr, "Closed.", "device", "access", "close", "--yes")
-	d.Restart(t)
-	other := authComputerFor(t)
-	authAdd(t, d, c, other, "viewer")
-	b := authSnapshot(t, d)
-	c.refused(t, d.Addr, "--yes", "device", "access", "open")
-	authUnchanged(t, d, b)
-	c.refused(t, d.Addr, "--yes", "device", "keys", "remove", other.fingerprint)
-	authUnchanged(t, d, b)
-	c.ok(t, d.Addr, "Removed", "device", "keys", "remove", other.fingerprint, "--yes")
-	d.Restart(t)
-	c.ok(t, d.Addr, "Open.", "device", "access", "open", "--yes")
-	d.Restart(t)
-	c.ok(t, d.Addr, "Access: Open", "device", "access")
-}
 func TestAuthModesA05Untrusted(t *testing.T) {
 	d, owner := authClosed(t)
 	s := authComputerFor(t)

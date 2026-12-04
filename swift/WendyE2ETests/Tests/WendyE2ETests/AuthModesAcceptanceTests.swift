@@ -62,14 +62,6 @@ struct `'Auth Modes isolated acceptance'` {
         }
     }
 
-    @Test
-    func `A04 requires nonterminal consent from each valid starting state`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/commands",
-            ["TestAuthModesA04Consent"]
-        )
-    }
-
     /** Declining at the real public terminal prompt ends before device
      connection. This off-board entry check asserts local identity preservation;
      the separate owned-Agent case checks continuing Open state. */

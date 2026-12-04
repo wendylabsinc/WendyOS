@@ -239,151 +239,6 @@ def access(computer, shape, role="", keyless=False, display=False, first_contact
 
 
 
-def journey(root, agent, cli_binary):
-    owner, viewer, operator, other = [Computer(root, name, cli_binary, agent.address)
-                                      for name in ("owner", "viewer", "operator", "other-owner")]
-    stranger = Computer(root, "stranger", cli_binary, agent.address)
-    try:
-        agent.start()
-        access(owner, "open")
-        state = agent.config / "trusted-keys.json"
-        require(not state.exists(), "Open Agent unexpectedly has an access file")
-        owner.call("device", "keys", "list", refused="close it first")
-        owner.call("device", "access", "close", refused="pass --yes")
-        require(not state.exists(), "nonterminal refusal changed Open state")
-        closed = owner.call("device", "access", "close", "--yes")
-        require(closed["shape"] == "closed" and closed["owner"]["fingerprint"] == owner.fingerprint,
-                "closing computer was not the owner")
-        agent.restart()
-        access(owner, "closed", "owner")
-        require(state.stat().st_mode & 0o777 == 0o600, "access file is not mode 0600")
-        before = state.read_bytes()
-        owner.call("device", "keys", "remove", owner.fingerprint, "--yes", refused="last owner")
-        owner.call("device", "access", "close", "--yes", refused="already closed")
-        require(state.read_bytes() == before, "refused operation changed the only owner")
-
-        for computer, role in ((viewer, "viewer"), (operator, "operator"), (other, "owner")):
-            if computer is viewer:
-                missing = computer.public.with_name("pubilc.txt")
-                require(not missing.exists(), "mistyped teammate export path unexpectedly exists")
-                prior = owner.call("device", "keys", "list")
-                unchanged = state.read_bytes()
-                refused = owner.call("device", "keys", "add", str(missing), "--role", role,
-                                     refused="reading public key:")
-                require(json.loads(refused)["error"]["message"]
-                        == f"reading public key: open {missing}: no such file or directory"
-                        and state.read_bytes() == unchanged
-                        and sorted(owner.call("device", "keys", "list")["keys"], key=lambda row: row["fingerprint"])
-                        == sorted(prior["keys"], key=lambda row: row["fingerprint"]),
-                        "mistyped public export changed inventory or lost its exact local-file diagnostic")
-                # Retry the same teammate's actual exported public key below.
-            added = owner.call("device", "keys", "add", str(computer.public),
-                               "--role", role, "--label", computer.name)
-            require(added["fingerprint"] == computer.fingerprint and added["role"] == role
-                    and added["addedBy"] == owner.fingerprint, "incorrect added-key metadata")
-            access(computer, "closed", role, display=True)
-        listed = owner.call("device", "keys", "list")["keys"]
-        owner_label = (socket.gethostname() + "/" + pwd.getpwuid(os.geteuid()).pw_name)
-        owner_label = owner_label.encode()[:128].decode(errors="ignore")
-        expected = {
-            owner.fingerprint: ("owner", owner_label, "", True),
-            viewer.fingerprint: ("viewer", viewer.name, owner.fingerprint, False),
-            operator.fingerprint: ("operator", operator.name, owner.fingerprint, False),
-            other.fingerprint: ("owner", other.name, owner.fingerprint, False),
-        }
-        require(len(listed) == 4 and {k["fingerprint"] for k in listed} == set(expected),
-                "key inventory identities differ or contain duplicates")
-        for row in listed:
-            actual = (row["role"], row.get("label", ""), row.get("addedBy", ""),
-                      row.get("thisComputer", False))
-            require(actual == expected[row["fingerprint"]],
-                    f"wrong inventory metadata for {row['fingerprint']}: {actual}")
-        capabilities = owner.call("device", "build-host", "status")
-        marker = agent.config / "build-host-enabled"
-        require(not capabilities["builder_enabled"] and not marker.exists(), "builder role was unexpectedly enabled")
-        diagnostic = "Build host enabled. Target it with wendy run --build-host <device>.\n"
-        if not capabilities["buildkit_available"]:
-            diagnostic += ("Note: This device has no BuildKit daemon yet, so builds sent here will be refused.\n"
-                           "      Install buildkitd and start it on unix:///run/buildkit/buildkitd.sock before targeting this host.\n")
-        owner.call("device", "build-host", "enable", as_json=False, expected_stderr=diagnostic)
-        require(marker.is_file() and marker.stat().st_mode & 0o777 == 0o600,
-                "builder role opt-in marker is missing or exposed")
-        require(owner.call("device", "build-host", "status")["builder_enabled"], "builder role did not enable")
-        operator.call("device", "build-host", "disable", refused="owner role")
-        require(marker.is_file() and marker.stat().st_mode & 0o777 == 0o600
-                and owner.call("device", "build-host", "status")["builder_enabled"],
-                "operator denial changed the builder role or its marker")
-        owner.call("device", "build-host", "disable", as_json=False,
-                   expected_stderr="Build host disabled. This device will refuse remote builds.\n")
-        require(not owner.call("device", "build-host", "status")["builder_enabled"] and not marker.exists(),
-                "builder role did not disable")
-        before = state.read_bytes()
-        owner.call("device", "keys", "add", str(operator.public), "--role", "viewer", refused="already trusted")
-        owner.call("device", "keys", "remove", stranger.fingerprint, "--yes", refused="no trusted key")
-        owner.call("device", "keys", "add", str(stranger.public), "--role", "viewer",
-                   "--label", "x" * 129, refused="label")
-        for computer in (viewer, operator):
-            computer.call("device", "keys", "list", refused="owner role")
-            computer.call("device", "access", "open", "--yes", refused="owner role")
-            computer.call("device", "access", "keyless", "on", refused="owner role")
-        require(state.read_bytes() == before, "role or duplicate refusal changed access state")
-        unsupported = credential_fixtures(root, "TestAuthModesPublicKeyFixtures")
-        for name in ("P256", "MLDSA44"):
-            owner.call("device", "keys", "add", str(unsupported / (name + ".pem")),
-                       "--role", "viewer", refused="trusted keys must be ML-DSA-65")
-            require(state.read_bytes() == before and owner.call("device", "keys", "list")["keys"] == listed,
-                    "unsupported public algorithm changed the trusted identities or metadata")
-        logs = viewer.call("device", "logs", "--no-follow", "--tail", "100", as_json=False,
-                           expected_stderr="Requesting up to 100 recent log batches from the device.\n")
-        require(any("key added as viewer" in line and viewer.fingerprint in line
-                    for line in logs.splitlines()),
-                "viewer did not replay its fresh key-add event from this Agent")
-
-        for enabled in (True, False):
-            changed = owner.call("device", "access", "keyless", "on" if enabled else "off")
-            require(changed == {"keylessApps": enabled}, "wrong switch acknowledgement")
-            agent.restart()
-            for computer, role in ((owner, "owner"), (viewer, "viewer"), (operator, "operator"), (other, "owner")):
-                access(computer, "closed", role, enabled)
-            if enabled:
-                access(stranger, "closed", keyless=True, display=True)
-            else:
-                stranger.call("device", "access", refused="does not trust this computer's key")
-
-        owner.call("device", "keys", "remove", operator.fingerprint, "--yes")
-        agent.restart()
-        owner.call("device", "keys", "add", "-", "--role", "viewer", "--label", "changed-role",
-                   stdin=operator.public.read_text())
-        access(operator, "closed", "viewer")
-        removed = other.call("device", "keys", "remove", owner.fingerprint, "--yes")
-        require(removed == {"removed": owner.fingerprint}, "owner handoff removed the wrong key")
-        agent.restart()
-        owner.call("device", "access", refused="does not trust this computer's key")
-        remaining = other.call("device", "keys", "list")["keys"]
-        require(len(remaining) == 3 and owner.fingerprint not in {k["fingerprint"] for k in remaining},
-                "owner handoff did not preserve the other keys")
-        access(other, "closed", "owner")
-        other.call("device", "access", "open", "--yes")
-        agent.restart()
-        access(other, "open")
-        require(not state.exists(), "reopening retained the trusted list")
-        replacement = Computer(root, "replacement-owner", cli_binary, agent.address)
-        replacement.call("device", "access", "close", "--yes")
-        agent.restart()
-        access(replacement, "closed", "owner")
-        require([k["fingerprint"] for k in replacement.call("device", "keys", "list")["keys"]]
-                == [replacement.fingerprint], "reclosing revived old trusted keys")
-        replacement.call("device", "access", "open", "--yes")
-        agent.restart()
-        access(replacement, "open")
-        require(not state.exists(), "final Open restoration retained an access file")
-        print("Verified Open → Closed, four trusted identities, owner-only management, actual keyless restarts, role change and Open restoration", flush=True)
-    finally:
-        # Private production processes and key files are owned by this scenario.
-        # A failed assertion never leaves an Agent running; failures remain red.
-        agent.reap()
-
-
 def protective_closed_start(agent, computer):
     pid = agent.pid
     computer.call("device", "apps", "list", refused="does not trust this computer's key")
@@ -1025,6 +880,8 @@ if __name__ == "__main__":
     parser.add_argument("--offline-enrolled", action="store_true")
     parser.add_argument("--sudo-fixture", type=Path)
     args = parser.parse_args()
+    if not (args.sudo_fixture or args.offline_enrolled or args.namespace_fixture or args.recover_store):
+        parser.error("select an explicit remaining journey; the default ownership journey is native Swift")
     receipt_root = args.artifacts.resolve()
     receipt_root.mkdir(parents=True, exist_ok=True)
     if os.environ.get("GOCOVERDIR"):
@@ -1063,8 +920,6 @@ if __name__ == "__main__":
                         namespace_journey(Path(directory), fixture, args.cli.resolve(), namespace)
                     elif args.recover_store:
                         recover_store_journey(Path(directory), fixture, args.cli.resolve())
-                    else:
-                        journey(Path(directory), fixture, args.cli.resolve())
             finally:
                 for created in agents:
                     if created.process is not None:

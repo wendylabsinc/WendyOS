@@ -50,10 +50,6 @@
       ],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
@@ -73,10 +69,6 @@
       ],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
@@ -88,25 +80,14 @@
     {
       "id": "A04",
       "implementedLocalAssertions": [
-        "close/open/remove nonterminal consent from valid states",
-        "real PTY No from all three valid states",
-        "explicit yes executes",
         "native public CLI terminal No is observed before device connection and preserves complete public JSON/raw bytes and private identity bytes; retains the original eight-second terminal-decline watchdog; not continuing device-state proof"
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
         "interactive EOF is not established by SIGHUP or nonterminal stdin closure",
-        "native post-consent Open behavior under the wipe rule is unresolved; explicit No does not establish refusal after Yes"
+        "wipe/reuse proof is unqualified; successful in-place reopening is superseded, not a port requirement"
       ],
       "testDeclarations": [
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A04 requires nonterminal consent from each valid starting state"
-        },
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
         {
           "file": "Tests/WendyE2ETests/AuthModesInteractiveTests.swift",
           "name": "A04 native terminal consent closes only the owned Agent"
@@ -125,7 +106,8 @@
         "legacy Python explicit Yes/Open ending remains a historical contract gap, not claimed as a native or wipe-compliant port",
         "native real PTY No from Open/close, Closed/open and trusted-viewer removal: observed prompt, original eight-second hard watchdog, successful abort, exact ownership bytes/inventory/private identity preserved, same owned Agent, independent owner and viewer roles; the normal explicit Yes only closes; cleanup disposes Closed state without reopening",
         "native production Agent: owner without --yes receives the exact ordinary consent refusal for access open and viewer-key removal, with normal nonzero exit/empty stdout, complete stored/public inventory preserved and continuing Closed owner; no successful reopen is asserted",
-        "the same legitimate private identity traverses both desktop picker previews and their actionable close refusals, then explicit terminal Yes closes only the owned Agent; announced fingerprint and sole-owner public inventory match, private bytes/mode unchanged; no successful reopen"
+        "the same legitimate private identity traverses both desktop picker previews and their actionable close refusals, then explicit terminal Yes closes only the owned Agent; announced fingerprint and sole-owner public inventory match, private bytes/mode unchanged; no successful reopen",
+        "nonterminal close from Open and open/remove from Closed without --yes fail in both human and strict JSON formats; exact consent text, empty stdout, normal nonzero exit, full raw/public state and continuing live access retained; --yes is diagnostic text for these refused calls. Explicit close --yes establishes its owner; normal human removal receipt and remaining owner state are independently verified; no successful reopen"
       ]
     },
     {
@@ -142,10 +124,6 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A05 refuses an untrusted key even with a stored Cloud certificate"
-        },
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
@@ -170,10 +148,6 @@
       "noExecutableAssertion": [],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
@@ -181,7 +155,8 @@
       "implementedIsolatedAgentAssertions": [
         "production Agent: owner lists after each role addition and second-owner listing verify every fingerprint, role, original space-containing label, AddedBy, ADDED timestamp and caller-specific thisComputer marker across human/JSON output; all four legitimate local identities reconnect with assigned roles",
         "viewer and operator each receive the exact structured owner-role refusal with normal nonzero exit and empty stdout for keys list/add/remove, access open/close and keyless on; after each command, full stored bytes and public JSON inventory are unchanged and GetAccess remains Closed/owner/keyless off",
-        "owner builder-role enable/status/disable persists the private 0600 marker and status; operator refusal preserves both before owner disable; no remote build is submitted"
+        "owner builder-role enable/status/disable persists the private 0600 marker and status; operator refusal preserves both before owner disable; no remote build is submitted",
+        "owner build-host status/enable/disable has exact public notices; the enabled marker is a 0600 regular file, preserved together with enabled status immediately after operator refusal"
       ]
     },
     {
@@ -196,10 +171,6 @@
         "role-changed key read/start effects are admission-only"
       ],
       "testDeclarations": [
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
         {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
@@ -223,10 +194,6 @@
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [],
       "testDeclarations": [
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
         {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
@@ -284,12 +251,12 @@
           "name": "A10 refuses unsupported algorithms and malformed input without adding keys"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A10 unsupported public exports preserve the owned trusted inventory"
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
-          "name": "A10 unsupported public exports preserve the owned trusted inventory"
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -297,7 +264,8 @@
         "real owner CLI submits valid P-256 and ML-DSA-44 public keys to production Agent; exact ML-DSA-65 refusal preserves trusted-file bytes and every listed identity/metadata field; setup-only key generation contributes no counters",
         "real owner mistypes the received teammate public-export path: exact reading-public-key/missing-file diagnostic preserves file bytes and sorted inventory; immediate retry with the same teammate\u2019s valid CLI export verifies its intended viewer role and metadata",
         "native Swift owner CLI refuses five public-only P-256, Ed25519, RSA, ML-DSA-44 and ML-DSA-87 exports in both default human and JSON formats with the expected ML-DSA-65 diagnostic; complete trusted-file and public inventory bytes, key metadata and live Closed owner access remain unchanged after each call; raw first-owner admission remains separate Go evidence",
-        "native Swift public CLI refuses a 129-byte label, then adds a genuine disposable teammate with a 128-byte label and verifies its default-format receipt, exact human row, JSON role/label/addedBy and viewer access; both human and strict JSON junk/private-instead-of-public file and missing/unrecognized role refusals preserve full stored/public bytes and private identity; retained Go control-character and raw handler checks are not relabeled as native E2E"
+        "native Swift public CLI refuses a 129-byte label, then adds a genuine disposable teammate with a 128-byte label and verifies its default-format receipt, exact human row, JSON role/label/addedBy and viewer access; both human and strict JSON junk/private-instead-of-public file and missing/unrecognized role refusals preserve full stored/public bytes and private identity; retained Go control-character and raw handler checks are not relabeled as native E2E",
+        "unsupported public export refusals also preserve complete raw state and public inventory with all four legitimate identities, in human and JSON formats"
       ]
     },
     {
@@ -335,12 +303,12 @@
           "name": "A12 A13 viewer reads and operator manages a real HTTP app"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
           "name": "A12 A13 A18 operator lifecycle and keyless delivery preserve exact owned images"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -474,10 +442,6 @@
           "name": "A18 A19 retries only transient read-only app failures"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         },
@@ -517,10 +481,6 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A18 A19 retries only transient read-only app failures"
-        },
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesRegistryTests.swift",
@@ -635,7 +595,8 @@
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
-        "physical reopen polling is covered by the worker evidence, not this PR run"
+        "physical reopen polling is covered by the worker evidence, not this PR run",
+        "wipe/reuse is unqualified; historical production-Agent successful reopen/reclose ending is excluded from the native port"
       ],
       "testDeclarations": [
         {
@@ -645,15 +606,9 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A23 reconnects Open after polling during restart WDY-4393"
-        },
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "restores Open after trusted roles and actual keyless restarts"
         }
       ],
-      "implementedIsolatedAgentAssertions": [
-        "production Agent reopens with no access file, recloses with a fresh sole owner without reviving keys, and restores Open again"
-      ]
+      "implementedIsolatedAgentAssertions": []
     },
     {
       "id": "A24",

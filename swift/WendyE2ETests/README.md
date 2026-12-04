@@ -958,7 +958,7 @@ guest**. A local binary and an isolated HOME alone do not isolate host services:
 ```bash
 WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true \
   bash Scripts/E2ETest.sh --managed-agent \
-  --filter 'Auth Modes production Agent journey'
+  --filter 'A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed'
 ```
 
 With the current main runner, add `--coverage` for native Go counters. The
@@ -968,12 +968,15 @@ admin/sensor sockets disabled, kernel log collection disabled and a private
 unused containerd address. That supported policy limits listeners, discovery
 and USB interface maintenance; it does not isolate outbound traffic. The Agent
 still performs its ordinary Roughtime requests. The journey
-checks real Open/Closed transitions, role management, viewer log replay, keyless
-restarts and Open restoration. A mistyped teammate public-export path must report
+checks the initial Open-to-Closed transition, role management, viewer log replay,
+keyless restarts and owner handoff; cleanup disposes its Closed private state.
+Missing consent is refused in both human and JSON formats. Build-host marker,
+full four-key inventory and ordinary unsupported exports stay unchanged on
+refusal. Historical successful reopen/reclose is excluded. A mistyped teammate public-export path must report
 the exact local-file error without changing sorted inventory; retrying its valid
 export must grant the intended role. Every fixture Agent must exit normally and,
 when instrumented, provide native counters matching the runner binary's hash.
-`auth-modes-agent-processes.json`, per-process logs and a cleanup receipt record
+`auth-modes-agent-processes.json` and a cleanup receipt record
 those separate Agent participants and removal of the temporary keys/state;
 the runner's managed Agent keeps its original reset/export PID. Go fixture unit
 coverage never contributes. The A28 non-flash storage-validation spec runs in

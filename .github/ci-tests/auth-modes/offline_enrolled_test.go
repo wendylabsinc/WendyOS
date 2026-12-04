@@ -3,15 +3,8 @@ package commands
 // Credential setup only. This uninstrumented fixture does not exercise or
 // substitute for any production Agent or CLI assertion.
 import (
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/mldsa"
-	"crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,30 +36,5 @@ func TestAuthModesOfflineCredentialFixture(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(root, "device-key.pem"), []byte(target.Key), 0600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Public-key inputs only: production CLI/Agent own every refusal assertion.
-func TestAuthModesPublicKeyFixtures(t *testing.T) {
-	root := os.Getenv("WENDY_AUTH_MODES_OFFLINE_FIXTURE")
-	if !filepath.IsAbs(root) {
-		t.Fatal("private absolute fixture directory required")
-	}
-	generators := map[string]func() (crypto.Signer, error){
-		"P256":    func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) },
-		"MLDSA44": func() (crypto.Signer, error) { return mldsa.GenerateKey(mldsa.MLDSA44()) },
-	}
-	for name, generate := range generators {
-		key, err := generate()
-		if err != nil {
-			t.Fatal(err)
-		}
-		der, err := x509.MarshalPKIXPublicKey(key.Public())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = os.WriteFile(filepath.Join(root, name+".pem"), pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0600); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
