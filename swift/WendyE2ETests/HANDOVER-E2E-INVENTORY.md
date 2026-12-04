@@ -382,11 +382,11 @@ Each original path is counted once across the published slices. Inline launches 
 | Lane | Published source | Original Python paths retired | New retained Python paths | Net fewer Python files |
 |---|---|---:|---:|---:|
 | E2E | [media top `ba2184fb2`](https://github.com/wendylabsinc/WendyOS/commit/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba) | 29 | 1 | 28 |
-| Auth Modes | [Auth head `4cb0e5f84`](https://github.com/wendylabsinc/WendyOS/commit/4cb0e5f84f719e5690c37ce9696833deb42e5a24) | 4 | 0 | 4 |
+| Auth Modes | [Auth head `81e335b96`](https://github.com/wendylabsinc/WendyOS/commit/81e335b96e44a6bcfbb20d36a2c217ea5b5c7c6f) | 4 | 0 | 4 |
 | Apps & Deployments | [source audit head `f5a214ecc`](https://github.com/wendylabsinc/WendyOS/commit/f5a214ecc3b7dd66a5494a601779235e0b5757c4) (tested code `ba88da044`) | 3 | 0 | 3 |
 | Total | These dated snapshots | 36 | 1 | 35 |
 
-Auth also retired one whole Go harness file and nine Go cases (211 lines) in four later pushes; six follow-ups removed another 68 net Go lines without whole-file retirement. Those are separate from this Python ledger and detailed in the [Auth inventory](HANDOVER-AUTH-INVENTORY.md).
+Auth also retired one whole Go harness file and nine Go cases (211 lines) in four later pushes; six follow-ups removed another 68 net Go lines without whole-file retirement. The later journal slice retires two inline Python launches only (five to three). Those changes are separate from this standalone Python ledger and detailed in the [Auth inventory](HANDOVER-AUTH-INVENTORY.md).
 
 The Apps retirements are `.github/ci-tests/apps-deployments-small/build.py`, `large-layout.py` and `observe-publish.py`; its seven embedded-program removals and retired standalone invocation earn no additional file count. See the [Apps inventory](HANDOVER-APPS-INVENTORY.md) for qualification and remaining fixtures.
 
