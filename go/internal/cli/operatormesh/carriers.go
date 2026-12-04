@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/WendyOS/go/babel"
 	"io"
 	"net"
 	"os"
@@ -162,7 +163,12 @@ func (s *Session) connectRouter(ctx context.Context, candidate carriers.Candidat
 			_ = retired.Close()
 		}
 	}()
-	ctx = localmesh.WithLinkAttachmentReceiver(ctx, candidate.AttachedLink)
+	ctx = localmesh.WithLinkAttachmentReceiver(ctx, func(id babel.LinkID) {
+		candidate.AttachedLink(id)
+		if candidate.Transport == localmesh.CarrierLiteUSB {
+			liteusb.MarkAdmitted(ctx)
+		}
+	})
 	return s.Node.AttachOperatorRouterLink(localmesh.WithCarrier(ctx, candidate.Transport), link, candidate.Cost)
 }
 

@@ -168,10 +168,12 @@ Use `wendy net topology --local-cli` on the laptop, or `wendy net topology
 under its own identity. Use its selector from `wendy discover --type mesh` with
 `wendy --device <camera-selector> device camera list`.
 
-To free the serial port for flashing, run `wendy net disconnect` on the laptop
-or `wendy net configure --device <host> --lite-usb=false` on the Agent.
-Reconnect the laptop with `wendy net connect`, or restore discovery on the Agent
-with `--lite-usb=true`. The Agent keeps its setting across reboots.
+Wendy Lite USB commands share the selected board with the local broker or
+Agent. `wendy os install` waits for foreground USB work, releases that board’s
+mesh link for flashing and provisioning, and lets it reconnect afterward.
+Other attached boards stay available. To use an external serial flasher, free
+the port with `wendy net disconnect` on the laptop or
+`wendy net configure --device <host> --lite-usb=false` on the Agent.
 
 ## Operator routers
 

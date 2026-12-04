@@ -58,6 +58,21 @@ func (p *MicroWendyProvider) CheckRequirements(ctx context.Context) error {
 	return nil
 }
 
+// DiscoverLiteUSB lists only physical WendyCom boards, including a busy
+// candidate when its USB session is reserved by another invocation.
+func DiscoverLiteUSB(ctx context.Context) []models.ExternalDevice {
+	sd := discovery.GetSerialDiscovery()
+	sd.StartScan(0)
+	scan, stop := context.WithTimeout(ctx, serialIdleTimeout)
+	defer stop()
+	var rows []models.ExternalDevice
+	p := MicroWendyProvider{}
+	for _, dev := range sd.WaitForIdle(scan) {
+		rows = append(rows, p.serialExternalDevice(dev))
+	}
+	return rows
+}
+
 // DiscoverDevices finds Wendy Lite boards plugged in over USB serial and
 // reachable on the LAN via mDNS.
 //
@@ -969,10 +984,15 @@ func (p *MicroWendyProvider) ConnectSensorLinkContext(ctx context.Context, devic
 // transports, even if a peer claims to support enrollment.
 // The caller must close the client.
 func (p *MicroWendyProvider) ConnectEnrollment(device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
+	return p.ConnectEnrollmentContext(context.Background(), device)
+}
+
+func (p *MicroWendyProvider) ConnectEnrollmentContext(ctx context.Context, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
 	if device.ConnectionType() != "USB" {
 		return nil, fmt.Errorf("Wendy Lite enrollment requires a USB connection; select the board's USB device")
 	}
-	return p.connectClient(context.Background(), device)
+	device.MeshSelector = "" // enrollment requires the physical selection
+	return p.connectClient(ctx, device)
 }
 
 // CloudRelayDialer opens the Wendy Cloud connection that a "Cloud" device's
@@ -1011,6 +1031,18 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 			return nil, fmt.Errorf("connect to mesh Wendy Lite: %w", err)
 		}
 	case "USB":
+		if device.MeshSelector != "" {
+			routed, err := preferredMeshLite(ctx, device)
+			if err != nil {
+				return nil, err
+			}
+			if routed != nil {
+				if err := connectMeshLite(ctx, client, *routed); err != nil {
+					return nil, err
+				}
+				return client, nil
+			}
+		}
 		serialPort := device.ConnectionInfo["serialPort"]
 		if serialPort == "" {
 			return nil, fmt.Errorf("wendy-lite provider: missing serial port in connection info")

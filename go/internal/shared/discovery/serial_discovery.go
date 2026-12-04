@@ -2,8 +2,11 @@ package discovery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"io"
 	"log"
 	"sort"
 	"sync"
@@ -48,7 +51,26 @@ var resolvePortsFn = ResolveESP32SerialPorts
 // tests can simulate each outcome without real hardware.
 var probeIdentityFn = func(port string) (identity *liteclient.DeviceIdentity, opened bool, err error) {
 	client := liteclient.NewWendyLiteClient()
-	if err := client.ConnectToSerial(port); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), probeWatchdog)
+	defer cancel()
+	conn, err := serialsession.Observe(ctx, port)
+	if err != nil {
+		return nil, false, err
+	}
+	if conn != nil {
+		defer conn.Close()
+		deadline, _ := ctx.Deadline()
+		conn.SetDeadline(deadline)
+		if err := serialsession.Request(ctx, conn, serialsession.Identify); err != nil {
+			return nil, false, err
+		}
+		var id liteclient.DeviceIdentity
+		if err := json.NewDecoder(io.LimitReader(conn, 16<<10)).Decode(&id); err != nil {
+			return nil, false, err
+		}
+		return &id, true, nil
+	}
+	if err := client.ConnectToSerialProbe(ctx, port); err != nil {
 		// ConnectToSerial also performs the WendyCom handshake. A handshake
 		// failure means the port did open and should surface as an unresponsive
 		// (potentially unflashed) ESP32; only a pre-open failure is contention.

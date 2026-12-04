@@ -4763,8 +4763,12 @@ func connectLocalPickerChoice(ctx context.Context, sel *tui.PickerItem, suppress
 			sel.Bluetooth = d.Bluetooth
 		}
 		if len(d.Externals) > 0 {
-			sel.External = d.Externals[0]
-			sel.Provider = providers.ProviderForKey(d.Externals[0].ProviderKey)
+			external := *d.Externals[0]
+			if mesh := d.Mesh; mesh != nil && external.ProviderKey == "wendy-lite" && external.ConnectionType() == "USB" && external.ConnectionInfo["tenantId"] == mesh.Tenant && external.LiteDedupID() == mesh.Device {
+				external.MeshSelector = mesh.Selector
+			}
+			sel.External = &external
+			sel.Provider = providers.ProviderForKey(external.ProviderKey)
 		}
 		if sel.Bluetooth != nil || sel.External != nil {
 			return sel, nil

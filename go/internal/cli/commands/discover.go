@@ -417,7 +417,10 @@ func discoverContinuousWithCloudAuth(ctx context.Context, opts discovery.Discove
 // Each discovery type (USB, Ethernet, LAN, Bluetooth, External) runs as an
 // independent tea.Cmd so results stream in as soon as each completes.
 
-type usbScanMsg struct{ devices []models.USBDevice }
+type usbScanMsg struct {
+	devices []models.USBDevice
+	lite    []models.ExternalDevice
+}
 type ethScanMsg struct{ devices []models.EthernetInterface }
 type btScanMsg struct {
 	devices []models.BluetoothDevice
@@ -633,7 +636,11 @@ func (m discoverModel) shouldDiscover(t models.InterfaceType) bool {
 func (m discoverModel) scanUSB() tea.Cmd {
 	return func() tea.Msg {
 		devices, _ := discovery.DiscoverUSB(m.ctx)
-		return usbScanMsg{devices: devices}
+		msg := usbScanMsg{devices: devices}
+		if !m.includeExternal {
+			msg.lite = providers.DiscoverLiteUSB(m.ctx)
+		}
+		return msg
 	}
 }
 
@@ -799,6 +806,9 @@ func (m discoverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case usbScanMsg:
+		if !m.includeExternal {
+			m.collection.ExternalDevices = msg.lite
+		}
 		m.collection.USBDevices = msg.devices
 		m.hasResults = true
 		m.refreshTable()

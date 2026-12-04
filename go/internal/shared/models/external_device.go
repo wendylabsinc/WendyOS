@@ -4,6 +4,8 @@ import "fmt"
 
 // ExternalDevice represents a device managed by a pluggable provider (local, Docker, ADB, etc.).
 type ExternalDevice struct {
+	// MeshSelector is a signed route observed for this exact board in a merged picker row.
+	MeshSelector    string            `json:"-"`
 	ID              string            `json:"id"` // identifies the connection to the device, not the device itself
 	DisplayName     string            `json:"displayName"`
 	ProviderKey     string            `json:"providerKey"`

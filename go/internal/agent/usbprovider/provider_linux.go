@@ -16,6 +16,7 @@ func Run(ctx context.Context, node *localmesh.Node, status func(localmesh.Carrie
 	status(localmesh.CarrierStatus{Ready: true})
 	liteusb.Run(ctx, node.Credentials.Device, func(ctx context.Context, _ string, peer meshid.Device, stream net.Conn) error {
 		return node.AttachLiteUSB(localmesh.WithLinkAttachmentReceiver(ctx, func(_ babel.LinkID) {
+			liteusb.MarkAdmitted(ctx)
 			status(localmesh.CarrierStatus{Ready: true})
 		}), peer, stream)
 	}, func(err error) { status(localmesh.CarrierStatus{Ready: true, Detail: err.Error()}) })

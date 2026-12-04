@@ -24,6 +24,8 @@ only use Nearby discovery.
 
 Local discovery combines these mechanisms and merges their results:
 
+- **Wendy Lite USB discovery** lists attached boards with `wendy discover --type usb`. An active USB mesh link supplies the board’s identity. A port reserved for flashing appears busy.
+
 - **Ethernet (USB NCM) discovery** — enumerates host network adapters and
   returns those whose name or interface description contains "wendy"
   (case-insensitive).

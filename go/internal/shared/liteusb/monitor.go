@@ -4,21 +4,37 @@ package liteusb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 )
+
+var errHandoff = errors.New("USB released for installer")
 
 var errUnenrolled = errors.New("Lite USB board is not enrolled")
 
 // Attach receives the untrusted identity hint from WendyCom. The host must
 // authenticate that peer with its own mesh TLS role before admitting the link.
+type admittedKey struct{}
+
+// MarkAdmitted publishes the tenant of a USB identity only after the routing
+// node has verified and installed this incarnation of the carrier.
+func MarkAdmitted(ctx context.Context) {
+	if flag, ok := ctx.Value(admittedKey{}).(*atomic.Bool); ok {
+		flag.Store(true)
+	}
+}
+
 type Attach func(ctx context.Context, port string, peer meshid.Device, stream net.Conn) error
 
 // Run joins every worker and releases every serial port on cancellation.
@@ -28,6 +44,24 @@ func Run(ctx context.Context, self meshid.Device, attach Attach, report func(err
 }
 
 func connect(ctx context.Context, path string, self meshid.Device, attach Attach) error {
+	gate, err := serialsession.Acquire(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if gate != nil {
+			gate.Close()
+		}
+	}()
+	// An Agent and an operator on the same host may discover the same board.
+	existing, err := gate.Dial(ctx)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		existing.Close()
+		return errors.New("USB carrier already owned on this host")
+	}
 	client := liteclient.NewWendyLiteClient()
 	setup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -35,8 +69,10 @@ func connect(ctx context.Context, path string, self meshid.Device, attach Attach
 		return err
 	}
 	defer client.Close()
-	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
-	defer stop()
+	child, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	closeOnCancel := context.AfterFunc(child, func() { client.Close() })
+	defer closeOnCancel()
 	identity, err := client.GetDeviceIdentity(3 * time.Second)
 	if err != nil {
 		return err
@@ -48,12 +84,91 @@ func connect(ctx context.Context, path string, self meshid.Device, attach Attach
 	if err != nil || peer == self {
 		return errors.New("Lite USB needs another enrolled device")
 	}
-	stream, err := client.OpenUSBMesh(ctx)
+	stream, err := client.OpenUSBMesh(child)
 	if err != nil {
 		return err
 	}
 	defer stream.Close()
-	return attach(ctx, path, peer, stream)
+	listener, err := gate.Listen()
+	if err != nil {
+		return err
+	}
+	var admitted atomic.Bool
+	child = context.WithValue(child, admittedKey{}, &admitted)
+	released := make(chan struct{})
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		serveForeground(child, listener, client, identity, self.Tenant().String(), &admitted, stop, released)
+	}()
+	gate.Close()
+	gate = nil
+	err = attach(child, path, peer, stream)
+	stop(nil)
+	listener.Close()
+	stream.Close()
+	client.Close()
+	close(released)
+	<-served
+	if errors.Is(context.Cause(child), errHandoff) {
+		return errHandoff
+	}
+	return err
+}
+
+// RequestRelease acknowledges only after the carrier worker has closed the
+// USB stream, serial client and descriptor. The installer holds the board gate.
+func serveForeground(ctx context.Context, l net.Listener, c *liteclient.WendyLiteClient, identity *liteclient.DeviceIdentity, tenant string, admitted *atomic.Bool, stop context.CancelCauseFunc, released <-chan struct{}) {
+	var workers sync.WaitGroup
+	session := make(chan struct{}, 1)
+	defer workers.Wait()
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			stop(err)
+			return
+		}
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer conn.Close()
+			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			var op [1]byte
+			if _, err := io.ReadFull(conn, op[:]); err != nil {
+				return
+			}
+			conn.SetReadDeadline(time.Time{})
+			if op[0] == serialsession.Identify {
+				conn.SetWriteDeadline(time.Now().Add(time.Second))
+				if _, err := conn.Write(op[:]); err == nil {
+					snapshot := *identity
+					if admitted.Load() {
+						snapshot.TenantID = tenant
+					}
+					json.NewEncoder(conn).Encode(snapshot)
+				}
+				return
+			}
+			select {
+			case session <- struct{}{}:
+				defer func() { <-session }()
+			case <-ctx.Done():
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			switch op[0] {
+			case serialsession.Manage:
+				c.ServeUSBManagement(ctx, conn, func() { stop(errHandoff) })
+			case serialsession.Release:
+				stop(errHandoff)
+				<-released
+				conn.SetWriteDeadline(time.Now().Add(time.Second))
+				conn.Write(op[:])
+			}
+		}()
+	}
 }
 
 type portWorker struct {
@@ -105,6 +220,9 @@ func run(parent context.Context, list func() ([]discovery.SerialPortInfo, error)
 						err := connect(child, path)
 						if child.Err() != nil {
 							return
+						}
+						if errors.Is(err, errHandoff) {
+							continue
 						}
 						if err != nil {
 							report(fmt.Errorf("%s: %w", path, err))
