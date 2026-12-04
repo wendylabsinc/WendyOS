@@ -141,12 +141,12 @@ struct `'wendy auth default'` {
                     )
                     try f.expectStatus(status, current: current.isEmpty ? nil : legacy)
                     observations.append((field, currentDefault.stdout == unset, current.isEmpty))
-                    let facts = try JSONSerialization.data(withJSONObject: [
+                    let observationBytes = try JSONSerialization.data(withJSONObject: [
                         "legacyField": field,
                         "freshDefault": currentDefault.stdout.trimmingCharacters(in: .newlines),
                         "freshCurrent": current,
                     ])
-                    print(String(decoding: facts, as: UTF8.self))
+                    print(String(decoding: observationBytes, as: UTF8.self))
                     #expect(try f.snapshot() == saved, "inspection changed saved configuration")
                 }
                 for observation in observations {
