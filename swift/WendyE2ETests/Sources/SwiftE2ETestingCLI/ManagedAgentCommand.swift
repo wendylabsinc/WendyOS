@@ -8,8 +8,22 @@ struct ManagedAgentCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "managed-agent",
         abstract: "Verify the isolated Linux runtime and the running managed Agent.",
-        subcommands: [Preflight.self, Verify.self, Simulator.self]
+        subcommands: [Preflight.self, Verify.self, Simulator.self, Runtime.self]
     )
+
+    struct Runtime: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Verify the private Linux mounts and containerd socket peer."
+        )
+
+        func run() throws {
+            #if os(Linux)
+                try ManagedAgentRuntime.requirePrivateContainerd()
+            #else
+                throw ValidationError("Managed runtime verification requires Linux")
+            #endif
+        }
+    }
 
     struct Verify: ParsableCommand {
         @Argument var runDirectory: String
