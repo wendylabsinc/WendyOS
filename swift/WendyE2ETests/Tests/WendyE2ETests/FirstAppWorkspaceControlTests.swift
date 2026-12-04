@@ -117,6 +117,47 @@
             }
         }
 
+        @Test func snapshotDistinguishesLiteralSymlinkTargets() async throws {
+            try await isolated { _, cli in
+                let composed = "caf\u{e9}/\u{1f4c1}"
+                let decomposed = "cafe\u{301}/\u{1f4c1}"
+                try await FirstAppWorkspace.change(cli, [.link("alias", to: composed)], legacy: "")
+                let before = try await FirstAppFixture.snapshot(cli)
+                try await FirstAppWorkspace.change(
+                    cli,
+                    [.remove("alias"), .link("alias", to: decomposed)],
+                    legacy: ""
+                )
+                let after = try await FirstAppFixture.snapshot(cli)
+                #expect(before != after)
+                let tree = try FirstAppFixture.object(after)
+                let entry = try #require(tree["alias"] as? [Any])
+                let target = try #require((entry.last as? [String])?.last)
+                #expect(target.utf8.elementsEqual(decomposed.utf8))
+            }
+        }
+
+        #if os(Linux)
+            @Test func snapshotDistinguishesLiteralFilenames() async throws {
+                try await isolated { _, cli in
+                    let composed = "caf\u{e9}"
+                    let decomposed = "cafe\u{301}"
+                    try await FirstAppWorkspace.change(cli, [.text(composed, "sample")], legacy: "")
+                    let first = try await FirstAppFixture.snapshot(cli)
+                    try await FirstAppWorkspace.change(
+                        cli,
+                        [.text(decomposed, "sample")],
+                        legacy: ""
+                    )
+                    let both = try await FirstAppFixture.snapshot(cli)
+                    try await FirstAppWorkspace.change(cli, [.remove(composed)], legacy: "")
+                    let second = try await FirstAppFixture.snapshot(cli)
+                    #expect(first != second)
+                    #expect(both != first && both != second)
+                }
+            }
+        #endif
+
         @Test func nestedBinarySnapshotContainsOnlyMetadata() async throws {
             try await isolated { _, cli in
                 var bytes = Data()
