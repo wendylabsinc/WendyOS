@@ -19,32 +19,32 @@ func PrepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 	return prepareOperatorAutomatic(ctx, certificate, nil)
 }
 
-// EnableOperatorAutomatic retains the router until disconnect. On a startup
-// deadline it withdraws this invocation's intent and waits for shutdown.
-func EnableOperatorAutomatic(ctx context.Context, certificate config.CertificateInfo, onTimeout func()) (*grpcclient.AgentConnection, error) {
+// EnableOperatorAutomatic retains a successful start until disconnect.
+// A deadline or a completed scan with no carriers withdraws this attempt.
+func EnableOperatorAutomatic(ctx context.Context, certificate config.CertificateInfo, onCleanup func(error)) (*grpcclient.AgentConnection, error) {
 	ctx, cancel := context.WithTimeout(ctx, operatormesh.JoinSetupTimeout)
 	defer cancel()
 	var attempt operatorConnectAttempt
 	conn, err := prepareOperatorAutomatic(ctx, certificate, &attempt)
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		if onTimeout != nil {
-			onTimeout()
-		}
-		if conn != nil {
-			conn.Close()
-		}
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		return nil, attempt.abort(cleanup)
-	}
-	if err != nil {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		err = ErrCarrierStartupTimeout
+	case err != nil:
 		return nil, err
+	case len(conn.OperatorCarriers) == 0:
+		err = ErrNoReadyCarrier
+	default:
+		return conn, nil
 	}
-	if len(conn.OperatorCarriers) == 0 {
+	if onCleanup != nil {
+		onCleanup(err)
+	}
+	if conn != nil {
 		conn.Close()
-		return nil, ErrNoReadyCarrier
 	}
-	return conn, nil
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer stop()
+	return nil, attempt.abort(cleanup, err)
 }
 
 func prepareOperatorAutomatic(ctx context.Context, certificate config.CertificateInfo, attempt *operatorConnectAttempt) (*grpcclient.AgentConnection, error) {
@@ -115,7 +115,7 @@ func prepareOperatorAutomatic(ctx context.Context, certificate config.Certificat
 	return prepareOperatorRecipe(ctx, certificate, recipe)
 }
 
-// The latest explicit connect owns timeout cleanup. Multiple clients can still
+// The latest explicit connect owns cleanup. Multiple clients can still
 // share the same broker and an explicit connect can promote passive discovery.
 type operatorConnectAttempt struct {
 	path, socket string
@@ -173,9 +173,9 @@ func (a *operatorConnectAttempt) enable(ctx context.Context, path, socket string
 	return nil
 }
 
-func (a *operatorConnectAttempt) abort(ctx context.Context) error {
+func (a *operatorConnectAttempt) abort(ctx context.Context, cause error) error {
 	if a.spec.Operator == nil {
-		return &operatorConnectTimeout{message: "This attempt ended before it could start Wendy Net."}
+		return &operatorConnectFailure{cause: cause, message: "This attempt ended before it could start Wendy Net."}
 	}
 	intent, err := lockOperatorFile(ctx, a.socket+".intent")
 	if err == nil {
@@ -184,13 +184,13 @@ func (a *operatorConnectAttempt) abort(ctx context.Context) error {
 		current, err = readOperatorRecipe(a.path)
 		if err == nil {
 			if current.Attempt != a.spec.Operator.Attempt {
-				return &operatorConnectTimeout{message: "Another connection attempt took over.", superseded: true}
+				return &operatorConnectFailure{cause: cause, message: "Another connection attempt took over.", advice: "Wait for that attempt to finish."}
 			}
 			err = stopOperator(ctx, a.path, current, a.spec)
 		}
 	}
 	if err != nil {
-		return &operatorConnectTimeout{message: "Wendy Net could not confirm that it stopped.", cleanupErr: err}
+		return &operatorConnectFailure{cause: cause, message: "Wendy Net could not confirm that it stopped.", advice: "Run 'wendy net disconnect' to finish stopping it."}
 	}
-	return &operatorConnectTimeout{message: "Wendy Net is stopped."}
+	return &operatorConnectFailure{cause: cause, message: "Wendy Net is stopped."}
 }

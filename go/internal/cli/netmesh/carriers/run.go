@@ -96,13 +96,13 @@ func Run(parent context.Context, cfg Config) error {
 					})
 				}
 			}
-			sourceCtx := context.WithValue(ctx, sourceReadyKey{}, func(name string, up bool) {
+			sourceCtx := context.WithValue(ctx, sourceReadyKey{}, func(name string, available func() bool) {
 				transport := name
 				if name == "usb" {
 					transport = TCP
 				}
 				if cfg.SourceReady != nil && slices.Contains(cfg.SupportedTransports, transport) {
-					cfg.SourceReady(name, up)
+					cfg.SourceReady(name, available)
 				}
 				reportInitial(false)
 			})

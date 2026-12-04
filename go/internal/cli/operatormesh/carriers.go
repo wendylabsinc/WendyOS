@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -26,14 +27,14 @@ type managedCarrier struct {
 	cost uint16
 }
 
-func (s *Session) setSourceReady(name string, up bool) {
+func (s *Session) setSourceReady(name string, available func() bool) {
 	s.carrierMu.Lock()
 	defer s.carrierMu.Unlock()
-	if up {
+	if available != nil {
 		if s.readySources == nil {
-			s.readySources = make(map[string]bool)
+			s.readySources = make(map[string]func() bool)
 		}
-		s.readySources[name] = true
+		s.readySources[name] = available
 	} else {
 		delete(s.readySources, name)
 	}
@@ -52,10 +53,13 @@ func (s *Session) ReadyCarriers() []string {
 	}
 	names := []string{}
 	s.carrierMu.Lock()
-	for name := range s.readySources {
-		names = append(names, name)
-	}
+	sources := maps.Clone(s.readySources)
 	s.carrierMu.Unlock()
+	for name, available := range sources {
+		if available() {
+			names = append(names, name)
+		}
+	}
 	for _, link := range s.Snapshot().Links {
 		if link.ForwardingReady && !link.Retiring && link.Transport != "" {
 			names = append(names, link.Transport)

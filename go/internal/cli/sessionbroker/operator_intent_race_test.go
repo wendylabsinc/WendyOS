@@ -146,7 +146,7 @@ func TestTimeoutOnlyWithdrawsItsOwnConnect(t *testing.T) {
 		return a
 	}
 	old, newer := enable(), enable()
-	if err := old.abort(context.Background()); !strings.Contains(err.Error(), "Another connection attempt took over. Wait for that attempt to finish.") {
+	if err := old.abort(context.Background(), ErrNoReadyCarrier); !strings.Contains(err.Error(), "Another connection attempt took over. Wait for that attempt to finish.") {
 		t.Fatal(err)
 	}
 	if err := operatorRecipeCurrent(newer.spec); err != nil {
@@ -154,10 +154,10 @@ func TestTimeoutOnlyWithdrawsItsOwnConnect(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := newer.abort(ctx); !strings.Contains(err.Error(), "wendy net disconnect") || strings.Contains(err.Error(), "Wendy Net is stopped.") {
+	if err := newer.abort(ctx, ErrNoReadyCarrier); !strings.Contains(err.Error(), "wendy net disconnect") || strings.Contains(err.Error(), "Wendy Net is stopped.") {
 		t.Fatal("cleanup failure needs disconnect guidance:", err)
 	}
-	if err := newer.abort(context.Background()); !strings.Contains(err.Error(), "Wendy Net is stopped.") {
+	if err := newer.abort(context.Background(), ErrCarrierStartupTimeout); !strings.Contains(err.Error(), "Wendy Net is stopped.") {
 		t.Fatal(err)
 	}
 	resumed := enable()

@@ -56,7 +56,7 @@ type Info struct {
 }
 type Session struct {
 	carrierMu         sync.Mutex
-	readySources      map[string]bool
+	readySources      map[string]func() bool
 	initialScanDone   chan struct{}
 	pendingCandidates bool // published by closing initialScanDone
 	agentMu           sync.Mutex

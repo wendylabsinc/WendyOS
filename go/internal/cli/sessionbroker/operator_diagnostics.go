@@ -47,20 +47,19 @@ func (operatorCarrierPending) Unwrap() error { return context.DeadlineExceeded }
 
 var ErrCarrierStartupTimeout = operatorCarrierPending{}
 
-type operatorConnectTimeout struct {
-	message    string
-	cleanupErr error
-	superseded bool
+type operatorConnectFailure struct {
+	cause           error
+	message, advice string
 }
 
-func (e *operatorConnectTimeout) Error() string { return e.message + " " + e.step() }
-func (e *operatorConnectTimeout) Unwrap() error { return ErrCarrierStartupTimeout }
-func (e *operatorConnectTimeout) step() string {
-	if e.superseded {
-		return "Wait for that attempt to finish."
+func (e *operatorConnectFailure) Error() string { return e.message + " " + e.step() }
+func (e *operatorConnectFailure) Unwrap() error { return e.cause }
+func (e *operatorConnectFailure) step() string {
+	if e.advice != "" {
+		return e.advice
 	}
-	if e.cleanupErr != nil {
-		return "Run 'wendy net disconnect' to finish stopping it."
+	if errors.Is(e.cause, ErrNoReadyCarrier) {
+		return carrierRecovery
 	}
 	return "Run 'wendy net connect' to try again."
 }
@@ -97,9 +96,9 @@ func OperatorRecovery(err error) (bool, []string) {
 			return false, []string{"Check that the router is on and belongs to your organization, then try again."}
 		}
 	}
-	var timeout *operatorConnectTimeout
-	if errors.As(err, &timeout) {
-		return true, []string{timeout.step()}
+	var connect *operatorConnectFailure
+	if errors.As(err, &connect) {
+		return true, []string{connect.step()}
 	}
 	if errors.Is(err, ErrCarrierStartupTimeout) {
 		return true, []string{"Run 'wendy net connect' to try again."}

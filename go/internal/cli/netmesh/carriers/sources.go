@@ -97,8 +97,9 @@ func lanSource(self meshid.Device, transport string) Source {
 		for ctx.Err() == nil {
 			query, cancel := context.WithTimeout(ctx, 3*time.Second)
 			var once sync.Once
-			report := func(up bool) { once.Do(func() { ReportSourceReady(ctx, transport, up) }) }
-			query = discovery.WithMDNSBrowseReady(query, func() { report(true) })
+			query = discovery.WithMDNSBrowseReady(query, func() {
+				once.Do(func() { reportSourceAvailability(ctx, transport, discovery.HasMDNSInterface) })
+			})
 			reports, err := browseMDNS(query, service)
 			if err != nil {
 				cancel()
@@ -122,7 +123,8 @@ func lanSource(self meshid.Device, transport string) Source {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			report(false) // The browse window ended without a usable interface.
+			// The browse window may have ended without a usable interface.
+			once.Do(func() { ReportSourceReady(ctx, transport, false) })
 			emit(candidates)
 			timer := time.NewTimer(10 * time.Second)
 			select {

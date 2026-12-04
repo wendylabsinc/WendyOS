@@ -91,8 +91,17 @@ type sourceReadyKey struct{}
 // ReportSourceReady records local setup by the source that owns this name.
 // A scan can start successfully before any device is advertising.
 func ReportSourceReady(ctx context.Context, name string, up bool) {
-	if report, ok := ctx.Value(sourceReadyKey{}).(func(string, bool)); ok {
-		report(name, up)
+	var available func() bool
+	if up {
+		available = func() bool { return true }
+	}
+	reportSourceAvailability(ctx, name, available)
+}
+
+// Polled sources can check that an observed interface still exists between scans.
+func reportSourceAvailability(ctx context.Context, name string, available func() bool) {
+	if report, ok := ctx.Value(sourceReadyKey{}).(func(string, func() bool)); ok {
+		report(name, available)
 	}
 }
 
@@ -122,8 +131,8 @@ type Config struct {
 	SupportedTransports []string
 	Limits              Limits
 	Status              func(error)
-	// SourceReady reports changes in local discovery readiness, independent of TLS peers.
-	SourceReady func(string, bool)
+	// SourceReady registers a current availability check. A nil check withdraws the source.
+	SourceReady func(name string, available func() bool)
 	// InitialScanComplete runs once after every source has reported local readiness,
 	// emitted its first candidate snapshot, or returned. Candidate-only sources
 	// still need an authenticated link to establish which carrier is usable.

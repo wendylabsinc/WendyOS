@@ -2,6 +2,7 @@ package carriers
 
 import (
 	"context"
+	"net"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
@@ -32,7 +33,15 @@ func usbSource() Source {
 		defer ReportSourceReady(ctx, "usb", false)
 		for {
 			items := usbCandidates(discovery.USBDirectCandidates())
-			ReportSourceReady(ctx, "usb", len(items) > 0)
+			reportSourceAvailability(ctx, "usb", func() bool {
+				for _, item := range items {
+					iface, err := net.InterfaceByName(item.InterfaceName)
+					if err == nil && iface.Flags&net.FlagUp != 0 {
+						return true
+					}
+				}
+				return false
+			})
 			emit(items)
 			select {
 			case <-ctx.Done():

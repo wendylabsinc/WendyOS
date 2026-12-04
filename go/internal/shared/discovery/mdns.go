@@ -205,9 +205,15 @@ func WithMDNSBrowseReady(ctx context.Context, ready func()) context.Context {
 
 func reportMDNSBrowseReady(ctx context.Context, iface *net.Interface) {
 	ready, ok := ctx.Value(mdnsReadyKey{}).(func())
-	if !ok || ctx.Err() != nil {
-		return
+	if ok && ctx.Err() == nil && mdnsInterfaceAvailable(iface) {
+		ready()
 	}
+}
+
+// HasMDNSInterface reports whether any local interface can carry IPv4 multicast.
+func HasMDNSInterface() bool { return mdnsInterfaceAvailable(nil) }
+
+func mdnsInterfaceAvailable(iface *net.Interface) bool {
 	var interfaces []net.Interface
 	if iface != nil {
 		interfaces = []net.Interface{*iface}
@@ -222,11 +228,11 @@ func reportMDNSBrowseReady(ctx context.Context, iface *net.Interface) {
 		for _, addr := range addrs {
 			ip, _, err := net.ParseCIDR(addr.String())
 			if err == nil && ip.To4() != nil && ip.IsGlobalUnicast() {
-				ready()
-				return
+				return true
 			}
 		}
 	}
+	return false
 }
 
 // BrowseMDNSServicesContinuous streams every service of serviceType the

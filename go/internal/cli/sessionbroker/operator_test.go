@@ -130,6 +130,10 @@ func TestOperatorTimeoutStopsPartialCarrierStartup(t *testing.T) {
 	operatorBrokerNormal(t, "P256-start-timeout", false)
 }
 
+func TestOperatorStopsWhenEveryCarrierFails(t *testing.T) {
+	operatorBrokerNormal(t, "P256-no-carriers", false)
+}
+
 func TestOperatorBrokerNormalAutomaticLANAttachment(t *testing.T) {
 	operatorBrokerNormal(t, "P256-auto", false)
 }
@@ -528,12 +532,13 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		return ctx.Err()
 	}
 
-	if algorithm == "P256-start-timeout" {
+	if algorithm == "P256-start-timeout" || algorithm == "P256-no-carriers" {
+		allFailed := algorithm == "P256-no-carriers"
 		stopped := make(chan string, 3)
 		source := func(name string, ready bool) carriers.Source {
 			return func(ctx context.Context, _ func([]carriers.Candidate)) error {
-				if ready {
-					carriers.ReportSourceReady(ctx, name, true)
+				if ready || allFailed {
+					carriers.ReportSourceReady(ctx, name, !allFailed)
 				}
 				<-ctx.Done()
 				stopped <- name
@@ -542,26 +547,32 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		}
 		fixtureSource = source(carriers.TCP, true)
 		extraSources = []carriers.Source{source(carriers.BLE, false), source("usb", true)}
-		startup, stop := context.WithTimeout(ctx, time.Second)
+		var want error = ErrCarrierStartupTimeout
+		budget := time.Second
+		if allFailed {
+			want = ErrNoReadyCarrier
+			budget = 10 * time.Second
+		}
+		startup, stop := context.WithTimeout(ctx, budget)
 		defer stop()
 		notified := false
-		_, err := EnableOperatorAutomatic(startup, certificate, func() {
-			notified = true
+		_, err := EnableOperatorAutomatic(startup, certificate, func(reason error) {
+			notified = errors.Is(reason, want)
 			if len(stopped) != 0 {
-				t.Error("timeout notice followed cleanup")
+				t.Error("failure notice followed cleanup")
 			}
 		})
 		if !notified {
-			t.Fatal("missing timeout notice")
+			t.Fatal("missing failure notice")
 		}
-		if !errors.Is(err, ErrCarrierStartupTimeout) || !strings.Contains(err.Error(), "Wendy Net is stopped.") {
-			t.Fatalf("startup timeout: %v", err)
+		if !errors.Is(err, want) || !strings.Contains(err.Error(), "Wendy Net is stopped.") {
+			t.Fatalf("startup failure: %v", err)
 		}
 		if len(stopped) != 3 {
 			t.Fatalf("returned after only %d of 3 sources stopped", len(stopped))
 		}
 		if _, err := PrepareOperatorAutomatic(ctx, certificate); !errors.Is(err, errOperatorDisconnected) {
-			t.Fatalf("passive discovery after timeout: %v", err)
+			t.Fatalf("passive discovery after failed startup: %v", err)
 		}
 		return
 	}

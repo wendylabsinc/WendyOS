@@ -41,15 +41,19 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), wait)
 		defer cancel()
-		timeoutMessage := fmt.Sprintf("Failed to start Wendy Net within %.0f seconds.", wait.Seconds())
-		client, err := sessionbroker.EnableOperatorAutomatic(ctx, auth.Certificates[0], func() {
+		var failureMessage string
+		client, err := sessionbroker.EnableOperatorAutomatic(ctx, auth.Certificates[0], func(reason error) {
+			failureMessage = reason.Error()
+			if errors.Is(reason, sessionbroker.ErrCarrierStartupTimeout) {
+				failureMessage = fmt.Sprintf("Failed to start Wendy Net within %.0f seconds.", wait.Seconds())
+			}
 			if !jsonOutput {
-				fmt.Fprintln(cmd.ErrOrStderr(), timeoutMessage+" Cleaning up...")
+				fmt.Fprintln(cmd.ErrOrStderr(), failureMessage+" Cleaning up...")
 			}
 		})
 		if err != nil {
-			if jsonOutput && errors.Is(err, sessionbroker.ErrCarrierStartupTimeout) {
-				return fmt.Errorf("%s %w", timeoutMessage, err)
+			if jsonOutput && failureMessage != "" {
+				return fmt.Errorf("%s %w", failureMessage, err)
 			}
 			if _, steps := sessionbroker.OperatorRecovery(err); len(steps) > 0 {
 				return err
