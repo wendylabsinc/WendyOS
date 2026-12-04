@@ -1030,13 +1030,23 @@ well as the namespace tier’s local socket paths. The provisioner owns this
 mount and its teardown. The test adds no sudo and never uses a host runtime. Cleanup stops/reaps only exact owned
 tasks and apps, including failed starts.
 
-`WENDY_E2E_AUTH_MODES_SEED=true` enables A30 against an externally provisioned,
-empty, writable guest `/config` (a small tmpfs suffices). The production Agent
-first retains an unusable truncated seed without installing or consuming it,
-and continues protectively Closed on the same PID. Its valid owner handoff then
-recovers ownership, writes 0600 state/hash, and preserves ordinary role
-changes across cold starts and retains Open after a repeated consumed handoff.
-This is separate from the three deferred assisted USB cases and writes no disk.
+A30 requires both `WENDY_E2E_AUTH_MODES_SEED=true` and
+`WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT=true`, runner isolation, and an explicit
+executable `WENDY_E2E_AGENT_BIN_DIR`. Start the stock runner inside a disposable
+mount namespace with an empty, guest-user-owned 0700 `/config` tmpfs mounted
+`nodev,nosuid,noexec`. Set `WENDY_E2E_AUTH_MODES_SEED_FIXTURE` to a JSON descriptor
+containing `disposable: true`, actual `outerMountNamespace` and
+`innerMountNamespace` IDs (`mnt:[…]`), and the basename `outerSentinel` whose
+outside contents the provisioner verifies remain hidden and unchanged. Missing
+or invalid opted-in setup fails. Select the A30 case narrowly: the broader
+Agent opt-in also selects historical journeys with incompatible reopen endings.
+A30 retains unusable truncated, BOM and unknown-field seeds protectively Closed,
+then consumes its own valid owner seed with exact state bytes, 0600 modes and
+SHA-256 receipt. Cold starts retain ownership and later owner/operator changes;
+a pending same-owner seed is removed without replacing them. Cleanup reaps the
+owned Agent and removes only its exact seed. The provisioner unmounts and
+removes its owned mountpoint. This is Closed-only behavior, separate from the
+three deferred assisted USB cases; no image, disk or successful reopen is used.
 A29 uses only its own private store and valid backup: truncation occurs while the
 Agent is stopped. Truncated, group-writable and incompatible saved-role fixtures
 retain their exact bytes/modes while the same live PID refuses them protectively.

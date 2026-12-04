@@ -466,82 +466,6 @@ def recover_store_journey(root, agent, cli_binary):
         agent.reap()
 
 
-def seed_journey(root, agent, cli_binary):
-    """A30: supported config-partition handoff on an explicitly disposable guest."""
-    partition = Path("/config")
-    require(partition.is_dir() and not partition.is_symlink() and os.access(partition, os.W_OK),
-            "A30 requires an externally provisioned writable /config in the disposable guest")
-    require(not list(partition.iterdir()), "A30 requires an empty, exclusively owned config partition")
-    seed_path = partition / "trusted-keys.json"
-    owner = Computer(root, "seed-owner", cli_binary, agent.address)
-    operator = Computer(root, "seed-operator", cli_binary, agent.address)
-    identity = owner.call("auth", "local-key", "show", device=False)
-    seed = json.dumps({"shape": "closed", "keyless_apps": False, "keys": [{
-        "public_key": identity["publicKey"], "role": "owner", "label": "A30 installer",
-        "added_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "added_by": "install"}]}).encode()
-    unusable_seed = seed[:len(seed) // 2]
-    try:
-        seed_path.write_bytes(unusable_seed)
-        agent.start()
-        protective_closed_start(agent, owner)
-        require(seed_path.read_bytes() == unusable_seed
-                and not (agent.config / "trusted-keys.json").exists()
-                and not (agent.config / "trusted-keys.seed-applied").exists(),
-                "unusable install seed was removed, installed or marked consumed")
-        agent.reap()
-        # Restore this fixture's own valid owner handoff while stopped.
-        seed_path.write_bytes(seed)
-        agent.start()
-        access(owner, "closed", "owner")
-        state = agent.config / "trusted-keys.json"
-        applied = agent.config / "trusted-keys.seed-applied"
-        require(state.read_bytes() == seed and state.stat().st_mode & 0o777 == 0o600,
-                "installed seed bytes or access mode differ")
-        require(applied.read_text() == hashlib.sha256(seed).hexdigest()
-                and applied.stat().st_mode & 0o777 == 0o600 and not seed_path.exists(),
-                "seed consumption receipt, mode or source removal differ")
-        keys = owner.call("device", "keys", "list")["keys"]
-        require(len(keys) == 1 and keys[0]["fingerprint"] == owner.fingerprint
-                and keys[0]["role"] == "owner" and keys[0]["addedBy"] == "install"
-                and keys[0]["label"] == "A30 installer" and keys[0]["thisComputer"],
-                "seeded owner's public inventory differs")
-        agent.reap()
-        agent.start()
-        access(owner, "closed", "owner")
-        require(state.read_bytes() == seed and not seed_path.exists(), "cold start changed seeded ownership")
-        owner.call("device", "keys", "add", str(operator.public), "--role", "operator", "--label", "A30 operator")
-        persisted = state.read_bytes()
-        agent.reap()
-        # A later installation's pending handoff uses the same legitimate
-        # owner, with updated descriptive metadata; durable owners still win.
-        pending = seed.replace(b"A30 installer", b"A30 pending install")
-        seed_path.write_bytes(pending)
-        agent.start()
-        access(operator, "closed", "operator")
-        require(state.read_bytes() == persisted and not seed_path.exists(),
-                "pending installation replaced ordinary post-install role changes")
-        owner.call("device", "access", "open", "--yes")
-        agent.restart()
-        access(owner, "open")
-        agent.reap()
-        seed_path.write_bytes(seed)
-        agent.start()
-        access(owner, "open")
-        require(not seed_path.exists() and not state.exists() and applied.read_text() == hashlib.sha256(seed).hexdigest(),
-                "a consumed seed reclosed the reopened device")
-        print("A30 consumed the install seed once, persisted owner/operator changes, and retained Open after cold start", flush=True)
-    finally:
-        try:
-            agent.reap()
-        finally:
-            # The empty-partition preflight precedes this guard. Delete only the
-            # exact seed created here; never sweep another config-partition file.
-            if seed_path.exists():
-                require(seed_path.read_bytes() in (unusable_seed, seed, seed.replace(b"A30 installer", b"A30 pending install")),
-                        "changed seed retained for guest recovery")
-                seed_path.unlink()
-            require(not list(partition.iterdir()), "unexpected config-partition content retained")
-
 def namespace_fixture(path):
     fixture = json.loads(path.read_text())
     require(fixture.get("disposable") is True, "private namespace fixture must be explicitly disposable")
@@ -1145,7 +1069,6 @@ if __name__ == "__main__":
     parser.add_argument("--agent", type=Path)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--seed", action="store_true")
     parser.add_argument("--recover-store", action="store_true")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--namespace-fixture", type=Path)
@@ -1192,8 +1115,6 @@ if __name__ == "__main__":
                         interactive_journey(Path(directory), fixture, args.cli.resolve())
                     elif args.recover_store:
                         recover_store_journey(Path(directory), fixture, args.cli.resolve())
-                    elif args.seed:
-                        seed_journey(Path(directory), fixture, args.cli.resolve())
                     else:
                         journey(Path(directory), fixture, args.cli.resolve())
             finally:

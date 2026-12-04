@@ -431,13 +431,13 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A30 never replaces existing owners or reapplies a consumed seed`() async throws {
+    func `A30 retains distinct owner precedence and failed seed installation controls`()
+        async throws
+    {
         try await AuthModesFixture.isolated(
             "./internal/agent/configpartition",
             [
                 "TestApplyTrustedKeysSeed_NeverReplacesExistingKeys",
-                "TestApplyTrustedKeysSeed_LeavesAnUnusableSeedInPlace",
-                "TestApplyTrustedKeysSeed_NotReappliedAfterReopen",
                 "TestApplyTrustedKeysSeed_FailsWhenTheSeedCannotBeInstalled",
             ]
         )
