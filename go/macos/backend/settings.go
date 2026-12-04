@@ -146,6 +146,10 @@ func (b *Backend) JoinWiFi(session uint64, ssid, password string, security int32
 	if err != nil {
 		return err
 	}
+	return joinAgentWiFi(ctx, conn.Conn, ssid, password, security, hidden)
+}
+
+func joinAgentWiFi(ctx context.Context, conn grpc.ClientConnInterface, ssid, password string, security int32, hidden bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if strings.TrimSpace(ssid) == "" || len([]byte(ssid)) > 32 || strings.ContainsRune(ssid, 0) {
@@ -165,7 +169,7 @@ func (b *Backend) JoinWiFi(session uint64, ssid, password string, security int32
 		value := pb.WiFiSecurityType(security)
 		req.Security = &value
 	}
-	wifi := pb.NewWendyWiFiServiceClient(conn.Conn)
+	wifi := pb.NewWendyWiFiServiceClient(conn)
 	if password == "" && security > 1 {
 		known, err := wifi.ListKnownWiFiNetworks(ctx, &pb.ListKnownWiFiNetworksRequest{})
 		if err != nil {
