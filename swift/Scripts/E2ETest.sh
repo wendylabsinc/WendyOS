@@ -739,16 +739,15 @@ preflight_cli_auth_fixture() {
     IFS= read -r -d '' cache_command <<EOF || true
 set -eu
 set -- --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")
-if [[ $(shell_quote "$LIMITED_AUTH") == true ]]; then
-  tool=$(shell_quote "$cache_tool")
-  case "\$(uname -s)" in
-    Darwin|Linux)
-      if [[ -x "\$tool" && -x "\${tool%/*}/wendy-e2e-process" ]]; then
-        exec "\$tool" _device-cache "\$@"
-      fi ;;
-  esac
-  set -- --limited-auth "\$@"
-fi
+tool=$(shell_quote "$cache_tool")
+case "\$(uname -s)" in
+  Darwin|Linux)
+    if [[ -x "\$tool" && -x "\${tool%/*}/wendy-e2e-process" ]]; then
+      if [[ $(shell_quote "$LIMITED_AUTH") == false ]]; then set -- --ordinary-profile "\$@"; fi
+      exec "\$tool" _device-cache "\$@"
+    fi ;;
+esac
+if [[ $(shell_quote "$LIMITED_AUTH") == true ]]; then set -- --limited-auth "\$@"; fi
 exec python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") "\$@"
 EOF
     if ! AGENT_INFO_JSON="$(run_cli_command "$cache_command")"; then
@@ -1358,7 +1357,7 @@ if [[ -n "${WENDY_E2E_TELEMETRY_SDK_ARCHIVE:-}" ]]; then
   managed_otel_port=$("$SUITE_TOOL" managed-port 50051)
   export WENDY_E2E_TELEMETRY_GRPC_PORT="$managed_otel_port"
 fi
-if [[ -z "$CLI_ADDRESS" && -n "$CLI_DEVICE_CACHE_FIXTURE" && "$LIMITED_AUTH" == true ]]; then
+if [[ -z "$CLI_ADDRESS" && -n "$CLI_DEVICE_CACHE_FIXTURE" ]]; then
   swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
 fi
 if [[ "$COVERAGE" == "true" ]]; then
