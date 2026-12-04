@@ -183,34 +183,14 @@ def record_image(image, pid, packages=None):
     return {"image": image, "digest": digest, "base": BASE, "packages": installed}
 
 
-def task_birth(app, role):
-    pid = pid_of(app + "_" + role)
-    ticks = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
-    return pid, ticks
-
-
 def services(app, device_bus=False):
-    if device_bus:
-        initial = [task_birth(app, role) for role in ("talker", "listener")]
     talker, _, publisher_image = service_info(app, "talker", device_bus)
     listener, _, subscriber_image = service_info(app, "listener", device_bus)
     record_image(publisher_image, talker)
     record_image(subscriber_image, listener)
-    require(talker != listener, "service process identities must differ")
-    if device_bus:
-        require(all(Path("/proc/self/ns/net").samefile(f"/proc/{pid}/ns/net") for pid in (talker, listener)),
-                "both services must use the private device network")
-        require(not Path(f"/proc/{talker}/ns/ipc").samefile(f"/proc/{listener}/ns/ipc"), "unexpected shared IPC")
-        final = [task_birth(app, role) for role in ("talker", "listener")]
-        require(initial == final and [p for p, _ in final] == [talker, listener], "services changed during inspection")
-        for pid, ticks in final:
-            print(f"task {pid} start {ticks} net {os.readlink(Path(f'/proc/{pid}/ns/net'))}"
-                  f" ipc {os.readlink(Path(f'/proc/{pid}/ns/ipc'))}")
-    else:
-        for path in ("ns/net", "ns/ipc", "root/dev/shm"):
-            require(Path(f"/proc/{talker}/{path}").samefile(f"/proc/{listener}/{path}"), "unshared " + path)
     print("Service PIDs:", talker, listener)
     print("\n".join(inventory()["images"]))
+    print(json.dumps({"talker": talker, "listener": listener}))
 
 
 # A live observer in the app namespaces survives deletion of both services.

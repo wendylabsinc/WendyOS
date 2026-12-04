@@ -47,7 +47,17 @@ actor ROS2Fixture {
 
     func deploy(_ cli: WendyE2ESession) async throws {
         try await deployApp(cli)
-        try await runtime(cli, deviceBus ? "device-bus-services" : "services")
+        #if os(Linux)
+            let before = try await ROS2ServiceProcesses.lifetimes(cli, app: app)
+            let inspection = try await runtime(cli, deviceBus ? "device-bus-services" : "services")
+            let row = try #require(inspection.split(separator: "\n").last)
+            let inspected = try JSONDecoder().decode([String: Int].self, from: Data(row.utf8))
+            try await ROS2ServiceProcesses.verify(
+                cli, app: app, deviceBus: deviceBus, before: before, inspected: inspected
+            )
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
     }
 
     func deployApp(_ cli: WendyE2ESession) async throws {
@@ -160,10 +170,11 @@ actor ROS2Fixture {
         #endif
     }
 
-    func runtime(_ cli: WendyE2ESession, _ phase: String, argument: String? = nil) async throws {
+    @discardableResult
+    func runtime(_ cli: WendyE2ESession, _ phase: String, argument: String? = nil) async throws -> String {
         let script = Self.repo.appendingPathComponent("swift/Scripts/E2EROS2Fixture.py")
         let args = [script.path, app, phase] + [argument].compactMap { $0 }
-        try await cli.sh("python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
+        return try await output(cli, "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
     }
 
     func output(_ cli: WendyE2ESession, _ command: String) async throws -> String {
