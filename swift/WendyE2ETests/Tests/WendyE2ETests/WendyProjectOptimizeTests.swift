@@ -64,7 +64,7 @@ struct `'wendy project optimize'` {
                 cli,
                 [.mode(".dockerignore", 0o600)],
                 legacy:
-                "from pathlib import Path; Path('.dockerignore').chmod(0o600)"
+                    "from pathlib import Path; Path('.dockerignore').chmod(0o600)"
             )
             let customized = try await FirstAppFixture.snapshot(cli)
             _ = try await OptimizeFixture.run(cli, ["--fix", "--json=false"], exit: 1)
@@ -379,16 +379,16 @@ enum OptimizeFixture {
                 .text("unrelated/.keep", "leave hidden files alone\n"),
             ],
             legacy: """
-            from pathlib import Path
-            Path('Dockerfile').chmod(0o640)
-            Path('wendy.json').chmod(0o600)
-            Path('requirements.txt').chmod(0o444)
-            Path('notes.bin').write_bytes(bytes([0, 255, 10]))
-            Path('notes.bin').chmod(0o751)
-            Path('notes-link').symlink_to('notes.bin')
-            Path('unrelated').mkdir()
-            Path('unrelated/.keep').write_text('leave hidden files alone\\n')
-            """
+                from pathlib import Path
+                Path('Dockerfile').chmod(0o640)
+                Path('wendy.json').chmod(0o600)
+                Path('requirements.txt').chmod(0o444)
+                Path('notes.bin').write_bytes(bytes([0, 255, 10]))
+                Path('notes.bin').chmod(0o751)
+                Path('notes-link').symlink_to('notes.bin')
+                Path('unrelated').mkdir()
+                Path('unrelated/.keep').write_text('leave hidden files alone\\n')
+                """
         )
     }
 
@@ -452,6 +452,14 @@ enum OptimizeFixture {
             #expect(result.status.exitCode == exit)
             return result
         }
+        return try await runUsingPython(cli, flags, exit: exit)
+    }
+
+    static func runUsingPython(
+        _ cli: WendyE2ESession,
+        _ flags: [String],
+        exit: Int
+    ) async throws -> WendyE2EShellResult {
         // Record the exact exit outside the project snapshot. Timeout is never
         // accepted as an expected nonzero CLI result. No inherited routes/auth.
         let script = """

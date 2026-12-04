@@ -315,14 +315,25 @@ struct `native Go coverage` {
 
 @Suite
 struct `coverage fixture child environments` {
-    enum Fixture: CaseIterable {
-        case context, firstApp, optimizer, local
+    enum Fixture {
+        case context, firstApp, optimizer, local, firstAppPython, optimizerPython
     }
 
-    @Test(arguments: Fixture.allCases)
+    @Test(arguments: [Fixture.context, .firstApp, .optimizer, .local])
     func `actual four product fixture sanitizers retain coverage only when enabled`(
         fixture: Fixture
     ) async throws {
+        try await checkCoverage(fixture)
+    }
+
+    @Test(arguments: [Fixture.firstAppPython, .optimizerPython])
+    func `session-side Python authoring fallbacks retain coverage only when enabled`(
+        fixture: Fixture
+    ) async throws {
+        try await checkCoverage(fixture)
+    }
+
+    private func checkCoverage(_ fixture: Fixture) async throws {
         let f = try GoCoverageFixture()
         let normalBin = try f.native("binary-normal")
         let name = WendyE2EMachineOS.current == .windows ? "wendy.exe" : "wendy"
@@ -369,12 +380,19 @@ struct `coverage fixture child environments` {
             case .firstApp: stdout = try await checkedStdout(FirstAppFixture.run(cli, ["left"]))
             case .optimizer:
                 stdout = try await checkedStdout(OptimizeFixture.run(cli, ["left"], exit: 0))
+            case .firstAppPython:
+                stdout = try await checkedStdout(FirstAppFixture.runUsingPython(cli, ["left"]))
+            case .optimizerPython:
+                stdout = try await checkedStdout(
+                    OptimizeFixture.runUsingPython(cli, ["left"], exit: 0)
+                )
             case .local:
                 stdout = try await checkedStdout(LocalCLIAssertions.run(cli, ["left"], exit: 0))
             }
             try await cli.end()
             // Optimizer prepends "project optimize", exercising the sample's other branch.
-            #expect(stdout.trimmingCharacters(in: .newlines) == (fixture == .optimizer ? "2" : "1"))
+            let usesOptimizer = fixture == .optimizer || fixture == .optimizerPython
+            #expect(stdout.trimmingCharacters(in: .newlines) == (usesOptimizer ? "2" : "1"))
             #expect(try GoCoverage.checkCLICounters(native) == (enabled ? 1 : 0))
             if enabled {
                 let profile = try GoCoverage.profile([native], destination: home, source: f.source)
