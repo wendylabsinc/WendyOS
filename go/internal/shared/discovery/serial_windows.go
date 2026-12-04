@@ -86,8 +86,9 @@ func parseESP32SerialPortsJSON(jsonOut string) ([]SerialPortInfo, error) {
 		for _, field := range []string{entry.Name, entry.Caption} {
 			if match := serialPortRegex.FindString(field); match != "" {
 				result = append(result, SerialPortInfo{
-					Port:      strings.Trim(match, "()"),
-					Transport: usbID.transport,
+					Port:       strings.Trim(match, "()"),
+					Transport:  usbID.transport,
+					instanceID: strings.ToUpper(entry.PNPDeviceID),
 				})
 				break
 			}

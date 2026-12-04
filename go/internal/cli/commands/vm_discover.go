@@ -159,7 +159,7 @@ func discoverLocalTargets(ctx context.Context, opts discovery.DiscoveryOptions) 
 	var wg sync.WaitGroup
 	if slices.Contains(opts.Types, models.InterfaceUSB) && !shouldIncludeExternal(opts) {
 		wg.Add(1)
-		go func() { defer wg.Done(); liteUSB = providers.DiscoverLiteUSB(ctx) }()
+		go func() { defer wg.Done(); liteUSB = providers.DiscoverLiteUSB(ctx, discovery.NewSerialDiscovery()) }()
 	}
 	if includeMeshDiscovery(opts) {
 		wg.Add(1)

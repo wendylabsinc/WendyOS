@@ -558,6 +558,7 @@ type discoverModel struct {
 	collection         *models.DevicesCollection
 	tableItems         []discoverTableItem  // cached by refreshTable; row order matches the table
 	bleSeen            map[string]time.Time // device ID -> time last seen in a BLE scan
+	liteUSB            *discovery.SerialDiscovery
 	usbInterval        increasingRefreshInterval
 	ethernetInterval   increasingRefreshInterval
 	table              tui.BubbleTable
@@ -608,6 +609,9 @@ func newDiscoverModel(ctx context.Context, opts discovery.DiscoveryOptions, incl
 		extStreaming: make(map[string]bool),
 		extIntervals: make(map[string]*increasingRefreshInterval),
 	}
+	if !m.includeExternal && m.shouldDiscover(models.InterfaceUSB) {
+		m.liteUSB = discovery.NewSerialDiscovery()
+	}
 	if m.includeExternal {
 		m.extProviders = externalDiscoveryProviders(includeLocal)
 		for _, p := range m.extProviders {
@@ -637,8 +641,8 @@ func (m discoverModel) scanUSB() tea.Cmd {
 	return func() tea.Msg {
 		devices, _ := discovery.DiscoverUSB(m.ctx)
 		msg := usbScanMsg{devices: devices}
-		if !m.includeExternal {
-			msg.lite = providers.DiscoverLiteUSB(m.ctx)
+		if m.liteUSB != nil {
+			msg.lite = providers.DiscoverLiteUSB(m.ctx, m.liteUSB)
 		}
 		return msg
 	}

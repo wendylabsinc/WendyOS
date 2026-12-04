@@ -38,9 +38,10 @@ func resolveESP32SerialPorts() ([]SerialPortInfo, error) {
 		}
 
 		devPath := "/dev/" + filepath.Base(entry)
-		dev := SerialPortInfo{Port: devPath, Transport: usbID.transport}
+		dev := SerialPortInfo{Port: devPath, Transport: usbID.transport, instanceID: resolvedIface}
 		if info, statErr := os.Stat(devPath); statErr == nil {
 			dev.ConnectionTime = info.ModTime()
+			dev.deviceNode = info
 		}
 		result = append(result, dev)
 	}

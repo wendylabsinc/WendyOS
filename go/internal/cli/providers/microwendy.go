@@ -60,8 +60,7 @@ func (p *MicroWendyProvider) CheckRequirements(ctx context.Context) error {
 
 // DiscoverLiteUSB lists only physical WendyCom boards, including a busy
 // candidate when its USB session is reserved by another invocation.
-func DiscoverLiteUSB(ctx context.Context) []models.ExternalDevice {
-	sd := discovery.GetSerialDiscovery()
+func DiscoverLiteUSB(ctx context.Context, sd *discovery.SerialDiscovery) []models.ExternalDevice {
 	sd.StartScan(0)
 	scan, stop := context.WithTimeout(ctx, serialIdleTimeout)
 	defer stop()
@@ -83,7 +82,7 @@ func DiscoverLiteUSB(ctx context.Context) []models.ExternalDevice {
 // to come up (see startBLELiteSource), so folding it in would stretch this
 // one-shot call far past the wait a caller expects here.
 func (p *MicroWendyProvider) DiscoverDevices(ctx context.Context) ([]models.ExternalDevice, error) {
-	sd := discovery.GetSerialDiscovery()
+	sd := discovery.NewSerialDiscovery()
 	sd.StartScan(0)
 
 	services, err := discovery.BrowseMDNSServices(ctx, microWendyServiceType, 3*time.Second)
@@ -337,7 +336,7 @@ func (p *MicroWendyProvider) DiscoverDevicesContinuous(ctx context.Context) (<-c
 
 	bleCh := startBLELiteSource(ctx)
 
-	sd := discovery.GetSerialDiscovery()
+	sd := discovery.NewSerialDiscovery()
 	sd.StartScan(3 * time.Second)
 
 	// Coalesce serial snapshots into a capacity-1 channel: the listener must
