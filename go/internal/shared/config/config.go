@@ -32,7 +32,6 @@ type Config struct {
 	DefaultCloudGRPC string `json:"defaultCloudGRPC,omitempty"`
 	// Stable cache fields remain at the top level for existing installations.
 	CLIUpdateCache
-	NightlyCLIUpdate CLIUpdateCache `json:"nightlyCLIUpdate,omitzero"`
 	// LastMCPSetupVersion records the CLI version that last ran `wendy mcp
 	// setup`. It lets the root command detect when an upgrade should refresh
 	// the MCP server config and bundled skills. Empty means the user has never
@@ -102,14 +101,6 @@ type CLIUpdateCache struct {
 	// CLIs, whose snooze applied to this release only, honor a deferral.
 	CLIUpdatePromptVersion string `json:"cliUpdatePromptVersion,omitempty"`
 	CLIUpdatePromptedAt    string `json:"cliUpdatePromptedAt,omitempty"` // snoozes all interactive update prompts for 24h, RFC3339
-}
-
-// CLIUpdates selects the cache for the running installation.
-func (c *Config) CLIUpdates(channel string) *CLIUpdateCache {
-	if channel == "nightly" {
-		return &c.NightlyCLIUpdate
-	}
-	return &c.CLIUpdateCache
 }
 
 // AuthConfig holds authentication details for a cloud environment.

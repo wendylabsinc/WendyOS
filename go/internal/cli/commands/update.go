@@ -89,8 +89,8 @@ func checkCLIUpdateIfDue(ctx context.Context) {
 	}
 	// Record the attempt before I/O so a timeout or short-lived process does
 	// not retry on every command. This does not claim a successful check.
-	if err := updateCLIState(ctx, func(current *config.Config) {
-		current.CLIUpdates(cliupdate.RunningChannel()).LastCLIUpdateAttempt = time.Now().UTC().Format(time.RFC3339)
+	if err := updateCLIState(ctx, cliupdate.RunningChannel(), func(cfg *config.CLIUpdateCache) {
+		cfg.LastCLIUpdateAttempt = time.Now().UTC().Format(time.RFC3339)
 	}); err != nil {
 		return
 	}
@@ -101,21 +101,15 @@ func checkCLIUpdateIfDue(ctx context.Context) {
 	_ = persistCLIUpdateCheckResultContext(ctx, time.Now(), latest, checkErr)
 }
 
-// persistCLIUpdateCheckResult persists one check's outcome by changing only its
-// own fields on the CURRENT config. It used to save the snapshot root
-// loaded at startup, seconds after the command had saved its own changes — a
-// fresh pin, a login — and silently revert them. It also
-// holds the auth refresh lock: the HTTP request can overlap an OAuth refresh,
-// and saving a config read before that refresh finished would restore the
-// consumed refresh token and cause wendy-auth to revoke the rotated token
-// family on its next use.
+// Merge the result into the latest channel state. Stable shares config.json
+// with credentials, so updateCLIState also holds the auth refresh lock while
+// saving it to avoid restoring a consumed refresh token.
 func persistCLIUpdateCheckResult(checkedAt time.Time, latest string, checkErr error) error {
 	return persistCLIUpdateCheckResultContext(context.Background(), checkedAt, latest, checkErr)
 }
 
 func persistCLIUpdateCheckResultContext(ctx context.Context, checkedAt time.Time, latest string, checkErr error) error {
-	return updateCLIState(ctx, func(current *config.Config) {
-		cfg := current.CLIUpdates(cliupdate.RunningChannel())
+	return updateCLIState(ctx, cliupdate.RunningChannel(), func(cfg *config.CLIUpdateCache) {
 		cfg.LastCLIUpdateAttempt = checkedAt.UTC().Format(time.RFC3339)
 		if checkErr == nil {
 			cfg.LastCLIUpdateCheck = cfg.LastCLIUpdateAttempt
@@ -135,7 +129,10 @@ func dueCLIUpdateCheck(current *config.Config) bool {
 	if version.IsDev(version.Version) {
 		return false
 	}
-	cfg := current.CLIUpdates(cliupdate.RunningChannel())
+	cfg, err := current.LoadCLIUpdates(cliupdate.RunningChannel())
+	if err != nil {
+		return false
+	}
 	if timestampWithin(cfg.LastCLIUpdateCheck, cliUpdateCheckInterval, time.Now()) {
 		return false
 	}

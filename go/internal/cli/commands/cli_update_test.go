@@ -236,6 +236,43 @@ func TestCLIUpdateCheckFailureNeverMeansCurrent(t *testing.T) {
 	}
 }
 
+func TestCLIUpdateOfflineNightlyUsesOwningFormulaWithConsent(t *testing.T) {
+	d, events := cliUpdaterTestDeps(t)
+	d.detect = func(context.Context) (cliupdate.Plan, error) {
+		return cliupdate.Plan{Method: "brew", Channel: "nightly", Supported: true}, nil
+	}
+	d.check = func(context.Context, string) (string, error) { return "", errors.New("offline") }
+	if _, _, err := executeCLIUpdater(t, d); err == nil || !strings.Contains(err.Error(), "--yes") || len(*events) != 0 {
+		t.Fatalf("missing consent: err=%v events=%v", err, *events)
+	}
+	out, _, err := executeCLIUpdater(t, d, "--yes", "--json")
+	want := []string{"cli_update_started", "apply:", "cli_update_verified", "record:2026.10.05-134249"}
+	var report cliUpdateReport
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || report.Status != "updated" || !reflect.DeepEqual(*events, want) {
+		t.Fatalf("approved update: out=%q err=%v events=%v", out, err, *events)
+	}
+}
+
+func TestCLIUpdateManifestFallbackRequiresSupportedNightlyBrew(t *testing.T) {
+	offline := errors.New("offline")
+	for _, tc := range []struct {
+		plan cliupdate.Plan
+		err  error
+	}{
+		{cliupdate.Plan{Method: "brew", Channel: "stable", Supported: true}, offline},
+		{cliupdate.Plan{Method: "brew", Channel: "nightly"}, offline},
+		{cliupdate.Plan{Method: "direct", Channel: "nightly"}, offline},
+		{cliupdate.Plan{Method: "brew", Channel: "nightly", Supported: true}, context.Canceled},
+	} {
+		d, events := cliUpdaterTestDeps(t)
+		d.detect = func(context.Context) (cliupdate.Plan, error) { return tc.plan, nil }
+		d.check = func(context.Context, string) (string, error) { return "", tc.err }
+		if _, _, err := executeCLIUpdater(t, d, "--yes"); !errors.Is(err, tc.err) || len(*events) != 0 {
+			t.Fatalf("plan=%+v err=%v events=%v", tc.plan, err, *events)
+		}
+	}
+}
+
 func TestCLIUpdateCurrentVersionSkipsInstaller(t *testing.T) {
 	d, events := cliUpdaterTestDeps(t)
 	version.Version = "2026.10.05-134249"

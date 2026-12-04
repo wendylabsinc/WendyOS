@@ -95,22 +95,29 @@ func newCLIUpdateCmdWithDeps(d cliUpdaterDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			latest, err := d.check(cmd.Context(), p.Channel)
-			if err != nil {
-				return fmt.Errorf("could not check the latest CLI release: %w", err)
-			}
-			if strings.TrimSpace(latest) == "" {
-				return errors.New("release service returned an empty version; update status is unknown")
-			}
-			report := makeCLIUpdateReport(p, latest)
-			if checkOnly {
-				return printCLIUpdateReport(cmd, report)
-			}
-			if version.IsDev(version.Version) {
+			if !checkOnly && version.IsDev(version.Version) {
 				return errors.New("this is a development CLI build; rebuild it from source or choose a release installation explicitly")
 			}
-			if !report.UpdateAvailable {
-				return printCLIUpdateReport(cmd, report)
+			latest, err := d.check(cmd.Context(), p.Channel)
+			if err == nil && strings.TrimSpace(latest) == "" {
+				err = errors.New("release service returned an empty version")
+			}
+			if err != nil {
+				// Homebrew can resolve its own nightly formula when the manifest is
+				// unavailable. Apply still verifies that the binary on PATH advanced.
+				if ctxErr := cmd.Context().Err(); ctxErr != nil {
+					return ctxErr
+				}
+				nightlyBrew := p.Supported && p.Method == "brew" && p.Channel == "nightly"
+				if checkOnly || !nightlyBrew || errors.Is(err, context.Canceled) {
+					return fmt.Errorf("could not check the latest CLI release: %w", err)
+				}
+				latest = ""
+			} else {
+				report := makeCLIUpdateReport(p, latest)
+				if checkOnly || !report.UpdateAvailable {
+					return printCLIUpdateReport(cmd, report)
+				}
 			}
 			if !p.Supported {
 				return errors.New(p.Guidance)

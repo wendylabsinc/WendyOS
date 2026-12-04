@@ -20,6 +20,9 @@ import (
 
 const DiscordSupportPrompt = "Get support in our Discord community: https://discord.gg/wendylabsinc"
 
+// textByDefault marks commands whose piped output is text unless --json is set.
+const textByDefault = "textByDefault"
+
 var (
 	jsonOutput bool
 	deviceFlag string
@@ -54,7 +57,7 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			if !cmd.Root().PersistentFlags().Changed("json") && !isInteractiveTerminal() {
-				jsonOutput = true
+				jsonOutput = cmd.Annotations[textByDefault] != "true"
 			}
 
 			// Provider availability is probed lazily on first use (see

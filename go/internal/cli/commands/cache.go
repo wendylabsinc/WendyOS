@@ -84,14 +84,11 @@ func newCacheListCmd() *cobra.Command {
 	}
 
 	return &cobra.Command{
-		Use:   "list",
-		Short: "List cached items",
-		Args:  cobra.NoArgs,
+		Use:         "list",
+		Annotations: map[string]string{textByDefault: "true"},
+		Short:       "List cached items",
+		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// jsonOutput is auto-enabled for non-interactive commands; cache list
-			// keeps plain text there unless --json was explicitly requested.
-			explicitJSON := jsonOutput && cmd.Root().PersistentFlags().Changed("json")
-
 			cacheDir, err := config.CacheDir()
 			if err != nil {
 				return err
@@ -100,7 +97,7 @@ func newCacheListCmd() *cobra.Command {
 			entries, err := os.ReadDir(cacheDir)
 			if err != nil {
 				if os.IsNotExist(err) {
-					if explicitJSON {
+					if jsonOutput {
 						return printJSON(nil)
 					}
 					fmt.Println("Cache is empty.")
@@ -110,7 +107,7 @@ func newCacheListCmd() *cobra.Command {
 			}
 
 			if len(entries) == 0 {
-				if explicitJSON {
+				if jsonOutput {
 					return printJSON(nil)
 				}
 				fmt.Println("Cache is empty.")
@@ -214,7 +211,7 @@ func newCacheListCmd() *cobra.Command {
 					formatSize(onDisk), formatSize(sharedBytes), formatSize(buildCacheMaxBytes()))
 			}
 
-			if explicitJSON {
+			if jsonOutput {
 				return printJSON(items)
 			}
 

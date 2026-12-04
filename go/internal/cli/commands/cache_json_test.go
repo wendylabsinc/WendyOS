@@ -81,27 +81,49 @@ func TestCacheListJSONIncludesEntries(t *testing.T) {
 	assertCacheItem(t, byName, "os-images/wendyos-test.img", filepath.Join(cacheDir, "os-images", "wendyos-test.img"), 2*1024*1024, "2.0 MB")
 }
 
-func TestCacheListNonInteractiveDefaultStaysPlainText(t *testing.T) {
-	setupCacheListTestEnv(t)
-	cacheDir, err := config.CacheDir()
-	if err != nil {
-		t.Fatalf("cache dir: %v", err)
-	}
-	writeSizedFile(t, filepath.Join(cacheDir, "template.tar"), 1536)
-
-	output, err := executeCacheListCommand(t, []string{"cache", "list"}, func() {
-		// Root command execution auto-enables jsonOutput in non-interactive
-		// contexts. The cache list command should still require explicit --json.
-		jsonOutput = true
-	})
-	if err != nil {
-		t.Fatalf("cache list: %v", err)
-	}
-	if !strings.Contains(output, "  template.tar  (1.5 KB)") {
-		t.Fatalf("plain-text output missing cache entry: %q", output)
-	}
-	if json.Valid([]byte(output)) {
-		t.Fatalf("cache list without explicit --json produced JSON: %q", output)
+func TestPipedCacheListUpdateNoticeMatchesOutput(t *testing.T) {
+	for _, list := range [][]string{{"cache", "list"}, {"os", "cache", "list"}} {
+		t.Run(strings.Join(list, "-"), func(t *testing.T) {
+			setupCacheListTestEnv(t)
+			setupInteractiveCLIUpdate(t)
+			stubNonInteractive(t)
+			dir, err := config.CacheDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list[0] == "os" {
+				dir, err = osCacheDir()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeSizedFile(t, filepath.Join(dir, "sample.img"), 1536)
+			for _, tc := range []struct {
+				flag                 string
+				wantJSON, wantNotice bool
+			}{
+				{"--json", true, false},
+				{"", false, true},
+				{"--json=false", false, false}, // Already announced this release.
+			} {
+				root := NewRootCmd()
+				args := list
+				if tc.flag != "" {
+					args = append([]string{tc.flag}, list...)
+				}
+				root.SetArgs(args)
+				var stderr bytes.Buffer
+				root.SetErr(&stderr)
+				output, err := captureCommandStdout(t, func() error {
+					cmd, err := root.ExecuteC()
+					FinishInvocation(cmd, err)
+					return err
+				})
+				if err != nil || !strings.Contains(output, "sample.img") || json.Valid([]byte(output)) != tc.wantJSON || strings.Contains(stderr.String(), "wendy update") != tc.wantNotice {
+					t.Fatalf("%v: stdout=%q stderr=%q err=%v", args, output, stderr.String(), err)
+				}
+			}
+		})
 	}
 }
 
@@ -181,7 +203,7 @@ func setupCacheListTestEnv(t *testing.T) {
 	}
 }
 
-func executeCacheListCommand(t *testing.T, args []string, beforeExecute ...func()) (string, error) {
+func executeCacheListCommand(t *testing.T, args []string) (string, error) {
 	t.Helper()
 
 	root := &cobra.Command{
@@ -199,10 +221,6 @@ func executeCacheListCommand(t *testing.T, args []string, beforeExecute ...func(
 	root.SetArgs(args)
 	root.SetOut(io.Discard)
 	root.SetErr(io.Discard)
-
-	for _, fn := range beforeExecute {
-		fn()
-	}
 
 	return captureCommandStdout(t, root.Execute)
 }

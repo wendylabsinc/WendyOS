@@ -86,7 +86,10 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 		return false, nil
 	}
 	channel := cliupdate.RunningChannel()
-	cfg := current.CLIUpdates(channel)
+	cfg, err := current.LoadCLIUpdates(channel)
+	if err != nil {
+		return false, nil
+	}
 	latest := cfg.LatestCLIRelease
 	if latest == "" {
 		latest = cfg.AvailableCLIUpdate
@@ -150,8 +153,7 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 	}
 	trackCLIUpdate(cmd, "cli_update_offered", "completed", "", method)
 	if !interactive {
-		_ = updateCLIState(cmd.Context(), func(current *config.Config) {
-			cfg := current.CLIUpdates(channel)
+		_ = updateCLIState(cmd.Context(), channel, func(cfg *config.CLIUpdateCache) {
 			cfg.CLIUpdateNoticeShown = latest
 			cfg.CLIUpdateNoticeShownAt = now.UTC().Format(time.RFC3339)
 		})
@@ -167,8 +169,7 @@ func showCLIUpdateNotice(cmd *cobra.Command, allowPrompt bool) (bool, error) {
 	if promptErr != nil || !confirmed {
 		// A dialog that cannot open would fail again after every command, so
 		// snooze it like a deferral: the notice above already showed the command.
-		_ = updateCLIState(cmd.Context(), func(current *config.Config) {
-			cfg := current.CLIUpdates(channel)
+		_ = updateCLIState(cmd.Context(), channel, func(cfg *config.CLIUpdateCache) {
 			cfg.CLIUpdatePromptVersion = latest
 			cfg.CLIUpdatePromptedAt = time.Now().UTC().Format(time.RFC3339)
 		})
@@ -206,16 +207,24 @@ func NotifyCLIUpdateAfterFailure(cmd *cobra.Command) {
 	if cmd == nil || cmd.Context() == nil || cmd.Context().Value(cliUpdateNoticeEligible{}) != true {
 		return
 	}
+	// Piped cache listings default to text on success, but errors may still
+	// be JSON on stderr. Keep that error envelope independently parseable.
+	if !cmd.Flags().Changed("json") && JSONErrorsRequested(cmd, nil) {
+		return
+	}
 	waitCLIUpdateCheck(cmd.Context())
 	_, _ = showCLIUpdateNotice(cmd, false)
 }
 
-func updateCLIState(ctx context.Context, change func(*config.Config)) error {
+func updateCLIState(ctx context.Context, channel string, change func(*config.CLIUpdateCache)) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
+	if channel == "nightly" {
+		return config.UpdateNightlyCLIUpdates(ctx, change)
+	}
 	unlock, err := acquireAuthRefreshLock(ctx)
 	if err != nil {
 		return err
@@ -226,7 +235,7 @@ func updateCLIState(ctx context.Context, change func(*config.Config)) error {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		change(cfg)
+		change(&cfg.CLIUpdateCache)
 		return true, nil
 	})
 }
@@ -235,8 +244,7 @@ func recordVerifiedCLIUpdate(channel, verifiedVersion string) error {
 	if runsAsForeignUser() {
 		return nil
 	}
-	return updateCLIState(context.Background(), func(current *config.Config) {
-		cfg := current.CLIUpdates(channel)
+	return updateCLIState(context.Background(), channel, func(cfg *config.CLIUpdateCache) {
 		if channel == "nightly" {
 			verifiedVersion = strings.TrimSuffix(verifiedVersion, "-nightly")
 		}

@@ -68,6 +68,7 @@ func TestCLIUpdateOptOutSuppressesCachedMCPNotice(t *testing.T) {
 
 func TestMCPNightlyUsesOnlyNightlyCache(t *testing.T) {
 	releasedCLI(t)
+	useConfigDir(t)
 	oldChannel := version.ReleaseChannel
 	version.ReleaseChannel = "nightly"
 	t.Cleanup(func() { version.ReleaseChannel = oldChannel })
@@ -77,8 +78,13 @@ func TestMCPNightlyUsesOnlyNightlyCache(t *testing.T) {
 	if info := s.cliUpdateStatus(); info.Available {
 		t.Fatalf("nightly announced stable: %+v", info)
 	}
-	cfg.NightlyCLIUpdate.LatestCLIRelease = "2026.10.01-120000"
-	if info := s.cliUpdateStatus(); !info.Available || info.LatestVersion != cfg.NightlyCLIUpdate.LatestCLIRelease {
+	const latest = "2026.10.01-120000"
+	if err := config.UpdateNightlyCLIUpdates(context.Background(), func(cache *config.CLIUpdateCache) {
+		cache.LatestCLIRelease = latest
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if info := s.cliUpdateStatus(); !info.Available || info.LatestVersion != latest {
 		t.Fatalf("nightly update missing: %+v", info)
 	}
 }

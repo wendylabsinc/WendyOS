@@ -354,8 +354,28 @@ func TestNightlyCLIUpdateChecksCacheAndInteractiveNotice(t *testing.T) {
 		t.Fatalf("shown=%t applied=%q out=%q", shown, applied, out)
 	}
 	cfg, err := config.Load()
-	if err != nil || cfg.LatestCLIRelease != "2026.10.05-134249" || cfg.NightlyCLIUpdate.LatestCLIRelease != latest {
-		t.Fatalf("stable/nightly cache: %+v, %v", cfg, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nightly, err := cfg.LoadCLIUpdates("nightly")
+	if err != nil || cfg.LatestCLIRelease != "2026.10.05-134249" || nightly.LatestCLIRelease != latest {
+		t.Fatalf("stable/nightly cache: %q, %+v, %v", cfg.LatestCLIRelease, nightly, err)
+	}
+
+	confirmCLIUpdate = func(*cobra.Command, string) (bool, error) { return false, nil }
+	if shown, _ := runNotifyCLIUpdate(t); !shown {
+		t.Fatal("nightly prompt missing")
+	}
+	// A stable client saves only the fields it knows to config.json.
+	if err := config.Save(&config.Config{DefaultBuildHost: "changed-by-stable"}); err != nil {
+		t.Fatal(err)
+	}
+	checkCLIUpdateIfDue(context.Background())
+	if calls != 1 {
+		t.Fatal("stable settings save erased the nightly check timestamp")
+	}
+	if shown, _ := runNotifyCLIUpdate(t); shown {
+		t.Fatal("stable settings save erased the nightly snooze")
 	}
 }
 
