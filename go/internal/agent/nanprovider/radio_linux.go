@@ -110,16 +110,32 @@ type radioCandidate struct {
 	handle       string
 	seen         time.Time
 	firstAttempt time.Time
+	quickRetries int
 }
 
 func (c *radioCandidate) observe(peer meshid.Device, handle string, localNMI, peerNMI string, now time.Time) {
 	if c.device != peer {
+		c.quickRetries = 0
 		c.firstAttempt = now
 		if localNMI == "" || localNMI >= strings.ToLower(peerNMI) {
 			c.firstAttempt = now.Add(5*time.Second + rand.N(5*time.Second))
 		}
 	}
 	c.device, c.handle, c.seen = peer, handle, now
+}
+
+// A previously authenticated neighbor gets two early opportunities to rejoin.
+// Give the two NMIs separate windows so a lost Request is less likely to
+// leave both radios waiting for a Response from the other.
+func (c *radioCandidate) retryDelay(localNMI, peerNMI string) time.Duration {
+	if c.quickRetries == 0 {
+		return 10*time.Second + rand.N(50*time.Second)
+	}
+	c.quickRetries--
+	if localNMI == "" || localNMI >= strings.ToLower(peerNMI) {
+		return 6*time.Second + rand.N(3*time.Second)
+	}
+	return 2*time.Second + rand.N(3*time.Second)
 }
 
 func expireRadioBackoffs(retryAt map[string]time.Time, now time.Time) {
@@ -130,11 +146,11 @@ func expireRadioBackoffs(retryAt map[string]time.Time, now time.Time) {
 	}
 }
 
-func backOffRadioAttempt(retryAt map[string]time.Time, nmi string, now time.Time) {
+func backOffRadioAttempt(retryAt map[string]time.Time, nmi string, now time.Time, delay time.Duration) {
 	expireRadioBackoffs(retryAt, now)
 	// Limit history even when many inbound peers fail during the backoff window.
 	if _, exists := retryAt[nmi]; exists || len(retryAt) < maxRadioAttempts {
-		retryAt[nmi] = now.Add(10*time.Second + rand.N(50*time.Second))
+		retryAt[nmi] = now.Add(delay)
 	}
 }
 
@@ -395,11 +411,15 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 		}
 	}()
 	queue := &localmesh.CandidateQueue{}
+	candidates := make(map[string]radioCandidate)
 	markFailure := func(nmi string, now time.Time) {
-		backOffRadioAttempt(retryAt, nmi, now)
+		c, known := candidates[nmi]
+		backOffRadioAttempt(retryAt, nmi, now, c.retryDelay(localNMI, nmi))
+		if known {
+			candidates[nmi] = c
+		}
 		queue.Failed(nmi, now)
 	}
-	candidates := make(map[string]radioCandidate)
 	tryCandidates := func() {
 		var keys []string
 		for nmi, c := range candidates {
@@ -452,6 +472,10 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			return ctx.Err()
 		case h := <-health:
 			if l := handleRadioHealth(h, active, queue, retryAt, time.Now(), emit); l != nil && h.Up {
+				if c, ok := candidates[h.Peer.NMI]; ok && c.device == h.Peer.Device {
+					c.quickRetries = 2
+					candidates[h.Peer.NMI] = c
+				}
 				if selection != nil {
 					selection.Connected(h.Peer.Device, localmesh.RadioNAN)
 				}

@@ -62,7 +62,8 @@ func TestRadioRetryAndInputBounds(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	const nmi = "02:00:00:00:00:02"
 	retryAt := map[string]time.Time{}
-	backOffRadioAttempt(retryAt, nmi, now)
+	var candidate radioCandidate
+	backOffRadioAttempt(retryAt, nmi, now, candidate.retryDelay("", nmi))
 	deadline := retryAt[nmi]
 	if deadline.Sub(now) < 10*time.Second || deadline.Sub(now) > time.Minute {
 		t.Fatalf("retry delay %v is outside 10–60 seconds", deadline.Sub(now))
@@ -147,5 +148,33 @@ func TestCapturedNDPEventsStayOnOwnedNDI(t *testing.T) {
 	disconnected["local_ndi"] = "02:00:00:00:00:99"
 	if _, ok := disconnectedPeer(disconnected, local, active); ok {
 		t.Fatal("foreign NDI disconnect removed owned path")
+	}
+}
+
+func TestAuthenticatedRejoinRetriesAreBoundedAndStaggered(t *testing.T) {
+	const lower = "02:00:00:00:00:01"
+	const higher = "02:00:00:00:00:02"
+	now := time.Now()
+	device := testDevice(t, 1)
+	for _, pair := range []struct {
+		local, peer string
+		min         time.Duration
+	}{{lower, higher, 2 * time.Second}, {higher, lower, 6 * time.Second}} {
+		c := radioCandidate{device: device, quickRetries: 2}
+		for i := 0; i < 2; i++ {
+			c.observe(device, "7", pair.local, pair.peer, now)
+			delay := c.retryDelay(pair.local, pair.peer)
+			if delay < pair.min || delay >= pair.min+3*time.Second {
+				t.Fatalf("early retry %d at %v", i, delay)
+			}
+		}
+		if delay := c.retryDelay(pair.local, pair.peer); delay < 10*time.Second || delay >= time.Minute {
+			t.Fatalf("exhausted retries got %v", delay)
+		}
+		c.quickRetries = 2
+		c.observe(testDevice(t, 2), "7", pair.local, pair.peer, now)
+		if delay := c.retryDelay(pair.local, pair.peer); delay < 10*time.Second {
+			t.Fatalf("new identity inherited retries, got %v", delay)
+		}
 	}
 }

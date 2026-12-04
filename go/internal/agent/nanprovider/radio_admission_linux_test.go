@@ -85,7 +85,7 @@ func TestRadioAttemptHistoryIsBoundedAndExpires(t *testing.T) {
 		t.Error("expired attempts remain retained")
 	}
 	for i := 0; i < 4096; i++ {
-		backOffRadioAttempt(attempts, fmt.Sprintf("02:00:00:01:%02x:%02x", i>>8, i&255), now)
+		backOffRadioAttempt(attempts, fmt.Sprintf("02:00:00:01:%02x:%02x", i>>8, i&255), now, 30*time.Second)
 	}
 	if len(attempts) > 128 {
 		t.Fatal("rapid peer churn grew the attempt history beyond its bound")
