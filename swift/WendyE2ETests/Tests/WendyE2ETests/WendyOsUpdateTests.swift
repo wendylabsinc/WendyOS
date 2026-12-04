@@ -103,11 +103,7 @@ struct `'wendy os update'` {
                 )
                 try #require(diagnostic.contains("device is not running the requested OS build"))
             }
-            withKnownIssue(
-                "[WDY-4461 — wendy os update --pr N checks the manifest version instead of the pr-N build the Builder stamps](https://linear.app/wendylabsinc/issue/WDY-4461)"
-            ) {
-                #expect(update.status.isSuccess)
-            }
+            #expect(update.status.isSuccess)
         }
     }
 

@@ -142,11 +142,7 @@ struct `'wendy device update'` {
             )
             let actual = try #require(running.split(separator: " ").first.map(String.init))
             try #require(actual == bundled || actual == digest)
-            withKnownIssue(
-                "[WDY-4460 — wendy device update --binary leaves the device on the bundled agent when the OS build check fails](https://linear.app/wendylabsinc/issue/WDY-4460)"
-            ) {
-                #expect(actual == digest)
-            }
+            #expect(actual == digest)
         }
     }
 
