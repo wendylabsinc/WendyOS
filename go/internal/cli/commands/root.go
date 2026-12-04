@@ -63,7 +63,7 @@ func NewRootCmd() *cobra.Command {
 			// provider at all.
 			premark := phaseTimer()
 
-			cfg, err := config.Load()
+			cfg, err := loadCLISettings()
 			if err != nil {
 				return err
 			}
