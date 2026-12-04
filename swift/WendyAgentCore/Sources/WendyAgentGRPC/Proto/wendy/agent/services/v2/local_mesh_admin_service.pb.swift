@@ -91,6 +91,25 @@ public nonisolated struct Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: Sen
   /// Clears the value of `infrastructureWifi`. Subsequent reads from it will return its default value.
   public mutating func clearInfrastructureWifi() {self._infrastructureWifi = nil}
 
+  /// Omitted bands and fields retain their current values.
+  public var nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_nanLowBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_nanLowBand = newValue}
+  }
+  /// Returns true if `nanLowBand` has been explicitly set.
+  public var hasNanLowBand: Bool {self._nanLowBand != nil}
+  /// Clears the value of `nanLowBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanLowBand() {self._nanLowBand = nil}
+
+  public var nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_nanHighBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_nanHighBand = newValue}
+  }
+  /// Returns true if `nanHighBand` has been explicitly set.
+  public var hasNanHighBand: Bool {self._nanHighBand != nil}
+  /// Clears the value of `nanHighBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanHighBand() {self._nanHighBand = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -102,6 +121,51 @@ public nonisolated struct Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: Sen
   fileprivate var _ble: Bool? = nil
   fileprivate var _ethernet: Bool? = nil
   fileprivate var _infrastructureWifi: Bool? = nil
+  fileprivate var _nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
+  fileprivate var _nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
+}
+
+public nonisolated struct Wendy_Agent_Services_V2_WiFiAwareDataBand: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var enabled: Bool {
+    get {_enabled ?? false}
+    set {_enabled = newValue}
+  }
+  /// Returns true if `enabled` has been explicitly set.
+  public var hasEnabled: Bool {self._enabled != nil}
+  /// Clears the value of `enabled`. Subsequent reads from it will return its default value.
+  public mutating func clearEnabled() {self._enabled = nil}
+
+  public var channel: UInt32 {
+    get {_channel ?? 0}
+    set {_channel = newValue}
+  }
+  /// Returns true if `channel` has been explicitly set.
+  public var hasChannel: Bool {self._channel != nil}
+  /// Clears the value of `channel`. Subsequent reads from it will return its default value.
+  public mutating func clearChannel() {self._channel = nil}
+
+  /// Number of slots in the 32-slot data schedule. At least one slot stays
+  /// outside the data schedule.
+  public var slots: UInt32 {
+    get {_slots ?? 0}
+    set {_slots = newValue}
+  }
+  /// Returns true if `slots` has been explicitly set.
+  public var hasSlots: Bool {self._slots != nil}
+  /// Clears the value of `slots`. Subsequent reads from it will return its default value.
+  public mutating func clearSlots() {self._slots = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _enabled: Bool? = nil
+  fileprivate var _channel: UInt32? = nil
+  fileprivate var _slots: UInt32? = nil
 }
 
 public nonisolated struct Wendy_Agent_Services_V2_GetLocalMeshStatusRequest: Sendable {
@@ -131,82 +195,49 @@ public nonisolated struct Wendy_Agent_Services_V2_GetLocalMeshTopologyRequest: S
 /// A local observation, not a global graph or proof of end-to-end reachability.
 /// Each repeated field is bounded to 1024 entries. No certificates, signatures,
 /// endpoint credentials, or signed announcement bodies are returned.
-public nonisolated struct Wendy_Agent_Services_V2_LocalMeshTopology: @unchecked Sendable {
+public nonisolated struct Wendy_Agent_Services_V2_LocalMeshTopology: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var selfPrincipal: String {
-    get {_storage._selfPrincipal}
-    set {_uniqueStorage()._selfPrincipal = newValue}
-  }
+  public var selfPrincipal: String = String()
 
-  public var selfTenantID: String {
-    get {_storage._selfTenantID}
-    set {_uniqueStorage()._selfTenantID = newValue}
-  }
+  public var selfTenantID: String = String()
 
-  public var selfDeviceID: String {
-    get {_storage._selfDeviceID}
-    set {_uniqueStorage()._selfDeviceID = newValue}
-  }
+  public var selfDeviceID: String = String()
 
-  public var selfMeshAddress: String {
-    get {_storage._selfMeshAddress}
-    set {_uniqueStorage()._selfMeshAddress = newValue}
-  }
+  public var selfMeshAddress: String = String()
 
   /// Time of the node's last coherent snapshot, not the RPC response time.
-  public var capturedAtUnixMs: Int64 {
-    get {_storage._capturedAtUnixMs}
-    set {_uniqueStorage()._capturedAtUnixMs = newValue}
-  }
+  public var capturedAtUnixMs: Int64 = 0
 
-  public var runtimeAvailable: Bool {
-    get {_storage._runtimeAvailable}
-    set {_uniqueStorage()._runtimeAvailable = newValue}
-  }
+  public var runtimeAvailable: Bool = false
 
   public var status: Wendy_Agent_Services_V2_LocalMeshStatus {
-    get {_storage._status ?? Wendy_Agent_Services_V2_LocalMeshStatus()}
-    set {_uniqueStorage()._status = newValue}
+    get {_status ?? Wendy_Agent_Services_V2_LocalMeshStatus()}
+    set {_status = newValue}
   }
   /// Returns true if `status` has been explicitly set.
-  public var hasStatus: Bool {_storage._status != nil}
+  public var hasStatus: Bool {self._status != nil}
   /// Clears the value of `status`. Subsequent reads from it will return its default value.
-  public mutating func clearStatus() {_uniqueStorage()._status = nil}
+  public mutating func clearStatus() {self._status = nil}
 
-  public var peers: [Wendy_Agent_Services_V2_LocalMeshPeerLink] {
-    get {_storage._peers}
-    set {_uniqueStorage()._peers = newValue}
-  }
+  public var peers: [Wendy_Agent_Services_V2_LocalMeshPeerLink] = []
 
-  public var routes: [Wendy_Agent_Services_V2_LocalMeshRoute] {
-    get {_storage._routes}
-    set {_uniqueStorage()._routes = newValue}
-  }
+  public var routes: [Wendy_Agent_Services_V2_LocalMeshRoute] = []
 
-  public var announcements: [Wendy_Agent_Services_V2_LocalMeshAnnouncement] {
-    get {_storage._announcements}
-    set {_uniqueStorage()._announcements = newValue}
-  }
+  public var announcements: [Wendy_Agent_Services_V2_LocalMeshAnnouncement] = []
 
-  public var truncated: Bool {
-    get {_storage._truncated}
-    set {_uniqueStorage()._truncated = newValue}
-  }
+  public var truncated: Bool = false
 
   /// True only when this reporter implements and handled include_services.
-  public var servicesIncluded: Bool {
-    get {_storage._servicesIncluded}
-    set {_uniqueStorage()._servicesIncluded = newValue}
-  }
+  public var servicesIncluded: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _storage = _StorageClass.defaultInstance
+  fileprivate var _status: Wendy_Agent_Services_V2_LocalMeshStatus? = nil
 }
 
 public nonisolated struct Wendy_Agent_Services_V2_LocalMeshPeerLink: Sendable {
@@ -364,41 +395,78 @@ public nonisolated struct Wendy_Agent_Services_V2_LocalMeshConfiguration: Sendab
 
   public var infrastructureWifi: Bool = false
 
+  /// Presence indicates support for saving Wi-Fi Aware data band settings.
+  public var nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_nanLowBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_nanLowBand = newValue}
+  }
+  /// Returns true if `nanLowBand` has been explicitly set.
+  public var hasNanLowBand: Bool {self._nanLowBand != nil}
+  /// Clears the value of `nanLowBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanLowBand() {self._nanLowBand = nil}
+
+  public var nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand {
+    get {_nanHighBand ?? Wendy_Agent_Services_V2_WiFiAwareDataBand()}
+    set {_nanHighBand = newValue}
+  }
+  /// Returns true if `nanHighBand` has been explicitly set.
+  public var hasNanHighBand: Bool {self._nanHighBand != nil}
+  /// Clears the value of `nanHighBand`. Subsequent reads from it will return its default value.
+  public mutating func clearNanHighBand() {self._nanHighBand = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _nanLowBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
+  fileprivate var _nanHighBand: Wendy_Agent_Services_V2_WiFiAwareDataBand? = nil
 }
 
-public nonisolated struct Wendy_Agent_Services_V2_LocalMeshStatus: Sendable {
+public nonisolated struct Wendy_Agent_Services_V2_LocalMeshStatus: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
   public var configured: Wendy_Agent_Services_V2_LocalMeshConfiguration {
-    get {_configured ?? Wendy_Agent_Services_V2_LocalMeshConfiguration()}
-    set {_configured = newValue}
+    get {_storage._configured ?? Wendy_Agent_Services_V2_LocalMeshConfiguration()}
+    set {_uniqueStorage()._configured = newValue}
   }
   /// Returns true if `configured` has been explicitly set.
-  public var hasConfigured: Bool {self._configured != nil}
+  public var hasConfigured: Bool {_storage._configured != nil}
   /// Clears the value of `configured`. Subsequent reads from it will return its default value.
-  public mutating func clearConfigured() {self._configured = nil}
+  public mutating func clearConfigured() {_uniqueStorage()._configured = nil}
 
   /// Persisted intent is not proof that radios, routes or a donor are healthy.
-  public var runtimeAvailable: Bool = false
+  public var runtimeAvailable: Bool {
+    get {_storage._runtimeAvailable}
+    set {_uniqueStorage()._runtimeAvailable = newValue}
+  }
 
-  public var state: String = String()
+  public var state: String {
+    get {_storage._state}
+    set {_uniqueStorage()._state = newValue}
+  }
 
-  public var detail: String = String()
+  public var detail: String {
+    get {_storage._detail}
+    set {_uniqueStorage()._detail = newValue}
+  }
 
-  public var authenticatedPeers: UInt32 = 0
+  public var authenticatedPeers: UInt32 {
+    get {_storage._authenticatedPeers}
+    set {_uniqueStorage()._authenticatedPeers = newValue}
+  }
 
-  public var gatewayPrincipal: String = String()
+  public var gatewayPrincipal: String {
+    get {_storage._gatewayPrincipal}
+    set {_uniqueStorage()._gatewayPrincipal = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _configured: Wendy_Agent_Services_V2_LocalMeshConfiguration? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
@@ -407,7 +475,7 @@ fileprivate nonisolated let _protobuf_package = "wendy.agent.services.v2"
 
 nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ConfigureLocalMeshRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{1}ethernet\0\u{3}infrastructure_wifi\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{1}ethernet\0\u{3}infrastructure_wifi\0\u{3}nan_low_band\0\u{3}nan_high_band\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -422,6 +490,8 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
       case 5: try { try decoder.decodeSingularBoolField(value: &self._ble) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self._ethernet) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self._infrastructureWifi) }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._nanLowBand) }()
+      case 9: try { try decoder.decodeSingularMessageField(value: &self._nanHighBand) }()
       default: break
       }
     }
@@ -453,6 +523,12 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
     try { if let v = self._infrastructureWifi {
       try visitor.visitSingularBoolField(value: v, fieldNumber: 7)
     } }()
+    try { if let v = self._nanLowBand {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    } }()
+    try { if let v = self._nanHighBand {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -464,6 +540,52 @@ nonisolated extension Wendy_Agent_Services_V2_ConfigureLocalMeshRequest: SwiftPr
     if lhs._ble != rhs._ble {return false}
     if lhs._ethernet != rhs._ethernet {return false}
     if lhs._infrastructureWifi != rhs._infrastructureWifi {return false}
+    if lhs._nanLowBand != rhs._nanLowBand {return false}
+    if lhs._nanHighBand != rhs._nanHighBand {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Wendy_Agent_Services_V2_WiFiAwareDataBand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WiFiAwareDataBand"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}enabled\0\u{1}channel\0\u{1}slots\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self._enabled) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self._channel) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self._slots) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._enabled {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 1)
+    } }()
+    try { if let v = self._channel {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._slots {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Wendy_Agent_Services_V2_WiFiAwareDataBand, rhs: Wendy_Agent_Services_V2_WiFiAwareDataBand) -> Bool {
+    if lhs._enabled != rhs._enabled {return false}
+    if lhs._channel != rhs._channel {return false}
+    if lhs._slots != rhs._slots {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -522,144 +644,86 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshTopology: SwiftProtobuf.M
   public static let protoMessageName: String = _protobuf_package + ".LocalMeshTopology"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}self_principal\0\u{3}self_tenant_id\0\u{3}self_device_id\0\u{3}self_mesh_address\0\u{3}captured_at_unix_ms\0\u{3}runtime_available\0\u{1}status\0\u{1}peers\0\u{1}routes\0\u{1}announcements\0\u{1}truncated\0\u{3}services_included\0")
 
-  fileprivate class _StorageClass {
-    var _selfPrincipal: String = String()
-    var _selfTenantID: String = String()
-    var _selfDeviceID: String = String()
-    var _selfMeshAddress: String = String()
-    var _capturedAtUnixMs: Int64 = 0
-    var _runtimeAvailable: Bool = false
-    var _status: Wendy_Agent_Services_V2_LocalMeshStatus? = nil
-    var _peers: [Wendy_Agent_Services_V2_LocalMeshPeerLink] = []
-    var _routes: [Wendy_Agent_Services_V2_LocalMeshRoute] = []
-    var _announcements: [Wendy_Agent_Services_V2_LocalMeshAnnouncement] = []
-    var _truncated: Bool = false
-    var _servicesIncluded: Bool = false
-
-      // This property is used as the initial default value for new instances of the type.
-      // The type itself is protecting the reference to its storage via CoW semantics.
-      // This will force a copy to be made of this reference when the first mutation occurs;
-      // hence, it is safe to mark this as `nonisolated(unsafe)`.
-      static nonisolated(unsafe) let defaultInstance = _StorageClass()
-
-    private init() {}
-
-    init(copying source: _StorageClass) {
-      _selfPrincipal = source._selfPrincipal
-      _selfTenantID = source._selfTenantID
-      _selfDeviceID = source._selfDeviceID
-      _selfMeshAddress = source._selfMeshAddress
-      _capturedAtUnixMs = source._capturedAtUnixMs
-      _runtimeAvailable = source._runtimeAvailable
-      _status = source._status
-      _peers = source._peers
-      _routes = source._routes
-      _announcements = source._announcements
-      _truncated = source._truncated
-      _servicesIncluded = source._servicesIncluded
-    }
-  }
-
-  fileprivate mutating func _uniqueStorage() -> _StorageClass {
-    if !isKnownUniquelyReferenced(&_storage) {
-      _storage = _StorageClass(copying: _storage)
-    }
-    return _storage
-  }
-
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    _ = _uniqueStorage()
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      while let fieldNumber = try decoder.nextFieldNumber() {
-        // The use of inline closures is to circumvent an issue where the compiler
-        // allocates stack space for every case branch when no optimizations are
-        // enabled. https://github.com/apple/swift-protobuf/issues/1034
-        switch fieldNumber {
-        case 1: try { try decoder.decodeSingularStringField(value: &_storage._selfPrincipal) }()
-        case 2: try { try decoder.decodeSingularStringField(value: &_storage._selfTenantID) }()
-        case 3: try { try decoder.decodeSingularStringField(value: &_storage._selfDeviceID) }()
-        case 4: try { try decoder.decodeSingularStringField(value: &_storage._selfMeshAddress) }()
-        case 5: try { try decoder.decodeSingularInt64Field(value: &_storage._capturedAtUnixMs) }()
-        case 6: try { try decoder.decodeSingularBoolField(value: &_storage._runtimeAvailable) }()
-        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._status) }()
-        case 8: try { try decoder.decodeRepeatedMessageField(value: &_storage._peers) }()
-        case 9: try { try decoder.decodeRepeatedMessageField(value: &_storage._routes) }()
-        case 10: try { try decoder.decodeRepeatedMessageField(value: &_storage._announcements) }()
-        case 11: try { try decoder.decodeSingularBoolField(value: &_storage._truncated) }()
-        case 12: try { try decoder.decodeSingularBoolField(value: &_storage._servicesIncluded) }()
-        default: break
-        }
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.selfPrincipal) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.selfTenantID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.selfDeviceID) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.selfMeshAddress) }()
+      case 5: try { try decoder.decodeSingularInt64Field(value: &self.capturedAtUnixMs) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.runtimeAvailable) }()
+      case 7: try { try decoder.decodeSingularMessageField(value: &self._status) }()
+      case 8: try { try decoder.decodeRepeatedMessageField(value: &self.peers) }()
+      case 9: try { try decoder.decodeRepeatedMessageField(value: &self.routes) }()
+      case 10: try { try decoder.decodeRepeatedMessageField(value: &self.announcements) }()
+      case 11: try { try decoder.decodeSingularBoolField(value: &self.truncated) }()
+      case 12: try { try decoder.decodeSingularBoolField(value: &self.servicesIncluded) }()
+      default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every if/case branch local when no optimizations
-      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-      // https://github.com/apple/swift-protobuf/issues/1182
-      if !_storage._selfPrincipal.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._selfPrincipal, fieldNumber: 1)
-      }
-      if !_storage._selfTenantID.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._selfTenantID, fieldNumber: 2)
-      }
-      if !_storage._selfDeviceID.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._selfDeviceID, fieldNumber: 3)
-      }
-      if !_storage._selfMeshAddress.isEmpty {
-        try visitor.visitSingularStringField(value: _storage._selfMeshAddress, fieldNumber: 4)
-      }
-      if _storage._capturedAtUnixMs != 0 {
-        try visitor.visitSingularInt64Field(value: _storage._capturedAtUnixMs, fieldNumber: 5)
-      }
-      if _storage._runtimeAvailable != false {
-        try visitor.visitSingularBoolField(value: _storage._runtimeAvailable, fieldNumber: 6)
-      }
-      try { if let v = _storage._status {
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
-      } }()
-      if !_storage._peers.isEmpty {
-        try visitor.visitRepeatedMessageField(value: _storage._peers, fieldNumber: 8)
-      }
-      if !_storage._routes.isEmpty {
-        try visitor.visitRepeatedMessageField(value: _storage._routes, fieldNumber: 9)
-      }
-      if !_storage._announcements.isEmpty {
-        try visitor.visitRepeatedMessageField(value: _storage._announcements, fieldNumber: 10)
-      }
-      if _storage._truncated != false {
-        try visitor.visitSingularBoolField(value: _storage._truncated, fieldNumber: 11)
-      }
-      if _storage._servicesIncluded != false {
-        try visitor.visitSingularBoolField(value: _storage._servicesIncluded, fieldNumber: 12)
-      }
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.selfPrincipal.isEmpty {
+      try visitor.visitSingularStringField(value: self.selfPrincipal, fieldNumber: 1)
+    }
+    if !self.selfTenantID.isEmpty {
+      try visitor.visitSingularStringField(value: self.selfTenantID, fieldNumber: 2)
+    }
+    if !self.selfDeviceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.selfDeviceID, fieldNumber: 3)
+    }
+    if !self.selfMeshAddress.isEmpty {
+      try visitor.visitSingularStringField(value: self.selfMeshAddress, fieldNumber: 4)
+    }
+    if self.capturedAtUnixMs != 0 {
+      try visitor.visitSingularInt64Field(value: self.capturedAtUnixMs, fieldNumber: 5)
+    }
+    if self.runtimeAvailable != false {
+      try visitor.visitSingularBoolField(value: self.runtimeAvailable, fieldNumber: 6)
+    }
+    try { if let v = self._status {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    } }()
+    if !self.peers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.peers, fieldNumber: 8)
+    }
+    if !self.routes.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.routes, fieldNumber: 9)
+    }
+    if !self.announcements.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.announcements, fieldNumber: 10)
+    }
+    if self.truncated != false {
+      try visitor.visitSingularBoolField(value: self.truncated, fieldNumber: 11)
+    }
+    if self.servicesIncluded != false {
+      try visitor.visitSingularBoolField(value: self.servicesIncluded, fieldNumber: 12)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Wendy_Agent_Services_V2_LocalMeshTopology, rhs: Wendy_Agent_Services_V2_LocalMeshTopology) -> Bool {
-    if lhs._storage !== rhs._storage {
-      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
-        let _storage = _args.0
-        let rhs_storage = _args.1
-        if _storage._selfPrincipal != rhs_storage._selfPrincipal {return false}
-        if _storage._selfTenantID != rhs_storage._selfTenantID {return false}
-        if _storage._selfDeviceID != rhs_storage._selfDeviceID {return false}
-        if _storage._selfMeshAddress != rhs_storage._selfMeshAddress {return false}
-        if _storage._capturedAtUnixMs != rhs_storage._capturedAtUnixMs {return false}
-        if _storage._runtimeAvailable != rhs_storage._runtimeAvailable {return false}
-        if _storage._status != rhs_storage._status {return false}
-        if _storage._peers != rhs_storage._peers {return false}
-        if _storage._routes != rhs_storage._routes {return false}
-        if _storage._announcements != rhs_storage._announcements {return false}
-        if _storage._truncated != rhs_storage._truncated {return false}
-        if _storage._servicesIncluded != rhs_storage._servicesIncluded {return false}
-        return true
-      }
-      if !storagesAreEqual {return false}
-    }
+    if lhs.selfPrincipal != rhs.selfPrincipal {return false}
+    if lhs.selfTenantID != rhs.selfTenantID {return false}
+    if lhs.selfDeviceID != rhs.selfDeviceID {return false}
+    if lhs.selfMeshAddress != rhs.selfMeshAddress {return false}
+    if lhs.capturedAtUnixMs != rhs.capturedAtUnixMs {return false}
+    if lhs.runtimeAvailable != rhs.runtimeAvailable {return false}
+    if lhs._status != rhs._status {return false}
+    if lhs.peers != rhs.peers {return false}
+    if lhs.routes != rhs.routes {return false}
+    if lhs.announcements != rhs.announcements {return false}
+    if lhs.truncated != rhs.truncated {return false}
+    if lhs.servicesIncluded != rhs.servicesIncluded {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -967,7 +1031,7 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshService: SwiftProtobuf.Me
 
 nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".LocalMeshConfiguration"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{3}tcp_listen\0\u{3}configured_tcp_peers\0\u{1}ethernet\0\u{3}infrastructure_wifi\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}participate\0\u{1}roam\0\u{3}share_uplink\0\u{1}nan\0\u{1}ble\0\u{3}tcp_listen\0\u{3}configured_tcp_peers\0\u{1}ethernet\0\u{3}infrastructure_wifi\0\u{3}nan_low_band\0\u{3}nan_high_band\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -984,12 +1048,18 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
       case 7: try { try decoder.decodeSingularUInt32Field(value: &self.configuredTcpPeers) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.ethernet) }()
       case 9: try { try decoder.decodeSingularBoolField(value: &self.infrastructureWifi) }()
+      case 10: try { try decoder.decodeSingularMessageField(value: &self._nanLowBand) }()
+      case 11: try { try decoder.decodeSingularMessageField(value: &self._nanHighBand) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.participate != false {
       try visitor.visitSingularBoolField(value: self.participate, fieldNumber: 1)
     }
@@ -1017,6 +1087,12 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
     if self.infrastructureWifi != false {
       try visitor.visitSingularBoolField(value: self.infrastructureWifi, fieldNumber: 9)
     }
+    try { if let v = self._nanLowBand {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    } }()
+    try { if let v = self._nanHighBand {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1030,6 +1106,8 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshConfiguration: SwiftProto
     if lhs.configuredTcpPeers != rhs.configuredTcpPeers {return false}
     if lhs.ethernet != rhs.ethernet {return false}
     if lhs.infrastructureWifi != rhs.infrastructureWifi {return false}
+    if lhs._nanLowBand != rhs._nanLowBand {return false}
+    if lhs._nanHighBand != rhs._nanHighBand {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1039,56 +1117,102 @@ nonisolated extension Wendy_Agent_Services_V2_LocalMeshStatus: SwiftProtobuf.Mes
   public static let protoMessageName: String = _protobuf_package + ".LocalMeshStatus"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}configured\0\u{3}runtime_available\0\u{1}state\0\u{1}detail\0\u{3}authenticated_peers\0\u{3}gateway_principal\0")
 
+  fileprivate class _StorageClass {
+    var _configured: Wendy_Agent_Services_V2_LocalMeshConfiguration? = nil
+    var _runtimeAvailable: Bool = false
+    var _state: String = String()
+    var _detail: String = String()
+    var _authenticatedPeers: UInt32 = 0
+    var _gatewayPrincipal: String = String()
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _configured = source._configured
+      _runtimeAvailable = source._runtimeAvailable
+      _state = source._state
+      _detail = source._detail
+      _authenticatedPeers = source._authenticatedPeers
+      _gatewayPrincipal = source._gatewayPrincipal
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularMessageField(value: &self._configured) }()
-      case 2: try { try decoder.decodeSingularBoolField(value: &self.runtimeAvailable) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.state) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self.detail) }()
-      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.authenticatedPeers) }()
-      case 6: try { try decoder.decodeSingularStringField(value: &self.gatewayPrincipal) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularMessageField(value: &_storage._configured) }()
+        case 2: try { try decoder.decodeSingularBoolField(value: &_storage._runtimeAvailable) }()
+        case 3: try { try decoder.decodeSingularStringField(value: &_storage._state) }()
+        case 4: try { try decoder.decodeSingularStringField(value: &_storage._detail) }()
+        case 5: try { try decoder.decodeSingularUInt32Field(value: &_storage._authenticatedPeers) }()
+        case 6: try { try decoder.decodeSingularStringField(value: &_storage._gatewayPrincipal) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    try { if let v = self._configured {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
-    } }()
-    if self.runtimeAvailable != false {
-      try visitor.visitSingularBoolField(value: self.runtimeAvailable, fieldNumber: 2)
-    }
-    if !self.state.isEmpty {
-      try visitor.visitSingularStringField(value: self.state, fieldNumber: 3)
-    }
-    if !self.detail.isEmpty {
-      try visitor.visitSingularStringField(value: self.detail, fieldNumber: 4)
-    }
-    if self.authenticatedPeers != 0 {
-      try visitor.visitSingularUInt32Field(value: self.authenticatedPeers, fieldNumber: 5)
-    }
-    if !self.gatewayPrincipal.isEmpty {
-      try visitor.visitSingularStringField(value: self.gatewayPrincipal, fieldNumber: 6)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      try { if let v = _storage._configured {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+      } }()
+      if _storage._runtimeAvailable != false {
+        try visitor.visitSingularBoolField(value: _storage._runtimeAvailable, fieldNumber: 2)
+      }
+      if !_storage._state.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._state, fieldNumber: 3)
+      }
+      if !_storage._detail.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._detail, fieldNumber: 4)
+      }
+      if _storage._authenticatedPeers != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._authenticatedPeers, fieldNumber: 5)
+      }
+      if !_storage._gatewayPrincipal.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._gatewayPrincipal, fieldNumber: 6)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Wendy_Agent_Services_V2_LocalMeshStatus, rhs: Wendy_Agent_Services_V2_LocalMeshStatus) -> Bool {
-    if lhs._configured != rhs._configured {return false}
-    if lhs.runtimeAvailable != rhs.runtimeAvailable {return false}
-    if lhs.state != rhs.state {return false}
-    if lhs.detail != rhs.detail {return false}
-    if lhs.authenticatedPeers != rhs.authenticatedPeers {return false}
-    if lhs.gatewayPrincipal != rhs.gatewayPrincipal {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._configured != rhs_storage._configured {return false}
+        if _storage._runtimeAvailable != rhs_storage._runtimeAvailable {return false}
+        if _storage._state != rhs_storage._state {return false}
+        if _storage._detail != rhs_storage._detail {return false}
+        if _storage._authenticatedPeers != rhs_storage._authenticatedPeers {return false}
+        if _storage._gatewayPrincipal != rhs_storage._gatewayPrincipal {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

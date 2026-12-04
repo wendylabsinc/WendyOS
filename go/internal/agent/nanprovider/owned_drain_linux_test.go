@@ -41,7 +41,7 @@ func TestIntentionalNANCompletionDrainsExactNDPWithoutFailurePenalty(t *testing.
 	if handleRadioHealth(radioHealth{Peer: peer}, active, queue, attempts, now, emit) != link {
 		t.Fatal("exact health completion did not match owned NDP")
 	}
-	expireRadioLink(link, now.Add(time.Second), queue, attempts, nil, emit)
+	expireRadioLink(link, now.Add(time.Second), queue, nil, emit)
 	if !link.draining || link.healthy || len(emitted) != 1 || emitted[0].NDI != "" || emitted[0].ID != peer.ID || emitted[0].Lease != lease {
 		t.Fatal("intentional completion did not begin one exact owned drain")
 	}
@@ -73,8 +73,8 @@ func TestIntentionalNANCompletionDrainsExactNDPWithoutFailurePenalty(t *testing.
 	if policy.Counts().Total != 1 {
 		t.Fatal("another NDP disconnect freed the retired lease")
 	}
-	finishRadioDisconnect(map[string]string{"peer": nmi, "ndp_id": "7", "local_ndi": local, "failure": "0"}, local, active, recovery, setup, now, emit)
-	if policy.Counts().Total != 0 || len(active) != 0 || len(emitted) != 2 || !queue.ReclaimEligible(nmi, now) || len(attempts) != 0 || setup.failures != 0 || recovery.replacements != 0 {
+	failed := finishRadioDisconnect(map[string]string{"peer": nmi, "ndp_id": "7", "local_ndi": local, "failure": "0"}, local, active, recovery, setup, now, emit)
+	if policy.Counts().Total != 0 || len(active) != 0 || len(emitted) != 2 || !queue.ReclaimEligible(nmi, now) || failed != "" || setup.failures != 0 || recovery.replacements != 0 {
 		t.Fatal("matched intentional disconnect did not release normally without failure state")
 	}
 	if next := policy.Reserve("next", testDevice(t, 3), true); next == nil {
@@ -102,12 +102,24 @@ func TestOrdinaryNANFailureKeepsPenaltyAndStaleHealthCannotDrainReplacement(t *t
 		t.Fatal("stale lease completion changed replacement ownership")
 	}
 	handleRadioHealth(radioHealth{Peer: peer}, active, queue, attempts, now, emit)
-	expireRadioLink(link, now.Add(time.Second), queue, attempts, nil, emit)
-	if !link.draining || emitted != 1 || queue.ReclaimEligible(nmi, now) || len(attempts) != 1 || lease.Retired() || policy.Counts().Total != 1 {
-		t.Fatal("ordinary failure lost its existing penalty, cooldown, or NDP ownership")
+	expireRadioLink(link, now.Add(time.Second), queue, nil, emit)
+	if !link.draining || emitted != 1 || queue.ReclaimEligible(nmi, now) || len(attempts) != 0 || lease.Retired() || policy.Counts().Total != 1 {
+		t.Fatal("ordinary failure must hold the NDP until cleanup and defer the retry delay")
 	}
-	finishRadioDisconnect(map[string]string{"peer": nmi, "ndp_id": "7", "local_ndi": local, "failure": "0"}, local, active, &radioRecovery{}, &ndpSetupRecovery{}, now, emit)
-	if policy.Counts().Total != 0 || queue.ReclaimEligible(nmi, now) || len(attempts) != 1 {
-		t.Fatal("normal disconnect erased real failure state or failed to release")
+	failed := finishRadioDisconnect(map[string]string{"peer": nmi, "ndp_id": "7", "local_ndi": local, "failure": "0"}, local, active, &radioRecovery{}, &ndpSetupRecovery{}, now, emit)
+	if policy.Counts().Total != 0 || queue.ReclaimEligible(nmi, now) || failed != nmi {
+		t.Fatal("failed NDP did not release and signal backoff on disconnect")
+	}
+}
+
+func TestPendingNANTimeoutSignalsBackoff(t *testing.T) {
+	const local, nmi = "02:00:00:00:00:01", "02:00:00:00:00:02"
+	device := testDevice(t, 2)
+	policy := localmesh.NewConnectionPolicy(testDevice(t, 1), true, localmesh.ConnectionLimits{Outgoing: 1, Attempts: 1, Total: 1})
+	active := map[string]*radioLink{nmi: {peer: radioPeer{Device: device, NMI: nmi, Outgoing: true, Lease: policy.Reserve(nmi, device, true)}}}
+	event := map[string]string{"peer": nmi, "ndp_id": "7", "local_ndi": local, "failure": "1,"}
+	failed := finishRadioDisconnect(event, local, active, &radioRecovery{}, &ndpSetupRecovery{}, time.Now(), func(radioPeer) {})
+	if failed != nmi || len(active) != 0 || policy.Counts().Total != 0 {
+		t.Fatal("supplicant timeout must clear the pending NDP and request backoff")
 	}
 }
