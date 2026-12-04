@@ -2,6 +2,7 @@
     #if canImport(CDispatch)
         import CDispatch
     #endif
+    import CoreFoundation
     import Foundation
     import Glibc
     import Testing
