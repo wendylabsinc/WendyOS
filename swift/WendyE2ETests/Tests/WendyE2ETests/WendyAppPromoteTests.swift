@@ -98,8 +98,11 @@ struct `'wendy app promote'` {
                 try AppsProjectFixture.configurePromotion(cli, attempt: app.attempt)
                 try AppsProjectFixture.bakeCachedVersionA(cli)
                 try await AppsBuilderFixture.compileSmallServer(cli)
-                try await cli.sh("shasum -a 256 server > cached-A.sha256")
-                try await cli.sh("touch direct-owned-app")
+                let cachedServer = try AppsProjectFixture.recordCompiledServer(
+                    cli,
+                    receipt: "cached-A.sha256"
+                )
+                try AppsProjectFixture.markDirectRun(cli)
                 _ = try await app.succeed(
                     cli,
                     "wendy --json --device \(AppsDeploymentFixture.quote(app.device)) run --builder docker --stagefile-backend=dockerfile --build-arg APP_VERSION=1.0.0 --detach"
@@ -114,9 +117,11 @@ struct `'wendy app promote'` {
                 // Compile B's changed executable in the build context, without any
                 // subsequent image build or direct run. Cached image A must win.
                 try await AppsBuilderFixture.compileSmallServer(cli)
-                try await cli.sh(
-                    "shasum -a 256 server > edited-B.sha256 && ! cmp -s cached-A.sha256 edited-B.sha256"
+                let editedServer = try AppsProjectFixture.recordCompiledServer(
+                    cli,
+                    receipt: "edited-B.sha256"
                 )
+                try #require(cachedServer.digest != editedServer.digest)
                 let promoted = try await app.succeed(
                     cli,
                     "wendy app promote --tag 1.0.0 --device \(app.asset) --name workshop --config E2E_ATTEMPT=\(app.attempt) --config DISPLAY_UNIT=celsius --run --keep-trying 7d --yes \(app.cloudFlag)"

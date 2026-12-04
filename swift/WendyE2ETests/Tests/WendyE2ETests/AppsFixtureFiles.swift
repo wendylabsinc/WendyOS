@@ -61,6 +61,25 @@ enum AppsFixtureFiles {
         struct Directory {
             fileprivate let fd: Int32
 
+            /// Preserve an existing regular marker's bytes; never block on a FIFO.
+            func ensureRegularFile(_ path: String) throws {
+                try parent(of: path) { directory, name in
+                    let file = openat(
+                        directory,
+                        name,
+                        O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                        mode_t(0o600)
+                    )
+                    guard file >= 0 else { throw Failure.unsafePath }
+                    defer { _ = close(file) }
+                    var info = stat()
+                    guard fstat(file, &info) == 0 else { throw Failure.io }
+                    guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                        throw Failure.notRegular
+                    }
+                }
+            }
+
             /// Create one owned directory, accepting an existing actual directory only.
             func makeDirectory(_ path: String) throws {
                 try parent(of: path) { directory, name in
@@ -246,6 +265,8 @@ enum AppsFixtureFiles {
         ) throws -> Result { throw Failure.unsupportedSession }
 
         struct Directory {
+            func ensureRegularFile(_ path: String) throws { throw Failure.unsupportedSession }
+
             func makeDirectory(_ path: String) throws { throw Failure.unsupportedSession }
 
             func requireSymbolicLink(_ path: String, to target: String) throws {

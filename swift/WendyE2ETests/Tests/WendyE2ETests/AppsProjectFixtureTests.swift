@@ -67,12 +67,45 @@ struct AppsProjectFixtureTests {
             let aVersion = try await AppsDeploymentFixture.command(cli, "./sample-A --version")
             try aVersion.requireSuccess()
             #expect(aVersion.stdout == "1.0.0\n")
+            let cached = try AppsProjectFixture.recordCompiledServer(
+                cli,
+                path: "sample-A",
+                receipt: "cached-A.sha256"
+            )
+            try AppsProjectFixture.markDirectRun(cli)
+            let checksumTool = cli.machine.os == .macOS ? "/usr/bin/shasum" : "/usr/bin/sha256sum"
+            let checksumArguments =
+                cli.machine.os == .macOS ? ["-a", "256", "sample-A"] : ["sample-A"]
+            let independent = try await cli.run(
+                executable: checksumTool,
+                arguments: checksumArguments,
+                timeoutSeconds: 10
+            )
+            try independent.requireSuccess()
+            let receipt = try AppsFixtureFiles.withRoot(cli) { try $0.read("cached-A.sha256") }
+            #expect(String(decoding: receipt, as: UTF8.self) == independent.stdout)
             try AppsProjectFixture.editSourceToVersionB(cli)
             let b = try await AppsDeploymentFixture.command(cli, compile + " -o sample-B main.go")
             try b.requireSuccess()
             let bVersion = try await AppsDeploymentFixture.command(cli, "./sample-B --version")
             try bVersion.requireSuccess()
             #expect(bVersion.stdout == "2.0.0\n")
+            let edited = try AppsProjectFixture.recordCompiledServer(
+                cli,
+                path: "sample-B",
+                receipt: "edited-B.sha256"
+            )
+            #expect(cached.digest != edited.digest)
+            let retainedReceipt = try AppsFixtureFiles.withRoot(cli) { files in
+                let marker = try files.read("direct-owned-app")
+                #expect(marker.isEmpty)
+                try files.write(Data("retained marker".utf8), to: "direct-owned-app")
+                return try files.read("cached-A.sha256")
+            }
+            try AppsProjectFixture.markDirectRun(cli)
+            let marker = try AppsFixtureFiles.withRoot(cli) { try $0.read("direct-owned-app") }
+            #expect(String(decoding: marker, as: UTF8.self) == "retained marker")
+            #expect(retainedReceipt == receipt)
             let retained = try await AppsDeploymentFixture.command(cli, "./sample-A --version")
             try retained.requireSuccess()
             #expect(retained.stdout == "1.0.0\n")
@@ -138,8 +171,28 @@ struct AppsProjectFixtureTests {
                     #expect(throws: AppsFixtureFiles.Failure.self) {
                         try files.write(Data("changed".utf8), to: path)
                     }
+                    #expect(throws: AppsFixtureFiles.Failure.self) {
+                        try files.ensureRegularFile(path)
+                    }
                 }
                 try files.write(Data("abc".utf8), to: "bounded")
+                try files.write(Data("retained receipt".utf8), to: "receipt")
+                #expect(throws: AppsFixtureFiles.Failure.notRegular) {
+                    try AppsProjectFixture.recordCompiledServer(
+                        cli,
+                        path: "bounded",
+                        receipt: "blocked"
+                    )
+                }
+                #expect(throws: AppsFixtureFiles.Failure.notRegular) {
+                    try AppsProjectFixture.recordCompiledServer(
+                        cli,
+                        path: "blocked",
+                        receipt: "receipt"
+                    )
+                }
+                let receipt = try files.read("receipt")
+                #expect(String(decoding: receipt, as: UTF8.self) == "retained receipt")
                 #expect(throws: AppsFixtureFiles.Failure.tooLarge) {
                     try files.read("bounded", limit: 2)
                 }

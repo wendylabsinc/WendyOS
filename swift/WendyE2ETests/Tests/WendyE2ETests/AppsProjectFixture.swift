@@ -41,6 +41,25 @@ enum AppsProjectFixture {
         try replaceVersion(cli, expected: "var imageVersion = \"1.0.0\"", version: "2.0.0")
     }
 
+    /// Keep the existing shasum-compatible receipt alongside the actual binary.
+    static func recordCompiledServer(
+        _ cli: WendyE2ESession,
+        path: String = "server",
+        receipt: String
+    ) throws -> AppsOCIFixture.Layer {
+        try AppsFixtureFiles.withRoot(cli) { files in
+            try files.validateDestination(receipt)
+            let value = try AppsOCIFixture.digest(files, path: path)
+            try files.write(Data("\(value.digest.dropFirst(7))  \(path)\n".utf8), to: receipt)
+            return value
+        }
+    }
+
+    /// Cleanup consumes only this owned regular-file presence marker.
+    static func markDirectRun(_ cli: WendyE2ESession) throws {
+        try AppsFixtureFiles.withRoot(cli) { try $0.ensureRegularFile("direct-owned-app") }
+    }
+
     private static func replaceVersion(
         _ cli: WendyE2ESession,
         expected: String,
