@@ -1131,17 +1131,21 @@ on an externally provisioned private mount/network namespace. Its JSON contains
 `privateUserSource` and `privateRootSource`. Both actual account homes must be
 blank private tmpfs mounts with those source labels, with only loopback present.
 The elevated prefix must use real `sudo -n -H`, preserving `GOCOVERDIR`; no
-`WENDY_CONFIG_DIR` override is used. Source/coverage paths must remain accessible.
+`WENDY_CONFIG_DIR` override is used for the five-call comparison. A separate A27
+case checks an explicitly pinned disposable profile under ordinary and actual
+sudo calls. Source/coverage paths must remain accessible.
 Before ordinary creation, sudo show and non-flash installer entry points must
 refuse to create a key. After creation, sudo must preserve the exact identity,
 owner UID and 0600 mode and announce its fingerprint before unsupported-storage
 refusal. Only observed, exact test-created identity/config artifacts are deleted;
 the external provisioner owns namespace teardown. Public CLI counters and a
 separate cleanup receipt are retained, with no private key bytes in recordings.
-Each elevated invocation uses a fresh private `GOCOVERDIR` and a before/after
-native-file manifest: one invocation PID must match its counters. Only its new
-regular receipt/counter/metadata files are handed back to the ordinary UID and
-imported into the normal scenario directory. Existing covmeta is deduplicated
+Each elevated invocation uses a fresh private `GOCOVERDIR`, held open across
+the CLI lifetime, and a before/after native-file manifest: one invocation PID must match its counters. Only its new
+regular receipt/counter/metadata files are pinned with `O_PATH`/`O_NOFOLLOW`;
+privileged ownership/mode changes target those live descriptors through procfs.
+Verified files are handed back to the ordinary UID and imported into the normal
+scenario directory. Existing covmeta is deduplicated
 only after identical bytes/hash, preserving its owner. The ordinary UID must
 read/hash imported files before the runner’s unmodified aggregate/archive. An
 invocation that exits without counters retains its matched readable receipt and

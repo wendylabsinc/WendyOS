@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import shutil
 import signal
@@ -464,197 +463,6 @@ def offline_enrolled_journey(root, agent, cli_binary, fixture):
         agent.reap()
 
 
-def sudo_identity_journey(cli_binary, receipt_root, fixture_path):
-    fixture = json.loads(fixture_path.read_text())
-    require(fixture.get("disposable") is True and os.getuid() != 0,
-            "A01 requires the externally provisioned disposable home fixture and ordinary caller")
-    homes = [(fixture["invokingHome"], fixture["privateUserSource"]),
-             (fixture["rootHome"], fixture["privateRootSource"])]
-    require(all(Path(home).is_absolute() for home, _ in homes) and homes[1][0] == "/root"
-            and homes[0][0] == pwd.getpwuid(os.getuid()).pw_dir and homes[0][0] != homes[1][0],
-            "A01 requires distinct absolute private homes")
-    environment = {k: os.environ[k] for k in ("PATH", "GOCOVERDIR") if k in os.environ}
-    environment["HOME"] = homes[0][0]
-    guard = "import os,pathlib,json,hashlib,socket\nhomes=" + repr(homes) + "\n"
-    guard += "mounts={}\nfor line in pathlib.Path('/proc/self/mountinfo').read_text().splitlines():\n f=line.split();i=f.index('-');mounts[f[4]]=(f[i+1],f[i+2])\n"
-    guard += "for home,source in homes:assert mounts.get(home)==('tmpfs',source),'home is not the provisioned private tmpfs'\n"
-    guard += "assert [n for _,n in socket.if_nameindex()]==['lo'],'private home namespace has a network interface'\n"
-
-    def execute(prefix, command, cover=None):
-        require(isinstance(prefix, list) and prefix and Path(prefix[0]).is_absolute(), "invalid external A01 prefix")
-        result = subprocess.run(prefix + command, env=dict(environment, **({"GOCOVERDIR":str(cover)} if cover else {})), cwd="/tmp",
-                                capture_output=True, text=True, timeout=20)
-        require("PRIVATE KEY" not in result.stdout + result.stderr, "private key in A01 recorder output")
-        return result
-
-    def inspect(prefix):
-        script = guard + "files={};dirs={};unexpected=[]\n"
-        script += "for home,_ in homes:\n if os.getuid()!=0 and home==homes[1][0]:continue\n d=pathlib.Path(home)/'.wendy';dirs[str(d)]=d.exists()\n if d.exists():\n  assert not d.is_symlink()\n  for p in d.iterdir():\n   if p.name not in ['local-operator-key.pem','config.json'] or p.is_symlink() or not p.is_file():unexpected.append(str(p));continue\n   st=p.stat();files[str(p)]={'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'uid':st.st_uid,'mode':st.st_mode&0o777}\n"
-        script += "print(json.dumps(dict(files=files,dirs=dirs,unexpected=unexpected,uid=os.getuid(),home=os.environ.get('HOME'),sudoUID=os.environ.get('SUDO_UID'),configDir=os.environ.get('WENDY_CONFIG_DIR'),mount=os.readlink('/proc/self/ns/mnt'),binarySHA256=hashlib.sha256(pathlib.Path(" + repr(str(cli_binary)) + ").read_bytes()).hexdigest())))"
-        result = execute(prefix, ["/usr/bin/python3", "-c", script])
-        require(result.returncode == 0 and not result.stderr, "A01 namespace inspection failed: " + result.stderr)
-        return json.loads(result.stdout)
-
-    ordinary, elevated = fixture["ordinaryPrefix"], fixture["elevatedPrefix"]
-    regular, initial = inspect(ordinary), inspect(elevated)
-    expected_binary = hashlib.sha256(cli_binary.read_bytes()).hexdigest()
-    require(regular["uid"] == os.getuid() and regular["home"] == homes[0][0]
-            and initial["uid"] == 0 and initial["home"] == homes[1][0]
-            and int(initial["sudoUID"]) == os.getuid() and not initial["configDir"] and not regular["configDir"]
-            and regular["mount"] == initial["mount"] != os.readlink('/proc/self/ns/mnt')
-            and regular["binarySHA256"] == initial["binarySHA256"] == expected_binary
-            and not initial["files"] and not initial["unexpected"], "A01 private-home or actual sudo preflight differs")
-    observations = []
-    native = Path(os.environ["GOCOVERDIR"]).resolve() if os.environ.get("GOCOVERDIR") else None
-    if native:
-        require(native.parent.parent == receipt_root.resolve() and native.stat().st_uid == os.getuid(),
-                "A01 native handoff requires this run's exact caller-owned coverage directory")
-
-    def native_snapshot(folder):
-        files = {}
-        for path in folder.iterdir():
-            st = path.lstat()
-            require(path.is_file() and not path.is_symlink(), "non-regular native artifact retained")
-            files[path.name] = dict(device=st.st_dev, inode=st.st_ino, uid=st.st_uid, gid=st.st_gid,
-                                    mode=st.st_mode & 0o777, size=st.st_size,
-                                    sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-        return files
-
-    def hand_back_invocation(folder, before):
-        directory = folder.stat()
-        require(folder.parent == receipt_root,
-                "A01 staging escaped this test's artifact directory")
-        script = guard + r'''
-import re,stat,sys
-folder=pathlib.Path(sys.argv[1]);uid,gid=map(int,sys.argv[2:4]);identity=json.loads(sys.argv[4])
-s=folder.lstat();assert stat.S_ISDIR(s.st_mode) and s.st_uid==uid and s.st_mode&0o777==0o700 and [s.st_dev,s.st_ino]==identity
-fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-def info(p):
- s=p.lstat();assert stat.S_ISREG(s.st_mode)
- return dict(device=s.st_dev,inode=s.st_ino,uid=s.st_uid,gid=s.st_gid,mode=s.st_mode&0o777,size=s.st_size,sha256=hashlib.sha256(p.read_bytes()).hexdigest())
-new={p.name:info(p) for p in folder.iterdir()}
-receipts=[(name,re.fullmatch(r'invocation\.(\d+)\.\d+',name)) for name in new if name.startswith('invocation.')]
-assert len(receipts)==1 and receipts[0][1] and new[receipts[0][0]]['size']==0,'expected one actual invocation PID'
-pid=int(receipts[0][1][1]);assert not pathlib.Path('/proc',str(pid)).exists(),'actual CLI has not exited'
-counters=[(name,re.fullmatch(r'covcounters\.([0-9a-f]{32})\.(\d+)\.\d+',name)) for name in new if name.startswith('covcounters.')]
-assert all(m and int(m[2])==pid for _,m in counters),'native counters do not match this invocation PID'
-hashes={m[1] for _,m in counters};allowed={receipts[0][0]}|{name for name,_ in counters}|{'covmeta.'+h for h in hashes}
-error=None if counters else 'actual CLI exited with an invocation receipt but no counters'
-# Even an interrupted invocation keeps its exact readable receipt as failing evidence.
-selected=set(new) if counters else {receipts[0][0]}
-assert (not counters or set(new)<=allowed) and all(new[name]['uid']==0 for name in selected),'unattributed native artifact'
-for name in selected:
- record=new[name];child=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd)
- try:
-  s=os.fstat(child);assert stat.S_ISREG(s.st_mode) and (s.st_dev,s.st_ino)==(record['device'],record['inode'])
-  os.fchown(child,uid,gid);os.fchmod(child,0o600)
- finally:os.close(child)
-os.close(fd)
-print(json.dumps(dict(pid=pid,beforeFiles={},newFiles=new,handedBack=sorted(selected),coverageError=error)))
-'''
-        result = execute(elevated, ["/usr/bin/python3", "-c", script, str(folder), str(os.getuid()),
-            str(os.getgid()), json.dumps([directory.st_dev, directory.st_ino])])
-        require(result.returncode == 0 and not result.stderr, "A01 per-invocation handoff failed: " + result.stderr)
-        transfer = json.loads(result.stdout)
-        transferred, deduplicated = [], []
-        for name in transfer["handedBack"]:
-            source = folder / name
-            st = source.lstat()
-            require(source.is_file() and not source.is_symlink() and st.st_uid == os.getuid()
-                    and st.st_mode & 0o777 == 0o600
-                    and hashlib.sha256(source.read_bytes()).hexdigest() == transfer["newFiles"][name]["sha256"],
-                    "ordinary UID cannot read/hash the handed-back native file")
-            destination = native / name
-            if destination.exists():
-                require(name.startswith("covmeta.") and destination.is_file() and not destination.is_symlink()
-                        and destination.stat().st_uid == os.getuid()
-                        and destination.read_bytes() == source.read_bytes(), "native metadata deduplication differs")
-                deduplicated.append(name)
-            else:
-                os.link(source, destination)  # atomic no-overwrite import, preserving the ordinary owner
-                transferred.append(name)
-            source.unlink()
-        after = native_snapshot(native)
-        require(all(after[name] == record for name, record in before.items())
-                and set(after) == set(before) | set(transferred), "import replaced an existing capture or its owner")
-        transfer.update(beforeScenarioFiles=before, afterFiles=after, imported=transferred,
-                        deduplicatedMetadata=deduplicated, ordinaryUIDReadAndHashVerified=True)
-        return transfer
-
-    def call(prefix, *arguments, success=True, refusal=None):
-        previous = native_snapshot(native) if native else None
-        transfer, result = None, None
-        command = ["/usr/bin/env", "WENDY_ANALYTICS=false", str(cli_binary), *arguments]
-        try:
-            if native and prefix == elevated:
-                with tempfile.TemporaryDirectory(prefix="sudo-native-", dir=receipt_root) as temporary:
-                    folder = Path(temporary)
-                    require(not list(folder.iterdir()), "A01 requires a fresh per-invocation capture")
-                    try:
-                        result = execute(prefix, command, cover=folder)
-                    finally:
-                        transfer = hand_back_invocation(folder, previous)
-            else:
-                result = execute(prefix, command)
-                if native:
-                    after = native_snapshot(native)
-                    new = {name:record for name,record in after.items() if name not in previous}
-                    receipts = [re.fullmatch(r"invocation\.(\d+)\.\d+", name) for name in new if name.startswith("invocation.")]
-                    require(len(receipts) == 1 and receipts[0], "ordinary CLI has no unique invocation PID")
-                    pid = int(receipts[0][1])
-                    counters = [re.fullmatch(r"covcounters\.([0-9a-f]{32})\.(\d+)\.\d+", name)
-                                for name in new if name.startswith("covcounters.")]
-                    require(counters and all(m and int(m[2]) == pid for m in counters)
-                            and all(record["uid"] == os.getuid() for record in after.values()),
-                            "ordinary CLI counters or ownership differ")
-                    transfer = dict(pid=pid,beforeFiles=previous,afterFiles=after,handedBack=[],coverageError=None,
-                                    ordinaryUIDReadAndHashVerified=True)
-        finally:
-            observations.append({"command":list(arguments),"elevated":prefix == elevated,
-                                 "exit":result.returncode if result else None,"nativeHandoff":transfer})
-        require(not transfer or transfer["coverageError"] is None, "actual CLI emitted incomplete native coverage")
-        require((result.returncode == 0 and not result.stderr) if success else
-                (result.returncode != 0 and refusal in result.stdout + result.stderr),
-                "A01 public CLI result differs: " + result.stdout + result.stderr)
-        return result.stdout + result.stderr
-
-    key = str(Path(homes[0][0]) / ".wendy/local-operator-key.pem")
-    root_key = str(Path(homes[1][0]) / ".wendy/local-operator-key.pem")
-    try:
-        call(elevated, "--json", "auth", "local-key", "show", success=False, refusal="run wendy without sudo")
-        install = ["--json=false", "install", "--close", "--device-name", "auth-modes-sudo",
-                   "--no-wifi", "--storage", "unsupported-storage"]
-        call(elevated, *install, success=False, refusal="--close needs this computer's local key")
-        require(not inspect(elevated)["files"], "sudo created an identity or config before the user")
-        identity = json.loads(call(ordinary, "--json", "auth", "local-key", "show"))
-        original = inspect(elevated)["files"]
-        require(identity["path"] == key and original[key]["uid"] == os.getuid()
-                and original[key]["mode"] == 0o600 and root_key not in original,
-                "ordinary CLI did not create its own private invoking-user identity")
-        under_sudo = json.loads(call(elevated, "--json", "auth", "local-key", "show"))
-        require(under_sudo == identity, "sudo reported a different public identity or key path")
-        announced = call(elevated, *install, success=False, refusal='invalid --storage "unsupported-storage"')
-        require("The device will start Closed; its owner is this computer's local key "
-                + identity["fingerprint"] + "." in announced, "sudo installer announced a different owner")
-        after = inspect(elevated)
-        require(after["files"].get(key) == original[key] and root_key not in after["files"]
-                and not after["unexpected"], "sudo replaced the bytes, owner or mode, or created a root key")
-        print("A01 true sudo refused creation and preserved the invoking user's exact 0600 identity", flush=True)
-    finally:
-        current = inspect(elevated)
-        cleanup = guard + "expected=" + repr(current["files"]) + "\n"
-        cleanup += "for name,record in expected.items():\n p=pathlib.Path(name);assert not p.is_symlink() and p.is_file();assert hashlib.sha256(p.read_bytes()).hexdigest()==record['sha256'];p.unlink()\n"
-        cleanup += "for name,existed in " + repr(initial["dirs"]) + ".items():\n p=pathlib.Path(name)\n if not existed and p.exists() and not list(p.iterdir()):p.rmdir()\n"
-        result = execute(elevated, ["/usr/bin/python3", "-c", cleanup])
-        clean = inspect(elevated)
-        receipt = {"binarySHA256":expected_binary,"commands":observations,"privateHomeSourcesVerified":True,
-                   "cleanedFiles":sorted(current["files"]),"noIdentityOrConfigRemains":not clean["files"],
-                   "unexpectedArtifacts":clean["unexpected"]}
-        (receipt_root / "auth-modes-sudo-identity.json").write_text(json.dumps(receipt,indent=2)+"\n")
-        require(result.returncode == 0 and not result.stderr and not clean["files"] and not clean["unexpected"],
-                "A01 exact private artifact cleanup failed")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--agent", type=Path)
@@ -663,9 +471,8 @@ if __name__ == "__main__":
     parser.add_argument("--recover-store", action="store_true")
     parser.add_argument("--namespace-fixture", type=Path)
     parser.add_argument("--offline-enrolled", action="store_true")
-    parser.add_argument("--sudo-fixture", type=Path)
     args = parser.parse_args()
-    if not (args.sudo_fixture or args.offline_enrolled or args.namespace_fixture or args.recover_store):
+    if not (args.offline_enrolled or args.namespace_fixture or args.recover_store):
         parser.error("select an explicit remaining journey; the default ownership journey is native Swift")
     if args.namespace_fixture and not args.offline_enrolled:
         parser.error("private Closed LAN discovery is native Swift; namespace fixture remains for offline Enrolled")
@@ -685,26 +492,23 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory(prefix="auth-modes-agent-", dir=Path.cwd()) as directory:
             try:
-                if args.sudo_fixture:
-                    sudo_identity_journey(args.cli.resolve(), receipt_root, args.sudo_fixture)
-                else:
-                    require(args.agent is not None, "provide the production Agent binary")
-                    require(os.environ.get("WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT") == "true",
-                            "production Agent lifecycle requires an explicitly disposable guest")
-                    namespace = namespace_fixture(args.namespace_fixture) if args.namespace_fixture else None
-                    if namespace:
-                        occupied = namespace_files(namespace, "import pathlib,json;paths=['/var/lib/wendy/agent-control/agent.sock','/var/lib/wendy/sensor-read/sensors.sock','/run/wendy-agent/remote-seen.lan','/run/wendy-agent/cloud-enrolled'];print(json.dumps([p for p in paths if pathlib.Path(p).exists()]))")
-                        require(not occupied, "private namespace contains pre-existing sockets or PID markers")
-                        namespace_owned = True
-                        template = (Path(__file__).resolve().parents[3] / "packaging/linux/avahi/wendy-agent.service").read_text()
-                        namespace["avahiInode"] = namespace_files(namespace, "import pathlib,json,os;p=pathlib.Path('/etc/avahi/services/wendy-agent.service');f=p.open('x');f.write(" + repr(template) + ");f.close();p.chmod(0o644);print(json.dumps([p.stat().st_dev,p.stat().st_ino]))")
-                    fixture = Agent(Path(directory), args.agent.resolve(), receipt, namespace=namespace)
-                    agents.append(fixture)
-                    if args.offline_enrolled:
-                        require(namespace is not None, "offline Enrolled setup requires its private LAN fixture")
-                        offline_enrolled_journey(Path(directory), fixture, args.cli.resolve(), namespace)
-                    elif args.recover_store:
-                        recover_store_journey(Path(directory), fixture, args.cli.resolve())
+                require(args.agent is not None, "provide the production Agent binary")
+                require(os.environ.get("WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT") == "true",
+                        "production Agent lifecycle requires an explicitly disposable guest")
+                namespace = namespace_fixture(args.namespace_fixture) if args.namespace_fixture else None
+                if namespace:
+                    occupied = namespace_files(namespace, "import pathlib,json;paths=['/var/lib/wendy/agent-control/agent.sock','/var/lib/wendy/sensor-read/sensors.sock','/run/wendy-agent/remote-seen.lan','/run/wendy-agent/cloud-enrolled'];print(json.dumps([p for p in paths if pathlib.Path(p).exists()]))")
+                    require(not occupied, "private namespace contains pre-existing sockets or PID markers")
+                    namespace_owned = True
+                    template = (Path(__file__).resolve().parents[3] / "packaging/linux/avahi/wendy-agent.service").read_text()
+                    namespace["avahiInode"] = namespace_files(namespace, "import pathlib,json,os;p=pathlib.Path('/etc/avahi/services/wendy-agent.service');f=p.open('x');f.write(" + repr(template) + ");f.close();p.chmod(0o644);print(json.dumps([p.stat().st_dev,p.stat().st_ino]))")
+                fixture = Agent(Path(directory), args.agent.resolve(), receipt, namespace=namespace)
+                agents.append(fixture)
+                if args.offline_enrolled:
+                    require(namespace is not None, "offline Enrolled setup requires its private LAN fixture")
+                    offline_enrolled_journey(Path(directory), fixture, args.cli.resolve(), namespace)
+                elif args.recover_store:
+                    recover_store_journey(Path(directory), fixture, args.cli.resolve())
             finally:
                 for created in agents:
                     if created.process is not None:

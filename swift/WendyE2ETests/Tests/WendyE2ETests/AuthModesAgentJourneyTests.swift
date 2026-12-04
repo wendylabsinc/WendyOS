@@ -2,6 +2,10 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
+#if os(Linux)
+    import Glibc
+#endif
+
 private let authModesAgentJourneySupported: Bool = {
     #if os(Linux)
         return WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal
@@ -32,14 +36,161 @@ struct `'Auth Modes production Agent journey'` {
     func `A01 true sudo preserves the invoking users identity and refuses root creation`()
         async throws
     {
-        try await runJourney(
-            arguments: ["--sudo-fixture"],
-            fixtureEnvironment: "WENDY_E2E_AUTH_MODES_SUDO_FIXTURE",
-            expected: "A01 true sudo refused creation and preserved",
-            filePath: #filePath,
-            function: #function,
-            line: #line
+        #if os(Linux)
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let fixture = try AuthModesSudoFixture(cli: cli, artifacts: artifacts)
+                var failure: (any Error)?
+                do {
+                    try await fixture.prepare()
+                    _ = try await fixture.call(
+                        ["--json", "auth", "local-key", "show"],
+                        elevated: true,
+                        exit: 1,
+                        refusal: "run wendy without sudo"
+                    )
+                    let install = [
+                        "--json=false", "install", "--close", "--device-name", "auth-modes-sudo",
+                        "--no-wifi", "--storage", "unsupported-storage",
+                    ]
+                    _ = try await fixture.call(
+                        install,
+                        elevated: true,
+                        exit: 1,
+                        refusal: "--close needs this computer's local key"
+                    )
+                    let absent = try await fixture.inspect()
+                    try #require(absent.isEmpty)
+                    let publicOutput = try await fixture.call(
+                        ["--json", "auth", "local-key", "show"],
+                        elevated: false,
+                        exit: 0
+                    )
+                    let publicIdentity = try #require(
+                        AuthModesJSON.object(publicOutput) as? [String: Any]
+                    )
+                    let original = try await fixture.inspect()
+                    let descriptor = await fixture.descriptor
+                    let key = descriptor.invokingHome + "/.wendy/local-operator-key.pem"
+                    let rootKey = descriptor.rootHome + "/.wendy/local-operator-key.pem"
+                    let saved = try #require(original[key])
+                    try #require(
+                        publicIdentity["path"] as? String == key && saved.uid == UInt64(geteuid())
+                            && saved.mode == 0o600 && original[rootKey] == nil
+                    )
+                    let underSudo = try await fixture.call(
+                        ["--json", "auth", "local-key", "show"],
+                        elevated: true,
+                        exit: 0
+                    )
+                    let identical =
+                        try JSONSerialization.data(
+                            withJSONObject: publicIdentity,
+                            options: [.sortedKeys]
+                        )
+                        == JSONSerialization.data(
+                            withJSONObject: AuthModesJSON.object(underSudo),
+                            options: [.sortedKeys]
+                        )
+                    try #require(identical)
+                    let announced = try await fixture.call(
+                        install,
+                        elevated: true,
+                        exit: 1,
+                        refusal: "invalid --storage \"unsupported-storage\""
+                    )
+                    let fingerprint = try #require(publicIdentity["fingerprint"] as? String)
+                    try #require(
+                        announced.contains(
+                            "The device will start Closed; its owner is this computer's local key "
+                                + fingerprint + "."
+                        )
+                    )
+                    let after = try await fixture.inspect()
+                    try #require(after[key] == saved && after[rootKey] == nil)
+                } catch { failure = error }
+                do { try await fixture.cleanup() } catch {
+                    if failure == nil {
+                        failure = error
+                    } else {
+                        Issue.record(error, "Sudo identity cleanup also failed")
+                    }
+                }
+                if let failure { throw failure }
+            }
+        #else
+            try #require(Bool(false), "Actual sudo identity fixture requires Linux")
+        #endif
+    }
+
+    @Test(
+        .enabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_SUDO_FIXTURE"] != nil
         )
+    )
+    func `A27 actual sudo retains an explicitly pinned disposable profile`() async throws {
+        #if os(Linux)
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let fixture = try AuthModesSudoFixture(cli: cli, artifacts: artifacts)
+                var failure: (any Error)?
+                do {
+                    try await fixture.prepare()
+                    let profile = try await fixture.createProfile()
+                    let ordinary = try await fixture.call(
+                        ["--json", "auth", "local-key", "show"],
+                        elevated: false,
+                        exit: 0,
+                        configDirectory: profile
+                    )
+                    let identity = try #require(AuthModesJSON.object(ordinary) as? [String: Any])
+                    let path = profile + "/local-operator-key.pem"
+                    let before = try await fixture.inspect()
+                    let saved = try #require(before[path])
+                    try #require(
+                        identity["path"] as? String == path && saved.uid == UInt64(geteuid())
+                            && saved.mode == 0o600 && before.count == 1
+                    )
+                    let elevated = try await fixture.call(
+                        ["--json", "auth", "local-key", "show"],
+                        elevated: true,
+                        exit: 0,
+                        configDirectory: profile
+                    )
+                    let sameJSON =
+                        try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
+                        == JSONSerialization.data(
+                            withJSONObject: AuthModesJSON.object(elevated),
+                            options: [.sortedKeys]
+                        )
+                    try #require(sameJSON)
+                    let after = try await fixture.inspect()
+                    try #require(after == before)
+                } catch { failure = error }
+                do { try await fixture.cleanup() } catch {
+                    if failure == nil {
+                        failure = error
+                    } else {
+                        Issue.record(error, "Pinned profile cleanup also failed")
+                    }
+                }
+                if let failure { throw failure }
+            }
+        #else
+            try #require(Bool(false), "Actual sudo identity fixture requires Linux")
+        #endif
     }
 
     @Test(

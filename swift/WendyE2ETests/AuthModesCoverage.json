@@ -701,7 +701,7 @@
       "id": "A27",
       "implementedLocalAssertions": [
         "seed serialization and installed 0600 state in temporary config partition",
-        "sudo resolves invoking-user key; refuses creating a replacement as root"
+        "native Swift on opt-in private Linux homes: five actual ordinary/sudo CLI calls refuse missing-key creation and preserve the invoking-user public JSON, exact key hash/UID/0600 plus installer fingerprint; a separate ordinary/sudo pair honors explicit WENDY_CONFIG_DIR with unchanged profile identity and no default-home key; each elevated native capture uses an empty per-call directory and descriptor-pinned regular-file handoff"
       ],
       "implementedLiveAssertions": [
         "separately gated externally-provisioned Orin/Thor/Dragonwing first boot: installer owner, addedBy install, no keyless, 0600 file, second key refused, matching boot ID"
@@ -729,8 +729,12 @@
           "status": "deferred"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A27 sudo keeps the invoking users key and refuses a root replacement"
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A01 true sudo preserves the invoking users identity and refuses root creation"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
+          "name": "A27 actual sudo retains an explicitly pinned disposable profile"
         }
       ],
       "externalOperations": [

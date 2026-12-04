@@ -454,14 +454,6 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A27 sudo keeps the invoking users key and refuses a root replacement`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/localkey",
-            ["TestPathUnderSudoIsTheInvokingUsersKey", "TestLoadOrCreateRefusesToCreateUnderSudo"]
-        )
-    }
-
-    @Test
     func `A29 enrollment takes precedence over an unusable dormant local store`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/agent/services",
