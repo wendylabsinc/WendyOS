@@ -1,6 +1,7 @@
 import Foundation
 
 #if os(Linux)
+    import CLocalChatPlatform
     import Glibc
 #endif
 
