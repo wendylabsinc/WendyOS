@@ -18,6 +18,22 @@ enum FirstAppFixture {
     ]
 
     static func requirePythonScaffoldTools(_ cli: WendyE2ESession) async throws {
+        if FirstAppWorkspace.local(cli) {
+            let version = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: ["python3", "--version"],
+                timeoutSeconds: 10
+            )
+            try version.requireSuccess()
+            let fields = version.stdout.split(whereSeparator: { $0.isWhitespace })
+            let parts = fields.last?.split(separator: ".").compactMap { Int($0) } ?? []
+            try #require(
+                fields.first == "Python" && parts.count >= 2
+                    && (parts[0] > 3 || (parts[0] == 3 && parts[1] >= 11)),
+                "Python 3.11+ with tomllib is required on the CLI machine"
+            )
+            return
+        }
         let result = try await python(
             cli,
             """
@@ -36,20 +52,23 @@ enum FirstAppFixture {
         _ cli: WendyE2ESession,
         _ arguments: [String],
         succeeds: Bool = true,
-        configDirectory: URL? = nil
+        configDirectory: URL? = nil,
+        optimizer: Bool = false
     ) async throws -> WendyE2EShellResult {
         let home = try #require(cli.env["HOME"], "Requires per-test sandbox HOME")
         try #require(cli.workingDirectory?.hasPrefix(home) == true)
         let result: WendyE2EShellResult
-        if cli.machine.isLocal && cli.machine.os != .windows {
+        if FirstAppWorkspace.local(cli) {
             // The owned runner provides closed stdin and separately captured stdout and stderr.
             let command =
+                (optimizer ? "umask 022; " : "")
+                +
                 #"config=$1; shift; exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" GOCOVERDIR="${GOCOVERDIR-}" TMPDIR="${TMPDIR:-/tmp}" WENDY_CONFIG_DIR="$config" WENDY_ANALYTICS=false WENDY_NO_UPDATE_CHECK=1 WENDY_SECRET_STORE=file CI=1 NO_COLOR=1 wendy "$@""#
             result = try await cli.run(
                 executable: "/bin/sh",
                 arguments: ["-c", command, "first-app", configDirectory?.path ?? home + "/.wendy"]
                     + arguments,
-                timeoutSeconds: 15
+                timeoutSeconds: optimizer ? 10 : 15
             )
             try #require(!result.timedOut && result.status.exitCode != nil)
         } else {
@@ -82,6 +101,21 @@ enum FirstAppFixture {
         return result
     }
 
+    static func scaffoldPython(
+        _ cli: WendyE2ESession,
+        _ script: String
+    ) async throws -> WendyE2EShellResult {
+        if FirstAppWorkspace.local(cli) {
+            return try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: ["python3", "-c", script],
+                timeoutSeconds: 60,
+                requireUTF8: true
+            )
+        }
+        return try await python(cli, script)
+    }
+
     static func python(
         _ cli: WendyE2ESession,
         _ script: String,
@@ -103,10 +137,14 @@ enum FirstAppFixture {
         _ cli: WendyE2ESession,
         path: String = "wendy.json"
     ) async throws -> [String: Any] {
-        try object(try await LocalCLIAssertions.read(cli, path: path))
+        try object(try await FirstAppWorkspace.read(cli, path: path))
     }
 
     static func snapshot(_ cli: WendyE2ESession) async throws -> String {
+        #if os(macOS) || os(Linux)
+            if FirstAppWorkspace.local(cli) { return try await FirstAppWorkspace.snapshot(cli) }
+        #endif
+        // The CLI machine owns the tree. Other transports still enumerate it in-session.
         let result = try await python(
             cli,
             """
@@ -129,7 +167,8 @@ enum FirstAppFixture {
     static func validate(
         _ cli: WendyE2ESession,
         path: String = "wendy.json",
-        configDirectory: URL? = nil
+        configDirectory: URL? = nil,
+        optimizer: Bool = false
     ) async throws {
         let result = try await run(
             cli,
@@ -167,8 +206,8 @@ enum FirstAppFixture {
     ]
 
     static func prepareProject(_ cli: WendyE2ESession) async throws {
-        try await LocalCLIAssertions.write(cli, path: "wendy.json", text: project + "\n")
-        try await LocalCLIAssertions.write(
+        try await FirstAppWorkspace.write(cli, path: "wendy.json", text: project + "\n")
+        try await FirstAppWorkspace.write(
             cli,
             path: "notes.txt",
             text: "Keep my source and instructions.\n"
@@ -195,10 +234,18 @@ enum FirstAppFixture {
     static func sameManifest(_ cli: WendyE2ESession, _ expected: [String: Any]) async throws {
         #expect(try await manifest(cli) as NSDictionary == expected as NSDictionary)
         #expect(
-            try await LocalCLIAssertions.read(cli, path: "notes.txt")
+            try await FirstAppWorkspace.read(cli, path: "notes.txt")
                 == "Keep my source and instructions.\n"
         )
         if cli.machine.os != .windows {
+            #if os(macOS) || os(Linux)
+                if FirstAppWorkspace.local(cli) {
+                    #expect(
+                        try await FirstAppWorkspace.regularMode(cli, name: "wendy.json") == 0o640
+                    )
+                    return
+                }
+            #endif
             let permissions = try await python(
                 cli,
                 "import os, stat; print(stat.S_IMODE(os.stat('wendy.json').st_mode))"
