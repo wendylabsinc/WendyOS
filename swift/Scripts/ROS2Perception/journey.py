@@ -119,10 +119,15 @@ class Recording:
 
     def camera(self):
         start = time.monotonic()
+        polls = sightings = 0
+        last_count = 0
         while time.monotonic() - start < 45:
             cams = json.loads(run(*CLI, "camera", "list", "--json")) or []
+            polls += 1
+            last_count = len(cams)
             found = [c for c in cams if c.get("topic") == self.topic]
             if found:
+                sightings += 1
                 cam, = found
                 stable = base64.urlsafe_b64encode(("graph=host:lo;domain=42;topic=" + self.topic).encode())
                 require(cam["transport"] == 4 and cam["online"] and 128 <= cam["id"] <= 199
@@ -140,7 +145,8 @@ class Recording:
                 save(self.art / "camera.json", cam)
                 return cam
             time.sleep(.4)
-        raise RuntimeError("Image writer never appeared as a camera")
+        raise RuntimeError(f"No usable public camera for {self.topic}: {polls} polls, "
+                           f"{sightings} matching topic responses, {last_count} cameras in final list")
 
     def set_phase(self, phase):
         tmp = self.peer_tmp()
