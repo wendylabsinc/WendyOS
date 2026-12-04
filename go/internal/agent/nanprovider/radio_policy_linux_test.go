@@ -178,3 +178,50 @@ func TestAuthenticatedRejoinRetriesAreBoundedAndStaggered(t *testing.T) {
 		}
 	}
 }
+
+func TestUnattributedRequestRequiresUniqueAuthenticatedNDIAndFreshDiscovery(t *testing.T) {
+	now := time.Now()
+	const nmi = "02:00:00:00:00:10"
+	const ndi = "02:00:00:00:00:21"
+	peer := testDevice(t, 2)
+	c := radioCandidate{device: peer, verifiedNDI: ndi, seen: now}
+	candidates := map[string]radioCandidate{nmi: c}
+	links := map[string]*radioLink{}
+	candidates["02:00:00:00:00:30"] = c
+	noteUnattributedRequest(ndi, candidates, links, now)
+	if candidates[nmi].faultPending {
+		t.Fatal("ambiguous NDI scheduled a retry")
+	}
+	delete(candidates, "02:00:00:00:00:30")
+	incoming := nmi + "/incoming/7"
+	links[incoming] = &radioLink{peer: radioPeer{NMI: nmi}, healthy: true}
+	noteUnattributedRequest(ndi, candidates, links, now)
+	if candidates[nmi].faultPending {
+		t.Fatal("healthy link was scheduled for retry")
+	}
+	delete(links, incoming)
+	noteUnattributedRequest(ndi, candidates, links, now)
+	c = candidates[nmi]
+	links[incoming] = &radioLink{peer: radioPeer{NMI: nmi, ID: "7"}}
+	if !c.faultPending || c.retryAfterDiscovery(now, nmi, links) {
+		t.Fatal("pending incoming setup must finish before retry")
+	}
+	delete(links, incoming)
+	if !c.retryAfterDiscovery(now.Add(time.Second), nmi, links) || c.retryAfterDiscovery(now.Add(2*time.Second), nmi, links) {
+		t.Fatal("expected one retry after independent discovery and release of the previous attempt")
+	}
+	candidates[nmi] = c
+	noteUnattributedRequest(ndi, candidates, links, now.Add(5*time.Second))
+	if candidates[nmi].faultPending {
+		t.Fatal("duplicate hint bypassed cooldown")
+	}
+	c.observe(testDevice(t, 3), "1", nmi, nmi, now)
+	if c.verifiedNDI != "" || c.faultPending {
+		t.Fatal("new device inherited the previous NDI")
+	}
+	candidates[nmi] = c
+	noteUnattributedRequest(ndi, candidates, links, now)
+	if candidates[nmi].faultPending {
+		t.Fatal("unknown NDI scheduled a retry")
+	}
+}
