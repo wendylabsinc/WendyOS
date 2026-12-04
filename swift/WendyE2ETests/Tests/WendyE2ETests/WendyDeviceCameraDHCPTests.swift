@@ -34,7 +34,13 @@ struct `'wendy device camera dhcp'` {
         return try await hooks.run(authenticated: false, filePath: filePath, function: function, line: line) { cli, _ in
             try await cli.sh(Self.observe + " " + name) { result in
                 try result.requireSuccess()
-                return try JSONDecoder().decode(Receipt.self, from: Data(result.stdout.utf8))
+                var data = Data(result.stdout.utf8)
+                if name == "lease" {
+                    let capture = URL(fileURLWithPath: "/run/wendy-e2e-camera-dhcp")
+                    data = try CameraDHCPLease.verify(data, in: capture)
+                    try data.write(to: capture.appendingPathComponent("observed.json"), options: .withoutOverwriting)
+                }
+                return try JSONDecoder().decode(Receipt.self, from: data)
             }
         }
     }
