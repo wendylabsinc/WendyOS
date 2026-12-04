@@ -7,7 +7,7 @@ actor LegacyResourceFixture {
     private let script: String
     private let app = "e2e-res-" + UUID().uuidString.lowercased()
 
-    private struct App: Decodable {
+    struct App: Decodable {
         struct Service: Decodable {
             let name: String
             let runningState: String
