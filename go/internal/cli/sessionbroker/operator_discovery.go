@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
@@ -36,22 +35,6 @@ func EnableOperatorAutomatic(ctx context.Context, certificate config.Certificate
 	}
 	if err != nil {
 		return nil, err
-	}
-	if conn.OperatorCarriers == nil {
-		// An already-running older broker reports authenticated links in topology,
-		// but cannot attest to discovery on an idle local interface.
-		view, err := readOperatorTopology(ctx, conn)
-		if err != nil {
-			conn.Close()
-			return nil, err
-		}
-		for _, link := range view.Peers {
-			if name := link.GetTransport(); name != "" {
-				conn.OperatorCarriers = append(conn.OperatorCarriers, name)
-			}
-		}
-		slices.Sort(conn.OperatorCarriers)
-		conn.OperatorCarriers = slices.Compact(conn.OperatorCarriers)
 	}
 	if len(conn.OperatorCarriers) == 0 {
 		conn.Close()
