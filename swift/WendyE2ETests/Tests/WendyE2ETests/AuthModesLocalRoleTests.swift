@@ -361,7 +361,37 @@ struct AuthModesLocalRoleTests {
                         remaining.count == 3
                             && !remaining.contains { $0.fingerprint == owner.identity.fingerprint }
                     )
-                    try await other.access(shape: "closed", role: "owner")
+                    try await other.access(shape: "closed", role: "owner", display: true)
+                    let oldOwnerRefusal = try await owner.refused(
+                        ["device", "keys", "list"],
+                        diagnostic: "does not trust this computer's key"
+                    )
+                    let refusedFingerprint = WendyE2EShellResult.readableErrorText(
+                        oldOwnerRefusal.stderr
+                    ).contains(owner.identity.fingerprint)
+                    #expect(refusedFingerprint)
+                    // Finish normal ownership handoff by removing this run's
+                    // remaining viewer keys through the retained owner's CLI.
+                    for computer in [viewer, operatorKey] {
+                        let receipt = try await other.success(
+                            [
+                                "device", "keys", "remove", computer.identity.fingerprint, "--yes",
+                            ],
+                            json: false
+                        )
+                        #expect(
+                            receipt.stdout.contains("Removed")
+                                && receipt.stdout.contains(computer.identity.fingerprint)
+                        )
+                        try await agent.restartAfterMutation()
+                    }
+                    let onlyRemainingOwner = try await other.keys()
+                    #expect(
+                        onlyRemainingOwner.count == 1
+                            && onlyRemainingOwner[0].fingerprint == other.identity.fingerprint
+                            && onlyRemainingOwner[0].role == "owner"
+                    )
+                    try await other.access(shape: "closed", role: "owner", display: true)
                     // Cleanup terminates this private process and removes its entire
                     // state. Historical reopen/reclose assertions are not credited.
                 }

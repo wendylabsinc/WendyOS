@@ -250,21 +250,6 @@ func TestAuthModesA06Roles(t *testing.T) {
 		}
 	}
 }
-func TestAuthModesA08LastOwner(t *testing.T) {
-	d, o := authClosed(t)
-	b := authSnapshot(t, d)
-	o.refused(t, d.Addr, "last owner", "device", "keys", "remove", o.fingerprint, "--yes")
-	authUnchanged(t, d, b)
-	other := authComputerFor(t)
-	authAdd(t, d, o, other, "owner")
-	other.ok(t, d.Addr, "Removed", "device", "keys", "remove", o.fingerprint, "--yes")
-	d.Restart(t)
-	o.refused(t, d.Addr, o.fingerprint, "device", "keys", "list")
-	other.ok(t, d.Addr, "Your role: owner", "device", "access")
-	if len(d.Keys.List()) != 1 {
-		t.Fatal("removed owner survived")
-	}
-}
 func TestAuthModesA18A19Keyless(t *testing.T) {
 	d, o := authClosed(t)
 	s := authComputerFor(t)

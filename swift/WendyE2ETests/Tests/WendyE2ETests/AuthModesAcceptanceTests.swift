@@ -123,14 +123,6 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A08 retains a usable owner after refusing removal of the last owner`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/commands",
-            ["TestAuthModesA08LastOwner"]
-        )
-    }
-
-    @Test
     func `A09 ends an actual stream when the isolated fixture honors restart`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/agent/services",

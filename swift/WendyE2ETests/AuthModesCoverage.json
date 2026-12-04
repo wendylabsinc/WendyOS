@@ -220,10 +220,6 @@
       "noExecutableAssertion": [],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A08 retains a usable owner after refusing removal of the last owner"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
@@ -233,7 +229,7 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Agent refuses final-owner removal, permits another owner to remove the first, refuses the removed computer and preserves the remaining owner"
+        "production Agent preserves the sole owner and exact state on last-owner refusal; second owner removes first with JSON acknowledgment; removed owner is refused by access and key-list commands with its fingerprint; retained owner has human/JSON owner access; human receipts remove only the remaining fixture viewer keys and final inventory contains exactly the retained owner; Closed state is disposed without reopening"
       ]
     },
     {
