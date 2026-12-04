@@ -118,6 +118,12 @@ regular receipt hints retain the previous best-effort decoding; unsafe content
 paths remain fixture errors. Marker checks are metadata-only POSIX predicates.
 These controls verify local files and the sample response, not Cloud cleanup.
 
+`AppsPublishWorkspaceTests` exercises real local CLI/Git and session directories
+without an account, engine or port. Its final affected cohort passed 23 checks;
+`AppsFleetLeaseFileTests` separately validates eight metadata cases in one
+control, with the actual Go restore left intact. Workspace tests stop before
+Cloud creation/publication; lease tests do not establish fleet restoration.
+
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |
 | `WendyAppPublishTests.swift`, inline project JSON | Ported to `AppsProjectFixture.swift` / `AppsFixtureFiles.swift`; real init/settings, invalid data and scoped-file controls passed |
@@ -137,7 +143,7 @@ These controls verify local files and the sample response, not Cloud cleanup.
 | `AppsDedicatedDeviceFixture.swift`, ordinary SSH/systemctl/ctr commands | Remaining argv orchestration and a separately authorized dedicated-target validation; retain real boot ID, service restoration and image-record assertions |
 | `AppsDeploymentFixture.swift`, inline socket probe | Ported to `AppsTCPFixture.swift`; actual hostname/numeric connections and occupied/refused states passed; signed target checks still precede Cloud writes |
 | `AppsBuilderFixture.swift`, shell workspace/config/plugin/builder guards | Ported to descriptor-scoped `AppsFixtureFiles.swift`, native Go/Docker argv and exact per-test builder cleanup; real publish/promote setup, A/B/cache distinction, successful/failed build cleanup and unrelated-resource preservation passed. Shell orchestration only; no additional Python retirement |
-| `WendyAppPublishTests.swift`, per-case shell workspace/branch setup | Remaining: `AppsProjectFixture.swift` local directory setup and ordinary CLI/Git argv; validation pending |
+| `WendyAppPublishTests.swift`, per-case shell workspace/branch setup | Ported to `AppsProjectFixture.swift` fresh directory + real `wendy init --here` through POSIX `env -C`, and Git argv. Local controls verify inferred ID/platform, copied settings, actual unborn branch, unchanged control, existing/unsafe directory refusal and real Git errors; Cloud creation/publication assertions remain untouched and unexecuted |
 | `WendyAppPromoteTests.swift`, shell hash/comparison/ownership marker | Ported to `AppsProjectFixture.swift` / `AppsOCIFixture.swift` / `AppsFixtureFiles.swift`; streamed exact hashes retain the existing receipt files, changed-B remains required before promotion, and the regular ownership marker keeps existing bytes. Real A/B compilation, independent system checksum, retained-A and FIFO/symlink/control checks passed on macOS; shell orchestration only |
 | `AppsSystemdOutageFixture.swift`, inline host probe | Ported to `AppsTCPFixture.swift`; retry transition/logical expiry controls passed; target-side timer/control remains unchanged |
 | `AppsSystemdOutageFixture.swift`, inline target control | Remaining: supported target recovery timer and verified restoration, under separate run authorization |

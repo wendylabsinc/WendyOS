@@ -45,12 +45,7 @@ struct `'wendy app publish'` {
                 let directory = newProject ? app.app.uppercased() : "."
                 let prefix = "cd \(AppsDeploymentFixture.quote(directory)) && "
                 if newProject {
-                    try await cli.sh("mkdir \(AppsDeploymentFixture.quote(directory))")
-                    _ = try await app.succeed(
-                        cli,
-                        prefix
-                            + "wendy init --here --target wendyos --language python --git-init no --assistant skip --no-extra-entitlements </dev/null"
-                    )
+                    try await AppsProjectFixture.initializePublishProject(cli, directory: directory)
                     let initialized = try JSONDecoder().decode(
                         InitializedProject.self,
                         from: AppsProjectFixture.projectData(cli, directory: directory)
@@ -60,7 +55,7 @@ struct `'wendy app publish'` {
                     // Keep init's generated identity and scaffold; supply this
                     // ordinary project's public HTTP settings before building.
                     try AppsProjectFixture.copyHTTPSettings(cli, to: directory)
-                    try await cli.sh(prefix + "git init -b e2e-first-publish")
+                    try await AppsProjectFixture.initializePublishBranch(cli, directory: directory)
                 }
                 try await AppsBuilderFixture.writeSmallContext(cli, directory: directory)
                 let absent = try await app.catalog(cli)

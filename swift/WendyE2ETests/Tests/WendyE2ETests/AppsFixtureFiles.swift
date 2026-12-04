@@ -12,7 +12,8 @@ import WendyE2ETesting
 /// Content never appears in error diagnostics.
 enum AppsFixtureFiles {
     enum Failure: Error, Equatable {
-        case unsupportedSession, unsafePath, notRegular, tooLarge, io, invalidJSON, invalidSource
+        case unsupportedSession, unsafePath, notRegular, tooLarge, io, invalidJSON, invalidSource,
+            alreadyExists
     }
 
     #if os(macOS) || os(Linux)
@@ -82,10 +83,11 @@ enum AppsFixtureFiles {
             }
 
             /// Create one owned directory, accepting an existing actual directory only.
-            func makeDirectory(_ path: String) throws {
+            func makeDirectory(_ path: String, allowExisting: Bool = true) throws {
                 try parent(of: path) { directory, name in
-                    guard mkdirat(directory, name, 0o700) == 0 || errno == EEXIST else {
-                        throw Failure.io
+                    if mkdirat(directory, name, 0o700) != 0 {
+                        guard errno == EEXIST else { throw Failure.io }
+                        guard allowExisting else { throw Failure.alreadyExists }
                     }
                     let child = openat(
                         directory,
@@ -245,7 +247,7 @@ enum AppsFixtureFiles {
                 }
             }
 
-            fileprivate func subdirectory<Result>(
+            func subdirectory<Result>(
                 _ path: String,
                 _ body: (Directory) throws -> Result
             ) throws -> Result {
@@ -367,7 +369,14 @@ enum AppsFixtureFiles {
             }
             func ensureRegularFile(_ path: String) throws { throw Failure.unsupportedSession }
 
-            func makeDirectory(_ path: String) throws { throw Failure.unsupportedSession }
+            func makeDirectory(_ path: String, allowExisting: Bool = true) throws {
+                throw Failure.unsupportedSession
+            }
+
+            func subdirectory<Result>(
+                _ path: String,
+                _ body: (Directory) throws -> Result
+            ) throws -> Result { throw Failure.unsupportedSession }
 
             func requireSymbolicLink(_ path: String, to target: String) throws {
                 throw Failure.unsupportedSession

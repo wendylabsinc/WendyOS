@@ -3,6 +3,53 @@ import WendyE2ETesting
 
 /// Edits only the public, test-owned project files in the local session.
 enum AppsProjectFixture {
+    /// Keep mkdir's fresh-directory refusal and init --here's actual inferred identity.
+    static func initializePublishProject(_ cli: WendyE2ESession, directory: String) async throws {
+        #if os(macOS) || os(Linux)
+            try AppsFixtureFiles.withRoot(cli) {
+                try $0.makeDirectory(directory, allowExisting: false)
+            }
+            let path = try workspacePath(cli, directory: directory)
+            _ = try await AppsSmallLayoutFixture.tool(
+                cli,
+                "/usr/bin/env",
+                [
+                    "-C", path, "wendy", "init", "--here",
+                    "--target", "wendyos", "--language", "python", "--git-init", "no",
+                    "--assistant", "skip",
+                    "--no-extra-entitlements",
+                ],
+                seconds: 180
+            )
+        #else
+            throw AppsFixtureFiles.Failure.unsupportedSession
+        #endif
+    }
+
+    static func initializePublishBranch(_ cli: WendyE2ESession, directory: String) async throws {
+        #if os(macOS) || os(Linux)
+            let path = try workspacePath(cli, directory: directory)
+            _ = try await AppsSmallLayoutFixture.tool(
+                cli,
+                "git",
+                ["-C", path, "init", "-b", "e2e-first-publish"],
+                seconds: 180
+            )
+        #else
+            throw AppsFixtureFiles.Failure.unsupportedSession
+        #endif
+    }
+
+    private static func workspacePath(_ cli: WendyE2ESession, directory: String) throws -> String {
+        _ = try AppsFixtureFiles.withRoot(cli) { files in
+            try files.subdirectory(directory) { _ in true }
+        }
+        guard let cwd = cli.workingDirectory else {
+            throw AppsFixtureFiles.Failure.unsupportedSession
+        }
+        return URL(fileURLWithPath: cwd).appendingPathComponent(directory).standardizedFileURL.path
+    }
+
     static func writeHTTPProject(
         _ cli: WendyE2ESession,
         app: String,
