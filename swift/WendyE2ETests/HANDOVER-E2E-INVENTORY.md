@@ -175,25 +175,102 @@ The accepted integrated source is `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873` (tr
 | `.github/ci-tests/project-authoring/pty_driver_test.py` | Deleted; `ProjectAuthoringControlTests.swift` plus shared foreground and terminal screen controls. |
 | `.github/ci-tests/http-app-loop/interactive_attach.py` | Deleted; `AppAttachTerminal.swift` and `WendyDeviceAttachTests.swift`. |
 | `.github/ci-tests/http-app-loop/test_runtime_dashboard.py` | Deleted; `DashboardControls.swift` and shared screen controls. |
-| `.github/ci-tests/http-app-loop/runtime_dashboard.py` | Reduced to an import-only module for remaining top and telemetry callers; native dashboard uses `DashboardRuntime.swift`, `DashboardInteraction.swift`, `DashboardTerminal.swift` and `DashboardView.swift`. |
+| `.github/ci-tests/http-app-loop/runtime_dashboard.py` | Reduced to a shared-observation module retaining `App`, `request` and `task_pids` for top and telemetry callers; native dashboard uses `DashboardRuntime.swift`, `DashboardInteraction.swift`, `DashboardTerminal.swift` and `DashboardView.swift`. |
 
-Across these five files, 1,229 Python lines were removed and one added relative to the preceding integrated source. This four-file retirement is separate from the original 16-file E2E port, so the accepted E2E total is 20 retired Python paths; with Auth's four it is 24. The 22-file original target is not a denominator for this expanded set. The import-only file still exists. Other Python scaffold checks, deployed workloads and distinct top/Wi-Fi/telemetry fixtures remain. Do not describe the suite as script-free.
+Across these five files, 1,229 Python lines were removed and one added relative to the preceding integrated source. This four-file retirement is separate from the original 16-file E2E port, so the accepted E2E total is 20 retired Python paths; with Auth's four it is 24. The 22-file original target is not a denominator for this expanded set. The 46-line shared-observation file still exists. Other Python scaffold checks, deployed workloads and distinct top/Wi-Fi/telemetry fixtures remain. Do not describe the suite as script-free.
 
-Stop porting on December 7 evening. Preserve this dated baseline, append each published slice with its immutable head, tests and remaining callers, and keep the live PR links as the route to later work.
+Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC). Preserve this dated baseline, append each published slice with its immutable head, tests and remaining callers, and keep the live PR links as the route to later work.
 
 ## Published continuation — December 4
 
-The accepted terminal slice is published to the existing stack at the immutable heads below. The published top has the same tree as the accepted integrated source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The live PRs carry subsequent slices.
+The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted integrated source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The refreshed heads below include the hosted-Linux import fix and the later Docker slice. Each is a separate immutable snapshot: the media top includes the device refresh, while the newer Docker change is on the app draft and is not yet propagated through this recorded top. Live PRs carry subsequent slices.
 
 | PR | Verified published head |
 |---|---|
 | [WendyOS #3227 — test(e2e): add owned POSIX process and PTY support](https://github.com/wendylabsinc/WendyOS/pull/3227) | `36c775bc8e616120469e73e658cf1efa45ace8d7` |
 | [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) | `fc1e1f2d234edd2fdd5a1e8014bb3d06fbc8dccf` |
-| [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `bbd410adec33195a283d3a3611039c48d0b7dd1f` |
-| [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `9e56f31a5fe14955e6ee74706b3735aa418e06fc` |
-| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6` |
+| [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `e9e016daeb026031a44e4c9708b927f8887e245e` |
+| [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `40a0d81db1f883311ce05f8acc128e372c0ed3f5` |
+| [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e` |
 
 This table records publication, not a new whole-suite or coverage result. The accepted integrated source above remains the functional qualification snapshot.
+
+## Validated slices published December 4
+
+### Authoring and attach
+
+[WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) published `8fcdffb0b5c81f78d7033a71f2d8ad47cf1aaa50`. The preceding normal refresh `bbd410adec33195a283d3a3611039c48d0b7dd1f` is tree-identical to qualified `f5a3b2175`; the successor adds only a conditional Linux `CDispatch` import to `AuthoringDirectory.swift`. Hosted CLI Tests passed. The focused qualification passed 14/14 on macOS and 14/14 on actual Ubuntu, including real attach, PTY resize and volume behavior.
+
+| Retired file | Python lines removed | Native replacement |
+|---|---:|---|
+| `.github/ci-tests/project-authoring/pty_driver.py` | 382 | [ProjectAuthoringFixture](https://github.com/wendylabsinc/WendyOS/blob/8fcdffb0b5c81f78d7033a71f2d8ad47cf1aaa50/swift/WendyE2ETests/Tests/WendyE2ETests/ProjectAuthoringFixture.swift) and `AuthoringDirectory`. |
+| `.github/ci-tests/project-authoring/pty_driver_test.py` | 289 | [ProjectAuthoringControlTests](https://github.com/wendylabsinc/WendyOS/blob/8fcdffb0b5c81f78d7033a71f2d8ad47cf1aaa50/swift/WendyE2ETests/Tests/WendyE2ETests/ProjectAuthoringControlTests.swift) and shared terminal controls. |
+| `.github/ci-tests/http-app-loop/interactive_attach.py` | 92 | [AppAttachTerminal](https://github.com/wendylabsinc/WendyOS/blob/8fcdffb0b5c81f78d7033a71f2d8ad47cf1aaa50/swift/WendyE2ETests/Tests/WendyE2ETests/AppAttachTerminal.swift) and public attach specs. |
+
+These three files total 763 removed Python lines. They are the same three retirements already included in the December 3 integrated four-file terminal count above, not three additional retirements. Shared Python callers and observations for dashboard/top/volume remain.
+
+### Dashboard and device refresh
+
+[WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) published `40a0d81db1f883311ce05f8acc128e372c0ed3f5` by merging the authoring/attach import fix. Its only source difference from qualified `dd772f914` is the same three-line conditional import. Hosted CI reached terminal state: four workflows passed and three skipped. Seven local `DashboardControls` passed on the published head. The earlier real two-app Ubuntu qualification remains separate; the refresh did not repeat that live run. The media top `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e` contains this device head.
+
+The previously retired `.github/ci-tests/http-app-loop/test_runtime_dashboard.py` remains absent. [.github/ci-tests/http-app-loop/runtime_dashboard.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/runtime_dashboard.py) retains 46 lines of shared `App`, `request` and `task_pids` observations for downstream top/telemetry callers. Its native dashboard consumer no longer delegates dashboard interactions to Python. It must not be counted as a deleted file.
+
+### Docker target
+
+The same app draft then published `e9e016daeb026031a44e4c9708b927f8887e245e`. It retires the two files below, 509 Python lines in total, beyond the terminal slice.
+
+| Retired file | Python lines removed | Native replacement |
+|---|---:|---|
+| `.github/ci-tests/docker-target/docker_target.py` | 302 | [DockerTargetFixture](https://github.com/wendylabsinc/WendyOS/blob/e9e016daeb026031a44e4c9708b927f8887e245e/swift/WendyE2ETests/Tests/WendyE2ETests/DockerTargetFixture.swift) and its native project, contract and observation helpers. |
+| `.github/ci-tests/docker-target/docker_target_test.py` | 207 | [DockerTargetControlTests](https://github.com/wendylabsinc/WendyOS/blob/e9e016daeb026031a44e4c9708b927f8887e245e/swift/WendyE2ETests/Tests/WendyE2ETests/DockerTargetControlTests.swift), including refusal and cleanup observations. |
+
+Five Swift controls and the real private-Docker replacement passed on Ubuntu; the actual scenario took 2.836 seconds. It verified two invocations, exact streams, clean exit, stopped bytes, ordered locked-base layers, replacement identities and an independent HTTP peer. An earlier packet setup exited 1 before the suite and remains a setup failure, not a scenario result. Image inventory and listeners were restored after qualification. These are functional results, with no additional Go coverage claim.
+
+The E2E retirement union is now 22 Python paths: the original 16, four terminal files and these two Docker files. Auth's four remain separate (26 across those lanes); Apps' inline watchdog replacement removed no standalone Python file. Shared observation modules, device workloads and product code to retain are excluded from retirement credit. Compose redeployment is next, then finite containerd start and a handoff for device/Cloud lifecycle work; those remain dependencies, not completed ports.
+
+### Media and Local Chat refresh
+
+[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `d22f13cb2c3e7cf96f71b104b85b6540d59ae91e` over the device head recorded above. All six scheduled checks passed and five conditional checks skipped; the hosted Linux job passed 67/67 and the focused macOS run passed 83/83. Local Chat now consumes the shared terminal screen with its own phase matcher. All 12 captured frames matched an independent renderer; this replay is not a new live model run.
+
+This update retires no additional Python files. The four terminal driver/control retirements belong to the parent layers and must not be credited again to media. Earlier actual camera, inference and recording-cancellation cases passed. Earlier Local Chat results remain three passes and three failures: cancellation failed coverage finalization after its public assertions and earned zero credit. No new Go coverage measurement is claimed.
+
+Recording/ROS/camera host observers await the device lifecycle handoff and real fixture qualification. The existing per-file map above remains the path inventory; the current dependencies and retained oracles are:
+
+| Slice | Swift fixture capability still needed | Keep as workload / independent observation |
+|---|---|---|
+| Application recording | Extend `ApplicationRecordingFixture` with native store checks, link-safe complete/partial archival and journal retirement only after verified archival. Reuse earlier private Agent/Docker identity and cleanup. Qualify both public export-stream and campaign-trigger cases; drained versus retained journal states differ. | Separate Go producer and Go WDR/protobuf/CRC32C verifier, original receipts and exported bytes. |
+| ROS graph/perception | Native host phases for `E2EROS2Fixture.py` and `ROS2Perception/journey.py`, containerd task identity/cleanup and admitted Linux loopback-node ownership. Qualify graph, cancellation, reopen and bag behavior on a reserved bus and pinned image. | Humble image, `image_source.py`, independent `peer.py`, bag storage and `read_bag.py` reader; valid finalized bag and failing CLI exit remain separate outcomes. |
+| V4L2, IP camera, audio | Native host session/identity/release logic for `observe-capture.py`, `ip_camera.py` and `alsa_capture.py`, with real module/codec, isolated camera-network or owned audio-loopback fixtures. Existing Swift episode/inference tests remain. | External V4L2 input/probes, `pixels.py` byte oracle, actual raw/encoded streams, independent codec/PCM checks and camera peer. |
+| Camera DHCP | Native journey/topology after namespace/interface ownership is settled, with a real client exchange, competing-server and lease-withdrawal qualification. | `wire.py` packet oracle, real DHCP client and `bound.py` callback, pcap, kernel addresses and Agent reservation. |
+| Telemetry | Native orchestration and correlation observations after earlier containerd/HTTP helper handoffs; qualify both filtered streams and cleanup. | SDK workload and independent transcript assertions. |
+
+Offline controls compare existing tracked observers, not a completed Swift port or a new live journey. Any item without its parent interface, real fixture or actual outcome remains open at the cutoff.
+
+## Device/Cloud files remaining at the published refresh
+
+The following whole-file line counts and immutable blobs are from `40a0d81db1f883311ce05f8acc128e372c0ed3f5` on December 4. They are not added-line counts and must not be added to the older PR-diff totals. The retired dashboard control appears as zero to preserve the original 17-path device inventory.
+
+| File | Whole-file lines | Remaining capability / disposition |
+|---|---:|---|
+| [.github/ci-tests/http-app-loop/bridge_http.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/bridge_http.py) | 146 | Keep the in-container HTTP/Avahi peer payload and its independent assertions. |
+| [.github/ci-tests/http-app-loop/bridge_runtime.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/bridge_runtime.py) | 200 | Native bridge namespace, endpoint and request-journal observations for `BridgeAppFixture`. |
+| [.github/ci-tests/http-app-loop/cloud_tunnel_contract.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/cloud_tunnel_contract.py) | 149 | Native tunnel process, exact-listener, forwarded-reply and SIGINT/release observations. |
+| [.github/ci-tests/http-app-loop/doctor.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/doctor.py) | 193 | Native doctor phase driver, plain/JSON diagnostics, redaction and unchanged-state checks. |
+| [.github/ci-tests/http-app-loop/inspect_top.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/inspect_top.py) | 163 | Native private task/cgroup sampler and top snapshot validator. |
+| [.github/ci-tests/http-app-loop/interactive_top.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/interactive_top.py) | 212 | Native top terminal driver with HTTP/task witnesses and recovery controls. |
+| [.github/ci-tests/http-app-loop/interactive_wifi.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/interactive_wifi.py) | 286 | Native Wi-Fi terminal, secret-safe input, association/profile witness and scoped cleanup. |
+| [.github/ci-tests/http-app-loop/network_runtime.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/network_runtime.py) | 264 | Native private-runtime/network observer, callable before managed Agent startup. |
+| [.github/ci-tests/http-app-loop/runtime_dashboard.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/runtime_dashboard.py) | 46 | Retain `App`, `request`, `task_pids` until the distinct top/telemetry callers are ported. |
+| [.github/ci-tests/http-app-loop/test_bridge_runtime.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/test_bridge_runtime.py) | 96 | Port positive/refusal namespace, route and listener controls with the bridge observer. |
+| [.github/ci-tests/http-app-loop/test_interactive_top.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/.github/ci-tests/http-app-loop/test_interactive_top.py) | 99 | Port exact-screen, stale-metric, peer-exclusion and recovery controls with top. |
+| `.github/ci-tests/http-app-loop/test_runtime_dashboard.py` | 0 | Retired; native `DashboardControls` and shared screen controls. |
+| [swift/Scripts/E2ESimulator.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/swift/Scripts/E2ESimulator.py) | 304 | Native QEMU/disk/cache/MAC lifecycle observer, two boot identities and exact process drain. |
+| [swift/Scripts/E2ETest.sh](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/swift/Scripts/E2ETest.sh) | 1507 | Keep the runner gate and external preflight call sites until their Swift replacements are consumed. |
+| [swift/Scripts/Fixtures/agent-lifecycle/check.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/swift/Scripts/Fixtures/agent-lifecycle/check.py) | 121 | First slice: native namespace/closed-port preflight in `AgentLifecycleFixture`; PID/executable/environment, binary hash, gRPC identity, app-task and pidfd-bound signals remain separate. |
+| [swift/Scripts/Fixtures/dev-cloud-enrollment/controls.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/swift/Scripts/Fixtures/dev-cloud-enrollment/controls.py) | 560 | Preserve enrollment failure/uncertain-retirement behavior; 49 synthetic predecessor controls passed locally, not a real enrollment qualification. |
+| [swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py](https://github.com/wendylabsinc/WendyOS/blob/40a0d81db1f883311ce05f8acc128e372c0ed3f5/swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py) | 773 | Native issued-identity enrollment and two-Agent lifecycle with one private store; exact tenant/operator binding, roster checks and signed retirement, retaining state when retirement is uncertain. |
+
+The first lifecycle slice follows the validated containerd handoff or a documented blocker. Reuse shared session/observation APIs only where their semantics match; the containerd task-exit witness does not own the Dev enrollment store. Real lifecycle qualification still needs independent namespace/listener rejection controls, both Agent lifetimes, gRPC/device identity, preserved campaign state and verified process drain. Actual Cloud enrollment additionally needs an authorized disposable issued identity and signed retirement. These are pending fixture requirements, not completed implementation or permission for live operations.
 
 ## Coverage scope
 
