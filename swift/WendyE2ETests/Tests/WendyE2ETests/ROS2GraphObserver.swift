@@ -1,6 +1,9 @@
 import Foundation
 
 #if os(Linux)
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
     import CLocalChatPlatform
     import Glibc
 #endif
