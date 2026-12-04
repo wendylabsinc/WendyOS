@@ -3,7 +3,7 @@ import Testing
 import WendyE2ETesting
 
 actor HTTPBuildResources {
-    private var cleanup: String?
+    private var cleanup: (app: String, scope: SourceBuildResources.Scope)?
     private var composeDirectory: (url: URL, identity: [UInt64])?
 
     func createComposeDirectory(_ cli: WendyE2ESession, app: String) throws -> URL {
@@ -32,7 +32,7 @@ actor HTTPBuildResources {
         return [filesystem.uint64Value, inode.uint64Value]
     }
 
-    enum Project {
+    enum Project: Sendable {
         case single
         case serviceHooks(Int)
         case composeArguments(Int)
@@ -40,20 +40,9 @@ actor HTTPBuildResources {
 
     func claim(_ cli: WendyE2ESession, app: HTTPAppFixture, project: Project = .single) async throws
     {
-        let script = HTTPAppFixture.supportDirectory.appendingPathComponent("hook_resources.py")
-            .path
-        let check = "python3 -I \(HTTPAppFixture.quote(script))"
-        let args: String
-        switch project {
-        case .single:
-            args = "--single \(app.app) \(app.port)"
-        case .serviceHooks(let port):
-            args = "\(app.app) \(app.port) \(port)"
-        case .composeArguments(let port):
-            args = "\(app.app) --compose-arguments \(app.port) \(port)"
-        }
-        try await cli.sh("\(check) preflight \(args)")
-        cleanup = "\(check) cleanup \(args)"
+        let scope = SourceBuildResources.Scope.http(project, port: app.port)
+        try await SourceBuildResources.check(cli, app: app.app, scope: scope, cleanup: false)
+        cleanup = (app.app, scope)
     }
 
     func clean(_ cli: WendyE2ESession) async throws {
@@ -70,7 +59,12 @@ actor HTTPBuildResources {
         }
         guard let cleanup else { return }
         do {
-            try await cli.sh(cleanup)
+            try await SourceBuildResources.check(
+                cli,
+                app: cleanup.app,
+                scope: cleanup.scope,
+                cleanup: true
+            )
             self.cleanup = nil
         } catch {
             Issue.record("Managed build resource cleanup failed: \(error)")
