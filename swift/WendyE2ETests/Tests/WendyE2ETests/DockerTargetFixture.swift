@@ -23,47 +23,21 @@ actor DockerTargetFixture {
     }
 
     private func prepare(_ cli: WendyE2ESession) async throws {
-        guard Self.enabled, let expectedRoot = StagefileLLBFixture.dockerRoot,
-            expectedRoot.hasPrefix("/"),
-            let home = cli.env["HOME"], let work = cli.workingDirectory, work == home + "/work"
-        else {
-            throw AppTerminalError(
-                "Expected serial Linux per-test HOME/work and absolute private Docker root"
-            )
-        }
-        let env = ProcessInfo.processInfo.environment.merging(cli.env) { _, override in override }
-        for key in [
-            "WENDY_AGENT_SOCKET", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "BUILDX_CONFIG",
-            "BUILDX_BUILDER", "BUILDKIT_HOST", "WENDY_BUILDX_BUILDER", "WENDY_STAGEFILE_BACKEND",
-        ] {
-            guard (env[key] ?? "").isEmpty else { throw AppTerminalError("Unset ambient " + key) }
-        }
-        let namespaces = try ["self", "1"].map {
-            try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/" + $0 + "/ns/mnt")
-        }
-        guard
-            namespaces.allSatisfy({
-                $0.range(of: #"^mnt:\[[1-9][0-9]*\]$"#, options: .regularExpression) != nil
-            }),
-            namespaces[0] != namespaces[1]
-        else { throw AppTerminalError("Expected a distinct private mount namespace") }
-
-        try await cli.sh(":")  // Materialize the scenario sandbox before opening it locally.
-        let p = try DockerTargetProject(work: URL(fileURLWithPath: work))
+        let p = try DockerTargetProject(work: await DockerTargetProject.checkedWork(cli))
         project = p
         try p.populate()
         guard
-            try await output(cli, ["info", "--format", "{{.DockerRootDir}}"]).trimmingCharacters(
+            try await p.output(cli, ["info", "--format", "{{.DockerRootDir}}"]).trimmingCharacters(
                 in: .newlines
-            ) == expectedRoot
+            ) == StagefileLLBFixture.dockerRoot
         else { throw AppTerminalError("Unexpected Docker daemon root") }
-        baselineTags = try await tags(cli)
-        baselineImages = try await lines(cli, ["image", "ls", "-aq", "--no-trunc"])
-        let names = try await lines(cli, ["ps", "-a", "--format", "{{.Names}}"])
+        baselineTags = try await p.tags(cli)
+        baselineImages = try await p.lines(cli, ["image", "ls", "-aq", "--no-trunc"])
+        let names = try await p.lines(cli, ["ps", "-a", "--format", "{{.Names}}"])
         guard baselineTags[p.app + ":latest"] == nil,
             names.isDisjoint(with: [p.app, p.app + "-sentinel"])
         else { throw AppTerminalError("Generated Docker resource name already in use") }
-        let base: DockerTargetContract.Image = try await inspect(
+        let base: DockerTargetContract.Image = try await p.inspect(
             cli,
             "image",
             DockerTargetContract.base
@@ -73,26 +47,15 @@ actor DockerTargetFixture {
         inputs = try p.inputs()
         armed = true
         // Python here is the HTTP workload inside the sentinel container.
-        let server = """
-            from http.server import BaseHTTPRequestHandler, HTTPServer
-            import json
-            class H(BaseHTTPRequestHandler):
-                def do_GET(self):
-                    body = json.dumps({"sentinel": "\(p.app)"}).encode()
-                    self.send_response(200)
-                    self.end_headers()
-                    self.wfile.write(body)
-            HTTPServer(("127.0.0.1", 8080), H).serve_forever()
-            """
-        sentinelID = try await output(
+        sentinelID = try await p.output(
             cli,
             [
                 "run", "-d", "--pull=never", "--network=none", "--read-only",
                 "--name", p.app + "-sentinel", "--label", DockerTargetContract.label + "=" + p.app,
-                "--entrypoint", "python3", DockerTargetContract.base, "-u", "-c", server,
+                "--entrypoint", "python3", DockerTargetContract.base, "-u", "-c", p.sentinelServer,
             ]
         ).trimmingCharacters(in: .newlines)
-        sentinel = try await observeSentinel(cli, p)
+        sentinel = try await p.observeSentinel(cli, id: sentinelID)
     }
 
     func run(_ cli: WendyE2ESession, revision: String) async throws {
@@ -120,18 +83,18 @@ actor DockerTargetFixture {
         guard try p.inputs() == inputs else {
             throw AppTerminalError("Run modified unrelated project inputs")
         }
-        let image: DockerTargetContract.Image = try await inspect(cli, "image", p.app + ":latest")
-        let base: DockerTargetContract.Image = try await inspect(
+        let image: DockerTargetContract.Image = try await p.inspect(cli, "image", p.app + ":latest")
+        let base: DockerTargetContract.Image = try await p.inspect(
             cli,
             "image",
             DockerTargetContract.base
         )
         try image.requireTarget(app: p.app, base: base)
         images.insert(image.Id)
-        let container: DockerTargetContract.Container = try await inspect(cli, "container", p.app)
+        let container: DockerTargetContract.Container = try await p.inspect(cli, "container", p.app)
         try container.requireFinished(app: p.app, imageID: image.Id)
         let copy = p.root.appendingPathComponent(revision + "-from-container.py")
-        _ = try await output(cli, ["cp", container.Id + ":/app/main.py", copy.path])
+        _ = try await p.output(cli, ["cp", container.Id + ":/app/main.py", copy.path])
         let expected = DockerTargetContract.source(app: p.app, revision: revision)
         guard try p.read(copy).contents == expected,
             try p.read(p.project.appendingPathComponent("main.py")).contents == expected
@@ -140,7 +103,7 @@ actor DockerTargetFixture {
                 "Stopped container source differs from the expected project revision"
             )
         }
-        let logs = try await docker(cli, ["logs", container.Id])
+        let logs = try await p.docker(cli, ["logs", container.Id])
         try logs.requireSuccess()
         try DockerTargetContract.requireStreams(
             stdout: logs.stdout,
@@ -149,14 +112,14 @@ actor DockerTargetFixture {
             revision: revision,
             cli: false
         )
-        guard try await observeSentinel(cli, p) == sentinel else {
+        guard try await p.observeSentinel(cli, id: sentinelID) == sentinel else {
             throw AppTerminalError("Sentinel identity or process changed")
         }
         if revision == "first" {
             first = (container.Id, image.Id)
         } else {
             let previous = try #require(first)
-            let existing = try await lines(cli, ["ps", "-aq", "--no-trunc"])
+            let existing = try await p.lines(cli, ["ps", "-aq", "--no-trunc"])
             guard revision == "second" else { throw AppTerminalError("Unexpected revision") }
             try DockerTargetContract.requireReplacement(
                 oldContainer: previous.container,
@@ -172,102 +135,6 @@ actor DockerTargetFixture {
         try #require(project).edit(expectedInputs: inputs)
     }
 
-    private func observeSentinel(
-        _ cli: WendyE2ESession,
-        _ p: DockerTargetProject
-    ) async throws -> DockerTargetContract.Sentinel {
-        let name = p.app + "-sentinel"
-        let raw = Data(try await output(cli, ["container", "inspect", name]).utf8)
-        let value: DockerTargetContract.Container = try Self.one(raw)
-        try value.requireOwner(app: p.app, name: name)
-        guard value.Id == sentinelID, value.State.Running,
-            let json = try JSONSerialization.jsonObject(with: raw) as? [[String: Any]],
-            let state = json.first?["State"] as? [String: Any]
-        else { throw AppTerminalError("Sentinel was replaced or stopped") }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while true {
-            let response = try await docker(
-                cli,
-                [
-                    "exec", value.Id, "python3", "-c",
-                    "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8080',timeout=2).read().decode())",
-                ],
-                timeout: 5
-            )
-            if response.status.isSuccess {
-                guard
-                    try JSONDecoder().decode(
-                        [String: String].self,
-                        from: Data(response.stdout.utf8)
-                    ) == ["sentinel": p.app]
-                else { throw AppTerminalError("Wrong sentinel HTTP payload") }
-                break
-            }
-            guard ContinuousClock.now < deadline else {
-                throw AppTerminalError("Sentinel HTTP timeout: " + response.stderr)
-            }
-            try await Task.sleep(for: .milliseconds(150))
-        }
-        return try DockerTargetContract.Sentinel(id: value.Id, image: value.Image, state: state)
-    }
-
-    private func docker(
-        _ cli: WendyE2ESession,
-        _ args: [String],
-        timeout: Int = 30
-    ) async throws -> WendyE2EShellResult {
-        let p = try #require(project)
-        try p.checkRoot()
-        return try await cli.run(
-            executable: "/usr/bin/env",
-            arguments: p.environment + ["docker"] + args,
-            timeoutSeconds: timeout,
-            requireUTF8: true
-        )
-    }
-
-    private func output(_ cli: WendyE2ESession, _ args: [String]) async throws -> String {
-        let result = try await docker(cli, args)
-        try result.requireSuccess()
-        return result.stdout
-    }
-
-    private func lines(_ cli: WendyE2ESession, _ args: [String]) async throws -> Set<String> {
-        Set(try await output(cli, args).split(separator: "\n").map(String.init))
-    }
-
-    private static func one<T: Decodable>(_ data: Data) throws -> T {
-        let values = try JSONDecoder().decode([T].self, from: data)
-        guard values.count == 1 else {
-            throw AppTerminalError("Expected exactly one Docker inspect result")
-        }
-        return values[0]
-    }
-
-    private func inspect<T: Decodable>(
-        _ cli: WendyE2ESession,
-        _ kind: String,
-        _ ref: String
-    ) async throws -> T {
-        try Self.one(Data(try await output(cli, [kind, "inspect", ref]).utf8))
-    }
-
-    private func tags(_ cli: WendyE2ESession) async throws -> [String: String] {
-        let rows = try await lines(
-            cli,
-            ["image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"]
-        )
-        var result: [String: String] = [:]
-        for row in rows {
-            let parts = row.split(separator: " ")
-            guard parts.count == 2 else {
-                throw AppTerminalError("Malformed Docker image inventory")
-            }
-            if parts[0] != "<none>:<none>" { result[String(parts[0])] = String(parts[1]) }
-        }
-        return result
-    }
-
     private func cleanup(_ cli: WendyE2ESession) async throws {
         guard let p = project else { return }
         try p.checkRoot()
@@ -275,8 +142,9 @@ actor DockerTargetFixture {
             var failures = [String]()
             for name in [p.app, p.app + "-sentinel"] {
                 do {
-                    if try await lines(cli, ["ps", "-a", "--format", "{{.Names}}"]).contains(name) {
-                        let value: DockerTargetContract.Container = try await inspect(
+                    if try await p.lines(cli, ["ps", "-a", "--format", "{{.Names}}"]).contains(name)
+                    {
+                        let value: DockerTargetContract.Container = try await p.inspect(
                             cli,
                             "container",
                             name
@@ -285,32 +153,33 @@ actor DockerTargetFixture {
                         if name != p.app, let sentinelID, value.Id != sentinelID {
                             throw AppTerminalError("Refusing replaced sentinel")
                         }
-                        _ = try await output(cli, ["rm", "-f", value.Id])
+                        _ = try await p.output(cli, ["rm", "-f", value.Id])
                     }
                 } catch { failures.append(String(describing: error)) }
             }
             let tag = p.app + ":latest"
             do {
-                if try await tags(cli)[tag] != nil {
-                    let value: DockerTargetContract.Image = try await inspect(cli, "image", tag)
+                if try await p.tags(cli)[tag] != nil {
+                    let value: DockerTargetContract.Image = try await p.inspect(cli, "image", tag)
                     guard value.Config.Labels?[DockerTargetContract.label] == p.app else {
                         throw AppTerminalError("Refusing foreign image")
                     }
                     images.insert(value.Id)
-                    _ = try await output(cli, ["image", "rm", tag])
+                    _ = try await p.output(cli, ["image", "rm", tag])
                 }
             } catch { failures.append(String(describing: error)) }
             let owned = images.subtracting(baselineImages)
             for image in owned {
                 do {
-                    if try await lines(cli, ["image", "ls", "-aq", "--no-trunc"]).contains(image) {
-                        _ = try await output(cli, ["image", "rm", image])
+                    if try await p.lines(cli, ["image", "ls", "-aq", "--no-trunc"]).contains(image)
+                    {
+                        _ = try await p.output(cli, ["image", "rm", image])
                     }
                 } catch { failures.append(String(describing: error)) }
             }
-            let after = try await tags(cli)
-            let names = try await lines(cli, ["ps", "-a", "--format", "{{.Names}}"])
-            let remainingImages = try await lines(cli, ["image", "ls", "-aq", "--no-trunc"])
+            let after = try await p.tags(cli)
+            let names = try await p.lines(cli, ["ps", "-a", "--format", "{{.Names}}"])
+            let remainingImages = try await p.lines(cli, ["image", "ls", "-aq", "--no-trunc"])
             guard failures.isEmpty, baselineTags.allSatisfy({ after[$0.key] == $0.value }),
                 after[tag] == nil,
                 names.isDisjoint(with: [p.app, p.app + "-sentinel"]),

@@ -12,12 +12,17 @@ import Foundation
 
 /// Only immutable names from this instance may designate host files or Docker resources.
 struct DockerTargetProject: Sendable {
+    enum Kind: String {
+        case docker = "e2e-docker-"
+        case llb = "e2e-llb-"
+    }
+    let kind: Kind
     let root: URL
     let app: String
     let identity: [UInt64]
     var project: URL { root.appendingPathComponent("project") }
     var environment: [String] {
-        [
+        (kind == .llb ? ["WENDY_BUILDX_BUILDER=" + app] : []) + [
             "DOCKER_CONFIG=\(root.path)/docker-config", "BUILDX_CONFIG=\(root.path)/buildx",
             "WENDY_CONFIG_DIR=\(root.path)/config", "XDG_CACHE_HOME=\(root.path)/cache",
             "WENDY_RUN_NO_CLOUD_FALLBACK=1", "WENDY_ANALYTICS=false", "WENDY_NO_UPDATE_CHECK=1",
@@ -25,20 +30,25 @@ struct DockerTargetProject: Sendable {
         ]
     }
 
-    init(work: URL) throws {
-        app = "e2e-docker-" + UUID().uuidString.lowercased()
+    init(work: URL, kind: Kind = .docker) throws {
+        self.kind = kind
+        app = kind.rawValue + UUID().uuidString.lowercased()
         _ = try Self.directoryIdentity(work)
         root = work.appendingPathComponent(app)
         try Self.makeDirectory(root)
         identity = try Self.directoryIdentity(root)
     }
 
-    func populate() throws {
+    func prepareDirectories() throws {
         try checkRoot()
         try AuthoringDirectory.createConfig(root.appendingPathComponent("config"))
         for name in ["docker-config", "buildx", "cache", "project"] {
             try Self.makeDirectory(root.appendingPathComponent(name))
         }
+    }
+
+    func populate() throws {
+        try prepareDirectories()
         let recipe = """
             FROM \(DockerTargetContract.base)
             WORKDIR /app
