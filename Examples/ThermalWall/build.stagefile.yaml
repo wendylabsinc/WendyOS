@@ -1,0 +1,49 @@
+version: 1
+stages:
+  - name: app
+    # ros:humble carries rclpy and Fast DDS; the app itself is Python standard
+    # library only, so there is no pip step. The compiler adds the middleware
+    # package that frameworks.ros2.rmw in wendy.json names.
+    from: ros:humble
+    workdir: /app
+    env:
+      # Serve the device's network, on the port wendy.json declares.
+      HOST: "0.0.0.0"
+      PORT: "18090"
+      PYTHONUNBUFFERED: "1"
+      # The persist entitlement in wendy.json mounts a volume here; the rules
+      # and sensor names file lives in it.
+      THERMAL_WALL_STATE_DIR: /data
+    install:
+      apt:
+        # The two message types the wall subscribes to.
+        packages: [ros-humble-sensor-msgs]
+    copy:
+      - from: local
+        paths:
+          - app.py
+          - campaign.py
+          - cdr.py
+          - decode.py
+          - episodes.py
+          - fetcher.py
+          - mcapfile.py
+          - moments.py
+          - rules.py
+          - sensors.py
+          - store.py
+          - wendydata.py
+        dest: /app/
+      - from: local
+        paths: [sources]
+        dest: /app/sources/
+      - from: local
+        paths: [static]
+        dest: /app/static/
+    # rclpy resolves its packages from environment the setup script exports,
+    # so the command runs with that sourced (see Examples/FoxgloveBridge).
+    entrypoint:
+      source: /opt/ros/humble/setup.bash
+      exec: [python3, app.py]
+    # ros:humble declares no user; ROS 2 needs a writable home for its logs.
+    user: root

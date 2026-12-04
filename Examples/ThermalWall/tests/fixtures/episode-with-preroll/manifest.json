@@ -1,0 +1,229 @@
+{
+  "version": 2,
+  "id": "20261203T005229Z-2fe422ecf5590273",
+  "name": "thermal-wall-alerts",
+  "state": "complete",
+  "device": {
+    "id": "unavailable",
+    "hostname": "Wendy-Agent-on-mac.local",
+    "boot_id": "unavailable"
+  },
+  "canonical_clock": "CLOCK_BOOTTIME",
+  "boot_id": "unavailable",
+  "request_boottime_nanos": 8929865625,
+  "started_episode_nanos": 0,
+  "started_unix_nanos": 1796259149632534000,
+  "stopped_episode_nanos": 2053339708,
+  "capture_stopped_episode_nanos": 2053337541,
+  "trigger": {
+    "reason": "event:thermal_alert",
+    "campaign_name": "thermal-wall-alerts",
+    "campaign_revision": "28dbcfba2e52e3ab3f69a6f7041932acdbdccfc87a480d3d22d09d71020fe60b",
+    "expression": "event=thermal_alert"
+  },
+  "collector_version": "dev",
+  "model_versions": {},
+  "requested_ros2_topics": [
+    "/sensorlink/wall_left/thermal",
+    "/sensorlink/wall_mid/thermal",
+    "/sensorlink/wall_right/thermal"
+  ],
+  "utc_observations": [
+    {
+      "episode_nanos": 479,
+      "offset_lower_nanos": 0,
+      "offset_upper_nanos": 0,
+      "offset_midpoint_nanos": 0,
+      "uncertainty_nanos": 9223372036854775807,
+      "confidence": "unbounded",
+      "evidence_source": "linux_realtime_sandwich",
+      "algorithm": "wendy-sandwich-v1",
+      "observed_unix_nanos": 1796259149632300000,
+      "age_nanos": 0,
+      "sample": {
+        "boot_before_nanos": 8929866000,
+        "target_nanos": 1796259149632300000,
+        "boot_after_nanos": 8929866208
+      }
+    },
+    {
+      "episode_nanos": 2053339833,
+      "offset_lower_nanos": 0,
+      "offset_upper_nanos": 0,
+      "offset_midpoint_nanos": 0,
+      "uncertainty_nanos": 9223372036854775807,
+      "confidence": "unbounded",
+      "evidence_source": "linux_realtime_sandwich",
+      "algorithm": "wendy-sandwich-v1",
+      "observed_unix_nanos": 1796259151685619000,
+      "age_nanos": 0,
+      "sample": {
+        "boot_before_nanos": 10983205375,
+        "target_nanos": 1796259151685619000,
+        "boot_after_nanos": 10983205541
+      }
+    }
+  ],
+  "system_clock_status": "system_reported",
+  "sources": [
+    {
+      "source": {
+        "id": "applications",
+        "kind": "application",
+        "clock_domain": "CLOCK_BOOTTIME",
+        "healthy": true
+      },
+      "requested_offset_nanos": -5000000000,
+      "actual_offset_nanos": -9662022,
+      "count": 1,
+      "drop_accounting": "exact",
+      "discontinuities": 0
+    },
+    {
+      "source": {
+        "id": "ros2:sensorlink:domain-0:/sensorlink/wall_left/thermal",
+        "kind": "ros2",
+        "clock_domain": "ROSBAG2_STORAGE/ROS_MESSAGE_HEADER/SIM_TIME",
+        "healthy": true,
+        "detail": "sensor_msgs/msg/Image"
+      },
+      "requested_offset_nanos": -5000000000,
+      "actual_offset_nanos": 0,
+      "count": 15,
+      "drop_accounting": "unavailable",
+      "discontinuities": 0,
+      "clock_mappings": [
+        {
+          "id": "ros-host-realtime-sandwich-1",
+          "source_clock_domain": "ROSBAG2_STORAGE_TIME",
+          "canonical_clock": "CLOCK_BOOTTIME",
+          "started_episode_nanos": 0,
+          "max_error_nanos": 313,
+          "samples": 3,
+          "algorithm": "sampled-realtime-boottime-sandwich-v1"
+        }
+      ]
+    },
+    {
+      "source": {
+        "id": "ros2:sensorlink:domain-0:/sensorlink/wall_mid/thermal",
+        "kind": "ros2",
+        "clock_domain": "ROSBAG2_STORAGE/ROS_MESSAGE_HEADER/SIM_TIME",
+        "healthy": true,
+        "detail": "sensor_msgs/msg/Image"
+      },
+      "requested_offset_nanos": -5000000000,
+      "actual_offset_nanos": 0,
+      "count": 15,
+      "drop_accounting": "unavailable",
+      "discontinuities": 0,
+      "clock_mappings": [
+        {
+          "id": "ros-host-realtime-sandwich-1",
+          "source_clock_domain": "ROSBAG2_STORAGE_TIME",
+          "canonical_clock": "CLOCK_BOOTTIME",
+          "started_episode_nanos": 0,
+          "max_error_nanos": 313,
+          "samples": 3,
+          "algorithm": "sampled-realtime-boottime-sandwich-v1"
+        }
+      ]
+    },
+    {
+      "source": {
+        "id": "ros2:sensorlink:domain-0:/sensorlink/wall_right/thermal",
+        "kind": "ros2",
+        "clock_domain": "ROSBAG2_STORAGE/ROS_MESSAGE_HEADER/SIM_TIME",
+        "healthy": true,
+        "detail": "sensor_msgs/msg/Image"
+      },
+      "requested_offset_nanos": -5000000000,
+      "actual_offset_nanos": 0,
+      "count": 15,
+      "drop_accounting": "unavailable",
+      "discontinuities": 0,
+      "clock_mappings": [
+        {
+          "id": "ros-host-realtime-sandwich-1",
+          "source_clock_domain": "ROSBAG2_STORAGE_TIME",
+          "canonical_clock": "CLOCK_BOOTTIME",
+          "started_episode_nanos": 0,
+          "max_error_nanos": 313,
+          "samples": 3,
+          "algorithm": "sampled-realtime-boottime-sandwich-v1"
+        }
+      ]
+    }
+  ],
+  "calibrations": [],
+  "files": [
+    {
+      "path": "events.jsonl",
+      "size": 449,
+      "sha256": "eaa3aa5bba0a8ba6f07531fee5e375330d3be496061e0be7a65754bf7d9c0d3d",
+      "source_id": "applications",
+      "format": "jsonl",
+      "media_type": "application/x-ndjson"
+    },
+    {
+      "path": "ros2/ros2_sensorlink_domain-0-clock_samples.jsonl",
+      "size": 504,
+      "sha256": "a80ad0334dd0c1df3693ebe788b1a5a2b1a40b55218b45c92a6ba2fb5b0b1333",
+      "source_id": "ros2:sensorlink:domain-0:/sensorlink/wall_left/thermal",
+      "additional_source_ids": [
+        "ros2:sensorlink:domain-0:/sensorlink/wall_mid/thermal",
+        "ros2:sensorlink:domain-0:/sensorlink/wall_right/thermal"
+      ],
+      "format": "jsonl",
+      "media_type": "application/x-ndjson"
+    },
+    {
+      "path": "ros2/ros2_sensorlink_domain-0/metadata.yaml",
+      "size": 1953,
+      "sha256": "569130d37901a10cf756a052583c726dc78428398c3aef66ff350bb28f6d9e06",
+      "source_id": "ros2:sensorlink:domain-0:/sensorlink/wall_left/thermal",
+      "additional_source_ids": [
+        "ros2:sensorlink:domain-0:/sensorlink/wall_mid/thermal",
+        "ros2:sensorlink:domain-0:/sensorlink/wall_right/thermal"
+      ],
+      "format": "yaml",
+      "media_type": "application/yaml"
+    },
+    {
+      "path": "ros2/ros2_sensorlink_domain-0/ros2_sensorlink_domain-0_0.mcap",
+      "size": 103427,
+      "sha256": "5939b451049acea360db83a56839315881549e4c8a159fd59168c42b4f4ac129",
+      "source_id": "ros2:sensorlink:domain-0:/sensorlink/wall_left/thermal",
+      "additional_source_ids": [
+        "ros2:sensorlink:domain-0:/sensorlink/wall_mid/thermal",
+        "ros2:sensorlink:domain-0:/sensorlink/wall_right/thermal"
+      ],
+      "format": "mcap",
+      "media_type": "application/vnd.mcap"
+    }
+  ],
+  "privacy_transformations": [],
+  "upload": {
+    "state": "pending"
+  },
+  "labeling": {
+    "state": "unlabeled",
+    "destination": "cvat"
+  },
+  "pre_roll_lost": 0,
+  "pre_roll_accounting": "exact",
+  "model_io": {
+    "input_ledger": "",
+    "outcome_log": "events.jsonl",
+    "join_keys": [
+      "app_id",
+      "source_id",
+      "sample_id"
+    ],
+    "payload_locator": "a ledger entry's payload bytes are the ones this episode's own capture wrote for the same (source_id, sample_id); for camera sources that is the cameras/\u003csource\u003e/index.jsonl entry with the matching sample_id, which names its segment file and byte offset. A camera stored as both video and frames has two entries per sample_id, one per stored form, told apart by codec and segment; codec names the form of the bytes an entry addresses, which for a camera stored as frames is the camera's own frame format rather than the encoded video a model may have been given. The index entry's byte_size is authoritative for how many bytes to read and may be smaller than the ledger entry's payload_bytes: a frame that opens a segment has any bytes before its first parameter set trimmed. A ledger entry with no matching index entry means the capture policy did not keep that sample's payload.",
+    "samples_delivered": 0,
+    "predictions": 0,
+    "predictions_with_inputs": 0,
+    "input_references_outside_delivered_range": 0
+  }
+}
