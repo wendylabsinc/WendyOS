@@ -20,6 +20,7 @@ func handleRadioHealth(h radioHealth, active map[string]*radioLink, queue *local
 	}
 	l.health(h.Up, now)
 	if h.Up {
+		l.proofs = h.Proofs
 		l.failed = false
 		queue.Succeeded(h.Peer.NMI)
 		delete(retryAt, h.Peer.NMI)

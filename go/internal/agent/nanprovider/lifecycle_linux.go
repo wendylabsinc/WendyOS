@@ -13,8 +13,9 @@ import (
 )
 
 type radioHealth struct {
-	Peer radioPeer
-	Up   bool
+	Peer   radioPeer
+	Up     bool
+	Proofs retirementProofs
 }
 
 type radioLink struct {
@@ -24,6 +25,7 @@ type radioLink struct {
 	draining    bool
 	failed      bool
 	stopAttempt time.Time
+	proofs      retirementProofs
 }
 
 func (l *radioLink) health(up bool, now time.Time) {

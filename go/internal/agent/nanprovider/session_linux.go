@@ -504,9 +504,9 @@ func (p Provider) runNDIEpoch(parent context.Context, id meshid.Device, logger *
 				defer workers.Done()
 				defer close(done)
 				defer peerCancel()
-				err := p.attachPeer(peerCtx, id, peer, ndi, func(up bool) {
+				err := p.attachPeer(peerCtx, id, peer, ndi, func(up bool, proofs retirementProofs) {
 					select {
-					case health <- radioHealth{Peer: peer, Up: up}:
+					case health <- radioHealth{Peer: peer, Up: up, Proofs: proofs}:
 					case <-ctx.Done():
 					}
 				})
@@ -598,8 +598,8 @@ func boundSocket(iface string) func(string, string, syscall.RawConn) error {
 	}
 }
 
-func (p Provider) attachPeer(ctx context.Context, id meshid.Device, peer radioPeer, ndi netlink.Link, connected func(bool)) error {
-	defer connected(false)
+func (p Provider) attachPeer(ctx context.Context, id meshid.Device, peer radioPeer, ndi netlink.Link, connected func(bool, retirementProofs)) error {
+	defer connected(false, retirementProofs{})
 	mac, err := net.ParseMAC(peer.NDI)
 	if err != nil {
 		return err
@@ -663,6 +663,7 @@ func (p Provider) attachPeer(ctx context.Context, id meshid.Device, peer radioPe
 	}
 	defer conn.CloseWithError(0, "NAN path stopped")
 	peer.Lease.Progress()
-	peer.Lease.ObserveReady(func() { connected(true) })
+	proofs := retirementForSession(conn.ConnectionState().TLS, id, peer.Device)
+	peer.Lease.ObserveReady(func() { connected(true, proofs) })
 	return p.Node.AttachWithCost(localmesh.WithConnectionLease(localmesh.WithCarrier(ctx, "nan"), peer.Lease), peer.Device, conn, NANLinkCost)
 }

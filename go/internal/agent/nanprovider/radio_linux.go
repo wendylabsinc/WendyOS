@@ -184,9 +184,9 @@ func (c *radioCandidate) retryDelay(localNMI, peerNMI string) time.Duration {
 	}
 	c.quickRetries--
 	if localNMI == "" || localNMI >= strings.ToLower(peerNMI) {
-		return 6*time.Second + rand.N(3*time.Second)
+		return 2*time.Second + rand.N(time.Second)
 	}
-	return 2*time.Second + rand.N(3*time.Second)
+	return 500*time.Millisecond + rand.N(time.Second)
 }
 
 func expireRadioBackoffs(retryAt map[string]time.Time, now time.Time) {
@@ -617,6 +617,17 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			logger.Info("NAN lifecycle event", zap.String("event", strings.TrimSpace(raw)))
 		}
 		switch kind {
+		case "NAN-RECEIVE":
+			if l := retiredLink(pub, v, active); l != nil {
+				l.proofs = retirementProofs{}
+				l.failed = false
+				now := time.Now()
+				l.beginDrain(now, emit)
+				logger.Info("NAN peer confirmed retirement of its authenticated data path", zap.String("peer", l.peer.NMI))
+				if err := l.drainTick(now, control, local, logger); err != nil {
+					return err
+				}
+			}
 		case "NAN-UNATTRIBUTED-REQUEST":
 			noteUnattributedRequest(v["init_ndi"], candidates, active, time.Now())
 		case "NAN-DISCOVERY-RESULT":
@@ -745,6 +756,9 @@ func runRadio(ctx context.Context, ident meshid.Device, connected chan<- radioPe
 			emit(p)
 		case "NAN-NDP-DISCONNECTED":
 			now := time.Now()
+			if announceRetirement(v, local, sub, active, candidates, control, now) {
+				logger.Debug("NAN announced local retirement of an authenticated data path", zap.String("peer", v["peer"]))
+			}
 			if nmi := finishRadioDisconnect(v, local, active, &recovery, &setupRecovery, now, emit); nmi != "" {
 				markFailure(nmi, now)
 			}

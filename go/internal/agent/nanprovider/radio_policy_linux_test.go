@@ -159,12 +159,12 @@ func TestAuthenticatedRejoinRetriesAreBoundedAndStaggered(t *testing.T) {
 	for _, pair := range []struct {
 		local, peer string
 		min         time.Duration
-	}{{lower, higher, 2 * time.Second}, {higher, lower, 6 * time.Second}} {
+	}{{lower, higher, 500 * time.Millisecond}, {higher, lower, 2 * time.Second}} {
 		c := radioCandidate{device: device, quickRetries: 2}
 		for i := 0; i < 2; i++ {
 			c.observe(device, "7", pair.local, pair.peer, now)
 			delay := c.retryDelay(pair.local, pair.peer)
-			if delay < pair.min || delay >= pair.min+3*time.Second {
+			if delay < pair.min || delay >= pair.min+time.Second {
 				t.Fatalf("early retry %d at %v", i, delay)
 			}
 		}
