@@ -159,6 +159,7 @@ enum ContextCLIAssertions {
                 arguments: ["--exec-environment", String(entries.count)] + entries + ["wendy"]
                     + arguments,
                 timeoutSeconds: 8,
+                requireUTF8: true,
                 recording: .privateCommand
             )
             _ = try observe()

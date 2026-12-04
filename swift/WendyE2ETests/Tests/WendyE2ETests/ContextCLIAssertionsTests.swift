@@ -83,6 +83,40 @@
                 timeoutSeconds: 30
             )
             try #require(compiled.status.isSuccess, Comment(rawValue: compiled.stderr))
+            for stream in ["stdout", "stderr"] {
+                let expectedExit = stream == "stderr" ? 1 : 0
+                do {
+                    _ = try await fixture.run(
+                        "utf8-invalid-" + stream,
+                        fixture.endpoint,
+                        exit: expectedExit
+                    )
+                    Issue.record("malformed \(stream) was accepted")
+                } catch WendyOwnedProcessError.invalidUTF8(
+                    let observed,
+                    let code,
+                    let signal,
+                    let timedOut
+                ) {
+                    #expect(
+                        observed == stream && code == Int32(expectedExit) && signal == 0
+                            && !timedOut
+                    )
+                }
+                let valid = try await fixture.run(
+                    "utf8-valid-" + stream,
+                    fixture.endpoint,
+                    exit: expectedExit
+                )
+                if stream == "stdout" {
+                    #expect(valid.stdout == "\u{fffd}")
+                } else {
+                    #expect(
+                        valid.stderr
+                            == "provide a context name when not running interactively\n\u{fffd}"
+                    )
+                }
+            }
             for _ in 0..<7 {
                 _ = try await fixture.run("none", fixture.endpoint, "--success")
                 #expect(try fixture.observe() == 0)

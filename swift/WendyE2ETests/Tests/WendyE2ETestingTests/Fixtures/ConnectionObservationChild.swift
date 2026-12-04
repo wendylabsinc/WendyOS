@@ -38,6 +38,16 @@ let primary = CommandLine.arguments[2]
 let environment = ProcessInfo.processInfo.environment
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 try Data(String(getpid()).utf8).write(to: root.appendingPathComponent("child-pid"))
+if mode.hasPrefix("utf8-") {
+    let diagnostics = mode.hasSuffix("-stderr")
+    let stream = diagnostics ? FileHandle.standardError : FileHandle.standardOutput
+    var bytes = Data(
+        (diagnostics ? "provide a context name when not running interactively\n" : "").utf8
+    )
+    bytes.append(contentsOf: mode.contains("invalid") ? [0xff] : [0xef, 0xbf, 0xbd])
+    stream.write(bytes)
+    exit(diagnostics ? 1 : 0)
+}
 if mode == "timeout" {
     sleep(60)
     exit(99)
