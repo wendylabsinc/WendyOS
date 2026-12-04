@@ -517,7 +517,9 @@ if [[ -n "$TRANSPORT" && ! "$TRANSPORT" =~ ^[A-Za-z0-9._-]{1,40}$ ]]; then
 fi
 
 shell_quote() {
-  printf "'%s'" "${1//\'/\'\\\'\'}"
+  # Bash 3.2 and newer parse literal quotes in a replacement differently.
+  local quote="'" escaped="'\\''"
+  printf "'%s'" "${1//$quote/$escaped}"
 }
 
 expand_local_path() {

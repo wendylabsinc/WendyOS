@@ -525,8 +525,10 @@ target binding. These controls need no operator credentials.
 The Bash launcher still runs the Python preflight on the selected CLI machine.
 The native helper is being qualified with dedicated single-account fixtures.
 Switching the launcher requires cold and warm runs with a genuinely bound LAN
-target and a supported separate CLI host. A remote CLI host need not have the
-Swift toolchain used by the test coordinator.
+target and a supported separate CLI host. For a separate CLI host, stage matching builds of `swift-e2e-testing` and
+`wendy-e2e-process` together. They require a compatible OS, architecture and
+runtime libraries on that host. The compiler stays on the build machine, and the
+dedicated auth config stays on the CLI machine.
 
 ## Artifacts
 

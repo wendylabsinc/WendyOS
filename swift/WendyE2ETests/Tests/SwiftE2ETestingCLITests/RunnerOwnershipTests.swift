@@ -12,6 +12,33 @@
                 "Scripts/E2ETest.sh"
             )
 
+        @Test func `SSH command preserves quoted CLI paths through the login shell`() async throws {
+            let runnerSource = try String(contentsOf: runner, encoding: .utf8)
+            let start = try #require(runnerSource.range(of: "shell_quote() {"))
+            let end = try #require(runnerSource[start.upperBound...].range(of: "\n}"))
+            let quote = runnerSource[start.lowerBound..<end.upperBound]
+            let root = try CoverageIO.temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let session = try await WendyE2ESession.begin(for: .current)
+            // run_cli_command quotes the entire bash -lc payload after the caller
+            // has already quoted each argument. Use both actual shell parsers.
+            let script = #"""
+                \#(quote)
+                payload="printf '%s' $(shell_quote "$1")"
+                /bin/sh -c "bash -c $(shell_quote "$payload")"
+                """#
+            let path = "CLI fixtures/owner's lab/device-cache.json"
+            let result = try await session.run(
+                executable: "/bin/bash",
+                arguments: ["-eu", "-c", script, "bash", path],
+                environment: ["HOME": root.path, "PATH": "/usr/bin:/bin"],
+                timeoutSeconds: 5
+            )
+            #expect(result.status.exitCode == 0)
+            #expect(result.stderr.isEmpty)
+            #expect(result.stdout == path)
+        }
+
         @Test func `ambient socket refuses an explicit cache target before build`() async throws {
             let root = try CoverageIO.temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: root) }
