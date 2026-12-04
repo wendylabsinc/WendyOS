@@ -15,10 +15,10 @@ Open PRs (status checked December 4; links track later changes):
 - [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) — draft, app workflows.
 - [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) — draft, device workflows.
 - [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) — draft, media workflows; stack top, V4L2 CI passed.
-- [WendyOS #3072 — test: add Apps and Deployments operator acceptance specs](https://github.com/wendylabsinc/WendyOS/pull/3072) — draft, Apps acceptance; observer CI passed, prior Go failure recorded.
+- [WendyOS #3072 — test: add Apps and Deployments operator acceptance specs](https://github.com/wendylabsinc/WendyOS/pull/3072) — draft, Apps acceptance; TCP CI pending, prior Go failure recorded.
 - [WendyOS #3112 — test(e2e): add executable Auth Modes acceptance coverage](https://github.com/wendylabsinc/WendyOS/pull/3112) — draft, Auth acceptance; Go unit check failed on attempt 2.
 - [WendyOS #3190 — Run E2E defect specs by default and report known issues separately](https://github.com/wendylabsinc/WendyOS/pull/3190) — ready; OTA regression assertions retained after marker removal.
-- [WendyOS #3241 — test(e2e): land independent app refusals and native outcome reporting](https://github.com/wendylabsinc/WendyOS/pull/3241) — draft, independent main-based extraction.
+- [WendyOS #3241 — test(e2e): land independent app refusals and native outcome reporting](https://github.com/wendylabsinc/WendyOS/pull/3241) — ready, independent main-based extraction.
 
 Full file-by-file maps: [E2E](HANDOVER-E2E-INVENTORY.md), [Auth](HANDOVER-AUTH-INVENTORY.md), [Apps](HANDOVER-APPS-INVENTORY.md). **Approximately 15,000 non-Swift lines** is a planning figure from dated inventories of mixed harness/workload files, including shared dependencies and code to retain; it is not an exact port-work denominator. Exact counts, bases, replacements and remaining fixtures live in those appendices. The accepted December 3 authoring/attach/dashboard slice passed 87 focused Ubuntu tests; its immutable snapshot is recorded separately. Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC) and maintain remaining inventory and later slices through the same PRs.
 

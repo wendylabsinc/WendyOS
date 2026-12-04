@@ -383,12 +383,12 @@ Each original path is counted once across the published slices. Inline launches 
 |---|---|---:|---:|---:|
 | E2E | [media top `ba2184fb2`](https://github.com/wendylabsinc/WendyOS/commit/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba) | 29 | 1 | 28 |
 | Auth Modes | [Auth head `1e2e908b6`](https://github.com/wendylabsinc/WendyOS/commit/1e2e908b656956947954ce204fc9c8506f258d93) | 4 | 0 | 4 |
-| Apps & Deployments | [publish-observer head `c296897e5`](https://github.com/wendylabsinc/WendyOS/commit/c296897e5850a158729925773fbd5b15f637f757) | 2 | 0 | 2 |
+| Apps & Deployments | [TCP preflight head `1b587df29`](https://github.com/wendylabsinc/WendyOS/commit/1b587df291d32d6464b8a21b269056429ddd8f75) | 2 | 0 | 2 |
 | Total | These dated snapshots | 35 | 1 | 34 |
 
 Auth also retired one whole Go harness file and nine Go cases (211 lines) in four later pushes; those are separate from this Python ledger and detailed in the [Auth inventory](HANDOVER-AUTH-INVENTORY.md).
 
-The Apps retirements are `.github/ci-tests/apps-deployments-small/large-layout.py` and `observe-publish.py`; its five embedded-program removals and retired standalone invocation earn no additional file count. See the [Apps inventory](HANDOVER-APPS-INVENTORY.md) for qualification and remaining fixtures.
+The Apps retirements are `.github/ci-tests/apps-deployments-small/large-layout.py` and `observe-publish.py`; its seven embedded-program removals and retired standalone invocation earn no additional file count. See the [Apps inventory](HANDOVER-APPS-INVENTORY.md) for qualification and remaining fixtures.
 
 ## Coverage scope
 
