@@ -118,12 +118,17 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A04 terminal No preserves the local identity"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
         "production Agent remains Open after nonterminal close without --yes",
         "legacy Python explicit Yes/Open ending remains a historical contract gap, not claimed as a native or wipe-compliant port",
-        "native real PTY No from Open/close, Closed/open and trusted-viewer removal: observed prompt, original eight-second hard watchdog, successful abort, exact ownership bytes/inventory/private identity preserved, same owned Agent, independent owner and viewer roles; the normal explicit Yes only closes; cleanup disposes Closed state without reopening"
+        "native real PTY No from Open/close, Closed/open and trusted-viewer removal: observed prompt, original eight-second hard watchdog, successful abort, exact ownership bytes/inventory/private identity preserved, same owned Agent, independent owner and viewer roles; the normal explicit Yes only closes; cleanup disposes Closed state without reopening",
+        "native production Agent: owner without --yes receives the exact ordinary consent refusal for access open and viewer-key removal, with normal nonzero exit/empty stdout, complete stored/public inventory preserved and continuing Closed owner; no successful reopen is asserted"
       ]
     },
     {
@@ -144,10 +149,15 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "normal CLI refuses an untrusted local key again after keyless is switched off"
+        "normal CLI refuses an untrusted local key again after keyless is switched off",
+        "native production Agent with a fresh signed-out caller: human refusal identifies its own fingerprint and owner guidance without exposing the trusted owner; JSON returns device_auth_required/retryable=false, normal nonzero exit and empty stdout; full Closed state preserved. The cached Cloud-certificate Go fixture remains distinct and is not genuine Enrolled proof"
       ]
     },
     {

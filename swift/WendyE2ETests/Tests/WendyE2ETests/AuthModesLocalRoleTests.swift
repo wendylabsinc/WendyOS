@@ -117,17 +117,49 @@ struct AuthModesLocalRoleTests {
                         ["device", "access", "close", "--yes"],
                         diagnostic: "already closed"
                     )
+                    struct CLIRefusal: Decodable {
+                        struct Details: Decodable {
+                            let code: String?
+                            let message: String
+                            let retryable: Bool?
+                        }
+                        let error: Details
+                    }
                     let initialStrangerRefusal = try await stranger.refused(
                         ["device", "access"],
                         diagnostic: "does not trust this computer's key"
                     )
-                    let namesStranger = WendyE2EShellResult.readableErrorText(
-                        initialStrangerRefusal.stderr
+                    let untrustedExit = try #require(initialStrangerRefusal.result.status.exitCode)
+                    try #require(untrustedExit != 0 && initialStrangerRefusal.stdoutBytes.isEmpty)
+                    _ = try AuthModesJSON.object(initialStrangerRefusal.stderr)
+                    let untrusted = try JSONDecoder().decode(
+                        CLIRefusal.self,
+                        from: initialStrangerRefusal.stderrBytes
+                    ).error
+                    let expectedUntrusted =
+                        untrusted.code == "device_auth_required"
+                        && untrusted.retryable == false
+                        && untrusted.message.contains(stranger.identity.fingerprint)
+                        && untrusted.message.contains("owner")
+                        && !initialStrangerRefusal.stderr.contains(owner.identity.fingerprint)
+                    try #require(
+                        expectedUntrusted,
+                        "Signed-out key refusal must identify this computer and owner guidance without exposing the trusted owner"
                     )
-                    .contains(stranger.identity.fingerprint)
-                    #expect(namesStranger)
+                    let humanRefusal = try await stranger.run(["device", "access"], json: false)
+                    let humanExit = try #require(humanRefusal.result.status.exitCode)
+                    let humanDiagnostic = humanRefusal.stdout + humanRefusal.stderr
+                    let expectedHumanRefusal =
+                        humanExit != 0
+                        && humanDiagnostic.contains(stranger.identity.fingerprint)
+                        && humanDiagnostic.contains("owner")
+                        && !humanDiagnostic.contains(owner.identity.fingerprint)
+                    try #require(expectedHumanRefusal)
+                    print(
+                        "A05 signed-out refusal: human fingerprint/guidance, JSON device_auth_required/retryable=false, no trusted-owner disclosure verified"
+                    )
                     let onlyOwnerUnchanged = try Data(contentsOf: state) == onlyOwner
-                    #expect(onlyOwnerUnchanged)
+                    try #require(onlyOwnerUnchanged)
 
                     let labelBytes = Array(
                         (ProcessInfo.processInfo.hostName + "/" + NSUserName()).utf8.prefix(128)
@@ -254,6 +286,43 @@ struct AuthModesLocalRoleTests {
                     }
                     #expect(freshViewerEvent, "Viewer must read its own fresh key-add event")
 
+                    let beforeConsent = try Data(contentsOf: state)
+                    let inventoryBeforeConsent = try await owner.success(["device", "keys", "list"])
+                    let consentCommands: [(String, [String], String)] = [
+                        (
+                            "access open without yes", ["device", "access", "open"],
+                            "Opening the device drops every trusted key and lets anyone on its network in; pass --yes to go ahead"
+                        ),
+                        (
+                            "keys remove without yes",
+                            ["device", "keys", "remove", viewer.identity.fingerprint],
+                            "Removing key " + viewer.identity.fingerprint
+                                + " stops it reaching the device; if it is this computer's key, this computer loses access; pass --yes to go ahead"
+                        ),
+                    ]
+                    for (operation, arguments, message) in consentCommands {
+                        let refused = try await owner.refused(arguments, diagnostic: "pass --yes")
+                        let exit = try #require(refused.result.status.exitCode)
+                        try #require(exit != 0 && refused.stdoutBytes.isEmpty)
+                        _ = try AuthModesJSON.object(refused.stderr)
+                        let diagnostic = try JSONDecoder().decode(
+                            CLIRefusal.self,
+                            from: refused.stderrBytes
+                        )
+                        let expectedConsentRefusal = diagnostic.error.message == message
+                        try #require(expectedConsentRefusal)
+                        let stateUnchanged = try Data(contentsOf: state) == beforeConsent
+                        try #require(stateUnchanged)
+                        let inventory = try await owner.success(["device", "keys", "list"])
+                        let inventoryUnchanged =
+                            inventory.stdoutBytes == inventoryBeforeConsent.stdoutBytes
+                        try #require(inventoryUnchanged)
+                        try await owner.access(shape: "closed", role: "owner")
+                        try await agent.requireRunning()
+                        print(
+                            "A04 missing consent: operation=\(operation), state/inventory/Closed owner verified"
+                        )
+                    }
                     struct BuildHost: Decodable {
                         let builder_enabled: Bool
                         let buildkit_available: Bool
@@ -320,10 +389,6 @@ struct AuthModesLocalRoleTests {
                     let inventoryBeforeRefusals = try await owner.success([
                         "device", "keys", "list",
                     ])
-                    struct RoleRefusal: Decodable {
-                        struct Details: Decodable { let message: String }
-                        let error: Details
-                    }
                     for (computer, role) in [(viewer, "viewer"), (operatorKey, "operator")] {
                         let commands: [(String, [String])] = [
                             ("keys list", ["device", "keys", "list"]),
@@ -351,7 +416,7 @@ struct AuthModesLocalRoleTests {
                             try #require(exit != 0 && refused.stdoutBytes.isEmpty)
                             _ = try AuthModesJSON.object(refused.stderr)
                             let diagnostic = try JSONDecoder().decode(
-                                RoleRefusal.self,
+                                CLIRefusal.self,
                                 from: refused.stderrBytes
                             )
                             let ownerRefusal =
