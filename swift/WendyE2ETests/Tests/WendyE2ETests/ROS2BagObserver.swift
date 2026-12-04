@@ -1,6 +1,10 @@
-#if os(Linux)
+#if os(macOS) || os(Linux)
     import Foundation
-    import Glibc
+    #if os(Linux)
+        import Glibc
+    #else
+        import Darwin
+    #endif
     import Testing
     import WendyE2ETesting
 
