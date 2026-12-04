@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WendyE2ETesting
 
 @Suite
 struct ComposeBuildArgumentControlTests {
@@ -139,6 +140,60 @@ struct ComposeBuildArgumentControlTests {
                 try Fixture.tasks(table, app: app, roles: roles)
             }
         }
+    }
+
+    @Test(.enabled(if: WendyE2EEnvironment.cliBinDirectory != nil, "Requires Wendy CLI"))
+    func generatedProjectParsesWithCLI() async throws {
+        #if os(macOS) || os(Linux)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+                UUID().uuidString
+            )
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try Fixture.prepare(
+                at: directory,
+                app: "fixture",
+                ports: ["greeter": 11001, "reporter": 11002]
+            )
+            let yaml = directory.appendingPathComponent("compose.yml")
+            let session = try await WendyE2ESession.begin(for: .current)
+            let binary = URL(fileURLWithPath: try #require(WendyE2EEnvironment.cliBinDirectory))
+                .appendingPathComponent("wendy").path
+            let args = [
+                "HOME=" + directory.path,
+                "WENDY_CONFIG_DIR=" + directory.appendingPathComponent(".config").path,
+                "WENDY_SECRET_STORE=file",
+                "WENDY_ANALYTICS=false", "WENDY_NO_UPDATE_CHECK=1", binary, "--json", "project",
+                "validate", directory.path,
+            ]
+            let valid = try await session.run(
+                executable: "/usr/bin/env",
+                arguments: args,
+                timeoutSeconds: 10,
+                requireUTF8: true
+            )
+            try valid.requireSuccess()
+            struct Validation: Decodable { let valid: Bool }
+            #expect(try JSONDecoder().decode(Validation.self, from: Data(valid.stdout.utf8)).valid)
+            let source = try String(contentsOf: yaml, encoding: .utf8)
+            let invalid = source.replacingOccurrences(of: "./greeter", with: #".\/greeter"#)
+            try #require(invalid != source)
+            try Data(invalid.utf8).write(to: yaml)
+            let bad = try await session.run(
+                executable: "/usr/bin/env",
+                arguments: args,
+                timeoutSeconds: 10,
+                requireUTF8: true
+            )
+            #expect(
+                bad.status.exitCode == 1 && bad.readableStderr.contains("parsing compose.yml")
+                    && bad.readableStderr.contains("unknown escape character")
+            )
+        #endif
     }
 
     @Test func projectInputsAndArguments() throws {
