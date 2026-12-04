@@ -261,7 +261,7 @@
                     environment: env
                 )
                 if mode == "blocking" {
-                    #expect(timeout.status == 124)
+                    #expect(timeout.status == 124, Comment(rawValue: timeout.error + timeout.text))
                     #expect(
                         timeout.text.contains(
                             "Owned command supervisors released their suite leases"
