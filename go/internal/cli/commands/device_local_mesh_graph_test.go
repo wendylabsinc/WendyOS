@@ -106,3 +106,17 @@ func TestTopologyGraphNarrowTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestTopologyGraphFitsSmallTerminal(t *testing.T) {
+	r := lipgloss.NewRenderer(io.Discard)
+	peer := topologyPeer{"camera\nLite", []string{"BLE", strings.Repeat("x", 40)}}
+	graph := renderTopologyGraph(r, 25, "athabasca\nWendy CLI", []topologyPeer{peer, peer})
+	for _, line := range strings.Split(graph, "\n") {
+		if lipgloss.Width(line) > 25 {
+			t.Fatalf("graph wraps on a 25-column terminal: %q", line)
+		}
+	}
+	if strings.Count(graph, "╟") != 4 {
+		t.Fatalf("missing links: %s", graph)
+	}
+}

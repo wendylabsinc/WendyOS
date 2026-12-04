@@ -110,7 +110,11 @@ func renderTopologyGraph(r *lipgloss.Renderer, width int, title string, peers []
 		return highlight.Render(hub.Render(title)) + "\nNo direct peers observed."
 	}
 
-	wingWidth := max(8, (width-hub.GetWidth()-2)/min(2, len(peers)))
+	twoWings := len(peers) > 1 && width >= 34
+	wingWidth := max(8, width-hub.GetWidth()-2)
+	if twoWings {
+		wingWidth /= 2
+	}
 	edgeStyle := r.NewStyle().Foreground(tui.ColorInfo)
 	// On a narrow terminal keep the entire carrier name in a numbered legend.
 	keys := map[string]string{}
@@ -128,7 +132,7 @@ func renderTopologyGraph(r *lipgloss.Renderer, width int, title string, peers []
 
 	var left, right topologyWing
 	for i, p := range peers {
-		onLeft := len(peers) > 1 && i%2 == 0
+		onLeft := twoWings && i%2 == 0
 		wing := &right
 		if onLeft {
 			wing = &left
@@ -154,7 +158,7 @@ func renderTopologyGraph(r *lipgloss.Renderer, width int, title string, peers []
 	}
 	if len(legend) > 0 {
 		lines = append(lines, "")
-		lines = append(lines, legend...)
+		lines = append(lines, ansi.Hardwrap(strings.Join(legend, "\n"), width, false))
 	}
 	return strings.Join(lines, "\n")
 }
