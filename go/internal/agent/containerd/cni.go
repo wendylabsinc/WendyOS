@@ -18,8 +18,10 @@ import (
 	"strings"
 	"syscall"
 
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"go.uber.org/zap"
 
+	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
@@ -585,13 +587,107 @@ func writeHostsFile(path string, serviceIPs map[string]string) error {
 	// Chmod via the open fd before Close to eliminate the TOCTOU window between
 	// tmp.Close() and os.Chmod(path) — an attacker cannot swap the file between
 	// the fd-based chmod and the subsequent rename (SOC2-CC6, NIST-SI-10).
-	if err := tmp.Chmod(0o600); err != nil {
+	// World-readable because this is a container's /etc/hosts: a process that
+	// gave up root inside the container (a database started through gosu, say)
+	// has no capability left to read an owner-only file, and would lose every
+	// name in it, localhost included. On the host the file stays out of reach
+	// in serviceHostsDir, which is created 0700.
+	if err := tmp.Chmod(0o644); err != nil {
 		tmp.Close()
 		os.Remove(tmpName)
 		return fmt.Errorf("chmod temp hosts file: %w", err)
 	}
 	tmp.Close()
 	return os.Rename(tmpName, path)
+}
+
+// serviceHostsDir holds one hosts file per isolated app, named by its appID
+// and bind-mounted into the app's services as /etc/hosts. Tests redirect it to
+// a temporary directory.
+var serviceHostsDir = "/run/wendy/hosts"
+
+// mountServiceHosts bind-mounts the app's hosts file over /etc/hosts for a
+// service of an isolated app (isIsolatedService), so sibling service names
+// resolve via CNI-assigned IPs. Any other container keeps its image's
+// /etc/hosts. A container sees the file as it was when its task was created:
+// writeHostsFile replaces the file, and the mount stays on the one it
+// replaced. Caller must hold c.mu.
+func (c *Client) mountServiceHosts(spec *localoci.Spec, appCfg *appconfig.AppConfig, appID, serviceName string) error {
+	if !isIsolatedService(appCfg.Isolation, serviceName) {
+		return nil
+	}
+	// safeJoin rejects separators and dot-only segments, then verifies the
+	// result is directly under the base dir (SOC2-CC6, ISO27001-A.8, NIST-SI-10).
+	hostsPath, err := safeJoin(serviceHostsDir, appID)
+	if err != nil {
+		return fmt.Errorf("security: appID %q produces unsafe hosts path: %w", appID, err)
+	}
+	// Always create the directory (os.MkdirAll is idempotent) and seed the
+	// hosts file with IPs already known from previously-started sibling services.
+	// Seeding with existing IPs means containers that start late see a useful
+	// /etc/hosts from the first moment rather than an empty file (SOC2-CC6).
+	// The atomic rename in writeHostsFile prevents truncated reads (NIST-SI-10).
+	if err := os.MkdirAll(serviceHostsDir, 0o700); err != nil {
+		return fmt.Errorf("creating hosts dir: %w", err)
+	}
+	if err := writeHostsFile(hostsPath, c.serviceIPs[appID]); err != nil {
+		return fmt.Errorf("initialising hosts file for %s: %w", appID, err)
+	}
+	localoci.InjectHostsMount(spec, hostsPath)
+	return nil
+}
+
+// serviceHostsMountSource returns the source of the mount mountServiceHosts
+// adds, if mounts has it: an /etc/hosts mount whose source is a file directly
+// in baseDir. An /etc/hosts mounted from anywhere else is not the agent's.
+func serviceHostsMountSource(mounts []specs.Mount, baseDir string) (source string, ok bool) {
+	for _, m := range mounts {
+		if m.Destination != "/etc/hosts" {
+			continue
+		}
+		if path, err := safeJoin(baseDir, filepath.Base(m.Source)); err == nil && path == m.Source {
+			return m.Source, true
+		}
+	}
+	return "", false
+}
+
+// ensureServiceHostsFile writes the hosts file at path from serviceIPs if it
+// is missing. A file that is still there is left alone: after an agent restart
+// it lists services that are still running and that this process has not
+// recorded an address for.
+func ensureServiceHostsFile(path string, serviceIPs map[string]string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating hosts dir: %w", err)
+	}
+	return writeHostsFile(path, serviceIPs)
+}
+
+// recreateServiceHostsForStart puts back the hosts file a container's stored
+// spec mounts as /etc/hosts, before container.NewTask needs it. The file lives
+// under /run, which a reboot empties while containerd keeps the container and
+// its mount, and a start writes it only once the task exists. Without the file
+// the runtime refuses to create the task for want of the mount source, and the
+// service never starts again. The gate is the stored mount itself, as for the
+// resolv.conf hooks beside it in StartContainer. Must not be called with c.mu
+// held.
+func (c *Client) recreateServiceHostsForStart(mounts []specs.Mount) {
+	source, ok := serviceHostsMountSource(mounts, serviceHostsDir)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// The file is named by its appID (mountServiceHosts).
+	if err := ensureServiceHostsFile(source, c.serviceIPs[filepath.Base(source)]); err != nil {
+		c.logger.Warn("could not recreate the service hosts file before container start",
+			zap.String("path", source), zap.Error(err))
+	}
 }
 
 // CNIDel releases a container's CNI state on existing best-effort lifecycle
