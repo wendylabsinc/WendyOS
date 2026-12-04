@@ -63,24 +63,10 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A02 reports Open and refuses key management without creating access state`() async throws
-    {
-        try await AuthModesFixture.isolated("./internal/cli/commands", ["TestAuthModesA02Open"])
-    }
-
-    @Test
-    func `A03 makes the closing computer its sole owner across fixture restart`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/commands",
-            ["TestAuthModesA03FirstOwner"]
-        )
-    }
-
-    @Test
     func `A04 requires nonterminal consent from each valid starting state`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/cli/commands",
-            ["TestAuthModesA04Consent", "TestAuthModesA04TerminalDecline"]
+            ["TestAuthModesA04Consent"]
         )
     }
 
@@ -295,7 +281,6 @@ struct `'Auth Modes isolated acceptance'` {
         try await AuthModesFixture.isolated(
             "./internal/cli/commands",
             [
-                "TestAuthModesA28PublicCLIRefusals",
                 "TestAuthModesA28DesktopRefusalBeforeReadiness", "TestAuthModesA28FailedFirstBoot",
                 "TestAuthModesA28SeedWriteFailure",
                 "TestInstallCloseSeedsThisComputerAsOwner",

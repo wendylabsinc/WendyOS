@@ -154,29 +154,6 @@ func authUnchanged(t *testing.T, d *closedtest.Device, b []byte) {
 	}
 }
 
-func TestAuthModesA02Open(t *testing.T) {
-	c := authComputerFor(t)
-	d := authDevice(t)
-	c.ok(t, d.Addr, "Access: Open", "device", "access")
-	for _, args := range [][]string{{"device", "keys", "list"}, {"device", "access", "keyless", "on"}} {
-		c.refused(t, d.Addr, "close it first", args...)
-	}
-	if d.Keys.Closed() || len(d.Keys.List()) != 0 {
-		t.Fatal("Open management refusal created access state")
-	}
-}
-func TestAuthModesA03FirstOwner(t *testing.T) {
-	d, c := authClosed(t)
-	c.ok(t, d.Addr, c.fingerprint, "device", "keys", "list")
-	if len(d.Keys.List()) != 1 || d.Keys.KeylessApps() {
-		t.Fatal("first owner state")
-	}
-	b := authSnapshot(t, d)
-	c.refused(t, d.Addr, "already closed", "device", "access", "close", "--yes")
-	authUnchanged(t, d, b)
-	stranger := authComputerFor(t)
-	stranger.refused(t, d.Addr, stranger.fingerprint, "device", "access")
-}
 func TestAuthModesA04Consent(t *testing.T) {
 	c := authComputerFor(t)
 	d := authDevice(t)

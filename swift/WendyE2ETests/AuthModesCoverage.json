@@ -50,16 +50,16 @@
       ],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A02 reports Open and refuses key management without creating access state"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Linux Agent reports Open with no trusted file; refuses key listing and nonterminal close without creating state"
+        "native real production Agent reports exact Open JSON and human text with no trusted file; key listing, keyless-on management and nonterminal close are refused without creating state; sole-owner inventory after the normal close contains no preceding key"
       ]
     },
     {
@@ -73,10 +73,6 @@
       ],
       "testDeclarations": [
         {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A03 makes the closing computer its sole owner across fixture restart"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
@@ -86,7 +82,7 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Agent commits the closing key as owner, restarts normally and retains mode 0600; duplicate close preserves state"
+        "native real production Agent commits the closing key as sole owner, restarts normally with keyless off and mode 0600; human/JSON inventories identify that owner; duplicate close and last-owner refusals preserve raw state; fresh stranger refusal identifies its key without trusting it"
       ]
     },
     {
@@ -99,7 +95,8 @@
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
-        "interactive EOF is not established by SIGHUP or nonterminal stdin closure"
+        "interactive EOF is not established by SIGHUP or nonterminal stdin closure",
+        "native post-consent Open behavior under the wipe rule is unresolved; explicit No does not establish refusal after Yes"
       ],
       "testDeclarations": [
         {
@@ -125,8 +122,8 @@
       ],
       "implementedIsolatedAgentAssertions": [
         "production Agent remains Open after nonterminal close without --yes",
-        "opt-in real PTY explicit Yes closes as the original owner and reopens; unchanged local key and absent trusted state are independently checked",
-        "native explicit terminal No preserves Open, absent access state, the same running owned Agent and local identity; subsequent explicit Yes closes as that owner; cleanup disposes the private Closed state, never reopens it"
+        "legacy Python explicit Yes/Open ending remains a historical contract gap, not claimed as a native or wipe-compliant port",
+        "native real PTY No from Open/close, Closed/open and trusted-viewer removal: observed prompt, original eight-second hard watchdog, successful abort, exact ownership bytes/inventory/private identity preserved, same owned Agent, independent owner and viewer roles; the normal explicit Yes only closes; cleanup disposes Closed state without reopening"
       ]
     },
     {

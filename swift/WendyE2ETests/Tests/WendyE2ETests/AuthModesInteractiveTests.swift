@@ -152,6 +152,46 @@ struct AuthModesInteractiveTests {
                     #expect(consentSucceeded)
                     try await agent.restartAfterMutation()
                     try await owner.access(shape: "closed", role: "owner", display: true)
+                    // Preserve the Go terminal-decline case's three valid
+                    // starting states and original eight-second hard watchdog.
+                    // A Closed -> Open request is explicitly declined, never run.
+                    func decline(_ arguments: [String]) async throws {
+                        let state = agent.config.appendingPathComponent("trusted-keys.json")
+                        let saved = try Data(contentsOf: state)
+                        let keys = try await owner.keys()
+                        let refused = try await AuthModesTerminal.call(
+                            owner,
+                            arguments: arguments,
+                            prompt: #"\[y/N\]|\(y/n\)"#,
+                            answer: [110, 13],
+                            device: true,
+                            timeoutSeconds: 8
+                        )
+                        let aborted =
+                            refused.exit.isSuccess
+                            && refused.text.contains("Aborted; nothing was changed.")
+                        #expect(aborted, "Explicit terminal No must return a successful abort")
+                        let unchanged = try Data(contentsOf: state) == saved
+                        #expect(unchanged, "Decline must preserve complete ownership bytes")
+                        #expect(try await owner.keys() == keys)
+                        try await agent.requireRunning()
+                        try await owner.access(shape: "closed", role: "owner")
+                        try AuthModesDirectCLI.requireUnchanged(before, at: owner.identity.path)
+                    }
+                    try await decline(["device", "access", "open"])
+                    let viewer = try await AuthModesComputer.create(
+                        cli: cli,
+                        root: agent.root,
+                        name: "consent-viewer",
+                        address: agent.address
+                    )
+                    _ = try await owner.success([
+                        "device", "keys", "add", viewer.publicExport.path,
+                        "--role", "viewer", "--label", viewer.name,
+                    ])
+                    try await viewer.access(shape: "closed", role: "viewer")
+                    try await decline(["device", "keys", "remove", viewer.identity.fingerprint])
+                    try await viewer.access(shape: "closed", role: "viewer")
                     try AuthModesDirectCLI.requireUnchanged(before, at: owner.identity.path)
                 }
             }

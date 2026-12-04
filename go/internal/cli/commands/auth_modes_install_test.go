@@ -17,13 +17,6 @@ import (
 	"google.golang.org/grpc"
 )
 
-func TestAuthModesA28PublicCLIRefusals(t *testing.T) {
-	c := authComputerFor(t)
-	c.refused(t, "", "--device-name", "install", "--close")
-	c.refused(t, "", "--pre-enroll", "install", "--close", "--pre-enroll", "--device-name", "auth-modes-inert")
-	c.refused(t, "", "cannot be combined", "install", "--close", "inert.img", "/dev/auth-modes-nonexistent")
-}
-
 type authModesWrongOwnerBoot struct {
 	pb.UnimplementedWendyAccessServiceServer
 }

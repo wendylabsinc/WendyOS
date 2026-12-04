@@ -72,6 +72,10 @@ struct AuthModesLocalRoleTests {
                         diagnostic: "close it first"
                     )
                     _ = try await owner.refused(
+                        ["device", "access", "keyless", "on"],
+                        diagnostic: "close it first"
+                    )
+                    _ = try await owner.refused(
                         ["device", "access", "close"],
                         diagnostic: "pass --yes"
                     )
@@ -93,6 +97,17 @@ struct AuthModesLocalRoleTests {
                     try await owner.access(shape: "closed", role: "owner", display: true)
                     let attributes = try FileManager.default.attributesOfItem(atPath: state.path)
                     #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+                    let firstInventory = try await owner.keys()
+                    #expect(
+                        firstInventory.count == 1
+                            && firstInventory[0].fingerprint == owner.identity.fingerprint
+                            && firstInventory[0].role == "owner"
+                    )
+                    let humanInventory = try await owner.success(
+                        ["device", "keys", "list"],
+                        json: false
+                    )
+                    #expect(humanInventory.stdout.contains(owner.identity.fingerprint))
                     let onlyOwner = try Data(contentsOf: state)
                     _ = try await owner.refused(
                         ["device", "keys", "remove", owner.identity.fingerprint, "--yes"],
@@ -102,6 +117,15 @@ struct AuthModesLocalRoleTests {
                         ["device", "access", "close", "--yes"],
                         diagnostic: "already closed"
                     )
+                    let initialStrangerRefusal = try await stranger.refused(
+                        ["device", "access"],
+                        diagnostic: "does not trust this computer's key"
+                    )
+                    let namesStranger = WendyE2EShellResult.readableErrorText(
+                        initialStrangerRefusal.stderr
+                    )
+                    .contains(stranger.identity.fingerprint)
+                    #expect(namesStranger)
                     let onlyOwnerUnchanged = try Data(contentsOf: state) == onlyOwner
                     #expect(onlyOwnerUnchanged)
 
