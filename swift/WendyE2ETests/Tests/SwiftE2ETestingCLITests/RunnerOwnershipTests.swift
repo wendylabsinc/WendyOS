@@ -62,6 +62,38 @@
             #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
         }
 
+        @Test func `a limited cache run requires explicit auth before contacting an SSH CLI host`()
+            async throws
+        {
+            let root = try CoverageIO.temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let ssh = root.appendingPathComponent("ssh")
+            let called = root.appendingPathComponent("called")
+            try Data("#!/bin/sh\ntouch \"$HOME/called\"\nexit 97\n".utf8).write(to: ssh)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: ssh.path
+            )
+            let session = try await WendyE2ESession.begin(for: .current)
+            let result = try await session.run(
+                executable: "/bin/bash",
+                arguments: [
+                    runner.path, "--output-dir", root.path, "--cli-address", "fixture.invalid",
+                    "--cli-repo-dir", "/fixture", "--device-address", "cache-test.local",
+                    "--device-cache-fixture", "/fixture/seed", "--no-managed-agent",
+                ],
+                environment: [
+                    "PATH": root.path + ":/usr/bin:/bin", "HOME": root.path,
+                    "WENDY_E2E_LAN_READ_ONLY": "true",
+                ],
+                timeoutSeconds: 5,
+                recording: .privateCommand
+            )
+            #expect(result.status.exitCode == 1 && !result.timedOut)
+            #expect((result.stdout + result.stderr).contains("explicit limited --cli-auth-config"))
+            #expect(!FileManager.default.fileExists(atPath: called.path))
+        }
+
         @Test func `only owned macOS Agent cleanup invokes quit and opens its log`() async throws {
             let root = try CoverageIO.temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: root) }
