@@ -172,11 +172,21 @@ type Participant struct {
 	seenHB    map[uint32]int
 	unmatched map[GUID]int
 
-	// subAnnounce holds the SEDP subscription datagrams to re-send on the
-	// announce tick. A single announcement is one UDP datagram: if it is lost,
-	// or arrives before the peer has finished discovering us, the subscription
-	// never matches and no data ever flows.
-	subAnnounce map[GUID][]byte
+	// subAnnounce holds our readers as peers have been told of them, by the
+	// writer each one subscribes to. Their announcements are re-sent on the
+	// announce tick. A single announcement is one UDP datagram: if it is
+	// lost, or arrives before the peer has finished discovering us, the
+	// subscription never matches and no data ever flows.
+	subAnnounce map[GUID]*subscription
+	// subHistory is what the subscription announcer can still resend, by
+	// sequence number: the announcement of every reader in subAnnounce and
+	// the most recent withdrawal. See Unsubscribe.
+	subHistory map[SequenceNumber][]byte
+	// hbCount counts the heartbeats sent per local writer entity. A reader
+	// ignores a heartbeat whose count is not higher than the last one it saw.
+	hbCount map[uint32]uint32
+	// acks keeps the answers to each remote reader's ACKNACKs bounded.
+	acks map[ackKey]*ackState
 
 	// fragmentsMu isolates potentially large fragment copies from participant
 	// bookkeeping such as subscription changes and discovery updates.
@@ -263,7 +273,10 @@ func newParticipant(cfg Config) *Participant {
 		endpointSN:  map[GUID]SequenceNumber{},
 		leases:      map[*Lease]struct{}{},
 		closed:      make(chan struct{}),
-		subAnnounce: map[GUID][]byte{},
+		subAnnounce: map[GUID]*subscription{},
+		subHistory:  map[SequenceNumber][]byte{},
+		hbCount:     map[uint32]uint32{},
+		acks:        map[ackKey]*ackState{},
 		ackCount:    map[writerKey]uint32{},
 		sedpHighest: map[writerKey]SequenceNumber{},
 		subWriters:  map[GUID]struct{}{},
@@ -281,10 +294,8 @@ func newParticipant(cfg Config) *Participant {
 			writers:    map[uint32]*Writer{},
 			readers:    map[GUID]*remoteReader{},
 			peerUser:   map[GUIDPrefix][]Locator{},
-			hbCount:    map[uint32]uint32{},
 			subReaders: map[GUIDPrefix]*sedpSubReader{},
 			pubHistory: map[SequenceNumber][]byte{},
-			acks:       map[ackKey]*ackState{},
 		},
 	}
 }
@@ -529,6 +540,11 @@ func (p *Participant) removePeerLocked(prefix GUIDPrefix) {
 			delete(p.endpoints, guid)
 		}
 	}
+	for key := range p.acks {
+		if key.reader.Prefix == prefix {
+			delete(p.acks, key)
+		}
+	}
 	p.removePeerReadersLocked(prefix)
 	p.discoveryChangedLocked()
 }
@@ -655,7 +671,9 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 				copy(dst[:], s.Body)
 			}
 		case subACKNACK:
-			if p.cfg.Publish && (dst == GUIDPrefix{} || dst == p.prefix) {
+			// Every participant has a writer a peer can ask: the one that
+			// announces its subscriptions.
+			if dst == (GUIDPrefix{}) || dst == p.prefix {
 				p.handleAcknack(msg.Prefix, s)
 			}
 		case subHEARTBEAT:
@@ -1142,15 +1160,26 @@ func (p *Participant) Subscribe(ep Endpoint) error {
 	p.subs[entity] = ep.GUID
 	p.subWriters[ep.GUID] = struct{}{}
 	reader := GUID{Prefix: p.prefix, EntityID: entity}
-	payload := p.subscriptionPayload(reader, ep)
-	p.seqByWriter[entitySEDPSubWriter]++
-	dgram := buildMessage(p.prefix, buildData(entityUnknown, entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], payload))
-	p.subAnnounce[ep.GUID] = dgram
-	p.sendDiscoveryLocked(dgram)
+	sub := &subscription{payload: p.subscriptionPayload(reader, ep)}
+	p.subAnnounce[ep.GUID] = sub
+	p.sendDiscoveryLocked(p.announceSubscriptionLocked(sub))
+	// The writer's participant may have joined after earlier announcements,
+	// or lost one. Its reader holds this one back until a heartbeat accounts
+	// for every number before it.
+	p.sendDiscoveryLocked(p.subscriptionHeartbeatLocked())
 	return nil
 }
 
 // Unsubscribe removes delivery and recurring announcements and disposes the reader.
+//
+// It leaves peers one run of sequence numbers to ask for, with none missing:
+// the withdrawal, then every subscription still in force, announced again
+// under a new number. Everything earlier falls before the first number of the
+// next heartbeat, which is how a reader learns it is gone. Keeping the old
+// numbers would leave holes between them, and a hole takes a GAP, which
+// CycloneDDS acts on only when it names the reader: the heartbeat that
+// follows a change goes to all of them. A withdrawal can be asked for again
+// until the next one.
 func (p *Participant) Unsubscribe(writer GUID) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1159,15 +1188,22 @@ func (p *Participant) Unsubscribe(writer GUID) {
 	}
 	delete(p.subWriters, writer)
 	delete(p.subAnnounce, writer)
+	clear(p.subHistory)
 	for entity, guid := range p.subs {
 		if guid != writer {
 			continue
 		}
 		delete(p.subs, entity)
 		p.seqByWriter[entitySEDPSubWriter]++
-		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, p.seqByWriter[entitySEDPSubWriter], GUID{Prefix: p.prefix, EntityID: entity}))
+		sn := p.seqByWriter[entitySEDPSubWriter]
+		dgram := buildMessage(p.prefix, buildDispose(entitySEDPSubWriter, sn, GUID{Prefix: p.prefix, EntityID: entity}))
+		p.subHistory[sn] = dgram
 		p.sendDiscoveryLocked(dgram)
 	}
+	for _, sub := range p.subscriptionsLocked() {
+		p.sendDiscoveryLocked(p.announceSubscriptionLocked(sub))
+	}
+	p.sendDiscoveryLocked(p.subscriptionHeartbeatLocked())
 }
 
 func (p *Participant) sendDiscoveryLocked(dgram []byte) {
@@ -1267,7 +1303,7 @@ func (p *Participant) announce() {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, dgram := range p.subAnnounce {
+	for _, dgram := range p.subscriptionSyncLocked() {
 		p.sendDiscoveryLocked(dgram)
 	}
 	for _, dgram := range p.publicationSyncLocked(false) {
