@@ -31,15 +31,9 @@ actor ROS2Fixture {
         ] {
             try #require((env[key] ?? "").isEmpty, "Unexpected runtime override: \(key)")
         }
-        let verifier = Self.repo.appendingPathComponent(
-            ".github/ci-tests/http-app-loop/verify_managed_agent.py"
-        )
         let runDirectory = try #require(WendyE2EEnvironment.runDirectory)
-        let args = [
-            verifier.path, runDirectory,
-            try #require(WendyE2EEnvironment.agentBinDirectory),
-        ]
-        try await cli.sh("python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
+        let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
+        try await HTTPAppFixture.verifyManagedAgent(cli, ["verify", runDirectory, bin])
         let apps = try await inventory(cli)
         try #require(!apps.contains { $0.name == app })
         if deviceBus {

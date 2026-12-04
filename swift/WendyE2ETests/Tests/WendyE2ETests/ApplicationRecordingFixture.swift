@@ -37,8 +37,7 @@ actor ApplicationRecordingFixture {
         }
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        let guardPath = repository.appendingPathComponent(".github/ci-tests/http-app-loop/verify_managed_agent.py").path
-        try await cli.sh("python3 -I " + [guardPath, run, bin].map(LocalCLIAssertions.quote).joined(separator: " "))
+        try await HTTPAppFixture.verifyManagedAgent(cli, ["verify", run, bin])
         try await store(cli, phase: .before)
         let before = try await inventory(cli)
         try #require(!before.contains { $0.name == app })
