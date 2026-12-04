@@ -423,19 +423,6 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A30 retains distinct owner precedence and failed seed installation controls`()
-        async throws
-    {
-        try await AuthModesFixture.isolated(
-            "./internal/agent/configpartition",
-            [
-                "TestApplyTrustedKeysSeed_NeverReplacesExistingKeys",
-                "TestApplyTrustedKeysSeed_FailsWhenTheSeedCannotBeInstalled",
-            ]
-        )
-    }
-
-    @Test
     func `A31 refuses registered unmapped unary and streaming handlers for every caller`()
         async throws
     {

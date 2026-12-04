@@ -834,18 +834,13 @@
     {
       "id": "A30",
       "implementedLocalAssertions": [
-        "inert product unit: a different pending identity never replaces existing owners",
-        "inert product unit: a valid seed that cannot be installed beneath a regular file returns failure and retains its source"
+        "original product Go unit definitions remain for exact helper branches; the Swift E2E launcher is retired after real startup proof of installation error/source retention and distinct pending-owner precedence"
       ],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
         "physical config-partition fault run is excluded"
       ],
       "testDeclarations": [
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A30 retains distinct owner precedence and failed seed installation controls"
-        },
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "A30 consumes the owner seed and persists ordinary ownership across cold starts"
@@ -854,8 +849,11 @@
       "implementedIsolatedAgentAssertions": [
         "production Agent on verified private /config tmpfs retains exact truncated, BOM and unknown-field seeds without installed state or consumed marker; the same live PID remains protectively Closed for each input",
         "valid owner seed consumed into exact bytes and 0600 state/hash receipt; public fingerprint, role, install provenance, label and this-computer inventory verified; cold start retains ownership",
-        "later owner/operator state and complete public inventory survive a pending same-owner installation seed; source removed and original hash retained across cold start; no successful reopen, USB or image write"
-      ]
+        "later owner/operator state and complete public inventory survive a pending same-owner installation seed; source removed and original hash retained across cold start; no successful reopen, USB or image write",
+        "valid seed with readable local network policy reaches installation on a read-only private destination; actual installation-specific permission error is privately matched and only its approved diagnostic exported; same PID remains protectively Closed, original source bytes/hash retained, target state/applied marker absent; permissions restore and normal cold startup installs/consumes exact owner state",
+        "a fresh distinct local installer key in a valid pending seed cannot replace saved owner/operator state; exact bytes/inventory and original applied hash stay unchanged, source is removed, and the fresh caller is refused"
+      ],
+      "unitBranchDistinction": "The retained product unit TestApplyTrustedKeysSeed_FailsWhenTheSeedCannotBeInstalled uses MkdirAll under a regular-file parent. Full Agent startup rejects that path earlier in networkaccess.Load. Native E2E proves the same installation-error/retained-source outcomes at the actual atomic installation-write branch; it does not claim that exact helper branch."
     },
     {
       "id": "A31",

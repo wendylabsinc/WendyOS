@@ -532,6 +532,17 @@ struct `'Auth Modes production Agent journey'` {
                             name: "seed-operator",
                             address: agent.address
                         )
+                        let nextInstaller = try await AuthModesComputer.create(
+                            cli: cli,
+                            root: agent.root,
+                            name: "seed-next-installer",
+                            address: agent.address
+                        )
+                        try #require(
+                            nextInstaller.identity.fingerprint != owner.identity.fingerprint
+                                && nextInstaller.identity.fingerprint
+                                    != operatorKey.identity.fingerprint
+                        )
                         let row: [String: Any] = [
                             "public_key": owner.identity.publicKey, "role": "owner",
                             "label": "A30 installer",
@@ -580,6 +591,72 @@ struct `'Auth Modes production Agent journey'` {
                         }
                         try await seedFixture.write(seed)
                         let expectedHash = try await seedFixture.hashSource(cli)
+                        // Keep the normal policy file readable so startup reaches
+                        // configpartition's install write, not networkaccess.Load.
+                        let policy = agent.config.appendingPathComponent("network-access")
+                        let originalPolicy = try Data(contentsOf: policy)
+                        let localPolicy = originalPolicy == Data("local\n".utf8)
+                        try #require(localPolicy)
+                        let configAttributes = try FileManager.default.attributesOfItem(
+                            atPath: agent.config.path
+                        )
+                        let configMode = try #require(
+                            (configAttributes[.posixPermissions] as? NSNumber)?.intValue
+                        )
+                        var installFailure: [String: Any] = [:]
+                        do {
+                            try FileManager.default.setAttributes(
+                                [.posixPermissions: 0o500],
+                                ofItemAtPath: agent.config.path
+                            )
+                            defer {
+                                do {
+                                    try FileManager.default.setAttributes(
+                                        [.posixPermissions: configMode],
+                                        ofItemAtPath: agent.config.path
+                                    )
+                                } catch {
+                                    Issue.record(
+                                        error,
+                                        "Seed destination permissions could not be restored"
+                                    )
+                                }
+                            }
+                            try await agent.start()
+                            let failurePID = try await agent.actualPID()
+                            let refusal = try await owner.refused(
+                                ["device", "apps", "list"],
+                                diagnostic: "does not trust this computer's key"
+                            )
+                            try #require(refusal.stdoutBytes.isEmpty)
+                            _ = try AuthModesJSON.object(refusal.stderr)
+                            let writeError = try await agent.requireSeedInstallationWriteError()
+                            let retained = try Data(contentsOf: seedFixture.source) == seed
+                            try #require(retained)
+                            let retainedHash = try await seedFixture.hashSource(cli)
+                            try #require(retainedHash == expectedHash)
+                            let samePolicy = try Data(contentsOf: policy) == originalPolicy
+                            try #require(samePolicy)
+                            try #require(!FileManager.default.fileExists(atPath: state.path))
+                            try #require(!FileManager.default.fileExists(atPath: applied.path))
+                            let stillLive = try await agent.actualPID()
+                            try #require(stillLive == failurePID)
+                            installFailure = [
+                                "PID": failurePID, "sameLivePID": true,
+                                "diagnostic": writeError,
+                                "sourceBytesRetained": retained, "sourceSHA256": retainedHash,
+                                "stateAbsent": true, "appliedMarkerAbsent": true,
+                                "localNetworkPolicyUnchanged": samePolicy, "configMode": 0o500,
+                            ]
+                        }
+                        let restoredConfigMode =
+                            try FileManager.default.attributesOfItem(atPath: agent.config.path)[
+                                .posixPermissions
+                            ] as? NSNumber
+                        try #require(restoredConfigMode?.intValue == configMode)
+                        let pendingOriginal = try Data(contentsOf: seedFixture.source) == seed
+                        try #require(pendingOriginal)
+                        try await agent.finish()
                         try await agent.start()
                         try await owner.access(shape: "closed", role: "owner", display: true)
                         let copiedExactly = try Data(contentsOf: state) == seed
@@ -644,10 +721,52 @@ struct `'Auth Modes production Agent journey'` {
                         )
                         let retainedHash = try String(contentsOf: applied, encoding: .utf8)
                         try #require(retainedHash == expectedHash)
+                        // A distinct legitimate installer's pending seed also
+                        // cannot replace the owners already saved on this target.
+                        try await agent.finish()
+                        var otherRow = row
+                        otherRow["public_key"] = nextInstaller.identity.publicKey
+                        otherRow["label"] = "A30 next installer"
+                        var otherObject = object
+                        otherObject["keys"] = [otherRow]
+                        let otherSeed = try JSONSerialization.data(
+                            withJSONObject: otherObject,
+                            options: [.sortedKeys]
+                        )
+                        try await seedFixture.write(otherSeed)
+                        let otherSeedHash = try await seedFixture.hashSource(cli)
+                        try #require(otherSeedHash != expectedHash)
+                        try await agent.start()
+                        try await owner.access(shape: "closed", role: "owner")
+                        try await operatorKey.access(shape: "closed", role: "operator")
+                        _ = try await nextInstaller.refused(
+                            ["device", "access"],
+                            diagnostic: "does not trust this computer's key"
+                        )
+                        let differentSeedPreservedState = try Data(contentsOf: state) == persisted
+                        try #require(differentSeedPreservedState)
+                        let finalInventory = try await owner.success(["device", "keys", "list"])
+                        let differentSeedPreservedInventory =
+                            finalInventory.stdoutBytes == inventory.stdoutBytes
+                        try #require(differentSeedPreservedInventory)
+                        try #require(
+                            !FileManager.default.fileExists(atPath: seedFixture.source.path)
+                        )
+                        let finalAppliedHash = try String(contentsOf: applied, encoding: .utf8)
+                        try #require(finalAppliedHash == expectedHash)
                         let receipt: [String: Any] = [
                             "scope":
                                 "Closed seed consumption in private /config tmpfs; no USB or reopen",
                             "seedSHA256": expectedHash,
+                            "installationWriteFailure": installFailure,
+                            "destinationModeRestored": configMode,
+                            "differentPendingFingerprint": nextInstaller.identity.fingerprint,
+                            "differentPendingSeedSHA256": otherSeedHash,
+                            "differentPendingSourceRemoved": true,
+                            "differentPendingPreservedState": differentSeedPreservedState,
+                            "differentPendingPreservedInventory": differentSeedPreservedInventory,
+                            "initialAppliedHashRetained": true,
+
                             "ownerFingerprint": owner.identity.fingerprint,
                             "badSeedsRetained": ["truncated", "BOM", "unknown field"],
                             "stateBytesEqualSeed": true, "stateMode": 0o600, "receiptMode": 0o600,

@@ -1041,12 +1041,16 @@ mount namespace with an empty, guest-user-owned 0700 `/config` tmpfs mounted
 containing `disposable: true`, actual `outerMountNamespace` and
 `innerMountNamespace` IDs (`mnt:[…]`), and the basename `outerSentinel` whose
 outside contents the provisioner verifies remain hidden and unchanged. Missing
-or invalid opted-in setup fails. Select the A30 case narrowly: the broader
-Agent opt-in also selects historical journeys with incompatible reopen endings.
+or invalid opted-in setup fails. Select A30 narrowly so other disposable-Agent lifecycles do not consume its seed.
 A30 retains unusable truncated, BOM and unknown-field seeds protectively Closed,
-then consumes its own valid owner seed with exact state bytes, 0600 modes and
-SHA-256 receipt. Cold starts retain ownership and later owner/operator changes;
-a pending same-owner seed is removed without replacing them. Cleanup reaps the
+then tests a valid seed against a read-only private destination with its local
+network policy still readable. The installation-specific write error must retain
+the original source and leave state/applied marker absent. Restored permissions
+allow normal startup to consume exact owner bytes, 0600 modes and SHA-256 receipt. Cold starts retain ownership and later owner/operator changes;
+same-owner and distinct fresh-installer pending seeds are removed without
+replacing them; the fresh caller remains untrusted. Product Go unit definitions
+retain their exact helper branches; the native write error reaches atomic install
+rather than the unit test’s regular-file parent, which startup rejects earlier. Cleanup reaps the
 owned Agent and removes only its exact seed. The provisioner unmounts and
 removes its owned mountpoint. This is Closed-only behavior, separate from the
 three deferred assisted USB cases; no image, disk or successful reopen is used.

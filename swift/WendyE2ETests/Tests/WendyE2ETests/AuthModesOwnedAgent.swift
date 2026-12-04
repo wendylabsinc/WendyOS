@@ -391,6 +391,33 @@
             }
         }
 
+        /// Persist only the actual installation error's approved path/reason,
+        /// rather than any raw Agent log line or unrelated structured fields.
+        func requireSeedInstallationWriteError() async throws -> String {
+            try await requireUnusableStoreDiagnostic("installing trusted keys:")
+            let process = try #require(child)
+            let bytes = Data(try await process.stderrSnapshot())
+            try AuthModesDirectCLI.requirePublic(Data(), bytes)
+            let text = String(decoding: bytes, as: UTF8.self)
+            let pattern =
+                "installing trusted keys: open "
+                + NSRegularExpression.escapedPattern(for: config.path)
+                + #"/\.pem-tmp-[0-9]+: permission denied"#
+            let expression = try NSRegularExpression(pattern: pattern)
+            let observed = Set(
+                expression.matches(in: text, range: NSRange(text.startIndex..., in: text))
+                    .compactMap { match -> String? in
+                        guard let range = Range(match.range, in: text) else { return nil }
+                        return String(text[range])
+                    }
+            )
+            try #require(
+                observed.count == 1,
+                "Expected one installation-specific write error for this private destination"
+            )
+            return try #require(observed.first)
+        }
+
         private func saveReceipts() throws {
             let name =
                 legacy
