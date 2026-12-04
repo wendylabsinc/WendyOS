@@ -94,18 +94,10 @@ struct `'wendy app promote'` {
         { cli, app in
             try await app.create(cli)
             try await AppsBuilderFixture.withBuilder(cli) {
-                let source = URL(fileURLWithPath: AppsDeploymentFixture.observerPath)
-                    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(
-                        ".github/ci-tests/apps-deployments-small"
-                    ).path
-                try await cli.sh(
-                    "cp \(AppsDeploymentFixture.quote(source))/main.go \(AppsDeploymentFixture.quote(source))/Dockerfile ."
-                )
+                try AppsBuilderFixture.copySmallSource(cli)
                 try AppsProjectFixture.configurePromotion(cli, attempt: app.attempt)
                 try AppsProjectFixture.bakeCachedVersionA(cli)
-                let compile =
-                    "env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags '-s -w' -o server main.go"
-                _ = try await app.succeed(cli, compile)
+                try await AppsBuilderFixture.compileSmallServer(cli)
                 try await cli.sh("shasum -a 256 server > cached-A.sha256")
                 try await cli.sh("touch direct-owned-app")
                 _ = try await app.succeed(
@@ -121,7 +113,7 @@ struct `'wendy app promote'` {
                 try AppsProjectFixture.editSourceToVersionB(cli)
                 // Compile B's changed executable in the build context, without any
                 // subsequent image build or direct run. Cached image A must win.
-                _ = try await app.succeed(cli, compile)
+                try await AppsBuilderFixture.compileSmallServer(cli)
                 try await cli.sh(
                     "shasum -a 256 server > edited-B.sha256 && ! cmp -s cached-A.sha256 edited-B.sha256"
                 )

@@ -68,9 +68,9 @@ bash swift/Scripts/E2ETest.sh --output-dir Build/apps-command-controls \
 ## Swift port inventory
 
 Swift paths below are under `Tests/WendyE2ETests/`. Device workloads and
-package-level Go timing tests remain in their original languages. Thirty-six
-local macOS checks passed (3 small-builder, 4 TCP, 7 observer, 2 large-layout,
-6 OCI, 5 project, 8 deadline, 1 coverage lifecycle), alongside real small-image
+package-level Go timing tests remain in their original languages. Thirty-nine
+local macOS checks passed (3 builder-orchestration, 3 small-image, 4 TCP,
+7 observer, 2 large-layout, 6 OCI, 5 project, 8 deadline, 1 coverage lifecycle), alongside real small-image
 build/export/runtime verification and a default-size padded preparation,
 including real CLI init, compiled A/B samples, independently hashed ARM64/AMD64
 OCI bytes, an exported image and real padded single-layer output. Cloud/device bodies compiled but were not run
@@ -98,6 +98,15 @@ contract while removing only its containers and temporary builder.
 `AppsSmallLayoutFixtureTests` additionally needs the successful output root for
 its real response-mismatch cleanup control. No Cloud account is needed.
 
+`AppsBuilderFixtureTests` uses the same public Docker socket/plugin references
+without an account or device. Reserve the local runner and engine, then select
+`--no-managed-agent --no-parallel --filter AppsBuilderFixtureTests` through the
+normal harness. Its native per-test config/plugin setup, real Go/Buildx output,
+A/B version checks and exact cleanup run locally; the Cloud publish/promote
+actions and device convergence are outside these controls. Filesystem/plugin
+refusal happens before Docker/body entry; body failures retain their diagnostics
+while cancellation-independent cleanup removes only the generated builder.
+
 | Source / remaining boundary | Swift fixture / status and next validation |
 | --- | --- |
 | `WendyAppPublishTests.swift`, inline project JSON | Ported to `AppsProjectFixture.swift` / `AppsFixtureFiles.swift`; real init/settings, invalid data and scoped-file controls passed |
@@ -113,7 +122,9 @@ its real response-mismatch cleanup control. No Cloud account is needed.
 | `go/cmd/e2e-apps-fixture/selectors.go` | Remaining: `AppsFleetFixture.swift` owned empty sites and paginated selection observations |
 | `go/internal/cli/cloudrequest/e2e_apps_sites.go` | Remaining: equivalent constrained public signing client; no credential export |
 | `AppsDeploymentFixture.swift`, inline socket probe | Ported to `AppsTCPFixture.swift`; actual hostname/numeric connections and occupied/refused states passed; signed target checks still precede Cloud writes |
-| `AppsBuilderFixture.swift`, shell config/plugin/builder guards | Remaining host orchestration; preserve normal Docker commands and owned-builder cleanup |
+| `AppsBuilderFixture.swift`, shell workspace/config/plugin/builder guards | Ported to descriptor-scoped `AppsFixtureFiles.swift`, native Go/Docker argv and exact per-test builder cleanup; real publish/promote setup, A/B/cache distinction, successful/failed build cleanup and unrelated-resource preservation passed. Shell orchestration only; no additional Python retirement |
+| `WendyAppPublishTests.swift`, per-case shell workspace/branch setup | Remaining: `AppsProjectFixture.swift` directory setup and ordinary CLI/Git argv; no unavailable API assumed |
+| `WendyAppPromoteTests.swift`, shell hash/comparison/ownership marker | Remaining: reuse `AppsOCIFixture.swift` exact file hashes and `AppsFixtureFiles.swift` marker operations; ordinary product commands stay real |
 | `AppsSystemdOutageFixture.swift`, inline host probe | Ported to `AppsTCPFixture.swift`; retry transition/logical expiry controls passed; target-side timer/control remains unchanged |
 | `AppsSystemdOutageFixture.swift`, inline target control | Remaining: supported target recovery timer and verified restoration, under separate run authorization |
 | `.github/ci-tests/apps-deployments/browser/observe-dom.mjs` | Remaining: shared Swift browser fixture with real loaded DOM, privacy and bounded polling |

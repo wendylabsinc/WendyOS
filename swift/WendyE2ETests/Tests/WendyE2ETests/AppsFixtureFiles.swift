@@ -61,6 +61,39 @@ enum AppsFixtureFiles {
         struct Directory {
             fileprivate let fd: Int32
 
+            /// Create one owned directory, accepting an existing actual directory only.
+            func makeDirectory(_ path: String) throws {
+                try parent(of: path) { directory, name in
+                    guard mkdirat(directory, name, 0o700) == 0 || errno == EEXIST else {
+                        throw Failure.io
+                    }
+                    let child = openat(
+                        directory,
+                        name,
+                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+                    )
+                    guard child >= 0 else { throw Failure.unsafePath }
+                    _ = close(child)
+                }
+            }
+
+            /// Do not replace an existing plugin or accept a link to a different tool.
+            func requireSymbolicLink(_ path: String, to target: String) throws {
+                guard target.hasPrefix("/"), !target.utf8.contains(0), target.utf8.count < 4096
+                else {
+                    throw Failure.unsafePath
+                }
+                try parent(of: path) { directory, name in
+                    if symlinkat(target, directory, name) == 0 { return }
+                    guard errno == EEXIST else { throw Failure.io }
+                    var bytes = [UInt8](repeating: 0, count: 4096)
+                    let count = readlinkat(directory, name, &bytes, bytes.count)
+                    guard count >= 0, count < bytes.count,
+                        Array(bytes.prefix(count)) == Array(target.utf8)
+                    else { throw Failure.unsafePath }
+                }
+            }
+
             func read(_ path: String, limit: Int = 1_048_576) throws -> Data {
                 var data = Data()
                 _ = try chunks(path, limit: Int64(limit)) { data.append($0) }
@@ -213,6 +246,12 @@ enum AppsFixtureFiles {
         ) throws -> Result { throw Failure.unsupportedSession }
 
         struct Directory {
+            func makeDirectory(_ path: String) throws { throw Failure.unsupportedSession }
+
+            func requireSymbolicLink(_ path: String, to target: String) throws {
+                throw Failure.unsupportedSession
+            }
+
             func chunks(
                 _ path: String,
                 limit: Int64,

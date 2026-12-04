@@ -674,7 +674,7 @@ import WendyE2ETesting
             }
         }
 
-        private static func tool(
+        static func tool(
             _ cli: WendyE2ESession,
             _ executable: String,
             _ arguments: [String],
