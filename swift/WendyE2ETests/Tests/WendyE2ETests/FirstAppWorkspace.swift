@@ -184,7 +184,18 @@ enum FirstAppWorkspace {
                     return String(decoding: key, as: UTF8.self) + ":"
                         + String(decoding: value, as: UTF8.self)
                 }
-                return "{" + rows.joined(separator: ",") + "}\n"
+                let json = "{" + rows.joined(separator: ",") + "}\n"
+                // String equality normalizes equivalent Unicode spellings. Escape UTF-16
+                // code units so the snapshot compares literal POSIX names and link targets.
+                var ascii = ""
+                for unit in json.utf16 {
+                    if unit < 128 {
+                        ascii.append(Character(Unicode.Scalar(UInt8(unit))))
+                    } else {
+                        ascii += String(format: "\\u%04x", unit)
+                    }
+                }
+                return ascii
             }
         }
 
