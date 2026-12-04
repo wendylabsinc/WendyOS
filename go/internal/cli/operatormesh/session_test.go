@@ -78,15 +78,16 @@ func TestOperatorEndpointStateNormalRestartAndContexts(t *testing.T) {
 }
 
 func TestCarrierReadinessWithoutPeers(t *testing.T) {
-	session := &Session{started: true, runDone: make(chan struct{})}
+	session := &Session{started: true, runDone: make(chan struct{}), initialScanDone: make(chan struct{})}
 	session.setSourceReady("usb", false)
+	session.setSourceReady("tcp", true)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 	defer cancel()
 	if err := session.WaitForStartup(ctx, func() bool { return true }); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("no carrier: %v", err)
+		t.Fatalf("returned before the Bluetooth attempt finished: %v", err)
 	}
-	session.setSourceReady("tcp", true)
 	session.setSourceReady("ble", true)
+	close(session.initialScanDone)
 	if err := session.WaitForStartup(context.Background(), func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}

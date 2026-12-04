@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -20,9 +21,17 @@ const quicService = "_wendy-net._udp"
 var browseMDNS = discovery.BrowseMDNSServicesContinuous
 
 func defaultSources(cfg Config) []Source {
-	sources := []Source{usbSource(), lanSource(cfg.Credentials.Device, TCP), lanSource(cfg.Credentials.Device, QUIC)}
-	if source := nativeBLESource(cfg.Credentials.Device); source != nil {
-		sources = append(sources, source)
+	var sources []Source
+	if slices.Contains(cfg.SupportedTransports, TCP) {
+		sources = append(sources, usbSource(), lanSource(cfg.Credentials.Device, TCP))
+	}
+	if slices.Contains(cfg.SupportedTransports, QUIC) {
+		sources = append(sources, lanSource(cfg.Credentials.Device, QUIC))
+	}
+	if slices.Contains(cfg.SupportedTransports, BLE) {
+		if source := nativeBLESource(cfg.Credentials.Device); source != nil {
+			sources = append(sources, source)
+		}
 	}
 	return sources
 }
@@ -87,9 +96,9 @@ func lanSource(self meshid.Device, transport string) Source {
 		defer ReportSourceReady(ctx, transport, false)
 		for ctx.Err() == nil {
 			query, cancel := context.WithTimeout(ctx, 3*time.Second)
-			signal := make(chan struct{})
-			started := signal
-			query = discovery.WithMDNSBrowseReady(query, sync.OnceFunc(func() { close(signal) }))
+			var once sync.Once
+			report := func(up bool) { once.Do(func() { ReportSourceReady(ctx, transport, up) }) }
+			query = discovery.WithMDNSBrowseReady(query, func() { report(true) })
 			reports, err := browseMDNS(query, service)
 			if err != nil {
 				cancel()
@@ -100,9 +109,6 @@ func lanSource(self meshid.Device, transport string) Source {
 			collecting := true
 			for collecting {
 				select {
-				case <-started:
-					ReportSourceReady(ctx, transport, true)
-					started = nil
 				case <-query.Done():
 					collecting = false
 				case report, ok := <-reports:
@@ -125,14 +131,7 @@ func lanSource(self meshid.Device, transport string) Source {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if started != nil {
-				select {
-				case <-started:
-					ReportSourceReady(ctx, transport, true)
-				default:
-					ReportSourceReady(ctx, transport, false)
-				}
-			}
+			report(false) // The browse window ended without a usable interface.
 			emit(candidates)
 			timer := time.NewTimer(10 * time.Second)
 			select {

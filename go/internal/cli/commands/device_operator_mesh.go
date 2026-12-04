@@ -55,7 +55,7 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Wendy Net is enabled with %s.\n", strings.ToUpper(strings.Join(client.OperatorCarriers, ", ")))
 		return err
 	}}
-	cmd.Flags().DurationVar(&timeout, "timeout", operatormesh.JoinSetupTimeout, "Maximum time to wait for a local carrier (10s in an interactive terminal, 1m otherwise)")
+	cmd.Flags().DurationVar(&timeout, "timeout", operatormesh.JoinSetupTimeout, "Maximum time to wait for all local carrier startup attempts (10s in an interactive terminal, 1m otherwise)")
 	return cmd
 }
 

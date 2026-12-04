@@ -57,7 +57,10 @@ func (s *Session) ReadyCarriers() []string {
 }
 
 func (s *Session) carrierConfig() carriers.Config {
-	return carriers.Config{SourceReady: s.setSourceReady, Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
+	return carriers.Config{InitialScanComplete: func(pendingCandidates bool) {
+		s.pendingCandidates = pendingCandidates
+		close(s.initialScanDone)
+	}, SourceReady: s.setSourceReady, Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
 }
 
 func (s *Session) runCarriers(ctx context.Context) error {

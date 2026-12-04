@@ -124,6 +124,10 @@ type Config struct {
 	Status              func(error)
 	// SourceReady reports changes in local discovery readiness, independent of TLS peers.
 	SourceReady func(string, bool)
+	// InitialScanComplete runs once after every source has reported local readiness,
+	// emitted its first candidate snapshot, or returned. Candidate-only sources
+	// still need an authenticated link to establish which carrier is usable.
+	InitialScanComplete func(hasPendingCandidates bool)
 	// now permits deterministic local scheduling tests; production uses time.Now.
 	now func() time.Time
 }

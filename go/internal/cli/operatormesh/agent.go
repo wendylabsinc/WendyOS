@@ -12,26 +12,20 @@ import (
 	"google.golang.org/grpc"
 )
 
-// WaitForPeer waits for the local routing actor, rather than assuming that
-// every first hop exposes the WendyOS gRPC agent. Lite uses native WendyCom.
-// Readiness requires the authenticated link and a usable signed first-hop
-// route, so an immediately following management call does not race gossip.
-func (s *Session) WaitForPeer(ctx context.Context) error {
-	return s.waitUntil(ctx, s.hasPeerRoute)
-}
-
-// An explicit connect can enable an already-starting passive discovery.
-func (s *Session) WaitForStartup(ctx context.Context, carrierSuffices func() bool) error {
-	return s.waitUntil(ctx, func() bool {
-		return s.hasPeerRoute() || (len(s.ReadyCarriers()) > 0 && carrierSuffices())
-	})
-}
-
-func (s *Session) waitUntil(ctx context.Context, ready func() bool) error {
+// WaitForStartup waits for every initial source attempt. An explicitly enabled
+// router can then publish the local results before any peer is authenticated.
+func (s *Session) WaitForStartup(ctx context.Context, enabled func() bool) error {
 	s.runMu.Lock()
-	started, done := s.started, s.runDone
+	started, done, scanned := s.started, s.runDone, s.initialScanDone
 	s.runMu.Unlock()
 	if !started {
+		return io.ErrClosedPipe
+	}
+	select {
+	case <-scanned:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
 		return io.ErrClosedPipe
 	}
 	tick := time.NewTicker(250 * time.Millisecond)
@@ -40,7 +34,7 @@ func (s *Session) waitUntil(ctx context.Context, ready func() bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if ready() {
+		if s.hasPeerRoute() || (enabled() && (!s.pendingCandidates || len(s.ReadyCarriers()) > 0)) {
 			return nil
 		}
 		select {

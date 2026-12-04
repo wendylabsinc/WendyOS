@@ -55,11 +55,13 @@ type Info struct {
 	Revision uint64 `json:"revision" cbor:"R"`
 }
 type Session struct {
-	carrierMu    sync.Mutex
-	readySources map[string]bool
-	agentMu      sync.Mutex
-	agentClients map[meshid.Device]*grpcclient.AgentConnection
-	certificate  config.CertificateInfo
+	carrierMu         sync.Mutex
+	readySources      map[string]bool
+	initialScanDone   chan struct{}
+	pendingCandidates bool // published by closing initialScanDone
+	agentMu           sync.Mutex
+	agentClients      map[meshid.Device]*grpcclient.AgentConnection
+	certificate       config.CertificateInfo
 
 	runMu           sync.Mutex
 	started, closed bool
@@ -157,6 +159,7 @@ func (s *Session) Start(ctx context.Context) (<-chan error, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	result := make(chan error, 1)
+	s.initialScanDone = make(chan struct{})
 	s.started = true
 	s.runCancel = cancel
 	s.runDone = done

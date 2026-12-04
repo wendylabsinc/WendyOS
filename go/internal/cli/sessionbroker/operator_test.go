@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -522,6 +523,22 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 	if algorithm == "P256-late-peer" {
 		poweredOn := make(chan struct{})
 		scanning := make(chan struct{})
+		// TCP starts immediately, Bluetooth finishes later, and USB fails.
+		// Connect must report both successes and can finish with USB down.
+		bluetooth := make(chan struct{})
+		extraSources = []carriers.Source{
+			func(ctx context.Context, _ func([]carriers.Candidate)) error {
+				select {
+				case <-bluetooth:
+					carriers.ReportSourceReady(ctx, carriers.BLE, true)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			func(context.Context, func([]carriers.Candidate)) error { return errors.New("USB unavailable") },
+		}
 		discoverDevice := fixtureSource
 		fixtureSource = func(ctx context.Context, emit func([]carriers.Candidate)) error {
 			carriers.ReportSourceReady(ctx, carriers.TCP, true)
@@ -549,12 +566,14 @@ func operatorBrokerNormal(t *testing.T, algorithm string, disconnect bool) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		releaseBLE := time.AfterFunc(750*time.Millisecond, func() { close(bluetooth) })
+		defer releaseBLE.Stop()
 		client, err := EnableOperatorAutomatic(ctx, certificate)
 		if err != nil {
 			t.Fatal(err)
 		}
 		client.Close()
-		if len(client.OperatorCarriers) != 1 || client.OperatorCarriers[0] != carriers.TCP || admitted.Load() != 0 {
+		if !slices.Equal(client.OperatorCarriers, []string{carriers.BLE, carriers.TCP}) || admitted.Load() != 0 {
 			t.Fatalf("carrier-only startup: %v, admissions %d", client.OperatorCarriers, admitted.Load())
 		}
 		select {
