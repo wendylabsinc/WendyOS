@@ -199,15 +199,63 @@ struct AuthModesLiveFixture: Sendable, Decodable {
         )
     }
 
+    enum JournalFailure: Error {
+        case localCLIRequired, privateDirectoryRequired, invalidObject, bindingMismatch, missingApps
+    }
+
+    /// These journals live beside the local CLI's private credentials. This is
+    /// atomic file replacement, not a lock for concurrent read/modify/write.
+    private func journalRoot(_ cli: WendyE2ESession) throws -> URL {
+        guard cli.machine.isLocal, cli.machine.os != .windows else {
+            throw JournalFailure.localCLIRequired
+        }
+        guard recoveryDirectory.hasPrefix("/") else {
+            throw JournalFailure.privateDirectoryRequired
+        }
+        let root = URL(fileURLWithPath: recoveryDirectory)
+        let attributes = try FileManager.default.attributesOfItem(atPath: root.path)
+        guard attributes[.type] as? FileAttributeType == .typeDirectory,
+            (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700
+        else { throw JournalFailure.privateDirectoryRequired }
+        return root
+    }
+
+    private func readJournalObject(_ path: URL) throws -> [String: Any] {
+        guard
+            let object = try AuthModesJSON.object(
+                String(contentsOf: path, encoding: .utf8)
+            ) as? [String: Any]
+        else { throw JournalFailure.invalidObject }
+        guard object["device"] as? String == device,
+            object["resource"] as? String == resource
+        else { throw JournalFailure.bindingMismatch }
+        return object
+    }
+
+    private func writeJournal(_ object: [String: Any], at path: URL) throws {
+        let data = try JSONSerialization.data(withJSONObject: object)
+        try data.write(to: path, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+    }
+
+    func initializeJournal(_ cli: WendyE2ESession) async throws {
+        let root = try journalRoot(cli)
+        var object = try readJournalObject(root.appendingPathComponent("initial.json"))
+        object["apps"] = [String]()
+        object["name"] =
+            "auth-modes-"
+            + UUID().uuidString
+            .replacingOccurrences(of: "-", with: "").lowercased().prefix(12)
+        try writeJournal(object, at: root.appendingPathComponent("journal.json"))
+    }
+
     func recordApp(_ cli: WendyE2ESession, name: String) async throws {
-        let script = """
-            import json, os
-            from pathlib import Path
-            p=Path(\(String(reflecting: recoveryDirectory))) / 'journal.json'
-            j=json.loads(p.read_text()); j['apps'].append(\(String(reflecting: name)))
-            q=p.with_suffix('.next'); q.write_text(json.dumps(j)); os.replace(q,p)
-            """
-        try await cli.sh("python3 -c \(AuthModesFixture.quote(script))")
+        let path = try journalRoot(cli).appendingPathComponent("journal.json")
+        var object = try readJournalObject(path)
+        guard var apps = object["apps"] as? [Any] else { throw JournalFailure.missingApps }
+        apps.append(name)
+        object["apps"] = apps
+        try writeJournal(object, at: path)
     }
 
     func run(
@@ -276,17 +324,10 @@ struct AuthModesLiveFixture: Sendable, Decodable {
                 printf '%s' \(AuthModesFixture.quote(String(decoding: data, as: UTF8.self))) > \(AuthModesFixture.quote(recoveryDirectory + "/initial.json"))
                 """
             try await cli.sh(setup)
-            let initialize = """
-                import json
-                from pathlib import Path
-                p=Path(\(String(reflecting: recoveryDirectory)))
-                j=json.loads((p/'initial.json').read_text()); j['apps']=[]; j['name']='auth-modes-'+__import__('uuid').uuid4().hex[:12]
-                (p/'journal.json').write_text(json.dumps(j))
-                """
             try await cli.sh(
                 "\(command(json: true)) device apps list > \(AuthModesFixture.quote(recoveryDirectory + "/baseline-apps.json"))"
             )
-            try await cli.sh("python3 -c \(AuthModesFixture.quote(initialize))")
+            try await initializeJournal(cli)
             try await expect(cli, contains: "Closed.", "device access close --yes")
             try await wait(cli, shape: "Closed", keyless: "off")
             try await expect(cli, contains: "Your role: owner", "device access")

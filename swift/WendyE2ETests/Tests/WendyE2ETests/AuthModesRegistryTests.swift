@@ -82,6 +82,105 @@ struct AuthModesRegistryTests {
                             address: agent.address
                         )
                         try await agent.start()
+                        // Qualify only the live fixture's separable local journal
+                        // entry points. No physical/Cloud cleanup is invoked.
+                        let journalTarget = AuthModesLiveFixture(
+                            device: agent.address,
+                            resource: "test-owned-registry-agent",
+                            holder: "explicitly disposable guest",
+                            recoveryDirectory: agent.root.path,
+                            cloudGRPC: nil,
+                            tenant: nil,
+                            mdnsInstance: nil,
+                            disposableEnrollment: false
+                        )
+                        let initial: [String: Any] = [
+                            "device": journalTarget.device, "resource": journalTarget.resource,
+                            "apps": ["stale initial entry"], "name": "stale initial name",
+                            "future": [
+                                "values": [NSNull(), true, Int64(9_007_199_254_740_993)],
+                                "note": "journal φ",
+                            ],
+                            "binding": [
+                                "device": journalTarget.device, "resource": journalTarget.resource,
+                            ],
+                        ]
+                        try JSONSerialization.data(withJSONObject: initial).write(
+                            to: agent.root.appendingPathComponent("initial.json")
+                        )
+                        // Keep the live caller's baseline-read -> initialize ->
+                        // close ordering; the journal precedes any deployment.
+                        let baseline = try await owner.success(
+                            ["device", "apps", "list"],
+                            connectionNotice: true
+                        )
+                        try baseline.stdoutBytes.write(
+                            to: agent.root.appendingPathComponent("baseline-apps.json")
+                        )
+                        try await journalTarget.initializeJournal(cli)
+                        let journalPath = agent.root.appendingPathComponent("journal.json")
+                        let initialMode =
+                            try FileManager.default.attributesOfItem(atPath: journalPath.path)[
+                                .posixPermissions
+                            ] as? NSNumber
+                        try #require(initialMode?.intValue == 0o600)
+                        let initialized = try #require(
+                            try AuthModesJSON.object(
+                                String(contentsOf: journalPath, encoding: .utf8)
+                            ) as? [String: Any]
+                        )
+                        let journalName = try #require(initialized["name"] as? String)
+                        try #require(
+                            journalName.range(
+                                of: "^auth-modes-[0-9a-f]{12}$",
+                                options: .regularExpression
+                            ) != nil
+                        )
+                        var expectedInitial = initial
+                        expectedInitial["apps"] = [String]()
+                        expectedInitial["name"] = journalName
+                        let initialFields = NSDictionary(dictionary: initialized).isEqual(
+                            to: expectedInitial
+                        )
+                        try #require(initialFields)
+                        func reserveAppInJournal(_ name: String) async throws {
+                            let before = try Data(contentsOf: journalPath)
+                            var expected = try #require(
+                                try AuthModesJSON.object(String(decoding: before, as: UTF8.self))
+                                    as? [String: Any]
+                            )
+                            var apps = try #require(expected["apps"] as? [String])
+                            apps.append(name)
+                            expected["apps"] = apps
+                            let reader = try FileHandle(forReadingFrom: journalPath)
+                            defer {
+                                do { try reader.close() } catch {
+                                    Issue.record(error, "Journal reader close failed")
+                                }
+                            }
+                            try await journalTarget.recordApp(cli, name: name)
+                            let oldBytes = try reader.readToEnd()
+                            let replacedAtomically = oldBytes == before
+                            try #require(replacedAtomically)
+                            let actual = try #require(
+                                try AuthModesJSON.object(
+                                    String(contentsOf: journalPath, encoding: .utf8)
+                                ) as? [String: Any]
+                            )
+                            let preservedFields = NSDictionary(dictionary: actual).isEqual(
+                                to: expected
+                            )
+                            try #require(preservedFields)
+                            let attributes = try FileManager.default.attributesOfItem(
+                                atPath: journalPath.path
+                            )
+                            try #require(
+                                (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600
+                            )
+                            print(
+                                "Local journal: actual app reserved atomically before deployment; all opaque fields/bindings retained"
+                            )
+                        }
                         _ = try await owner.success(["device", "access", "close", "--yes"])
                         try await agent.restartAfterMutation()
                         try await owner.access(shape: "closed", role: "owner")
@@ -120,6 +219,7 @@ struct AuthModesRegistryTests {
                                     ) as? [String: Any]
                                 #expect(config?["entitlements"] == nil)
                             }
+                            if version == "1.0.0" { try await reserveAppInJournal(fixture.app) }
                             let result = try await fixture.deploy(
                                 computer,
                                 project: project,
@@ -387,6 +487,7 @@ struct AuthModesRegistryTests {
                             marker: keylessMarker,
                             network: false
                         )
+                        try await reserveAppInJournal(fixture.keylessApp)
                         let deployed = try await fixture.deploy(
                             stranger,
                             project: keylessProject,
@@ -521,6 +622,29 @@ struct AuthModesRegistryTests {
                             "device", "apps", "remove", fixture.app, "--force", "--cleanup",
                         ])
                         #expect(try await fixture.inventory(owner).isEmpty)
+                        let finalJournal = try #require(
+                            try AuthModesJSON.object(
+                                String(contentsOf: journalPath, encoding: .utf8)
+                            ) as? [String: Any]
+                        )
+                        try #require(
+                            finalJournal["apps"] as? [String] == [fixture.app, fixture.keylessApp]
+                        )
+                        let receipt: [String: Any] = [
+                            "scope":
+                                "local filesystem journal with privately deployed apps; no Cloud or physical lifecycle",
+                            "device": journalTarget.device, "resource": journalTarget.resource,
+                            "apps": [fixture.app, fixture.keylessApp],
+                            "unknownFieldsAndBindingPreserved": true,
+                            "atomicReplacement": true, "initializedBeforeClosing": true,
+                            "appendedBeforeDeployment": true, "journalMode": 0o600,
+                        ]
+                        try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+                            .write(
+                                to: artifacts.appendingPathComponent(
+                                    "auth-modes-local-journal.json"
+                                )
+                            )
                         if !lifecycle {
                             #expect(
                                 try await fixture.backend(["tasks", "list", "--quiet"]).isEmpty
