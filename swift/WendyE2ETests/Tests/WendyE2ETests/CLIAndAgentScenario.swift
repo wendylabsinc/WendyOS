@@ -370,9 +370,32 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                 return result.stdout
             }
             try await WendyE2ESession.with(cli.machine) { caller in
+                var tool: String?
+                #if os(macOS) || os(Linux)
+                    if cli.machine.isLocal, cli.machine.os == .current,
+                        let runner = try? WendyE2ESession.processRunnerPath()
+                    {
+                        tool = URL(fileURLWithPath: runner).deletingLastPathComponent()
+                            .appendingPathComponent("swift-e2e-testing").path
+                    }
+                #endif
+                if !cli.machine.isLocal, let bin = WendyE2EEnvironment.cliBinDirectory {
+                    tool = bin + "/swift-e2e-testing"
+                }
                 try await caller.sh(
-                    posix:
-                        "python3 -I \(shellQuote(check)) \(shellQuote(source)) \(shellQuote(destination))",
+                    posix: """
+                        set -eu
+                        set -- \(shellQuote(source)) \(shellQuote(destination))
+                        tool=\(shellQuote(tool ?? ""))
+                        os=$(uname -s)
+                        case "$os" in
+                          Darwin|Linux)
+                            if [ -x "$tool" ] && [ -x "${tool%/*}/wendy-e2e-process" ]; then
+                              exec "$tool" _limited-auth "$@"
+                            fi ;;
+                        esac
+                        exec python3 -I \(shellQuote(check)) "$@"
+                        """,
                     power:
                         "python -I \(powerShellQuote(check)) \(powerShellQuote(source)) \(powerShellQuote(destination)); exit $LASTEXITCODE"
                 )
