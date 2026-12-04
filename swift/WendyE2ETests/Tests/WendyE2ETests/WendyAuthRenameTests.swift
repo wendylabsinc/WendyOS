@@ -15,22 +15,31 @@ struct `'wendy auth rename'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    for args in (('alpha', 'primary'), ('primary',)):
-                        f.write(f.original)
-                        result = f.run('auth', 'rename', *args, '--json=false')
-                        assert result.stdout == '✓ Renamed context "alpha" to "primary".\n'
-                        expected = copy.deepcopy(f.original)
-                        expected['auth'][0]['name'] = 'primary'
-                        expected['currentContext'] = 'primary'
-                        f.expect_config(expected)
-                        before = f.snapshot()
-                        f.expect_status(f.run('cloud', 'status', '--json'), current='primary', names=('primary', 'beta'))
-                        result = f.run('auth', 'default', '--json=false')
-                        assert result.stdout == 'Current context: primary (%s)\n' % f.label('alpha')
-                        assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.renameCurrent
+            ) { f in
+                for arguments in [["alpha", "primary"], ["primary"]] {
+                    try f.write(f.original)
+                    let result = try await f.run(["auth", "rename"] + arguments + ["--json=false"])
+                    #expect(result.stdout == "✓ Renamed context \"alpha\" to \"primary\".\n")
+                    var expected = try f.original
+                    var accounts = try #require(expected["auth"] as? [[String: Any]])
+                    accounts[0]["name"] = "primary"
+                    expected["auth"] = accounts
+                    expected["currentContext"] = "primary"
+                    try f.expectConfig(expected)
+                    let before = try f.snapshot()
+                    try f.expectStatus(
+                        await f.run("cloud", "status", "--json"),
+                        current: "primary",
+                        names: ["primary", "beta"]
+                    )
+                    #expect(
+                        try await f.run("auth", "default", "--json=false").stdout
+                            == "Current context: primary (\(f.label("alpha")))\n"
+                    )
+                    #expect(try f.snapshot() == before)
+                }
+            }
         }
     }
 
@@ -43,18 +52,26 @@ struct `'wendy auth rename'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    result = f.run('auth', 'rename', 'beta', 'secondary', '--json=false')
-                    assert result.stdout == '✓ Renamed context "beta" to "secondary".\n'
-                    expected = copy.deepcopy(f.original)
-                    expected['auth'][1]['name'] = 'secondary'
-                    f.expect_config(expected)
-                    before = f.snapshot()
-                    f.expect_status(f.run('cloud', 'status', '--json'), names=('alpha', 'secondary'))
-                    assert f.run('auth', 'default', '--json=false').stdout == 'Current context: alpha (%s)\n' % f.label('alpha')
-                    assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.renameOther
+            ) { f in
+                let result = try await f.run("auth", "rename", "beta", "secondary", "--json=false")
+                #expect(result.stdout == "✓ Renamed context \"beta\" to \"secondary\".\n")
+                var expected = try f.original
+                var accounts = try #require(expected["auth"] as? [[String: Any]])
+                accounts[1]["name"] = "secondary"
+                expected["auth"] = accounts
+                try f.expectConfig(expected)
+                let before = try f.snapshot()
+                try f.expectStatus(
+                    await f.run("cloud", "status", "--json"),
+                    names: ["alpha", "secondary"]
+                )
+                #expect(
+                    try await f.run("auth", "default", "--json=false").stdout
+                        == "Current context: alpha (\(f.label("alpha")))\n"
+                )
+                #expect(try f.snapshot() == before)
+            }
         }
     }
 
@@ -67,13 +84,20 @@ struct `'wendy auth rename'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    before = f.snapshot()
-                    result = f.run('auth', 'rename', 'alpha', 'beta', '--json=false', exit=1)
-                    assert 'a context named "beta" already exists' in result.stderr
-                    assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.collision
+            ) { f in
+                let before = try f.snapshot()
+                let result = try await f.run(
+                    "auth",
+                    "rename",
+                    "alpha",
+                    "beta",
+                    "--json=false",
+                    exit: 1
+                )
+                #expect(result.stderr.contains("a context named \"beta\" already exists"))
+                #expect(try f.snapshot() == before)
+            }
         }
     }
 }

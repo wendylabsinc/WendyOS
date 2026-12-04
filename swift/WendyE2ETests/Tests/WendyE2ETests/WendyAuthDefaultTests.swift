@@ -14,23 +14,27 @@ struct `'wendy auth default'` {
     @Test
     func `clears only the selection while retaining both saved accounts`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            try await ContextCLIAssertions.run(
-                cli,
-                body: #"""
-                    result = f.run('auth', 'default', '--clear', '--json=false')
-                    assert result.stdout == '✓ Current context cleared.\n'
-                    expected = copy.deepcopy(f.original)
-                    expected.pop('currentContext')
-                    f.expect_config(expected)
-                    before = f.snapshot()
-                    assert f.run('auth', 'default', '--json=false').stdout == 'No current context set.\n'
-                    f.expect_status(f.run('cloud', 'status', '--json'), current=None)
-                    assert f.snapshot() == before
-                    assert f.run('auth', 'use', 'beta', '--json=false').stdout == '✓ Switched to context "beta" (%s).\n' % f.label('beta')
-                    expected['currentContext'] = 'beta'
-                    f.expect_config(expected)
-                    """#
-            )
+            try await ContextCLIAssertions.run(cli, legacyBody: LegacyContextCLIAssertions.clear) {
+                f in
+                let result = try await f.run("auth", "default", "--clear", "--json=false")
+                #expect(result.stdout == "✓ Current context cleared.\n")
+                var expected = try f.original
+                expected.removeValue(forKey: "currentContext")
+                try f.expectConfig(expected)
+                let before = try f.snapshot()
+                #expect(
+                    try await f.run("auth", "default", "--json=false").stdout
+                        == "No current context set.\n"
+                )
+                try f.expectStatus(await f.run("cloud", "status", "--json"), current: nil)
+                #expect(try f.snapshot() == before)
+                #expect(
+                    try await f.run("auth", "use", "beta", "--json=false").stdout
+                        == "✓ Switched to context \"beta\" (\(f.label("beta"))).\n"
+                )
+                expected["currentContext"] = "beta"
+                try f.expectConfig(expected)
+            }
         }
     }
 
@@ -42,23 +46,27 @@ struct `'wendy auth default'` {
     @Test
     func `warns and clears a stale current pointer while preserving accounts`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            try await ContextCLIAssertions.run(
-                cli,
-                body: #"""
-                    stale = copy.deepcopy(f.original)
-                    stale['currentContext'] = 'removed-account'
-                    f.write(stale)
-                    result = f.run('auth', 'default', '--json=false')
-                    assert result.stdout == '⚠ Current context "removed-account" no longer exists; clearing it.\n'
-                    expected = copy.deepcopy(f.original)
-                    expected.pop('currentContext')
-                    f.expect_config(expected)
-                    before = f.snapshot()
-                    assert f.run('auth', 'default', '--json=false').stdout == 'No current context set.\n'
-                    f.expect_status(f.run('cloud', 'status', '--json'), current=None)
-                    assert f.snapshot() == before
-                    """#
-            )
+            try await ContextCLIAssertions.run(cli, legacyBody: LegacyContextCLIAssertions.stale) {
+                f in
+                var stale = try f.original
+                stale["currentContext"] = "removed-account"
+                try f.write(stale)
+                let result = try await f.run("auth", "default", "--json=false")
+                #expect(
+                    result.stdout
+                        == "⚠ Current context \"removed-account\" no longer exists; clearing it.\n"
+                )
+                var expected = try f.original
+                expected.removeValue(forKey: "currentContext")
+                try f.expectConfig(expected)
+                let before = try f.snapshot()
+                #expect(
+                    try await f.run("auth", "default", "--json=false").stdout
+                        == "No current context set.\n"
+                )
+                try f.expectStatus(await f.run("cloud", "status", "--json"), current: nil)
+                #expect(try f.snapshot() == before)
+            }
         }
     }
 
@@ -85,41 +93,63 @@ struct `'wendy auth default'` {
     )
     func `keeps a cleared selection unset when legacy preferences are saved`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            try await ContextCLIAssertions.run(
-                cli,
-                body: #"""
-                    failures = []
-                    for field, value in (('defaultOrgId', 73), ('defaultCloudGRPC', f.endpoint)):
-                        seeded = copy.deepcopy(f.original)
-                        seeded[field] = value
-                        f.write(seeded)
-                        before = f.snapshot()
-                        result = f.run('auth', 'default', '--clear', '--json=false')
-                        assert result.stdout == '✓ Current context cleared.\n'
-                        cleared = json.loads(f.path.read_text())
-                        # Preserve account material and unrelated preferences; permit any
-                        # representation of the cleared selection, including new fields.
-                        for key in f.original:
-                            if key != 'currentContext':
-                                assert cleared[key] == seeded[key], 'clear changed preserved field: ' + key
-                        for path, contents in before.items():
-                            if path != 'config.json':
-                                assert f.snapshot()[path] == contents, 'clear changed unrelated file'
-                        saved = f.snapshot()
-                        default = f.run('auth', 'default', '--json=false')
-                        status = f.run('cloud', 'status', '--json')
-                        current = [s['context'] for s in json.loads(status.stdout)['sessions'] if s.get('current')]
-                        print(json.dumps({'legacyField': field, 'freshDefault': default.stdout.strip(), 'freshCurrent': current}))
-                        if default.stdout != 'No current context set.\n':
-                            failures.append(field + ': fresh default silently reselected an account')
-                        try:
-                            f.expect_status(status, current=None)
-                        except AssertionError:
-                            failures.append(field + ': fresh status incorrectly marks an account current')
-                        assert f.snapshot() == saved, 'inspection changed saved configuration'
-                    assert not failures, '; '.join(failures)
-                    """#
-            )
+            try await ContextCLIAssertions.run(cli, legacyBody: LegacyContextCLIAssertions.legacy) {
+                f in
+                var observations: [(field: String, cleared: Bool)] = []
+                for field in ["defaultOrgId", "defaultCloudGRPC"] {
+                    var seeded = try f.original
+                    seeded[field] = field == "defaultOrgId" ? 73 : f.endpoint
+                    try f.write(seeded)
+                    let before = try f.snapshot()
+                    let result = try await f.run("auth", "default", "--clear", "--json=false")
+                    #expect(result.stdout == "✓ Current context cleared.\n")
+                    let cleared = try f.readConfig()
+                    for key in try f.original.keys where key != "currentContext" {
+                        guard let actual = cleared[key], let expected = seeded[key] else {
+                            throw ContextCLIAssertions.Fixture.Failure.changedConfiguration
+                        }
+                        let matches = NSDictionary(dictionary: [key: actual]).isEqual(to: [
+                            key: expected
+                        ])
+                        try #require(matches, "clear changed preserved field: \(key)")
+                    }
+                    let after = try f.snapshot()
+                    for (path, contents) in before where path != "config.json" {
+                        #expect(after[path] == contents, "clear changed unrelated file")
+                    }
+                    let saved = try f.snapshot()
+                    let currentDefault = try await f.run("auth", "default", "--json=false")
+                    let status = try await f.run("cloud", "status", "--json")
+                    let facts = try f.object(Data(status.stdout.utf8))
+                    let sessions = try #require(facts["sessions"] as? [[String: Any]])
+                    let current = sessions.filter { $0["current"] as? Bool == true }.compactMap {
+                        $0["context"] as? String
+                    }
+                    let legacy = field == "defaultOrgId" ? "beta" : "alpha"
+                    let unset = "No current context set.\n"
+                    let selected = "Current context: \(legacy) (\(f.label(legacy)))\n"
+                    // Keep unexpected accounts, malformed status and state changes outside the
+                    // known selection defect; only the final selection observations
+                    // qualify for that assertion-level exception.
+                    try #require(
+                        [unset, selected].contains(currentDefault.stdout),
+                        "unexpected default account or diagnostic"
+                    )
+                    try #require(
+                        current.isEmpty || current == [legacy],
+                        "unexpected current accounts"
+                    )
+                    try f.expectStatus(status, current: current.isEmpty ? nil : legacy)
+                    observations.append((field, currentDefault.stdout == unset && current.isEmpty))
+                    #expect(try f.snapshot() == saved, "inspection changed saved configuration")
+                }
+                for observation in observations {
+                    #expect(
+                        observation.cleared,
+                        "\(observation.field): fresh default/status silently reselected an account"
+                    )
+                }
+            }
         }
     }
 }

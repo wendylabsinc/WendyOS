@@ -68,5 +68,6 @@ let out = Array("sample stdout 🐧\n".utf8)
 FileHandle.standardOutput.write(Data(out.dropLast(3)))
 usleep(1000)
 FileHandle.standardOutput.write(Data(out.suffix(3)))
-FileHandle.standardError.write(Data("sample stderr\n".utf8))
-exit(17)
+let success = CommandLine.arguments.last == "--success"
+if !success { FileHandle.standardError.write(Data("sample stderr\n".utf8)) }
+exit(success ? 0 : 17)

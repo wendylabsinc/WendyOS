@@ -1,7 +1,9 @@
 import Foundation
 import Testing
+import WendyE2ETesting
 
 @testable import SwiftE2ETestingCLI
+@testable import WendyE2ETests
 
 @Suite(.serialized)
 struct `native Go coverage` {
@@ -313,7 +315,9 @@ struct `native Go coverage` {
 
 @Suite
 struct `coverage fixture child environments` {
-    @Test func `actual four product fixture sanitizers retain coverage only when enabled`() throws {
+    @Test func `actual four product fixture sanitizers retain coverage only when enabled`()
+        async throws
+    {
         let f = try GoCoverageFixture()
         let normal = f.repo.appendingPathComponent("binary-normal")
         _ = try CoverageIO.command(
@@ -326,7 +330,9 @@ struct `coverage fixture child environments` {
         ] {
             let source = try String(
                 contentsOf: f.product.appendingPathComponent(
-                    "swift/WendyE2ETests/Tests/WendyE2ETests/" + filename
+                    "swift/WendyE2ETests/Tests/WendyE2ETests/"
+                        + (filename == "ContextCLIAssertions.swift"
+                            ? "ContextCLIAssertions+Legacy.swift" : filename)
                 ),
                 encoding: .utf8
             )
@@ -349,7 +355,43 @@ struct `coverage fixture child environments` {
                 if covered { env["GOCOVERDIR"] = native.path }
                 let binary = covered ? f.cli : normal
                 let result: CoverageIO.Output
-                if filename == "LocalCLIAssertions.swift" {
+                if filename == "ContextCLIAssertions.swift" && WendyE2EMachineOS.current != .windows
+                {
+                    let home = try f.native("sanitizer/context/\(covered)/home")
+                    let work = home.appendingPathComponent("work")
+                    let bin = home.appendingPathComponent("bin")
+                    try FileManager.default.createDirectory(
+                        at: work,
+                        withIntermediateDirectories: true
+                    )
+                    try FileManager.default.createDirectory(
+                        at: bin,
+                        withIntermediateDirectories: true
+                    )
+                    try FileManager.default.createSymbolicLink(
+                        at: bin.appendingPathComponent("wendy"),
+                        withDestinationURL: binary
+                    )
+                    let cli = try await WendyE2ESession.begin(
+                        for: .current,
+                        workingDirectory: work.path,
+                        env: [
+                            "HOME": home.path, "PATH": bin.path + ":$PATH", "TMPDIR": home.path,
+                            "GOCOVERDIR": covered ? native.path : "",
+                        ]
+                    )
+                    let prepared = try await cli.run(executable: "/usr/bin/true", timeoutSeconds: 2)
+                    try prepared.requireSuccess()
+                    let fixture = try ContextCLIAssertions.Fixture(cli)
+                    defer { fixture.close() }
+                    let child = try await fixture.run("left")
+                    try fixture.finish()
+                    result = CoverageIO.Output(
+                        status: 0,
+                        data: Data(child.stdout.utf8),
+                        error: ""
+                    )
+                } else if filename == "LocalCLIAssertions.swift" {
                     let suffix = try #require(
                         source.range(of: "env -i ").map { String(source[$0.upperBound...]) }
                     )

@@ -62,7 +62,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SwiftE2ETestingCLITests",
-            dependencies: ["SwiftE2ETestingCLI"],
+            dependencies: ["SwiftE2ETestingCLI", "WendyE2ETests"],
             path: "Tests/SwiftE2ETestingCLITests",
             swiftSettings: swiftSettings
         ),
