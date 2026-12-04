@@ -695,10 +695,34 @@ resolve_cli_auth_config_path() {
 preflight_cli_auth_fixture() {
   if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" ]]; then
     echo "==> Checking device address hints against the saved target binding"
+    # The scenario copies this path after switching cwd and HOME on the CLI machine.
+    if [[ -n "$CLI_ADDRESS" && "$CLI_RUN_DIR" != /* ]]; then
+      local cli_base
+      case "$CLI_RUN_DIR" in
+        '$HOME/'*|'~/'*) cli_base="$(run_cli_command 'printf %s "$HOME"')"; CLI_RUN_DIR="${CLI_RUN_DIR#*/}" ;;
+        *) cli_base="$(run_cli_command 'pwd -P')" ;;
+      esac
+      [[ "$cli_base" == /* ]] || { echo "ERROR: could not resolve the CLI run directory." >&2; return 1; }
+      CLI_RUN_DIR="$cli_base/$CLI_RUN_DIR"
+    fi
     CLI_DEVICE_CACHE_PATH="$CLI_RUN_DIR/device-cache.json"
-    local cache_command
-    cache_command="python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")"
-    if [[ "$LIMITED_AUTH" == true ]]; then cache_command+=" --limited-auth"; fi
+    local cache_command cache_tool="$SUITE_TOOL"
+    if [[ -n "$CLI_ADDRESS" ]]; then cache_tool="$CLI_BIN_DIR/swift-e2e-testing"; fi
+    IFS= read -r -d '' cache_command <<EOF || true
+set -eu
+set -- --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")
+if [[ $(shell_quote "$LIMITED_AUTH") == true ]]; then
+  tool=$(shell_quote "$cache_tool")
+  case "\$(uname -s)" in
+    Darwin|Linux)
+      if [[ -x "\$tool" && -x "\${tool%/*}/wendy-e2e-process" ]]; then
+        exec "\$tool" _device-cache "\$@"
+      fi ;;
+  esac
+  set -- --limited-auth "\$@"
+fi
+exec python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") "\$@"
+EOF
     if ! AGENT_INFO_JSON="$(run_cli_command "$cache_command")"; then
       echo "ERROR: CLI device cache fixture cannot validate $DEVICE_ADDRESS." >&2
       exit 1
@@ -1301,6 +1325,9 @@ fi
 # Coverage already uses this same tool; ordinary runs need the bootstrap too.
 echo "==> Building Swift E2E tools"
 swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+if [[ -z "$CLI_ADDRESS" && -n "$CLI_DEVICE_CACHE_FIXTURE" && "$LIMITED_AUTH" == true ]]; then
+  swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
+fi
 SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()

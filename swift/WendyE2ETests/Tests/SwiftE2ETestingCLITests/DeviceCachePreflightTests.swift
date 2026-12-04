@@ -3,8 +3,7 @@
     import Testing
     import WendyE2ETesting
 
-    // Keep the shipped launcher implementation under the same controls until its replacement
-    // has been qualified on a bound target and a supported separate CLI host.
+    // The launcher selects these backends for different CLI host and fixture configurations.
     enum CacheBackend: String, CaseIterable, Sendable {
         case stock, swift
     }
@@ -165,6 +164,89 @@
 
     @Suite
     struct DeviceCachePreflightTests {
+        @Test func `stock cache caller preserves scoped refusals and the broader profile contract`()
+            async throws
+        {
+            let f = try await CacheFixture(.swift)
+            let files = FileManager.default
+            let scripts = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Scripts")
+            let source = try String(
+                contentsOf: scripts.appendingPathComponent("E2ETest.sh"),
+                encoding: .utf8
+            )
+            let functions = try ["shell_quote", "run_cli_command", "preflight_cli_auth_fixture"].map
+            { name in
+                let start = try #require(source.range(of: "\n\(name)() {")).lowerBound
+                let end = try #require(source[start...].range(of: "\n}\n")).upperBound
+                return String(source[start..<end])
+            }.joined(separator: "\n")
+            let bin = f.root.appendingPathComponent("CLI bin")
+            try files.createDirectory(at: bin, withIntermediateDirectories: false)
+            try files.createSymbolicLink(
+                at: bin.appendingPathComponent("wendy"),
+                withDestinationURL: f.cli
+            )
+            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+
+            func launch(limited: Bool, toolPath: URL, repo: URL) async throws -> WendyE2EShellResult
+            {
+                var env = f.environment()
+                env.merge([
+                    "CLI_BIN_DIR": bin.path, "CLI_REPO_DIR": repo.path, "CLI_ADDRESS": "",
+                    "CLI_RUN_DIR": f.snapshot.deletingLastPathComponent().path,
+                    "CLI_DEVICE_CACHE_FIXTURE": f.seed.path, "CLI_AUTH_CONFIG_PATH": f.auth.path,
+                    "DEVICE_ADDRESS": "orin.local", "LIMITED_AUTH": limited ? "true" : "false",
+                    "SUITE_TOOL": toolPath.path,
+                ]) { _, fixture in fixture }
+                return try await f.session.run(
+                    executable: "/bin/bash",
+                    arguments: [
+                        "-eu", "-c",
+                        functions
+                            + "\npreflight_cli_auth_fixture\nprintf '%s' \"$AGENT_INFO_JSON\"",
+                    ],
+                    environment: env,
+                    timeoutSeconds: 10,
+                    recording: .privateCommand
+                )
+            }
+
+            // Successful native calls must work even when the Python driver is absent.
+            let cold = try await launch(limited: true, toolPath: tool, repo: f.root)
+            try #require(cold.status.isSuccess && cold.stdout.contains(#""version":"controlled""#))
+            let seed = try Data(contentsOf: f.seed)
+            let warm = try await launch(limited: true, toolPath: tool, repo: f.root)
+            try #require(warm.status.isSuccess)
+            #expect(files.fileExists(atPath: f.root.appendingPathComponent("input-seed").path))
+            #expect(try Data(contentsOf: f.seed) == seed)
+            try f.expectRetired()
+            try files.removeItem(at: f.snapshot)
+            let repo = scripts.deletingLastPathComponent().deletingLastPathComponent()
+            try CacheFixture.write(
+                [
+                    "auth": [[:], [:]],
+                    "devicePins": ["orin": ["principal": CacheFixture.principal]],
+                ],
+                to: f.auth
+            )
+            for (path, refusal) in [
+                (tool, "Use a dedicated single-account fixture"),
+                (bin.appendingPathComponent("not-staged"), "at most one Cloud account"),
+            ] {
+                let refused = try await launch(limited: true, toolPath: path, repo: repo)
+                #expect(refused.status.exitCode == 1 && !refused.timedOut)
+                #expect(refused.stderr.contains(refusal))
+                #expect(!files.fileExists(atPath: f.snapshot.path))
+            }
+            let broad = try await launch(limited: false, toolPath: tool, repo: repo)
+            #expect(broad.status.isSuccess)
+            #expect(files.fileExists(atPath: f.snapshot.path))
+            #expect(try Data(contentsOf: f.seed) == seed)
+        }
+
         @Test(arguments: CacheBackend.allCases)
         func `cold preparation emits one target and retires its private HOME`(
             _ backend: CacheBackend
