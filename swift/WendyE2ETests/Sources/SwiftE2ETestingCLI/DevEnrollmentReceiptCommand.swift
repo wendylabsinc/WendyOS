@@ -14,6 +14,7 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
 
     enum Phase: String, ExpressibleByArgument {
         case issued, roster, preflight, retired, completed
+        case prepareRetirement = "prepare-retirement"
     }
     @Argument var phase: Phase
 
@@ -76,6 +77,26 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
                 let asset = input["assetId"] as? String, validID(asset)
             else { throw invalid }
             let device = try deviceID(identity)
+            if phase == .prepareRetirement {
+                struct Intent: Decodable {
+                    let retirementAttempts, retirementInvocations: Int
+                    let leafPrincipal: String
+                }
+                struct Input: Decodable { let response: Intent }
+                let intent = try JSONDecoder().decode(Input.self, from: bytes).response
+                guard intent.leafPrincipal == identity, (0..<2).contains(intent.retirementAttempts),
+                    intent.retirementInvocations == 0,
+                    let serial = input["certificateSerial"] as? String, !serial.isEmpty,
+                    let fingerprint = input["certificateSHA256"] as? String, !fingerprint.isEmpty
+                else { throw invalid }
+                return [
+                    "retirementAttempts": intent.retirementAttempts + 1,
+                    "command": [
+                        "device", "unenroll", "--asset-id", asset, "--cloud-grpc", endpoint,
+                        "--yes",
+                    ],
+                ]
+            }
             if phase == .completed {
                 return try completed(bytes, device: device)
             }

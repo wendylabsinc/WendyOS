@@ -627,7 +627,7 @@ class Journey:
                 request['deviceId'] = state['deviceId']
             if phase != 'issued':
                 request.update(principal=state['principal'], assetId=state['assetId'])
-            if phase == 'retired':
+            if phase in ('retired', 'prepare-retirement'):
                 request.update(certificateSHA256=state['leaf']['fingerprint'], certificateSerial=state['leaf']['serial'])
             result = subprocess.run([str(tool), '_dev-enrollment-receipt', phase],
                                     input=json.dumps(request), text=True, capture_output=True,
@@ -651,11 +651,19 @@ class Journey:
         return response
 
     def retire(self):
-        require(self.state['retirementInvocations'] == 0 and self.state['retirementAttempts'] < 2 and self.state.get('assetId')
-                and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
-        self.state['retirementAttempts'] += 1; self.save()
-        result = self.call(['device', 'unenroll', '--asset-id', self.state['assetId'],
-                            '--cloud-grpc', ENDPOINT, '--yes'])
+        if getattr(self, 'receipt_tool', None):
+            intent = self.receipt('prepare-retirement', dict(retirementAttempts=self.state['retirementAttempts'],
+                                  retirementInvocations=self.state['retirementInvocations'],
+                                  leafPrincipal=self.state['leaf']['principal']))
+            self.state['retirementAttempts'] = intent['retirementAttempts']
+            command = intent['command']
+        else:
+            require(self.state['retirementInvocations'] == 0 and self.state['retirementAttempts'] < 2 and self.state.get('assetId')
+                    and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
+            self.state['retirementAttempts'] += 1
+            command = ['device', 'unenroll', '--asset-id', self.state['assetId'], '--cloud-grpc', ENDPOINT, '--yes']
+        self.save()
+        result = self.call(command)
         out = self.receipt('retired', load(result.stdout))
         atomic(self.artifacts/'dev-cloud-unenrollment.json', {key:out[key] for key in
                ('cloud', 'principal', 'assetId', 'certificateSHA256', 'certificateSerial',

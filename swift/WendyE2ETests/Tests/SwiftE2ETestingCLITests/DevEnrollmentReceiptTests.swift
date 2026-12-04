@@ -97,6 +97,34 @@
             }
         }
 
+        @Test func preparesOnlyAnUndispatchedRetirementForTheIssuedLeaf() throws {
+            let first: [String: Any] = [
+                "leafPrincipal": principal, "retirementInvocations": 0, "retirementAttempts": 0,
+            ]
+            for previous in [0, 1] {
+                let intent = try check(
+                    .prepareRetirement,
+                    first.merging(["retirementAttempts": previous]) { $1 }
+                )
+                #expect(intent["retirementAttempts"] as? Int == previous + 1)
+                #expect(
+                    intent["command"] as? [String] == [
+                        "device", "unenroll", "--asset-id", asset, "--cloud-grpc", endpoint,
+                        "--yes",
+                    ]
+                )
+            }
+            for invalid: [String: Any] in [
+                ["retirementInvocations": 1], ["retirementAttempts": 2], ["retirementAttempts": -1],
+                ["retirementInvocations": false],
+                ["leafPrincipal": principal.replacingOccurrences(of: device, with: asset)],
+            ] {
+                #expect(throws: (any Error).self) {
+                    try check(.prepareRetirement, first.merging(invalid) { $1 })
+                }
+            }
+        }
+
         @Test func receiptsMustShowOneActualRetirementAndCompletedPrivateCleanup() throws {
             var journal: [String: Any] = [
                 "name": name, "cloud": endpoint, "tenant": tenant, "principal": principal,
