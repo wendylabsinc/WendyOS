@@ -80,7 +80,7 @@
                 timeoutSeconds: 4
             )
             try row.requireSuccess()
-            return try MediaJSON.parse(Data(row.stdout.utf8)).rows
+            return try JSONDecoder().decode([MediaJSON].self, from: Data(row.stdout.utf8))
         }
 
         func prepare() async throws {
@@ -142,7 +142,8 @@
         }
 
         func record(_ id: Int) throws -> MediaJSON {
-            let rows = try MediaJSON.read(URL(fileURLWithPath: "/var/lib/wendy/cameras.json")).rows
+            let file = URL(fileURLWithPath: "/var/lib/wendy/cameras.json")
+            let rows = try JSONDecoder().decode([MediaJSON].self, from: Data(contentsOf: file))
             let row = try #require(rows.filter { $0["id"] == .integer(Int64(id)) }.only)
             try mediaRequire(
                 (200...255).contains(id) && row["mac"] == .string(Self.mac)
