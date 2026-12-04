@@ -674,6 +674,20 @@ This app head also contains reporting `d369d1a31` by ordinary merge. Local autho
 
 The cross-draft source audit at Apps `794d5be4dfeecb9c3fd4965edc868198fb82c06f` classifies its 1,885 added Go lines separately in the [Apps inventory](HANDOVER-APPS-INVENTORY.md#cross-draft-source-audit--december-4). At integrated media `682ff8fa9`, the sole added standalone Go file is the [115-line recording producer](https://github.com/wendylabsinc/WendyOS/blob/682ff8fa90798049839cec9474edd02f80b880f3/.github/ci-tests/application-recording/producer/main.go), deployed on the Agent. File counts do not establish absence of embedded helpers or a combined completion percentage.
 
+## Full-tree Go fixtures — December 4 source audit
+
+At `bf5b38398b6a4f36036d7974535f630be1f5754e`, the complete tracked tree under `swift/`, `.github/ci-tests/` and `.github/scripts/fixtures/` contains **five Go paths**. This differs from the historical draft-added-file count above. Against merge base `38bf070c4034d427575f513a1c179e103fb954dc`, only the recording producer changed; the other four paths are pre-existing and their lines are not draft-added port debt.
+
+| Path | Whole-file lines | Role | Provenance / disposition |
+|---|---:|---|---|
+| [.github/ci-tests/application-recording/producer/main.go](https://github.com/wendylabsinc/WendyOS/blob/bf5b38398b6a4f36036d7974535f630be1f5754e/.github/ci-tests/application-recording/producer/main.go) | 116 | Deployed recording event producer; Swift owns acceptance verdicts. | Changed over the merge base; retained workload. |
+| [.github/ci-tests/memory-budget/main.go](https://github.com/wendylabsinc/WendyOS/blob/bf5b38398b6a4f36036d7974535f630be1f5754e/.github/ci-tests/memory-budget/main.go) | 43 | Allocated-memory workload for containerd CI. | Unchanged from the merge base; retained workload. |
+| [.github/scripts/fixtures/topdon-physical-capture/main.go](https://github.com/wendylabsinc/WendyOS/blob/bf5b38398b6a4f36036d7974535f630be1f5754e/.github/scripts/fixtures/topdon-physical-capture/main.go) | 152 | Assisted raw Agent-frame capture utility. | Unchanged; no Swift suite caller or physical acceptance established. |
+| [.github/scripts/fixtures/topdon-physical-capture/main_test.go](https://github.com/wendylabsinc/WendyOS/blob/bf5b38398b6a4f36036d7974535f630be1f5754e/.github/scripts/fixtures/topdon-physical-capture/main_test.go) | 123 | Inert-frame Unix-socket controls for that utility, run in Go CI. | Unchanged; Go controls, not a Swift port or physical acceptance. |
+| [swift/Scripts/Fixtures/E2EPlaintextAgent.go](https://github.com/wendylabsinc/WendyOS/blob/bf5b38398b6a4f36036d7974535f630be1f5754e/swift/Scripts/Fixtures/E2EPlaintextAgent.go) | 39 | Plaintext gRPC positive-control server used by device-cache tests. | Already on main; reporting owns its Swift replacement; not yet retired. |
+
+These counts exclude generated product packages, Go embedded in other files and the separate Auth/Apps branches. They credit no new runs or retirements. Camera DHCP archived lease/withdrawal replay is a baseline only; the media lane still owns native orchestration and fresh live qualification.
+
 ## Current cross-lane standalone Python ledger — December 4
 
 This scoped ledger covers the dated three-lane port inventories and their recorded successor retirements. The pre-existing-main paths and reporting/cache/launcher control donors above have a separate scope. Four controls have retired there: schema, cache, launcher and LAN certificate; their runtime callers remain explicitly tracked. Each original path here is counted once across the published slices. All 39 scoped E2E deletions are now verified at the integrated media snapshot below. The earlier branch-specific retirements remain dated; integration supplies no additional file credit or completion percentage. Inline launches and the separate Local Chat shell dispatcher are excluded. The new retained cleanup-control module offsets one retired E2E path in the net count. Historical added-line tables and the earlier 22-file migration target are different measures.
