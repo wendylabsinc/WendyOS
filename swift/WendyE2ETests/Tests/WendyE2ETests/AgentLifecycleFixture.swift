@@ -77,16 +77,7 @@ actor AgentLifecycleFixture {
         }
         try await requireIsolation(cli)
         if binaryUpdate {
-            #if os(Linux)
-                let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
-                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
-                let result = try await cli.run(
-                    executable: tool.path, arguments: ["managed-agent", "preflight"], timeoutSeconds: 5
-                )
-                try result.requireSuccess()
-            #else
-                throw CocoaError(.featureUnsupported)
-            #endif
+            try await HTTPAppFixture.verifyManagedAgent(cli, ["preflight"])
         }
         let home = try #require(cli.env["HOME"])
         let dir = URL(fileURLWithPath: home).appendingPathComponent("agent-state")

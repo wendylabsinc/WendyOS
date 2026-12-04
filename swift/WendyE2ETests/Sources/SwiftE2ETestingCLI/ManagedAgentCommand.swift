@@ -7,9 +7,44 @@ import ArgumentParser
 struct ManagedAgentCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "managed-agent",
-        abstract: "Verify the isolated Linux runtime before starting the managed Agent.",
-        subcommands: [Preflight.self]
+        abstract: "Verify the isolated Linux runtime and the running managed Agent.",
+        subcommands: [Preflight.self, Verify.self, Simulator.self]
     )
+
+    struct Verify: ParsableCommand {
+        @Argument var runDirectory: String
+        @Argument var binaryDirectory: String
+
+        func run() throws {
+            #if os(Linux)
+                try ManagedAgentRuntime.requirePrivateContainerd()
+                try ManagedAgentIdentity(run: runDirectory, binaries: binaryDirectory)
+                    .requireLogStore()
+            #else
+                throw ValidationError("Managed Agent verification requires Linux")
+            #endif
+        }
+    }
+
+    struct Simulator: ParsableCommand {
+        @Argument var runDirectory: String
+        @Argument var expectedPID: String
+
+        func run() throws {
+            #if os(Linux)
+                let agent = try ManagedAgentIdentity(
+                    run: runDirectory,
+                    binaries: runDirectory + "/coverage/bin"
+                )
+                guard String(agent.pid) == expectedPID else {
+                    throw ValidationError("Wrong simulator wrapper Agent PID")
+                }
+                print("Verified simulator wrapper Agent \(agent.pid) at 127.0.0.1:50051")
+            #else
+                throw ValidationError("Simulator Agent verification requires Linux")
+            #endif
+        }
+    }
 
     struct Preflight: ParsableCommand {
         mutating func run() throws {
@@ -24,7 +59,7 @@ struct ManagedAgentCommand: ParsableCommand {
 
 #if os(Linux)
     enum ManagedAgentRuntime {
-        static func preflight() throws {
+        static func requirePrivateContainerd() throws {
             let mountNamespace = "/proc/self/ns/mnt"
             guard try !sameFile(mountNamespace, "/proc/1/ns/mnt") else {
                 throw ValidationError("Managed Agent requires a private mount namespace")
@@ -40,6 +75,10 @@ struct ManagedAgentCommand: ParsableCommand {
                 throw ValidationError("containerd belongs to a different mount namespace")
             }
 
+        }
+
+        static func preflight() throws {
+            try requirePrivateContainerd()
             let fd = try streamSocket(AF_INET)
             defer { _ = close(fd) }
             var loopback = sockaddr_in()
@@ -54,10 +93,12 @@ struct ManagedAgentCommand: ParsableCommand {
             guard result == 0 else { throw systemError("bind 127.0.0.1:50051") }
         }
 
-        private static func sameFile(_ first: String, _ second: String) throws -> Bool {
+        static func sameFile(_ first: String, _ second: String) throws -> Bool {
             func identity(_ path: String) throws -> stat {
                 var value = stat()
-                guard fstatat(AT_FDCWD, path, &value, 0) == 0 else { throw systemError("stat " + path) }
+                guard fstatat(AT_FDCWD, path, &value, 0) == 0 else {
+                    throw systemError("stat " + path)
+                }
                 return value
             }
             let a = try identity(first)
