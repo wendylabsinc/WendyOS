@@ -370,7 +370,7 @@ struct `legacy integration tests` {
         let root = try Self.validatedRepositoryRoot(Self.repositoryRootPathOnCLIMachine)
         let fixture = LegacyResourceFixture(
             name: name,
-            script: Self.path(root, "swift", "Scripts", "E2EResourceFixture.py")
+            root: root, script: Self.path(root, "swift", "Scripts", "E2EResourceFixture.py")
         )
         let scenario = CLIAndAgentScenario(
             before: { cli, agent in try await fixture.prepare(cli, agent: agent) },

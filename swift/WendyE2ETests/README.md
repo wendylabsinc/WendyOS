@@ -979,12 +979,14 @@ accounts. Wendy selects the account. The Cloud read-only, LAN read-only, HTTP
 app and Dev enrollment fixtures require a dedicated limited profile instead.
 Both modes require the selected target's saved principal.
 
-For SSH, stage matching target builds of `swift-e2e-testing` and
-`wendy-e2e-process` beside `wendy` in the CLI machine's `--cli-bin-dir`,
-with compatible runtime libraries. The Swift compiler stays on the builder.
-The CLI host still builds Wendy with Go and keeps the profile locally. Hosts
-without the native pair use Python with the same profile mode. A selected
-backend's failure ends the preflight.
+For SSH, the runner first looks for `swift-e2e-testing` and
+`wendy-e2e-process` beside `wendy` in the CLI machine's `--cli-bin-dir`.
+If the pair is absent and the machines have the same OS and architecture,
+it sends the two executables to a private temporary directory and checks
+that both start. The CLI host still builds Wendy with Go and keeps the profile
+locally. It needs no Swift compiler. Hosts without a compatible pair use
+Python with the same profile mode.
+A selected backend's failure ends the preflight.
 
 ## Artifacts
 
