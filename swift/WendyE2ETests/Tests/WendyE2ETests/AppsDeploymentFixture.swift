@@ -366,19 +366,31 @@ struct AppsDeploymentFixture: Sendable {
         try await writeProject(cli, version: version)
         let operation =
             "wendy app publish --tag \(version) --oci-layout \(Self.quote(layout)) --platform linux/arm64 \(cloudFlag)"
-        let observer = URL(fileURLWithPath: Self.observerPath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent(
-                ".github/ci-tests/apps-deployments-small/observe-publish.py"
-            ).path
-        let result = try await succeed(
-            cli,
-            observeUpload
-                ? "python3 \(Self.quote(observer)) --timeline publish-network.json -- \(operation)"
-                : operation,
-            timeoutSeconds: observeUpload ? 300 : 180
-        )
+        let text: String
+        if observeUpload {
+            #if os(macOS)
+                let observed = try await AppsPublishNetworkFixture.observe(
+                    cli,
+                    executable: "wendy",
+                    arguments: [
+                        "app", "publish", "--tag", version, "--oci-layout", layout, "--platform",
+                        "linux/arm64", "--cloud-grpc", cloud,
+                    ],
+                    timeoutSeconds: 300
+                )
+                let readableStderr = WendyE2EShellResult.readableErrorText(observed.stderr)
+                try #require(observed.exit.isSuccess, "Command failed: \(readableStderr)")
+                text = observed.stdout + "\n" + readableStderr
+            #else
+                throw Prerequisite(
+                    description: "Upload observation requires the macOS nettop fixture"
+                )
+            #endif
+        } else {
+            let result = try await succeed(cli, operation)
+            text = result.stdout + "\n" + result.readableStderr
+        }
         // publish currently emits a human receipt rather than structured JSON.
-        let text = result.stdout + "\n" + result.readableStderr
         let expression = try NSRegularExpression(
             pattern: "Published release ([0-9a-f-]+) of "
                 + NSRegularExpression.escapedPattern(for: app) + ": "

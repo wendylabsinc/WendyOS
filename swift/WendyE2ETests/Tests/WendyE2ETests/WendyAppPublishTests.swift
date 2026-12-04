@@ -289,8 +289,10 @@ struct `'wendy app publish'` {
                 let observerErrors: [String]
                 let transfers: [Transfer]
             }
-            let recorded = try await app.succeed(cli, "cat publish-network.json")
-            let timeline = try JSONDecoder().decode(Timeline.self, from: Data(recorded.stdout.utf8))
+            let recorded = try AppsFixtureFiles.withRoot(cli) {
+                try $0.read("publish-network.json", limit: 8 * 1_048_576)
+            }
+            let timeline = try JSONDecoder().decode(Timeline.self, from: recorded)
             try #require(timeline.cliExit == 0)
             try #require(timeline.observerErrors.isEmpty)
             try #require(

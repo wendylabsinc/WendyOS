@@ -67,8 +67,9 @@ No Cloud, Docker or device is contacted. `AppsLargeLayoutFixtureTests` uses
 `WENDY_E2E_APPS_OCI_LAYOUT` pointing to the verified small A layout for its
 independent offline controls.
 
-The normal Swift declaration uses `observe-publish.py` to run the real CLI and
-record **only its PID's** nettop TCP counters. The observer changes no transport,
+The normal Swift declaration uses `AppsPublishNetworkFixture.swift` to run the
+real CLI and record **only its PID's** nettop TCP counters in naturally flushed
+sample batches. The observer changes no transport,
 speed, authentication or product response. Nettop's original sample timestamps
 establish duration; buffered line-arrival times do not. The spec requires bulk
 progress beyond 30 seconds, a successful receipt and matching fetched manifest,
