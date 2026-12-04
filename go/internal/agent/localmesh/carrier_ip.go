@@ -50,6 +50,8 @@ type CarrierIPStats struct {
 	// PartialDrops is the subset of final IP refusals after an admitted piece.
 	QueueDrops, SizeDrops, WholeFallbacks, PartialDrops uint64
 	QueueWaits, QueueWaitAccepted                       uint64
+	// BabelQueueDrops includes refusals at either the actor backlog or QUIC.
+	BabelQueueDrops, BabelBacklogDrops, BabelQueueWaits, BabelQueueWaitAccepted uint64
 }
 
 type carrierIPSender struct {
@@ -179,6 +181,9 @@ func (s *carrierIPSender) admitNANIP(ctx context.Context, selected func() bool, 
 }
 
 func (s *carrierIPSender) refusal(err error, partial bool) error {
+	if err == nil {
+		return nil
+	}
 	if errors.Is(err, quic.ErrDatagramQueueFull) {
 		s.add(func(c *CarrierIPStats) {
 			c.QueueDrops++
@@ -203,8 +208,25 @@ func (s *carrierIPSender) refusal(err error, partial bool) error {
 
 func (s *carrierIPSender) sendDatagram(data []byte) error {
 	err := s.sender.TrySendDatagram(data)
-	if err != nil {
-		return s.refusal(err, false)
+	if len(data) > 0 && data[0] == PacketBabel && errors.Is(err, quic.ErrDatagramQueueFull) {
+		s.add(func(c *CarrierIPStats) { c.BabelQueueDrops++ })
 	}
-	return nil
+	return s.refusal(err, false)
+}
+
+// admitBabel runs on the per-link routing writer. A blocking QUIC sender has
+// first claim on a free slot ahead of bulk TrySendDatagram calls. Closing the
+// link releases a blocked writer.
+func (s *carrierIPSender) admitBabel(frame []byte, wait func([]byte) error) error {
+	err := s.sender.TrySendDatagram(frame)
+	if errors.Is(err, quic.ErrDatagramQueueFull) {
+		s.add(func(c *CarrierIPStats) { c.BabelQueueWaits++ })
+		err = wait(frame)
+		if err == nil {
+			s.add(func(c *CarrierIPStats) { c.BabelQueueWaitAccepted++ })
+		} else if errors.Is(err, quic.ErrDatagramQueueFull) {
+			s.add(func(c *CarrierIPStats) { c.BabelQueueDrops++ })
+		}
+	}
+	return s.refusal(err, false)
 }

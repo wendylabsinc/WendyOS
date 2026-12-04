@@ -1,6 +1,7 @@
 package localmesh
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -71,10 +72,39 @@ type quicNodeLink struct {
 	stream    *quic.Stream
 	sendIP    *carrierIPSender
 	receiveIP int
+	babelOut  chan []byte
 }
 
-func (l *quicNodeLink) Close() error                          { return l.conn.CloseWithError(0, "wendy net link ended") }
-func (l *quicNodeLink) SendDatagram(data []byte) error        { return l.sendIP.sendDatagram(data) }
+func (l *quicNodeLink) Close() error { return l.conn.CloseWithError(0, "wendy net link ended") }
+func (l *quicNodeLink) SendDatagram(data []byte) error {
+	if l.babelOut == nil || len(data) == 0 || data[0] != PacketBabel {
+		return l.sendIP.sendDatagram(data)
+	}
+	// The routing actor must stay free to process inbound Hellos and route changes.
+	select {
+	case l.babelOut <- bytes.Clone(data):
+	default:
+		l.sendIP.add(func(c *CarrierIPStats) {
+			c.BabelBacklogDrops++
+			c.BabelQueueDrops++
+			c.QueueDrops++
+		})
+	}
+	return nil
+}
+
+func (l *quicNodeLink) writeBabel(ctx context.Context) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case frame := <-l.babelOut:
+			if err := l.sendIP.admitBabel(frame, l.conn.SendDatagram); err != nil {
+				return err
+			}
+		}
+	}
+}
 func (l *quicNodeLink) SendIP(id uint32, packet []byte) error { return l.sendIP.sendIP(id, packet) }
 func (l *quicNodeLink) ipReceiveLimit() int                   { return l.receiveIP }
 func (l *quicNodeLink) ReceiveDatagram(ctx context.Context) ([]byte, error) {
@@ -1042,7 +1072,12 @@ func (n *Node) AttachWithCost(ctx context.Context, peer meshid.Device, conn *qui
 	if err != nil {
 		return err
 	}
-	return n.attachLink(WithCarrier(ctx, carrierName(ctx, "quic")), peer, cost, &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit}, batches)
+	transport := carrierName(ctx, "quic")
+	link := &quicNodeLink{conn: conn, stream: stream, sendIP: &carrierIPSender{sender: conn, negotiated: maxIP}, receiveIP: WholeIPDatagramLimit}
+	if transport == "nan" {
+		link.babelOut = make(chan []byte, 16)
+	}
+	return n.attachLink(WithCarrier(ctx, transport), peer, cost, link, batches)
 }
 
 // AttachStream admits a mutually authenticated TLS 1.3 byte stream. The
@@ -1153,12 +1188,15 @@ func (n *Node) attachLink(ctx context.Context, peer meshid.Device, cost uint16, 
 		defer wg.Done()
 		n.closePeerOnDone(ctx, cancel, p)
 	}()
-	done := make(chan error, 4)
+	done := make(chan error, 5)
 	worker := func(f func() error) { wg.Add(1); go func() { defer wg.Done(); done <- f() }() }
 	worker(func() error { return n.writeControls(ctx, p) })
 	worker(func() error { return n.readControls(ctx, p) })
 	worker(func() error { return n.readTUN(ctx, p) })
 	worker(func() error { return n.readLink(ctx, p) })
+	if carrier, ok := link.(*quicNodeLink); ok && carrier.babelOut != nil {
+		worker(func() error { return carrier.writeBabel(ctx) })
+	}
 	err := <-done
 	// Keep the TUN alive while Babel withdraws its routes. Closing its last
 	// file descriptor first destroys the kernel link, making route deletion

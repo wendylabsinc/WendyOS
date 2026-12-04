@@ -427,3 +427,75 @@ func FuzzCarrierWholeAssemblyBounds(f *testing.F) {
 		}
 	})
 }
+
+func TestBabelBacklogPreservesOrderAndLeavesActorRunnable(t *testing.T) {
+	wire := &admissionFixture{}
+	link := &quicNodeLink{sendIP: &carrierIPSender{sender: wire}, babelOut: make(chan []byte, 2)}
+	frame := []byte{PacketBabel, 0}
+	for i := byte(1); i <= 3; i++ {
+		frame[1] = i
+		if err := link.SendDatagram(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []byte{1, 2} {
+		if got := <-link.babelOut; got[1] != want {
+			t.Fatalf("queued frame changed or reordered: got %v, want %d", got, want)
+		}
+	}
+	stats := link.sendIP.snapshot()
+	if stats.QueueDrops != 1 || stats.BabelBacklogDrops != 1 || stats.BabelQueueDrops != 1 || len(wire.calls) != 0 {
+		t.Fatalf("unexpected admission or backlog counts: %+v, %d calls", stats, len(wire.calls))
+	}
+	if err := link.SendDatagram([]byte{PacketIP}); err != nil || len(wire.accepted) != 1 || len(link.babelOut) != 0 {
+		t.Fatalf("IP datagram used Babel backlog: %v, %v", err, wire.accepted)
+	}
+}
+
+func TestBabelAdmissionUnderBulkLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		first, waited                    error
+		wantWait, wantAccepted, wantSize uint64
+	}{
+		{name: "space available"},
+		{name: "full then space", first: quic.ErrDatagramQueueFull, wantWait: 1, wantAccepted: 1},
+		{name: "closed during wait", first: quic.ErrDatagramQueueFull, waited: context.Canceled, wantWait: 1},
+		{name: "path size changed", first: quic.ErrDatagramQueueFull, waited: &quic.DatagramTooLargeError{}, wantWait: 1, wantSize: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := &admissionFixture{outcomes: []error{tc.first}}
+			s := &carrierIPSender{sender: wire}
+			frame := []byte{PacketBabel, 42}
+			calls := uint64(0)
+			err := s.admitBabel(frame, func(got []byte) error {
+				calls++
+				if !bytes.Equal(got, frame) {
+					t.Fatalf("unexpected waiter frame %v", got)
+				}
+				return tc.waited
+			})
+			stats := s.snapshot()
+			if errors.Is(err, context.Canceled) != errors.Is(tc.waited, context.Canceled) ||
+				err != nil && !errors.Is(err, context.Canceled) || calls != tc.wantWait ||
+				stats.BabelQueueWaits != tc.wantWait || stats.BabelQueueWaitAccepted != tc.wantAccepted ||
+				stats.QueueDrops != 0 || stats.SizeDrops != tc.wantSize {
+				t.Fatalf("admission error %v, %d waits, stats %+v", err, calls, stats)
+			}
+		})
+	}
+}
+
+func TestBabelImmediateRefusalsAreCountedSeparately(t *testing.T) {
+	wire := &admissionFixture{outcomes: []error{quic.ErrDatagramQueueFull, quic.ErrDatagramQueueFull}}
+	link := &quicNodeLink{sendIP: &carrierIPSender{sender: wire}}
+	for _, kind := range []byte{PacketBabel, PacketIP} {
+		if err := link.SendDatagram([]byte{kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats := link.sendIP.snapshot()
+	if stats.QueueDrops != 2 || stats.BabelQueueDrops != 1 || stats.BabelBacklogDrops != 0 || stats.BabelQueueWaits != 0 {
+		t.Fatalf("unexpected stock refusal counts: %+v", stats)
+	}
+}
