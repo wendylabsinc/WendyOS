@@ -48,32 +48,62 @@ actor StagefileBuildFixture {
         try await cli.sh("mkdir \(app)")
         initialTags = before
 
-        let setup = try await FirstAppFixture.python(
-            cli,
-            """
-            import json, os, pathlib, shutil, sys
-            example = pathlib.Path(sys.argv[1])
-            os.chdir(sys.argv[2])
-            manifest = json.loads((example / 'wendy.json').read_bytes())
-            assert set(manifest['services']) == {'api', 'worker'}
-            assert manifest['services']['worker']['dependsOn'] == ['api']
-            manifest['appId'] = sys.argv[2]
-            manifest['services']['extra'] = {'context': './extra'}
-            for name in ('api', 'worker', 'extra'):
-                service = pathlib.Path(name)
-                service.mkdir()
-                original = example / ('api' if name == 'extra' else name)
-                for file in ('build.stagefile.yaml', 'build.stagefile.lock.yaml', 'main.py'):
-                    shutil.copy(original / file, service / file)
-            pathlib.Path('extra/main.py').write_text(sys.argv[3])
-            pathlib.Path('wendy.json').write_text(json.dumps(manifest))
-            """,
-            arguments: [example.path, app, extraSource]
-        )
-        try setup.requireSuccess()
+        let directory = try #require(cli.workingDirectory)
+        let project = URL(fileURLWithPath: directory).appendingPathComponent(app)
+        try Self.copyServices(from: example, to: project, extraSource: extraSource)
         try await cli.sh(
             "docker buildx create --name \(app) --driver docker-container --driver-opt network=host"
         )
+    }
+
+    static func copyServices(from example: URL, to project: URL, extraSource: String) throws {
+        let bytes = try Data(contentsOf: example.appendingPathComponent("wendy.json"))
+        guard var manifest = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+            var services = manifest["services"] as? [String: [String: Any]],
+            Set(services.keys) == ["api", "worker"],
+            services["worker"]?["dependsOn"] as? [String] == ["api"]
+        else {
+            throw AppTerminalError("Expected the IsolatedServices worker and its API dependency")
+        }
+        manifest["appId"] = project.lastPathComponent
+        services["extra"] = ["context": "./extra"]
+        manifest["services"] = services
+        for role in ["api", "worker", "extra"] {
+            let input = example.appendingPathComponent(role == "extra" ? "api" : role)
+            let context = project.appendingPathComponent(role)
+            try FileManager.default.createDirectory(at: context, withIntermediateDirectories: false)
+            for name in ["build.stagefile.yaml", "build.stagefile.lock.yaml", "main.py"] {
+                let source = input.appendingPathComponent(name)
+                let destination = context.appendingPathComponent(name)
+                try FileManager.default.copyItem(at: source, to: destination)
+                // The non-root app must receive the checked-out file permissions even under the guest’s private umask.
+                let mode = try FileManager.default.attributesOfItem(atPath: source.path)[
+                    .posixPermissions
+                ]
+                guard let mode else {
+                    throw AppTerminalError("Missing permission bits for " + name)
+                }
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: mode],
+                    ofItemAtPath: destination.path
+                )
+            }
+        }
+        let extra = project.appendingPathComponent("extra/main.py")
+        let handle = try FileHandle(forWritingTo: extra)
+        do {
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data(extraSource.utf8))
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        try JSONSerialization.data(
+            withJSONObject: manifest,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        .write(to: project.appendingPathComponent("wendy.json"), options: .withoutOverwriting)
     }
 
     func buildAndInspect(_ cli: WendyE2ESession) async throws {
