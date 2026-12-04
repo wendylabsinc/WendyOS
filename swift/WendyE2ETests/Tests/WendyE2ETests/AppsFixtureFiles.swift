@@ -5,6 +5,7 @@ import WendyE2ETesting
     import Darwin
 #elseif canImport(Glibc)
     import Glibc
+    import CoreFoundation
 #endif
 
 /// Files owned by a local Apps session. Content operations never follow a
