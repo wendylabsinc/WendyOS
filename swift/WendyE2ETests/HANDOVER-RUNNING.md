@@ -31,6 +31,8 @@ swift run --package-path WendyE2ETests swift-e2e-testing report \
 
 The HTML report is `Build/handover-report/swift-e2e-tests.local0000/index.html`.
 
+[WendyOS #3241 — test(e2e): land independent app refusals and native outcome reporting](https://github.com/wendylabsinc/WendyOS/pull/3241) is an independent main-based draft at `03c4ab4983f4b86695d0e574eedadc5f3bfd2595`, extracted from the still-open Apps and coverage/reporting drafts. Its [native outcome join](https://github.com/wendylabsinc/WendyOS/blob/03c4ab4983f4b86695d0e574eedadc5f3bfd2595/swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/RunTestResults.swift) retains results without recordings, joins filtered retries and preserves dotted target names and legacy recording identities; unidentified observations remain unknown. Published local validation: 11 real CLI Apps refusal specs, 66 CLI tests including 12 focused reporting tests, and rerendering of 1,017 archived Ubuntu outcomes. No credentials, managed Agent, device or Cloud journey was needed for the refusal selection. Hosted CI remains pending; this extraction adds neither file-retirement credit nor a coverage measurement.
+
 For other selections, start with the source and fixture contract at the exact PR head. Do not select the whole suite on a shared Mac. `make e2e-test` is the general local wrapper, but many tests expect an Agent; a filtered smoke pass does not qualify that full command. Use an isolated disposable Linux host for managed Agent or coverage selections. Coverage is opt-in (`--coverage`), sequential, scoped by scenario intervals, and incompatible with `--parallel`; failed or incomplete counter exports are not passing evidence.
 
 | Work | Published source / fixture contract | What remains to supply |
