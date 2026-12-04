@@ -10,13 +10,31 @@ import (
 	"time"
 )
 
-func TestLegacyUSBMeshOpenLeavesSerialUnclaimed(t *testing.T) {
-	client := NewWendyLiteClient()
-	l := newSerialLinkConn(&recordingConn{})
-	client.link = l
-	client.peerProtocolVersion = protocolVersion{Major: 2, Minor: 0}
-	if _, err := client.OpenUSBMesh(context.Background()); err == nil || l.mesh.Load() != nil {
-		t.Fatal("legacy management connection claimed")
+func TestUSBMeshOpenRequiresAdvertisedSupport(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		minor     uint32
+		supported bool
+	}{
+		{"legacy", 0, false},
+		{"inconsistent legacy claim", 0, true},
+		{"disabled", 1, false},
+		{"later minor without capability", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewWendyLiteClient()
+			wire := &recordingConn{}
+			l := newSerialLinkConn(wire)
+			client.link = l
+			client.peerProtocolVersion = protocolVersion{Major: 2, Minor: tc.minor}
+			client.peerUSBMeshSupported = tc.supported
+			if _, err := client.OpenUSBMesh(context.Background()); err == nil || l.mesh.Load() != nil {
+				t.Fatal("unsupported management connection claimed")
+			}
+			if len(wire.snapshot()) != 0 {
+				t.Fatal("wrote a category 1 frame without negotiated support")
+			}
+		})
 	}
 }
 
@@ -83,6 +101,7 @@ func TestUSBMeshExplicitRefusalAllowsRetry(t *testing.T) {
 	link := newSerialLinkConn(host)
 	client.link = link
 	client.peerProtocolVersion = protocolVersion{Major: 2, Minor: 1}
+	client.peerUSBMeshSupported = true
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	for _, refusal := range []byte{usbBusy, usbUnsupported} {

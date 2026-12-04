@@ -127,8 +127,9 @@ See [wendy os install](../clients/wendy-cli/commands/os/install.md)
 ### Flow control on native USB
 
 For management, wait for the board’s response before sending another request.
-USB mesh firmware advertises WendyCom 2.1 during the serial handshake. Its
-category 1 stream grants credit in each direction for chunks up to 1 KiB.
+WendyCom 2.1 devices set `usb_mesh_supported` in the handshake reply when
+the serial connection supports USB mesh. Open category 1 only when this flag
+is true. Its stream grants credit in each direction for chunks up to 1 KiB.
 The same serial owner can continue issuing category 0 management requests.
 Wendy Net authenticates the relay with mutual TLS over the stream. See
 [Connect to a native Lite USB relay](/docs/advanced/development/local-mesh-radio#native-lite-usb).
@@ -212,7 +213,7 @@ The device answers channel management with a `WendyComChannelState` message, sen
 
 ## WendyCom Handshake
 
-A handshake message is sent automatically when a connection is established. The host sends the protocol version it supports (e.g. `major=1, minor=0`) along with a fresh `handshake_id`; the device replies with the same kind of message, echoing the `handshake_id` and carrying its own protocol version. The major version must match on both sides — the device closes the connection if the host's major version is unsupported. Commands sent before the handshake completes are rejected.
+The host sends its protocol version and a fresh `handshake_id`. The device echoes the ID and reports its own version. Both use major version 2 and negotiate before exchanging commands. A major mismatch closes the connection. The minor version identifies the protocol features each peer understands. Optional capabilities identify which features this connection offers.
 
 ## WendyCom Commands
 

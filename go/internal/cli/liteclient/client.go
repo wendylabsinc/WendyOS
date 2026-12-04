@@ -37,7 +37,7 @@ import (
 // The major number must match the device's; minor is informational.
 const (
 	versionMajor = 2
-	versionMinor = 0
+	versionMinor = 1
 )
 
 type protocolVersion struct {
@@ -122,14 +122,15 @@ type sensorDataListener struct {
 // WendyLiteClient drives one connection to one device: connect once, then
 // Close is terminal — create a new client to reconnect.
 type WendyLiteClient struct {
-	link                wcomLink
-	serialLock          *seriallock.Lock
-	foregroundLease     *serialsession.Lease
-	foreground          atomic.Pointer[foreground]
-	requestIdGen        atomic.Uint32
-	eventIdGen          atomic.Uint32
-	peerProtocolVersion protocolVersion
-	peerCert            *x509.Certificate // set by a verified connect; see PeerCertificate
+	link                 wcomLink
+	serialLock           *seriallock.Lock
+	foregroundLease      *serialsession.Lease
+	foreground           atomic.Pointer[foreground]
+	requestIdGen         atomic.Uint32
+	eventIdGen           atomic.Uint32
+	peerProtocolVersion  protocolVersion
+	peerUSBMeshSupported bool
+	peerCert             *x509.Certificate // set by a verified connect; see PeerCertificate
 
 	closeOnce sync.Once
 	closeErr  error
@@ -1202,17 +1203,13 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 		return fmt.Errorf("handshake id: %w", err)
 	}
 	id := binary.BigEndian.Uint32(b[:])
-	minor := uint32(versionMinor)
-	if link, ok := c.link.(*directLink); ok && link.isSerial {
-		minor = 1 // Category 1 mesh streams are local to the serial transport.
-	}
 	reply, err := c.roundTrip(&wendypb.WendyComMessage{
 		Msg: &wendypb.WendyComMessage_Handshake{
 			Handshake: &wendypb.WendyComHandshake{
 				HandshakeId: id,
 				Version: &wendypb.WendyComProtocolVersion{
 					Major: versionMajor,
-					Minor: minor,
+					Minor: versionMinor,
 				},
 			},
 		},
@@ -1234,6 +1231,7 @@ func (c *WendyLiteClient) handshakeWithin(budget time.Duration) error {
 	}
 	ver := hs.GetVersion()
 	c.peerProtocolVersion = protocolVersion{Major: ver.GetMajor(), Minor: ver.GetMinor()}
+	c.peerUSBMeshSupported = hs.GetUsbMeshSupported()
 	return nil
 }
 

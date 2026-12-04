@@ -33,8 +33,11 @@ type usbMailbox struct {
 // BUSY or UNSUPPORTED response leaves the management connection reusable.
 func (c *WendyLiteClient) OpenUSBMesh(ctx context.Context) (net.Conn, error) {
 	l, ok := c.link.(*directLink)
-	if !ok || !l.isSerial || c.peerProtocolVersion.Minor < 1 {
-		return nil, errors.New("Lite USB mesh requires a WendyCom 2.1 serial connection")
+	if !ok || !l.isSerial {
+		return nil, errors.New("Lite USB mesh requires a direct serial connection")
+	}
+	if c.peerProtocolVersion.Minor < 1 || !c.peerUSBMeshSupported {
+		return nil, errors.New("this WendyCom connection does not advertise USB mesh support")
 	}
 	m := &usbMailbox{reply: make(chan []byte, 1)}
 	if !l.mesh.CompareAndSwap(nil, m) {
