@@ -692,6 +692,30 @@ resolve_cli_auth_config_path() {
   fi
 }
 
+# Choose on the CLI machine, before changing HOME. A native validation failure
+# is final; only an unprovisioned or unsupported host takes the Python route.
+select_limited_auth_command() {
+  local tool="$SUITE_TOOL" available
+  if [[ -n "$CLI_ADDRESS" ]]; then tool="$CLI_BIN_DIR/swift-e2e-testing"; fi
+  available="$(run_cli_command "set -eu
+tool=$(shell_quote "$tool")
+os=\$(uname -s)
+case \"\$os\" in
+  Darwin|Linux) if [[ -x \"\$tool\" && -x \"\${tool%/*}/wendy-e2e-process\" ]]; then printf native; exit 0; fi ;;
+esac
+printf python")" || return 1
+  case "$available" in
+    native) printf '%s _limited-auth' "$(shell_quote "$tool")" ;;
+    python) printf 'python3 -I %s' "$(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py")" ;;
+    *) return 1 ;;
+  esac
+}
+
+admit_limited_cli_auth_fixture() {
+  LIMITED_AUTH_COMMAND="$(select_limited_auth_command)" || return 1
+  run_cli_command "$LIMITED_AUTH_COMMAND $(shell_quote "$CLI_AUTH_CONFIG_PATH")"
+}
+
 preflight_cli_auth_fixture() {
   if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" ]]; then
     echo "==> Checking device address hints against the saved target binding"
@@ -735,7 +759,7 @@ EOF
 
   local command copy_auth=cp
   if [[ "$LIMITED_AUTH" == true ]]; then
-    copy_auth="python3 -I $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py")"
+    copy_auth="$LIMITED_AUTH_COMMAND"
   fi
   IFS= read -r -d '' command <<EOF || true
 set -euo pipefail
@@ -747,7 +771,8 @@ if [[ "$LIMITED_AUTH" == true && -n "\${WENDY_AGENT_SOCKET:-}" ]]; then
   echo "ERROR: unset WENDY_AGENT_SOCKET for the device preflight." >&2
   exit 1
 fi
-preflight_home="\${TMPDIR:-/tmp}/wendy-e2e-auth-preflight.\$\$"
+umask 077
+preflight_home=\$(mktemp -d "\${TMPDIR:-/tmp}/wendy-e2e-auth-preflight.XXXXXXXX")
 trap 'rm -rf "\$preflight_home"' EXIT
 
 if [[ ! -f "\$auth_config_path" ]]; then
@@ -1314,9 +1339,7 @@ if [[ -z "$CLI_ADDRESS" ]]; then
     CLI_DEVICE_CACHE_FIXTURE="$(expand_local_path "$CLI_DEVICE_CACHE_FIXTURE")"
   fi
 fi
-if [[ "$LIMITED_AUTH" == true ]]; then
-  run_cli_command "python3 -I $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py") $(shell_quote "$CLI_AUTH_CONFIG_PATH")"
-else
+if [[ "$LIMITED_AUTH" != true ]]; then
   prepare_managed_agent_auth_fixture
 fi
 
@@ -1324,10 +1347,13 @@ fi
 # Coverage already uses this same tool; ordinary runs need the bootstrap too.
 echo "==> Building Swift E2E tools"
 swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
-if [[ -z "$CLI_ADDRESS" && -n "$CLI_DEVICE_CACHE_FIXTURE" ]]; then
+if [[ -z "$CLI_ADDRESS" && ( -n "$CLI_DEVICE_CACHE_FIXTURE" || "$LIMITED_AUTH" == true ) ]]; then
   swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
 fi
 SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
+if [[ "$LIMITED_AUTH" == true ]]; then
+  admit_limited_cli_auth_fixture
+fi
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()
   [[ "$MANAGED_AGENT" != "true" && "$GUEST_AGENTS" != true ]] || coverage_prepare_args+=(--managed-agent)
