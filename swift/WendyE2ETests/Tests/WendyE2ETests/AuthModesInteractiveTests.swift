@@ -35,56 +35,7 @@ struct AuthModesInteractiveTests {
                 address: "unused"
             )
             let before = try Data(contentsOf: URL(fileURLWithPath: owner.identity.path))
-            for (target, machine, navigation) in [
-                ("Linux Desktop", "Linux machine", [UInt8](arrayLiteral: 27, 91, 70)),
-                ("Headless Mac", "Mac", [UInt8](arrayLiteral: 9)),
-            ] {
-                for close in [false, true] {
-                    var arguments = [
-                        "install", "--device-name", "auth-modes-inert", "--no-wifi",
-                        "--pre-enroll=false",
-                    ]
-                    if close { arguments.append("--close") }
-                    let result = try await AuthModesTerminal.call(
-                        owner,
-                        arguments: arguments,
-                        prompt: "Select a device",
-                        answer: navigation,
-                        target: target
-                    )
-                    let contract: Bool
-                    if close {
-                        contract =
-                            result.exit.code != 0
-                            && result.text.contains(
-                                "--close is not supported for " + machine + " installs"
-                            )
-                            && result.text.contains(
-                                "install without --close, then run 'wendy device access close'"
-                            )
-                    } else {
-                        let command = "curl -fsSL https://install.wendy.dev/agent.sh | bash"
-                        let platform =
-                            machine == "Linux machine"
-                            ? result.text.contains(command + " -s -- --network-access network")
-                            : result.text.contains(command)
-                                && !result.text.contains("--network-access network")
-                                && result.text.contains(
-                                    "When Wendy Agent first opens, choose Allow Other Devices"
-                                )
-                                && result.text.contains("Allow Access from Other Devices")
-                        contract =
-                            result.exit.isSuccess && platform
-                            && result.text.contains("Install wendy-agent on your " + machine + ":")
-                    }
-                    #expect(
-                        contract,
-                        "Selected desktop must retain its platform-specific public contract"
-                    )
-                    try AuthModesDirectCLI.requireUnchanged(before, at: owner.identity.path)
-                    #expect(try AuthModesDirectCLI.mode(owner.identity) == 0o600)
-                }
-            }
+            try await Self.desktopRoutes(owner, identity: before)
         }
     }
 
@@ -113,6 +64,9 @@ struct AuthModesInteractiveTests {
                         address: agent.address
                     )
                     let before = try Data(contentsOf: URL(fileURLWithPath: owner.identity.path))
+                    // The historical --interactive journey uses this same
+                    // legitimate identity for both desktop choices and close.
+                    try await Self.desktopRoutes(owner, identity: before)
                     try await agent.start()
                     try await owner.access(shape: "open")
                     do {
@@ -149,9 +103,29 @@ struct AuthModesInteractiveTests {
                     let consentSucceeded =
                         result.exit.isSuccess && result.text.contains("Closed. This computer's key")
                         && result.text.contains(owner.identity.fingerprint)
-                    #expect(consentSucceeded)
+                    try #require(consentSucceeded)
                     try await agent.restartAfterMutation()
                     try await owner.access(shape: "closed", role: "owner", display: true)
+                    let closingOwner = try await owner.keys()
+                    try #require(closingOwner.count == 1)
+                    try #require(closingOwner[0].fingerprint == owner.identity.fingerprint)
+                    try #require(closingOwner[0].role == "owner")
+                    try #require(closingOwner[0].thisComputer == true)
+                    let continuity: [String: Any] = [
+                        "scope":
+                            "four desktop picker routes then terminal consent on one owned identity",
+                        "ownerFingerprint": owner.identity.fingerprint,
+                        "desktopIdentityBytesUnchanged": true,
+                        "terminalCloseAnnouncedSameFingerprint": true,
+                        "closedOwnerConfirmed": true,
+                        "successfulReopen": false,
+                    ]
+                    try JSONSerialization.data(withJSONObject: continuity, options: [.sortedKeys])
+                        .write(
+                            to: artifacts.appendingPathComponent(
+                                "auth-modes-interactive-continuity.json"
+                            )
+                        )
                     // Preserve the Go terminal-decline case's three valid
                     // starting states and original eight-second hard watchdog.
                     // A Closed -> Open request is explicitly declined, never run.
@@ -196,5 +170,59 @@ struct AuthModesInteractiveTests {
                 }
             }
         #endif
+    }
+
+    private static func desktopRoutes(_ owner: AuthModesComputer, identity: Data) async throws {
+        for (target, machine, navigation) in [
+            ("Linux Desktop", "Linux machine", [UInt8](arrayLiteral: 27, 91, 70)),
+            ("Headless Mac", "Mac", [UInt8](arrayLiteral: 9)),
+        ] {
+            for close in [false, true] {
+                var arguments = [
+                    "install", "--device-name", "auth-modes-inert", "--no-wifi",
+                    "--pre-enroll=false",
+                ]
+                if close { arguments.append("--close") }
+                let result = try await AuthModesTerminal.call(
+                    owner,
+                    arguments: arguments,
+                    prompt: "Select a device",
+                    answer: navigation,
+                    target: target
+                )
+                try #require(result.text.contains(target))
+                let contract: Bool
+                if close {
+                    contract =
+                        result.exit.code != 0
+                        && result.text.contains(
+                            "--close is not supported for " + machine + " installs"
+                        )
+                        && result.text.contains(
+                            "install without --close, then run 'wendy device access close'"
+                        )
+                } else {
+                    let command = "curl -fsSL https://install.wendy.dev/agent.sh | bash"
+                    let platform =
+                        machine == "Linux machine"
+                        ? result.text.contains(command + " -s -- --network-access network")
+                        : result.text.contains(command)
+                            && !result.text.contains("--network-access network")
+                            && result.text.contains(
+                                "When Wendy Agent first opens, choose Allow Other Devices"
+                            )
+                            && result.text.contains("Allow Access from Other Devices")
+                    contract =
+                        result.exit.isSuccess && platform
+                        && result.text.contains("Install wendy-agent on your " + machine + ":")
+                }
+                try #require(
+                    contract,
+                    "Selected desktop must retain its platform-specific public contract"
+                )
+                try AuthModesDirectCLI.requireUnchanged(identity, at: owner.identity.path)
+                try #require(AuthModesDirectCLI.mode(owner.identity) == 0o600)
+            }
+        }
     }
 }

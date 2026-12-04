@@ -8,7 +8,6 @@ private let authModesAgentJourneySupported: Bool = {
             && (ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_DISPOSABLE_AGENT"]
                 == "true"
                 || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_SEED"] == "true"
-                || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_INTERACTIVE"] == "true"
                 || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_SUDO_FIXTURE"] != nil
                 || ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_NAMESPACE_FIXTURE"]
                     != nil)
@@ -37,23 +36,6 @@ struct `'Auth Modes production Agent journey'` {
             arguments: ["--sudo-fixture"],
             fixtureEnvironment: "WENDY_E2E_AUTH_MODES_SUDO_FIXTURE",
             expected: "A01 true sudo refused creation and preserved",
-            filePath: #filePath,
-            function: #function,
-            line: #line
-        )
-    }
-
-    @Test(
-        .enabled(
-            if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_INTERACTIVE"] == "true"
-        )
-    )
-    func `A04 A28 desktop picker previews and explicit owner consent remain non flashing`()
-        async throws
-    {
-        try await runJourney(
-            arguments: ["--interactive"],
-            expected: "Interactive desktop previews/refusals and explicit owner consent verified",
             filePath: #filePath,
             function: #function,
             line: #line

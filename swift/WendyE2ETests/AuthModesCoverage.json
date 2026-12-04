@@ -108,10 +108,6 @@
           "name": "restores Open after trusted roles and actual keyless restarts"
         },
         {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "A04 A28 desktop picker previews and explicit owner consent remain non flashing"
-        },
-        {
           "file": "Tests/WendyE2ETests/AuthModesInteractiveTests.swift",
           "name": "A04 native terminal consent closes only the owned Agent"
         },
@@ -128,7 +124,8 @@
         "production Agent remains Open after nonterminal close without --yes",
         "legacy Python explicit Yes/Open ending remains a historical contract gap, not claimed as a native or wipe-compliant port",
         "native real PTY No from Open/close, Closed/open and trusted-viewer removal: observed prompt, original eight-second hard watchdog, successful abort, exact ownership bytes/inventory/private identity preserved, same owned Agent, independent owner and viewer roles; the normal explicit Yes only closes; cleanup disposes Closed state without reopening",
-        "native production Agent: owner without --yes receives the exact ordinary consent refusal for access open and viewer-key removal, with normal nonzero exit/empty stdout, complete stored/public inventory preserved and continuing Closed owner; no successful reopen is asserted"
+        "native production Agent: owner without --yes receives the exact ordinary consent refusal for access open and viewer-key removal, with normal nonzero exit/empty stdout, complete stored/public inventory preserved and continuing Closed owner; no successful reopen is asserted",
+        "the same legitimate private identity traverses both desktop picker previews and their actionable close refusals, then explicit terminal Yes closes only the owned Agent; announced fingerprint and sole-owner public inventory match, private bytes/mode unchanged; no successful reopen"
       ]
     },
     {
@@ -815,10 +812,6 @@
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
-          "name": "A04 A28 desktop picker previews and explicit owner consent remain non flashing"
-        },
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAgentJourneyTests.swift",
           "name": "A01 true sudo preserves the invoking users identity and refuses root creation"
         },
         {
@@ -839,7 +832,8 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "opt-in PTY picker selects Linux Desktop and Headless Mac: selected-machine heading, Linux network-access one-liner, Mac first-launch consent, and both actionable --close refusals"
+        "opt-in PTY picker selects Linux Desktop and Headless Mac: selected-machine heading, Linux network-access one-liner, Mac first-launch consent, and both actionable --close refusals",
+        "both desktop routes retain the same 0600 identity into subsequent terminal owner consent, with platform-specific printed instructions and selected-machine headings; printed commands never executed"
       ],
       "implementedIsolatedIdentityAssertions": [
         "actual sudo installer --close refuses without creating a missing invoking-user identity; after ordinary creation, the same fingerprint is announced before deterministic unsupported-storage refusal without manifest fetch or disk selection"

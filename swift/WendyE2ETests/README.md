@@ -1099,7 +1099,9 @@ No real account, live Cloud issuance, Cloud authorization substitute or live une
 are explicit skips without their fixture; opted-in missing prerequisites fail.
 
 `WENDY_E2E_AUTH_MODES_INTERACTIVE=true` adds bounded PTY desktop selection and
-owner Yes consent. Navigation waits for the selected desktop row before Enter.
+owner Yes consent on the disposable Agent. The same 0600 identity traverses both
+desktop choices and establishes the confirmed Closed owner; cleanup disposes its
+private state. Navigation waits for the selected desktop row before Enter.
 Linux instructions must include `--network-access network`; Mac instructions
 must describe first-launch network consent. Both selected-machine headings and
 both actionable `--close` refusals are checked without running the printed command.

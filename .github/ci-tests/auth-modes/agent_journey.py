@@ -824,55 +824,6 @@ def terminal_call(computer, args, prompt, answer, device=True, target=None):
         os.close(fd)
 
 
-def interactive_journey(root, agent, cli_binary):
-    owner = Computer(root, "interactive-owner", cli_binary, agent.address)
-    key = owner.directory / "local-operator-key.pem"
-    before = key.read_bytes()
-    for label, machine, selection in (("Linux Desktop", "Linux machine", b"\x1b[F"),
-                                      ("Headless Mac", "Mac", b"\t")):
-        for close in (False, True):
-            args = ["install", "--device-name", "auth-modes-inert", "--no-wifi", "--pre-enroll=false"]
-            if close:
-                args.append("--close")
-            status, text = terminal_call(owner, args, "Select a device", selection, device=False, target=label)
-            require(label in text, "terminal picker did not show the intended desktop")
-            if close:
-                require(status != 0 and ("--close is not supported for " + machine + " installs") in text
-                        and "install without --close, then run 'wendy device access close'" in text,
-                        "interactive desktop close did not provide its actionable refusal")
-            else:
-                require(status == 0 and ("Install wendy-agent on your " + machine + ":") in text,
-                        "desktop instructions do not name the selected machine")
-                command = "curl -fsSL https://install.wendy.dev/agent.sh | bash"
-                if machine == "Linux machine":
-                    require(command + " -s -- --network-access network" in text,
-                            "Linux instructions omitted explicit network access")
-                else:
-                    require(command in text and "--network-access network" not in text
-                            and "When Wendy Agent first opens, choose Allow Other Devices" in text
-                            and "Allow Access from Other Devices" in text,
-                            "Mac instructions omitted first-launch network consent")
-            require(key.read_bytes() == before and key.stat().st_mode & 0o777 == 0o600,
-                    "desktop choice changed the original local identity")
-    try:
-        agent.start()
-        access(owner, "open")
-        status, text = terminal_call(owner, ["device", "access", "close"], r"\[y/N\]|\(y/n\)", b"y\r")
-        require(status == 0 and "Closed. This computer's key" in text and owner.fingerprint in text,
-                "explicit terminal Yes did not close with the original owner")
-        agent.restart()
-        access(owner, "closed", "owner", display=True)
-        status, text = terminal_call(owner, ["device", "access", "open"], r"\[y/N\]|\(y/n\)", b"y\r")
-        require(status == 0 and "Open. Every key was dropped" in text, "explicit terminal Yes did not reopen")
-        agent.restart()
-        access(owner, "open", display=True)
-        require(not (agent.config / "trusted-keys.json").exists() and key.read_bytes() == before,
-                "interactive restoration retained keys or changed the computer identity")
-        print("Interactive desktop previews/refusals and explicit owner consent verified without an image write", flush=True)
-    finally:
-        agent.reap()
-
-
 def sudo_identity_journey(cli_binary, receipt_root, fixture_path):
     fixture = json.loads(fixture_path.read_text())
     require(fixture.get("disposable") is True and os.getuid() != 0,
@@ -1070,7 +1021,6 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--recover-store", action="store_true")
-    parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--namespace-fixture", type=Path)
     parser.add_argument("--offline-enrolled", action="store_true")
     parser.add_argument("--sudo-fixture", type=Path)
@@ -1111,8 +1061,6 @@ if __name__ == "__main__":
                         offline_enrolled_journey(Path(directory), fixture, args.cli.resolve(), namespace)
                     elif args.namespace_fixture:
                         namespace_journey(Path(directory), fixture, args.cli.resolve(), namespace)
-                    elif args.interactive:
-                        interactive_journey(Path(directory), fixture, args.cli.resolve())
                     elif args.recover_store:
                         recover_store_journey(Path(directory), fixture, args.cli.resolve())
                     else:
