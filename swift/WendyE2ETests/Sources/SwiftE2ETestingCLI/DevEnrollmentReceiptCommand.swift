@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import WendyE2ETesting
 
 #if os(macOS) || os(Linux)
     import CoreFoundation
@@ -46,37 +47,17 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
                 let endpoint = input["endpoint"] as? String, endpoint == "api.dev.wendy.sh:443"
             else { throw invalid }
 
-            func deviceID(_ identity: String) throws -> String {
-                let prefix = "spiffe://wendy.sh/tenant/\(tenant)/device/"
-                guard identity.hasPrefix(prefix) else { throw invalid }
-                let device = String(identity.dropFirst(prefix.count))
-                guard validID(device) else { throw invalid }
-                return device
-            }
-
             if phase == .issued {
-                guard let name = input["name"] as? String, !name.isEmpty,
-                    let text = input["response"] as? String
+                guard let name = input["name"] as? String, let text = input["response"] as? String
                 else { throw invalid }
-                let matches = text.matches(
-                    of:
-                        #/Device enrolled \(name: ([^,\n]+), identity: ([^,\n]+), asset: ([^)\n]+)\)\./#
-                )
-                guard matches.count == 1, let match = matches.first, match.1 == name else {
-                    throw invalid
-                }
-                let identity = String(match.2)
-                let asset = String(match.3)
-                guard validID(asset) else { throw invalid }
-                return [
-                    "principal": identity, "deviceId": try deviceID(identity), "assetId": asset,
-                ]
+                let issued = try DevEnrollmentAsset(issued: text, name: name, tenant: tenant, endpoint: endpoint)
+                return ["principal": issued.principal, "deviceId": issued.deviceID, "assetId": issued.assetID]
             }
 
             guard let identity = input["principal"] as? String,
-                let asset = input["assetId"] as? String, validID(asset)
+                let asset = input["assetId"] as? String, DevEnrollmentAsset.validID(asset)
             else { throw invalid }
-            let device = try deviceID(identity)
+            let device = try DevEnrollmentAsset.deviceID(principal: identity, tenant: tenant)
             if phase == .prepareRetirement {
                 struct Intent: Decodable {
                     let retirementAttempts, retirementInvocations: Int
@@ -105,13 +86,10 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
                     input["deviceId"] as? String == device,
                     let rows = input["response"] as? [[String: Any]]
                 else { throw invalid }
-                let matches = rows.filter { ($0["name"] as? String) == name }
-                guard matches.count == 1, let row = matches.first, row["id"] as? String == asset,
-                    row["pkiDeviceName"] as? String == device,
-                    let selector = row["selector"] as? String,
-                    selector == "cloud://\(endpoint)/tenant/\(tenant)/asset/\(asset)"
-                else { throw invalid }
-                return ["name": name, "id": asset, "pkiDeviceName": device, "selector": selector]
+                let issued = try DevEnrollmentAsset(
+                    name: name, assetID: asset, principal: identity, tenant: tenant, endpoint: endpoint
+                )
+                return try issued.selected(in: rows)
             }
 
             guard let row = input["response"] as? [String: Any],
@@ -235,9 +213,5 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
             ]
         }
 
-        private static func validID(_ value: String) -> Bool {
-            UUID(uuidString: value)?.uuidString.lowercased() == value
-                && value != "00000000-0000-0000-0000-000000000000"
-        }
     #endif
 }
