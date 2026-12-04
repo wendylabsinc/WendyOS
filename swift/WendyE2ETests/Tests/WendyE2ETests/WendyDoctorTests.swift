@@ -22,8 +22,7 @@ struct `'wendy doctor'` {
                 let inventory = try await app.inventory(cli)
                 try app.requireState(inventory, "RUNNING", expectedVersion: nil)
 
-                let script = HTTPAppFixture.supportDirectory.appendingPathComponent("doctor.py").path
-                try await cli.sh("python3 -IB \(HTTPAppFixture.quote(script)) \(app.app)")
+                try await DoctorFixture.exercise(cli, app: app.app)
 
                 let after = try await app.response(cli, retryStartup: false)
                 #expect(UUID(uuidString: after.instance) == instance)

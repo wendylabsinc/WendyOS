@@ -1,4 +1,4 @@
-"""Prepare the two legacy resource programs and reclaim their private build resources."""
+"""Prepare and run legacy resource programs on the physical-target path."""
 import argparse
 import ipaddress
 import json
@@ -8,7 +8,6 @@ import re
 import shutil
 import signal
 import socket
-import struct
 import subprocess
 
 FIXTURES = Path(__file__).resolve().parents[2] / ".github/ci-tests"
@@ -45,66 +44,6 @@ def physical_addresses(device):
     return sorted(addresses)
 
 
-def private_runtime(env):
-    # The Swift before hook has verified the managed Agent and containerd.
-    # Buildx has its own socket and can otherwise target a different machine.
-    for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "BUILDX_CONFIG",
-                "BUILDKIT_HOST", "BUILDX_BUILDER", "WENDY_AGENT_SOCKET"):
-        require(not os.environ.get(key), f"unset {key} in the managed fixture")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.connect("/run/docker.sock")
-        pid, _, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    require(Path("/proc/self/ns/mnt").samefile(f"/proc/{pid}/ns/mnt"), "Docker is outside the private mount namespace")
-    require(Path(f"/proc/{pid}/exe").samefile(shutil.which("dockerd")), "unexpected Docker socket owner")
-    controllers = set(Path("/sys/fs/cgroup/cgroup.controllers").read_text().split())
-    require({"cpu", "memory", "pids"} <= controllers, f"missing cgroup v2 controllers: {controllers}")
-    info = json.loads(subprocess.check_output(["docker", "info", "--format", "{{json .}}"], env=env, timeout=30))
-    for key in ("MemoryLimit", "CpuCfsPeriod", "CpuCfsQuota", "PidsLimit"):
-        require(info.get(key) is True, f"Docker runtime lacks {key}")
-    print("Private Docker runtime supports memory, CPU quota/period and PIDs", flush=True)
-
-
-def check_resources(app, multiservice, env, cleanup):
-    """Each removal is limited to an exact identity checked before deployment."""
-    services = ("api", "db") if multiservice else ()
-    ids = {app} | {f"{app}_{s}" for s in services}
-    repos = {f"{app}-{s}" for s in services} if services else {app}
-    tags = {f"{prefix}{repo}:latest" for repo in repos
-            for prefix in ("", "localhost:5000/", "docker.io/library/")}
-    builders = {app + suffix for suffix in ("", "-oci", "-mtls")}
-    nodes = {"buildx_buildkit_" + b + "0" for b in builders}
-    ctr = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
-    failures = []
-
-    def group(list_cmd, wanted, remove_cmd):
-        def found():
-            output = subprocess.check_output(list_cmd, text=True, env=env, timeout=30)
-            return wanted.intersection(output.splitlines())
-        try:
-            present = found()
-            print(f"{' '.join(list_cmd)}: owned={sorted(present)}", flush=True)
-            if cleanup and present:
-                for item in sorted(present):
-                    try:
-                        subprocess.run([*remove_cmd, item], env=env, check=True, timeout=30)
-                    except (OSError, subprocess.SubprocessError) as error:
-                        failures.append(str(error))
-                present = found()
-            if present:
-                failures.append(f"{list_cmd}: unexpected {sorted(present)}")
-        except (OSError, subprocess.SubprocessError) as error:
-            failures.append(str(error))
-
-    group([*ctr, "tasks", "ls", "-q"], ids, [*ctr, "tasks", "rm", "--force"])
-    group([*ctr, "containers", "ls", "-q"], ids, [*ctr, "containers", "rm"])
-    group([*ctr, "images", "ls", "-q"], tags, [*ctr, "images", "rm"])
-    group(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], tags, ["docker", "image", "rm"])
-    group(["docker", "buildx", "ls", "--format", "{{.Name}}"], builders, ["docker", "buildx", "rm"])
-    group(["docker", "ps", "-a", "--format", "{{.Names}}"], nodes, ["docker", "rm", "--force"])
-    group(["docker", "volume", "ls", "-q"], {n + "_state" for n in nodes}, ["docker", "volume", "rm"])
-    require(not failures, "\n".join(failures))
-
-
 def own_windows_job():
     # Attach this one-shot helper before starting Wendy so all descendants
     # enter the job at creation. Windows closes its sole handle on helper exit,
@@ -137,10 +76,8 @@ def own_windows_job():
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def attached_run(project, device, env, managed):
+def attached_run(project, device, env):
     args = ["wendy", "run", "--device", device, "--prefix", str(project), "--no-restart", "--skip-cloud-registration"]
-    if managed:
-        args += ["--builder", "docker"]
     print("Running", args, flush=True)
     if os.name == "nt":
         own_windows_job()
@@ -202,7 +139,6 @@ def main():
     parser.add_argument("app")
     parser.add_argument("device")
     parser.add_argument("--owner", required=True)
-    parser.add_argument("--managed", action="store_true")
     args = parser.parse_args()
     require(not os.environ.get("WENDY_AGENT_SOCKET"), "unset the CLI host socket override")
     require(re.fullmatch(r"e2e-res-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", args.app),
@@ -211,24 +147,9 @@ def main():
     work = Path.cwd() / args.app
     project = work / "project"
     env = dict(os.environ, WENDY_RUN_NO_CLOUD_FALLBACK="1", NO_COLOR="1")
-    owner = [args.app, args.fixture, args.device, args.managed]
-    if not args.managed:
-        owner.append(physical_addresses(args.device))
+    owner = [args.app, args.fixture, args.device, False, physical_addresses(args.device)]
     if args.action == "target":
         return
-    if args.managed:
-        require(args.device == "127.0.0.1:50051", "expected managed loopback selector")
-        env.update(DOCKER_HOST="unix:///run/docker.sock", DOCKER_CONFIG=str(work / "docker"),
-                   XDG_CACHE_HOME=str(work / "cache"), WENDY_BUILDX_BUILDER=args.app)
-        # Bind later operations to the same private namespace and sockets. A
-        # separate invocation or a daemon replacement must not inherit ownership.
-        owner.append(os.readlink("/proc/self/ns/mnt"))
-        for path in ("/run/docker.sock", "/run/containerd/containerd.sock"):
-            stat = os.stat(path)
-            owner.append([stat.st_dev, stat.st_ino])
-        pid = int((Path(env["WENDY_E2E_RUN_DIR"]) / "managed-agent/pid").read_text())
-        stat_fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        owner.append([pid, stat_fields[19]])  # Agent starttime (field 22)
     receipt = work / "owner.json"
     if args.action != "prepare":
         if args.action == "authorize" and (work.is_symlink() or not receipt.is_file()):
@@ -243,12 +164,8 @@ def main():
         if args.action == "authorize":
             print("owned")
             return
-    multi = args.fixture == "python-multiservice-resources"
     if args.action == "prepare":
         claim_directory(work, receipt, {"token": args.owner, "target": owner})
-        if args.managed:
-            private_runtime(env)
-            check_resources(args.app, multi, env, cleanup=False)
         shutil.copytree(FIXTURES / args.fixture, project)
         path = project / "wendy.json"
         manifest = json.loads(path.read_text())
@@ -256,15 +173,12 @@ def main():
         manifest["appId"] = args.app
         path.write_text(json.dumps(manifest, indent=2) + "\n")
     elif args.action == "run":
-        attached_run(project, args.device, env, args.managed)
+        attached_run(project, args.device, env)
     elif args.action == "remove":
         command = ["wendy", "--json", "--device", args.device, "device", "apps", "remove",
                    args.app, "--force", "--cleanup"]
         print("Running", command, flush=True)
         subprocess.run(command, env=env, check=True, timeout=30)
-    elif args.action == "cleanup":
-        if args.managed:
-            check_resources(args.app, multi, env, cleanup=True)
     elif args.action == "release":
         shutil.rmtree(work)
 
