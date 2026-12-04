@@ -53,6 +53,71 @@
             return url
         }
 
+        @Test func httpScopesPreservePeersAndInspectEveryListenerAfterFailure() async throws {
+            let home = try temporaryHome()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let app = "e2e-11111111-2222-3333-4444-555555555555"
+            let projects: [(HTTPBuildResources.Project, [String], Bool)] = [
+                (.single, [], false),
+                (.serviceHooks(10002), ["fast", "slow"], false),
+                (.composeArguments(10002), ["greeter", "reporter"], true),
+            ]
+            for (project, roles, strict) in projects {
+                let inv = Inventory()
+                let names = Set(roles.isEmpty ? [app] : roles.map { app + "_" + $0 })
+                let tags =
+                    roles.isEmpty ? [app + ":latest"] : roles.map { app + "-" + $0 + ":latest" }
+                let candidate = try SourceBuildResources(
+                    app: app,
+                    scope: .http(project, port: 10001)
+                )
+                let foreign = app + "_web"
+                inv.rows[inv.tasks] = names.union([foreign])
+                inv.rows[inv.containers] = names.union([foreign])
+                let allowed = Set(
+                    tags.flatMap { [$0, "localhost:5000/" + $0, "docker.io/library/" + $0] }
+                )
+                let otherRegistry = Set(tags.map { "other.example/" + $0 })
+                let peer: Set<String> = [app + "-peer:latest", tags[0] + "-peer"]
+                inv.rows[inv.agent] = allowed.union(otherRegistry).union(peer)
+                inv.rows[inv.docker] = inv.rows[inv.agent]
+                inv.rows[inv.builders] = [app]
+                let original = inv.rows
+                var listeners: [[String]] = []
+                func observe(_ argv: [String]) throws -> String {
+                    if argv.first == "ss" {
+                        listeners.append(argv)
+                        return argv.last == "sport = :10001"
+                            ? "LISTEN with a real column layout" : ""
+                    }
+                    return try inv.run(argv)
+                }
+                await #expect(throws: AppTerminalError.self) {
+                    try await candidate.check(home: home, cleanup: false, run: observe)
+                }
+                #expect(inv.rows == original)
+                #expect(!inv.calls.contains { $0.contains("rm") })
+                inv.faults = [["docker", "buildx", "rm", app]]
+                listeners.removeAll()
+                do {
+                    try await candidate.check(home: home, cleanup: true, run: observe)
+                    Issue.record("Lost HTTP cleanup failures")
+                } catch {
+                    let text = String(describing: error)
+                    #expect(text.contains("remove " + app))
+                    #expect(text.contains("HTTP listener remains on port 10001"))
+                }
+                #expect(inv.rows[inv.tasks] == [foreign] && inv.rows[inv.containers] == [foreign])
+                let retained = strict ? peer.union(otherRegistry) : peer
+                #expect(inv.rows[inv.agent] == retained && inv.rows[inv.docker] == retained)
+                let ports = roles.isEmpty ? [10001] : [10001, 10002]
+                #expect(listeners == ports.map { ["ss", "-Hltn", "sport = :" + String($0)] })
+            }
+            #expect(throws: AppTerminalError.self) {
+                try SourceBuildResources(app: "e2e-foreign", scope: .http(.single, port: 10001))
+            }
+        }
+
         @Test func independentlyRemovesAndRelistsEveryMatchingGroup() async throws {
             let home = try temporaryHome()
             defer { try? FileManager.default.removeItem(at: home) }
