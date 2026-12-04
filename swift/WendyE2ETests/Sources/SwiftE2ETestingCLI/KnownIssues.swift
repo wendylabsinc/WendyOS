@@ -7,9 +7,26 @@ struct NativeIssueCase: Codable, Sendable {
     let suite: String
     let test: String
     let caseNumber: Int?
-    var knownIssues = 0
-    var unexpectedPasses = 0
+    var knownAssertions = 0
+    var unexpectedAssertions = 0
     var otherFailures = 0
+}
+
+/// The draft PR wrote these longer keys before the reporting vocabulary was settled.
+/// Only reads use the aliases. Synthesized Codable encoders always write the current keys.
+func nativeResultDecoder() -> JSONDecoder {
+    enum CountKey: String, CodingKey { case knownTests, knownAssertions, unexpectedAssertions }
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .custom { path in
+        let key = path[path.count - 1]
+        switch key.stringValue {
+        case "knownIssueTests": return CountKey.knownTests
+        case "knownIssues": return CountKey.knownAssertions
+        case "unexpectedPasses": return CountKey.unexpectedAssertions
+        default: return key
+        }
+    }
+    return decoder
 }
 
 struct NativeIssues: Codable {
@@ -19,7 +36,7 @@ struct NativeIssues: Codable {
     static func load(at attempt: URL) throws -> Self {
         let url = attempt.appendingPathComponent(filename)
         guard FileManager.default.fileExists(atPath: url.path) else { return Self(cases: []) }
-        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        return try nativeResultDecoder().decode(Self.self, from: Data(contentsOf: url))
     }
 
     func cases(suite: String, test: String) -> [NativeIssueCase] {
@@ -128,9 +145,9 @@ struct NativeIssues: Codable {
             let key = Key(suite: suite, test: test, number: number)
             var row = rows[key] ?? NativeIssueCase(suite: suite, test: test, caseNumber: number)
             if known {
-                row.knownIssues += 1
+                row.knownAssertions += 1
             } else if unexpected {
-                row.unexpectedPasses += 1
+                row.unexpectedAssertions += 1
             } else if symbol == "fail" {
                 row.otherFailures += 1
             } else if symbol != "warning" {
@@ -152,7 +169,7 @@ struct NativeIssues: Codable {
         let marked = Set(
             rows.keys.filter { key in
                 guard let row = rows[key] else { return false }
-                return row.knownIssues + row.unexpectedPasses > 0
+                return row.knownAssertions + row.unexpectedAssertions > 0
             }.map { Key(suite: $0.suite, test: $0.test, number: nil) }
         )
         let cases = rows.values.filter {

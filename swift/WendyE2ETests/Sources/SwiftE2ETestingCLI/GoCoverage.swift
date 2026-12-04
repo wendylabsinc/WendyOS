@@ -342,8 +342,8 @@ struct GoCoverage {
                             suite: normalizedClassname(classname),
                             test: normalizedTestName(name)
                         )
-                        records[i]["knownIssues"] = rows.reduce(0) { $0 + $1.knownIssues }
-                        records[i]["unexpectedPasses"] = rows.reduce(0) { $0 + $1.unexpectedPasses }
+                        records[i]["knownAssertions"] = rows.reduce(0) { $0 + $1.knownAssertions }
+                        records[i]["unexpectedAssertions"] = rows.reduce(0) { $0 + $1.unexpectedAssertions }
                         records[i]["passingOnlyEligible"] = !failed && !skipped && rows.isEmpty
                     }
                 }

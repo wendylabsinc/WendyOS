@@ -494,13 +494,22 @@ Testing ABI v0 issue events. The adapter reads `issue.isKnown` directly. Swift
 diagnostic whose primary text equals `Known issue was not recorded` identifies
 an unexpected pass. User comments are separate diagnostics.
 
-The artifact counts known assertions and unexpected passes for each
-test and parameter case, separately for every attempt. The overview and HTML
-report distinguish tests with known issues from clean passes. Unexpected passes
-fail the test, including across retries. An independent failure in the same test
-keeps its failure status. Older xUnit-only attempts retain their original
-classification. With coverage enabled, use `passingOnlyEligible` in new
-`coverage/tests.json` records when selecting evidence from clean passes.
+For example, one test recording two known assertion failures has outcome `KNOWN`,
+`knownTests: 1`, and `knownAssertions: 2`. `unexpectedAssertions` counts
+assertions that unexpectedly passed. Both assertion counts retain their
+parameter-case and attempt identities in the native issue data.
+
+An attempt with an unexpected pass has status `UNEXPECTED` and makes the overall
+outcome `FAILED`, including across retries. An ordinary failure in the same
+attempt takes precedence and gives it status `FAILED`. Its unexpected assertion
+count is still reported. In the HTML report, **Known** filters by outcome and
+**Unexpected** finds tests with an `UNEXPECTED` attempt. Those tests also appear
+under **Failed**.
+
+The reader accepts released v1 overviews, older xUnit-only attempts and artifacts
+with the draft state and count spellings. New reports use the names above.
+With coverage enabled, use `passingOnlyEligible` in `coverage/tests.json` when
+selecting evidence from clean passes.
 
 The attempt ID has the shape:
 
