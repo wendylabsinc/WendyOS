@@ -183,14 +183,14 @@ Stop porting December 7 at 18:00 Europe/Berlin (17:00 UTC). Preserve this dated 
 
 ## Published continuation — December 4
 
-The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The app head includes Docker, Compose, finite start and watch. The current device head `21dc13fdfe6c86b632891ab76c8ca70f955f2373` adds the qualified private-store primitive to its Agent lifecycle guards. Media top `bb419dada303147db116ddd0e2af3d9c2462cb75` includes current device head `21dc13fdfe6c86b632891ab76c8ca70f955f2373` through ordinary merge, including the private-store primitive; its recording/media implementation is unchanged by that merge. The live PRs carry subsequent slices.
+The first terminal publication, top `78bc12dd9fcacce3e6047a13ffc9289f4e511ce6`, has the same tree as accepted source `c4f6f9f2cbd1be17ffb1c3d44b78f70b32cbf873`. The app head includes Docker, Compose, finite start and watch. Current device head `2b3518f1de5d0894b38fd771901bf0761a91042a` includes the qualified private-store primitive and receipt compatibility. Media top `bb419dada303147db116ddd0e2af3d9c2462cb75` includes preceding device head `21dc13fdfe6c86b632891ab76c8ca70f955f2373` through ordinary merge, with no media implementation change; receipt-compatibility changes are not yet in that media top. The live PRs carry subsequent slices.
 
 | PR | Verified published head |
 |---|---|
 | [WendyOS #3227 — test(e2e): add owned POSIX process and PTY support](https://github.com/wendylabsinc/WendyOS/pull/3227) | `36c775bc8e616120469e73e658cf1efa45ace8d7` |
 | [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) | `fc1e1f2d234edd2fdd5a1e8014bb3d06fbc8dccf` |
 | [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) | `043d52d76e6e50e487a083503a56b380607bdb1c` |
-| [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `21dc13fdfe6c86b632891ab76c8ca70f955f2373` |
+| [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) | `2b3518f1de5d0894b38fd771901bf0761a91042a` |
 | [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) | `bb419dada303147db116ddd0e2af3d9c2462cb75` |
 
 This table records publication, not a new whole-suite or coverage result. The accepted integrated source above remains the functional qualification snapshot.
@@ -286,6 +286,8 @@ Ubuntu passed 3/3 tests, including two real Agents successively using one privat
 
 The first attempt failed Linux stat imports; the second exposed listener/shutdown guard failures. Both remain preserved. The corrected guard accepts only loopback endpoints for the expected PID, and cleanup requires a successful daemon exit and an absent process group. The private namespace, socket/store, groups and stages were drained or retired after qualification and restoration. Hosted CI on the exact private-store head then completed with six scheduled passes and five conditional skips. The unchanged signed-driver controls also passed 49/49; those controls and the local runtime tests are separate from a real signed enrollment journey.
 
+The later [receipt-compatibility head `2b3518f1de`](https://github.com/wendylabsinc/WendyOS/commit/2b3518f1de5d0894b38fd771901bf0761a91042a) changes two Swift files by +33/−4, with no Go or Python changes. The existing independent runtime checker accepted the actual Swift receipt, checking binary hashes, device/inode/UID, inventory and requested shutdown flags against separate drain and filesystem observations. Only its local-store portion ran. Real Ubuntu tests passed 3/3 with two production Agents and one private store; macOS controls passed 2/2. Signed Cloud calls, credentials and enrollment remained outside this run. No file-retirement or coverage-score credit is added.
+
 This qualifies a local runtime primitive for the future Cloud workflow. The signed enrollment journey still runs through its original Python driver; integrating native store custody with issued identity, tenant/operator binding, roster checks and signed retirement remains separate work with its own fixture and authorization requirements.
 
 ### Earlier media and Local Chat checkpoint
@@ -324,7 +326,7 @@ For the remaining observers, offline controls compare existing tracked behavior;
 
 ## Device/Cloud files remaining at the published refresh
 
-The following whole-file line counts and immutable blobs are from `21dc13fdfe6c86b632891ab76c8ca70f955f2373` on December 4. They are not added-line counts and must not be added to the older PR-diff totals. All 17 file lengths and blobs remain unchanged from the supplied device inventory; the new private-store primitive is separate Swift infrastructure and does not retire these Python callers. The retired dashboard control appears as zero to preserve the original inventory.
+The following whole-file line counts and immutable blobs are from `21dc13fdfe6c86b632891ab76c8ca70f955f2373` on December 4. They are not added-line counts and must not be added to the older PR-diff totals. All 17 file lengths and blobs remain unchanged from the supplied device inventory; the new private-store primitive is separate Swift infrastructure and does not retire these Python callers. The retired dashboard control appears as zero to preserve the original inventory. These file blobs are also unchanged at receipt-compatibility head `2b3518f1de5d0894b38fd771901bf0761a91042a`.
 
 | File | Whole-file lines | Remaining capability / disposition |
 |---|---:|---|
