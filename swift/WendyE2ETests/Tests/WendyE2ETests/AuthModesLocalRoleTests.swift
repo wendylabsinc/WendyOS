@@ -136,12 +136,15 @@ struct AuthModesLocalRoleTests {
                         CLIRefusal.self,
                         from: initialStrangerRefusal.stderrBytes
                     ).error
+                    let jsonNamesComputer =
+                        untrusted.message.range(of: stranger.identity.fingerprint) != nil
+                    let jsonHasOwnerGuidance = untrusted.message.range(of: "owner") != nil
+                    let jsonHidesTrustedOwner =
+                        initialStrangerRefusal.stderr.range(of: owner.identity.fingerprint) == nil
                     let expectedUntrusted =
                         untrusted.code == "device_auth_required"
                         && untrusted.retryable == false
-                        && untrusted.message.contains(stranger.identity.fingerprint)
-                        && untrusted.message.contains("owner")
-                        && !initialStrangerRefusal.stderr.contains(owner.identity.fingerprint)
+                        && jsonNamesComputer && jsonHasOwnerGuidance && jsonHidesTrustedOwner
                     try #require(
                         expectedUntrusted,
                         "Signed-out key refusal must identify this computer and owner guidance without exposing the trusted owner"
@@ -149,11 +152,14 @@ struct AuthModesLocalRoleTests {
                     let humanRefusal = try await stranger.run(["device", "access"], json: false)
                     let humanExit = try #require(humanRefusal.result.status.exitCode)
                     let humanDiagnostic = humanRefusal.stdout + humanRefusal.stderr
+                    let humanNamesComputer =
+                        humanDiagnostic.range(of: stranger.identity.fingerprint) != nil
+                    let humanHasOwnerGuidance = humanDiagnostic.range(of: "owner") != nil
+                    let humanHidesTrustedOwner =
+                        humanDiagnostic.range(of: owner.identity.fingerprint) == nil
                     let expectedHumanRefusal =
                         humanExit != 0
-                        && humanDiagnostic.contains(stranger.identity.fingerprint)
-                        && humanDiagnostic.contains("owner")
-                        && !humanDiagnostic.contains(owner.identity.fingerprint)
+                        && humanNamesComputer && humanHasOwnerGuidance && humanHidesTrustedOwner
                     try #require(expectedHumanRefusal)
                     print(
                         "A05 signed-out refusal: human fingerprint/guidance, JSON device_auth_required/retryable=false, no trusted-owner disclosure verified"
