@@ -56,6 +56,7 @@
                     cp "$WENDY_CONFIG_DIR/devices.json" "$CONTROL/input-seed"
                 fi
                 case "$BEHAVIOR" in
+                    exact-profile) cmp "$WENDY_CONFIG_DIR/config.json" "$CONTROL/auth.json" ;;
                     refuse) exit 7 ;;
                     hang) echo "$$" > "$CONTROL/pid"; exec sleep 80 ;;
                     together) touch "$CONTROL/ready"; until test -f "$PEER_READY"; do sleep 0.05; done ;;
@@ -492,14 +493,18 @@
                 )
                 f.expectUnpublished()
             }
-            try CacheFixture.write(["devicePins": pins], to: f.auth)
+            // Noncanonical bytes distinguish copying the checked fixture from re-encoding it.
+            try Data(
+                " { \"devicePins\" : { \"orin\" : { \"principal\": \"\(CacheFixture.principal)\" } } }\r\n"
+                    .utf8
+            ).write(to: f.auth)
             var entry = CacheFixture.entry
             entry["unrelatedConfig"] = ["token": canary]
             try CacheFixture.write(
                 ["version": 1, "devices": [entry]],
                 to: f.root.appendingPathComponent("discovery")
             )
-            let success = try await f.prepare()
+            let success = try await f.prepare(behavior: "exact-profile")
             try #require(success.status.isSuccess)
             #expect(!success.stdout.contains(canary) && !success.stderr.contains(canary))
             for path in [f.seed, f.snapshot] {

@@ -201,7 +201,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `python-servicename`() async throws {
-        try await self.runFixture("python-servicename")
+        try await self.runFixture("python-servicename", mode: .namedService)
     }
 
     // MARK: - Multi-Service Fixtures
@@ -271,7 +271,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `compose-hello`() async throws {
-        try await self.runFixture("compose-hello", extraArguments: ["--detach"])
+        try await self.runFixture("compose-hello", mode: .detached)
     }
 
     /**
@@ -280,7 +280,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `compose-images`() async throws {
-        try await self.runFixture("compose-images", extraArguments: ["--detach"])
+        try await self.runFixture("compose-images", mode: .detached)
     }
 
     /**
@@ -290,7 +290,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `compose-companion`() async throws {
-        try await self.runFixture("compose-companion", extraArguments: ["--detach"])
+        try await self.runFixture("compose-companion", mode: .detached)
     }
 
     // MARK: - Device Monitoring
@@ -386,9 +386,21 @@ struct `legacy integration tests` {
         }
     }
 
+    private enum FixtureMode {
+        case finite, namedService, detached
+
+        var arguments: [String] {
+            switch self {
+            case .finite: ["--no-restart"]
+            case .namedService: []
+            case .detached: ["--detach"]
+            }
+        }
+    }
+
     private func runFixture(
         _ name: String,
-        extraArguments: [String] = [],
+        mode: FixtureMode = .finite,
         requiresGPU: Bool = false,
         filePath: String = #filePath,
         function: String = #function,
@@ -409,12 +421,71 @@ struct `legacy integration tests` {
                 }
             }
 
+            let fixture = try Self.fixturePath(name)
+            let appID =
+                mode == .finite ? try await Self.declaredAppID(on: cli, fixture: fixture) : nil
             try await Self.assertWendyRunSucceeds(
                 on: cli,
                 device: device,
-                fixture: Self.fixturePath(name),
-                extraArguments: extraArguments
+                fixture: fixture,
+                extraArguments: mode.arguments
             )
+            if let appID {
+                try await Self.requireFiniteExit(on: cli, device: device, appID: appID)
+            }
+        }
+    }
+
+    private static func declaredAppID(
+        on cli: WendyE2ESession,
+        fixture: String
+    ) async throws -> String {
+        struct Manifest: Decodable { let appId: String }
+        let manifest = Self.path(fixture, "wendy.json")
+        return try await cli.sh(
+            posix: "cat \(Self.shellQuote(manifest))",
+            power:
+                "$ErrorActionPreference = 'Stop'; [IO.File]::ReadAllText(\(Self.powerShellQuote(manifest)))"
+        ) { result in
+            try result.requireSuccess()
+            let declared = try JSONDecoder().decode(Manifest.self, from: Data(result.stdout.utf8))
+            try #require(!declared.appId.isEmpty, "Missing appId in \(manifest)")
+            return declared.appId
+        }
+    }
+
+    private static func requireFiniteExit(
+        on cli: WendyE2ESession,
+        device: String,
+        appID: String
+    ) async throws {
+        let command = try Self.wendyCommand([
+            "device", "apps", "list", "--device", Self.validatedHost(device), "--json",
+        ])
+        // The Agent can close the attached stream before publishing the init task's exit.
+        for attempt in 1...6 {
+            let entries = try await cli.sh(posix: command.posix, power: command.power) { result in
+                try result.requireSuccess()
+                return try JSONDecoder().decode(
+                    [LegacyResourceFixture.App].self,
+                    from: Data(result.stdout.utf8)
+                )
+            }
+            let matches = entries.filter { $0.name == appID }
+            try #require(matches.count <= 1, "Duplicate app inventory entries for \(appID)")
+            if let app = matches.first, let code = app.exitCode, app.runningState != "RUNNING" {
+                try #require(
+                    code == 0 && app.runningState == "STOPPED",
+                    "App \(appID) reported \(app.runningState) with exit \(code)"
+                )
+                return
+            }
+            if attempt == 6 {
+                throw FixtureError(
+                    "No terminal exit for \(appID) on \(device), last state \(matches.first?.runningState ?? "absent")"
+                )
+            }
+            try await Task.sleep(for: .seconds(1))
         }
     }
 
@@ -430,7 +501,7 @@ struct `legacy integration tests` {
             extraArguments: extraArguments
         )
         try await cli.sh(posix: command.posix, power: command.power) { result in
-            #expect(result.status.isSuccess)
+            try result.requireSuccess()
         }
     }
 
@@ -562,7 +633,7 @@ struct `legacy integration tests` {
                 + "0123456789.:%-[]"
         )
         guard !value.isEmpty, value.unicodeScalars.allSatisfy(allowed.contains) else {
-            throw ShellSafetyError("device address contains unsupported characters")
+            throw FixtureError("device address contains unsupported characters")
         }
         return value
     }
@@ -581,12 +652,12 @@ struct `legacy integration tests` {
             return afterDrive.hasPrefix(":\\") || afterDrive.hasPrefix(":/")
         }()
         guard isPosixAbsolute || isWindowsAbsolute else {
-            throw ShellSafetyError("repository root must be an absolute path")
+            throw FixtureError("repository root must be an absolute path")
         }
 
         let components = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
         guard !components.contains("..") else {
-            throw ShellSafetyError("repository root must not contain traversal components")
+            throw FixtureError("repository root must not contain traversal components")
         }
         return path
     }
@@ -599,7 +670,7 @@ struct `legacy integration tests` {
         "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
-    private struct ShellSafetyError: Error, CustomStringConvertible {
+    private struct FixtureError: Error, CustomStringConvertible {
         let description: String
 
         init(_ description: String) {

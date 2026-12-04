@@ -72,6 +72,7 @@ let package = Package(
             name: "SwiftE2ETestingCLITests",
             dependencies: [
                 "SwiftE2ETestingCLI",
+                "WendyE2ETests",
                 .product(name: "JSONSchema", package: "swift-json-schema"),
             ],
             path: "Tests/SwiftE2ETestingCLITests",
