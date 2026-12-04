@@ -181,54 +181,52 @@ struct `'wendy run'` {
      */
     @Test(.enabled(if: managedHTTPAppTestsEnabled))
     func `watches one Compose service change and leaves its sibling running`() async throws {
-        struct Service: Decodable {
-            let pid: Int
-            let http: HTTPAppFixture.Response
-        }
-        struct Pair: Decodable {
-            let web: Service
-            let sibling: Service
-        }
-        struct Journey: Decodable {
-            let before, updated, afterInterrupt: Pair
-        }
-        try await HTTPAppFixture.runDirect { cli, _ in
-            try await HTTPAppFixture.withProject(
-                cli: cli, imageMayBeImported: false, mode: .prebuiltCompose
-            ) { app in
-                let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("watch_compose.py").path
-                let sibling = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
-                let watch = "\(app.command) run --watch --detach --prefix \(app.app) --skip-cloud-registration --no-restart"
-                let result = try await cli.sh(
-                    "python3 -I \(HTTPAppFixture.quote(driver)) \(app.app) \(app.port) \(sibling) \(watch)"
-                ) { result in
-                    try result.requireSuccess()
-                    return try JSONDecoder().decode(Journey.self, from: Data(result.stdout.utf8))
-                }
-                let first = result.before, updated = result.updated, last = result.afterInterrupt
-                for stage in [first, updated, last] {
-                    for service in [stage.web, stage.sibling] {
-                        try #require(service.http.app == app.app && UUID(uuidString: service.http.instance) != nil)
-                        try #require(service.pid > 0 && service.http.requests > 0)
+        #if os(Linux) || os(macOS)
+            try await HTTPAppFixture.runDirect { cli, _ in
+                try await HTTPAppFixture.withProject(
+                    cli: cli,
+                    imageMayBeImported: false,
+                    mode: .prebuiltCompose
+                ) { app in
+                    let sibling = try await HTTPAppFixture.allocateManagedPort(
+                        cli,
+                        excluding: app.port
+                    )
+                    let result = try await ComposeWatch.run(cli, app: app, siblingPort: sibling)
+                    let first = result.before, updated = result.updated,
+                        last = result.afterInterrupt
+                    for stage in [first, updated, last] {
+                        for service in [stage.web, stage.sibling] {
+                            try #require(
+                                service.http.app == app.app
+                                    && UUID(uuidString: service.http.instance) != nil
+                            )
+                            try #require(service.pid > 0 && service.http.requests > 0)
+                        }
+                        #expect(stage.web.pid != stage.sibling.pid)
+                        #expect(stage.web.http.instance != stage.sibling.http.instance)
+                        #expect(stage.sibling.http.version == "sibling-v1")
+                        #expect(
+                            stage.sibling.pid == first.sibling.pid
+                                && stage.sibling.birth == first.sibling.birth
+                        )
+                        #expect(stage.sibling.http.instance == first.sibling.http.instance)
                     }
-                    #expect(stage.web.pid != stage.sibling.pid)
-                    #expect(stage.web.http.instance != stage.sibling.http.instance)
-                    #expect(stage.sibling.http.version == "sibling-v1")
-                    #expect(stage.sibling.pid == first.sibling.pid)
-                    #expect(stage.sibling.http.instance == first.sibling.http.instance)
+                    #expect(first.web.http.version == "1.0.0")
+                    #expect(updated.web.http.version == "2.0.0")
+                    #expect(updated.web.http.instance != first.web.http.instance)
+                    #expect(updated.web.pid != first.web.pid)
+                    #expect(updated.sibling.http.requests > first.sibling.http.requests)
+                    #expect(last.web.pid == updated.web.pid && last.web.birth == updated.web.birth)
+                    #expect(last.web.http.version == updated.web.http.version)
+                    #expect(last.web.http.instance == updated.web.http.instance)
+                    #expect(last.web.http.requests > updated.web.http.requests)
+                    #expect(last.sibling.http.requests > updated.sibling.http.requests)
                 }
-                #expect(first.web.http.version == "1.0.0")
-                #expect(updated.web.http.version == "2.0.0")
-                #expect(updated.web.http.instance != first.web.http.instance)
-                #expect(updated.web.pid != first.web.pid)
-                #expect(updated.sibling.http.requests > first.sibling.http.requests)
-                #expect(last.web.pid == updated.web.pid)
-                #expect(last.web.http.version == updated.web.http.version)
-                #expect(last.web.http.instance == updated.web.http.instance)
-                #expect(last.web.http.requests > updated.web.http.requests)
-                #expect(last.sibling.http.requests > updated.sibling.http.requests)
             }
-        }
+        #else
+            throw AppTerminalError("Requires the managed Linux watcher fixture")
+        #endif
     }
 
     /**

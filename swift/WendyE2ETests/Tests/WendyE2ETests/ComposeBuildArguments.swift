@@ -106,28 +106,6 @@ enum ComposeBuildArguments {
         }
     }
 
-    static func tasks(_ text: String, app: String, roles: Set<String>) throws -> [String: Int] {
-        let rows = text.split(separator: "\n").map { $0.split(whereSeparator: \.isWhitespace) }
-        guard rows.first == ["TASK", "PID", "STATUS"] else {
-            throw AppTerminalError("Missing ctr task table")
-        }
-        var result: [String: Int] = [:]
-        for row in rows.dropFirst() {
-            guard row.count == 3, row[0] != app else {
-                throw AppTerminalError("Invalid grouped task table")
-            }
-            guard row[0].hasPrefix(app + "_") else { continue }
-            let role = String(row[0].dropFirst(app.count + 1))
-            guard row[2] == "RUNNING", let pid = Int(row[1]), pid > 1, result[role] == nil
-            else { throw AppTerminalError("Invalid Compose task for " + role) }
-            result[role] = pid
-        }
-        guard Set(result.keys) == roles, Set(result.values).count == roles.count else {
-            throw AppTerminalError("Incorrect running service set")
-        }
-        return result
-    }
-
     struct Info: Decodable {
         let ID: String
         let Image: String
@@ -163,49 +141,6 @@ enum ComposeBuildArguments {
         return result.stdout
     }
 
-    static func startTicks(_ pid: Int) throws -> UInt64 {
-        let line = try String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)
-        guard let end = line.lastIndex(of: ")") else {
-            throw AppTerminalError("Malformed task stat")
-        }
-        let fields = line[line.index(after: end)...].split(whereSeparator: \.isWhitespace)
-        guard fields.count > 19, let ticks = UInt64(fields[19]), ticks > 0 else {
-            throw AppTerminalError("Missing task start time")
-        }
-        return ticks
-    }
-
-    private static func response(
-        _ cli: WendyE2ESession,
-        port: Int
-    ) async throws -> HTTPAppFixture.Response {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while true {
-            let result = try await cli.run(
-                executable: "/usr/bin/env",
-                arguments: [
-                    "curl", "--silent", "--show-error",
-                    "--noproxy", "*", "--max-time", "2", "--write-out", "\n%{http_code}",
-                    "http://127.0.0.1:\(port)/ready",
-                ],
-                timeoutSeconds: 4,
-                requireUTF8: true
-            )
-            if result.status.exitCode == 7, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(200))
-                continue
-            }
-            try result.requireSuccess()
-            guard result.stdout.hasSuffix("\n200") else {
-                throw AppTerminalError("Expected HTTP 200 on port \(port)")
-            }
-            return try JSONDecoder().decode(
-                HTTPAppFixture.Response.self,
-                from: Data(result.stdout.dropLast(4).utf8)
-            )
-        }
-    }
-
     private static func process(
         _ cli: WendyE2ESession,
         app: HTTPAppFixture,
@@ -213,12 +148,10 @@ enum ComposeBuildArguments {
         pid: Int,
         version: String
     ) async throws -> Process {
-        let birth = try startTicks(pid)
-        let response = try await response(cli, port: port)
-        let listeners = try await output(cli, ["ss", "-Hltnp", "sport = :\(port)"]).split(
-            separator: "\n"
-        )
-        guard listeners.count == 1, listeners[0].contains("pid=\(pid),"), response.app == app.app,
+        let birth = try HTTPAppFixture.taskStartTicks(pid)
+        let response = try await HTTPAppFixture.managedServiceResponse(cli, port: port)
+        try await HTTPAppFixture.requireServiceListener(cli, port: port, pid: pid)
+        guard response.app == app.app,
             response.version == version,
             let uuid = UUID(uuidString: response.instance),
             uuid.uuidString != "00000000-0000-0000-0000-000000000000",
@@ -232,12 +165,13 @@ enum ComposeBuildArguments {
         peer: HTTPAppFixture
     ) async throws -> Process {
         let table = try await output(cli, ctr + ["tasks", "list"])
-        let before = try tasks(table, app: peer.app, roles: ["web"])
+        let before = try HTTPAppFixture.managedServicePIDs(table, app: peer.app, roles: ["web"])
         let pid = before["web"]!
         let result = try await process(cli, app: peer, port: peer.port, pid: pid, version: "1.0.0")
         let current = try await output(cli, ctr + ["tasks", "list"])
-        guard try tasks(current, app: peer.app, roles: ["web"]) == before,
-            try startTicks(pid) == result.birth
+        guard
+            try HTTPAppFixture.managedServicePIDs(current, app: peer.app, roles: ["web"]) == before,
+            try HTTPAppFixture.taskStartTicks(pid) == result.birth
         else { throw AppTerminalError("Peer changed during observation") }
         return result
     }
@@ -249,7 +183,7 @@ enum ComposeBuildArguments {
         project: URL,
         expected: [String: String]
     ) async throws -> [String: Service] {
-        let before = try tasks(
+        let before = try HTTPAppFixture.managedServicePIDs(
             try await output(cli, ctr + ["tasks", "list"]),
             app: app.app,
             roles: Set(defaults.keys)
@@ -280,12 +214,14 @@ enum ComposeBuildArguments {
             )
         }
         guard
-            try tasks(
+            try HTTPAppFixture.managedServicePIDs(
                 try await output(cli, ctr + ["tasks", "list"]),
                 app: app.app,
                 roles: Set(defaults.keys)
             ) == before,
-            try result.values.allSatisfy({ try startTicks($0.process.pid) == $0.process.birth })
+            try result.values.allSatisfy({
+                try HTTPAppFixture.taskStartTicks($0.process.pid) == $0.process.birth
+            })
         else { throw AppTerminalError("Compose tasks changed during observation") }
         try verify(result, expected: expected)
         return result
