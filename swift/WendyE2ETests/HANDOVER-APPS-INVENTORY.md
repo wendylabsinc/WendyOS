@@ -84,7 +84,7 @@ Qualification covers local macOS/Colima ARM64 only; other platforms, Cloud and b
 
 The stock serial macOS run passed 39/39 controls, zero failures/skips (three builder-orchestration plus the prior 36), with final targeted 3/3 after warning-only cleanup. Real CLI init, Buildx OCI/Docker and running A/B checks passed: publication links A, promotion preserves source-baked A before B, and cached A stays A after the source/B build. An actual malformed Dockerfile refusal preserved diagnostics. Success, error and absent-builder cleanup matched the exact per-test UUID builder; wrong links, FIFO and traversal controls preserved unrelated resources.
 
-All 490 recorded native PIDs were absent; one canonical interrupt-control SwiftPM wrapper was cleaned using its exact owned fixture identity. Original Docker image IDs/tag mappings, container IDs and builder lists were unchanged, control images absent and ports clear. Local macOS is qualified; other platforms, Cloud, boards and full publish/promote operator journeys were not run. Hosted CI is pending separately. There is no new file-retirement or coverage credit.
+All 490 recorded native PIDs were absent; one canonical interrupt-control SwiftPM wrapper was cleaned using its exact owned fixture identity. Original Docker image IDs/tag mappings, container IDs and builder lists were unchanged, control images absent and ports clear. Local macOS is qualified; other platforms, Cloud, boards and full publish/promote operator journeys were not run. Hosted CI on this exact builder-orchestration head finished separately with seven successful checks, five optional skips and no failures. There is no new file-retirement or coverage credit.
 
 Remaining shell work is explicit in the [current public inventory](https://github.com/wendylabsinc/WendyOS/blob/637a2d9a885d7fde5130dc4113de51548f6c5d34/swift/WendyE2ETests/AppsDeploymentsDraft.md#swift-port-inventory):
 
@@ -93,7 +93,9 @@ Remaining shell work is explicit in the [current public inventory](https://githu
 | `WendyAppPublishTests.swift`, per-case workspace/branch setup | `AppsProjectFixture` directory setup and ordinary CLI/Git argument vectors. |
 | `WendyAppPromoteTests.swift`, hash/comparison/ownership marker | Reuse exact `AppsOCIFixture` hashes and bounded `AppsFixtureFiles` marker operations. |
 
-Public Go auth/client adapters remain source-port work. Target-side systemd control and the real browser bridge retain the fixture requirements in the baseline map; device workloads and package-local tests remain in their languages.
+Public Go auth/client adapters remain source-port work. At this snapshot, the inspected [generated Swift Cloud target](https://github.com/wendylabsinc/WendyOS/tree/637a2d9a885d7fde5130dc4113de51548f6c5d34/swift/WendyAgentCore/Sources/WendyCloudGRPC/Proto/cloud) contains `wendycloud.v1` clients: [Swift Apps messages](https://github.com/wendylabsinc/WendyOS/blob/637a2d9a885d7fde5130dc4113de51548f6c5d34/swift/WendyAgentCore/Sources/WendyCloudGRPC/Proto/cloud/apps.pb.swift) use integer organization IDs, while the Apps adapter uses [v2 messages](https://github.com/wendylabsinc/WendyOS/blob/637a2d9a885d7fde5130dc4113de51548f6c5d34/go/proto/gen/cloudpb/v2/apps.pb.go) with string UUIDs. Matching short RPC names do not establish compatible schemas or identity semantics. No generated registry/IAM/Site clients were found in that inspected Swift target. Map each case to normal CLI surfaces first, then its exact schema and client requirements; this establishes no new cross-lane API dependency.
+
+Target-side systemd control and the real browser bridge retain the fixture requirements in the baseline map; device workloads and package-local tests remain in their languages.
 
 ## Independent main-based extraction — December 4
 
