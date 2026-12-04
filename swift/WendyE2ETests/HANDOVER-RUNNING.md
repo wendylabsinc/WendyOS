@@ -38,14 +38,25 @@ For other selections, start with the source and fixture contract at the exact PR
 | Work | Published source / fixture contract | What remains to supply |
 |---|---|---|
 | Core scenarios and process support | [shared harness README](https://github.com/wendylabsinc/WendyOS/blob/36c775bc8e616120469e73e658cf1efa45ace8d7/swift/WendyE2ETests/README.md) | Explicit selection, isolated outputs and actual domain fixture. |
-| Cache preflight on a separate CLI host | [current reporting/cache guide](https://github.com/wendylabsinc/WendyOS/blob/f8e8676bd7e5e31ab71b85352c7f39ef745b2b92/swift/WendyE2ETests/README.md) | Stage hash-verified matching `swift-e2e-testing` and `wendy-e2e-process` together; compatible OS/architecture/runtime libraries, dedicated CLI-side fixture and real authenticated cold/warm proof remain required. |
+| Cache preflight on a separate CLI host | [current reporting/cache guide](https://github.com/wendylabsinc/WendyOS/blob/99c487ad9774e23fad660e43fc5b3bc5346b9a86/swift/WendyE2ETests/README.md) | Stage hash-verified matching `swift-e2e-testing` and `wendy-e2e-process` together; compatible OS/architecture/runtime libraries, dedicated CLI-side fixture and real authenticated cold/warm proof remain required. |
 | Apps, builds, attach and MCP | [app workflow suite](https://github.com/wendylabsinc/WendyOS/blob/93dd1f7424b8d6fdc8d6d3ab29878b6ba55d59db/swift/WendyE2ETests/README.md) | Docker/Buildx or private containerd as the selected spec requires; owned runtime, payloads and independent HTTP observations. |
-| Device/network/simulator | [device workflow suite](https://github.com/wendylabsinc/WendyOS/blob/8c51e9138feecd98563ca54d24c4eb23c6c38d3d/swift/WendyE2ETests/README.md) | Actual reserved device, issued-identity/retirement path, private network/radio or simulator fixtures, depending on selection. |
+| Device/network/simulator | [device workflow suite](https://github.com/wendylabsinc/WendyOS/blob/3713f9ab3ccc8c17a4484bbaccc05f9fcad48f93/swift/WendyE2ETests/README.md) | Actual reserved device, issued-identity/retirement path, private network/radio or simulator fixtures, depending on selection. |
 | Media, ROS and local assistant | [media workflow suite](https://github.com/wendylabsinc/WendyOS/blob/ca9089bace148d86513a291931ec72b7fc13f5d7/swift/WendyE2ETests/README.md) | Actual camera/audio/ROS/model inputs, independent decoded observations and exact cleanup. |
-| Auth Modes | [AuthModesCoverage.json](https://github.com/wendylabsinc/WendyOS/blob/2a68d5343b405bafc17861e4b9172a0b6637e3a9/swift/WendyE2ETests/AuthModesCoverage.json) | Guard observes provisioned loopback PID/mnt/net/UTS; A30 needs private /config plus real seed consumption. A20 network discovery and named TXT, scoped sudo HOME, Cloud and USB remain separate. |
+| Auth Modes | [AuthModesCoverage.json](https://github.com/wendylabsinc/WendyOS/blob/5b25a55bfcf3a49156424b050ab7c03a4871266f/swift/WendyE2ETests/AuthModesCoverage.json) | Guard observes provisioned loopback PID/mnt/net/UTS; A30 requires private /config; Closed seed consumption is qualified on Linux. A20 network discovery and named TXT, scoped sudo HOME, Cloud and USB remain separate. |
 | Apps & Deployments | [AppsDeploymentsDraft.md](https://github.com/wendylabsinc/WendyOS/blob/5342fc9d59bcab315ef399229c79a87c96fc6b44/swift/WendyE2ETests/AppsDeploymentsDraft.md#swift-port-inventory) | Signed Cloud/registry access and scoped restoration, actual workload and fleet/device or browser fixture as selected. |
 
 These pointers intentionally use immutable PR blobs: the draft-only guides and fixtures are absent from this documentation PR's main base. Source paths and APIs in later slices can differ; follow the live PR from the entry page and record the actual tested head. Never turn a missing fixture into an invented pass or use a product fix from another branch as baseline credit.
+
+## Actual fixture-forwarding regression
+
+The reporting owner ran this from the repository root at `99c487ad9774e23fad660e43fc5b3bc5346b9a86`:
+
+```bash
+swift test --package-path swift/WendyE2ETests \
+  --filter 'actual four product fixture sanitizers'
+```
+
+[The published regression](https://github.com/wendylabsinc/WendyOS/blob/99c487ad9774e23fad660e43fc5b3bc5346b9a86/swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/GoCoverageTests.swift#L322) runs all four actual fixture calls in disabled/enabled modes against isolated Go samples. Its eight sample executions verify output and native-counter forwarding; they add no product statement coverage or hardware/remote-host qualification. This docs update checked the source/filter and did not rerun those controls.
 
 ## CI pointers
 
