@@ -97,7 +97,8 @@ struct `'wendy device camera view'` {
     func `reopens a live ROS camera and observes its removal`() async throws {
         let fixture = ROS2Fixture(deviceBus: true)
         let app = fixture.app
-        let helper = "python3 -BI \"$WENDY_E2E_CLI_REPO_DIR/swift/Scripts/ROS2Perception/journey.py\" " + app
+        let helper =
+            "python3 -BI \"$WENDY_E2E_CLI_REPO_DIR/swift/Scripts/ROS2Perception/journey.py\" " + app
         let camera = CLIAndAgentScenario(
             before: { cli, agent in
                 try await fixture.prepare(cli, agent: agent)
@@ -140,7 +141,9 @@ struct `'wendy device camera view'` {
                 _ = try V4L2Capture.binding(cli, agent: agent)
                 try await fixture.idle()
             }
-            try await CLIAndAgentScenario(before: idle, after: idle).run(authenticated: false) { cli, agent in
+            try await CLIAndAgentScenario(before: idle, after: idle).run(authenticated: false) {
+                cli,
+                agent in
                 let binding = try V4L2Capture.binding(cli, agent: agent)
                 try await V4L2Capture(fixture: fixture, cli: cli, owner: binding).capture()
             }
@@ -157,82 +160,75 @@ struct `'wendy device camera view'` {
      */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_IP_CAMERA"] == "true"))
     func `streams advancing frames from a paired network camera by stable ID`() async throws {
-        try #require(
-            WendyE2EMachineOS.current == .linux && WendyE2EEnvironment.cliAddress == nil
-                && WendyE2EEnvironment.agentAddress == nil
-        )
-        try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
-        let helper =
-            #"python3 -BI "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/ip_camera.py""#
-        let wendy = #"exec "$WENDY_E2E_CLI_BIN_DIR/wendy" --device "$WENDY_E2E_DEVICE_ADDRESS""#
-        let camera = CLIAndAgentScenario(
-            before: { cli, _ in try await cli.sh("\(helper) prepare") },
-            after: { cli, _ in
-                try await cli.sh("if test -f ip-camera-login-id; then \(helper) cleanup; fi")
+        #if os(Linux)
+            try #require(
+                WendyE2EMachineOS.current == .linux && WendyE2EEnvironment.cliAddress == nil
+                    && WendyE2EEnvironment.agentAddress == nil
+            )
+            try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
+            let wendy = #"exec "$WENDY_E2E_CLI_BIN_DIR/wendy" --device "$WENDY_E2E_DEVICE_ADDRESS""#
+            let camera = CLIAndAgentScenario(
+                before: { cli, _ in try await IPCameraFixture(cli).prepare() },
+                after: { cli, _ in try await IPCameraFixture(cli).cleanup() }
+            )
+            struct Camera: Decodable {
+                let id: Int
+                let stable_id: String?
+                let address: String?
+                let mac: String?
+                let transport: Int?
+                let online: Bool?
+                let has_credentials: Bool?
             }
-        )
-        struct Camera: Decodable {
-            let id: Int
-            let stable_id: String?
-            let address: String?
-            let mac: String?
-            let transport: Int?
-            let online: Bool?
-            let has_credentials: Bool?
-        }
-        struct Capture: Decodable {
-            let viewerPID: Int
-            let frames: Int
-            let phases: [Int]
-        }
-        let mac = "02:70:40:00:00:02"
-        let stableID = "ip-mac:" + mac
-        try await camera.run(authenticated: false) { cli, _ in
-            func list(_ options: String = "") async throws -> [Camera] {
-                try await cli.sh("\(wendy) --json device camera list \(options)") { result in
-                    try result.requireSuccess()
-                    return try JSONDecoder().decode([Camera].self, from: Data(result.stdout.utf8))
+            let mac = "02:70:40:00:00:02"
+            let stableID = "ip-mac:" + mac
+            try await camera.run(authenticated: false) { cli, _ in
+                func list(_ options: String = "") async throws -> [Camera] {
+                    try await cli.sh("\(wendy) --json device camera list \(options)") { result in
+                        try result.requireSuccess()
+                        return try JSONDecoder().decode(
+                            [Camera].self,
+                            from: Data(result.stdout.utf8)
+                        )
+                    }
                 }
-            }
-            let discovered = try await list("--all --refresh").filter { $0.stable_id == stableID }
-            try #require(discovered.count == 1)
-            let owned = discovered[0]
-            try #require(
-                (200...255).contains(owned.id) && owned.mac == mac && owned.address == "192.0.2.2"
-            )
-            try #require(
-                owned.transport == 3 && owned.online == true && owned.has_credentials != true
-            )
-            let unpaired = try await list()
-            try #require(!unpaired.contains { $0.stable_id == stableID })
+                let discovered = try await list("--all --refresh").filter {
+                    $0.stable_id == stableID
+                }
+                try #require(discovered.count == 1)
+                let owned = discovered[0]
+                try #require(
+                    (200...255).contains(owned.id) && owned.mac == mac
+                        && owned.address == "192.0.2.2"
+                )
+                try #require(
+                    owned.transport == 3 && owned.online == true && owned.has_credentials != true
+                )
+                let unpaired = try await list()
+                try #require(!unpaired.contains { $0.stable_id == stableID })
 
-            try await cli.sh("exec \(helper) login \(owned.id)")
-            let visible = try await list().filter { $0.stable_id == stableID }
-            try #require(
-                visible.count == 1 && visible[0].id == owned.id
-                    && visible[0].mac == mac && visible[0].address == owned.address
-                    && visible[0].online == true && visible[0].transport == 3
-                    && visible[0].has_credentials == true
-            )
-            try await cli.sh("\(wendy) device camera test \(owned.id)") { result in
-                try result.requireSuccess()
-                let expected =
-                    "Camera \(owned.id): credentials accepted (192.0.2.2): camera \(owned.id) at 192.0.2.2 accepted the credentials."
+                let fixture = try IPCameraFixture(cli)
+                try await fixture.login(owned.id)
+                let visible = try await list().filter { $0.stable_id == stableID }
                 try #require(
-                    result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+                    visible.count == 1 && visible[0].id == owned.id
+                        && visible[0].mac == mac && visible[0].address == owned.address
+                        && visible[0].online == true && visible[0].transport == 3
+                        && visible[0].has_credentials == true
                 )
-            }
-            try await cli.sh("\(helper) view \(stableID)") { result in
-                try result.requireSuccess()
-                let view = try JSONDecoder().decode(Capture.self, from: Data(result.stdout.utf8))
-                try #require(
-                    view.viewerPID > 1 && view.frames >= view.phases.count && view.phases.count >= 3
-                )
-                for (previous, next) in zip(view.phases, view.phases.dropFirst()) {
-                    #expect(next == (previous + 1) % 4)
+                try await cli.sh("\(wendy) device camera test \(owned.id)") { result in
+                    try result.requireSuccess()
+                    let expected =
+                        "Camera \(owned.id): credentials accepted (192.0.2.2): camera \(owned.id) at 192.0.2.2 accepted the credentials."
+                    try #require(
+                        result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+                    )
                 }
+                try await fixture.view(stableID, id: owned.id)
             }
-        }
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
     }
 
     /**
