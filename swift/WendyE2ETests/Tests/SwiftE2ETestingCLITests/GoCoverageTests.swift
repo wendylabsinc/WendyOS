@@ -1,7 +1,9 @@
 import Foundation
 import Testing
+import WendyE2ETesting
 
 @testable import SwiftE2ETestingCLI
+@testable import WendyE2ETests
 
 @Suite(.serialized)
 struct `native Go coverage` {
@@ -313,65 +315,76 @@ struct `native Go coverage` {
 
 @Suite
 struct `coverage fixture child environments` {
-    @Test func `actual four product fixture sanitizers retain coverage only when enabled`() throws {
+    enum Fixture: CaseIterable {
+        case context, firstApp, optimizer, local
+    }
+
+    @Test(arguments: Fixture.allCases)
+    func `actual four product fixture sanitizers retain coverage only when enabled`(
+        fixture: Fixture
+    ) async throws {
         let f = try GoCoverageFixture()
-        let normal = f.repo.appendingPathComponent("binary-normal")
+        let normalBin = try f.native("binary-normal")
+        let name = WendyE2EMachineOS.current == .windows ? "wendy.exe" : "wendy"
         _ = try CoverageIO.command(
-            ["go", "build", "-o", normal.path, "./go/cmd/wendy"],
+            ["go", "build", "-o", normalBin.appendingPathComponent(name).path, "./go/cmd/wendy"],
             cwd: f.repo
         )
-        for filename in [
-            "ContextCLIAssertions.swift", "FirstAppFixture.swift",
-            "WendyProjectOptimizeTests.swift", "LocalCLIAssertions.swift",
-        ] {
-            let source = try String(
-                contentsOf: f.product.appendingPathComponent(
-                    "swift/WendyE2ETests/Tests/WendyE2ETests/" + filename
-                ),
-                encoding: .utf8
+        let coveredBin = f.cli.deletingLastPathComponent()
+        #if os(Windows)
+            try FileManager.default.copyItem(at: f.cli, to: coveredBin.appendingPathComponent(name))
+        #endif
+
+        for enabled in [false, true] {
+            let home = try f.native("sanitizer/\(enabled)")
+            let native = try f.native("sanitizer/\(enabled)/coverage/go")
+            let work = home.appendingPathComponent("work")
+            let bin = enabled ? coveredBin : normalBin
+            let pathSeparator = WendyE2EMachineOS.current == .windows ? ";" : ":"
+            let cli = try await WendyE2ESession.begin(
+                for: .current,
+                workingDirectory: work.path,
+                env: [
+                    "HOME": home.path, "TMPDIR": home.appendingPathComponent("tmp").path,
+                    "PATH": bin.path + pathSeparator
+                        + (ProcessInfo.processInfo.environment["PATH"] ?? ""),
+                    "GOCOVERDIR": enabled ? native.path : "",
+                ]
             )
-            let pythonLines = CoverageIO.lines(source).map {
-                $0.trimmingCharacters(in: .whitespaces)
-            }.filter { $0.hasPrefix("keep = ") || $0.hasPrefix("env = {k:") }.joined(
-                separator: "\n"
-            )
-            // This executes the existing product fixture's child command, not a
-            // Python coverage implementation. Collection/control stays Swift.
-            let script =
-                "import os, subprocess, sys\n" + pythonLines
-                + "\np = subprocess.run([sys.argv[1], 'left'], env=env, capture_output=True)\nsys.stdout.buffer.write(p.stdout); sys.stderr.buffer.write(p.stderr); sys.exit(p.returncode)\n"
-            for covered in [false, true] {
-                let native = try f.native("sanitizer/\(filename)/\(covered)/coverage/go")
-                var env = ProcessInfo.processInfo.environment
-                env["HOME"] = f.repo.path
-                env["TMPDIR"] = f.repo.path
-                env.removeValue(forKey: "GOCOVERDIR")
-                if covered { env["GOCOVERDIR"] = native.path }
-                let binary = covered ? f.cli : normal
-                let result: CoverageIO.Output
-                if filename == "LocalCLIAssertions.swift" {
-                    let suffix = try #require(
-                        source.range(of: "env -i ").map { String(source[$0.upperBound...]) }
-                    )
-                    let prefix = "env -i " + suffix.components(separatedBy: "code=$?")[0]
-                    let quoted =
-                        "'" + binary.path.replacingOccurrences(of: "'", with: "'\\''") + "' left"
-                    let shell = prefix.replacingOccurrences(
-                        of: #"\(posixCommand) \(posixArgs)"#,
-                        with: quoted
-                    )
-                    result = try CoverageIO.execute(["bash", "-c", shell], environment: env)
-                } else {
-                    result = try CoverageIO.execute(
-                        ["python3", "-c", script, binary.path],
-                        environment: env
-                    )
-                }
-                #expect(result.status == 0, Comment(rawValue: result.error))
-                #expect(result.text.trimmingCharacters(in: .whitespacesAndNewlines) == "1")
-                #expect(result.error.isEmpty)
-                #expect(try GoCoverage.checkCLICounters(native) == (covered ? 1 : 0))
-                #expect(try CoverageIO.files(native, prefix: "covmeta.").isEmpty == !covered)
+            func checkedStdout(_ result: WendyE2EShellResult) -> String {
+                #expect(result.status.exitCode == 0)
+                #expect(result.stderr.isEmpty)
+                return result.stdout
+            }
+            let stdout: String
+            switch fixture {
+            case .context:
+                // The context fixture checks exit and stderr internally. Its body returns
+                // the observed stdout via the sandbox for Swift to check alongside the others.
+                try await ContextCLIAssertions.run(
+                    cli,
+                    body: "pathlib.Path('child-stdout').write_bytes(f.run('left').stdout.encode())"
+                )
+                stdout = try await LocalCLIAssertions.read(cli, path: "child-stdout")
+            case .firstApp: stdout = try await checkedStdout(FirstAppFixture.run(cli, ["left"]))
+            case .optimizer:
+                stdout = try await checkedStdout(OptimizeFixture.run(cli, ["left"], exit: 0))
+            case .local:
+                stdout = try await checkedStdout(LocalCLIAssertions.run(cli, ["left"], exit: 0))
+            }
+            try await cli.end()
+            // Optimizer prepends "project optimize", exercising the sample's other branch.
+            #expect(stdout.trimmingCharacters(in: .newlines) == (fixture == .optimizer ? "2" : "1"))
+            #expect(try GoCoverage.checkCLICounters(native) == (enabled ? 1 : 0))
+            if enabled {
+                let profile = try GoCoverage.profile([native], destination: home, source: f.source)
+                let packages = try #require(profile["packages"] as? [String: [String: Int]])
+                #expect(
+                    try #require(packages["example.test/coverage/go/internal/sample"]?["covered"])
+                        > 0
+                )
+            } else {
+                #expect(try FileManager.default.contentsOfDirectory(atPath: native.path).isEmpty)
             }
         }
     }
