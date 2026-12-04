@@ -151,7 +151,11 @@
             #expect(path != root.path && !FileManager.default.fileExists(atPath: path))
             #expect(try lines("config-dir") == [path + "/.wendy"])
             let leftovers = try FileManager.default.contentsOfDirectory(atPath: root.path)
-            #expect(!leftovers.contains { $0.hasPrefix("wendy-e2e-cache-preflight-") })
+            #expect(
+                !leftovers.contains {
+                    $0.hasPrefix("wendy-e2e-cache-preflight-") || $0.hasPrefix("wendy-cache-tools.")
+                }
+            )
         }
 
         func expectUnpublished() {
@@ -166,7 +170,10 @@
 
     @Suite
     struct DeviceCachePreflightTests {
-        @Test func `stock cache caller preserves scoped refusals and the broader profile contract`()
+        @Test(arguments: [false, true])
+        func `stock cache caller preserves scoped refusals and the broader profile contract`(
+            separateShell: Bool
+        )
             async throws
         {
             let f = try await CacheFixture(.swift)
@@ -178,12 +185,18 @@
                 contentsOf: scripts.appendingPathComponent("E2ETest.sh"),
                 encoding: .utf8
             )
-            let functions = try ["shell_quote", "run_cli_command", "preflight_cli_auth_fixture"].map
-            { name in
+            let names = [
+                "shell_quote", "run_cli_command", "run_cache_command", "preflight_cli_auth_fixture",
+            ]
+            var functions = try names.map { name in
                 let start = try #require(source.range(of: "\n\(name)() {")).lowerBound
                 let end = try #require(source[start...].range(of: "\n}\n")).upperBound
                 return String(source[start..<end])
             }.joined(separator: "\n")
+            if separateShell {
+                // Exercise helper transfer into an empty CLI bin directory in CI.
+                functions += "\n" + #"run_cli_command() { /bin/bash -c "$1"; }"#
+            }
             let bin = f.root.appendingPathComponent("CLI bin")
             try files.createDirectory(at: bin, withIntermediateDirectories: false)
             try files.createSymbolicLink(
@@ -197,7 +210,8 @@
             {
                 var env = f.environment()
                 env.merge([
-                    "CLI_BIN_DIR": bin.path, "CLI_REPO_DIR": repo.path, "CLI_ADDRESS": "",
+                    "CLI_BIN_DIR": bin.path, "CLI_REPO_DIR": repo.path,
+                    "CLI_ADDRESS": separateShell ? "isolated-shell" : "",
                     "CLI_RUN_DIR": f.snapshot.deletingLastPathComponent().path,
                     "CLI_DEVICE_CACHE_FIXTURE": f.seed.path, "CLI_AUTH_CONFIG_PATH": f.auth.path,
                     "DEVICE_ADDRESS": "orin.local", "LIMITED_AUTH": limited ? "true" : "false",
