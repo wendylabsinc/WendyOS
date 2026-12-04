@@ -150,6 +150,9 @@ Room capture exports RoomPlan's detected geometry without extending furniture
 bounds. Glass can be missing from that capture. Automatic camera alignment does
 not reconstruct missing cabinet surfaces or infer obstacle-free space there.
 
+New iPhone scans save captured color as Gaussian splats alongside the room mesh.
+Choose **Show room mesh** or **Show captured color** in the native twin to switch views.
+
 ### Camera color
 
 Choose **Show camera color** from the twin view options menu. Up to eight aligned visual cameras can color

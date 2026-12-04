@@ -30,6 +30,8 @@ public struct SiteScene: View {
     let robotConfirmation: (() -> AnyView)?
     let chase: Bool
     let target: SitePoint?
+    @State private var appearance: SiteGaussianAppearance?
+    @State private var showCapturedColor = true
     @State private var robotProjection = SiteRobotScreenProjection()
 
     public init(
@@ -86,6 +88,8 @@ public struct SiteScene: View {
         TimelineView(.animation(minimumInterval: 0.25, paused: robot == nil && !fog.enabled && colorSources.isEmpty && people.isEmpty && cameraCandidates.isEmpty)) { context in
             SceneSurface(
                 modelURL: modelURL,
+                appearance: appearance?.url == modelURL ? appearance : nil,
+                showCapturedColor: showCapturedColor && !fog.enabled && colorSources.isEmpty,
                 points: points, floorTiles: floorTiles, revision: revision,
                 site: site,
                 cameraGeometry: cameraGeometry,
@@ -134,6 +138,22 @@ public struct SiteScene: View {
             }
         }
         }
+        .overlay(alignment: .topTrailing) {
+            if appearance?.url == modelURL && !fog.enabled && colorSources.isEmpty {
+                Button(showCapturedColor ? "Show room mesh" : "Show captured color") { showCapturedColor.toggle() }
+                    .buttonStyle(.bordered).padding(8)
+            }
+        }
+        .task(id: modelURL) {
+            appearance = nil
+            let url = modelURL
+            guard url.pathExtension.lowercased() == "usdz" else { return }
+            let splats = try? await BlockingWork.run(on: .global(qos: .userInitiated)) {
+                try SiteGaussianLayer.read(from: url)
+            }
+            guard !Task.isCancelled, let splats, !splats.isEmpty else { return }
+            appearance = SiteGaussianAppearance(url: url, splats: splats)
+        }
         .task(id: colorSources.values.map(\.id).sorted { $0.uuidString < $1.uuidString }) {
             let leases = colorSources.values.map { ($0, $0.acquire()) }
             defer { for (source, lease) in leases { source.release(lease) } }
@@ -148,8 +168,16 @@ public struct SiteScene: View {
     var point: CGPoint?
 }
 
+private final class SiteGaussianAppearance {
+    let url: URL
+    let splats: [SiteGaussian]
+    init(url: URL, splats: [SiteGaussian]) { self.url = url; self.splats = splats }
+}
+
 private struct SceneSurface {
     var modelURL: URL
+    var appearance: SiteGaussianAppearance?
+    var showCapturedColor: Bool
     var points: [SitePoint]
     var floorTiles: [SitePoint]
     var revision: UInt64
@@ -180,6 +208,9 @@ private struct SceneSurface {
     @MainActor final class Coordinator: NSObject {
         var parent: SceneSurface
         var loadedURL: URL?
+        var loadedAppearance: SiteGaussianAppearance?
+        var gaussianRenderer: SiteGaussianRenderer?
+        let meshCategory = 1 << 28
         var markers = SCNNode()
         var peopleRoot = SCNNode()
         var personMarkers: [UUID: SitePersonMarker] = [:]
@@ -230,6 +261,9 @@ private struct SceneSurface {
                     )
                     let scene = SCNScene()
                     model = imported.rootNode.clone()
+                    loadedAppearance = nil
+                    gaussianRenderer = nil
+                    view.delegate = nil
                     contributionNode = SCNNode()
                     contributionRevision = nil; hadContribution = false
                     model.addChildNode(contributionNode)
@@ -308,6 +342,29 @@ private struct SceneSurface {
             frameOverviewIfNeeded()
             updateRobot()
             updateChase()
+            if loadedAppearance !== parent.appearance {
+                loadedAppearance = parent.appearance
+                gaussianRenderer?.node.removeFromParentNode()
+                gaussianRenderer = nil
+                if let appearance = parent.appearance, let device = view.device {
+                    gaussianRenderer = try? SiteGaussianRenderer(splats: appearance.splats, device: device)
+                    if let gaussianRenderer {
+                        for mesh in model.childNodes where mesh !== contributionNode {
+                            mesh.categoryBitMask = meshCategory
+                            mesh.enumerateChildNodes { node, _ in node.categoryBitMask = self.meshCategory }
+                        }
+                        view.scene?.rootNode.addChildNode(gaussianRenderer.node)
+                    }
+                }
+                view.delegate = gaussianRenderer
+            }
+            let colored = parent.showCapturedColor && gaussianRenderer != nil
+            gaussianRenderer?.node.isHidden = !colored
+            gaussianRenderer?.node.simdScale = SIMD3(repeating: scale)
+            if let camera = view.pointOfView?.camera {
+                if colored { camera.categoryBitMask &= ~meshCategory }
+                else { camera.categoryBitMask |= meshCategory }
+            }
             updatePeople()
             colorRenderers = colorRenderers.filter { parent.colorSources[$0.key] != nil }
             var activeColors: [SiteCameraColorRenderer] = []
@@ -679,7 +736,7 @@ private struct SceneSurface {
         #if os(iOS)
             @objc func dragCamera(_ gesture: UILongPressGestureRecognizer) {
                 guard let view else { return }
-                let hits = view.hitTest(gesture.location(in: view), options: [.searchMode: SCNHitTestSearchMode.all.rawValue])
+                let hits = view.hitTest(gesture.location(in: view), options: [.searchMode: SCNHitTestSearchMode.all.rawValue, .categoryBitMask: ~(1 << 30)])
                 switch gesture.state {
                 case .began:
                     guard parent.placingCamera == nil,
