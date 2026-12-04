@@ -161,6 +161,15 @@ func DecodeLowStateTelemetry(payload []byte) (*LowStateTelemetry, error) {
 	if rem := d.Remaining(); rem != 0 {
 		return nil, fmt.Errorf("lowstate: %d bytes unconsumed: layout assumption is wrong", rem)
 	}
+	b, err := Go2Battery(soc, current)
+	if err != nil {
+		return nil, err
+	}
+	return &LowStateTelemetry{Battery: b, ThermalZones: zones}, nil
+}
+
+// Go2Battery maps the Unitree BMS fields shared by DDS and WebRTC LowState.
+func Go2Battery(soc uint8, current int32) (*hoststats.Battery, error) {
 	if soc > 100 {
 		return nil, fmt.Errorf("bms_state.soc = %d, above 100: layout assumption is wrong", soc)
 	}
@@ -176,7 +185,7 @@ func DecodeLowStateTelemetry(payload []byte) (*LowStateTelemetry, error) {
 	}
 	// SecondsRemaining stays 0: BmsState carries no capacity, and the estimate
 	// is never extrapolated.
-	return &LowStateTelemetry{Battery: b, ThermalZones: zones}, nil
+	return b, nil
 }
 
 // skipLowStateTrailer walks every LowState field after bms_state. Nothing here

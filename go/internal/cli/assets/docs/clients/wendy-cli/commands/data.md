@@ -578,6 +578,7 @@ disabled.
 
 | Field | Required | Description |
 |---|---|---|
+| `task` | no | `object-detection` (default), `image-classification`, or `grounded-segmentation` for Grounding DINO object prompts and SAM 2.1 masks on sampled camera frames. |
 | `backend` | no | `transformers` by default, or `yolo_onnx` for a compatible YOLO ONNX detection export. |
 | `model` | yes | `owner/repository` or `https://huggingface.co/owner/repository`; the repository containing the checkpoint or ONNX export. |
 | `model_file` | for `yolo_onnx` | Relative `.onnx` file path inside the pinned repository. Not accepted with `transformers`. |
@@ -590,6 +591,8 @@ disabled.
 | `clear_after` | yes | Continuous absence needed to clear presence; positive duration, at most 24h. |
 | `cooldown` | yes | Minimum interval between detection events; positive duration, at most 24h. |
 | `enabled` | no | Defaults to `true`; `false` keeps the configuration but stops inference. |
+
+Deploy [the camera labeling campaign](https://github.com/wendylabsinc/WendyOS/blob/main/Examples/WendyDataCameraLabels/campaign.yaml) with your camera selector and object names, then run `wendy data labels <campaign> --follow`; `--json` includes the latest picture size, scores, boxes and masks for each camera. Each prediction in `events.jsonl` stores up to eight detections with a box-relative, 64 × 64 mask (base64, row-major bits, most significant bit first), plus the input sample ID when the decoder can match a complete H.264 access unit.
 
 Inference requires a camera source and a trigger matching its event in
 `capture.triggers`. Predictions and events are attributed to
@@ -634,9 +637,9 @@ values the agent published. Read them with the `telemetry_metrics` MCP tool
 metric: for a metric with several points, such as the frame duration, its last.
 
 Each scored frame produces a `prediction` record, which an Episode that
-records applications keeps in its `events.jsonl`. A frame that raises the
-inference event also writes an `event` record with the same attributes, which
-the device event journal keeps too.
+records applications keeps in its `events.jsonl`. A frame that triggers detection
+also writes an `event` to the device journal. Grounded-segmentation events
+summarize the five highest-scoring detections by label and score.
 
 ```json
 {"version":1,"type":"prediction","model":"webnn/yolo11n","attributes":{

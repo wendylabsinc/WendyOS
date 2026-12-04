@@ -1,0 +1,7 @@
+mujoco-core==4.0.0
+onnxruntime==1.23.2
+numpy==2.2.6
+PyYAML==6.0.3
+pillow==13.0.0
+glfw==2.11.0
+PyOpenGL==3.1.10

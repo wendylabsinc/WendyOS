@@ -43,6 +43,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
         with:
           go-version-file: go.mod
+      - name: Simulate Go2 search viewpoints and turn recovery
+        run: go test -race -count=5 -run '^TestGo2(ViewpointFootShadowSimulation|SearchBeforeFirstOdometry|SettledDiscoveryFloorGap|DiscoveryTurnDriftRecovery|SearchTurnOverCenterLowerReturn)$' ./go/internal/twinrobot
       - run: go test -race ./go/internal/twin ./go/internal/twinvision ./go/internal/twinrobot/...
   camera-search:
     runs-on: ubuntu-24.04

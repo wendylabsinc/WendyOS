@@ -6,13 +6,17 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -28,18 +32,27 @@ type teleopFixtureLink struct {
 	helloDelay time.Duration
 	messages   chan unitree.TopicMessage
 	video      chan unitree.VideoFrame
-	subscribed []string
-	cancelled  bool
+
+	telemetrySub fixtureSubscription
+	videoSub     fixtureSubscription
+}
+
+type fixtureSubscription struct {
+	topics    []string
+	cancelled bool
 }
 
 func (l *teleopFixtureLink) Subscribe(topics []string, video bool) (<-chan unitree.TopicMessage, <-chan unitree.VideoFrame, func(), error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.subscribed = append([]string(nil), topics...)
+	sub := &l.telemetrySub
+	recorded := append([]string(nil), topics...)
 	if video {
-		l.subscribed = append(l.subscribed, "video")
+		sub = &l.videoSub
+		recorded = append(recorded, "video")
 	}
-	return l.messages, l.video, func() { l.mu.Lock(); l.cancelled = true; l.mu.Unlock() }, nil
+	*sub = fixtureSubscription{topics: recorded}
+	return l.messages, l.video, func() { l.mu.Lock(); sub.cancelled = true; l.mu.Unlock() }, nil
 }
 
 func (l *teleopFixtureLink) record(name string) {
@@ -105,7 +118,7 @@ func (l *teleopFixtureLink) log() []string {
 	return append([]string(nil), l.calls...)
 }
 
-func teleopFixture(t *testing.T, authenticated bool, lease time.Duration) (pb.WendyUnitreeRobotServiceClient, *teleopFixtureLink, *UnitreeService) {
+func teleopFixture(t *testing.T, authenticated bool, lease time.Duration, loggers ...*zap.Logger) (pb.WendyUnitreeRobotServiceClient, *teleopFixtureLink, *UnitreeService) {
 	t.Helper()
 	p := testUnitreeService(t)
 	l := &teleopFixtureLink{testUnitreeLink: newTestUnitreeLink(),
@@ -125,7 +138,7 @@ func teleopFixture(t *testing.T, authenticated bool, lease time.Duration) (pb.We
 		grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, h grpc.StreamHandler) error {
 			return h(srv, peerStream{ss, withPeer(ss.Context())})
 		}))
-	svc := NewUnitreeRobotService(p)
+	svc := NewUnitreeRobotService(p, loggers...)
 	svc.lease = lease
 	pb.RegisterWendyUnitreeRobotServiceServer(server, svc)
 	go server.Serve(listener)
@@ -240,6 +253,27 @@ func TestUnitreeRobotCommandRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestUnitreeRobotLogsFailedStop(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	client, link, _ := teleopFixture(t, true, time.Second, zap.New(core))
+	if err := teleopSend(client, pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	link.failStop = true
+	err := teleopSend(client, pb.UnitreeCommand_UNITREE_COMMAND_STOP, 0, 0)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("failed STOP returned %v", err)
+	}
+	entries := logs.All()
+	if len(entries) != 1 || entries[0].Level != zap.ErrorLevel {
+		t.Fatalf("expected one error, got %v", entries)
+	}
+	fields := entries[0].ContextMap()
+	if fields["command"] != "UNITREE_COMMAND_STOP" || fields["serial"] != "GO2TEST1" || fields["error"] != context.DeadlineExceeded.Error() {
+		t.Fatalf("failed STOP diagnostics: %v", fields)
+	}
+}
+
 func TestUnitreeRobotCommandFailedMoveStops(t *testing.T) {
 	c, l, _ := teleopFixture(t, true, time.Second)
 	l.failMove = true
@@ -309,8 +343,8 @@ func TestUnitreeRobotStreamDeliversTopicsAndVideo(t *testing.T) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !sameCalls(l.subscribed, []string{"rt/lf/lowstate", "video"}) || !l.cancelled {
-		t.Fatalf("subscribed %v cancelled %v", l.subscribed, l.cancelled)
+	if !sameCalls(l.videoSub.topics, []string{"rt/lf/lowstate", "video"}) || !l.videoSub.cancelled {
+		t.Fatalf("subscribed %v cancelled %v", l.videoSub.topics, l.videoSub.cancelled)
 	}
 }
 
@@ -361,4 +395,96 @@ func TestAvoidanceModeStopsFirst(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnitreeShortForwardCapabilityAndAxes(t *testing.T) {
+	c, link, _ := teleopFixture(t, true, unitree.MoveLease)
+	var header metadata.MD
+	_, err := c.Command(t.Context(), &pb.UnitreeCommandRequest{Serial: "GO2TEST1", Command: pb.UnitreeCommand_UNITREE_COMMAND_STOP}, grpc.Header(&header))
+	if err != nil || !sameCalls(header.Get(unitree.ShortForwardCapability), []string{"1"}) {
+		t.Fatalf("capability: %v, %v", header, err)
+	}
+	for _, axes := range [][3]float64{{0, 0, 0}, {-.2, 0, 0}, {.65, .2, 0}, {.65, 0, .2}, {.81, 0, 0}} {
+		_, err := c.Command(t.Context(), &pb.UnitreeCommandRequest{Serial: "GO2TEST1", Command: pb.UnitreeCommand(unitree.CommandShortForward), Forward: axes[0], Lateral: axes[1], Yaw: axes[2]})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("accepted axes %v: %v", axes, err)
+		}
+	}
+	if !sameCalls(link.log(), []string{"stop"}) {
+		t.Fatal(link.log())
+	}
+}
+
+type delayedForwardLink struct {
+	*teleopFixtureLink
+	delay time.Duration
+}
+
+func (l *delayedForwardLink) Move(ctx context.Context, f, s, y float64) error {
+	if l.delay > 0 {
+		select {
+		case <-time.After(l.delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return l.teleopFixtureLink.Move(ctx, f, s, y)
+}
+
+func TestShortForwardLeaseExpiresFromLastSuccessfulRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := testUnitreeService(t)
+		link := &delayedForwardLink{teleopFixtureLink: &teleopFixtureLink{testUnitreeLink: newTestUnitreeLink()}}
+		p.sessions["GO2TEST1"] = &unitreeSession{link: link, cancel: func() {}, done: make(chan struct{})}
+		service := NewUnitreeRobotService(p)
+		ctx := peer.NewContext(t.Context(), &peer.Peer{Addr: &net.UnixAddr{Name: "fixture", Net: "unix"}})
+		send := func() error {
+			_, err := service.Command(ctx, &pb.UnitreeCommandRequest{Serial: "GO2TEST1", Command: pb.UnitreeCommand(unitree.CommandShortForward), Forward: .65})
+			return err
+		}
+		for range 3 {
+			if err := send(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		link.delay = 150 * time.Millisecond
+		done := make(chan error, 1)
+		go func() { done <- send() }()
+		time.Sleep(49 * time.Millisecond)
+		synctest.Wait()
+		if !sameCalls(link.log(), []string{"move", "move", "move"}) {
+			t.Fatal(link.log())
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if err := <-done; err == nil {
+			t.Fatal("stalled renewal outlived its previous lease")
+		}
+		calls := link.log()
+		if len(calls) < 4 || calls[3] != "stop" {
+			t.Fatal(calls)
+		}
+		for _, c := range calls[3:] {
+			if c != "stop" {
+				t.Fatal("renewal resumed after expiry", calls)
+			}
+		}
+		// Resume after expiry, then lose the sender entirely.
+		link.delay = 0
+		if err := send(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(249 * time.Millisecond)
+		synctest.Wait()
+		if got := link.log()[len(calls):]; !sameCalls(got, []string{"move"}) {
+			t.Fatal(got)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if got := link.log()[len(calls):]; !sameCalls(got, []string{"move", "stop"}) {
+			t.Fatal(got)
+		}
+	})
 }

@@ -345,6 +345,12 @@ func (r hookRoute) waitForReadiness(ctx context.Context, conn *grpcclient.AgentC
 // through it. ok=false means the host-side lifecycle is skipped; the reason
 // has been printed unless ctx ended.
 func resolveHookRoute(ctx, hookCtx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, tunnels *appTunnelSet, watch bool) (hookRoute, bool) {
+	if conn != nil && sceneAgentName(conn.Addr) != "" {
+		// Scene app ports are private to the simulated entity. --wait-ready
+		// uses the agent's per-app listening sockets; local URL hooks have
+		// no host route to open.
+		return hookRoute{}, false
+	}
 	if host, ok := resolveHookHost(ctx, conn, appCfg); ok {
 		return hookRoute{host: host}, true
 	}

@@ -1,0 +1,118 @@
+name: World simulation contracts
+
+on:
+  pull_request:
+    paths:
+      - 'go/world/**'
+      - 'Examples/MuJoCoSceneApps/**'
+      - 'go/simulator/go2/**'
+      - 'go/cmd/wendy-agent/**'
+      - 'go/internal/agent/ipcam/**'
+      - 'go/internal/agent/sensorlink/**'
+      - 'go/cmd/sensorlink-sim/**'
+      - 'go/proto/gen/sensorlinkpb/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/world-simulation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'go/world/**'
+      - 'Examples/MuJoCoSceneApps/**'
+      - 'go/simulator/go2/**'
+      - 'go/cmd/wendy-agent/**'
+      - 'go/internal/agent/ipcam/**'
+      - 'go/internal/agent/sensorlink/**'
+      - 'go/cmd/sensorlink-sim/**'
+      - 'go/proto/gen/sensorlinkpb/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/world-simulation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check result accounting, update lifecycle, and the sample apps
+        run: |
+          python3 -m unittest discover -s go/world/simlab -p 'test_*.py'
+          python3 -m unittest discover -s Examples/MuJoCoSceneApps/linux
+          python3 -m unittest discover -s Examples/MuJoCoSceneApps -p test_check.py
+      - name: Run repeatable device and spatial contracts
+        run: python3 go/world/simlab/run.py --tier all --race --repeat 2 --seeds 1,7,42 --out "$RUNNER_TEMP/world-simulation"
+      - name: Retain fresh capability evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: world-simulation-results
+          path: |
+            ${{ runner.temp }}/world-simulation/report.json
+            ${{ runner.temp }}/world-simulation/*.jsonl
+            ${{ runner.temp }}/world-simulation/*.log
+          if-no-files-found: warn
+
+  mujoco-room:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MUJOCO_GL: osmesa
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Prepare the MuJoCo room
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libosmesa6 libegl1 libgl1 libusb-1.0-0-dev
+          python -m pip install -r go/world/simlab/go2_scene/requirements.txt
+          python go/world/simlab/go2_scene/prepare.py --out "$RUNNER_TEMP/room"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Exercise entity bindings and score Go2 remote approaches
+        run: |
+          export WENDY_SIM_GO2_SCENE="$RUNNER_TEMP/room/scene.xml"
+          python -m unittest discover -s go/world/simlab -p 'test_entities.py'
+          python -m unittest discover -s go/world/simlab -p 'test_qwen*.py'
+          python -m unittest discover -s go/world/simlab -p 'test_approach*.py'
+          python -m unittest discover -s Examples/MuJoCoSceneApps/approach
+          python -m unittest discover -s go/world/simlab/go2_scene/tests -p 'test_perception*.py'
+      - name: Map a measured doorway from a simulated Go2
+        run: |
+          go test ./go/world/simlab/go2_scene/mapper
+          python go/world/simlab/go2_scene/prepare.py --layout-seed 23 --door-width 1.15 --out "$RUNNER_TEMP/survey-room"
+          WENDY_SIM_GO2_SCENE="$RUNNER_TEMP/survey-room/scene.xml" python -m unittest discover -s go/world/simlab -p test_survey.py
+      - name: Deploy the Go2 approach controller against both box placements
+        run: python -m go.world.simlab.go2_scene.approach_trial --scene "$RUNNER_TEMP/room/scene.xml" --out "$RUNNER_TEMP/deployed-approach" --policy scripted
+      - name: Save deployed Go2 trial evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: deployed-go2-approach
+          path: |
+            ${{ runner.temp }}/deployed-approach/index.html
+            ${{ runner.temp }}/deployed-approach/*/index.html
+            ${{ runner.temp }}/deployed-approach/*/report.json
+            ${{ runner.temp }}/deployed-approach/*/frame-*.jpg
+            ${{ runner.temp }}/deployed-approach/*/deploy.log
+            ${{ runner.temp }}/deployed-approach/*/error.log
+          if-no-files-found: warn

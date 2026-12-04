@@ -1,0 +1,209 @@
+{
+  "schema": "wendy.world.capabilities.v1",
+  "capabilities": [
+    {
+      "id": "devices.firmware-lifecycle",
+      "devices": [
+        "go2",
+        "ip-camera",
+        "esp32-sensorlink"
+      ],
+      "tier": "fast",
+      "description": "Apply supplied simulator builds, verify readiness, reject failed updates and roll back",
+      "evidence": "generated controller programs and explicit device lifecycle models",
+      "limits": "Host-side build replacement; no vendor OTA, proprietary firmware or ESP32 execution claim",
+      "runner": "python",
+      "package": "./go/world/simlab",
+      "tests": [
+        "test_firmware.FirmwareTests.test_each_device_updates_and_rolls_back_without_firmware_execution_claim",
+        "test_firmware.FirmwareTests.test_supplied_build_changes_executed_behavior_and_rollback_owns_copy",
+        "test_firmware.FirmwareTests.test_failure_never_promotes_candidate_or_silently_uses_model",
+        "test_firmware.FirmwareTests.test_digest_and_device_kind_are_checked_before_boot",
+        "test_firmware.FirmwareTests.test_running_build_is_reaped_and_immutable_artifacts_survive_flash_writes",
+        "test_firmware.FirmwareTests.test_same_version_with_new_bytes_is_a_distinct_build",
+        "test_firmware.FirmwareTests.test_corrupted_rollback_is_rejected",
+        "test_firmware.FirmwareTests.test_invalid_manifests_and_device_paths_are_rejected",
+        "test_firmware.FirmwareTests.test_live_protocol_changes_after_update_for_each_device"
+      ]
+    },
+    {
+      "id": "go2.observation-adapter",
+      "devices": [
+        "go2"
+      ],
+      "tier": "fast",
+      "description": "Map Go2 coordinates, laser mounts and missing returns into spatial observations",
+      "evidence": "synthetic sensor messages",
+      "limits": "No DDS transport or locomotion physics",
+      "package": "./go/world/internal/spatial/adapters",
+      "tests": [
+        "TestROSHandedness",
+        "TestGo2LaserScanMountAndMissingReturns",
+        "TestGo2CloudScanFlattening"
+      ]
+    },
+    {
+      "id": "go2.motion-authority",
+      "devices": [
+        "go2"
+      ],
+      "tier": "fast",
+      "description": "Require fresh signed decisions, reject stale captures, and latch dispatch failures",
+      "evidence": "controller with simulated adapter and clock",
+      "limits": "No physical stopping-distance claim",
+      "package": "./go/world/internal/go2executor",
+      "tests": [
+        "TestPlanarTaskUsesFreshSignedDecision",
+        "TestSameFreshCaptureSkipsWithoutRenewingCommand",
+        "TestFailureLatchesAndNeverRetriesPositiveDispatch",
+        "TestUnsupportedMissionNeverBeginsMotion"
+      ]
+    },
+    {
+      "id": "ip-camera.discovery",
+      "devices": [
+        "ip-camera"
+      ],
+      "tier": "fast",
+      "description": "Resolve ONVIF cameras and bind stream paths to the reached host",
+      "evidence": "loopback ONVIF server",
+      "limits": "No vendor firmware or decoded RTSP video",
+      "package": "./go/internal/agent/ipcam",
+      "tests": [
+        "TestResolveStreamPaths_OpenCamera",
+        "TestResolveStreamPaths_AuthenticatedCamera",
+        "TestResolveStreamPaths_MediaHostIsRewrittenToTheReachedHost",
+        "TestResolveStreamPaths_FallsBackToSiblingMediaPath",
+        "TestRTSPPathOf"
+      ]
+    },
+    {
+      "id": "ip-camera.stream-recovery",
+      "devices": [
+        "ip-camera"
+      ],
+      "tier": "fast",
+      "description": "Restart failed camera pumps, require credentials, and stop pumps at shutdown",
+      "evidence": "simulated GStreamer process and device nodes",
+      "limits": "No codec, kernel loopback or packet-loss qualification",
+      "package": "./go/internal/agent/ipcam",
+      "tests": [
+        "TestLoopback_PumpRestartsWithExponentialBackoffAndResetsAfterStableRun",
+        "TestLoopback_NoPumpWithoutCredentials",
+        "TestLoopback_ShutdownStopsAllPumps"
+      ]
+    },
+    {
+      "id": "sensorlink.protocol",
+      "devices": [
+        "esp32-sensorlink"
+      ],
+      "tier": "fast",
+      "description": "Decode bounded protobuf frames and reject missing, damaged or unselected chunks",
+      "evidence": "SensorLink wire fixtures",
+      "limits": "No ESP32 instruction execution or WiFi model",
+      "package": "./go/world/internal/sensorlink",
+      "tests": [
+        "TestWireMatchesGeneratedProtobufAndShortIO",
+        "TestWireRejectsBoundsTruncationAndAmbiguity",
+        "TestAssemblerInterleaveMissingWrapAndOwnership",
+        "TestAssemblerRejectsUnselectedAndDamagedFrames"
+      ]
+    },
+    {
+      "id": "sensorlink.platform-interop",
+      "devices": [
+        "esp32-sensorlink"
+      ],
+      "tier": "fast",
+      "description": "Read frames from the platform SensorLink simulator executable",
+      "evidence": "freshly built sensorlink-sim over loopback TCP",
+      "limits": "Protocol simulation, not ESP32 firmware execution",
+      "package": "./go/world/internal/sensorlink",
+      "tests": [
+        "TestUpstreamSimulatorInterop"
+      ],
+      "build_sensorlink_sim": true
+    },
+    {
+      "id": "sensorlink.world-recovery",
+      "devices": [
+        "esp32-sensorlink"
+      ],
+      "tier": "fast",
+      "description": "Recover after a missing chunk and preserve capture provenance and expiry in World",
+      "evidence": "TCP simulator through decoder, converter and World replica",
+      "limits": "No publisher authentication or firmware execution",
+      "package": "./go/world/internal/sensorlinksim",
+      "tests": [
+        "TestWorldRecoveryAfterDroppedFrame"
+      ]
+    },
+    {
+      "id": "sensorlink.capture-lifetime",
+      "devices": [
+        "esp32-sensorlink"
+      ],
+      "tier": "fast",
+      "description": "Preserve capture time and calibration expiry across publication and sequence gaps",
+      "evidence": "bridge with synthetic JPEG and publisher",
+      "limits": "No deployed agent or physical camera",
+      "package": "./go/world/internal/sensorlinkbridge",
+      "tests": [
+        "TestWireFramesPreserveCaptureAndCalibrationExpiry",
+        "TestFrameRejectionDoesNotAdvanceAndSequenceWrapIsExplicit",
+        "TestPublicationPreservesBytesAndCannotRenewStaleMedia"
+      ]
+    },
+    {
+      "id": "world.camera-observations",
+      "devices": [
+        "ip-camera",
+        "esp32-sensorlink"
+      ],
+      "tier": "fast",
+      "description": "Retire expired camera observations and invalidate claims when dependencies change",
+      "evidence": "durable camera World store",
+      "limits": "Starts after camera acquisition",
+      "package": "./go/world/internal/cameratwin",
+      "tests": [
+        "TestDurablePublicationDuplicateExpiryAndRestart",
+        "TestChangedDependenciesRemoveClaims",
+        "TestCrossCameraAssociationTimeBound"
+      ]
+    },
+    {
+      "id": "world.spatial-tracking",
+      "devices": [
+        "go2",
+        "ip-camera",
+        "esp32-sensorlink"
+      ],
+      "tier": "spatial",
+      "description": "Score object tracking against seeded office ground truth",
+      "evidence": "seeded spatial sensor model with estimated reference poses",
+      "limits": "Generic sensors, not device transport or firmware",
+      "package": "./go/world/internal/spatial/objtrack",
+      "tests": [
+        "TestAcceptanceOffice",
+        "TestComponentFromSimulation"
+      ]
+    },
+    {
+      "id": "world.camera-calibration",
+      "devices": [
+        "ip-camera",
+        "esp32-sensorlink"
+      ],
+      "tier": "spatial",
+      "description": "Estimate camera calibration with and without a calibration target",
+      "evidence": "seeded spatial office model",
+      "limits": "No camera optics or image inference",
+      "package": "./go/world/internal/spatial/calib",
+      "tests": [
+        "TestAcceptanceOffice",
+        "TestAcceptanceOfficeNoTarget"
+      ]
+    }
+  ]
+}

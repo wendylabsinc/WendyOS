@@ -1,32 +1,18 @@
 package services
 
-import "github.com/wendylabsinc/wendy/go/internal/agent/inference"
-
-// predictionDetection is one detection in a campaign prediction record's
-// attributes.detections, as Wendy Data records it in events.jsonl.
-type predictionDetection struct {
-	Label string  `json:"label"`
-	Score float64 `json:"score"`
-	// Box is the model's box unchanged: x1, y1, x2, y2, the top-left and
-	// bottom-right corners, in pixels of the scored picture.
-	Box [4]float64 `json:"box"`
-	// BoxNorm is Box clamped to the picture and divided by its width and
-	// height, in the same corner order, so every value is in [0, 1]. (0, 0)
-	// is the top-left corner of the top-left pixel and (1, 1) the bottom-right
-	// corner of the bottom-right pixel, x to the right and y down. It is
-	// absent when the picture's size is unknown, or when the box has no area
-	// inside the picture.
-	BoxNorm *[4]float32 `json:"box_norm,omitempty"`
-}
+import (
+	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	"github.com/wendylabsinc/wendy/go/internal/agent/inference"
+)
 
 // addPicture puts the scored picture into a prediction record's attributes:
 // its width and height in pixels, and each detection's box normalised against
 // it as box_norm, next to the pixel box. A picture of unknown size adds
 // neither, and the detections keep only their pixel boxes.
-func addPicture(attributes map[string]any, detections []inference.Detection, width, height int) {
-	recorded := make([]predictionDetection, 0, len(detections))
+func addPicture(attributes map[string]any, detections []inference.Detection, width, height int) []data.PictureDetection {
+	recorded := make([]data.PictureDetection, 0, len(detections))
 	for _, d := range detections {
-		p := predictionDetection{Label: d.Label, Score: d.Score, Box: d.Box}
+		p := data.PictureDetection{Label: d.Label, Score: d.Score, Box: d.Box, Mask64: d.Mask64}
 		if norm, ok := normalisedBox(d.Box, width, height); ok {
 			p.BoxNorm = &norm
 		}
@@ -36,6 +22,7 @@ func addPicture(attributes map[string]any, detections []inference.Detection, wid
 	if width > 0 && height > 0 {
 		attributes["width"], attributes["height"] = width, height
 	}
+	return recorded
 }
 
 // normalisedBox clamps a corner box in pixels of a width by height picture to

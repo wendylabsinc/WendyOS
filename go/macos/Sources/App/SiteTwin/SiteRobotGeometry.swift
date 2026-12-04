@@ -38,7 +38,7 @@ enum SiteRobotGeometry {
     // localization references in either possible sweep, at door height only.
     // This never removes live LiDAR obstacles or declares any floor clear.
     static func referenceExclusions(_ url: URL, scale: Double) throws -> ReferenceExclusions {
-        let chairs = try chairFootprints(url, scale: scale)
+        let chairs = try chairGeometry(url, scale: scale).references
         let scene = try SCNScene(url: url, options: [.checkConsistency: true, .convertToYUp: true, .convertUnitsToMeters: 1.0])
         scene.rootNode.scale = SCNVector3(scale, scale, scale)
         var doors: [DoorSwing] = []
@@ -67,11 +67,12 @@ enum SiteRobotGeometry {
         return false
     }
 
-    static func chairFootprints(_ url: URL, scale: Double) throws -> [ChairFootprint] {
+    static func chairGeometry(_ url: URL, scale: Double) throws -> (references: [ChairFootprint], volumes: [RobotChairVolume]) {
         guard scale.isFinite, scale > 0 else { throw WendyError(message: "Invalid room scale.") }
         let scene = try SCNScene(url: url, options: [.checkConsistency: true, .convertToYUp: true, .convertUnitsToMeters: 1.0])
         scene.rootNode.scale = SCNVector3(scale, scale, scale)
         var result: [ChairFootprint] = []
+        var volumes: [RobotChairVolume] = []
         scene.rootNode.enumerateChildNodes { node, _ in
             guard node.geometry != nil, isChair(node) else { return }
             let (low, high) = node.boundingBox
@@ -81,6 +82,20 @@ enum SiteRobotGeometry {
                     for z in [low.z, high.z] { points.append(node.convertPosition(SCNVector3(x, y, z), to: nil)) }
                 }
             }
+            // Upright RoomPlan boxes have two horizontal edges. Keep their
+            // orientation and measured vertical extent for torso overlap checks.
+            let origin = points[0], alongX = points[4], alongY = points[2], alongZ = points[1]
+            let dx = Double(alongX.x-origin.x), dz = Double(alongX.z-origin.z)
+            let ex = Double(alongZ.x-origin.x), ez = Double(alongZ.z-origin.z)
+            let length = hypot(dx, dz), width = hypot(ex, ez)
+            if length > 0, width > 0, abs(alongY.y-origin.y) > 0,
+               abs(alongX.y-origin.y) < 0.001, abs(alongZ.y-origin.y) < 0.001,
+               hypot(Double(alongY.x-origin.x), Double(alongY.z-origin.z)) < 0.001,
+               abs(dx*ex + dz*ez) < 0.001*length*width {
+                volumes.append(RobotChairVolume(x: Double(origin.x) + (dx+ex)/2, z: Double(origin.z) + (dz+ez)/2,
+                                                yaw: atan2(-dz, dx), halfLength: length/2, halfWidth: width/2,
+                                                bottom: Double(min(origin.y, alongY.y)), top: Double(max(origin.y, alongY.y))))
+            }
             // The seat box does not bound the backrest. Exclude references in
             // its horizontal footprint at every height, with 15 cm for overhang.
             result.append(ChairFootprint(minX: points.map { Double($0.x) }.min()! - 0.15,
@@ -88,7 +103,7 @@ enum SiteRobotGeometry {
                                          minZ: points.map { Double($0.z) }.min()! - 0.15,
                                          maxZ: points.map { Double($0.z) }.max()! + 0.15))
         }
-        return result
+        return (result, volumes)
     }
 
     static func load(_ url: URL, scale: Double) async throws -> [Double] {
@@ -99,7 +114,29 @@ enum SiteRobotGeometry {
 
     static func semantic(_ url: URL, scale: Double) async throws -> SiteRobotGeometryPacket {
         try await BlockingWork.run(on: .global(qos: .userInitiated)) {
-            SiteRobotGeometryPacket(architecture: try triangles(url, scale: scale), furniture: try triangles(url, scale: scale, furnitureOnly: true))
+            SiteRobotGeometryPacket(architecture: try triangles(url, scale: scale), furniture: try triangles(url, scale: scale, furnitureOnly: true),
+                                    chairs: try chairGeometry(url, scale: scale).volumes)
+        }
+    }
+
+    static func excludedLandmarks(model: URL, revision: UUID) async throws -> [Int]? {
+        try await BlockingWork.run(on: .global(qos: .userInitiated)) {
+            let url = SiteVisualMap.storedURL(in: model.deletingLastPathComponent())
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            let map = try SiteVisualMap.read(url, revision: revision, model: Data(contentsOf: model))
+            return excludedLandmarks(in: map, exclusions: try referenceExclusions(model, scale: 1))
+        }
+    }
+
+    static func excludedLandmarks(in map: SiteVisualMap, exclusions: ReferenceExclusions) -> [Int] {
+        map.landmarks.withUnsafeBytes { raw in
+            (0..<map.count).filter { index in
+                let offset = index * 131 * MemoryLayout<Float>.size
+                func coordinate(_ axis: Int) -> Double {
+                    Double(raw.loadUnaligned(fromByteOffset: offset + axis * MemoryLayout<Float>.size, as: Float.self))
+                }
+                return exclusions.contains(x: coordinate(0), y: coordinate(1), z: coordinate(2))
+            }
         }
     }
 

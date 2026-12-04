@@ -59,6 +59,9 @@ struct UnitreePairingView: View {
                             }
                             Spacer()
                             if robot.paired { Text(robot.connected ? "Connected" : "Paired").foregroundStyle(robot.connected ? .green : .secondary) }
+                            if robot.paired, session != 0 {
+                                Go2VoxelMapButton(session: session, serial: robot.serial).labelStyle(.iconOnly)
+                            }
                             Button(session == 0 ? "Remote control" : robot.paired ? "Reconnect" : "Pair") { editing = robot }
                             if robot.paired {
                                 Button("Forget", role: .destructive) { forgetting = robot }

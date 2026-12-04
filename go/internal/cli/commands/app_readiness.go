@@ -322,12 +322,27 @@ func waitForGatedAppReady(ctx context.Context, conn *grpcclient.AgentConnection,
 	// directCommandTarget checks it the same way). That is no network address:
 	// there is nothing to probe the app at and no device name to report.
 	agentSocket := strings.HasPrefix(conn.Host, "unix:")
+	scene := sceneAgentName(conn.Addr)
 	var host, url string
 	hostOK := false
-	if hasProbe && !agentSocket {
+	if hasProbe && !agentSocket && scene == "" {
 		host, url, hostOK = hostSideAppAddress(ctx, conn, appCfg)
 	}
 	switch {
+	case hasProbe && scene != "":
+		// Only the agent port is forwarded. A listener on the developer's
+		// loopback could belong to another entity or an unrelated host process.
+		port := sceneReadinessPort(appCfg, readiness.TCPSocket.Port)
+		listening := devicePortListening(conn, appCfg.AppID, port)
+		checks.probe = func(ctx context.Context) bool {
+			if listening == nil {
+				return false
+			}
+			ready, err := listening(ctx)
+			return err == nil && ready
+		}
+		checks.limit = readinessProbeTimeout(readiness, opts.readinessTimeout)
+		cliLogln("Waiting up to %s for %s to listen on TCP port %d on scene:%s...", checks.limit, containerDisplayName(appCfg), port, scene)
 	case hasProbe && hostOK:
 		addr, probeOnce, closeProbe := makeAgentReadinessProbe(conn,
 			host,
@@ -360,10 +375,28 @@ func waitForGatedAppReady(ctx context.Context, conn *grpcclient.AgentConnection,
 	return out
 }
 
+// The agent reports the port inside the app. A network entitlement can map
+// the readiness port published on the virtual device to a different one.
+func sceneReadinessPort(cfg *appconfig.AppConfig, port int) int {
+	for _, ent := range cfg.Entitlements {
+		if ent.Type == appconfig.EntitlementNetwork {
+			for _, mapping := range ent.Ports {
+				if int(mapping.Host) == port && (mapping.Protocol == "" || mapping.Protocol == "tcp") {
+					return int(mapping.Container)
+				}
+			}
+		}
+	}
+	return port
+}
+
 // waitReadyDevice is the device a --wait-ready outcome names: the agent
 // connection's host, or "" on the device itself, where the agent socket
 // (Host "unix:<socket path>", see waitForAppReady) names no device.
 func waitReadyDevice(conn *grpcclient.AgentConnection) string {
+	if name := sceneAgentName(conn.Addr); name != "" {
+		return "scene:" + name
+	}
 	if strings.HasPrefix(conn.Host, "unix:") {
 		return ""
 	}

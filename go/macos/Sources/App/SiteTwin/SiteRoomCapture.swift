@@ -44,7 +44,11 @@
                 }
                 .safeAreaInset(edge: .bottom) {
                     VStack(spacing: 6) {
-                        Text("Walk around the area visible to your fixed camera. Include textured furniture and surfaces at different depths.")
+                        if requiresVisualReferences {
+                            Text("Walk around the area visible to your fixed camera. Include textured furniture and surfaces at different depths.")
+                        } else {
+                            Text("Include fixed features at different depths. For Go2, lower the camera to robot height at its usual starting spots and capture several headings.")
+                        }
                         Text(controller.references.message).font(.caption)
                     }
                     .font(.callout).padding().background(.regularMaterial)

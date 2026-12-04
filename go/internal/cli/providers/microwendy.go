@@ -603,12 +603,12 @@ func (p *MicroWendyProvider) buildSwift(ctx context.Context, device models.Exter
 // produces in projectPath's build folder. The binary is named after the CMake
 // project() name, falling back to product when no project() declaration is
 // found. It returns an error if the binary does not exist.
-func espIdfBinaryPath(projectPath, product string) (string, error) {
+func espIdfBinaryPath(projectPath, buildRoot, product string) (string, error) {
 	binName := espidftoolchain.ProjectName(projectPath)
 	if binName == "" {
 		binName = product
 	}
-	binPath := filepath.Join(projectPath, "build", binName+".bin")
+	binPath := filepath.Join(buildRoot, "build", binName+".bin")
 	if _, err := os.Stat(binPath); err != nil {
 		return "", fmt.Errorf("expected ESP-IDF app binary at %s: %w", binPath, err)
 	}
@@ -673,16 +673,22 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	}
 
 	configuredTarget := espidftoolchain.ProjectTarget(projectPath)
-	if target != "" && target != configuredTarget {
+	buildRoot := projectPath
+	var buildArgs []string
+	if device.ConnectionType() == "sim-uart" {
+		buildRoot, buildArgs, err = configureSimulatorUART(ctx, projectPath, target, configuredTarget, toolchain)
+		if err != nil {
+			return nil, err
+		}
+	} else if target != "" && target != configuredTarget {
 		if err := toolchain.Run(ctx, projectPath, "set-target", target); err != nil {
 			return nil, fmt.Errorf("idf.py set-target %s: %w", target, err)
 		}
 	}
 
-	// verify the configuration
-	sdkconfig, err := espidftoolchain.ReadSdkconfig(projectPath, []string{
-		"CONFIG_WENDY_CORE",
-		"CONFIG_WENDY_USJ",
+	// Read the effective configuration before uploading a rebootable image.
+	sdkconfig, err := espidftoolchain.ReadSdkconfig(buildRoot, []string{
+		"CONFIG_WENDY_CORE", "CONFIG_WENDY_USJ", "CONFIG_WENDY_USJ_USE_UART",
 		"CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED",
 	})
 	if err != nil {
@@ -694,7 +700,7 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	if sdkconfig["CONFIG_WENDY_CORE"] != true {
 		// Some wendy_core versions do not declare CONFIG_WENDY_CORE. The
 		// configured component list still records whether they are linked.
-		hasCore, err := espidftoolchain.HasBuildComponent(projectPath, "wendy_core")
+		hasCore, err := espidftoolchain.HasBuildComponent(buildRoot, "wendy_core")
 		if err != nil {
 			return nil, err
 		}
@@ -703,14 +709,18 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 		}
 	}
 
+	if device.ConnectionType() == "sim-uart" && sdkconfig["CONFIG_WENDY_USJ_USE_UART"] != true {
+		return nil, errors.New("the simulator app requires a wendy_core component with CONFIG_WENDY_USJ_USE_UART support for WendyCom after reboot")
+	}
+
 	// build the project
 	// Build only the app binary, not the whole firmware image.
-	if err := toolchain.Run(ctx, projectPath, "gen_project_binary"); err != nil {
+	if err := toolchain.Run(ctx, projectPath, append(buildArgs, "gen_project_binary")...); err != nil {
 		return nil, fmt.Errorf("build: idf.py gen_project_binary: %w", err)
 	}
 
 	// verify the presence of the output bin file
-	binPath, err := espIdfBinaryPath(projectPath, product)
+	binPath, err := espIdfBinaryPath(projectPath, buildRoot, product)
 	if err != nil {
 		return nil, err
 	}
@@ -997,6 +1007,19 @@ var LiteBoardIdentityResolver func(ctx context.Context, hardwareID string) (tena
 // The commands package installs it; nil leaves only the session's trust.
 var LiteDeviceCAChainResolver func(auth *config.AuthConfig) liteclient.LiteDeviceCAChain
 
+// SimulatedLiteDevice selects one emulator's UART without scanning for boards.
+func SimulatedLiteDevice(endpoint string) (models.ExternalDevice, error) {
+	addr, err := liteclient.ParseSimulatorUART(endpoint)
+	if err != nil {
+		return models.ExternalDevice{}, err
+	}
+	return models.ExternalDevice{
+		ID: "sim-uart:" + addr.String(), DisplayName: "Wendy Lite simulator " + addr.String(),
+		ProviderKey: "wendy-lite", IsWendyDevice: true,
+		ConnectionInfo: map[string]string{"type": "sim-uart", "address": addr.String()},
+	}, nil
+}
+
 // connectClient opens a WendyLiteClient connection to the device over serial,
 // LAN or BLE (with mTLS when the device advertises it), or through the Wendy
 // Cloud relay. The caller must Close the client.
@@ -1006,6 +1029,10 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 	}
 	client := liteclient.NewWendyLiteClient()
 	switch device.ConnectionInfo["type"] {
+	case "sim-uart":
+		if err := client.ConnectSimulatorUART(ctx, device.ConnectionInfo["address"]); err != nil {
+			return nil, fmt.Errorf("connect to simulated UART: %w", err)
+		}
 	case "Mesh":
 		if err := connectMeshLite(ctx, client, device); err != nil {
 			return nil, fmt.Errorf("connect to mesh Wendy Lite: %w", err)

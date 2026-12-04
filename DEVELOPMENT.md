@@ -104,6 +104,7 @@ All commands run from `go/`.
 | `make build` | Build both `bin/wendy` and `bin/wendy-agent` |
 | `make build-cli` | Build the CLI → `bin/wendy` |
 | `make build-agent` | Build the agent → `bin/wendy-agent` (Linux) |
+| `make update-agent` | Choose a nearby Linux agent, build for its CPU, and install the update (requires `jq`) |
 | `make build-all` | Cross-compile all supported CLI/agent targets |
 | `make install` | `go install` both binaries into `$(go env GOPATH)/bin` |
 | `make clean` | Remove `bin/` |

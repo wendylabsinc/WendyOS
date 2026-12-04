@@ -368,3 +368,29 @@ func TestInferenceAcceleratorKeepsExistingRevisions(t *testing.T) {
 		revisions[campaign.Revision] = true
 	}
 }
+
+func TestGroundedCameraCampaign(t *testing.T) {
+	raw, err := os.ReadFile("../../../../Examples/WendyDataCameraLabels/campaign.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	campaign, err := ParseCampaign(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if campaign.Inference.Task != GroundedSegmentation || !campaign.Inference.IsEnabled() {
+		t.Fatal(campaign.Inference)
+	}
+	for _, labels := range [][]string{{"red box", "Red   Box"}, {"red. box"}} {
+		config := *campaign.Inference
+		config.Labels = labels
+		if err := config.validate(); err == nil {
+			t.Errorf("accepted prompts %q", labels)
+		}
+	}
+	config := *campaign.Inference
+	config.Backend, config.ModelFile = "yolo_onnx", "model.onnx"
+	if err := config.validate(); err == nil {
+		t.Fatal("accepted YOLO for grounded segmentation")
+	}
+}

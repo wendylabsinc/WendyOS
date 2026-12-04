@@ -130,3 +130,32 @@ func WDUnitreeVideoFrameFree(p *C.WDUnitreeVideoFrame) {
 
 //export WDUnitreeVideoStop
 func WDUnitreeVideoStop(handle C.uint64_t) { desktop.UnitreeControl.StopVideo(uint64(handle)) }
+
+//export WDUnitreeCaptureVoxelMap
+func WDUnitreeCaptureVoxelMap(attempt, session C.uint64_t, serial, path *C.char) *C.WDUnitreeVoxelMap {
+	p := alloc[C.WDUnitreeVoxelMap](1)
+	s, err := desktop.CaptureVoxelMap(unitreeAttempts.Context(uint64(attempt)), uint64(session), C.GoString(serial), C.GoString(path))
+	p.status = status(err)
+	if err != nil {
+		return p
+	}
+	p.received_unix_nanos = C.int64_t(s.Received)
+	p.resolution = C.double(s.Resolution)
+	p.voxel_count = C.size_t(s.Count)
+	p.preview_count = C.size_t(len(s.Preview))
+	p.preview = alloc[C.WDPreviewVoxel](len(s.Preview))
+	points := unsafe.Slice(p.preview, len(s.Preview))
+	for i, v := range s.Preview {
+		points[i] = C.WDPreviewVoxel{x: C.float(v[0]), y: C.float(v[1]), z: C.float(v[2])}
+	}
+	return p
+}
+
+//export WDUnitreeVoxelMapFree
+func WDUnitreeVoxelMapFree(p *C.WDUnitreeVoxelMap) {
+	if p != nil {
+		free(p.status.message)
+		free(p.preview)
+		free(p)
+	}
+}

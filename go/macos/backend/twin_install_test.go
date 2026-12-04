@@ -3,6 +3,7 @@ package backend
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 func TestTwinBundleValidation(t *testing.T) {
@@ -56,6 +59,33 @@ func TestTwinBundleValidation(t *testing.T) {
 	}
 }
 
+func TestTwinUpdateConsent(t *testing.T) {
+	current := &pb.AppContainer{AppVersion: "bundled"}
+	other := &pb.AppContainer{AppVersion: "custom"}
+	for _, tc := range []struct {
+		name      string
+		installed *pb.AppContainer
+		policy    TwinUpdatePolicy
+		install   bool
+		wantErr   error
+	}{
+		{"first install", nil, TwinAskBeforeUpdate, true, nil},
+		{"matching version", current, TwinAskBeforeUpdate, false, nil},
+		{"different version", other, TwinAskBeforeUpdate, false, ErrTwinUpdateAvailable},
+		{"unknown installed version", &pb.AppContainer{}, TwinAskBeforeUpdate, false, ErrTwinUpdateAvailable},
+		{"keep installed version", other, TwinKeepInstalled, false, nil},
+		{"approve replacement", other, TwinAllowUpdate, true, nil},
+		{"already updated", current, TwinAllowUpdate, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			install, err := shouldInstallTwin(tc.installed, "bundled", tc.policy)
+			if install != tc.install || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got install=%v, err=%v", install, err)
+			}
+		})
+	}
+}
+
 // Explicit opt-in exercises the same installer used by the Apple app on a device.
 func TestTwinDeviceInstall(t *testing.T) {
 	device := os.Getenv("WENDY_TWIN_INSTALL_DEVICE")
@@ -78,7 +108,7 @@ func TestTwinDeviceInstall(t *testing.T) {
 	}
 	t.Log("connected")
 	for i := 0; i < 2; i++ {
-		endpoint, err := b.OpenTwin(session, os.Getenv("WENDY_TWIN_INSTALL_BUNDLE"))
+		endpoint, err := b.OpenTwin(session, os.Getenv("WENDY_TWIN_INSTALL_BUNDLE"), TwinAllowUpdate)
 		if err != nil {
 			t.Fatal(err)
 		}

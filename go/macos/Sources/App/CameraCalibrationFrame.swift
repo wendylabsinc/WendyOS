@@ -59,6 +59,8 @@ final class H264CalibrationFrames: @unchecked Sendable {
     private struct State {
         var enabled = false
         var explicitlyEnabled = false
+        var buffering = false
+        var buffered: Sample?
         var owners: Set<UUID> = []
         var colorOwners: Set<UUID> = []
         var generation: UInt64 = 0
@@ -66,7 +68,11 @@ final class H264CalibrationFrames: @unchecked Sendable {
         var latest: CameraCalibrationFrame?
         var latestColor: SiteCameraColorFrame?
     }
-    private struct Sample: @unchecked Sendable { let value: CMSampleBuffer }
+    private struct Sample: @unchecked Sendable {
+        let value: CMSampleBuffer
+        let sequence: UInt64
+        let received: Date
+    }
     private let state = Mutex(State())
     private let queue = DispatchQueue(label: "dev.wendy.calibration-frames", qos: .userInitiated)
     private let colorContext = CIContext(options: [.cacheIntermediates: false])
@@ -94,11 +100,27 @@ final class H264CalibrationFrames: @unchecked Sendable {
             Self.updateEnabled(&current)
         }
     }
+    func setBuffering(_ enabled: Bool) {
+        state.withLock {
+            $0.buffering = enabled
+            if !enabled { $0.buffered = nil }
+        }
+    }
+    var bufferedSequence: UInt64? {
+        state.withLock { state in
+            guard let frame = state.buffered, (0...3).contains(Date().timeIntervalSince(frame.received)) else { return nil }
+            return frame.sequence
+        }
+    }
     func acquire() -> UUID {
         let token = UUID()
-        state.withLock { current in
+        let (buffered, generation) = state.withLock { current in
             current.owners.insert(token)
             Self.updateEnabled(&current)
+            return (current.buffered, current.generation)
+        }
+        if let buffered, (0...3).contains(Date().timeIntervalSince(buffered.received)) {
+            decode(buffered, generation: generation)
         }
         return token
     }
@@ -117,18 +139,26 @@ final class H264CalibrationFrames: @unchecked Sendable {
         current.latestColor = nil
         current.pending = false
     }
-    var isEnabled: Bool { state.withLock { $0.enabled } }
+    var isEnabled: Bool { state.withLock { $0.enabled || $0.buffering } }
     func reset() {
-        state.withLock { $0.generation &+= 1; $0.latest = nil; $0.latestColor = nil; $0.pending = false }
+        state.withLock { $0.generation &+= 1; $0.buffered = nil; $0.latest = nil; $0.latestColor = nil; $0.pending = false }
     }
     func accept(_ buffer: CMSampleBuffer, sequence: UInt64, received: Date) {
+        let sample = Sample(value: buffer, sequence: sequence, received: received)
         let generation = state.withLock { current -> UInt64? in
-            guard current.enabled, !current.pending else { return nil }
-            current.pending = true
-            return current.generation
+            if current.buffering && CMSampleBufferGetTotalSampleSize(buffer) <= 2 << 20 { current.buffered = sample }
+            return current.enabled ? current.generation : nil
         }
-        guard let generation else { return }
-        let sample = Sample(value: buffer)
+        if let generation { decode(sample, generation: generation) }
+    }
+    private func decode(_ sample: Sample, generation: UInt64) {
+        let claimed = state.withLock { current in
+            guard current.enabled, current.generation == generation, !current.pending else { return false }
+            current.pending = true
+            return true
+        }
+        guard claimed else { return }
+        let received = sample.received, sequence = sample.sequence
         queue.async { [self] in
             defer { state.withLock { if $0.generation == generation { $0.pending = false } } }
             guard state.withLock({ $0.enabled && $0.generation == generation }),

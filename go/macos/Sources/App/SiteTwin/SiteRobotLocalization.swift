@@ -3,7 +3,13 @@ import SwiftUI
 import CryptoKit
 import simd
 
-struct SiteRobotGeometryPacket: Sendable { var architecture, furniture: [Double] }
+struct RobotChairVolume: Encodable, Sendable {
+    var x, z, yaw, halfLength, halfWidth, bottom, top: Double
+}
+struct SiteRobotGeometryPacket: Sendable {
+    var architecture, furniture: [Double]
+    var chairs: [RobotChairVolume]
+}
 struct RobotMapPoint: Codable, Sendable { var X, Y: Double }
 struct RobotMapVertex: Codable, Sendable { var X, Y, Z: Double }
 struct RobotObservedSurface: Codable, Sendable {
@@ -12,19 +18,40 @@ struct RobotObservedSurface: Codable, Sendable {
     var horizontal: Bool
     var stable: Bool
 }
-struct RobotVisualHint: Encodable, Sendable {
-    var position: RobotMapPoint
-    var yaw, at: Double
-    var inliers: Int
-    var residual: Double
-}
 struct RobotFusionRequest: Encodable, Sendable {
     var frame: String
     var architecture, furniture: [Double]
-    var visual: RobotVisualHint?
-    var reference: [RobotObservedSurface]
-    var explore = false
+    var chairs: [RobotChairVolume]
 }
+
+extension SiteCameraLens {
+    var localizationIntrinsics: [Double] {
+        [fx, fy, cx, cy] + (distortion.isEmpty ? Array(repeating: 0, count: 5) : distortion)
+    }
+}
+
+struct RobotNativeLens: Encodable, Sendable {
+    var MeasuredAt: Double
+    var Values: [Double]
+    init(_ profile: RobotLensProfile) {
+        MeasuredAt = profile.measuredAt.timeIntervalSince1970
+        Values = profile.lens.localizationIntrinsics
+    }
+}
+
+struct RobotRoomLocalization: Encodable, Sendable {
+    var Operation: String
+    var Sequence: UInt64
+    var Frame: String
+    var Explore: Bool
+    var ConfirmedFrameAvailable = true
+    var ChairGeometryAvailable = true
+    var CameraAvailable: Bool
+    var NativeLens: RobotNativeLens?
+    var Fusion: RobotFusionRequest?
+    var ExcludedLandmarks: [Int]?
+}
+
 struct RobotScanPoint: Decodable, Equatable, Sendable {
     var X, Y, Z: Double
     var Class: Int
@@ -39,6 +66,8 @@ struct RobotFusionReport: Decodable, Sendable {
         var selected: Int
         var message: String
     }
+    var frame: String?
+    var confirmedFrame: String?
     var message: String
     var candidates: [Candidate]?
     var tracking: Tracking
@@ -48,6 +77,7 @@ struct RobotFusionReport: Decodable, Sendable {
     var waitingForObservations: Bool
     var visualUsed: Bool
     var observationRevision: UInt64
+    var requestConfirmation: Bool?
 }
 
 struct RobotSuggestionFreshness {
@@ -138,90 +168,6 @@ enum RobotReferenceStore {
     }
 }
 
-@MainActor
-protocol RobotVisualMatching: AnyObject {
-    func load(model: URL, frame: String, revision: UUID) async throws
-    func locate(first: CameraCalibrationFrame, lens: SiteCameraLens?,
-                next: @MainActor () async throws -> CameraCalibrationFrame) async throws -> (RobotVisualHint, SiteCameraLens)
-}
-
-@MainActor
-final class RobotVisualLocalization: RobotVisualMatching {
-    private var engine = SiteLocalizationEngine()
-    private var loadedFrame = ""
-    private var loadedDigest = ""
-    private var revision: UUID?
-
-    func load(model: URL, frame: String, revision: UUID) async throws {
-        let digest = try await BlockingWork.run(on: .global(qos: .userInitiated)) {
-            SiteVisualMap.digest(try Data(contentsOf: model))
-        }
-        guard loadedFrame != frame || loadedDigest != digest else { return }
-        let visualURL = model.deletingLastPathComponent().appendingPathComponent("visual-map.json")
-        let (map, bytes) = try await BlockingWork.run(on: .global(qos: .userInitiated)) {
-            let bytes = try Data(contentsOf: model)
-            let original = try SiteVisualMap.read(visualURL, revision: revision, model: bytes)
-            let exclusions = try SiteRobotGeometry.referenceExclusions(model, scale: 1)
-            return (Self.removingMovableReferences(from: original, exclusions: exclusions), bytes)
-        }
-        try await engine.load(map, revision: revision, model: bytes)
-        self.revision = revision; loadedFrame = frame; loadedDigest = digest
-    }
-
-    nonisolated static func removingChairReferences(from map: SiteVisualMap, chairs: [SiteRobotGeometry.ChairFootprint]) -> SiteVisualMap {
-        removingMovableReferences(from: map, exclusions: .init(chairs: chairs, doors: []))
-    }
-
-    nonisolated static func removingMovableReferences(from map: SiteVisualMap, exclusions: SiteRobotGeometry.ReferenceExclusions) -> SiteVisualMap {
-        var result = map
-        var retained = Data()
-        let stride = 131 * MemoryLayout<Float>.size
-        map.landmarks.withUnsafeBytes { raw in
-            for index in 0..<map.count {
-                let offset = index * stride
-                let x = Double(raw.loadUnaligned(fromByteOffset: offset, as: Float.self))
-                let y = Double(raw.loadUnaligned(fromByteOffset: offset + 4, as: Float.self))
-                let z = Double(raw.loadUnaligned(fromByteOffset: offset + 8, as: Float.self))
-                if !exclusions.contains(x: x, y: y, z: z) {
-                    retained.append(contentsOf: raw[offset..<(offset + stride)])
-                }
-            }
-        }
-        result.landmarks = retained
-        return result
-    }
-
-    func locate(first: CameraCalibrationFrame, lens: SiteCameraLens?, next: @MainActor () async throws -> CameraCalibrationFrame) async throws -> (RobotVisualHint, SiteCameraLens) {
-        guard let revision, first.isFresh(at: Date()) else { throw SiteLocalizationError.invalidImage }
-        var solution: SiteLocalizationResult
-        do { solution = try await engine.localize(gray: first.gray, width: first.width, height: first.height, revision: revision, lens: lens, estimated: lens?.measured == false) }
-        catch let error as SiteLocalizationError {
-            guard case .noSolution = error, lens?.measured != true else { throw error }
-            solution = try await engine.localize(gray: first.gray, width: first.width, height: first.height, revision: revision, lens: lens, estimated: true)
-        }
-        let second = try await next()
-        guard second.received > first.received, second.sequence != first.sequence,
-              first.width == second.width, first.height == second.height, first.codec == second.codec,
-              second.isFresh(at: Date()) else { throw SiteLocalizationError.invalidImage }
-        let verification = try await engine.localize(gray: second.gray, width: second.width, height: second.height, revision: revision, lens: solution.lens, estimated: !solution.lens.measured)
-        let a = solution.pose.position, b = verification.pose.position
-        let distance = simd_distance(SIMD3(a.x,a.y,a.z), SIMD3(b.x,b.y,b.z))
-        let angle = 2*acos(min(1,abs(simd_dot(solution.pose.rotation,verification.pose.rotation))))
-        guard distance <= (solution.lens.measured ? 0.08 : 0.25), angle <= (solution.lens.measured ? 3 : 8)*Double.pi/180 else {
-            throw WendyError(message: "Camera position did not agree between fresh frames.")
-        }
-        let forward = simd_quatd(vector: verification.pose.rotation).act(SIMD3<Double>(0,0,1))
-        guard hypot(forward.x,forward.z) > 0.7 else { throw SiteLocalizationError.invalidResult }
-        // Convert the nominal Go2 front-camera mount to the body origin. This
-        // remains supporting evidence, verified against LiDAR by the backend.
-        let body = Go2CameraProfile.bodyPosition(camera: verification.pose)
-        let hint = RobotVisualHint(position: RobotMapPoint(X:body.x,Y:-body.z), yaw:atan2(-forward.z,forward.x),
-            at:second.received.timeIntervalSince1970, inliers:min(solution.inliers,verification.inliers), residual:max(solution.residual,verification.residual))
-        solution.lens.captureMode = "\(second.codec) \(second.width)x\(second.height)"
-        return (hint, solution.lens)
-    }
-}
-
 struct RobotLocalizationDiagnostics: View {
     @ObservedObject var model: SiteRobotMapModel
     var body: some View {
@@ -252,41 +198,21 @@ struct RobotLocalizationDiagnostics: View {
     }
 }
 
-// Offer once per observation session. A failed match can offer immediately;
-// sparse scans get time to arrive before suggesting a new viewpoint.
-struct RobotRotationOffer {
-    private(set) var offered = false
-    private var waitingSince: Date?
-
-    mutating func shouldPresent(eligible: Bool, scanReady: Bool, failedMatch: Bool = false, now: Date) -> Bool {
-        guard eligible, !offered else { waitingSince = nil; return false }
-        if failedMatch {
-            offered = true
-            return true
-        }
-        guard !scanReady else { waitingSince = nil; return false }
-        if waitingSince == nil { waitingSince = now }
-        guard let waitingSince, now.timeIntervalSince(waitingSince) >= 5 else { return false }
-        offered = true
-        return true
-    }
-
-    mutating func dismiss() { offered = true; waitingSince = nil }
-}
-
 enum RobotRotationState: Equatable {
-    case idle, waitingForMeasurements, waitingForClearView
-    case checking(Int), turning(Int), matching(Int), advancing(Int), settling(Int)
+    case idle, waitingForMeasurements(String), waitingForClearView(String), observingAfterStop(String)
+    case gatheringSurfaces, checking(Int), turning(Int), matching(Int), advancing(Int), settling(Int)
     case stopped(String)
 
     var title: String? {
         switch self {
         case .idle: nil
-        case .waitingForMeasurements: "Waiting for sensors"
+        case .waitingForMeasurements: "Waiting for Go2"
         case .waitingForClearView: "Waiting for a clear view"
+        case .observingAfterStop: "Matching observations"
+        case .gatheringSurfaces: "Gathering LiDAR data"
         case .checking: "Checking space to turn"
         case .turning: "Looking around"
-        case .matching: "Finding Go2 in the room"
+        case .matching: "Finding Go2"
         case .advancing: "Moving to a new viewpoint"
         case .settling: "Gathering fresh observations"
         case .stopped: "Discovery stopped"
@@ -296,11 +222,14 @@ enum RobotRotationState: Equatable {
     var detail: String? {
         switch self {
         case .idle: nil
-        case .waitingForMeasurements: "Go2 will stay still until fresh LiDAR and odometry arrive, then continue automatically."
-        case .waitingForClearView: "Checking fresh LiDAR and floor coverage. Discovery resumes when safe."
+        case .waitingForMeasurements(let reason): reason.isEmpty ? "Waiting for fresh LiDAR and odometry." : reason
+        case .observingAfterStop(let message): message
+        case .gatheringSurfaces: "Go2 needs more room surfaces before it can match this view."
+        case .waitingForClearView(let reason): reason.isEmpty ? "Checking fresh LiDAR and floor coverage." : reason
         case .checking(let turn): "Checking clearance for turn \(turn) of 6."
         case .turning(let turn): "Turn \(turn) of 6. Keep Go2 in sight and its turning area clear."
-        case .matching(let turn): "Comparing the view after turn \(turn) of 6 with your room."
+        case .matching(0): "Checking Go2’s current view against saved room geometry."
+        case .matching(let turn): "Checking the view after turn \(turn) against saved room geometry."
         case .advancing(let move): "Viewpoint move \(move) of 3. Go2 chooses a clear nearby viewpoint, turning as needed."
         case .settling(let move): "Stopped after viewpoint move \(move) of 3. Waiting for fresh LiDAR before matching."
         case .stopped(let reason): reason
@@ -308,38 +237,4 @@ enum RobotRotationState: Equatable {
     }
 
     var canRetry: Bool { if case .stopped = self { true } else { false } }
-}
-
-// Only accepting the rotation prompt arms movement. Passive observations never do.
-struct RobotPositionSearch {
-    enum Outcome { case exhausted, timedOut }
-    private(set) var outcome: Outcome?
-    private(set) var active = false
-    private(set) var remainingTurns = 0
-    private(set) var direction: Int32 = 0
-    private var deadline = Date.distantPast
-    mutating func start(now: Date) { active = true; outcome = nil; remainingTurns = 6; direction = 0; deadline = now.addingTimeInterval(300) }
-    mutating func resumeAfterCalibration(now: Date) { if active { deadline = now.addingTimeInterval(300) } }
-    mutating func shouldRetryLocalization(pose: Bool, scanReady: Bool, measurementsReady: Bool, aligned: Bool,
-                                         rematchAfterLook: Bool, attempts: Int, now: Date,
-                                         calibrating: Bool = false) -> Bool {
-        guard !calibrating else { return false }
-        if active && now >= deadline { finish(.timedOut) }
-        if outcome != nil || !measurementsReady { return false }
-        // An explicit search must be able to acquire another view when room
-        // landmarks are sparse. The backend still checks sensor freshness and
-        // the entire turning footprint before allowing any motion.
-        if active { return pose }
-        return scanReady && (!aligned || rematchAfterLook) && attempts < 3
-    }
-    mutating func takeTurn(now: Date) -> Bool {
-        guard active else { return false }
-        guard now < deadline else { finish(.timedOut); return false }
-        guard remainingTurns > 0 else { finish(.exhausted); return false }
-        remainingTurns -= 1
-        return true
-    }
-    mutating func recordDirection(_ value: Int32) { if active && direction == 0 && (value == 1 || value == -1) { direction = value } }
-    mutating func cancel() { active = false; outcome = nil; remainingTurns = 0; direction = 0 }
-    private mutating func finish(_ outcome: Outcome) { active = false; self.outcome = outcome }
 }
