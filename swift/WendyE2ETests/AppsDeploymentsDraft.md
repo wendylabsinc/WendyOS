@@ -124,9 +124,12 @@ while cancellation-independent cleanup removes only the generated builder.
 | `go/cmd/e2e-apps-fixture/fleet.go` | Remaining: `AppsFleetFixture.swift` public clients, atomic leases and exact restoration |
 | `go/cmd/e2e-apps-fixture/selectors.go` | Remaining: `AppsFleetFixture.swift` owned empty sites and paginated selection observations |
 | `go/internal/cli/cloudrequest/e2e_apps_sites.go` | Remaining: equivalent constrained public signing client; no credential export |
+| `AppsDeploymentFixture.swift`, host ledger/project/last-applied files | Remaining: `AppsProjectFixture.swift` HTTP-project JSON and `AppsFixtureFiles.swift` ledger append, optional receipt reads/writes and owned-marker predicates; preserve partial cleanup and polling semantics. These local file operations do not require a new Cloud API |
+| `AppsFleetFixture.swift`, lease-presence shell predicate | Remaining: native regular-file observation while retaining the actual Go restore action, exact owned lease and restoration checks |
+| `AppsDedicatedDeviceFixture.swift`, ordinary SSH/systemctl/ctr commands | Remaining argv orchestration and a separately authorized dedicated-target validation; retain real boot ID, service restoration and image-record assertions |
 | `AppsDeploymentFixture.swift`, inline socket probe | Ported to `AppsTCPFixture.swift`; actual hostname/numeric connections and occupied/refused states passed; signed target checks still precede Cloud writes |
 | `AppsBuilderFixture.swift`, shell workspace/config/plugin/builder guards | Ported to descriptor-scoped `AppsFixtureFiles.swift`, native Go/Docker argv and exact per-test builder cleanup; real publish/promote setup, A/B/cache distinction, successful/failed build cleanup and unrelated-resource preservation passed. Shell orchestration only; no additional Python retirement |
-| `WendyAppPublishTests.swift`, per-case shell workspace/branch setup | Remaining: `AppsProjectFixture.swift` directory setup and ordinary CLI/Git argv; no unavailable API assumed |
+| `WendyAppPublishTests.swift`, per-case shell workspace/branch setup | Remaining: `AppsProjectFixture.swift` local directory setup and ordinary CLI/Git argv; validation pending |
 | `WendyAppPromoteTests.swift`, shell hash/comparison/ownership marker | Ported to `AppsProjectFixture.swift` / `AppsOCIFixture.swift` / `AppsFixtureFiles.swift`; streamed exact hashes retain the existing receipt files, changed-B remains required before promotion, and the regular ownership marker keeps existing bytes. Real A/B compilation, independent system checksum, retained-A and FIFO/symlink/control checks passed on macOS; shell orchestration only |
 | `AppsSystemdOutageFixture.swift`, inline host probe | Ported to `AppsTCPFixture.swift`; retry transition/logical expiry controls passed; target-side timer/control remains unchanged |
 | `AppsSystemdOutageFixture.swift`, inline target control | Remaining: supported target recovery timer and verified restoration, under separate run authorization |
@@ -135,6 +138,17 @@ while cancellation-independent cleanup removes only the generated builder.
 | `.github/ci-tests/apps-deployments-small/main.go` | Retained versioned device HTTP workload and its Dockerfile |
 | `go/internal/agent/services/apps_operator_isolation_test.go` | Retained through `AppsIsolationFixture.swift`; internal timing has no equivalent public operator control |
 | `go/internal/cli/commands/apps_resume_isolation_test.go` | Retained through `AppsIsolationFixture.swift`; deterministic confirmation/signing barrier remains package-local |
+
+The remaining Go adapter uses `wendycloud.v2`. The checked-in
+[Swift Cloud clients](../WendyAgentCore/Sources/WendyCloudGRPC/Proto/cloud)
+use `wendycloud.v1` with integer organization IDs, so matching RPC names do
+not establish compatibility with UUID-based v2 requests. The separate E2E
+package does not currently link that client target; registry, IAM and Site
+clients were not found in the inspected generated Swift target. Each remaining
+capability still needs an equivalent supported CLI surface or v2 client
+integration, normal credential references, pagination and the existing
+verification/signing/cleanup behavior. Per-capability CLI/client integration
+remains to be validated.
 
 ## Known product issues and genuine fixtures
 
