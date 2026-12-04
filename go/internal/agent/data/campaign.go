@@ -771,11 +771,17 @@ func (m *Manager) DeployCampaign(contents []byte) (Campaign, error) {
 		campaign.Warnings = append(campaign.Warnings, "no healthy ROS 2 graph currently publishes these selectors; the campaign still deploys, and a trigger records its other sources and marks the absent one in the episode manifest: "+strings.Join(absent, ", "))
 	}
 	if campaign.BufferDuration() > 0 {
+		m.mu.Lock()
+		keeps := m.keepsPreRoll
+		m.mu.Unlock()
+		var unbuffered []string
 		for _, source := range campaign.Sources {
-			if source.Audio != "" || source.ROS2 != "" {
-				campaign.Warnings = append(campaign.Warnings, "pre-trigger buffering is exact for application records and camera streams; audio and ROS 2 streams start at the trigger and report their achieved offset")
-				break
+			if (source.Audio != "" || source.ROS2 != "") && (keeps == nil || !keeps(source)) {
+				unbuffered = append(unbuffered, source.describe())
 			}
+		}
+		if len(unbuffered) > 0 {
+			campaign.Warnings = append(campaign.Warnings, "these sources keep no pre-trigger buffer on this device, so they start at the trigger and report their achieved offset: "+strings.Join(unbuffered, ", "))
 		}
 	}
 	var pendingModes []string

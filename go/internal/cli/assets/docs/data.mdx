@@ -169,9 +169,10 @@ predictions. The app must supply the prediction's uncertainty. Any matching
 trigger starts an episode; manual triggering remains available.
 
 Set `capture.buffer: 10s` for history before the trigger and
-`capture.after_trigger: 20s` for capture afterward. Application records and
-continuous camera streams support pre-trigger history. Audio, ROS 2, and
-telemetry begin at the trigger; snapshot cameras do not keep a video pre-buffer.
+`capture.after_trigger: 20s` for capture afterward. Application records,
+continuous camera streams, and SensorLink sensor topics support pre-trigger
+history. Audio, other ROS 2 topics, and telemetry begin at the trigger; snapshot
+cameras do not keep a video pre-buffer.
 The manifest reports the history each source actually retained.
 
 A camera source's `capture` block can set `store` to choose what the episode

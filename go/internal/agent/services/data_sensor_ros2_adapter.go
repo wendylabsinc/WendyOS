@@ -71,10 +71,21 @@ type sensorROS2DataAdapter struct {
 	// pictures records the picture a source asks for beside or instead of
 	// its data (data_sensor_picture.go).
 	pictures *sensorPictures
+	// clock reads the wall clock the bridge stamps messages on against the
+	// episode's clock. Tests replace it.
+	clock func() (data.ClockSample, error)
+	// preRollLimitBytes is sensorPreRollLimitBytes; tests lower it.
+	preRollLimitBytes int
+
+	// armed holds the pre-roll of each armed campaign that names a bridge
+	// topic, by campaign key, from Arm until Disarm or the campaign's next
+	// episode (data_sensor_preroll.go).
+	armedMu sync.Mutex
+	armed   map[string]*armedSensorCampaign
 }
 
 func newSensorROS2DataAdapter(bridge sensorTopicBridge) dataCaptureAdapter {
-	return &sensorROS2DataAdapter{bridge: bridge, pictures: &sensorPictures{bridge: bridge}}
+	return &sensorROS2DataAdapter{bridge: bridge, pictures: &sensorPictures{bridge: bridge}, clock: data.CaptureUTCClockSample, preRollLimitBytes: sensorPreRollLimitBytes}
 }
 
 // Discover lists one source per open sensor channel. The channel's timing
@@ -98,8 +109,10 @@ func (a *sensorROS2DataAdapter) Discover(context.Context) []data.Source {
 // Start records the selected bridge topics as each source's capture block
 // says: its readings as they are (the default), a picture of them, or both.
 // A source that asks only for a picture that cannot be made here keeps its
-// data instead, and its result says so.
+// data instead, and its result says so. The data of a campaign that was armed
+// opens with the pre-roll kept for it.
 func (a *sensorROS2DataAdapter) Start(_ context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
+	armed := a.takeArmed(session.CampaignKey)
 	var kept, pictured []data.Source
 	notes := map[string]string{}
 	for _, source := range selected {
@@ -111,6 +124,9 @@ func (a *sensorROS2DataAdapter) Start(_ context.Context, session data.CaptureSes
 		if source.Capture.StoresPicture() {
 			if whyNot = a.pictures.whyNotRendered(topic); whyNot == "" {
 				pictured = append(pictured, source)
+				if armed != nil {
+					notes[source.ID] = sensorPictureHasNoPreRoll
+				}
 			} else {
 				notes[source.ID] = "picture not recorded: " + whyNot
 			}
@@ -119,13 +135,17 @@ func (a *sensorROS2DataAdapter) Start(_ context.Context, session data.CaptureSes
 			kept = append(kept, source)
 		}
 	}
+	if len(kept) == 0 {
+		armed.release()
+	}
 	if len(kept)+len(pictured) == 0 {
 		return nil, nil
 	}
 	var bag *sensorROS2Capture
 	if len(kept) > 0 {
 		var err error
-		if bag, err = a.startBag(session, kept); err != nil {
+		if bag, err = a.startBag(session, kept, armed); err != nil {
+			armed.release()
 			return nil, err
 		}
 	}
@@ -141,9 +161,10 @@ func (a *sensorROS2DataAdapter) Start(_ context.Context, session data.CaptureSes
 }
 
 // startBag records every one of sources' topics, and the timing topic of
-// each, into one MCAP file for the episode.
-func (a *sensorROS2DataAdapter) startBag(session data.CaptureSession, sources []data.Source) (*sensorROS2Capture, error) {
-	c := &sensorROS2Capture{session: session, sources: sources, topics: map[string]bool{}, channels: map[string]*sensorROS2Channel{}, schemas: map[string]uint16{}, samplerStop: make(chan struct{}), samplerDone: make(chan struct{})}
+// each, into one MCAP file for the episode. The pre-roll of armed, when the
+// campaign has one, is written first and the recording goes on from it.
+func (a *sensorROS2DataAdapter) startBag(session data.CaptureSession, sources []data.Source, armed *armedSensorCampaign) (*sensorROS2Capture, error) {
+	c := &sensorROS2Capture{session: session, sources: sources, topics: map[string]bool{}, channels: map[string]*sensorROS2Channel{}, schemas: map[string]uint16{}, clock: a.clock, samplerStop: make(chan struct{}), samplerDone: make(chan struct{})}
 	for _, source := range sources {
 		topic, _ := sensorBridgeTopic(source.ID)
 		c.topics[topic] = true
@@ -182,8 +203,13 @@ func (a *sensorROS2DataAdapter) startBag(session data.CaptureSession, sources []
 	if err != nil {
 		return nil, errors.Join(err, c.file.Close(), c.clockFile.Close())
 	}
+	c.placeTrigger()
+	if armed != nil {
+		armed.handOver(c)
+	} else {
+		c.remove = a.bridge.Tap(c.record)
+	}
 	go c.sampleClock()
-	c.remove = a.bridge.Tap(c.record)
 	return c, nil
 }
 
@@ -192,6 +218,11 @@ type sensorROS2Channel struct {
 	id       uint16
 	rosType  string
 	messages uint64
+	// earliest is when the first of the recorded messages was taken, in
+	// nanoseconds since the epoch, and preRoll how many of them were taken
+	// before the trigger and came out of the campaign's pre-roll.
+	earliest int64
+	preRoll  uint64
 }
 
 type sensorROS2Capture struct {
@@ -215,6 +246,16 @@ type sensorROS2Capture struct {
 	messages    uint64
 	writeErr    error
 
+	// trigger is the episode's trigger on the wall clock the messages are
+	// stamped on. triggerKnown is false when it could only be taken as the
+	// moment recording began.
+	trigger      int64
+	triggerKnown bool
+	// preRoll says what the campaign's pre-roll held, nil for a recording
+	// that began with none.
+	preRoll *sensorPreRollReport
+
+	clock                    func() (data.ClockSample, error)
 	clockFile                *os.File
 	samplerStop, samplerDone chan struct{}
 	clockSamples             uint64
@@ -251,23 +292,37 @@ func (c *sensorROS2Capture) channel(topic, rosType string) (*sensorROS2Channel, 
 	return ch, nil
 }
 
+// sensorTopicsSelect reports whether a message is of one of topics or of the
+// timing topic of one.
+func sensorTopicsSelect(topics map[string]bool, m ros2sensor.Message) bool {
+	return topics[m.Topic] || (m.Type == ros2sensor.TimingType && topics[strings.TrimSuffix(m.Topic, ros2sensor.TimingTopic(""))])
+}
+
 // record is the bridge tap: it writes a message of a selected topic, or of
-// its timing topic, into the bag. The message is logged at its arrival on the
-// device's clock and published at the time its reading was taken.
+// its timing topic, into the bag.
 func (c *sensorROS2Capture) record(m ros2sensor.Message) {
-	if !c.topics[m.Topic] && !(m.Type == ros2sensor.TimingType && c.topics[strings.TrimSuffix(m.Topic, ros2sensor.TimingTopic(""))]) {
+	if !sensorTopicsSelect(c.topics, m) {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
-		return
+	if !c.closed {
+		c.write(m)
 	}
+}
+
+// write puts one message into the bag, logged at its arrival on the device's
+// clock and published at the time its reading was taken. The caller holds
+// c.mu.
+func (c *sensorROS2Capture) write(m ros2sensor.Message) {
 	ch, err := c.channel(m.Topic, m.Type)
 	if err == nil {
-		arrival := m.Arrival.UnixNano()
-		err = c.writer.WriteMessage(&mcap.Message{ChannelID: ch.id, Sequence: uint32(ch.messages), LogTime: uint64(arrival), PublishTime: uint64(m.Taken.UnixNano()), Data: m.Data})
+		arrival, taken := m.Arrival.UnixNano(), m.Taken.UnixNano()
+		err = c.writer.WriteMessage(&mcap.Message{ChannelID: ch.id, Sequence: uint32(ch.messages), LogTime: uint64(arrival), PublishTime: uint64(taken), Data: m.Data})
 		if err == nil {
+			if ch.messages == 0 || taken < ch.earliest {
+				ch.earliest = taken
+			}
 			ch.messages++
 			c.messages++
 			if c.first == 0 || arrival < c.first {
@@ -281,24 +336,60 @@ func (c *sensorROS2Capture) record(m ros2sensor.Message) {
 	}
 }
 
+// sensorClockSampleInterval is how often the wall clock the messages are
+// logged on is read against the episode's clock, while recording and while
+// armed.
+const sensorClockSampleInterval = time.Second
+
+// clockSampleBootNanos is the moment a clock sample was taken, on the
+// episode's clock.
+func clockSampleBootNanos(sample data.ClockSample) int64 {
+	return sample.BootBeforeNanos + (sample.BootAfterNanos-sample.BootBeforeNanos)/2
+}
+
+// triggerWallNanos places a trigger stamped on the episode's clock on the wall
+// clock that clock samples. known is false when it could only be taken as now.
+func triggerWallNanos(clock func() (data.ClockSample, error), requestBootNanos int64) (trigger int64, known bool) {
+	sample, err := clock()
+	if err != nil {
+		return time.Now().UnixNano(), false
+	}
+	if requestBootNanos <= 0 {
+		return sample.TargetNanos, false
+	}
+	return sample.TargetNanos - (clockSampleBootNanos(sample) - requestBootNanos), true
+}
+
+// placeTrigger works out where the episode's trigger stands on the wall clock
+// the messages are stamped on.
+func (c *sensorROS2Capture) placeTrigger() {
+	c.trigger, c.triggerKnown = triggerWallNanos(c.clock, c.session.RequestBootNanos)
+}
+
+// writeClockSample adds one row to the clock samples. Only one goroutine
+// writes them at a time.
+func (c *sensorROS2Capture) writeClockSample(sample data.ClockSample) {
+	row, _ := json.Marshal(struct {
+		Kind         string           `json:"kind"`
+		EpisodeNanos int64            `json:"episode_nanos"`
+		Sample       data.ClockSample `json:"sample"`
+	}{"host_realtime_sandwich", clockSampleBootNanos(sample) - c.session.RequestBootNanos, sample})
+	if _, err := c.clockFile.Write(append(row, '\n')); err == nil {
+		c.clockSamples++
+		c.clockMaxError = max(c.clockMaxError, (sample.BootAfterNanos-sample.BootBeforeNanos+1)/2)
+	}
+}
+
 // sampleClock writes, once a second, what the rosbag2 recorder writes beside
 // its bag: where the wall clock the messages are logged on stands against the
 // episode's clock. The viewer places a bag on the episode's timeline with it.
 func (c *sensorROS2Capture) sampleClock() {
 	defer close(c.samplerDone)
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(sensorClockSampleInterval)
 	defer ticker.Stop()
 	for {
-		if sample, err := data.CaptureUTCClockSample(); err == nil {
-			row, _ := json.Marshal(struct {
-				Kind         string           `json:"kind"`
-				EpisodeNanos int64            `json:"episode_nanos"`
-				Sample       data.ClockSample `json:"sample"`
-			}{"host_realtime_sandwich", sample.BootBeforeNanos + (sample.BootAfterNanos-sample.BootBeforeNanos)/2 - c.session.RequestBootNanos, sample})
-			if _, err := c.clockFile.Write(append(row, '\n')); err == nil {
-				c.clockSamples++
-				c.clockMaxError = max(c.clockMaxError, (sample.BootAfterNanos-sample.BootBeforeNanos+1)/2)
-			}
+		if sample, err := c.clock(); err == nil {
+			c.writeClockSample(sample)
 		}
 		select {
 		case <-c.samplerStop:
@@ -323,8 +414,17 @@ func (c *sensorROS2Capture) Stop(context.Context) ([]data.CaptureResult, error) 
 		// what a source sent and this device never received is not known here.
 		for _, source := range c.sources {
 			result := data.CaptureResult{SourceID: source.ID, DropAccounting: "unavailable", Mappings: []data.ClockMapping{mapping}}
-			if topic, ok := sensorBridgeTopic(source.ID); ok && c.channels[topic] != nil {
-				result.Count = c.channels[topic].messages
+			topic, _ := sensorBridgeTopic(source.ID)
+			ch := c.channels[topic]
+			if ch != nil {
+				result.Count = ch.messages
+				if c.triggerKnown && ch.messages > 0 {
+					offset := ch.earliest - c.trigger
+					result.ActualOffset = &offset
+				}
+			}
+			if c.preRoll != nil {
+				result.SourceDetail = strings.TrimSpace(source.Detail + " (" + c.preRoll.note(ch, c.trigger) + ")")
 			}
 			c.stopResult = append(c.stopResult, result)
 		}
