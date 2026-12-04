@@ -523,11 +523,22 @@ not prepare these fixtures.
 
 Run `swift test --filter DeviceCachePreflightTests` to exercise the stock
 preflight and its native Swift replacement against disposable CLI homes.
-Set `WENDY_E2E_CACHE_TEST_CLI` to a built Wendy CLI and
-`WENDY_E2E_CACHE_TEST_SERVER` to a binary built from
-`swift/Scripts/Fixtures/E2EPlaintextAgent.go` to include the loopback test.
-It checks that a successful plaintext response cannot authenticate a saved
-target binding. These controls need no operator credentials.
+To run the loopback trust regression, set `WENDY_E2E_CACHE_TEST_CLI` to an
+ordinary Wendy CLI. From the repository root, build and select the optional
+Swift gRPC fixture:
+
+```sh
+swift build --package-path swift/Scripts/Fixtures/PlaintextAgent --product E2EPlaintextAgent
+export WENDY_E2E_CACHE_TEST_SERVER="$(swift build --package-path swift/Scripts/Fixtures/PlaintextAgent --show-bin-path)/E2EPlaintextAgent"
+swift test --package-path swift/WendyE2ETests --filter 'real CLI retains authority'
+```
+
+An existing compatible server executable can also be supplied. With no
+argument it binds a loopback TCP port; with one argument it binds the given
+unused Unix socket path in a private directory. It prints the bound address on one line and answers the v1
+`GetAgentVersion` RPC with `test-plaintext`. The control checks that a successful
+plaintext response cannot authenticate a saved target binding, including with
+two accounts. All profiles are synthetic.
 
 On macOS and Linux, the Bash runner uses the native cache helper. Ordinary
 preflight stages the CLI-side profile byte-for-byte, including multiple
