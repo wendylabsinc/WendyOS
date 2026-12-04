@@ -250,31 +250,6 @@ func TestAuthModesA06Roles(t *testing.T) {
 		}
 	}
 }
-func TestAuthModesA18A19Keyless(t *testing.T) {
-	d, o := authClosed(t)
-	s := authComputerFor(t)
-	operator := authComputerFor(t)
-	viewer := authComputerFor(t)
-	authAdd(t, d, o, operator, "operator")
-	authAdd(t, d, o, viewer, "viewer")
-	b := authSnapshot(t, d)
-	o.ok(t, d.Addr, "Keyless apps on", "device", "access", "keyless", "on")
-	d.Restart(t)
-	s.ok(t, d.Addr, "Your role: none", "device", "access")
-	s.refused(t, d.Addr, "owner", "device", "keys", "list")
-	authUnchanged(t, d, b)
-	o.ok(t, d.Addr, "Keyless apps off", "device", "access", "keyless", "off")
-	d.Restart(t)
-	s.refused(t, d.Addr, s.fingerprint, "device", "access")
-	authUnchanged(t, d, b)
-	o.ok(t, d.Addr, "Your role: owner", "device", "access")
-	operator.ok(t, d.Addr, "Your role: operator", "device", "access")
-	viewer.ok(t, d.Addr, "Your role: viewer", "device", "access")
-	d.Restart(t)
-	if d.Keys.KeylessApps() {
-		t.Fatal("keyless off did not persist")
-	}
-}
 func TestAuthModesA23Reopen(t *testing.T) {
 	d, o := authClosed(t)
 	other := authComputerFor(t)

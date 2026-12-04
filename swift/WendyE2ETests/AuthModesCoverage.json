@@ -466,7 +466,7 @@
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A18 and A19 restore roles and keyless off across fixture restarts"
+          "name": "A18 isolated registry transport uses the local key"
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
@@ -490,7 +490,7 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Agent restarts into keyless on; all four trusted roles persist and an untrusted CLI reports no role through public GetAccess",
+        "production Agent restarts into keyless on; all four trusted roles persist, untrusted CLI reports no role in human/JSON GetAccess and key-list management is refused; JSON setting acknowledgment and separate human on receipt are observed; complete stored entries including public SPKI/timestamps/metadata remain unchanged",
         "normal CLI fresh no-role keyless caller deploys a distinct stopped app through plain-HTTP registry; owned-backend export verifies exact image marker; control image and trusted keys remain unchanged",
         "native live-fixture waitForApps entry on a private production Agent and empty target store: keyless on permits valid empty inventory, off returns exact key refusal, two expected reads after six seconds, hard ten-second commands and forty-second barrier; original session environment and local identity/trusted roles preserved; no board or app lifecycle proof"
       ]
@@ -515,10 +515,6 @@
         },
         {
           "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
-          "name": "A18 and A19 restore roles and keyless off across fixture restarts"
-        },
-        {
-          "file": "Tests/WendyE2ETests/AuthModesAcceptanceTests.swift",
           "name": "A18 A19 retries only transient read-only app failures"
         },
         {
@@ -532,11 +528,15 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesReadinessTests.swift",
           "name": "A18 A19 native read readiness preserves the selected caller environment"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "production Agent restarts into keyless off; all four trusted roles persist and the untrusted CLI is refused",
-        "owner removes the keyless app and switches keyless off through a real Agent restart; fresh keyless caller is refused while the owner remains usable; Open is restored",
+        "production Agent restarts into keyless off and retains it on an extra ordinary cold start; all four trusted roles and complete stored SPKI/timestamps/metadata persist, with JSON setting acknowledgment, separate human off receipt and untrusted-key refusal",
+        "owner removes the keyless app and switches keyless off through a real Agent restart; fresh keyless caller is refused while the owner remains usable; private Closed state is disposed without reopening",
         "native live-fixture waitForApps entry on a private production Agent and empty target store: keyless on permits valid empty inventory, off returns exact key refusal, two expected reads after six seconds, hard ten-second commands and forty-second barrier; original session environment and local identity/trusted roles preserved; no board or app lifecycle proof"
       ]
     },

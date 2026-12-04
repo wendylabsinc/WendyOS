@@ -191,10 +191,10 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A18 and A19 restore roles and keyless off across fixture restarts`() async throws {
+    func `A18 isolated registry transport uses the local key`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/cli/commands",
-            ["TestAuthModesA18A19Keyless", "TestRegistryOverLocalKey"]
+            ["TestRegistryOverLocalKey"]
         )
     }
 

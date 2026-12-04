@@ -262,6 +262,29 @@ struct AuthModesLocalRoleTests {
                     }
                     #expect(freshViewerEvent, "Viewer must read its own fresh key-add event")
 
+                    let beforeKeylessKeys = try await owner.keys()
+                    let beforeKeylessStore = try Data(contentsOf: state)
+                    func expectOnlyKeylessChange(_ enabled: Bool) throws {
+                        guard
+                            var expected = try AuthModesJSON.object(
+                                String(decoding: beforeKeylessStore, as: UTF8.self)
+                            ) as? [String: Any]
+                        else { throw AuthModesJSON.Failure.invalidJSON }
+                        expected["keyless_apps"] = enabled
+                        let actual = try AuthModesJSON.object(
+                            String(decoding: Data(contentsOf: state), as: UTF8.self)
+                        )
+                        let expectedBytes = try JSONSerialization.data(
+                            withJSONObject: expected,
+                            options: [.sortedKeys]
+                        )
+                        let actualBytes = try JSONSerialization.data(
+                            withJSONObject: actual,
+                            options: [.sortedKeys]
+                        )
+                        let onlyFlagChanged = expectedBytes == actualBytes
+                        #expect(onlyFlagChanged, "Only the requested keyless flag may change")
+                    }
                     for enabled in [true, false] {
                         let changed = try await owner.success([
                             "device", "access", "keyless", enabled ? "on" : "off",
@@ -278,8 +301,14 @@ struct AuthModesLocalRoleTests {
                         ] {
                             try await computer.access(shape: "closed", role: role, keyless: enabled)
                         }
+                        #expect(try await owner.keys() == beforeKeylessKeys)
+                        try expectOnlyKeylessChange(enabled)
                         if enabled {
                             try await stranger.access(shape: "closed", keyless: true, display: true)
+                            _ = try await stranger.refused(
+                                ["device", "keys", "list"],
+                                diagnostic: "owner"
+                            )
                         } else {
                             _ = try await stranger.refused(
                                 ["device", "access"],
@@ -289,7 +318,33 @@ struct AuthModesLocalRoleTests {
                                 try await agent.requireRunning()
                             }
                         }
+                        // The normal human receipt is independent of the JSON
+                        // acknowledgment above. Repeating the owner's setting
+                        // uses the same documented Agent restart lifecycle.
+                        let receipt = try await owner.success(
+                            ["device", "access", "keyless", enabled ? "on" : "off"],
+                            json: false
+                        )
+                        #expect(
+                            receipt.stdout.contains(
+                                enabled ? "Keyless apps on" : "Keyless apps off"
+                            )
+                        )
+                        try await agent.restartAfterMutation()
+                        #expect(try await owner.keys() == beforeKeylessKeys)
+                        try expectOnlyKeylessChange(enabled)
+                        for (computer, role) in [
+                            (owner, "owner"), (viewer, "viewer"), (operatorKey, "operator"),
+                            (other, "owner"),
+                        ] {
+                            try await computer.access(shape: "closed", role: role, keyless: enabled)
+                        }
                     }
+                    try await agent.finish()
+                    try await agent.start()
+                    try await owner.access(shape: "closed", role: "owner", display: true)
+                    #expect(try await owner.keys() == beforeKeylessKeys)
+                    try expectOnlyKeylessChange(false)
                     _ = try await owner.success([
                         "device", "keys", "remove", operatorKey.identity.fingerprint, "--yes",
                     ])
