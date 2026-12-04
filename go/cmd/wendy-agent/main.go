@@ -259,7 +259,7 @@ func main() {
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
-	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger)
+	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, timesyncMgr.RequestDirectSyncOnce)
 	containerdAddr := os.Getenv("WENDY_CONTAINERD_ADDR")
 	if containerdAddr == "" {
 		containerdAddr = agentcontainerd.DefaultAddress

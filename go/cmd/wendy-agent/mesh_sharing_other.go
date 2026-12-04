@@ -9,7 +9,7 @@ import (
 
 type meshSharingManager struct{}
 
-func newMeshSharingManager(_ string, _ *meshCatalogManager, _ *zap.Logger) *meshSharingManager {
+func newMeshSharingManager(_ string, _ *meshCatalogManager, _ *zap.Logger, _ func()) *meshSharingManager {
 	return &meshSharingManager{}
 }
 func (*meshSharingManager) Status() services.LocalMeshRuntimeStatus {
