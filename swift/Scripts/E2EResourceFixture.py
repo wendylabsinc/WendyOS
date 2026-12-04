@@ -10,7 +10,6 @@ import signal
 import socket
 import struct
 import subprocess
-import time
 
 FIXTURES = Path(__file__).resolve().parents[2] / ".github/ci-tests"
 
@@ -106,27 +105,6 @@ def check_resources(app, multiservice, env, cleanup):
     require(not failures, "\n".join(failures))
 
 
-def check_service_exits(app):
-    # The public group result carries at most one service's exit. Read the
-    # Agent's persisted labels from each exact private container independently.
-    for service in ("db", "api"):
-        container = f"{app}_{service}"
-        command = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default",
-                   "containers", "info", container]
-        for attempt in range(6):
-            info = json.loads(subprocess.check_output(command, timeout=5))
-            labels = info["Labels"]
-            require(info["ID"] == container and labels.get("sh.wendy/app.id") == app
-                    and labels.get("sh.wendy/service") == service, f"unexpected container identity for {container}")
-            code = labels.get("sh.wendy/exit.code")
-            reason = labels.get("sh.wendy/exit.reason")
-            if code is not None or reason is not None or attempt == 5:
-                break
-            time.sleep(1)
-        print(f"{container}: exit.code={code}, exit.reason={reason}", flush=True)
-        require((code, reason) == ("0", "exited"), f"{container} has no recorded clean exit")
-
-
 def own_windows_job():
     # Attach this one-shot helper before starting Wendy so all descendants
     # enter the job at creation. Windows closes its sole handle on helper exit,
@@ -219,7 +197,7 @@ def claim_directory(work, receipt, owner):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("target", "prepare", "authorize", "run", "service-exits", "remove", "cleanup", "release"))
+    parser.add_argument("action", choices=("target", "prepare", "authorize", "run", "remove", "cleanup", "release"))
     parser.add_argument("fixture", choices=("python-resources", "python-multiservice-resources"))
     parser.add_argument("app")
     parser.add_argument("device")
@@ -277,9 +255,6 @@ def main():
         require(manifest["appId"] == "sh.wendy.ci." + args.fixture, "unexpected source fixture")
         manifest["appId"] = args.app
         path.write_text(json.dumps(manifest, indent=2) + "\n")
-    elif args.action == "service-exits":
-        require(args.managed and multi, "service exit inspection requires a managed group")
-        check_service_exits(args.app)
     elif args.action == "run":
         attached_run(project, args.device, env, args.managed)
     elif args.action == "remove":

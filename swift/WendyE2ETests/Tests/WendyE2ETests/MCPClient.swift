@@ -95,32 +95,11 @@
 
         /// Foundation also accepts wide encodings and trailing commas. Stdio MCP uses UTF-8 JSON.
         static func frameObject(_ data: Data) throws -> [String: Any] {
-            guard !data.contains(0), String(validating: data, as: UTF8.self) != nil else {
-                throw MCPFailure("MCP frame is not UTF-8 JSON")
-            }
-            var quoted = false
-            var escaped = false
-            var last: UInt8?
-            for byte in data {
-                if quoted {
-                    if byte < 0x20 { throw MCPFailure("Raw control byte in JSON string") }
-                    if escaped {
-                        escaped = false
-                    } else if byte == 0x5c {
-                        escaped = true
-                    } else if byte == 0x22 {
-                        quoted = false
-                    }
-                } else {
-                    switch byte {
-                    case 9, 10, 13, 32: continue
-                    case 0x22: quoted = true
-                    case 0x5d, 0x7d:
-                        if last == 0x2c { throw MCPFailure("Trailing comma in MCP frame") }
-                    default: break
-                    }
-                    last = byte
-                }
+            switch FixtureJSONSyntax.problem(in: data) {
+            case .encoding: throw MCPFailure("MCP frame is not UTF-8 JSON")
+            case .controlByte: throw MCPFailure("Raw control byte in JSON string")
+            case .trailingComma: throw MCPFailure("Trailing comma in MCP frame")
+            case nil: break
             }
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw MCPFailure("Expected MCP JSON object")
