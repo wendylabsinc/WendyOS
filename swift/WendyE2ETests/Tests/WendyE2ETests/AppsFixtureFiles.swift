@@ -18,6 +18,14 @@ enum AppsFixtureFiles {
     }
 
     #if os(macOS) || os(Linux)
+        static func isRegular(_ mode: mode_t) -> Bool {
+            #if os(Linux)
+                mode & mode_t(Glibc.S_IFMT) == mode_t(Glibc.S_IFREG)
+            #else
+                mode & mode_t(Darwin.S_IFMT) == mode_t(Darwin.S_IFREG)
+            #endif
+        }
+
         static func withRoot<Result>(
             _ cli: WendyE2ESession,
             _ body: (Directory) throws -> Result
@@ -77,7 +85,7 @@ enum AppsFixtureFiles {
                     defer { _ = close(file) }
                     var info = stat()
                     guard fstat(file, &info) == 0 else { throw Failure.io }
-                    guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                    guard AppsFixtureFiles.isRegular(info.st_mode) else {
                         throw Failure.notRegular
                     }
                 }
@@ -146,7 +154,7 @@ enum AppsFixtureFiles {
                 try parent(of: path) { directory, name in
                     var info = stat()
                     return fstatat(directory, name, &info, 0) == 0
-                        && info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
+                        && AppsFixtureFiles.isRegular(info.st_mode)
                 }
             }
 
@@ -175,7 +183,7 @@ enum AppsFixtureFiles {
                     defer { _ = close(file) }
                     var info = stat()
                     guard fstat(file, &info) == 0 else { throw Failure.io }
-                    guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                    guard AppsFixtureFiles.isRegular(info.st_mode) else {
                         throw Failure.notRegular
                     }
                     if append {
@@ -226,7 +234,7 @@ enum AppsFixtureFiles {
                     defer { _ = close(file) }
                     var before = stat()
                     guard fstat(file, &before) == 0 else { throw Failure.io }
-                    guard before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                    guard AppsFixtureFiles.isRegular(before.st_mode) else {
                         throw Failure.notRegular
                     }
                     guard limit >= 0, before.st_size >= 0, before.st_size <= limit else {
@@ -261,7 +269,7 @@ enum AppsFixtureFiles {
                 try parent(of: path) { directory, name in
                     var info = stat()
                     if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
-                        guard info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                        guard AppsFixtureFiles.isRegular(info.st_mode) else {
                             throw Failure.notRegular
                         }
                     } else if errno != ENOENT {
