@@ -122,40 +122,7 @@ func run(o options) (any, error) {
 		var err error
 		switch o.operation {
 		case "operator-profile":
-			self, e := pb.NewAccessServiceClient(conn).GetEffectivePermissions(ctx, &pb.GetEffectivePermissionsRequest{OrganizationId: o.tenant, PrincipalType: pb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER})
-			if e != nil {
-				return e
-			}
-			ids := map[string]bool{}
-			for _, permission := range self.Permissions {
-				for _, binding := range permission.Bindings {
-					if binding.GetPrincipal().GetType() == pb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER && binding.GetPrincipal().GetId() != "" {
-						ids[binding.Principal.Id] = true
-					}
-				}
-			}
-			if len(ids) != 1 {
-				return errors.New("public self-permissions must identify one user")
-			}
-			var id string
-			for value := range ids {
-				id = value
-			}
-			user, e := pb.NewUserServiceClient(conn).GetUser(ctx, &pb.GetUserRequest{Id: id})
-			if e != nil {
-				return e
-			}
-			keys, e := pb.NewKeyDirectoryServiceClient(conn).GetRecipientKeys(ctx, &pb.GetRecipientKeysRequest{OrganizationId: o.tenant, Principals: []string{auth.Certificates[0].PrincipalURI}})
-			if e != nil {
-				return e
-			}
-			keyCount := 0
-			for _, key := range keys.Keys {
-				if key.Principal == auth.Certificates[0].PrincipalURI && key.Registration != nil {
-					keyCount++
-				}
-			}
-			out = map[string]any{"operatorId": id, "matchesExpectedEmail": user.Email == os.Getenv("WENDY_E2E_APPS_MEMBER_EMAIL"), "registeredKeyCount": keyCount}
+			out, err = operatorProfile(ctx, conn, auth, o)
 		case "roles":
 			var response *pb.ListRolesResponse
 			response, err = pb.NewRoleServiceClient(conn).ListRoles(ctx, &pb.ListRolesRequest{OrganizationId: o.tenant})
@@ -508,4 +475,48 @@ func material(ctx context.Context, c grpc.ClientConnInterface, o options) (any, 
 		sealed = append(sealed, s.DeploymentKeyId)
 	}
 	return map[string]any{"keyIds": ids, "sealedKeyIds": sealed}, nil
+}
+
+func operatorProfile(ctx context.Context, c grpc.ClientConnInterface, auth *config.AuthConfig, o options) (any, error) {
+	self, e := pb.NewAccessServiceClient(c).GetEffectivePermissions(ctx, &pb.GetEffectivePermissionsRequest{OrganizationId: o.tenant, PrincipalType: pb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER})
+	if e != nil {
+		return nil, e
+	}
+	ids := map[string]bool{}
+	for _, permission := range self.Permissions {
+		for _, binding := range permission.Bindings {
+			if binding.GetPrincipal().GetType() == pb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER && binding.GetPrincipal().GetId() != "" {
+				ids[binding.Principal.Id] = true
+			}
+		}
+	}
+	if len(ids) != 1 {
+		return nil, errors.New("public self-permissions must identify one user")
+	}
+	var id string
+	for value := range ids {
+		id = value
+	}
+	user, e := pb.NewUserServiceClient(c).GetUser(ctx, &pb.GetUserRequest{Id: id})
+	if e != nil {
+		return nil, e
+	}
+	keys, e := pb.NewKeyDirectoryServiceClient(c).GetRecipientKeys(ctx, &pb.GetRecipientKeysRequest{OrganizationId: o.tenant, Principals: []string{auth.Certificates[0].PrincipalURI}})
+	if e != nil {
+		return nil, e
+	}
+	principals := make([]map[string]string, 0)
+	for _, permission := range self.Permissions {
+		for _, binding := range permission.Bindings {
+			principal := binding.GetPrincipal()
+			principals = append(principals, map[string]string{"type": principal.GetType().String(), "id": principal.GetId()})
+		}
+	}
+	keyRows := make([]map[string]any, 0, len(keys.Keys))
+	for _, key := range keys.Keys {
+		keyRows = append(keyRows, map[string]any{"principal": key.GetPrincipal(), "hasRegistration": key.GetRegistration() != nil})
+	}
+	// Only selected public identifiers and a designated-email equality bit
+	// leave this process; never serialize a user, registration or key bundle.
+	return map[string]any{"selfPrincipals": principals, "userId": user.Id, "principal": auth.Certificates[0].PrincipalURI, "matchesExpectedEmail": user.Email == os.Getenv("WENDY_E2E_APPS_MEMBER_EMAIL"), "recipientKeys": keyRows}, nil
 }

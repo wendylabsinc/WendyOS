@@ -16,26 +16,13 @@ extension AppsCatalog {
         )
         bindings = try value.decodeIfPresent([Binding].self, forKey: .bindings)
         if appCode == "OK" {
-            let rows = try value.decode([Principal].self, forKey: .selfPrincipals)
-            // Go string equality is exact byte equality. Do not merge distinct
-            // principal identifiers through Unicode canonical equivalence.
-            let users = Set(
-                rows.filter { $0.type == "BINDING_PRINCIPAL_TYPE_USER" && !$0.id.isEmpty }
-                    .map { Data($0.id.utf8) }
-            )
-            guard users.count == 1, let user = users.first else {
-                throw Failure.ambiguousSelfPrincipal
-            }
-            operatorId = String(decoding: user, as: UTF8.self)
+            let rows = try value.decode([AppsPublicUser.Principal].self, forKey: .selfPrincipals)
+            guard let user = AppsPublicUser.unique(rows) else { throw Failure.ambiguousSelfPrincipal }
+            operatorId = user
         } else {
             // The deleted-app observation has no self-permissions read.
             operatorId = nil
         }
-    }
-
-    private struct Principal: Decodable {
-        let type: String
-        let id: String
     }
 
     private enum CodingKeys: String, CodingKey {

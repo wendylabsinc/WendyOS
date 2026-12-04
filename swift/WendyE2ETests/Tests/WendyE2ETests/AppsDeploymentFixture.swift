@@ -250,8 +250,7 @@ struct AppsDeploymentFixture: Sendable {
         // This refresh and self-permission observation are ordinary public
         // operations. No online-device list is required for Cloud-only work.
         _ = try await succeed(cli, "wendy --json cloud discover --all \(cloudFlag)")
-        struct Profile: Decodable { let operatorId: String }
-        let profile = try await observe(cli, "operator-profile", as: Profile.self)
+        let profile = try await operatorProfile(cli)
         try #require(!profile.operatorId.isEmpty)
     }
 
