@@ -192,7 +192,11 @@
                 "v4l2-feed.py": "df9dcceb32408b91e2c097a58b70ae2b0b807e6067eea60900c787dfb198a74c",
                 "pixels.py": "b0e96f5d25aa27841425d96325a528a448fc9e7313c003914d96d5996acd0782",
             ] { try await Self.pin(cli, packet.appendingPathComponent(file), digest) }
-            let journal = packet.appendingPathComponent("camera-owner.json")
+            return try Self.cameraOwner(journal: packet.appendingPathComponent("camera-owner.json"), agent: pid)
+        }
+
+        static func cameraOwner(journal: URL, agent pid: Int32) throws -> MediaJSON {
+            try privatePath(journal.deletingLastPathComponent(), type: .typeDirectory, mode: 0o700)
             try Self.privatePath(journal, type: .typeRegular, mode: 0o600)
             guard case .object(var owner) = try MediaJSON.read(journal) else {
                 throw MediaEvidenceError("Invalid owner journal")

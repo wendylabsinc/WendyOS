@@ -134,38 +134,19 @@ struct `'wendy device camera view'` {
      */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_V4L2_OWNER"] != nil))
     func `writes encoded video to stdout when requested`() async throws {
-        let idle: CLIAndAgentScenario.Hook = { cli, agent in
-            try #require(cli.machine.isLocal && agent.machine.isLocal && cli.machine.os == .linux)
-            try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
-            try await cli.sh(#"python3 -BI "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/v4l2/observe-capture.py" idle"#)
-        }
-        struct Receipt: Decodable {
-            let agent: Int
-            let phases: [String: Phase]
-            struct Phase: Decodable {
-                let decoded: [String: [Double]]
-                let raw: [String: String]?
+        #if os(Linux)
+            let fixture = try MediaEpisodeFixture()
+            let idle: CLIAndAgentScenario.Hook = { cli, agent in
+                _ = try V4L2Capture.binding(cli, agent: agent)
+                try await fixture.idle()
             }
-        }
-        let capture = CLIAndAgentScenario(before: idle, after: idle)
-        try await capture.run(authenticated: false) { cli, _ in
-            try await cli.sh(#"python3 -BI "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/v4l2/observe-capture.py" capture"#) { result in
-                try result.requireSuccess()
-                let receipt = try JSONDecoder().decode(Receipt.self, from: Data(result.stdout.utf8))
-                try #require(receipt.agent > 0)
-                try #require(Set(receipt.phases.keys) == ["0", "1", "2", "3"])
-                for (index, phase) in receipt.phases {
-                    try #require(Set(phase.decoded.keys) == ["0", "1"])
-                    #expect(phase.decoded.values.allSatisfy { $0.count == 4 })
-                    if index == "1" || index == "3" {
-                        let raw = try #require(phase.raw)
-                        #expect(Set(raw.keys) == ["0", "1"] && Set(raw.values).count == 2)
-                    } else {
-                        #expect(phase.raw == nil)
-                    }
-                }
+            try await CLIAndAgentScenario(before: idle, after: idle).run(authenticated: false) { cli, agent in
+                let binding = try V4L2Capture.binding(cli, agent: agent)
+                try await V4L2Capture(fixture: fixture, cli: cli, owner: binding).capture()
             }
-        }
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
     }
 
     /**

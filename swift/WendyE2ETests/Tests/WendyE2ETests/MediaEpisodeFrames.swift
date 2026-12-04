@@ -7,18 +7,6 @@
     import Glibc
 
     extension MediaEpisodeFixture {
-        static let bars = [
-            [32, 64, 128, 216], [32, 128, 216, 64], [64, 216, 32, 128], [216, 64, 128, 32],
-        ]
-        static func lumas(_ phase: Int, _ toggle: Int) -> [Int] {
-            bars[phase].map { toggle == 0 ? $0 : 248 - $0 }
-        }
-        static func rawPattern(_ phase: Int, _ toggle: Int) -> Data {
-            let line = lumas(phase, toggle).flatMap { y in
-                Array(repeating: [UInt8(y), UInt8(128)], count: 80).flatMap { $0 }
-            }
-            return Data(Array(repeating: line, count: 240).flatMap { $0 })
-        }
         static func verifiedNode(owner: MediaJSON) throws -> stat {
             let path = "/sys/class/video4linux/video63"
             let dev = try text(path + "/dev")
@@ -67,6 +55,7 @@
         func withPhaseFeeder(
             _ cli: WendyE2ESession,
             owner: MediaJSON,
+            script feeder: URL = Self.packet.appendingPathComponent("v4l2-feed.py"),
             _ body: (PhaseFeeder) async throws -> Void
         ) async throws {
             let fifo = work.appendingPathComponent("phase.fifo")
@@ -86,7 +75,7 @@
                     executable: "/bin/sh",
                     arguments: [
                         "-c", script, "phase-feed", pidFile.path,
-                        Self.packet.appendingPathComponent("v4l2-feed.py").path, label, fifo.path,
+                        feeder.path, label, fifo.path,
                         ready.path,
                         work.appendingPathComponent("writer.stderr").path,
                     ],
@@ -200,7 +189,7 @@
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer { try? handle.close() }
             try await onlyHolders([writer, try Self.identity(getpid())])
-            let patterns = (0..<4).map { phase in (0..<2).map { Self.rawPattern(phase, $0) } }
+            let patterns = (0..<4).map { phase in (0..<2).map { V4L2Frame.rawPattern(phase, $0) } }
             let deadline = ContinuousClock.now + .seconds(6)
             var seen: [String: String] = [:]
             var frame = Data(count: 153600)

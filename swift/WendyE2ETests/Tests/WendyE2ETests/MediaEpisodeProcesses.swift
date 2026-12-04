@@ -88,6 +88,11 @@
                     },
                 "Foreign test launcher"
             )
+            try requireAgentListeners(pid, primaryPort: 50051, companionPort: 50052)
+        }
+
+        static func requireAgentListeners(_ pid: Int32, primaryPort: UInt16, companionPort: UInt16? = nil) throws {
+            let proc = "/proc/\(pid)"
             var sockets = Set<String>()
             for file in try children(proc + "/fd") {
                 do {
@@ -101,12 +106,12 @@
                     let f = row.split(whereSeparator: \.isWhitespace)
                     try mediaRequire(f.count >= 10, "Malformed TCP row")
                     let port = UInt16(f[1].split(separator: ":").last ?? "", radix: 16)
-                    if f[3] == "0A" && (port == 50051 || port == 50052) {
+                    if let port, f[3] == "0A" && (port == primaryPort || port == companionPort) {
                         try mediaRequire(
                             sockets.contains("socket:[\(f[9])]"),
-                            "Foreign listener on port \(port ?? 0)"
+                            "Foreign listener on port \(port)"
                         )
-                        primary = primary || port == 50051
+                        primary = primary || port == primaryPort
                     }
                 }
             }
