@@ -139,7 +139,11 @@ This qualifies a local file decision only. Go fleet restore, ownership, atomic l
 
 Final stock macOS validation passed 23/23 affected checks and focused 3/3. Actual inferred app ID/platform, copied HTTP settings, real unborn `e2e-first-publish` branch/top-level and unrelated repository/control preservation passed. Existing, symlink, FIFO and traversal setup refused; a real Git invalid-metadata refusal preserved exit code, separate streams and the project. Two initial runs failed recorder bootstrap; shorter single-line owned-test declarations resolved it with assertions unchanged. Existing catalog, untagged digest, publication and full-path assertions remain intact; no Cloud creation/publication ran.
 
-All 424 recorded PIDs were absent, the runner released and owned claims cleared. No engine, Cloud, boards, native auth configuration or credentials were used. Hosted CI is pending separately. The prior lease head's seven passes/five skips remain separate. Remaining work is public-v2 client/account/signing integration or dedicated-target/real Cloud DOM fixtures, with per-capability validation and the retained cleanup/signing oracles. Local shell test controls and intentional package-language samples remain as labeled; no missing shared API is assumed.
+All 424 recorded PIDs were absent, the runner released and owned claims cleared. No engine, Cloud, boards, native auth configuration or credentials were used. Hosted CI on this exact workspace head finished with seven successful checks, five optional skips and no failures or pending checks. The prior lease head's seven passes/five skips remain separate.
+
+These three slices retire 12 host shell invocations (eight session-file, one lease predicate, three workspace), with no additional Python retirement. Session-files 23/23 plus final 4/4, lease 1/1 across eight cases, and workspace 3/3 focused plus 23/23 affected remain separate validation scopes. Retained Go fleet restore/public-v2/full-path/runtime assertions were not executed or credited.
+
+Remaining work is public-v2 client/account/signing integration or dedicated-target/real Cloud DOM fixtures, with per-capability validation and the retained cleanup/signing oracles. Local shell test controls and intentional package-language samples remain as labeled; no missing shared API is assumed.
 
 ## Independent main-based extraction — December 4
 
