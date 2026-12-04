@@ -53,7 +53,7 @@ func TestNetConnectStartupErrors(t *testing.T) {
 		code, explanation, action string
 	}{
 		{sessionbroker.ErrNoReadyCarrier, "no_ready_carrier", "start a network connection", "turn on Bluetooth"},
-		{sessionbroker.ErrCarrierStartupTimeout, "readiness_timeout", "ran out of time", "wendy net connect --timeout 1m"},
+		{sessionbroker.ErrCarrierStartupTimeout, "readiness_timeout", "ran out of time", "run 'wendy net connect' again"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			text := renderError(tc.err)

@@ -80,7 +80,7 @@ func OperatorRecovery(err error) (bool, []string) {
 		}
 	}
 	if errors.Is(err, ErrCarrierStartupTimeout) {
-		return true, []string{"Check your network connection or turn on Bluetooth, then try 'wendy net connect --timeout 1m'."}
+		return true, []string{"If Wendy Net already started, it can still connect in the background. Check your network connection or turn on Bluetooth, then run 'wendy net connect' again."}
 	}
 	if errors.Is(err, ErrNoReadyCarrier) {
 		return true, []string{carrierRecovery}
@@ -88,7 +88,7 @@ func OperatorRecovery(err error) (bool, []string) {
 	if errors.Is(err, errOperatorJoinPending) {
 		return true, []string{
 			"Run 'wendy net topology --local-cli' to see whether the background router has connected.",
-			"If there is no connection, check that a router from your organization is reachable over LAN or Bluetooth, then run 'wendy net connect --timeout 1m'.",
+			"If there is no connection, check that a router from your organization is reachable over LAN or Bluetooth, then run 'wendy net connect' again.",
 		}
 	}
 	st, ok := status.FromError(err)
