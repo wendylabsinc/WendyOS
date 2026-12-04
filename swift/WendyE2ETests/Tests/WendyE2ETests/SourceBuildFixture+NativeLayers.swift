@@ -144,23 +144,6 @@ extension SourceBuildFixture {
         )
     }
 
-    private enum Phase: String { case initial, source, recipe }
-
-    private struct Snapshot: Decodable {
-        let deviceManifest, payload, runtimeConfig: String
-        let layout: Layout?
-    }
-
-    private struct Layout: Decodable {
-        let manifest, depsHash, appLayer, runtimeConfig: String
-        let dependencies: [String]
-    }
-
-    private struct RuntimeIdentity: Decodable {
-        let hasDeclaredHealthcheck: Bool
-        let effectiveUID: Int
-    }
-
     @discardableResult
     static func recordBuildFailureLog(_ cli: WendyE2ESession, stderr: String) async -> String? {
         let prefix = "  Build log: "
@@ -199,9 +182,9 @@ extension SourceBuildFixture {
 
     private func observeDeployment(
         _ cli: WendyE2ESession,
-        phase: Phase,
+        phase: NativeTutorialDeployment.Phase,
         contract: NativeLayerContract
-    ) async throws -> Snapshot {
+    ) async throws -> NativeTutorialDeployment.Snapshot {
         let (url, log) = try await runReady(
             cli,
             app: id,
@@ -230,33 +213,11 @@ extension SourceBuildFixture {
                 && apps[0].httpPort == port
         )
         let identity = try await process(cli, app: id, port: port)
-        let script = Self.repository.appendingPathComponent(
-            "swift/Scripts/E2ENativeLayerSnapshot.py"
+        let observer = NativeTutorialDeployment(
+            cli: cli,
+            app: id,
+            example: Self.repository.appendingPathComponent("Examples/StagefileGettingStarted")
         )
-        let probe =
-            "python3 -I \(LocalCLIAssertions.quote(script.path)) \(id) \(phase.rawValue) \(LocalCLIAssertions.quote(identity))"
-        let command: String
-        switch contract {
-        case .deployedRuntime:
-            let runtime = try await cli.sh(probe + " identity") { result in
-                try result.requireSuccess()
-                return try JSONDecoder().decode(
-                    RuntimeIdentity.self,
-                    from: Data(result.stdout.utf8)
-                )
-            }
-            #expect(
-                runtime.hasDeclaredHealthcheck,
-                "The deployed image must retain the Stagefile healthcheck"
-            )
-            #expect(runtime.effectiveUID == 65532, "The app must run as the declared image user")
-            command = probe
-        case .layerReuse:
-            command = probe + " reuse"
-        }
-        return try await cli.sh(command) { result in
-            try result.requireSuccess()
-            return try JSONDecoder().decode(Snapshot.self, from: Data(result.stdout.utf8))
-        }
+        return try await observer.observe(phase: phase, identity: identity, contract: contract)
     }
 }
