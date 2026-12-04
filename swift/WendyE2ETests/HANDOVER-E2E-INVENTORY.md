@@ -334,11 +334,20 @@ The full dated per-file map above remains the inventory. Current media host stat
 |---|---|---|
 | Application recording | Qualified native store/archive and both public workflows at the recording head above. Preserve ownership checks, complete/partial archival, drained-versus-retained states and retirement only after verified archival; source-builder and managed-runtime verifier remain dependencies. | Separate Go producer and Go WDR/protobuf/CRC32C verifier, original receipts and exported bytes. |
 | ROS graph/perception | Published Swift graph polling retains the original shared-IPC failure; camera inventory/reopen/removal has the real pass above. Hybrid setup/kernel/participant/decoder/bag phases remain, with further fixtures and real qualification required. | Humble image, `image_source.py`, independent `peer.py`, bag storage and `read_bag.py` reader; valid finalized bag and failing CLI exit remain separate outcomes. |
-| V4L2, IP camera, audio | Native host session/identity/release logic for `observe-capture.py`, `ip_camera.py` and `alsa_capture.py`, with real module/codec, isolated camera-network or owned audio-loopback fixtures. Existing Swift episode/inference tests remain. | External V4L2 input/probes, `pixels.py` byte oracle, actual raw/encoded streams, independent codec/PCM checks and camera peer. |
+| V4L2 capture | Qualified native raw/encoded capture at the later V4L2 head below; original `observe-capture.py` retired. Provisioned ARM64 camera/kernel/module and exact owner/Agent bindings remain required. | External `v4l2-feed.py`, independent `pixels.py`, GStreamer and actual raw/encoded bytes. |
+| IP camera, audio | Native host session/identity/release logic for `ip_camera.py` and `alsa_capture.py`, with isolated camera-network or owned audio-loopback fixtures, remains. | Independent codec/PCM checks, camera peer and original receipts. |
 | Camera DHCP | Native journey/topology after namespace/interface ownership is settled, with a real client exchange, competing-server and lease-withdrawal qualification. | `wire.py` packet oracle, real DHCP client and `bound.py` callback, pcap, kernel addresses and Agent reservation. |
 | Telemetry | Native orchestration and correlation observations after earlier containerd/HTTP helper handoffs; qualify both filtered streams and cleanup. | SDK workload and independent transcript assertions. |
 
 For the remaining observers, offline controls compare existing tracked behavior; they do not qualify a Swift port or a new live journey. Any item without its parent interface, real fixture or actual outcome remains open at the cutoff.
+
+## Published native V4L2 capture — December 4
+
+[WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) published `ba2184fb29132ab18a9537d8a0f5bfe6759b94ba` on device parent `2b3518f1de5d0894b38fd771901bf0761a91042a`. It removes `swift/WendyE2ETests/Support/v4l2/observe-capture.py` (250 Python lines), replaced by [V4L2Capture](https://github.com/wendylabsinc/WendyOS/blob/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba/swift/WendyE2ETests/Tests/WendyE2ETests/V4L2Capture.swift), [V4L2Frame](https://github.com/wendylabsinc/WendyOS/blob/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba/swift/WendyE2ETests/Tests/WendyE2ETests/V4L2Frame.swift) and [V4L2FrameReader](https://github.com/wendylabsinc/WendyOS/blob/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba/swift/WendyE2ETests/Tests/WendyE2ETests/V4L2FrameReader.swift). Native capture retains the exact Agent/listener and camera-owner binding, phase feeder, ABI checks, raw/encoded frames and scoped release.
+
+Ubuntu passed 3/3: the actual device raw/encoded V4L2 case in 1.836 seconds and two controls. Exact-head macOS host controls passed 96/96; hosted CI is pending separately. The independent original `pixels.py` replay checked eight decoded I420 frames and four exact YUYV frames; all phase observations and ABI matched the original receipt. The guest was restored, retired and stopped without remaining mounts. This qualifies the stated capture orchestration, not a coverage-score update or a portable camera fixture.
+
+Retain external [v4l2-feed.py](https://github.com/wendylabsinc/WendyOS/blob/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba/swift/WendyE2ETests/Support/v4l2/v4l2-feed.py), [pixels.py](https://github.com/wendylabsinc/WendyOS/blob/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba/swift/WendyE2ETests/Support/v4l2/pixels.py) and GStreamer. The current binding still requires a provisioned ARM64 Linux camera guest, matching kernel/module/codec inputs, a valid owner journal, loopback managed Agent and per-test serial isolation; it does not provision those fixtures. IP camera, ALSA, DHCP and ROS bag observers remain separate. This adds one original E2E Python retirement: 29 retired paths minus one retained cleanup-control addition, net 28 fewer E2E Python files.
 
 ## Device/Cloud files remaining at the published refresh
 
@@ -372,14 +381,14 @@ Each original path is counted once across the published slices. Inline launches 
 
 | Lane | Published source | Original Python paths retired | New retained Python paths | Net fewer Python files |
 |---|---|---:|---:|---:|
-| E2E | [media top `5f3f07777a`](https://github.com/wendylabsinc/WendyOS/commit/5f3f07777a672aa53c5c4188645fd0c0e345d7db) | 28 | 1 | 27 |
+| E2E | [media top `ba2184fb2`](https://github.com/wendylabsinc/WendyOS/commit/ba2184fb29132ab18a9537d8a0f5bfe6759b94ba) | 29 | 1 | 28 |
 | Auth Modes | [Auth head `1e2e908b6`](https://github.com/wendylabsinc/WendyOS/commit/1e2e908b656956947954ce204fc9c8506f258d93) | 4 | 0 | 4 |
-| Apps & Deployments | [padded-layout head `179084e10`](https://github.com/wendylabsinc/WendyOS/commit/179084e1025b429e1bc50f5aea7a474f2f0043ea) | 1 | 0 | 1 |
-| Total | These dated snapshots | 33 | 1 | 32 |
+| Apps & Deployments | [publish-observer head `c296897e5`](https://github.com/wendylabsinc/WendyOS/commit/c296897e5850a158729925773fbd5b15f637f757) | 2 | 0 | 2 |
+| Total | These dated snapshots | 35 | 1 | 34 |
 
 Auth also retired one whole Go harness file and nine Go cases (211 lines) in four later pushes; those are separate from this Python ledger and detailed in the [Auth inventory](HANDOVER-AUTH-INVENTORY.md).
 
-The Apps retirement is `.github/ci-tests/apps-deployments-small/large-layout.py`; its five earlier inline launch removals earn no additional file count. See the [Apps inventory](HANDOVER-APPS-INVENTORY.md) for qualification and remaining fixtures.
+The Apps retirements are `.github/ci-tests/apps-deployments-small/large-layout.py` and `observe-publish.py`; its five embedded-program removals and retired standalone invocation earn no additional file count. See the [Apps inventory](HANDOVER-APPS-INVENTORY.md) for qualification and remaining fixtures.
 
 ## Coverage scope
 
