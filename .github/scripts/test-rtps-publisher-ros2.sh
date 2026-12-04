@@ -24,6 +24,9 @@ base='ros:humble-ros-base@sha256:d9f14e84747bea639a65e00cf871d2c68ae55385d2acf62
 image='wendy-rtps-publisher-interop:local'
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# mktemp -d creates a directory only its owner can enter, and the containers'
+# root has no capabilities to override that.
+chmod 755 "$work"
 
 case "$(docker info --format '{{.Architecture}}')" in
   aarch64 | arm64) goarch=arm64 ;;
