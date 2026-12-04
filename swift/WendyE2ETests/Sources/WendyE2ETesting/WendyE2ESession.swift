@@ -215,12 +215,16 @@ public actor WendyE2ESession {
                 : WendyE2ERecorder.redactedRecordingText(text, environment: environment ?? [:])
         }
         let descendants = result.descendantCleanupRequired.map { String($0) } ?? "indeterminate"
+        let interruptedDescendants =
+            result.descendantCleanupRequiredAfterLeaderInterrupt.map {
+                String($0)
+            } ?? "indeterminate"
         self.recorder?.record(
             session: self,
             command: safe(result.command),
             processID: result.processID,
             status:
-                "\(result.status); timedOut=\(result.timedOut); descendantCleanupRequired=\(descendants)",
+                "\(result.status); timedOut=\(result.timedOut); descendantCleanupRequired=\(descendants); descendantCleanupRequiredAfterLeaderInterrupt=\(interruptedDescendants)",
             duration: result.duration,
             standardOutput: safe(result.stdout),
             standardError: safe(result.stderr),
