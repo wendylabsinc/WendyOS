@@ -47,6 +47,8 @@ let package = Package(
             dependencies: [
                 "WendyE2ETesting",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "Subprocess", package: "swift-subprocess"),
+                .product(name: "SystemPackage", package: "swift-system"),
             ],
             path: "Sources/SwiftE2ETestingCLI",
             swiftSettings: swiftSettings
