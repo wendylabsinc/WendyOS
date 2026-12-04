@@ -16,7 +16,8 @@ import (
 
 func TestNANDataScheduleAppliesEnabledBands(t *testing.T) {
 	var defaults *localmesh.NANSchedule
-	const both = "schedule map_id=1 2437:0e000000 5220:f0ffff00"
+	const both = "schedule map_id=1 2437:04040400 5220:5adbdab6"
+	const contiguous = "schedule map_id=1 2437:0e000000 5220:f0ffff00"
 	for _, tt := range []struct {
 		name       string
 		disableLow bool
@@ -27,8 +28,9 @@ func TestNANDataScheduleAppliesEnabledBands(t *testing.T) {
 	}{
 		{"default", false, false, nil, []string{both}, "channel 6 (3 slots), channel 44 (20 slots)"},
 		{"regulatory startup", false, true, nil, []string{both, both}, "channel 6 (3 slots), channel 44 (20 slots)"},
-		{"low fallback", false, false, []string{both}, []string{both, both, "schedule-default"}, "channel 6 (3 slots)"},
-		{"high fallback", false, false, []string{both, "schedule-default"}, []string{both, both, "schedule-default", "schedule map_id=1 5220:f0ffff00"}, "channel 44 (20 slots)"},
+		{"contiguous fallback", false, false, []string{both}, []string{both, both, contiguous}, "channel 6 (3 slots), channel 44 (20 slots)"},
+		{"low fallback", false, false, []string{both, contiguous}, []string{both, both, contiguous, "schedule-default"}, "channel 6 (3 slots)"},
+		{"high fallback", false, false, []string{both, contiguous, "schedule-default"}, []string{both, both, contiguous, "schedule-default", "schedule map_id=1 5220:f0ffff00"}, "channel 44 (20 slots)"},
 		{"high only", true, false, nil, []string{"schedule map_id=1 5220:feff1f00"}, "channel 44 (20 slots)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -76,4 +78,28 @@ func TestNANDataScheduleStartupCancellation(t *testing.T) {
 			t.Fatalf("schedule error %v after %d calls", err, calls)
 		}
 	})
+}
+
+func TestNANDistributedScheduleUsesConfiguredHighBand(t *testing.T) {
+	for _, tc := range []struct {
+		slots   uint32
+		command string
+	}{
+		{20, "schedule map_id=1 2437:04040400 5765:5adbdab6"},
+		{24, "schedule map_id=1 2437:04040400 5765:dadbdbdf"},
+		{12, "schedule map_id=1 2437:0e000000 5765:f0ff0000"},
+	} {
+		var defaults *localmesh.NANSchedule
+		schedule := nanSchedule{settings: defaults.Effective()}
+		schedule.settings.HighBand.Channel = 153
+		schedule.settings.HighBand.Slots = tc.slots
+		var calls []string
+		err := schedule.apply(t.Context(), true, func(_ context.Context, args ...string) error {
+			calls = append(calls, strings.Join(args, " "))
+			return nil
+		})
+		if err != nil || !reflect.DeepEqual(calls, []string{tc.command}) {
+			t.Fatalf("%d slots: %v, %v", tc.slots, calls, err)
+		}
+	}
 }

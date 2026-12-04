@@ -34,14 +34,37 @@ func (s *nanSchedule) apply(ctx context.Context, owned bool, run func(context.Co
 		lowSlots = low.Slots
 	}
 	lowMap := nanScheduleMap(lowFrequency, 1, low.Slots)
-	highMap := nanScheduleMap(5000+5*high.Channel, 1+lowSlots, high.Slots)
+	highFrequency := 5000 + 5*high.Channel
+	highMap := nanScheduleMap(highFrequency, 1+lowSlots, high.Slots)
 	var preferredErr, lowErr error
 	if high.Enabled {
 		args := []string{"schedule", "map_id=1"}
 		if low.Enabled {
 			args = append(args, lowMap)
 		}
-		preferredErr = applyPreferredSchedule(ctx, run, append(args, highMap)...)
+		args = append(args, highMap)
+		// Slot 0 remains available for discovery. Distributing the remaining
+		// opportunities keeps bulk and return traffic from waiting through a
+		// long contiguous gap on the high band.
+		var highBitmap string
+		if low.Enabled && low.Channel == 6 && low.Slots == 3 {
+			switch high.Slots {
+			case 20:
+				highBitmap = "5adbdab6"
+			case 24:
+				highBitmap = "dadbdbdf"
+			}
+		}
+		if highBitmap == "" {
+			preferredErr = applyPreferredSchedule(ctx, run, args...)
+		} else {
+			preferredErr = applyPreferredSchedule(ctx, run, "schedule", "map_id=1",
+				"2437:04040400", fmt.Sprintf("%d:%s", highFrequency, highBitmap))
+			if preferredErr != nil && ctx.Err() == nil {
+				// Radios that reject a distributed map can still use both bands.
+				preferredErr = run(ctx, args...)
+			}
+		}
 		if preferredErr == nil {
 			s.detail = fmt.Sprintf("channel %d (%d slots)", high.Channel, high.Slots)
 			if low.Enabled {
