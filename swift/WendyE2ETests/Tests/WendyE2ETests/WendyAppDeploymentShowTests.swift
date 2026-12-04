@@ -4,7 +4,11 @@ import WendyE2ETesting
 
 @Suite(
     .serialized,
-    .enabled(if: WendyE2EMachine.cli.os != .windows, "Requires POSIX stdin redirection")
+    .enabled(
+        if: WendyE2EMachine.cli.isLocal && WendyE2EMachine.cli.os != .windows
+            && WendyE2EEnvironment.isolation == .perTest,
+        "Requires a local POSIX CLI and per-test isolation"
+    )
 )
 struct `'wendy app deployment show'` {
 
@@ -17,7 +21,8 @@ struct `'wendy app deployment show'` {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
             try await cli.sh("wendy app deployment show workshop </dev/null") { result in
                 #expect(result.status.isFailure)
-                #expect(result.readableStderr.contains("<app>/<name>"))
+                #expect(result.stdout.isEmpty)
+                #expect(result.readableStderr.contains("Name the deployment as <app>/<name>"))
             }
         }
     }

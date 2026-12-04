@@ -28,7 +28,12 @@ struct `'wendy app publish'` {
             try await cli.sh("wendy app publish --app sh.wendy.e2e.other --tag 1.0.0 </dev/null") {
                 result in
                 #expect(result.status.isFailure)
-                #expect(result.readableStderr.contains("--app must match appId"))
+                #expect(result.stdout.isEmpty)
+                #expect(
+                    result.readableStderr.contains(
+                        "--app must match appId in wendy.json (sh.wendy.e2e.original)"
+                    )
+                )
             }
         }
     }
@@ -50,7 +55,12 @@ struct `'wendy app publish'` {
                 .write(to: project)
             try await cli.sh("wendy app publish --tag 1.0.0 </dev/null") { result in
                 #expect(result.status.isFailure)
-                #expect(result.readableStderr.contains("requiredEnv"))
+                #expect(result.stdout.isEmpty)
+                #expect(
+                    result.readableStderr.contains(
+                        #"wendy.json: requiredEnv: "MISSING" is not in env"#
+                    )
+                )
             }
         }
     }
@@ -75,6 +85,7 @@ struct `'wendy app publish'` {
             ).write(to: project)
             try await cli.sh("wendy app publish --tag 1.0.0 </dev/null") { result in
                 #expect(result.status.isFailure)
+                #expect(result.stdout.isEmpty)
                 #expect(result.readableStderr.contains("several services cannot be deployed yet"))
             }
         }
