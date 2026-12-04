@@ -1037,6 +1037,14 @@ For either read-only opt-in, pass a dedicated limited file explicitly with
 run may supply an empty JSON object. Exclude refresh and registry credentials
 before supplying the file to the runner.
 
+The Linux fixture control `DevCloudPrivateStoreControls` qualifies a private containerd
+socket across two successive local Agents. Run the live control only in the reserved
+disposable Ubuntu guest, inside the private PID, mount, network and UTS namespaces.
+The fixture owner supplies `WENDY_E2E_DEV_STORE_CONTROLS=true`, an empty private
+`WENDY_E2E_DEV_STORE_ARTIFACTS` directory, `WENDY_E2E_DEV_STORE_BIN_DIR` with
+the built CLI and instrumented Agent, and the original namespace identities.
+It uses loopback and an empty store. The signed Dev journey below retains its own opt-in.
+
 The single disposable Dev enrollment case requires a separately authorized,
 isolated Ubuntu ARM64 allocation. Enable `WENDY_E2E_DEV_ENROLLMENT=true` and select
 only `wendy device enroll../.enrolls the selected device with Wendy Cloud`.
