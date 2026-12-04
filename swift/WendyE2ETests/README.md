@@ -347,12 +347,8 @@ WENDY_E2E_HTTP_APP=true bash Scripts/E2ETest.sh \
 The HTTP assertions verify app identity and payload version, a live reported
 endpoint, inventory identity/state/port, endpoint closure after stop, and a new
 process instance after restart. Detached start must report unchecked readiness.
-A separate full-body disabled spec retains companion version preservation:
-Compose currently reports `latest` instead of configured `1.0.0` in inventory.
-Other Compose cases leave that assertion to the disabled defect spec. To replay
-that known failure, explicitly set both `WENDY_E2E_REPLAY_KNOWN_DEFECTS=true` and
-`WENDY_E2E_HTTP_APP=true` and filter `preserves the companion version`.
-The replay retains the original `1.0.0` assertion.
+With the HTTP app fixture enabled, Swift Testing checks the companion version on
+every run. Compose inventory currently reports `latest` for the declared `1.0.0`.
 
 The everyday update/log batch uses the same prebuilt service. Select the exact
 test-name filters `replays owned stdout`, `limits stored replay`,
@@ -491,6 +487,29 @@ directories use the dasherized test name.
         ├── recording.sh.txt
         └── test.json
 ```
+
+The runner also saves `known-issues.json`, a compact projection of native Swift
+Testing ABI v0 issue events. The adapter reads `issue.isKnown` directly. Swift
+6.3.2 serializes the issue kind in the primary event diagnostic. A failing
+diagnostic whose primary text equals `Known issue was not recorded` identifies
+an unexpected pass. User comments are separate diagnostics.
+
+For example, one test recording two known assertion failures has outcome `KNOWN`,
+`knownTests: 1`, and `knownAssertions: 2`. `unexpectedAssertions` counts
+assertions that unexpectedly passed. Both assertion counts retain their
+parameter-case and attempt identities in the native issue data.
+
+An attempt with an unexpected pass has status `UNEXPECTED` and makes the overall
+outcome `FAILED`, including across retries. An ordinary failure in the same
+attempt takes precedence and gives it status `FAILED`. Its unexpected assertion
+count is still reported. In the HTML report, **Known** filters by outcome and
+**Unexpected** finds tests with an `UNEXPECTED` attempt. Those tests also appear
+under **Failed**.
+
+The reader accepts released v1 overviews, older xUnit-only attempts and artifacts
+with the draft state and count spellings. New reports use the names above.
+With coverage enabled, use `passingOnlyEligible` in `coverage/tests.json` when
+selecting evidence from clean passes.
 
 The attempt ID has the shape:
 
@@ -734,6 +753,17 @@ let scenario = CLIAndAgentScenario(
 )
 ```
 
+### Protected OTA fixture
+
+The two PR-image update specs require a disposable Linux CLI host and a rebootable WendyOS A/B guest. Set `WENDY_E2E_OTA_FIXTURE` to the absolute path of the fixture driver on the CLI host. The fixture is currently unavailable. The driver accepts `prepare PROFILE DIRECTORY` and `release DIRECTORY`. Preparation creates a fresh disk overlay, NVRAM, identity and private trust per scenario. Release must clean up even after partial preparation.
+
+The directory supplies the explicit CLI selector (`device`), Builder model (`device-type`), private SSH configuration for host alias `target`, named `ssh_config`, and a fixture-only HTTPS proxy (`https-proxy`) and CA (`ca.pem`). The route serves pinned GCS PR manifests, releases and guest-reachable OTA bytes with external egress blocked. The guest identity and SSH host key survive its reboot. Both profiles start on a different build with no pending update or previous health receipt.
+
+- `pr-build` serves PR 42 with manifest version `latest` and an image stamped `pr-42`.
+- `mismatched-build` serves PR 42 with manifest version `pr-42` and an image stamped `pr-41`. Supply the real target-architecture `requested-agent` and the bare SHA-256 of the image-bundled Agent in `bundled-agent.sha256`. Use an install mode where the image replaces the Agent and no persistent supervisor override retains the uploaded binary.
+
+The specs invoke `wendy` with a 14-minute deadline, reconnect independently over SSH, and inspect boot ID, slot, build and the new committed receipt. The binary case hashes the running process through `/proc/<pid>/exe`.
+
 ### Specification prose
 
 Add a Markdown-capable `/** ... */` block immediately before each `@Test`. Write
@@ -768,6 +798,17 @@ Prefer direct, useful assertions while a pattern is new:
 
 When a pattern repeats, move it into a named helper so test bodies read like
 executable requirements.
+
+### Known defects
+
+Run every implemented defect spec whenever its real prerequisites are available.
+Wrap the smallest expected failing assertion in Swift Testing's strict
+`withKnownIssue("[WDY-ID — title](full issue URL)")`. For a confirmed defect
+without a ticket, describe the specific behavior in the comment. Keep the
+intended result, setup, CLI invocation, independent checks, timeouts and cleanup
+outside the marker except for that assertion. If the behavior is fixed, Swift
+Testing fails the test until the marker is removed. A missing fixture belongs in
+an availability trait with its own reason.
 
 ### Disabled specs
 

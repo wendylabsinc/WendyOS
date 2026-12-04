@@ -200,16 +200,18 @@ struct HTTPAppFixture: Sendable {
         return try JSONDecoder().decode([App].self, from: Data(result.stdout.utf8))
     }
 
+    @discardableResult
     func requireState(
         _ cli: WendyE2ESession,
         _ state: String,
         expectedVersion: String? = "1.0.0"
-    ) async throws {
+    ) async throws -> App {
         let apps = try await inventory(cli).filter { $0.name == app }
         try #require(apps.count == 1, "Exactly one owned app must be listed")
         #expect(apps[0].runningState == state)
         if let expectedVersion { #expect(apps[0].version == expectedVersion) }
         #expect(apps[0].httpPort == port)
+        return apps[0]
     }
 
     func response(

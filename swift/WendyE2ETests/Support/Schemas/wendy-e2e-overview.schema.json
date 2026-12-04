@@ -13,16 +13,33 @@
       "type": "array",
       "items": { "$ref": "#/$defs/target" }
     },
+    "nativeIssueAttempts": {
+      "type": "array", "items": {"type": "object", "additionalProperties": false,
+        "required": ["target", "attempt", "cases"],
+        "properties": {"target": {"type":"string"}, "attempt": {"$ref":"#/$defs/attemptKey"},
+          "cases": {"type":"array", "items": {"$ref":"#/$defs/nativeIssueCase"}}}}
+    },
     "noteworthy": { "$ref": "#/$defs/noteworthy" }
   },
   "$defs": {
+    "nativeIssueCase": {
+      "type": "object", "additionalProperties": false,
+      "required": ["suite", "test", "knownAssertions", "unexpectedAssertions", "otherFailures"],
+      "properties": {
+        "suite": {"type": "string"}, "test": {"type": "string"},
+        "caseNumber": {"type": "integer", "minimum": 1},
+        "knownAssertions": {"type": "integer", "minimum": 0},
+        "unexpectedAssertions": {"type": "integer", "minimum": 0},
+        "otherFailures": {"type": "integer", "minimum": 0}
+      }
+    },
     "outcome": {
       "type": "string",
-      "enum": ["PASSED", "FLAKED", "FAILED", "SKIPPED", "UNKNOWN"]
+      "enum": ["PASSED", "KNOWN", "FLAKED", "FAILED", "SKIPPED", "UNKNOWN"]
     },
     "status": {
       "type": "string",
-      "enum": ["PASSED", "FAILED", "SKIPPED", "UNKNOWN"]
+      "enum": ["PASSED", "KNOWN", "UNEXPECTED", "FAILED", "SKIPPED", "UNKNOWN"]
     },
     "summary": {
       "type": "object",
@@ -40,9 +57,12 @@
       ],
       "properties": {
         "tests": { "type": "integer", "minimum": 0 },
+        "knownAssertions": { "type": "integer", "minimum": 0 },
+        "unexpectedAssertions": { "type": "integer", "minimum": 0 },
         "testTargets": { "type": "integer", "minimum": 0 },
         "attemptResults": { "type": "integer", "minimum": 0 },
         "commands": { "type": "integer", "minimum": 0 },
+        "knownTests": { "type": "integer", "minimum": 0 },
         "passed": { "type": "integer", "minimum": 0 },
         "flaked": { "type": "integer", "minimum": 0 },
         "failed": { "type": "integer", "minimum": 0 },
@@ -69,6 +89,7 @@
         "outcome": { "$ref": "#/$defs/outcome" },
         "attempts": { "type": "integer", "minimum": 0 },
         "tests": { "type": "integer", "minimum": 0 },
+        "knownTests": { "type": "integer", "minimum": 0 },
         "passed": { "type": "integer", "minimum": 0 },
         "flaked": { "type": "integer", "minimum": 0 },
         "failed": { "type": "integer", "minimum": 0 },
@@ -126,6 +147,7 @@
       "properties": {
         "attempt": { "$ref": "#/$defs/attemptKey" },
         "status": { "$ref": "#/$defs/status" },
+        "unexpectedAssertions": { "type": "integer", "minimum": 0 },
         "durationSeconds": { "type": "number", "minimum": 0 },
         "detail": { "type": "string" },
         "artifacts": { "$ref": "#/$defs/artifacts" }

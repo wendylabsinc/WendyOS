@@ -176,6 +176,13 @@ func e2eAttemptInfrastructureFailureDetail(at attemptURL: URL) -> String? {
         return "attempt produced unusable xUnit output: \(xunitProblem)"
     }
 
+    if e2eAttemptJSON(at: attemptURL)?["nativeIssuesRequested"] as? Bool == true,
+        !FileManager.default.fileExists(
+            atPath: attemptURL.appendingPathComponent(NativeIssues.filename).path
+        )
+    {
+        return "Swift Testing issue capture missing or incomplete"
+    }
     return nil
 }
 

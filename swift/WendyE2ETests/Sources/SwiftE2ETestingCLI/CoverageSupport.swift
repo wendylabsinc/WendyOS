@@ -184,7 +184,13 @@ enum CoverageIO {
         else {
             throw ValidationError("Invalid captured test records: " + url.path)
         }
-        return records
+        return records.map { row in
+            var row = row
+            for (old, new) in [("knownIssues", "knownAssertions"), ("unexpectedPasses", "unexpectedAssertions")] {
+                if let value = row.removeValue(forKey: old), row[new] == nil { row[new] = value }
+            }
+            return row
+        }
     }
     static func evidence(_ relative: String, in root: URL) throws -> URL {
         guard !relative.hasPrefix("/"), !relative.split(separator: "/").contains("..") else {

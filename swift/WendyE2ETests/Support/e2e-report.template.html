@@ -419,6 +419,7 @@
       border-color: var(--unknown-line);
     }
 
+    .filter-button[data-filter="unexpected"],
     .filter-button[data-filter="fail"],
     .filter-button[data-filter="failed"] {
       color: var(--red);
@@ -502,6 +503,8 @@
       letter-spacing: .04em;
       vertical-align: 1px;
     }
+
+    .badge.known { color: var(--text); border-style: dashed; }
 
     .badge.pass {
       color: var(--green);
@@ -595,6 +598,7 @@
       white-space: nowrap;
     }
 
+    .badge.unexpected,
     .badge.fail {
       color: var(--red);
       background: var(--red-bg);
@@ -1383,7 +1387,7 @@
 
     The filter bar expects every test details row to have data-test-status set
     to its primary status, and data-test-statuses set to all matching statuses:
-    pass, flaked, skipped, fail, or unknown. Rows with generated AI reports that
+    known, pass, flaked, skipped, fail, or unknown. The unexpected filter selects tests with an Unexpected attempt. Rows with generated AI reports that
     need human review should set data-has-ai-review to true and render the inline
     TEST_AI_FILTER_ANALYSIS block. Activating the AI filter reveals that inline
     Markdown report verbatim under each matching test line. The search field filters
@@ -1424,6 +1428,8 @@
         <span class="filter-label" id="outcome-label">Filter by outcome:</span>
         <div class="filter-options" title="Command-click or Ctrl-click to select multiple filters">
           <button class="filter-button" type="button" data-filter="all" aria-pressed="true">All</button>
+          <button class="filter-button" type="button" data-filter="known" aria-pressed="false">Known</button>
+          <button class="filter-button" type="button" data-filter="unexpected" aria-pressed="false">Unexpected</button>
           <button class="filter-button" type="button" data-filter="pass" aria-pressed="false">Passed</button>
           <button class="filter-button" type="button" data-filter="flaked" aria-pressed="false">Flaked</button>
           <button class="filter-button" type="button" data-filter="fail" aria-pressed="false">Failed</button>
