@@ -66,7 +66,12 @@ prevent that. Signing, release, and cloud credentials need protected environment
 or cloud-side trust conditions bound to approved refs and workflows. Never accept
 an arbitrary branch's OIDC token merely because its repository name matches.
 
-Persistent runners and caches require separate review. Restrict runner groups to
+Persistent runners and caches require separate review. The self-hosted Macs
+share no build output between runs through artifacts or caches; each job builds
+incrementally in a directory on that Mac's disk, one folder per ref; a run
+deletes only inside its own ref's folder (`.github/scripts/mac-build-dir.sh`).
+This separates refs only for unmodified workflows: a modified workflow on
+another branch runs arbitrary code on the Mac, as it already could. Restrict runner groups to
 approved workflows and refs; do not share a writable cache or machine between
 unreviewed PR code and releases. Workflow `if` conditions alone cannot enforce
 this because a contributor can propose changes to those conditions.
@@ -100,7 +105,6 @@ hardware-integration gate and its explicit override remain in place.
 
 Each suite can still be dispatched manually. To run the complete build and
 validation without publishing, dispatch **Build products and release** with
-`publish: false`. Daily dependency scans and Swift cache refreshes remain
-scheduled. Nested Go, Swift, security and SBOM suites use per-run concurrency
+`publish: false`. Daily dependency scans remain scheduled. Nested Go, Swift, security and SBOM suites use per-run concurrency
 groups so a manual check or scheduled refresh cannot cancel release validation;
 the parent build controls cancellation of superseded main builds.
