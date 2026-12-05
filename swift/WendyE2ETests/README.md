@@ -632,10 +632,16 @@ For the isolated bridge app cases, set `WENDY_E2E_BRIDGE_CASE=egress` or
 `WENDY_E2E_BRIDGE_CASE=avahi` and select `downloads a file through app bridge
 egress without publishing its listener` or `discovers a private Avahi file
 service and withdraws its registration` respectively.
-Swift validates the bridge egress rule, app route or Avahi socket receipt,
-exact refused endpoints, listener receipt and payload digest before writing
-`network.json`. The existing Python adapter remains only for Linux procfs/CNI
-facts and its independent listener-owner observation; no Cloud service is used.
+Swift collects the shared Linux task, CNI, namespace, route and listener-owner
+facts for the `NetworkAppFixture` services phase and the bridge app-facts phase.
+It validates the bridge egress rule or Avahi socket, refused endpoints, and
+payload digest before writing `network.json`. The `bridge_runtime.py` driver
+remains for its `before`, `project`, `receipt` and `removed` phases. The
+`network_runtime.py` driver remains for `preflight`, `before`, `host`, `offline`,
+`stopped`, `removed` and `empty`; its `services` phase is now native Swift.
+HTTP/refusal probes and project/lifecycle orchestration remain in their current
+fixtures. `bridge_http.py` remains the deployed workload; no Cloud service is
+used.
 
 ### Redeploy the Stagefile tutorial after a source edit
 
