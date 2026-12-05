@@ -14,8 +14,8 @@ import WendyE2ETesting
         static let root = URL(fileURLWithPath: "/run/wendy-e2e-camera-dhcp")
         private let cli: WendyE2ESession
         private let wendy: String
-        private let peer: String
         private let tool: String
+        private let hostPeer: CameraDHCPPeer
 
         init(_ cli: WendyE2ESession) throws {
             let env = ProcessInfo.processInfo.environment
@@ -27,7 +27,12 @@ import WendyE2ETesting
                 .deletingLastPathComponent()
                 .appendingPathComponent("swift-e2e-testing").path
             wendy = bin + "/wendy"
-            peer = repo + "/swift/WendyE2ETests/Support/camera-dhcp/peer.py"
+            hostPeer = CameraDHCPPeer(
+                cli: cli,
+                tool: tool,
+                root: Self.root,
+                callback: repo + "/swift/WendyE2ETests/Support/camera-dhcp/bound.sh"
+            )
         }
 
         private struct Agent: Decodable {
@@ -159,15 +164,6 @@ import WendyE2ETesting
         }
 
         @discardableResult
-        private func observe(_ args: String...) async throws -> Data {
-            try await command(
-                "/usr/bin/env",
-                ["WENDY_E2E_CAMERA_DHCP_TOOL=" + tool, "/usr/bin/python3", "-BI", peer] + args,
-                seconds: 110
-            ).1
-        }
-
-        @discardableResult
         private func network(_ operation: String) async throws -> Data {
             try await command(tool, ["camera-dhcp-fixture", operation], seconds: 110).1
         }
@@ -226,35 +222,30 @@ import WendyE2ETesting
         }
 
         private func competition(_ owner: Agent) async throws -> Competition {
-            try await observe("fresh-client")
-            return try await cli.withProcess(
-                executable: "/usr/bin/env",
-                arguments: [
-                    "WENDY_E2E_CAMERA_DHCP_TOOL=" + tool, "/usr/bin/python3", "-BI", peer,
-                    "competitor",
-                ],
-                timeoutSeconds: 240
-            ) { child in
-                var ready: [UInt8] = []
-                let deadline = ContinuousClock.now + .seconds(10)
-                while ready.count < 6, let part = try await child.readStdout(deadline: deadline) {
-                    ready += part
+            let firstAddress = try JSONDecoder().decode(
+                Binding.self,
+                from: Data(contentsOf: Self.root.appending(path: "bound.json"))
+            ).address
+            try await hostPeer.freshClient(address: firstAddress, mac: "02:70:00:00:00:12")
+            return try await hostPeer.withCompetingServer("competitor") { child in
+                guard let foreignOffer = try await hostPeer.client("foreign-offer") else {
+                    throw CameraDHCPExchange.Invalid("Foreign server did not produce an offer")
                 }
-                guard ready == Array("ready\n".utf8) else {
-                    throw CameraDHCPExchange.Invalid("Competing server failed to start")
-                }
-                _ = try await JSONDecoder().decode(
-                    Binding.self,
-                    from: observe("client", "foreign-offer")
-                )
+                _ = try JSONDecoder().decode(Binding.self, from: foreignOffer)
                 try await network("withdrawn")
                 let (pid, blocked) = try await action("status", expecting: "blocked")
                 let granted = try owner.permittedInterfaces()
-                try await observe("fresh-client")
-                let lease = try await JSONDecoder().decode(
-                    Binding.self,
-                    from: observe("client", "foreign-only")
+                try await hostPeer.freshClient(
+                    address: try JSONDecoder().decode(
+                        Binding.self,
+                        from: Data(contentsOf: Self.root.appending(path: "bound.json"))
+                    ).address,
+                    mac: "02:70:00:00:00:12"
                 )
+                guard let foreignLease = try await hostPeer.client("foreign-only") else {
+                    throw CameraDHCPExchange.Invalid("Foreign-only client did not receive a lease")
+                }
+                let lease = try JSONDecoder().decode(Binding.self, from: foreignLease)
                 try await child.write(Array("stop\n".utf8), deadline: .now + .seconds(3))
                 let exit = try await child.wait(deadline: .now + .seconds(8))
                 guard exit.code == 0, !exit.timedOut, exit.signal == 0 else {
@@ -288,10 +279,10 @@ import WendyE2ETesting
             guard try owner.permittedInterfaces() == ["camera0"], idle.isEmpty else {
                 throw CameraDHCPExchange.Invalid("Unexpected camera interface opt-in or address")
             }
-            let first = try await JSONDecoder().decode(
-                Binding.self,
-                from: observe("client", "initial")
-            )
+            guard let initialLease = try await hostPeer.client("initial") else {
+                throw CameraDHCPExchange.Invalid("Initial DHCP client did not receive a lease")
+            }
+            let first = try JSONDecoder().decode(Binding.self, from: initialLease)
             try first.requireCameraPool()
             let serving = try await action("status", expecting: "serving")
             let addresses = try await JSONDecoder().decode([String].self, from: network("serving"))
@@ -324,8 +315,8 @@ import WendyE2ETesting
                 throw CameraDHCPExchange.Invalid("Permission survived disable")
             }
             if mode == .lease {
-                try await observe("fresh-client")
-                try await observe("client", "disabled")
+                try await hostPeer.freshClient(address: first.address, mac: "02:70:00:00:00:12")
+                _ = try await hostPeer.client("disabled", noLease: true)
             }
             observations["retainedSnapshot"] = try owner.snapshot(server: first.server)
             observations["states"] = states + [stopped.1.state]
