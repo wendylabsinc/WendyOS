@@ -1518,7 +1518,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 	env := mergeContainerEnv(imageSpec.Config.Env, req.GetEnv(), wendyEnv)
-	ros2Env, err := buildROS2Env(appCfg, appID, serviceName)
+	ros2Env, err := buildROS2Env(appCfg, appID, serviceName, env)
 	if err != nil {
 		// Fail the create rather than start a ROS 2 container with no
 		// ROS_DOMAIN_ID, which silently lands it on the global default domain 0.
@@ -2644,14 +2644,27 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
 		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-		if changed || policyChanged {
+		// A device-scoped ROS 2 app created before WDY-4495 names no interface for
+		// CycloneDDS; move it to loopback so it keeps meeting apps created after.
+		rosChanged := false
+		if storedSpec.Process != nil {
+			if distro, _, ok := appconfig.ParseROS2Annotation(containerLabels[appconfig.ROS2AnnotationKey]); ok {
+				storedSpec.Process.Env, rosChanged = migrateROS2LoopbackEnv(storedSpec.Process.Env, distro)
+			}
+		}
+		if changed || policyChanged || rosChanged {
 			if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
 				if changed {
 					return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
 				}
-				// The task starts from the saved spec, in its old cgroup.
-				c.logger.Warn("could not save the app resource policy",
-					zap.String("app_name", appName), zap.Error(updateErr))
+				// The task starts from the saved spec, in its old cgroup and with
+				// its old ROS 2 environment.
+				c.logger.Warn("could not save the app resource policy or ROS 2 loopback environment",
+					zap.String("app_name", appName),
+					zap.Bool("resource_policy", policyChanged), zap.Bool("ros2_loopback", rosChanged),
+					zap.Error(updateErr))
+			} else if rosChanged {
+				c.logger.Info("ROS 2 app now names loopback for CycloneDDS", zap.String("app_name", appName))
 			}
 		}
 	} else {
@@ -3587,8 +3600,12 @@ func validateUserEnv(entries []string) error {
 // DISABLED: it requires an iox-roudi daemon that WendyOS does not run, and
 // enabling it makes CycloneDDS block at startup ("RouDi not found - waiting")
 // until the container is SIGKILLed, restart-looping. With it off, CycloneDDS
-// uses UDP. Scopes app and device use it; ROS_LOCALHOST_ONLY selects loopback.
-// Scopes peripherals and network use cycloneDDSBeyondDeviceConfig instead.
+// uses UDP. Scopes app and device use it on Humble and older, where the RMW
+// itself selects loopback for ROS_LOCALHOST_ONLY=1, and apps created before
+// WDY-4495 carry it whatever their distribution; Iron and later get
+// cycloneDDSLoopbackConfig. .github/scripts/prepare-ros-scope-runtime.py refers
+// to this constant by name, so keep its name and value. Scopes peripherals and
+// network use cycloneDDSBeyondDeviceConfig instead.
 // Re-enabling zero-copy needs an iox-roudi system service on the device first
 // (WDY-884).
 const cycloneDDSInlineConfig = `<CycloneDDS><Domain><SharedMemory><Enable>false</Enable></SharedMemory></Domain></CycloneDDS>`
@@ -3596,9 +3613,10 @@ const cycloneDDSInlineConfig = `<CycloneDDS><Domain><SharedMemory><Enable>false<
 // cycloneDDSBeyondDeviceConfig is the CycloneDDS configuration for scopes that
 // discover beyond the device (peripherals, network). It also joins the
 // device's loopback, so such an app still reaches the device's own apps.
-// Device-scoped apps (ROS_LOCALHOST_ONLY=1) run CycloneDDS on loopback with
-// multicast off and find each other by unicast to the localhost ports of each
-// participant index. A wider participant only meets them with loopback in its
+// Device-scoped apps (ROS_LOCALHOST_ONLY=1, with loopback named by their RMW or
+// by cycloneDDSLoopbackConfig) run CycloneDDS on loopback with multicast off
+// and find each other by unicast to the localhost ports of each participant
+// index. A wider participant only meets them with loopback in its
 // interfaces, a participant index of its own and localhost as a peer. Loopback
 // is marked multicast-capable: otherwise CycloneDDS turns multicast off on
 // every interface and no longer discovers anything beyond the device.
@@ -3641,7 +3659,7 @@ var ros2PeripheralInterfaces = func() ([]string, error) {
 // ROS_DOMAIN_ID fell back to 0, the global default domain everything else is on.
 // A validation gap upstream therefore produced maximum exposure instead of a
 // failure, which is the wrong direction for a mechanism whose job is isolation.
-func buildROS2Env(appCfg *appconfig.AppConfig, appID, serviceName string) ([]string, error) {
+func buildROS2Env(appCfg *appconfig.AppConfig, appID, serviceName string, containerEnv []string) ([]string, error) {
 	ros2 := appCfg.ResolveROS2ConfigForService(serviceName)
 	if ros2 == nil {
 		return nil, nil
@@ -3685,13 +3703,18 @@ func buildROS2Env(appCfg *appconfig.AppConfig, appID, serviceName string) ([]str
 					}
 				}
 				env = append(env, "CYCLONEDDS_URI="+cycloneDDSBeyondDeviceConfig(peripherals, autodetermine))
-			} else {
+			} else if ros2DistroPinsLoopbackItself(ros2EffectiveDistro(containerEnv, ros2.ResolvedDistro())) {
 				env = append(env, "CYCLONEDDS_URI="+cycloneDDSInlineConfig)
+			} else {
+				env = append(env, "CYCLONEDDS_URI="+cycloneDDSLoopbackConfig)
 			}
 		}
 	}
 	// Scopes app and device discover over loopback only; app is kept to itself
-	// by its own domain (ResolvedDomainID). Peripherals discovers beyond the
+	// by its own domain (ResolvedDomainID). ROS_LOCALHOST_ONLY=1 alone does not
+	// bind CycloneDDS to loopback from Iron on (the RMW turns multicast off and
+	// selects no interface), which is why CYCLONEDDS_URI names lo there
+	// (WDY-4495). Peripherals discovers beyond the
 	// device, but CycloneDDS is limited to loopback and the peripheral
 	// interfaces above. Network discovers on loopback and the device's network.
 	//
