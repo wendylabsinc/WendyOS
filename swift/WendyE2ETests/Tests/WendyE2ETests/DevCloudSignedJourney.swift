@@ -29,6 +29,8 @@
             var retired = false
             var restartedOpen = false
 
+            var mayRemoveState: Bool { !enrollmentDispatched || restartedOpen }
+
             mutating func reserve(_ arguments: [String], direct: Bool) throws -> Int {
                 if arguments.starts(with: ["device", "enroll"]) {
                     guard !enrollmentDispatched else {
@@ -306,7 +308,7 @@
             try save()
         }
 
-        var mayRemoveState: Bool { !journal.enrollmentDispatched || journal.restartedOpen }
+        var mayRemoveState: Bool { journal.mayRemoveState }
     }
 #endif
 
