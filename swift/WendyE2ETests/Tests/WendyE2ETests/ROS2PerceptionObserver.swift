@@ -95,7 +95,7 @@ extension ROS2CameraObserver {
     }
 
     #if os(Linux)
-        static let containerd = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
+        static let containerd = ROS2ServiceInspection.ctr
         private var app: String { directory.deletingLastPathComponent().lastPathComponent }
 
         private func peerIdentity() async throws -> MediaEpisodeFixture.ProcessIdentity {
@@ -126,24 +126,12 @@ extension ROS2CameraObserver {
             let labels = try WendyFixtureJSON.object(Data(info.utf8))["Labels"] as? [String: String]
             try #require(labels?["e2e.observer"] == app, "Foreign perception peer")
             let table = try await ctr(["tasks", "ls"])
-            let pid = try Self.runningPID(peer, in: table)
+            let pid = try ROS2ServiceProcesses.runningPID(peer, in: table)
             let identity = try MediaEpisodeFixture.identity(pid)
             try #require(
                 try MediaEpisodeFixture.sameFile("/proc/self/ns/net", "/proc/\(pid)/ns/net")
             )
             return identity
-        }
-        static func runningPID(_ task: String, in table: String) throws -> Int32 {
-            let rows = table.split(whereSeparator: \.isNewline).map {
-                $0.split(whereSeparator: \.isWhitespace)
-            }
-            try #require(rows.first == ["TASK", "PID", "STATUS"])
-            let matches = rows.dropFirst().filter { $0.first == Substring(task) }
-            let row = try #require(matches.count == 1 ? matches.first : nil)
-            try #require(row.count == 3 && row[2] == "RUNNING")
-            let pid = try #require(Int32(row[1]))
-            try #require(pid > 1)
-            return pid
         }
     #endif
 }

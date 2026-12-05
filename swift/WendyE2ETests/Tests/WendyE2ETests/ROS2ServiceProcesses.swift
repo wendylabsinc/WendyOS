@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import WendyE2ETesting
 
 #if os(Linux)
@@ -51,6 +52,19 @@ struct ROS2ServiceProcesses {
     }
 
     #if os(Linux)
+        static func runningPID(_ task: String, in table: String) throws -> Int32 {
+            let rows = table.split(whereSeparator: \.isNewline).map {
+                $0.split(whereSeparator: \.isWhitespace)
+            }
+            try #require(rows.first == ["TASK", "PID", "STATUS"])
+            let matches = rows.dropFirst().filter { $0.first == Substring(task) }
+            let row = try #require(matches.count == 1 ? matches.first : nil)
+            try #require(row.count == 3 && row[2] == "RUNNING")
+            let pid = try #require(Int32(row[1]))
+            try #require(pid > 1)
+            return pid
+        }
+
         static func lifetimes(_ cli: WendyE2ESession, app: String) async throws -> [String: Lifetime] {
             let listing = try await cli.run(
                 executable: "/usr/bin/env",

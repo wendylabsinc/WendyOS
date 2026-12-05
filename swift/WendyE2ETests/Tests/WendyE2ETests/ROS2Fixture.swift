@@ -49,9 +49,9 @@ actor ROS2Fixture {
         try await deployApp(cli)
         #if os(Linux)
             let before = try await ROS2ServiceProcesses.lifetimes(cli, app: app)
-            let inspection = try await runtime(cli, deviceBus ? "device-bus-services" : "services")
-            let row = try #require(inspection.split(separator: "\n").last)
-            let inspected = try JSONDecoder().decode([String: Int].self, from: Data(row.utf8))
+            let inspection = ROS2ServiceInspection(cli: cli, app: app, deviceBus: deviceBus)
+            let inspected = try await inspection.checkGraphServices()
+            try await runtime(cli, "image-inventory")
             try await ROS2ServiceProcesses.verify(
                 cli, app: app, deviceBus: deviceBus, before: before, inspected: inspected
             )
