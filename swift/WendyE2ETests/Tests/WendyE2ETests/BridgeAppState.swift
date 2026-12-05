@@ -52,7 +52,10 @@ enum BridgeAppState {
         let gateway = try #require(row["gateway"] as? String)
         let bridge = try #require(row["bridge"] as? String)
         let process = try #require(row["process"] as? [Int])
-        try require(process.count == 2 && process[0] > 1 && process[1] > 0, "invalid app process identity")
+        try require(
+            process.count == 2 && process[0] > 1 && process[1] > 0,
+            "invalid app process identity"
+        )
         try require(bridge == "wendy-" + String(sha256(app).prefix(8)), "foreign app bridge")
 
         let marker = "wendy-bridge-internet:" + sha256("wendy-\(app)/\(app)_web/eth0")
@@ -83,8 +86,10 @@ enum BridgeAppState {
         if mode == .avahi {
             try require(root["route"] is NSNull, "unexpected endpoint route in Avahi mode")
             let bus = try object(root["bus"], "Avahi bus observation")
-            try require(bus["isSocket"] as? Bool == true && bus["sameFile"] as? Bool == true,
-                        "foreign Avahi socket")
+            try require(
+                bus["isSocket"] as? Bool == true && bus["sameFile"] as? Bool == true,
+                "foreign Avahi socket"
+            )
             guard let inode = bus["inode"] as? Int, inode > 0 else {
                 throw Failure.invalidFacts("invalid Avahi socket inode")
             }
@@ -103,8 +108,10 @@ enum BridgeAppState {
             row["endpointRoute"] = route
         }
 
-        let addresses = mode == .egress ? ["127.0.0.1", gateway, "192.0.2.1"] : ["127.0.0.1", gateway]
-        guard let probes = root["probes"] as? [[String: Any]], probes.count == addresses.count else {
+        let addresses =
+            mode == .egress ? ["127.0.0.1", gateway, "192.0.2.1"] : ["127.0.0.1", gateway]
+        guard let probes = root["probes"] as? [[String: Any]], probes.count == addresses.count
+        else {
             throw Failure.invalidFacts("unexpected refusal probe count")
         }
         for (probe, address) in zip(probes, addresses) {
