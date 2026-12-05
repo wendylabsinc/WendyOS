@@ -238,60 +238,112 @@
             )
         }
 
-        @Test(
-            .enabled(
-                if: ProcessInfo.processInfo.environment["WENDY_E2E_PROCESS_SIGNAL_FIXTURE"] != nil
-            )
-        )
+        @Test
         func `outside review signal actors cannot claim a natural exit after cleanup`() async throws
         {
-            // The retained review workload is supplied privately; do not add a
-            // Python driver or credential-bearing runtime artifact to the product.
-            let fixture = try #require(
-                ProcessInfo.processInfo.environment["WENDY_E2E_PROCESS_SIGNAL_FIXTURE"]
+            let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "swift-term-actors-" + UUID().uuidString
             )
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: scratch) }
+            let compiler = try await WendyE2ESession.begin(for: .current)
+            let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("Fixtures/TermActors.swift")
+            let executable = scratch.appendingPathComponent("term-actors")
+            try await compiler.run(
+                executable: "swiftc",
+                arguments: [source.path, "-o", executable.path],
+                timeoutSeconds: 30
+            ).requireSuccess()
             let recorder = try WendyE2ERecorder(
                 filePath: #filePath,
                 function: #function,
                 line: #line
             )
-            let directory = URL(fileURLWithPath: recorder.recordPath).deletingLastPathComponent()
-                .appendingPathComponent("original-actors-" + UUID().uuidString)
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
-            let session = try await WendyE2ESession.begin(
-                for: .current,
-                workingDirectory: directory.path,
-                recorder: recorder
-            )
-            try await session.withProcess(
-                executable: "/usr/bin/python3",
-                arguments: [fixture, directory.path],
-                environment: ["PATH": "/usr/bin:/bin"],
-                timeoutSeconds: 8,
-                terminationGraceSeconds: 1,
-                recording: .privateCommand
-            ) { child in
-                let descendant = try await waitForSignalActors(in: directory)
-                #expect(kill(descendant, 0) == 0)
-                try await child.cleanup()
-                let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
-                #expect(exit.isSuccess && exit.descendantCleanupRequired == nil)
-                #expect(throws: WendyE2ELiveProcessError.descendantObservationIndeterminate) {
-                    try exit.requireCleanForegroundExit()
-                }
-                #expect(
-                    ["leader-terminated-by-supervisor", "child-terminated-by-supervisor"].allSatisfy
-                    {
-                        FileManager.default.fileExists(
-                            atPath: directory.appendingPathComponent($0).path
+            let observations = URL(fileURLWithPath: recorder.recordPath).deletingLastPathComponent()
+            for pty in [false, true] {
+                for leaderFirst in [false, true] {
+                    let directory = observations.appendingPathComponent(
+                        "swift-actors-" + UUID().uuidString
+                    )
+                    try FileManager.default.createDirectory(
+                        at: directory,
+                        withIntermediateDirectories: true
+                    )
+                    let session = try await WendyE2ESession.begin(
+                        for: .current,
+                        workingDirectory: directory.path,
+                        recorder: recorder
+                    )
+                    try await session.withProcess(
+                        executable: executable.path,
+                        arguments: [directory.path],
+                        environment: ["PATH": "/usr/bin:/bin"],
+                        mode: pty ? .pty(rows: 45, columns: 140) : .pipes,
+                        timeoutSeconds: 8,
+                        terminationGraceSeconds: 1,
+                        recording: .privateCommand
+                    ) { child in
+                        let descendant = try await waitForSignalActors(in: directory)
+                        let leader = await child.pid
+                        #expect(leader != descendant && getpgid(descendant) == leader)
+                        #expect(kill(descendant, 0) == 0)
+                        if leaderFirst {
+                            try await child.signal(
+                                SIGTERM,
+                                deadline: .now.advanced(by: .seconds(2))
+                            )
+                            try await Task.sleep(for: .milliseconds(100))
+                            #expect(kill(leader, 0) == 0 && kill(descendant, 0) == 0)
+                            #expect(
+                                !FileManager.default.fileExists(
+                                    atPath: directory.appendingPathComponent(
+                                        "child-terminated-by-supervisor"
+                                    ).path
+                                )
+                            )
+                            #expect(
+                                !FileManager.default.fileExists(
+                                    atPath: directory.appendingPathComponent(
+                                        "leader-terminated-by-supervisor"
+                                    ).path
+                                )
+                            )
+                        }
+                        try await child.cleanup()
+                        let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+                        #expect(exit.isSuccess && exit.code == 0 && exit.signal == 0)
+                        #expect(
+                            exit.descendantCleanupRequired == nil
+                                && exit.descendantCleanupRequiredAfterLeaderInterrupt == nil
                         )
+                        #expect(throws: WendyE2ELiveProcessError.descendantObservationIndeterminate)
+                        { try exit.requireCleanForegroundExit() }
+                        for actor in ["leader", "child"] {
+                            #expect(
+                                FileManager.default.fileExists(
+                                    atPath: directory.appendingPathComponent(
+                                        actor + "-terminated-by-supervisor"
+                                    ).path
+                                )
+                            )
+                        }
+                        #expect(kill(leader, 0) == -1 && errno == ESRCH)
+                        #expect(kill(descendant, 0) == -1 && errno == ESRCH)
+                        let facts = try JSONSerialization.data(
+                            withJSONObject: [
+                                "swiftTermActors": true, "pty": pty, "leaderFirst": leaderFirst,
+                                "leaderPID": leader, "childPID": descendant,
+                                "sameOwnedGroup": true, "bothSignalsAcknowledged": true,
+                                "code": exit.code, "signal": exit.signal,
+                                "strictObservation": "indeterminate", "bothPIDsGone": true,
+                            ],
+                            options: [.sortedKeys]
+                        )
+                        try facts.write(to: directory.appendingPathComponent("receipt.json"))
+                        print(String(decoding: facts, as: UTF8.self))
                     }
-                )
-                #expect(kill(exit.pid, 0) == -1 && errno == ESRCH)
-                #expect(kill(descendant, 0) == -1 && errno == ESRCH)
+                }
             }
         }
 

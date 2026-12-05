@@ -2,14 +2,79 @@
     import Foundation
 
     extension WendyE2ESession {
-        /// Native observation is local to the CLI host. Remote and Windows callers
-        /// retain their on-session backend until that transport is qualified.
+        /// Local POSIX observation. Provisioned SSH has a separate capability
+        /// so local filesystem consumers do not mistake it for local storage.
         public nonisolated var supportsConnectionObservation: Bool {
             machine.isLocal && machine.os == .current
                 && [env["HOME"], workingDirectory].allSatisfy {
                     guard let path = $0 else { return false }
                     return path.hasPrefix("/") && !path.contains("$")
                 }
+        }
+
+        /// Probe the normal CLI bin pair once per session. An explicit override
+        /// is strict; absent capabilities in an older/unprovisioned pair return false.
+        public func supportsProvisionedConnectionObservation() async throws -> Bool {
+            guard !machine.isLocal, machine.os != .windows else { return false }
+            if admittedConnectionObserverTool != nil { return true }
+            let override =
+                env["WENDY_E2E_OBSERVER_TOOLS_DIR"]
+                ?? ProcessInfo.processInfo.environment["WENDY_E2E_OBSERVER_TOOLS_DIR"]
+            guard
+                let tools = override ?? env["WENDY_E2E_CLI_BIN_DIR"]
+                    ?? WendyE2EEnvironment.cliBinDirectory
+            else { return false }
+            guard tools.hasPrefix("/"), !tools.contains("$"), !tools.utf8.contains(0) else {
+                if override != nil { throw WendyConnectionObservationFailure.invalidRequest }
+                return false
+            }
+            let probe = try await startSSHTransport(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c",
+                    #"""
+                    if [ -x "$1/swift-e2e-testing" ] && [ -x "$1/wendy-e2e-process" ]; then
+                        identity=$("$1/swift-e2e-testing" _observe-connections --capability 2>/dev/null) || identity=
+                        if [ "$identity" = "$2" ]; then
+                            "$1/wendy-e2e-process" --exec-environment 0 /usr/bin/true >/dev/null 2>&1 || exit 79
+                            printf '%s\n' "$identity"
+                        fi
+                    fi
+                    """#, "observer-probe", tools, WendyConnectionObservationOutcome.capability,
+                ],
+                configurationFile: ProcessInfo.processInfo.environment["WENDY_E2E_SSH_CONFIG"],
+                timeoutSeconds: 10
+            )
+            do {
+                try await probe.closeStdin()
+                var bytes: [UInt8] = []
+                let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+                while let chunk = try await probe.readStdout(deadline: deadline) {
+                    guard bytes.count + chunk.count <= 64 * 1024 else {
+                        throw WendyConnectionObservationFailure.invalidReply
+                    }
+                    bytes += chunk
+                }
+                let exit = try await probe.wait(deadline: deadline)
+                guard exit.isSuccess, try await probe.stderrSnapshot().isEmpty else {
+                    throw WendyConnectionObservationFailure.transport(
+                        code: exit.code,
+                        signal: exit.signal,
+                        timedOut: exit.timedOut
+                    )
+                }
+                if bytes == Array((WendyConnectionObservationOutcome.capability + "\n").utf8) {
+                    admittedConnectionObserverTool = tools + "/swift-e2e-testing"
+                    return true
+                }
+                if override != nil { throw WendyConnectionObservationFailure.unavailable }
+                return false
+            } catch {
+                do { try await probe.cleanup() } catch let cleanup {
+                    throw WendyE2EProcessScopeFailure(primary: error, cleanup: cleanup)
+                }
+                throw error
+            }
         }
 
         /// Runs with closed stdin, split output and a ten-second child deadline.
@@ -20,8 +85,25 @@
             arguments: [String],
             savedDefault: Bool = false
         ) async throws -> WendyE2EShellResult {
-            guard supportsConnectionObservation, let home = env["HOME"], let workingDirectory else {
+            let supported: Bool
+            if machine.isLocal {
+                supported = supportsConnectionObservation
+            } else {
+                supported = try await supportsProvisionedConnectionObservation()
+            }
+            guard supported,
+                [env["HOME"], workingDirectory].allSatisfy({
+                    $0?.hasPrefix("/") == true && $0?.contains("$") == false
+                }), let home = env["HOME"], let workingDirectory
+            else {
                 throw WendyE2EConnectionObservationError.unsupportedSession
+            }
+            if !machine.isLocal {
+                return try await runRemoteConnectionObservation(
+                    executable: executable,
+                    arguments: arguments,
+                    savedDefault: savedDefault
+                )
             }
             try await prepareConnectionObservationWorkspace()
             let primary = try WendyE2ETCPConnectionObserver()
@@ -85,6 +167,68 @@
             let exit = result.status.exitCode ?? (256 - Int(result.status.terminationSignal ?? 0))
             try Data(String(exit).utf8).write(to: root.appendingPathComponent("cli-exit"))
             return result
+        }
+
+        private func runRemoteConnectionObservation(
+            executable: String,
+            arguments: [String],
+            savedDefault: Bool
+        ) async throws -> WendyE2EShellResult {
+            guard let tool = admittedConnectionObserverTool,
+                !executable.isEmpty, !executable.hasPrefix("-"),
+                ([executable] + arguments).allSatisfy({ !$0.utf8.contains(0) })
+            else { throw WendyConnectionObservationFailure.invalidRequest }
+            let request = try JSONEncoder().encode(
+                WendyConnectionObservationRequest(
+                    executable: executable,
+                    arguments: arguments,
+                    savedDefault: savedDefault
+                )
+            )
+            guard request.count <= WendyConnectionObservationOutcome.limit else {
+                throw WendyConnectionObservationFailure.invalidRequest
+            }
+            let process = try await startSSHTransport(
+                executable: tool,
+                arguments: ["_observe-connections"],
+                configurationFile: ProcessInfo.processInfo.environment["WENDY_E2E_SSH_CONFIG"],
+                timeoutSeconds: 30,
+                transcriptLimit: WendyConnectionObservationOutcome.limit
+            )
+            do {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(25))
+                try await process.write(Array(request), deadline: deadline)
+                try await process.closeStdin()
+                var bytes = Data()
+                while let chunk = try await process.readStdout(deadline: deadline) {
+                    guard bytes.count + chunk.count <= WendyConnectionObservationOutcome.limit
+                    else {
+                        throw WendyConnectionObservationFailure.invalidReply
+                    }
+                    bytes.append(contentsOf: chunk)
+                }
+                let exit = try await process.wait(deadline: deadline)
+                guard exit.isSuccess, try await process.stderrSnapshot().isEmpty else {
+                    throw WendyConnectionObservationFailure.transport(
+                        code: exit.code,
+                        signal: exit.signal,
+                        timedOut: exit.timedOut
+                    )
+                }
+                let outcome: WendyConnectionObservationOutcome
+                do {
+                    outcome = try JSONDecoder().decode(
+                        WendyConnectionObservationOutcome.self,
+                        from: bytes
+                    )
+                } catch { throw WendyConnectionObservationFailure.invalidReply }
+                return try outcome.result(machine: machine)
+            } catch {
+                do { try await process.cleanup() } catch let cleanup {
+                    throw WendyE2EProcessScopeFailure(primary: error, cleanup: cleanup)
+                }
+                throw error
+            }
         }
 
         private nonisolated static func observationTruthy(_ value: Any?) -> Bool {
