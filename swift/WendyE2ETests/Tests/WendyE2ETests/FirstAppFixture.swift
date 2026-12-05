@@ -18,20 +18,45 @@ enum FirstAppFixture {
     ]
 
     static func requirePythonScaffoldTools(_ cli: WendyE2ESession) async throws {
-        if FirstAppWorkspace.local(cli) {
-            let version = try await cli.run(
-                executable: "/usr/bin/env",
-                arguments: ["python3", "--version"],
-                timeoutSeconds: 10
-            )
-            try version.requireSuccess()
-            let fields = version.stdout.split(whereSeparator: { $0.isWhitespace })
-            let parts = fields.last?.split(separator: ".").compactMap { Int($0) } ?? []
-            try #require(
-                fields.first == "Python" && parts.count >= 2
-                    && (parts[0] > 3 || (parts[0] == 3 && parts[1] >= 11)),
-                "Python 3.11+ with tomllib is required on the CLI machine"
-            )
+        if cli.machine.os == .macOS || cli.machine.os == .linux {
+            let probe = """
+                python=$(command -v python3) || exit 127
+                printf '%s\\n' "$python" && exec "$python" --version
+                """
+            let result: WendyE2EShellResult
+            if FirstAppWorkspace.local(cli) {
+                result = try await cli.run(
+                    executable: "/bin/sh",
+                    arguments: ["-c", probe],
+                    timeoutSeconds: 10,
+                    requireUTF8: true
+                )
+            } else {
+                result = try await cli.sh(probe) { $0 }
+            }
+            let remedy = "Put Python 3.11+ first on the CLI machine PATH and rerun this spec."
+            guard result.status.isSuccess else {
+                throw AppTerminalError(
+                    "Cannot run python3 --version on the CLI machine (\(result.status)). \(result.stderr) \(remedy)"
+                )
+            }
+            let lines = result.normalizedStdout.split(separator: "\n")
+            guard lines.count == 2, !lines[0].isEmpty,
+                lines[1].hasPrefix("Python ")
+            else {
+                throw AppTerminalError(
+                    "Unexpected python3 --version output on the CLI machine. \(remedy)"
+                )
+            }
+            let version = lines[1].dropFirst("Python ".count)
+            let fields = version.split(separator: ".", omittingEmptySubsequences: false)
+            guard fields.count >= 2, let major = Int(fields[0]), let minor = Int(fields[1]),
+                major > 3 || (major == 3 && minor >= 11)
+            else {
+                throw AppTerminalError(
+                    "First-app Python scaffold fixture requires Python 3.11+ (tomllib); found \(version) at \(lines[0]). \(remedy)"
+                )
+            }
             return
         }
         let result = try await python(
