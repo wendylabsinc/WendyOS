@@ -249,18 +249,45 @@ struct AppsOCIFixtureTests {
     ) async throws -> Layout {
         let app = "sh.wendy.e2e.oci-" + UUID().uuidString.lowercased()
         let root = "ocilayout/\(app)-linux_arm64"
-        let destination = cli.wendyCacheDirectory + "/" + root
         let source = URL(fileURLWithPath: AppsDeploymentFixture.observerPath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent(".github/ci-tests/apps-deployments-small/main.go").path
-        try await cli.sh(
-            "mkdir -p \(AppsDeploymentFixture.quote(destination + "/blobs/sha256")) && cp \(AppsDeploymentFixture.quote(source)) main.go && printf '1.0.0\\n' > version.txt"
-        )
-        let built = try await AppsDeploymentFixture.command(
+        try (await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)).requireSuccess()
+        let sample = URL(fileURLWithPath: source)
+        let bytes = try AppsFixtureFiles.withDirectory(
             cli,
-            "env CGO_ENABLED=0 GOOS=linux GOARCH=\(architecture) GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags '-s -w -X main.imageVersion=1.0.0' -o server main.go"
+            path: sample.deletingLastPathComponent().path
+        ) { try $0.read(sample.lastPathComponent) }
+        let home = try #require(cli.env["HOME"])
+        try #require(cli.wendyCacheDirectory.hasPrefix(home + "/"))
+        let cache = String(cli.wendyCacheDirectory.dropFirst(home.count + 1))
+        try AppsFixtureFiles.withDirectory(cli, path: home) { files in
+            var prefix = ""
+            for component in (cache + "/" + root + "/blobs/sha256").split(separator: "/") {
+                prefix = prefix.isEmpty ? String(component) : prefix + "/" + component
+                try files.makeDirectory(prefix)
+            }
+        }
+        try AppsFixtureFiles.withRoot(cli) { files in
+            try files.write(bytes, to: "main.go")
+            try files.write(Data("1.0.0\n".utf8), to: "version.txt")
+        }
+        // tool inherits the native session; pass only the explicit overrides.
+        // cli.env may contain deferred PATH expansion, not a resolved value.
+        let environment = [
+            "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": architecture,
+            "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local",
+        ]
+        _ = try await AppsSmallLayoutFixture.tool(
+            cli,
+            "go",
+            [
+                "build", "-trimpath", "-buildvcs=false", "-ldflags",
+                "-s -w -X main.imageVersion=1.0.0", "-o", "server", "main.go",
+            ],
+            environment: environment,
+            seconds: 180
         )
-        try built.requireSuccess()
         var header = Data()
         try AppsFixtureFiles.withRoot(cli) { files in
             _ = try files.chunks("server", limit: 64 * 1_048_576) { chunk in
@@ -269,17 +296,35 @@ struct AppsOCIFixtureTests {
         }
         try #require(header.count == 20 && Array(header.prefix(4)) == [0x7f, 0x45, 0x4c, 0x46])
         try #require(header[18] == (architecture == "arm64" ? 183 : 62) && header[19] == 0)
-        try await cli.sh("tar -cf layer.tar server version.txt")
-        let layer = try await digest(cli, path: "layer.tar")
-        let size = try await cli.sh("wc -c < layer.tar") { result in
-            try result.requireSuccess()
-            return try #require(
-                Int64(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
-            )
-        }
-        try await cli.sh(
-            "cp layer.tar \(AppsDeploymentFixture.quote(destination + "/blobs/sha256/" + layer.dropFirst(7)))"
+        _ = try await AppsSmallLayoutFixture.tool(
+            cli,
+            "/usr/bin/tar",
+            ["-cf", "layer.tar", "server", "version.txt"],
+            seconds: 180
         )
+        let layer = try await digest(cli, path: "layer.tar")
+        // Keep the independent system size/hash oracles separate from the
+        // streamed native verifier under test.
+        let counted = try await AppsSmallLayoutFixture.tool(
+            cli,
+            "/usr/bin/wc",
+            ["-c", "layer.tar"],
+            seconds: 180
+        )
+        let count = try #require(counted.split(whereSeparator: \.isWhitespace).first)
+        let size = try #require(Int64(count))
+        try AppsFixtureFiles.withCacheRoot(cli) { destinationFiles in
+            try destinationFiles.writeFile(
+                to: root + "/blobs/sha256/" + layer.dropFirst(7),
+                limit: 1_073_741_824
+            ) { handle in
+                try AppsFixtureFiles.withRoot(cli) { sourceFiles in
+                    _ = try sourceFiles.chunks("layer.tar", limit: 1_073_741_824) {
+                        try handle.write(contentsOf: $0)
+                    }
+                }
+            }
+        }
         let config = try await putJSON(
             cli,
             root: root,
@@ -348,16 +393,21 @@ struct AppsOCIFixtureTests {
 
     private static func digest(_ cli: WendyE2ESession, path: String) async throws -> String {
         #if os(macOS)
-            let operation = "shasum -a 256 "
+            let executable = "/usr/bin/shasum"
+            let arguments = ["-a", "256", path]
         #else
-            let operation = "sha256sum "
+            let executable = "/usr/bin/sha256sum"
+            let arguments = [path]
         #endif
-        return try await cli.sh(operation + AppsDeploymentFixture.quote(path)) { result in
-            try result.requireSuccess()
-            let value = try #require(result.stdout.split(whereSeparator: \.isWhitespace).first)
-            try #require(value.count == 64)
-            return "sha256:" + value
-        }
+        let output = try await AppsSmallLayoutFixture.tool(
+            cli,
+            executable,
+            arguments,
+            seconds: 180
+        )
+        let value = try #require(output.split(whereSeparator: \.isWhitespace).first)
+        try #require(value.count == 64)
+        return "sha256:" + value
     }
 
     private static func clean(_ cli: WendyE2ESession, layout: Layout) async throws {

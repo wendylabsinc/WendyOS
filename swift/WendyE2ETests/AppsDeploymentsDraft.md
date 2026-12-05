@@ -186,7 +186,7 @@ validate interpretation and command failures, not authenticated API behavior.
 | `.github/ci-tests/apps-deployments/main.py` | Retained device HTTP workload and its Dockerfile |
 | `.github/ci-tests/apps-deployments-small/main.go` | Retained versioned device HTTP workload and its Dockerfile |
 | `AppsIsolationFixture.swift`, host Go-binary launcher | Remaining local shell cwd/environment orchestration can move to native argv; retain the complete acceptance subcase assertions and existing Go binaries. The benign CLI resume control is host-only; Agent runtime controls retain their own isolated prerequisites |
-| `AppsOCIFixtureTests.swift`, control archive/setup/hash/cleanup | Remaining host shell orchestration can use scoped files/native argv while keeping real Go/tar and the independent system-hash oracle; no saved account or target is required |
+| `AppsOCIFixtureTests.swift`, control setup/build/archive/size/hash/copy | Native scoped files and argv replace six host shell callsites. Real ARM64/AMD64 Go output, tar, `wc` and independent system SHA-256 remain; six OCI and six artifact controls passed on macOS, with one optional private-receipt skip. Cleanup and per-negative-case shell operations remain; no additional Python/Go retirement, Linux or live result |
 | `go/internal/agent/services/apps_operator_isolation_test.go` | Retained through `AppsIsolationFixture.swift`; internal timing has no equivalent public operator control |
 | `go/internal/cli/commands/apps_resume_isolation_test.go` | Retained through `AppsIsolationFixture.swift`; deterministic confirmation/signing barrier remains package-local |
 
