@@ -47,27 +47,6 @@ def endpoint():
                 payload=hashlib.sha256((PEER_DIR / "payload.bin").read_bytes()).hexdigest())
 
 
-def before(run, binaries, image, mode):
-    _, _, agent = net["managed"]["verify_identity"](Path(run), Path(binaries))
-    runtime = net["runtime"](agent)
-    require(net["inventory"]() == ({}, set()), "private containerd must be empty")
-    images = [r.split() for r in output(*net["CTR"], "images", "ls").splitlines()[1:]]
-    require(any(r[0] == image and r[2] == image.split("@")[1] for r in images), "pinned image not imported")
-    interfaces = json.loads(output("ip", "-j", "link"))
-    links = {x["ifname"] for x in interfaces}
-    require(any(x["ifname"] == "lo" and "UP" in x["flags"] for x in interfaces), "runtime loopback is down")
-    net["require_no_default"](("ip", "-j"))
-    if mode == "egress":
-        require(links == {"lo", "e2e-out"}, "unowned runtime interfaces")
-        runtime["endpoint"] = endpoint()
-        with Path("egress-endpoint.json").open("x") as receipt:
-            json.dump(runtime["endpoint"], receipt)
-    else:
-        require(mode == "avahi" and links == {"lo"}, "Avahi requires fresh loopback-only runtime")
-    require(not output("ss", "-H", "-lnt", "sport = :8080"), "pre-existing runtime listener")
-    print(json.dumps(runtime))
-
-
 def avahi_state(app):
     key = hashlib.sha256((app + "_web").encode()).hexdigest()[:40]
     return Path("/run/wendy/avahi") / key
@@ -117,9 +96,7 @@ def verify_journal(records, challenges, source, expected):
 
 if __name__ == "__main__":
     action, *args = sys.argv[1:]
-    if action == "before":
-        before(*args)
-    elif action == "receipt":
+    if action == "receipt":
         receipt(*args)
     elif action == "removed":
         app, = args

@@ -20,11 +20,6 @@ actor BridgeAppFixture {
         let ip, fileSHA256: String
     }
 
-    private struct Runtime: Decodable {
-        struct Endpoint: Decodable { let payload: String }
-        let endpoint: Endpoint?
-    }
-
     private func observe(_ cli: WendyE2ESession, _ args: [String]) async throws -> Data {
         let command = ([Self.observer.path] + args).map(LocalCLIAssertions.quote).joined(separator: " ")
         return try await cli.sh("python3 -BI " + command) { result in
@@ -48,8 +43,9 @@ actor BridgeAppFixture {
         } else {
             image = HTTPAppFixture.prebuiltImage
         }
-        let before = try await observe(cli, ["before", run, bin, image, mode.rawValue])
-        endpointDigest = try JSONDecoder().decode(Runtime.self, from: before).endpoint?.payload
+        endpointDigest = try await BridgeAppRuntime.verifyBefore(
+            cli, run: run, binaries: bin, image: image, mode: mode
+        )
         try #require(try await NetworkAppFixture.inventory(cli).isEmpty)
         try await cli.sh("mkdir \(app)")
         ownsApp = true
