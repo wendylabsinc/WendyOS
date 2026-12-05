@@ -2739,7 +2739,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		// memory claims a sandbox exists for this name.
 		c.destroyNetworkSandbox(ctx, appName)
 		c.purgePersistedNetworkSandbox(ctx, container, containerLabels, storedSpec)
-		if containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkNamespacePath(storedSpec) {
+		// Only a sandbox path is stale here. A group secondary's join of its
+		// primary's network namespace has to reach NewTask (WDY-4445).
+		if containerLabels[labelKeyNetworkSandboxIP] != "" || runtimeSpecHasNetworkSandboxPath(storedSpec) {
 			if err := c.persistNetworkNamespace(ctx, container, "", "", ""); err != nil {
 				return nil, fmt.Errorf("clearing ineligible reusable network namespace for %q: %w", appName, err)
 			}
