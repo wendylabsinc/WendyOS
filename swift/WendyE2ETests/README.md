@@ -818,8 +818,9 @@ with repeated filters:
 --filter "lists the same populated volume and owning app as the LAN device"
 ```
 
-Before deployment the fixture verifies the process sandbox, the pinned target
-and the target's live Bonjour service port. This profile supports direct Agent
+Before deployment the fixture's native TCP probe verifies that the process
+sandbox returns `EPERM` for the broker ports, alongside the pinned target and
+the target's live Bonjour service port. This profile supports direct Agent
 ports 50051 and 50052 and their TLS successors (through 50053), and a Cloud
 endpoint on port 443. It requires a principal-bearing Bonjour advertisement.
 Only the populated observer command runs under the port restriction. Its exit

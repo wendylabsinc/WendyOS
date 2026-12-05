@@ -35,6 +35,17 @@
             )
             try await WendyE2ESession.with(.current) { cli in
                 try await app.checkTCP(cli, .unused)
+                #if os(macOS)
+                    let deniedProfile =
+                        "(version 1)(allow default)(deny network-outbound (remote tcp \"127.0.0.1:\(app.port)\"))"
+                    try await HTTPAppFixture.checkTCP(
+                        cli,
+                        .denied,
+                        host: "127.0.0.1",
+                        port: app.port,
+                        sandboxProfile: deniedProfile
+                    )
+                #endif
                 do {
                     try await app.checkTCP(cli, .ready)
                     Issue.record("Readiness accepted a bound port without a listener")

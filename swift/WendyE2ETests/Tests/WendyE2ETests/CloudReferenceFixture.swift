@@ -16,10 +16,12 @@ enum CloudReferenceFixture {
         || (WendyE2EMachine.cli.isLocal && WendyE2EMachine.cli.os == .macOS
             && WendyE2EMachineOS.current == .macOS)
     static let brokerPorts = [50051, 50052, 50053]
-    static let brokerLauncher: String = {
+    static let brokerProfile: String = {
         let destinations = brokerPorts.map { #"(remote tcp "*:\#($0)")"# }.joined(separator: " ")
-        let profile = "(version 1)(allow default)(deny network-outbound \(destinations))"
-        return "/usr/bin/sandbox-exec -p " + LocalCLIAssertions.quote(profile)
+        return "(version 1)(allow default)(deny network-outbound \(destinations))"
+    }()
+    static let brokerLauncher: String = {
+        "/usr/bin/sandbox-exec -p " + LocalCLIAssertions.quote(brokerProfile)
     }()
 
     struct Target: Sendable {
@@ -80,16 +82,23 @@ enum CloudReferenceFixture {
             rows.first { $0["id"] as? String == target.asset }?["address"] as? String
         )
         try #require(hint.isEmpty || hint == address, "Unsupported Cloud roster LAN address")
-        let probe = """
-            import errno, socket, sys
-            for port in map(int, sys.argv[1:]):
-                with socket.socket() as sock:
-                    assert sock.connect_ex(('127.0.0.1', port)) == errno.EPERM, f'Sandbox failed to deny TCP {port}'
-            """
-        try await observer.sh(
-            brokerLauncher + " python3 -I -c " + LocalCLIAssertions.quote(probe) + " "
-                + brokerPorts.map(String.init).joined(separator: " ")
-        )
+        let probe = try HTTPAppFixture.tcpProbePath(observer)
+        for port in brokerPorts {
+            let result = try await observer.run(
+                executable: "/usr/bin/sandbox-exec",
+                arguments: [
+                    "-p", brokerProfile, probe, "http-app-tcp-probe", "denied",
+                    "127.0.0.1", String(port),
+                ],
+                timeoutSeconds: 30,
+                requireUTF8: true
+            )
+            guard result.status.isSuccess else {
+                throw AppTerminalError(
+                    "Broker-only TCP denial probe \(result.status): \(result.stderr)"
+                )
+            }
+        }
         // Read the DNS-SD advertisements without connecting to other devices.
         // The resolver tries both the advertised agent port and its successor.
         try await python(
