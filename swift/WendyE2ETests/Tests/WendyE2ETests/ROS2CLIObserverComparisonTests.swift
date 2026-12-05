@@ -14,6 +14,7 @@ import WendyE2ETesting
         )
         try await scenario.run(authenticated: false) { cli, _ in
             try await fixture.deploy(cli)
+            try await fixture.requireNodes(cli)
             try await fixture.observeGraph(cli, departed: false)
             let inspection = ROS2ServiceInspection(cli: cli, app: app, deviceBus: true)
             #if os(Linux)
