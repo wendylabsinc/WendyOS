@@ -136,6 +136,15 @@ struct AuthModesLocalRoleTests {
                         }
                         let error: Details
                     }
+                    let signedOutInventory = try await owner.success(["device", "keys", "list"])
+                    func requireSignedOutState() async throws {
+                        let listed = try await owner.success(["device", "keys", "list"])
+                        let inventoryEqual = listed.stdoutBytes == signedOutInventory.stdoutBytes
+                        let diskEqual = try Data(contentsOf: state) == onlyOwner
+                        try #require(inventoryEqual && diskEqual)
+                        try await owner.access(shape: "closed", role: "owner")
+                    }
+                    try await requireSignedOutState()
                     let initialStrangerRefusal = try await stranger.refused(
                         ["device", "access"],
                         diagnostic: "does not trust this computer's key"
@@ -167,6 +176,7 @@ struct AuthModesLocalRoleTests {
                         jsonHidesTrustedOwner,
                         "Refusal must not disclose the trusted owner"
                     )
+                    try await requireSignedOutState()
                     let humanRefusal = try await stranger.run(["device", "access"], json: false)
                     let humanExit = try #require(humanRefusal.result.status.exitCode)
                     let humanDiagnostic = humanRefusal.stdout + humanRefusal.stderr
@@ -179,11 +189,10 @@ struct AuthModesLocalRoleTests {
                     try #require(humanNamesComputer)
                     try #require(humanHasOwnerGuidance)
                     try #require(humanHidesTrustedOwner)
+                    try await requireSignedOutState()
                     print(
                         "A05 signed-out refusal: human fingerprint/guidance, JSON device_auth_required/retryable=false, no trusted-owner disclosure verified"
                     )
-                    let onlyOwnerUnchanged = try Data(contentsOf: state) == onlyOwner
-                    try #require(onlyOwnerUnchanged)
 
                     let labelBytes = Array(
                         (ProcessInfo.processInfo.hostName + "/" + NSUserName()).utf8.prefix(128)

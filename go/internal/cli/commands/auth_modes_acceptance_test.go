@@ -154,40 +154,39 @@ func authUnchanged(t *testing.T, d *closedtest.Device, b []byte) {
 	}
 }
 
+// The native Swift role journey covers the signed-out input; this fixture
+// retains the stored-certificate input.
 func TestAuthModesA05Untrusted(t *testing.T) {
 	d, owner := authClosed(t)
 	s := authComputerFor(t)
 	b := authSnapshot(t, d)
-	for _, cloudCert := range []bool{false, true} {
-		if cloudCert {
-			a := oidcEnrollmentAuth(t)
-			raw, err := json.Marshal(&config.Config{Auth: []config.AuthConfig{*a}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = os.WriteFile(filepath.Join(s.dir, "config.json"), raw, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		out, err := s.run(t, d.Addr, "device", "access")
-		if err == nil || !strings.Contains(out, s.fingerprint) || !strings.Contains(out, "owner") || strings.Contains(out, owner.fingerprint) {
-			t.Fatalf("untrusted diagnostic: %v %q", err, out)
-		}
-
-		structured, err := s.run(t, d.Addr, "device", "access", "--json")
-		var envelope struct {
-			Error struct {
-				Code      string `json:"code"`
-				Retryable bool   `json:"retryable"`
-				Message   string `json:"message"`
-			} `json:"error"`
-		}
-		if err == nil || json.Unmarshal([]byte(structured), &envelope) != nil || envelope.Error.Code != "device_auth_required" || envelope.Error.Retryable || !strings.Contains(envelope.Error.Message, "does not trust this computer's key") {
-			t.Fatalf("structured key refusal must not be retryable transport: %v %s", err, structured)
-		}
-		authUnchanged(t, d, b)
+	a := oidcEnrollmentAuth(t)
+	raw, err := json.Marshal(&config.Config{Auth: []config.AuthConfig{*a}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err = os.WriteFile(filepath.Join(s.dir, "config.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.run(t, d.Addr, "device", "access")
+	if err == nil || !strings.Contains(out, s.fingerprint) || !strings.Contains(out, "owner") || strings.Contains(out, owner.fingerprint) {
+		t.Fatalf("untrusted diagnostic: %v %q", err, out)
+	}
+
+	structured, err := s.run(t, d.Addr, "device", "access", "--json")
+	var envelope struct {
+		Error struct {
+			Code      string `json:"code"`
+			Retryable bool   `json:"retryable"`
+			Message   string `json:"message"`
+		} `json:"error"`
+	}
+	if err == nil || json.Unmarshal([]byte(structured), &envelope) != nil || envelope.Error.Code != "device_auth_required" || envelope.Error.Retryable || !strings.Contains(envelope.Error.Message, "does not trust this computer's key") {
+		t.Fatalf("structured key refusal must not be retryable transport: %v %s", err, structured)
+	}
+	authUnchanged(t, d, b)
 }
+
 func TestAuthModesA23Reopen(t *testing.T) {
 	d, o := authClosed(t)
 	other := authComputerFor(t)

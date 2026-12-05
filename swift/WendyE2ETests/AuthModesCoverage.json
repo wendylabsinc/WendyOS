@@ -132,7 +132,7 @@
       ],
       "implementedIsolatedAgentAssertions": [
         "normal CLI refuses an untrusted local key again after keyless is switched off",
-        "native production Agent with a fresh signed-out caller: human refusal identifies its own fingerprint and owner guidance without exposing the trusted owner; JSON returns device_auth_required/retryable=false, normal nonzero exit and empty stdout; full Closed state preserved. The cached Cloud-certificate Go fixture remains distinct and is not genuine Enrolled proof"
+        "native production Agent with a fresh signed-out caller: human refusal identifies its own fingerprint and owner guidance without exposing the trusted owner; JSON returns device_auth_required/retryable=false, normal nonzero exit and empty JSON stdout; complete public inventory bytes, stored bytes and Closed owner/keyless state are checked before, between and after both refusals. The duplicate no-Cloud Go iteration is retired; the cached Cloud-certificate Go fixture/selector remains distinct and is not genuine Enrolled proof"
       ]
     },
     {
