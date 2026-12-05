@@ -414,7 +414,7 @@ Media `c39394ce5592c6fcfd46edd352ad9125c499bb8f` uses the tested Ubuntu source `
 
 The graph cohort finished **six passed / one ordinary WDY-4445 failure / zero skipped**. Host-network passed in **36.895 s**; shared-IPC failed in **25.528 s** because network namespace identities were unshared. Camera passed in **107.908 s** with 23 initial and 17 reopened frames. Bag completed in **52.548 s** with strict **WDY-4456** and two passing controls; 58 image planes/timestamps matched SQLite. Mac passed **12 tests**, with **54 service and nine inventory replays**. These substituted replays are separate from the Ubuntu cases.
 
-The slice retires **33 net Python lines**, with no whole-file retirement; `E2EROS2Fixture.py` remains **277 lines**, retaining preparation, observer and cleanup. The guest was restored and released at 05:59:56 UTC. CI on this published head is running. No coverage requested; WDY-4445 and WDY-4456 retain their separate scopes.
+The slice retires **33 net Python lines**, with no whole-file retirement; `E2EROS2Fixture.py` remains **277 lines**, retaining preparation, observer and cleanup. The guest was restored and released at 05:59:56 UTC. Exact-head hosted CI finished **six scheduled successes / five conditional skips**; the opt-in graph case retains its ordinary WDY-4445 failure, distinct from scheduled checks. No coverage requested; WDY-4445 and WDY-4456 retain their separate scopes.
 
 ## Published native V4L2 capture — December 4
 
