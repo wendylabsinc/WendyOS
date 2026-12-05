@@ -315,11 +315,14 @@ struct `native Go coverage` {
 
 @Suite
 struct `coverage fixture child environments` {
-    enum Fixture {
+    enum Fixture: CaseIterable {
         case context, firstApp, optimizer, local, firstAppPython, optimizerPython
+        #if os(macOS) || os(Linux)
+            case nativeContext
+        #endif
     }
 
-    @Test(arguments: [Fixture.context, .firstApp, .optimizer, .local])
+    @Test(arguments: Fixture.allCases.filter { $0 != .firstAppPython && $0 != .optimizerPython })
     func `actual four product fixture sanitizers retain coverage only when enabled`(
         fixture: Fixture
     ) async throws {
@@ -372,11 +375,20 @@ struct `coverage fixture child environments` {
             case .context:
                 // The context fixture checks exit and stderr internally. Its body returns
                 // the observed stdout via the sandbox for Swift to check alongside the others.
-                try await ContextCLIAssertions.run(
+                try await LegacyContextCLIAssertions.run(
                     cli,
                     body: "pathlib.Path('child-stdout').write_bytes(f.run('left').stdout.encode())"
                 )
                 stdout = try await LocalCLIAssertions.read(cli, path: "child-stdout")
+            #if os(macOS) || os(Linux)
+                case .nativeContext:
+                    let prepared = try await cli.run(executable: "/usr/bin/true", timeoutSeconds: 2)
+                    try prepared.requireSuccess()
+                    let context = try ContextCLIAssertions.Fixture(cli)
+                    defer { context.close() }
+                    stdout = try await checkedStdout(context.run("left"))
+                    try await context.finish()
+            #endif
             case .firstApp: stdout = try await checkedStdout(FirstAppFixture.run(cli, ["left"]))
             case .optimizer:
                 stdout = try await checkedStdout(OptimizeFixture.run(cli, ["left"], exit: 0))

@@ -73,20 +73,7 @@ actor StagefileBuildFixture {
             let context = project.appendingPathComponent(role)
             try FileManager.default.createDirectory(at: context, withIntermediateDirectories: false)
             for name in ["build.stagefile.yaml", "build.stagefile.lock.yaml", "main.py"] {
-                let source = input.appendingPathComponent(name)
-                let destination = context.appendingPathComponent(name)
-                try FileManager.default.copyItem(at: source, to: destination)
-                // The non-root app must receive the checked-out file permissions even under the guest’s private umask.
-                let mode = try FileManager.default.attributesOfItem(atPath: source.path)[
-                    .posixPermissions
-                ]
-                guard let mode else {
-                    throw AppTerminalError("Missing permission bits for " + name)
-                }
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: mode],
-                    ofItemAtPath: destination.path
-                )
+                try copyInput(name, from: input, to: context)
             }
         }
         let extra = project.appendingPathComponent("extra/main.py")
@@ -104,6 +91,24 @@ actor StagefileBuildFixture {
             options: [.sortedKeys, .withoutEscapingSlashes]
         )
         .write(to: project.appendingPathComponent("wendy.json"), options: .withoutOverwriting)
+    }
+
+    static func copyInput(_ name: String, from directory: URL, to project: URL) throws {
+        let source = directory.appendingPathComponent(name)
+        let destination = project.appendingPathComponent(name)
+        let info = try FileManager.default.attributesOfItem(atPath: source.path)
+        guard info[.type] as? FileAttributeType == .typeRegular, let mode = info[.posixPermissions]
+        else {
+            throw AppTerminalError(
+                "Expected a regular Stagefile input with permission bits: " + name
+            )
+        }
+        try FileManager.default.copyItem(at: source, to: destination)
+        // Preserve the checkout mode for the non-root workload even under the guest’s private umask.
+        try FileManager.default.setAttributes(
+            [.posixPermissions: mode],
+            ofItemAtPath: destination.path
+        )
     }
 
     func buildAndInspect(_ cli: WendyE2ESession) async throws {
@@ -181,7 +186,9 @@ actor StagefileBuildFixture {
     func cleanUp(_ cli: WendyE2ESession) async throws {
         guard let before = initialTags else { return }
         var errors: [String] = []
-        do { try await SourceBuildResources.check(cli, app: app, scope: .stagefile, cleanup: true) } catch {
+        do {
+            try await SourceBuildResources.check(cli, app: app, scope: .stagefile, cleanup: true)
+        } catch {
             errors.append(String(describing: error))
         }
         do {
