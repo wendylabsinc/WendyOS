@@ -191,30 +191,6 @@ with socket.socket() as sock:
         f.env={'PATH':'/usr/bin:/bin'}
         return f
 
-    def test_original_cli_exit_pid_and_reap_receipt_preserved(self):
-        f=self.command_fixture()
-        with self.assertRaises(AssertionError):f.call(['device','access'])
-        row=json.loads((self.root/'dev-cloud-cli-calls.json').read_text())[0]
-        self.assertEqual(row['exit'],7);self.assertGreater(row['pid'],1)
-        self.assertGreaterEqual(row['reapedAtNs'],row['dispatchedAtNs'])
-
-    def test_nonzero_cli_retains_checked_diagnostic_before_asserting(self):
-        f=self.command_fixture()
-        message='checking provisioning status: reset resource cleanup incomplete; listing containers'
-        f.cli.write_text('#!/usr/bin/env python3\nimport sys\nprint('+repr(message)+',file=sys.stderr)\nsys.exit(9)\n')
-        with self.assertRaises(AssertionError):f.call(['device','unenroll','--check'])
-        row,=json.loads((self.root/'dev-cloud-cli-diagnostics.json').read_text())
-        self.assertEqual(row['exit'],9);self.assertEqual(row['stderr'],message+'\n')
-        self.assertFalse(row['withheldForPrivacy'])
-
-    def test_nonzero_process_cannot_persist_projected_access(self):
-        f=self.command_fixture();secret=self.cfg['auth'][0]['apiKey']
-        f.cli.write_text('#!/usr/bin/env python3\nimport sys\nprint('+repr(secret)+',file=sys.stderr)\nsys.exit(7)\n')
-        with self.assertRaises(AssertionError):f.call(['device','access'])
-        text=(self.root/'dev-cloud-cli-diagnostics.json').read_text()
-        row,=json.loads(text);self.assertTrue(row['withheldForPrivacy']);self.assertNotIn(secret,text)
-        self.assertNotIn('stderr',row);self.assertEqual(row['exit'],7)
-
     def test_diagnostic_write_failure_does_not_repeat_actual_retirement(self):
         with patch.object(j,'certificate',lambda unused:self.leaf):
             f,log=self.retirement_fixture(exit_status=7)

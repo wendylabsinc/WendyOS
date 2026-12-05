@@ -13,8 +13,10 @@
         struct Call: Codable {
             let arguments: [String]
             let direct: Bool
+            let dispatchedAtNs: Int64
             var pid: String?
             var exit: Int?
+            var reapedAtNs: Int64?
         }
 
         struct Journal: Codable {
@@ -45,7 +47,13 @@
                     retirementDispatched = true
                 }
                 let index = calls.count
-                calls.append(Call(arguments: arguments, direct: direct))
+                calls.append(
+                    Call(
+                        arguments: arguments,
+                        direct: direct,
+                        dispatchedAtNs: Int64(Date().timeIntervalSince1970 * 1_000_000_000)
+                    )
+                )
                 return index
             }
         }
@@ -145,6 +153,10 @@
             )
             journal.calls[index].pid = result.processID
             journal.calls[index].exit = result.status.exitCode
+            journal.calls[index].reapedAtNs = Int64(
+                Date().timeIntervalSince1970 * 1_000_000_000
+            )
+            try save()
             if arguments.starts(with: ["device", "enroll"]) {
                 let pattern =
                     "cloud://" + NSRegularExpression.escapedPattern(for: Self.endpoint)

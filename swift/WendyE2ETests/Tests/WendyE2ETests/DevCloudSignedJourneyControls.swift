@@ -106,5 +106,33 @@
             journal.restartedOpen = true
             #expect(journal.mayRemoveState)
         }
+
+        @Test func journalRetainsReturnedCommandPIDAndExit() throws {
+            var journal = DevCloudSignedJourney.Journal(
+                name: "owned",
+                privateState: "/stage/state",
+                privateProjection: "/stage/cli/config.json"
+            )
+            let index = try journal.reserve(["device", "unenroll", "--check"], direct: true)
+            journal.calls[index].pid = "812"
+            journal.calls[index].exit = 7
+            journal.calls[index].reapedAtNs = journal.calls[index].dispatchedAtNs + 1
+
+            let encoded = try JSONEncoder().encode(journal)
+            let recovered = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: encoded
+            )
+            #expect(recovered.calls.count == 1)
+            #expect(recovered.calls[index].arguments == ["device", "unenroll", "--check"])
+            #expect(recovered.calls[index].pid == "812")
+            #expect(try #require(Int(recovered.calls[index].pid ?? "")) > 1)
+            #expect(recovered.calls[index].exit == 7)
+            #expect(recovered.calls[index].dispatchedAtNs > 0)
+            #expect(
+                try #require(recovered.calls[index].reapedAtNs)
+                    >= recovered.calls[index].dispatchedAtNs
+            )
+        }
     }
 #endif
