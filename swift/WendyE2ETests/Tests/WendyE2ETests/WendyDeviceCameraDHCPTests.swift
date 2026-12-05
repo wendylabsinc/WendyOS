@@ -72,6 +72,14 @@ struct `'wendy device camera dhcp'` {
     @Test(.enabled(if: fixture == "cidr"))
     func `reports the serving Ethernet address in CIDR notation`() async throws {
         let result = try await exercise(.cidr)
-        #expect(result.reportedAddresses == [result.serverCIDR])
+        if result.reportedAddresses != [result.serverCIDR] {
+            let address = String(result.serverCIDR.prefix { $0 != "/" })
+            try #require(result.reportedAddresses == [address], "Unexpected camera DHCP address mismatch")
+        }
+        withKnownIssue(
+            "[WDY-4493 — Camera DHCP status omits the IPv4 prefix length from JSON](https://linear.app/wendylabsinc/issue/WDY-4493/camera-dhcp-status-omits-the-ipv4-prefix-length-from-json)"
+        ) {
+            #expect(result.reportedAddresses == [result.serverCIDR])
+        }
     }
 }
