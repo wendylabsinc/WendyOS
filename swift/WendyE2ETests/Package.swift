@@ -41,6 +41,13 @@ let package = Package(
             swiftSettings: swiftSettings
         ),
         .target(name: "CWendyProcess"),
+        .target(
+            name: "WendyE2EWorkspace",
+            dependencies: [
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
+            ],
+            swiftSettings: swiftSettings
+        ),
         .executableTarget(
             name: "WendyE2EProcess",
             dependencies: [
@@ -53,6 +60,7 @@ let package = Package(
         .executableTarget(
             name: "SwiftE2ETestingCLI",
             dependencies: [
+                "WendyE2EWorkspace",
                 "WendyE2ETesting",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Subprocess", package: "swift-subprocess"),
@@ -82,6 +90,7 @@ let package = Package(
         .testTarget(
             name: "WendyE2ETests",
             dependencies: [
+                "WendyE2EWorkspace",
                 "WendyE2ETesting",
                 .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
                 .target(name: "CLocalChatPlatform", condition: .when(platforms: [.linux, .macOS])),

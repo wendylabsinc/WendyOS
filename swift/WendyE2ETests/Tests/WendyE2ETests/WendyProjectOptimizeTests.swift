@@ -423,16 +423,12 @@ enum OptimizeFixture {
                 return
             }
         #endif
-        try await python(
-            cli,
-            """
-            import pathlib, stat
-            for name, mode in [('Dockerfile', 0o640), ('.dockerignore', 0o644)]:
-                actual = pathlib.Path(name).lstat().st_mode
-                assert stat.S_ISREG(actual), name + ' must remain a regular file'
-                assert stat.S_IMODE(actual) == mode, name + ' mode changed'
-            """
-        )
+        let entries = try await tree(cli)
+        for (name, mode) in [("Dockerfile", 0o640), (".dockerignore", 0o644)] {
+            let entry = try #require(entries[name] as? [Any])
+            #expect(entry.first as? Int == mode)
+            #expect((entry.last as? [String])?.first == "file")
+        }
     }
 
     static func run(

@@ -2,6 +2,8 @@ import Foundation
 import WendyE2ETesting
 
 #if os(macOS) || os(Linux)
+    import Crypto
+
     #if os(Linux)
         #if canImport(CDispatch)
             import CDispatch
@@ -35,6 +37,61 @@ import WendyE2ETesting
             else { throw AppTerminalError("Invalid owned simulator name") }
             self.name = name
             root = parent.appendingPathComponent(name)
+        }
+
+        var cache: URL {
+            root.appendingPathComponent("cache/wendy/os-images/vm-sha256-" + Self.imageHash + ".image")
+        }
+
+        // The raw release occupies only the prefix of the grown 16 GiB disk.
+        // A short read must fail, while bytes after the release must not enter this digest.
+        static func prefixHash(_ url: URL, bytes: UInt64) throws -> String {
+            let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { throw AppTerminalError("Cannot open simulator image") }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(fd, &info) == 0, AppsFixtureFiles.isRegular(info.st_mode) else {
+                throw AppTerminalError("Simulator image must be a regular file")
+            }
+            var remaining = bytes
+            var hasher = SHA256()
+            while remaining > 0 {
+                let count = Int(min(remaining, 4 << 20))
+                guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else {
+                    throw AppTerminalError("Simulator image ended before its release boundary")
+                }
+                hasher.update(data: chunk)
+                remaining -= UInt64(chunk.count)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }
+
+        func requireCachedRelease(_ cli: WendyE2ESession) throws {
+            let digest = try AppsFixtureFiles.withDirectory(cli, path: root.path) {
+                try $0.sha256("cache/wendy/os-images/" + cache.lastPathComponent, limit: 605_715_600)
+            }
+            guard digest.size == 605_715_600, digest.hex == Self.imageHash else {
+                throw AppTerminalError("Cached simulator image differs from the pinned release")
+            }
+        }
+
+        func stageRelease(_ cli: WendyE2ESession, image: URL) throws {
+            guard let work = cli.workingDirectory, mkdir(root.path, 0o700) == 0 else {
+                throw AppTerminalError("Cannot create fresh owned simulator root")
+            }
+            let files = FileManager.default
+            try Data(work.utf8).write(to: root.appendingPathComponent("scenario-owner"), options: .withoutOverwriting)
+            try requireOwner(work: work)
+            for directory in [machine.deletingLastPathComponent(), cache.deletingLastPathComponent()] {
+                try files.createDirectory(at: directory, withIntermediateDirectories: true,
+                                          attributes: [.posixPermissions: 0o700])
+            }
+            let note = machine.deletingLastPathComponent().appendingPathComponent("notes.txt")
+            try Data(name.utf8).write(to: note, options: .withoutOverwriting)
+            try files.copyItem(at: image.resolvingSymlinksInPath(), to: cache)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
+            try requireCachedRelease(cli)
         }
 
         func requireOwner(work: String) throws {
@@ -229,19 +286,7 @@ import WendyE2ETesting
             else {
                 throw AppTerminalError("Removal affected the wrong simulator store entry")
             }
-            let cache = root.appendingPathComponent(
-                "cache/wendy/os-images/vm-sha256-" + Self.imageHash + ".image"
-            )
-            let hash = try await cli.run(
-                executable: "/usr/bin/sha256sum",
-                arguments: [cache.path],
-                timeoutSeconds: 120,
-                requireUTF8: true
-            )
-            try hash.requireSuccess()
-            guard
-                hash.stdout.split(whereSeparator: \.isWhitespace).first == Substring(Self.imageHash)
-            else { throw AppTerminalError("Removal changed the cached release image") }
+            try requireCachedRelease(cli)
         }
     }
 #endif
