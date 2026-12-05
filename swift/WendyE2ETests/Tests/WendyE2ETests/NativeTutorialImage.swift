@@ -1,5 +1,6 @@
 import Foundation
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 #if canImport(Crypto)
     import Crypto

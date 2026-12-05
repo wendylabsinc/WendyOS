@@ -1,5 +1,6 @@
 import Foundation
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 #if os(macOS) || os(Linux)
     #if os(Linux)

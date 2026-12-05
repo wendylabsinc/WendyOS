@@ -1,3 +1,5 @@
+import WendyE2EWorkspace
+
 #if os(macOS) || os(Linux)
     import CoreFoundation
     import Foundation

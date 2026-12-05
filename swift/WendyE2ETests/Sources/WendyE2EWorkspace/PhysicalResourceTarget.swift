@@ -7,8 +7,11 @@
     #endif
 
     /// Resolve on the CLI machine and reject the entire selection if *any* answer is local.
-    enum PhysicalResourceTarget {
-        static func addresses(_ selector: String) throws -> [String] {
+    package enum PhysicalResourceTarget {
+        package struct Invalid: Error, CustomStringConvertible {
+            package let description = "Expected a resolved non-loopback physical resource target"
+        }
+        package static func addresses(_ selector: String) throws -> [String] {
             let host: Substring
             var port: Substring?
             if selector.first == "[" {
@@ -86,6 +89,13 @@
             guard bytes.count == 16, bytes != Array(repeating: 0, count: 15) + [1] else {
                 throw invalid
             }
+            // Python ipaddress serializes IPv4-compatible (unmapped) IPv6 as hex.
+            if bytes.prefix(12).allSatisfy({ $0 == 0 }) {
+                let high = UInt16(bytes[12]) << 8 | UInt16(bytes[13])
+                let low = UInt16(bytes[14]) << 8 | UInt16(bytes[15])
+                return "::" + (high == 0 ? "" : String(high, radix: 16) + ":")
+                    + String(low, radix: 16)
+            }
             var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
             guard inet_ntop(AF_INET6, bytes, &buffer, socklen_t(buffer.count)) != nil else {
                 throw invalid
@@ -96,8 +106,8 @@
             )
         }
 
-        private static var invalid: AppTerminalError {
-            AppTerminalError("Expected a resolved non-loopback physical resource target")
+        private static var invalid: Invalid {
+            Invalid()
         }
     }
 #endif
