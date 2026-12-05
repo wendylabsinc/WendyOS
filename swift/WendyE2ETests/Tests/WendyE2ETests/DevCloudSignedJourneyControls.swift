@@ -88,5 +88,23 @@
             }
             #expect(journal.calls.count == 2)
         }
+
+        @Test func stateRemovalWaitsForVerifiedOpenRestartAfterEnrollment() throws {
+            var journal = DevCloudSignedJourney.Journal(
+                name: "owned",
+                privateState: "/stage/state",
+                privateProjection: "/stage/cli/config.json"
+            )
+            #expect(journal.mayRemoveState)
+
+            _ = try journal.reserve(["device", "enroll", "--name", "owned"], direct: true)
+            #expect(!journal.mayRemoveState)
+
+            journal.retired = true
+            #expect(!journal.mayRemoveState)
+
+            journal.restartedOpen = true
+            #expect(journal.mayRemoveState)
+        }
     }
 #endif

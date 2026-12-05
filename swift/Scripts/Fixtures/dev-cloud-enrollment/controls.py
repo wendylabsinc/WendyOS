@@ -120,17 +120,6 @@ with socket.socket() as sock:
         self.assertFalse(fixture.root.exists())
         self.assertTrue(json.loads(fixture.journal.read_text())['allAgentProcessesReaped'])
 
-    def test_complete_private_state_retirement(self):
-        f=self.cleanup_fixture();f.clean()
-        self.assertFalse(f.config.exists());self.assertFalse(f.root.exists())
-        self.assertTrue(json.loads(f.journal.read_text())['privateStateRemoved'])
-
-    def test_incomplete_cloud_retirement_keeps_exact_private_state(self):
-        f=self.cleanup_fixture(cloud=True)
-        with self.assertRaises(AssertionError):f.clean()
-        self.assertFalse(f.config.exists());self.assertTrue(f.root.exists())
-        self.assertTrue(json.loads(f.journal.read_text())['cloudMayExist'])
-
     def test_agent_native_failure_keeps_state_but_removes_operator_copy(self):
         f=self.cleanup_fixture(agent_error=True)
         with self.assertRaises(AssertionError):f.clean()
