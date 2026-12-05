@@ -4,6 +4,46 @@
     import WendyE2ETesting
 
     @Suite struct HTTPAppVersionControlTests {
+        @Test(
+            .enabled(
+                if: WendyE2EMachine.cli.isLocal && WendyE2EMachine.cli.os == .current
+                    && WendyE2EEnvironment.cliBinDirectory != nil
+                    && WendyE2EEnvironment.isolation == .perTest
+            )
+        )
+        func editsTheInitializedManifestOnlyAfterItHasAnEnvironment() async throws {
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let app = try HTTPAppFixture(device: "fixture.local", mode: .sourceBuild)
+                try await cli.sh(
+                    "mkdir \(app.app) && cd \(app.app) && wendy init --app-id \(app.app) --target wendyos --language python --no-extra-entitlements --assistant skip --git-init no"
+                )
+                let path = app.app + "/wendy.json"
+                let initial = try AppsFixtureFiles.withRoot(cli) { try $0.read(path) }
+                var config = try #require(
+                    JSONSerialization.jsonObject(with: initial) as? [String: Any]
+                )
+                try #require(config["appId"] as? String == app.app && config["env"] == nil)
+                await #expect(throws: AppTerminalError.self) {
+                    try await app.setVersion(cli, "2.0.0")
+                }
+                #expect(try AppsFixtureFiles.withRoot(cli) { try $0.read(path) } == initial)
+                config["env"] = ["E2E_HTTP_PORT": String(app.port)]
+                try AppsFixtureFiles.withRoot(cli) {
+                    try $0.overwrite(JSONSerialization.data(withJSONObject: config), to: path)
+                }
+                try await app.setVersion(cli, "2.0.0")
+                config["version"] = "2.0.0"
+                config["env"] = ["E2E_HTTP_PORT": String(app.port), "E2E_HTTP_VERSION": "2.0.0"]
+                let actual = try AppsFixtureFiles.withRoot(cli) { try $0.read(path) }
+                #expect(
+                    try JSONSerialization.data(
+                        withJSONObject: JSONSerialization.jsonObject(with: actual),
+                        options: [.sortedKeys]
+                    ) == JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
+                )
+            }
+        }
+
         @Test func changesOnlyTheTwoVersionValuesInTheOwnedProject() async throws {
             let fm = FileManager.default
             let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -28,6 +68,25 @@
             try old.write(to: peer)
             try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: manifest.path)
             let cli = try await WendyE2ESession.begin(for: .current, workingDirectory: root.path)
+            for machine in [
+                WendyE2EMachine(id: "other", name: "Other host", address: "fixture.invalid"),
+                WendyE2EMachine(id: "windows", name: "Windows CLI", os: .windows, isLocal: true),
+            ] {
+                let unsupported = try await WendyE2ESession.begin(
+                    for: machine,
+                    workingDirectory: root.path
+                )
+                await #expect(throws: AppsFixtureFiles.Failure.self) {
+                    try await app.setVersion(unsupported, "wrong host")
+                }
+                for expectation in [HTTPAppFixture.TCPExpectation.ready, .unused] {
+                    await #expect(throws: AppsFixtureFiles.Failure.self) {
+                        try await app.checkTCP(unsupported, expectation)
+                    }
+                }
+                #expect(try Data(contentsOf: manifest) == old)
+                try await unsupported.end()
+            }
             try await app.setVersion(cli, "2.0.0")
             let expected = Data(
                 #"{"env":{"E2E_HTTP_PORT":"13000","E2E_HTTP_VERSION":"2.0.0","other":false},"version":"2.0.0","list":[null,4,true,"é"]}"#
