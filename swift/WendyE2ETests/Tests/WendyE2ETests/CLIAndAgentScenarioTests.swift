@@ -4,6 +4,61 @@ import WendyE2ETesting
 
 @Suite
 struct `device cache fixtures` {
+    #if os(macOS) || os(Linux)
+        @Test func limitedProfileCopyHandlesRootHelpFromOlderTools() async throws {
+            let files = FileManager.default
+            let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try files.createDirectory(at: home, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: home) }
+            let source = home.appendingPathComponent("inert profile.json")
+            let destination = home.appendingPathComponent("private/config.json")
+            let runner = try WendyE2ESession.processRunnerPath()
+            let tool = home.appendingPathComponent("swift-e2e-testing")
+            let check = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Scripts/E2EReadOnlyAuth.py")
+            try files.createSymbolicLink(
+                atPath: home.appendingPathComponent("wendy-e2e-process").path,
+                withDestinationPath: runner
+            )
+            try """
+            #!/bin/sh
+            [ "$#" = 2 ] && [ "$1" = _limited-auth ] && [ "$2" = --help ] || exit 64
+            echo 'USAGE: swift-e2e-testing <subcommand>'
+            """.write(to: tool, atomically: true, encoding: .utf8)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+            let session = try await WendyE2ESession.begin(for: .current)
+            let good = Data("  {\"auth\":[]}\n".utf8)
+            try good.write(to: source)
+            func copy() async throws -> WendyE2EShellResult {
+                let command = CLIAndAgentScenario.limitedAuthCopyCommand(
+                    tool: tool.path,
+                    check: check.path,
+                    source: source.path,
+                    destination: destination.path
+                )
+                return try await session.run(
+                    executable: "/bin/sh",
+                    arguments: ["-c", command],
+                    environment: ["HOME": home.path, "PATH": "/usr/bin:/bin", "TMPDIR": home.path],
+                    timeoutSeconds: 10,
+                    recording: .privateCommand
+                )
+            }
+            try await copy().requireSuccess()
+            #expect(try Data(contentsOf: destination) == good)
+            #expect(
+                try files.attributesOfItem(atPath: destination.path)[.posixPermissions] as? Int
+                    == 0o600
+            )
+            try files.removeItem(at: destination)
+            try Data(#"{"auth":[{},{}]}"#.utf8).write(to: source)
+            let refused = try await copy()
+            #expect(refused.status.exitCode == 1)
+            #expect(!files.fileExists(atPath: destination.path))
+        }
+    #endif
+
     @Test(.enabled(if: WendyE2EEnvironment.cliDeviceCachePath != nil))
     func `copies a separate cache into opted-in device fixtures`() async throws {
         try await CLIAndAgentScenario().run(useDeviceCache: true) { cli, _ in
