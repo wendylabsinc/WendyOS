@@ -108,7 +108,10 @@ struct `'wendy device camera view'` {
             after: { cli, _ in
                 var errors: [String] = []
                 do { try await fixture.cleanUp(cli) } catch { errors.append("\(error)") }
-                do { try await cli.sh("\(helper) restore") } catch { errors.append("\(error)") }
+                do {
+                    let tool = try LocalCLIAssertions.quote(ROS2PerceptionProject.loopbackTool())
+                    try await cli.sh("\(helper) restore \(tool)")
+                } catch { errors.append("\(error)") }
                 do {
                     let directory = try #require(cli.recorder?.testDirectoryPath)
                     let export = LocalCLIAssertions.quote(directory + "/perception")

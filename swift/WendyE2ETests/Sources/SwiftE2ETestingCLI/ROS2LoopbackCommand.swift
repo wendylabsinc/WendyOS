@@ -8,28 +8,77 @@ import WendyE2ETesting
     #endif
     import CameraDevice
     import Glibc
+    import Subprocess
 #endif
 
 struct ROS2LoopbackCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "ros-loopback",
         abstract: "Read the owned ROS perception camera fixture.",
-        subcommands: [Admit.self, Query.self]
+        subcommands: [Admit.self, Query.self, Restore.self]
     )
 
     struct Admit: ParsableCommand {
         func run() throws {
             #if os(Linux)
                 let owner = try ROS2LoopbackOwner()
-                let files = FileManager.default
-                guard
-                    try files.contentsOfDirectory(atPath: ROS2LoopbackOwner.videoClass) == [
-                        "video63"
-                    ],
-                    try files.contentsOfDirectory(atPath: "/dev").filter({ $0.hasPrefix("video") })
-                        == ["video63"]
-                else { throw ValidationError("Occupied video inventory") }
+                try ROS2LoopbackOwner.requireVacant()
                 try FileHandle.standardOutput.write(contentsOf: owner.bytes)
+            #else
+                throw ValidationError("The ROS loopback fixture requires Linux")
+            #endif
+        }
+    }
+
+    struct Restore: AsyncParsableCommand {
+        @Argument var directory: String
+
+        func run() async throws {
+            #if os(Linux)
+                let art = URL(fileURLWithPath: directory)
+                let app = art.deletingLastPathComponent().lastPathComponent
+                guard art.lastPathComponent == "perception",
+                    app.wholeMatch(of: /e2e-ros-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/) != nil
+                else { throw ValidationError("Unexpected perception workspace") }
+                try ManagedAgentRuntime.requirePrivateContainerd()
+                func inventory(_ args: [String]) async throws -> String {
+                    let result = try await Subprocess.run(
+                        .name("ctr"),
+                        arguments: Arguments(
+                            ["--address", "/run/containerd/containerd.sock", "-n", "default"] + args
+                        ),
+                        output: BytesOutput.bytes(limit: 1_048_576),
+                        error: BytesOutput.bytes(limit: 65536)
+                    )
+                    guard result.terminationStatus.isSuccess else {
+                        throw ValidationError(
+                            "ctr " + args.joined(separator: " ") + ": "
+                                + String(decoding: result.standardError, as: UTF8.self)
+                        )
+                    }
+                    guard let text = String(validating: result.standardOutput, as: UTF8.self) else {
+                        throw ValidationError("Invalid containerd inventory")
+                    }
+                    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                guard try await inventory(["containers", "ls", "-q"]).isEmpty,
+                    try await inventory(["tasks", "ls"]).split(whereSeparator: \.isNewline).count
+                        == 1
+                else {
+                    throw ValidationError(
+                        "Private runtime still occupied; preserve video node and bag"
+                    )
+                }
+                let owner = try ROS2LoopbackOwner()
+                try owner.checkBinding(art.appendingPathComponent("binding.json"))
+                let removed = try owner.restore(
+                    art,
+                    label: "ROS 2 /p" + app.suffix(12) + "/image_raw"
+                )
+                print(
+                    removed.map { "Removed owned /dev/video" + String($0) }
+                        ?? "Verified vacant video inventory"
+                )
             #else
                 throw ValidationError("The ROS loopback fixture requires Linux")
             #endif
@@ -44,12 +93,7 @@ struct ROS2LoopbackCommand: ParsableCommand {
         func run() throws {
             #if os(Linux)
                 let owner = try ROS2LoopbackOwner()
-                let saved = try WendyFixtureJSON.object(
-                    Data(contentsOf: URL(fileURLWithPath: binding))
-                )
-                guard (saved as NSDictionary).isEqual(to: owner.binding) else {
-                    throw ValidationError("Camera owner changed")
-                }
+                try owner.checkBinding(URL(fileURLWithPath: binding))
                 let identity = try owner.query(number: number, label: "ROS 2 " + topic)
                 try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(identity))
             #else
@@ -136,8 +180,76 @@ struct ROS2LoopbackCommand: ParsableCommand {
             else { throw ValidationError("Camera device journal changed") }
         }
 
+        static func requireVacant() throws {
+            let files = FileManager.default
+            guard
+                try files.contentsOfDirectory(atPath: ROS2LoopbackOwner.videoClass) == [
+                    "video63"
+                ],
+                try files.contentsOfDirectory(atPath: "/dev").filter({ $0.hasPrefix("video") })
+                    == ["video63"]
+            else { throw ValidationError("Occupied video inventory") }
+        }
+
+        func checkBinding(_ file: URL) throws {
+            let saved = try WendyFixtureJSON.object(Data(contentsOf: file))
+            guard (saved as NSDictionary).isEqual(to: binding) else {
+                throw ValidationError("Camera owner changed")
+            }
+        }
+
         func query(number: Int, label: String) throws -> Device {
-            var bytes = try ROS2LoopbackQuery.request(number: number)
+            try withControl { try query($0, number: number, label: label) }
+        }
+
+        func restore(_ art: URL, label: String) throws -> Int? {
+            try withControl { fd in
+                let nodes = try FileManager.default.contentsOfDirectory(atPath: Self.videoClass)
+                    .filter { $0 != "video63" }
+                var removed: Int?
+                if !nodes.isEmpty {
+                    guard nodes.count == 1, let match = nodes[0].wholeMatch(of: /video(1[0-9]{2})/),
+                        let number = Int(match.1), (128...199).contains(number)
+                    else { throw ValidationError("Foreign video device inventory") }
+                    let node = try query(fd, number: number, label: label)
+                    let saved = art.appendingPathComponent("video-node.json")
+                    if try Self.exists(saved.path) {
+                        let journal = try WendyFixtureJSON.object(Data(contentsOf: saved))
+                        guard try node.matchesJournal(journal) else {
+                            throw ValidationError("Dynamic device replaced")
+                        }
+                    }
+                    guard try query(fd, number: number, label: label) == node else {
+                        throw ValidationError("Dynamic device replaced before removal")
+                    }
+                    guard wendy_loopback_remove(fd, UInt32(number)) == 0 else {
+                        throw Self.systemError()
+                    }
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    while try Self.exists("/dev/" + nodes[0])
+                        || Self.exists(Self.videoClass + "/" + nodes[0])
+                    {
+                        guard ContinuousClock.now < deadline else {
+                            throw ValidationError("Dynamic device did not disappear")
+                        }
+                        usleep(50_000)
+                    }
+                    removed = number
+                }
+                _ = try ROS2LoopbackOwner()
+                try Self.requireVacant()
+                return removed
+            }
+        }
+
+        private static func exists(_ path: String) throws -> Bool {
+            var st = stat()
+            if lstat(path, &st) == 0 { return true }
+            guard errno == ENOENT else { throw systemError() }
+            return false
+        }
+
+        private func withControl<Result>(_ body: (Int32) throws -> Result) throws -> Result {
             let fd = open(Self.controlPath, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { throw Self.systemError() }
             defer { _ = close(fd) }
@@ -150,6 +262,11 @@ struct ROS2LoopbackCommand: ParsableCommand {
             guard version == 0x000f04 else {
                 throw ValidationError("Unexpected loopback control ABI")
             }
+            return try body(fd)
+        }
+
+        private func query(_ fd: Int32, number: Int, label: String) throws -> Device {
+            var bytes = try ROS2LoopbackQuery.request(number: number)
             guard
                 bytes.withUnsafeMutableBufferPointer({ wendy_loopback_query(fd, $0.baseAddress!) })
                     == 0

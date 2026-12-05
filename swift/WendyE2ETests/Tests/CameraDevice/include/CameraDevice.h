@@ -11,6 +11,10 @@ static inline int wendy_loopback_version(int fd, uint32_t *version) {
 static inline int wendy_loopback_query(int fd, uint8_t bytes[72]) {
     return ioctl(fd, _IOWR(0x7e, 3, uint8_t[72]), bytes);
 }
+/* REMOVE takes the video number by value. EBUSY must reach the caller. */
+static inline int wendy_loopback_remove(int fd, uint32_t number) {
+    return ioctl(fd, _IOW(0x7e, 2, uint32_t), (unsigned long)number);
+}
 struct wendy_camera_pixels { uint32_t width, height, fourcc, field, stride, size; };
 int wendy_open_camera_flags(const char *label, uint64_t inode, uint64_t device, int flags);
 int wendy_camera_format(int fd, uint32_t index, uint32_t *fourcc);

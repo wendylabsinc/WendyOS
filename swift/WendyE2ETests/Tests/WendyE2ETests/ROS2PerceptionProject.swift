@@ -34,14 +34,17 @@ enum ROS2PerceptionProject {
     }
 
     static func loopback(_ cli: WendyE2ESession, arguments: [String], timeout: Int) async throws -> Data {
-        let tool = try URL(fileURLWithPath: WendyE2ESession.processRunnerPath())
-            .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
         let result = try await cli.run(
-            executable: tool.path, arguments: ["ros-loopback"] + arguments,
+            executable: try loopbackTool(), arguments: ["ros-loopback"] + arguments,
             timeoutSeconds: timeout, requireUTF8: true
         )
         try result.requireSuccess()
         return Data(result.stdout.utf8)
+    }
+
+    static func loopbackTool() throws -> String {
+        try URL(fileURLWithPath: WendyE2ESession.processRunnerPath())
+            .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing").path
     }
 
     private static func configure(_ project: URL, source: URL, owner: Data) throws {
