@@ -36,12 +36,12 @@ actor ROS2Fixture {
         try await HTTPAppFixture.verifyManagedAgent(cli, ["verify", runDirectory, bin])
         let apps = try await inventory(cli)
         try #require(!apps.contains { $0.name == app })
-        if deviceBus {
-            try #require(apps.isEmpty)
-            try await runtime(cli, "device-bus-prepare", argument: runDirectory)
-        } else {
-            try await runtime(cli, "prepare")
-        }
+        #if os(Linux)
+            if deviceBus { try #require(apps.isEmpty) }
+            try await hostRuntime(cli).prepare(runDirectory: runDirectory)
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
         initial = apps
     }
 
@@ -143,7 +143,9 @@ actor ROS2Fixture {
                 try await remove(cli)
             }
         } catch { errors.append("remove app: \(error)") }
-        do { try await runtime(cli, "cleanup") } catch { errors.append("runtime: \(error)") }
+        #if os(Linux)
+            do { try await hostRuntime(cli).cleanup() } catch { errors.append("runtime: \(error)") }
+        #endif
         do { try #require(try await inventory(cli) == initial) } catch {
             errors.append("inventory: \(error)")
         }
@@ -152,14 +154,7 @@ actor ROS2Fixture {
 
     func observeGraph(_ cli: WendyE2ESession, departed: Bool) async throws {
         #if os(Linux)
-            let phase = departed ? "departed" : (deviceBus ? "device-bus-observe" : "observe")
-            let script = Self.repo.appendingPathComponent("swift/Scripts/E2EROS2Fixture.py")
-            let result = try await cli.run(
-                executable: "/usr/bin/python3", arguments: ["-I", script.path, app, phase],
-                timeoutSeconds: 100, requireUTF8: true
-            )
-            try result.requireSuccess()
-            let observer = try JSONDecoder().decode(ROS2GraphObserver.self, from: Data(result.stdout.utf8))
+            let observer = try await hostRuntime(cli).graphObserver(departed: departed)
             try await observer.wait(
                 for: "/" + (app + "-observer").replacingOccurrences(of: "-", with: "_"),
                 departed: departed, recorder: cli.recorder?.testDirectoryPath
@@ -169,11 +164,12 @@ actor ROS2Fixture {
         #endif
     }
 
-    @discardableResult
-    func runtime(_ cli: WendyE2ESession, _ phase: String, argument: String? = nil) async throws -> String {
-        let script = Self.repo.appendingPathComponent("swift/Scripts/E2EROS2Fixture.py")
-        let args = [script.path, app, phase] + [argument].compactMap { $0 }
-        return try await output(cli, "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "))
+    private func hostRuntime(_ cli: WendyE2ESession) throws -> ROS2HostRuntime {
+        let work = try #require(cli.workingDirectory)
+        return ROS2HostRuntime(
+            inspection: ROS2ServiceInspection(cli: cli, app: app, deviceBus: deviceBus),
+            work: URL(fileURLWithPath: work), repo: Self.repo
+        )
     }
 
     func output(_ cli: WendyE2ESession, _ command: String) async throws -> String {

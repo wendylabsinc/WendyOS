@@ -62,7 +62,7 @@ struct ROS2ServiceInspection {
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        private func document(_ arguments: [String]) async throws -> [String: Any] {
+        func document(_ arguments: [String]) async throws -> [String: Any] {
             let text = try await command(Self.ctr + arguments, recording: .privateCommand)
             return try WendyFixtureJSON.object(Data(text.utf8))
         }
