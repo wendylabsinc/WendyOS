@@ -277,6 +277,29 @@
                 #expect(try Data(contentsOf: f.seed) == original)
                 try f.expectRetired()
             }
+
+            if separateShell {
+                // A fixture-provisioned pair works without coordinator binaries or a Python driver.
+                for name in ["swift-e2e-testing", "wendy-e2e-process"] {
+                    try files.createSymbolicLink(
+                        at: bin.appendingPathComponent(name),
+                        withDestinationURL: tool.deletingLastPathComponent().appendingPathComponent(
+                            name
+                        )
+                    )
+                }
+                let absent = f.root.appendingPathComponent("no coordinator binary")
+                let installed = try await launch(limited: false, toolPath: absent, repo: f.root)
+                try #require(installed.status.isSuccess && installed.stderr.contains("(seeded)"))
+                try f.expectRetired()
+                try files.removeItem(at: f.snapshot)
+                let refused = try await launch(limited: true, toolPath: absent, repo: repo)
+                #expect(
+                    refused.status.exitCode == 1
+                        && refused.stderr.contains("Use a dedicated single-account fixture")
+                )
+                #expect(!files.fileExists(atPath: f.snapshot.path))
+            }
         }
 
         @Test(arguments: CacheBackend.allCases)
