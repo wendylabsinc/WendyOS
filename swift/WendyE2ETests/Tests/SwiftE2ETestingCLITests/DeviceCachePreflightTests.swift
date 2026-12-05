@@ -277,7 +277,7 @@
             let f = try await CacheFixture(.swift)
             let files = FileManager.default
             var functions = try Self.runnerFunctions([
-                "shell_quote", "run_cli_command", "run_cache_command", "preflight_cli_auth_fixture",
+                "shell_quote", "run_cli_command", "linux_cache_tool_directory", "run_cache_command", "preflight_cli_auth_fixture",
             ])
             if separateShell {
                 // Exercise helper transfer into an empty CLI bin directory in CI.
@@ -301,7 +301,8 @@
                     "CLI_RUN_DIR": f.snapshot.deletingLastPathComponent().path,
                     "CLI_DEVICE_CACHE_FIXTURE": f.seed.path, "CLI_AUTH_CONFIG_PATH": f.auth.path,
                     "DEVICE_ADDRESS": "orin.local", "LIMITED_AUTH": limited ? "true" : "false",
-                    "SUITE_TOOL": toolPath.path,
+                    // A missing optional static build must still allow the ordinary pair.
+                    "PACKAGE_DIR": f.root.path, "SUITE_TOOL": toolPath.path,
                 ]) { _, fixture in fixture }
                 return try await f.session.run(
                     executable: "/bin/bash",

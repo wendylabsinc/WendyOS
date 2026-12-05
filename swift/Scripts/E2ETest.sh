@@ -687,9 +687,10 @@ ssh_target() {
 
 run_cli_command() {
   local command="$1"
+  shift
 
   if [[ -n "$CLI_ADDRESS" ]]; then
-    ssh \
+    ssh "$@" \
       -o BatchMode=yes \
       -o StrictHostKeyChecking=no \
       -o UserKnownHostsFile=/dev/null \
@@ -744,6 +745,16 @@ admit_limited_cli_auth_fixture() {
   run_cli_command "$LIMITED_AUTH_COMMAND $(shell_quote "$CLI_AUTH_CONFIG_PATH")"
 }
 
+linux_cache_tool_directory() {
+  # The shipping Linux toolchain has static Foundation archives. SwiftPM's
+  # static stdlib flag alone omits these Foundation and XML link dependencies.
+  local build=(--package-path "$PACKAGE_DIR" --disable-automatic-resolution -c release)
+  swift build "${build[@]}" --static-swift-stdlib -Xlinker -s -Xlinker --gc-sections \
+    -Xlinker -lCoreFoundation -Xlinker -l_CFXMLInterface -Xlinker -l_FoundationICU \
+    -Xlinker -l_FoundationCShims -Xlinker -l_FoundationCollections -Xlinker -lxml2 >&2 || return 1
+  swift build "${build[@]}" --show-bin-path
+}
+
 # Only the two runner executables travel to the CLI machine. Their startup
 # probes take no fixture arguments and run before choosing a cache backend.
 run_cache_command() {
@@ -755,7 +766,10 @@ run_cache_command() {
     case "$platform" in
       Darwin\ *|Linux\ *)
         if [[ "$platform" == "$(uname -sm)" ]]; then
-          local staging
+          local staging directory="${SUITE_TOOL%/*}" static_dir
+          if [[ "$platform" == Linux\ * ]] && static_dir="$(linux_cache_tool_directory)"; then
+            directory="$static_dir"
+          fi
           IFS= read -r -d '' staging <<'EOF' || true
 set -eu
 if stage=$(mktemp -d "${TMPDIR:-/tmp}/wendy-cache-tools.XXXXXXXX"); then
@@ -772,8 +786,8 @@ fi
 EOF
           # The subshell lets the regular command exec its backend while the
           # outer shell still retires the stage on success or refusal.
-          COPYFILE_DISABLE=1 tar -chf - -C "${SUITE_TOOL%/*}" swift-e2e-testing wendy-e2e-process |
-            run_cli_command "tool=$(shell_quote "$tool")"$'\n'"$staging"$'\n('"$command"$'\n)'
+          COPYFILE_DISABLE=1 tar -chf - -C "$directory" swift-e2e-testing wendy-e2e-process |
+            run_cli_command "tool=$(shell_quote "$tool")"$'\n'"$staging"$'\n('"$command"$'\n)' -C
           return
         fi ;;
     esac
