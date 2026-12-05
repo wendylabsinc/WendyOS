@@ -16,7 +16,8 @@
                 let fd = socket(AF_INET, SOCK_STREAM, 0)
             #endif
             try #require(fd >= 0)
-            defer { _ = close(fd) }
+            var listenerOpen = true
+            defer { if listenerOpen { _ = close(fd) } }
             var address = sockaddr_in()
             address.sin_family = sa_family_t(AF_INET)
             address.sin_addr.s_addr = inet_addr("127.0.0.1")
@@ -52,9 +53,19 @@
                     #expect(String(describing: error).contains("fixture port already in use"))
                 }
                 try await app.checkTCP(cli, .ready)
-                // Each listening-port check should have queued exactly one connection.
+                do {
+                    try await app.checkTCP(cli, .refused)
+                    Issue.record("The refusal probe accepted a listening port")
+                } catch {
+                    #expect(
+                        String(describing: error).contains(
+                            "stopped endpoint did not return ECONNREFUSED"
+                        )
+                    )
+                }
+                // Each listening-port probe should have queued exactly one connection.
                 try #require(fcntl(fd, F_SETFL, O_NONBLOCK) == 0)
-                for _ in 0..<2 {
+                for _ in 0..<3 {
                     let child = accept(fd, nil, nil)
                     try #require(child >= 0)
                     _ = close(child)
@@ -63,6 +74,11 @@
                 let code = errno
                 if extra >= 0 { _ = close(extra) }
                 #expect(extra == -1 && (code == EWOULDBLOCK || code == EAGAIN))
+            }
+            try #require(close(fd) == 0)
+            listenerOpen = false
+            try await WendyE2ESession.with(.current) { cli in
+                try await app.checkTCP(cli, .refused)
             }
         }
     }

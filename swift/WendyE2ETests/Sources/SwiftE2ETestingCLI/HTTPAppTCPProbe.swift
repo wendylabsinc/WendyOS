@@ -14,7 +14,7 @@ struct HTTPAppTCPProbe: ParsableCommand {
     )
 
     enum Expectation: String, ExpressibleByArgument {
-        case unused, ready
+        case unused, ready, refused
     }
 
     @Argument var expectation: Expectation
@@ -55,11 +55,19 @@ struct HTTPAppTCPProbe: ParsableCommand {
                     code = try completion(fd, before: deadline)
                 }
             }
-            guard (code == 0) == (expectation == .ready) else {
-                let reason =
-                    expectation == .ready
-                    ? "CLI claimed readiness before declared TCP probe passed"
-                    : "fixture port already in use"
+            let accepted: Bool
+            switch expectation {
+            case .ready: accepted = code == 0
+            case .unused: accepted = code != 0
+            case .refused: accepted = code == ECONNREFUSED
+            }
+            guard accepted else {
+                let reason: String
+                switch expectation {
+                case .ready: reason = "CLI claimed readiness before declared TCP probe passed"
+                case .unused: reason = "fixture port already in use"
+                case .refused: reason = "stopped endpoint did not return ECONNREFUSED"
+                }
                 throw ValidationError("\(reason): \(host):\(port), connect errno \(code)")
             }
             print(
