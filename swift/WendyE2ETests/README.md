@@ -957,6 +957,10 @@ The case starts its own fresh production Agent using the runner's exact binary
 and native capture. It requires genuine `containerd` and `ctr` on PATH and starts
 an empty private runtime on a short owned socket before enrollment; reset cleanup
 must be able to inspect that runtime. Neither process receives operator credentials.
+The Swift test passes its built `swift-e2e-testing` executable as the fixture's
+required receipt tool; Swift owns validation of enrollment, roster, retirement,
+and final cleanup receipts. The Python journey still owns the outer lifecycle
+orchestration while that remaining driver is being ported.
 One unique name and normal CLI-issued UUID bind the actual Cloud row, installed
 public leaf and direct authenticated retirement. Revocation is required in the normal CLI result
 for that exact leaf; Cloud absence and restarted Open state/key removal are

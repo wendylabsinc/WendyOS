@@ -168,38 +168,6 @@ def cli_config(path, initial=False):
     return cfg
 
 
-def selected(rows, name, asset=None, device=None):
-    require(type(rows) is list and all(type(row) is dict for row in rows), 'Cloud roster must be an array')
-    matches = [row for row in rows if row.get('name') == name]
-    require(len(matches) == 1, 'Exactly the run-owned Cloud asset must exist')
-    row = matches[0]
-    require(type(row.get('id')) is str and str(uuid.UUID(row['id'])) == row['id'] and uuid.UUID(row['id']).int != 0,
-            'Canonical nonzero asset UUID required')
-    require(asset is None or row['id'] == asset, 'Cloud asset differs from the enrolled result')
-    require(device is None or row.get('pkiDeviceName') == device, 'Cloud device differs from the installed leaf')
-    require(row.get('selector') == f'cloud://{ENDPOINT}/tenant/{TENANT}/asset/{row["id"]}',
-            'Cloud selector must preserve exact endpoint/tenant/asset')
-    return row
-
-
-def enrollment_result(stdout, name):
-    pattern = r'Device enrolled \(name: ([^,\n]+), identity: ([^,\n]+), asset: ([^)\n]+)\)\.'
-    matches = re.findall(pattern, stdout)
-    require(len(matches) == 1 and matches[0][0] == name, 'Missing exact normal CLI enrollment result')
-    _, identity, asset = matches[0]
-    device = principal(identity, 'device')
-    require(str(uuid.UUID(asset)) == asset and uuid.UUID(asset).int != 0, 'Canonical nonzero enrolled asset UUID required')
-    return identity, device, asset
-
-
-def revoked_and_reset(result, identity, asset, leaf):
-    require(type(result) is dict and result.get('cloud') == ENDPOINT and result.get('principal') == identity
-            and result.get('assetId') == asset and result.get('certificateSHA256') == leaf['fingerprint']
-            and result.get('certificateSerial') == leaf['serial']
-            and all(result.get(field) is True for field in ('certificateRevoked', 'assetDeleted', 'deviceReset')),
-            'Signed retirement must verify this exact installed leaf, asset, revocation and reset')
-
-
 def atomic(path, value):
     temporary = path.with_suffix('.next')
     fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -646,50 +614,29 @@ class Journey:
     def receipt(self, phase, response):
         state = self.state
         tool = getattr(self, 'receipt_tool', None)
-        if tool is not None:
-            # Only command responses and expected public bindings cross this boundary.
-            request = dict(tenant=TENANT, endpoint=ENDPOINT, response=response)
-            if phase in ('issued', 'roster', 'completed'):
-                request['name'] = state['name']
-            if phase == 'roster':
-                request['deviceId'] = state['deviceId']
-            if phase != 'issued':
-                request.update(principal=state['principal'], assetId=state['assetId'])
-            if phase in ('retired', 'prepare-retirement'):
-                request.update(certificateSHA256=state['leaf']['fingerprint'], certificateSerial=state['leaf']['serial'])
-            result = subprocess.run([str(tool), '_dev-enrollment-receipt', phase],
-                                    input=json.dumps(request), text=True, capture_output=True,
-                                    env={'PATH': os.defpath}, timeout=10)
-            require(result.returncode == 0 and not result.stderr, 'Unexpected Dev enrollment ' + phase + ' receipt')
-            return load(result.stdout)
-        # Standalone invocations retain the existing verifier.
-        if phase == 'issued':
-            identity, device, asset = enrollment_result(response, state['name'])
-            return dict(principal=identity, deviceId=device, assetId=asset)
+        require(tool is not None, 'Swift Dev enrollment receipt tool is required')
+        # Only command responses and expected public bindings cross this boundary.
+        request = dict(tenant=TENANT, endpoint=ENDPOINT, response=response)
+        if phase in ('issued', 'roster', 'completed'):
+            request['name'] = state['name']
         if phase == 'roster':
-            return selected(response, state['name'], state['assetId'], state['deviceId'])
-        if phase == 'retired':
-            revoked_and_reset(response, state['principal'], state['assetId'], state['leaf'])
-        elif phase == 'preflight':
-            require(response.get('principal') == state['principal'] and response.get('cloudBindingVerified') is True
-                    and all(response.get(k) is False for k in ('revocationAttempted', 'assetDeleted', 'deviceReset')),
-                    'Read-only retirement preflight must preserve this enrolled identity')
-        else:
-            raise AssertionError('Unknown receipt phase')
-        return response
+            request['deviceId'] = state['deviceId']
+        if phase != 'issued':
+            request.update(principal=state['principal'], assetId=state['assetId'])
+        if phase in ('retired', 'prepare-retirement'):
+            request.update(certificateSHA256=state['leaf']['fingerprint'], certificateSerial=state['leaf']['serial'])
+        result = subprocess.run([str(tool), '_dev-enrollment-receipt', phase],
+                                input=json.dumps(request), text=True, capture_output=True,
+                                env={'PATH': os.defpath}, timeout=10)
+        require(result.returncode == 0 and not result.stderr, 'Unexpected Dev enrollment ' + phase + ' receipt')
+        return load(result.stdout)
 
     def retire(self):
-        if getattr(self, 'receipt_tool', None):
-            intent = self.receipt('prepare-retirement', dict(retirementAttempts=self.state['retirementAttempts'],
-                                  retirementInvocations=self.state['retirementInvocations'],
-                                  leafPrincipal=self.state['leaf']['principal']))
-            self.state['retirementAttempts'] = intent['retirementAttempts']
-            command = intent['command']
-        else:
-            require(self.state['retirementInvocations'] == 0 and self.state['retirementAttempts'] < 2 and self.state.get('assetId')
-                    and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
-            self.state['retirementAttempts'] += 1
-            command = ['device', 'unenroll', '--asset-id', self.state['assetId'], '--cloud-grpc', ENDPOINT, '--yes']
+        intent = self.receipt('prepare-retirement', dict(retirementAttempts=self.state['retirementAttempts'],
+                              retirementInvocations=self.state['retirementInvocations'],
+                              leafPrincipal=self.state['leaf']['principal']))
+        self.state['retirementAttempts'] = intent['retirementAttempts']
+        command = intent['command']
         self.save()
         result = self.call(command)
         out = self.receipt('retired', load(result.stdout))
@@ -820,7 +767,7 @@ def main():
     parser.add_argument('--cli', type=Path, required=True)
     parser.add_argument('--agent', type=Path, required=True)
     parser.add_argument('--artifacts', type=Path, required=True)
-    parser.add_argument('--receipt-tool', type=Path)
+    parser.add_argument('--receipt-tool', type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
     def interrupted(signum, frame):

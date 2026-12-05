@@ -308,7 +308,7 @@ with socket.socket() as sock:
             def refuse_diagnostic(path,value):
                 if path.name=='dev-cloud-cli-diagnostics.json':raise OSError('synthetic diagnostic write failure')
                 original(path,value)
-            with patch.object(j,'atomic',refuse_diagnostic):
+            with patch.object(j,'atomic',refuse_diagnostic), self.swift_retirement_receipts(f):
                 with self.assertRaises(OSError):f.retire()
             with self.assertRaises(AssertionError):f.clean()
         self.assertEqual(log.read_text().splitlines(),['retire'])
@@ -341,6 +341,29 @@ with socket.socket() as sock:
             'sys.exit('+repr(exit_status)+' if retirement else 0)\n')
         return f,log
 
+    def swift_retirement_receipts(self, fixture):
+        """Keep orchestration controls offline while the real receipt rules live in Swift tests."""
+        fixture.receipt_tool = Path('/synthetic/swift-e2e-testing')
+        def invoke(argv, *, input, text, capture_output, env, timeout):
+            request = json.loads(input)
+            phase = argv[-1]
+            if phase == 'prepare-retirement':
+                response = request['response']
+                attempts = response['retirementAttempts']
+                if (response['retirementInvocations'] != 0 or not 0 <= attempts < 2
+                        or response['leafPrincipal'] != fixture.state['principal']):
+                    return subprocess.CompletedProcess(argv, 1, '', 'invalid synthetic receipt')
+                output = dict(retirementAttempts=attempts + 1, command=[
+                    'device', 'unenroll', '--asset-id', request['assetId'],
+                    '--cloud-grpc', request['endpoint'], '--yes',
+                ])
+            elif phase == 'retired':
+                output = request['response']
+            else:
+                return subprocess.CompletedProcess(argv, 1, '', 'unexpected synthetic receipt phase')
+            return subprocess.CompletedProcess(argv, 0, json.dumps(output), '')
+        return patch.object(j.subprocess, 'run', side_effect=invoke)
+
     def test_initial2160_advance61_still_dispatches_one_retirement(self):
         real=dt.datetime;start=real.now(dt.timezone.utc)
         class Clock(real):
@@ -351,8 +374,9 @@ with socket.socket() as sock:
         self.leaf['expires']=start+dt.timedelta(hours=2)
         with patch.object(j.dt,'datetime',Clock),patch.object(j,'certificate',lambda unused:self.leaf):
             f,log=self.retirement_fixture()
-            Clock.current=start+dt.timedelta(seconds=61)
-            f.retire()
+            with self.swift_retirement_receipts(f):
+                Clock.current=start+dt.timedelta(seconds=61)
+                f.retire()
         self.assertEqual(f.state['retirementInvocations'],1)
         self.assertEqual(f.state['retirementAttempts'],1)
         self.assertTrue(f.state['verifiedRetired'])
@@ -386,9 +410,10 @@ with socket.socket() as sock:
                 if calls==1:raise AssertionError('synthetic pre-dispatch local refusal')
                 return original()
             f.config_view=transient_local_refusal
-            with self.assertRaises(AssertionError):f.retire()
-            self.assertEqual(f.state['retirementInvocations'],0);self.assertFalse(log.exists())
-            with self.assertRaises(AssertionError):f.clean()
+            with self.swift_retirement_receipts(f):
+                with self.assertRaises(AssertionError):f.retire()
+                self.assertEqual(f.state['retirementInvocations'],0);self.assertFalse(log.exists())
+                with self.assertRaises(AssertionError):f.clean()
         self.assertEqual(f.state['retirementAttempts'],2)
         self.assertEqual(f.state['retirementInvocations'],1)
         self.assertEqual(log.read_text().splitlines(),['retire'])
@@ -398,8 +423,9 @@ with socket.socket() as sock:
     def test_actual_retirement_dispatch_is_never_repeated_by_cleanup(self):
         with patch.object(j,'certificate',lambda unused:self.leaf):
             f,log=self.retirement_fixture(exit_status=7)
-            with self.assertRaises(AssertionError):f.retire()
-            with self.assertRaises(AssertionError):f.clean()
+            with self.swift_retirement_receipts(f):
+                with self.assertRaises(AssertionError):f.retire()
+                with self.assertRaises(AssertionError):f.clean()
         self.assertEqual(f.state['retirementAttempts'],1)
         self.assertEqual(f.state['retirementInvocations'],1)
         self.assertEqual(log.read_text().splitlines(),['retire'])
@@ -408,10 +434,11 @@ with socket.socket() as sock:
         with patch.object(j,'certificate',lambda unused:self.leaf):
             f,log=self.retirement_fixture(exit_status=7)
             executable=f.cli;f.cli=self.root/'missing-local-program'
-            with self.assertRaises(FileNotFoundError):f.retire()
-            self.assertEqual(f.state['retirementInvocations'],0)
-            f.cli=executable
-            with self.assertRaises(AssertionError):f.clean()
+            with self.swift_retirement_receipts(f):
+                with self.assertRaises(FileNotFoundError):f.retire()
+                self.assertEqual(f.state['retirementInvocations'],0)
+                f.cli=executable
+                with self.assertRaises(AssertionError):f.clean()
         self.assertEqual(f.state['retirementInvocations'],1)
         self.assertEqual(log.read_text().splitlines(),['retire'])
 
@@ -425,10 +452,11 @@ with socket.socket() as sock:
                 if saves==2:raise OSError('synthetic receipt-write failure after returned PID')
                 original()
             f.save=failing_receipt
-            with self.assertRaises(AssertionError):f.retire()
-            self.assertEqual(f.state['retirementInvocations'],1)
-            self.assertEqual(len(f.calls),1);self.assertGreater(f.calls[0]['pid'],1)
-            with self.assertRaises(AssertionError):f.clean()
+            with self.swift_retirement_receipts(f):
+                with self.assertRaises(AssertionError):f.retire()
+                self.assertEqual(f.state['retirementInvocations'],1)
+                self.assertEqual(len(f.calls),1);self.assertGreater(f.calls[0]['pid'],1)
+                with self.assertRaises(AssertionError):f.clean()
         self.assertEqual(f.state['retirementInvocations'],1);self.assertEqual(len(f.calls),1)
 
 

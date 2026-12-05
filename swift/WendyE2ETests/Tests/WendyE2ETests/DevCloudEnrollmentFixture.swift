@@ -73,13 +73,19 @@ enum DevCloudEnrollmentFixture {
         let directory = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_AGENT_BIN_DIR"])
         let artifacts = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
             .testDirectoryPath
+        let processRunner = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+        let receiptTool = processRunner.deletingLastPathComponent()
+            .appendingPathComponent("swift-e2e-testing")
+        guard FileManager.default.isExecutableFile(atPath: receiptTool.path) else {
+            throw AppTerminalError("Swift Dev enrollment receipt tool is unavailable")
+        }
         let script =
             CLIAndAgentScenario.repositoryRootDirectoryURL()
             .appendingPathComponent("swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py").path
         let command =
             [
                 "python3", "-IB", script, "--agent", directory + "/wendy-agent", "--artifacts",
-                artifacts,
+                artifacts, "--receipt-tool", receiptTool.path,
             ]
             .map(LocalCLIAssertions.quote).joined(separator: " ")
             + " --cli \"$(command -v wendy)\""
