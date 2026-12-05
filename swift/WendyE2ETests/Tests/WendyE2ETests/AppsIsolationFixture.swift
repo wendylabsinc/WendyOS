@@ -48,17 +48,25 @@ enum AppsIsolationFixture {
             function: function,
             line: line
         ) { cli, _ in
-            try await cli.sh(
-                "cd \(AppsDeploymentFixture.quote(package)) && env WENDY_E2E_APPS_ISOLATION=true \(AppsDeploymentFixture.quote(path)) -test.v -test.count=1 -test.timeout=45s -test.run '^\(test)$'"
-            ) { result in
-                #expect(result.status.isSuccess)
-                #expect(result.stdout.contains("--- PASS: \(test)"))
-                #expect(!result.stdout.contains("--- SKIP: \(test)"))
-                #expect(!result.stdout.contains("[no tests to run]"))
-                #expect(!result.stdout.contains("[no test files]"))
-                for subcase in subcases {
-                    #expect(result.stdout.contains("--- PASS: \(test)/\(subcase)"))
-                }
+            // env changes only this child's cwd/opt-in, retaining the native
+            // session's resolved environment. All names and paths are fixed
+            // in-tree fixtures, never an environment-supplied helper.
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: [
+                    "-C", package, "WENDY_E2E_APPS_ISOLATION=true", path,
+                    "-test.v", "-test.count=1", "-test.timeout=45s", "-test.run", "^\(test)$",
+                ],
+                timeoutSeconds: 180
+            )
+            #expect(!result.timedOut)
+            #expect(result.status.isSuccess)
+            #expect(result.stdout.contains("--- PASS: \(test)"))
+            #expect(!result.stdout.contains("--- SKIP: \(test)"))
+            #expect(!result.stdout.contains("[no tests to run]"))
+            #expect(!result.stdout.contains("[no test files]"))
+            for subcase in subcases {
+                #expect(result.stdout.contains("--- PASS: \(test)/\(subcase)"))
             }
         }
     }
