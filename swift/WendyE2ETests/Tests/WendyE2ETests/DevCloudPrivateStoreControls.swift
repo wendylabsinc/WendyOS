@@ -4,6 +4,33 @@
     import WendyE2ETesting
 
     struct DevCloudPrivateStoreControls {
+        private enum InspectionFailure: Error, Sendable {
+            case inventoryWasNotEmpty
+        }
+
+        private actor StopCounter {
+            private var value = 0
+
+            func increment() { value += 1 }
+            func count() -> Int { value }
+        }
+
+        @Test func inventoryRefusalStillStopsTheOwnedRuntime() async throws {
+            let stopCounter = StopCounter()
+            let outcome = try await DevCloudPrivateStore.inspectThenStop(
+                inspect: { throw InspectionFailure.inventoryWasNotEmpty },
+                stop: {
+                    await stopCounter.increment()
+                    return 0
+                }
+            )
+
+            #expect(outcome.inventory == nil)
+            #expect(outcome.inspectionError is InspectionFailure)
+            #expect(outcome.exit == 0)
+            #expect(await stopCounter.count() == 1)
+        }
+
         @Test(arguments: ["containerd", "ctr"])
         func resolvesOnlyExecutableFilesInPathOrder(name: String) throws {
             let files = FileManager.default

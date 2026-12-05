@@ -269,19 +269,35 @@
             return exit.code
         }
 
-        func stop() async throws {
-            guard let process = child else { return }
+        struct StopOutcome: Sendable {
+            let inventory: Inventory?
+            let inspectionError: (any Error)?
+            let exit: Int32
+        }
+
+        static func inspectThenStop(
+            inspect: @Sendable () async throws -> Inventory,
+            stop: @Sendable () async throws -> Int32
+        ) async throws -> StopOutcome {
+            var inventory: Inventory?
             var inspectionError: (any Error)?
             do {
-                facts.emptyAfter = try await emptyInventory()
-                facts.inspectionFailed = false
+                inventory = try await inspect()
             } catch {
-                facts.inspectionFailed = true
                 inspectionError = error
             }
+            return StopOutcome(inventory: inventory, inspectionError: inspectionError,
+                exit: try await stop())
+        }
+
+        func stop() async throws {
+            guard let process = child else { return }
+            let outcome: StopOutcome
             do {
-                facts.exit = try await Self.stopDaemon(process)
-                facts.forcedCleanup = false
+                outcome = try await Self.inspectThenStop(
+                    inspect: { try await self.emptyInventory() },
+                    stop: { try await Self.stopDaemon(process) }
+                )
             } catch {
                 // Even a failed inspection or shutdown must reap the owned process group.
                 try await process.cleanup()
@@ -289,10 +305,14 @@
                 try save()
                 throw error
             }
+            facts.emptyAfter = outcome.inventory
+            facts.inspectionFailed = outcome.inspectionError != nil
+            facts.exit = outcome.exit
+            facts.forcedCleanup = false
             child = nil
-            facts.cleanShutdown = inspectionError == nil
+            facts.cleanShutdown = outcome.inspectionError == nil
             try save()
-            if let inspectionError { throw inspectionError }
+            if let inspectionError = outcome.inspectionError { throw inspectionError }
         }
 
         func remove() throws {
