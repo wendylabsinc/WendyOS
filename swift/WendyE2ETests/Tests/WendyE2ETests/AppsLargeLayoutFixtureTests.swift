@@ -21,9 +21,27 @@ struct AppsLargeLayoutFixtureTests {
                 try AppsOCIFixture.arm64Image($0)
             }
             for value in ["earlier", "final"] {
-                try await cli.sh(
-                    "mkdir -p overlay/app && printf '%s' \(AppsDeploymentFixture.quote(value)) > overlay/app/preserved.txt && chmod 751 overlay/app/preserved.txt && tar -cf overlay.tar -C overlay app/preserved.txt"
+                let directory = try await cli.run(
+                    executable: "/bin/mkdir",
+                    arguments: ["-p", "overlay/app"],
+                    timeoutSeconds: 180
                 )
+                try directory.requireSuccess()
+                try AppsFixtureFiles.withRoot(cli) {
+                    try $0.overwrite(Data(value.utf8), to: "overlay/app/preserved.txt")
+                }
+                let mode = try await cli.run(
+                    executable: "/bin/chmod",
+                    arguments: ["751", "overlay/app/preserved.txt"],
+                    timeoutSeconds: 180
+                )
+                try mode.requireSuccess()
+                let archive = try await cli.run(
+                    executable: "/usr/bin/tar",
+                    arguments: ["-cf", "overlay.tar", "-C", "overlay", "app/preserved.txt"],
+                    timeoutSeconds: 180
+                )
+                try archive.requireSuccess()
                 try await Self.appendLayer(
                     cli,
                     base: base,
@@ -65,12 +83,12 @@ struct AppsLargeLayoutFixtureTests {
                 path: output + "/" + Self.blob(result.largeLayer.digest),
                 expected: result.largeLayer
             )
-            let layer = AppsDeploymentFixture.quote(
-                output + "/" + Self.blob(result.largeLayer.digest)
-            )
-            let sourceArchives = original.layers.map {
-                AppsDeploymentFixture.quote(base + "/" + Self.blob($0.digest))
+            let layerPath = output + "/" + Self.blob(result.largeLayer.digest)
+            let layer = AppsDeploymentFixture.quote(layerPath)
+            let sourceArchivePaths = original.layers.map {
+                base + "/" + Self.blob($0.digest)
             }
+            let sourceArchives = sourceArchivePaths.map { AppsDeploymentFixture.quote($0) }
             var sourceEntries = ""
             for source in sourceArchives {
                 sourceEntries += try await cli.sh("tar --numeric-owner -tvf \(source)") { result in
@@ -86,9 +104,25 @@ struct AppsLargeLayoutFixtureTests {
                 mergedEntries.hasPrefix(sourceEntries),
                 "Original archive entries keep modes, owners, timestamps and sizes"
             )
-            try await cli.sh("mkdir verify original && tar -xpf \(layer) -C verify --no-same-owner")
-            for source in sourceArchives {
-                try await cli.sh("tar -xpf \(source) -C original --no-same-owner")
+            let directories = try await cli.run(
+                executable: "/bin/mkdir",
+                arguments: ["verify", "original"],
+                timeoutSeconds: 180
+            )
+            try directories.requireSuccess()
+            let extracted = try await cli.run(
+                executable: "/usr/bin/tar",
+                arguments: ["-xpf", layerPath, "-C", "verify", "--no-same-owner"],
+                timeoutSeconds: 180
+            )
+            try extracted.requireSuccess()
+            for source in sourceArchivePaths {
+                let original = try await cli.run(
+                    executable: "/usr/bin/tar",
+                    arguments: ["-xpf", source, "-C", "original", "--no-same-owner"],
+                    timeoutSeconds: 180
+                )
+                try original.requireSuccess()
             }
             try await cli.sh(
                 "cmp original/app/server verify/app/server && cmp original/app/version.txt verify/app/version.txt && test \"$(cat verify/app/preserved.txt)\" = final && gzip -t \(layer)"
@@ -160,7 +194,15 @@ struct AppsLargeLayoutFixtureTests {
             let cwd = try #require(cli.workingDirectory)
             let output = cwd + "/large"
             let before = try await Self.fingerprint(cli, base: base)
-            try await cli.sh("mkdir large && printf control > large/control")
+            let existing = try await cli.run(
+                executable: "/bin/mkdir",
+                arguments: ["large"],
+                timeoutSeconds: 180
+            )
+            try existing.requireSuccess()
+            try AppsFixtureFiles.withRoot(cli) {
+                try $0.overwrite(Data("control".utf8), to: "large/control")
+            }
             await #expect(throws: AppsLargeLayoutFixture.Failure.outputExists) {
                 try await AppsLargeLayoutFixture.prepare(
                     cli,
@@ -187,9 +229,15 @@ struct AppsLargeLayoutFixtureTests {
                 )
             }
             #expect(try await Self.fingerprint(cli, base: base) == before)
-            try await cli.sh(
-                "cp base/index.json original-index && printf 'not JSON' > base/index.json"
+            let backup = try await cli.run(
+                executable: "/bin/cp",
+                arguments: ["base/index.json", "original-index"],
+                timeoutSeconds: 180
             )
+            try backup.requireSuccess()
+            try AppsFixtureFiles.withRoot(cli) {
+                try $0.overwrite(Data("not JSON".utf8), to: "base/index.json")
+            }
             await #expect(throws: AppsOCIFixture.Failure.invalidLayout) {
                 try await AppsLargeLayoutFixture.prepare(
                     cli,
@@ -198,9 +246,15 @@ struct AppsLargeLayoutFixtureTests {
                     paddingMiB: 32
                 )
             }
-            try await cli.sh(
-                "mv original-index base/index.json && printf 'not a tar archive' > bad-layer"
+            let restored = try await cli.run(
+                executable: "/bin/mv",
+                arguments: ["original-index", "base/index.json"],
+                timeoutSeconds: 180
             )
+            try restored.requireSuccess()
+            try AppsFixtureFiles.withRoot(cli) {
+                try $0.overwrite(Data("not a tar archive".utf8), to: "bad-layer")
+            }
             try await Self.appendLayer(
                 cli,
                 base: base,
@@ -215,7 +269,12 @@ struct AppsLargeLayoutFixtureTests {
                     paddingMiB: 32
                 )
             }
-            try await cli.sh("rm -rf base")
+            let removed = try await cli.run(
+                executable: "/bin/rm",
+                arguments: ["-rf", "base"],
+                timeoutSeconds: 180
+            )
+            try removed.requireSuccess()
             _ = try await Self.base(cli)
             await #expect(throws: AppsLargeLayoutFixture.Failure.outputExists) {
                 try await AppsLargeLayoutFixture.prepare(
@@ -235,9 +294,21 @@ struct AppsLargeLayoutFixtureTests {
                 "rm -rf base && test ! -e large && test -z \"$(find . -maxdepth 1 -name '.e2e-large-*' -print)\""
             )
             _ = try await Self.base(cli)
-            try await cli.sh(
-                "mkdir whiteout && printf removed > whiteout/.wh.control && tar -cf whiteout.tar -C whiteout .wh.control"
+            let whiteout = try await cli.run(
+                executable: "/bin/mkdir",
+                arguments: ["whiteout"],
+                timeoutSeconds: 180
             )
+            try whiteout.requireSuccess()
+            try AppsFixtureFiles.withRoot(cli) {
+                try $0.overwrite(Data("removed".utf8), to: "whiteout/.wh.control")
+            }
+            let archive = try await cli.run(
+                executable: "/usr/bin/tar",
+                arguments: ["-cf", "whiteout.tar", "-C", "whiteout", ".wh.control"],
+                timeoutSeconds: 180
+            )
+            try archive.requireSuccess()
             try await Self.appendLayer(
                 cli,
                 base: base,
@@ -260,7 +331,12 @@ struct AppsLargeLayoutFixtureTests {
 
     private static func base(_ cli: WendyE2ESession) async throws -> String {
         let source = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_APPS_OCI_LAYOUT"])
-        try await cli.sh("cp -R \(AppsDeploymentFixture.quote(source)) base")
+        let copied = try await cli.run(
+            executable: "/bin/cp",
+            arguments: ["-R", source, "base"],
+            timeoutSeconds: 180
+        )
+        try copied.requireSuccess()
         return try #require(cli.workingDirectory) + "/base"
     }
 
