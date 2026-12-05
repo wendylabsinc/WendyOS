@@ -1,5 +1,6 @@
 import Foundation
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 #if os(Linux)
     import Glibc
@@ -33,6 +34,9 @@ struct ROS2HostRuntime {
     }
 
     static func checkLoopback(_ bytes: Data) throws {
+        guard FixtureJSONSyntax.problem(in: bytes) == nil else {
+            throw ROS2ServiceProcesses.Invalid("Malformed link inventory JSON")
+        }
         let rows = try JSONSerialization.jsonObject(with: bytes) as? [[String: Any]]
         guard let rows, rows.count == 1, let row = rows.first,
             row["ifname"] as? String == "lo", let flags = row["flags"] as? [String],

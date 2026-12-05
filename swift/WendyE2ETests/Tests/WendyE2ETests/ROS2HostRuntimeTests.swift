@@ -24,7 +24,9 @@ import Testing
         for rows in [[], [["ifname": "lo", "flags": ["LOOPBACK"]]], good + [["ifname": "eth0"]]] {
             #expect(throws: (any Error).self) { try ROS2HostRuntime.checkLoopback(JSONSerialization.data(withJSONObject: rows)) }
         }
-        #expect(throws: (any Error).self) { try ROS2HostRuntime.checkLoopback(Data("null".utf8)) }
+        for text in ["null", #"[{"ifname":"lo","flags":["LOOPBACK","UP"]},]"#] {
+            #expect(throws: (any Error).self) { try ROS2HostRuntime.checkLoopback(Data(text.utf8)) }
+        }
     }
 
     @Test func `source lock checks exact stage and Humble base`() throws {
