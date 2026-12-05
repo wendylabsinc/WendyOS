@@ -62,6 +62,9 @@ struct `'wendy vm'` {
         }
 
         private func withSimulator(
+            filePath: String = #filePath,
+            function: String = #function,
+            line: Int = #line,
             _ body:
                 @escaping @Sendable (WendyE2ESession, SimulatorStorage, String) async throws -> Void
         ) async throws {
@@ -87,7 +90,7 @@ struct `'wendy vm'` {
                 },
                 after: { cli, _ in try storage.cleanup(work: #require(cli.workingDirectory)) }
             )
-            try await scenario.run(authenticated: false) { cli, _ in
+            try await scenario.run(authenticated: false, filePath: filePath, function: function, line: line) { cli, _ in
                 try await body(cli, storage, fixture + " ports")
             }
         }
