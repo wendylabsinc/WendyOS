@@ -107,7 +107,8 @@
                 } catch let error as AppTerminalError {
                     try #require(error.description == expected)
                 }
-                try #require(!child.exited(milliseconds: 0))
+                let exited = try child.exited(milliseconds: 0)
+                try #require(!exited)
             }
 
             func withSeparateLock(_ body: () throws -> Void) throws {
@@ -152,7 +153,8 @@
                             error.description == "Simulator run lock remains held after exit"
                         )
                     }
-                    try #require(child.exited(milliseconds: 0))
+                    let exited = try child.exited(milliseconds: 0)
+                    try #require(exited)
                     try requireOwner(work: work)
                 }
             } else {
@@ -169,7 +171,8 @@
                 try withSeparateLock { try refusal("Unreceipted QEMU lacks matching locked state") }
             }
             try cleanup(work: work)
-            try #require(child.exited(milliseconds: 0))
+            let exited = try child.exited(milliseconds: 0)
+            try #require(exited)
             try #require(!files.fileExists(atPath: root.path))
         }
     }
