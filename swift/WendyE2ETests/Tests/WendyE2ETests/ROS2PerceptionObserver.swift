@@ -60,16 +60,40 @@ extension ROS2CameraObserver {
         #endif
     }
 
+    func readDownloadedBag() async throws {
+        #if os(Linux)
+            _ = try await peerIdentity()
+            let execID = "read-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: Self.containerd + [
+                    "tasks", "exec", "--exec-id", execID, app + "-observer", "/bin/bash", "-c",
+                    #"source /opt/ros/humble/setup.bash && exec python3 /perception/read_bag.py "$1""#,
+                    "_", "/download/" + app,
+                ],
+                timeoutSeconds: 90, requireUTF8: true, recording: .privateCommand
+            )
+            try result.requireSuccess()
+            // The Humble reader prints full image planes. Save them once, as in the original text receipt.
+            let output = result.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            try Data(output.utf8).write(
+                to: directory.appendingPathComponent("reader.stdout"), options: .withoutOverwriting
+            )
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
     #if os(Linux)
+        private static let containerd = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
+        private var app: String { directory.deletingLastPathComponent().lastPathComponent }
+
         private func peerIdentity() async throws -> MediaEpisodeFixture.ProcessIdentity {
-            let app = directory.deletingLastPathComponent().lastPathComponent
             let peer = app + "-observer"
             func ctr(_ args: [String]) async throws -> String {
                 let result = try await cli.run(
                     executable: "/usr/bin/env",
-                    arguments: [
-                        "ctr", "--address", "/run/containerd/containerd.sock", "-n", "default",
-                    ] + args,
+                    arguments: Self.containerd + args,
                     timeoutSeconds: 10,
                     requireUTF8: true
                 )

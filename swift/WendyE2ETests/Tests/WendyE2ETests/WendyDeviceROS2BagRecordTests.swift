@@ -65,7 +65,7 @@ struct `'wendy device ros2 bag record'` {
                 recorded.count == 1 && recorded[0].sizeBytes > 0 && recorded[0].createdUnix > 0
             )
             try await cli.sh("\(bag) download \(app) \(app)/perception/download")
-            try await cli.sh("\(helper) read-bag")
+            try await camera.readDownloadedBag()
             let work = try #require(cli.workingDirectory)
             let directory = URL(fileURLWithPath: work).appendingPathComponent(app).appendingPathComponent("perception")
             try ROS2BagImages.verify(in: directory, camera: "p" + app.suffix(12))
