@@ -68,27 +68,6 @@ def before(run, binaries, image, mode):
     print(json.dumps(runtime))
 
 
-def write_project(app, image, mode):
-    directory = Path(app)
-    entitlements = [dict(type="network", mode="bridge")]
-    if mode == "avahi":
-        entitlements.append(dict(type="avahi"))
-    else:
-        require(mode == "egress", "unknown bridge case")
-    service = Path(__file__).with_name("bridge_http.py").read_text()
-    install = """import os, sys
-from pathlib import Path
-path = "/tmp/bridge_http.py"
-Path(path).write_text(sys.argv[1])
-os.execv(sys.executable, [sys.executable, "-I", path, "serve", "/tmp/bridge-file", "0.0.0.0"])
-"""
-    config = dict(appId=app, platform="linux", isolation="isolated", entitlements=entitlements)
-    web = dict(image=image, command=["python3", "-I", "-c", install, service])
-    for name, document in [("wendy.json", config), ("compose.yml", dict(services=dict(web=web)))]:
-        with (directory / name).open("x") as f:
-            json.dump(document, f)
-
-
 def avahi_state(app):
     key = hashlib.sha256((app + "_web").encode()).hexdigest()[:40]
     return Path("/run/wendy/avahi") / key
@@ -140,8 +119,6 @@ if __name__ == "__main__":
     action, *args = sys.argv[1:]
     if action == "before":
         before(*args)
-    elif action == "project":
-        write_project(*args)
     elif action == "receipt":
         receipt(*args)
     elif action == "removed":

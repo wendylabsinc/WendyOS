@@ -635,8 +635,9 @@ service and withdraws its registration` respectively.
 Swift collects the shared Linux task, CNI, namespace, route and listener-owner
 facts for the `NetworkAppFixture` services phase and the bridge app-facts phase.
 It validates the bridge egress rule or Avahi socket, refused endpoints, and
-payload digest before writing `network.json`. The `bridge_runtime.py` driver
-remains for its `before`, `project`, `receipt` and `removed` phases. The runner
+payload digest before writing `network.json`. Swift writes the app project and
+Compose files; `bridge_runtime.py` remains for its `before`, `receipt` and
+`removed` phases. The runner
 uses the Swift `managed-agent network-preflight` command before test
 setup. `network_runtime.py` remains for `before`, `host`, `offline`, `stopped`,
 `removed` and `empty`; its `preflight` and `services` phases are native Swift.

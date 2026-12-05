@@ -53,7 +53,27 @@ actor BridgeAppFixture {
         try #require(try await NetworkAppFixture.inventory(cli).isEmpty)
         try await cli.sh("mkdir \(app)")
         ownsApp = true
-        _ = try await observe(cli, ["project", app, image, mode.rawValue])
+        try await writeProject(cli, image: image)
+    }
+
+    private func writeProject(_ cli: WendyE2ESession, image: String) async throws {
+        let service = try String(contentsOf: Self.service, encoding: .utf8)
+        let documents = try BridgeAppProject.documents(
+            app: app,
+            image: image,
+            mode: mode,
+            service: service
+        )
+        try await LocalCLIAssertions.write(
+            cli,
+            path: app + "/wendy.json",
+            text: documents.project
+        )
+        try await LocalCLIAssertions.write(
+            cli,
+            path: app + "/compose.yml",
+            text: documents.compose
+        )
     }
 
     func deploy(_ cli: WendyE2ESession) async throws -> Network {
