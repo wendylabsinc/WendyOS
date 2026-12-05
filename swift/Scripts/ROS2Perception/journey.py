@@ -1,6 +1,5 @@
 """Host-side coordination for the private perception recording; the CLI owns both streams."""
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -9,9 +8,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-sys.path.insert(0, str(HERE))
 from E2EROS2Fixture import CTR, pid_of, info, record_image, run, require, service_info
-import loopback
 
 CLI = ["wendy", "--device", "127.0.0.1:50051", "device"]
 
@@ -24,10 +21,7 @@ def save(path, value):
 class Recording:
     def __init__(self, app):
         self.app = app
-        self.name = "p" + app[-12:]
-        self.topic = "/" + self.name + "/image_raw"
-        self.directory = Path(app).resolve()
-        self.art = self.directory / "perception"
+        self.art = Path(app).resolve() / "perception"
         self.peer = app + "-observer"
 
     def start_peer(self):
@@ -53,13 +47,10 @@ class Recording:
         require(Path("/proc/self/ns/net").samefile(f"/proc/{pid}/ns/net"), "peer network changed")
         return [pid, birth]
 
-    def restore(self, tool=None):
+    def restore(self, tool):
         if not (self.art / "binding.json").exists():
             return
-        if tool is None:
-            self.restore_node()
-        else:
-            print(run(tool, "ros-loopback", "restore", str(self.art)))
+        print(run(tool, "ros-loopback", "restore", str(self.art)))
         baseline = self.art / "initial-bags.json"
         if baseline.exists():
             initial = json.loads(baseline.read_text())
@@ -80,30 +71,6 @@ class Recording:
                     f.unlink()
                 path.rmdir()
             require(json.loads(run(*CLI, "ros2", "bag", "list", "--json")) == initial, "bag restore failed")
-
-    def restore_node(self):
-        binding = json.loads((self.art / "binding.json").read_text())
-        require(not run(*CTR, "containers", "ls", "-q") and len(run(*CTR, "tasks", "ls").splitlines()) == 1,
-                "private runtime still occupied; preserve video node and bag")
-        fd = loopback.open_control(binding)
-        try:
-            # A discovery failure can precede the public listing. Require the
-            # exact run-unique source label, initially vacant range and owner.
-            candidates = [p for p in loopback.SYS.iterdir() if p.name != "video63"]
-            if candidates:
-                node, = candidates
-                match = re.fullmatch(r"video(1[0-9]{2})", node.name)
-                require(match and 128 <= int(match[1]) <= 199, "foreign video device")
-                nr = int(match[1])
-                label = "ROS 2 " + self.topic
-                identity = loopback.verify_node(fd, nr, label)
-                observed = self.art / "video-node.json"
-                if observed.exists():
-                    require(identity == json.loads(observed.read_text()), "dynamic node replaced")
-                loopback.remove(fd, nr, label, identity)
-            loopback.validate_initial()
-        finally:
-            os.close(fd)
 
 
 if __name__ == "__main__":
