@@ -664,7 +664,7 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    private func verifiedAddress(
+    func verifiedAddress(
         _ cli: WendyE2ESession,
         reportedDevice: String,
         urlHost: String
@@ -700,6 +700,21 @@ struct HTTPAppFixture: Sendable {
         }
         let agentHost = try hostname(String(authority[0]))
         let httpHost = try hostname(urlHost)
+        #if os(macOS) || os(Linux)
+            if cli.machine.isLocal && cli.machine.os == .current {
+                let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+                let result = try await cli.run(
+                    executable: tool.path,
+                    arguments: ["_http-app-address", device, agentHost, httpHost],
+                    timeoutSeconds: 30,
+                    requireUTF8: true
+                )
+                try result.requireSuccess()
+                return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        #endif
+        // Split-host sessions must query the CLI machine's resolver.
         let script = """
             import socket, sys
             def addresses(host):
