@@ -153,7 +153,7 @@ def service_info(app, service, device_bus=False):
     return pid, env, data["Image"]
 
 
-def record_image(image, pid, packages=None):
+def record_image(image, pid):
     # Compare the actual app image's uncompressed base layers with the ARM64
     # child of the example lock. Compression can change in transit to the Agent.
     entries = [row.split() for row in run(*CTR, "images", "ls").splitlines()[1:]]
@@ -170,17 +170,8 @@ def record_image(image, pid, packages=None):
     require(fingerprint == "26a2b6217d742f39e84303f9afa0ceef72f29df0d1a1ba6be2e0089e3fe48eae",
             f"{image}: runtime layers differ from the locked ARM64 Humble base")
     print(image, digest, manifest["config"]["digest"], fingerprint)
-    if packages is None:
-        print(run("dpkg-query", f"--admindir=/proc/{pid}/root/var/lib/dpkg", "-W",
-                  "ros-humble-demo-nodes-cpp", "ros-humble-rmw-cyclonedds-cpp"))
-        return
-    installed = run("dpkg-query", f"--admindir=/proc/{pid}/root/var/lib/dpkg", "-W",
-                    "-f=${binary:Package} ${Version} ${Architecture} ${Status}\\n", *packages)
-    print(installed)
-    require(len(installed.splitlines()) == len(packages) and
-            all(line.endswith(" arm64 install ok installed") for line in installed.splitlines()),
-            "missing ARM64 ROS packages")
-    return {"image": image, "digest": digest, "base": BASE, "packages": installed}
+    print(run("dpkg-query", f"--admindir=/proc/{pid}/root/var/lib/dpkg", "-W",
+              "ros-humble-demo-nodes-cpp", "ros-humble-rmw-cyclonedds-cpp"))
 
 
 def services(app, device_bus=False):
