@@ -804,7 +804,8 @@ case "\$(uname -s)" in
     fi ;;
 esac
 if [[ $(shell_quote "$LIMITED_AUTH") == true ]]; then set -- --limited-auth "\$@"; fi
-exec python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") "\$@"
+echo 'ERROR: the Swift device-cache fixture is unavailable on the CLI machine.' >&2
+exit 69
 EOF
     if ! AGENT_INFO_JSON="$(run_cache_command "$cache_tool" "$cache_command")"; then
       echo "ERROR: CLI device cache fixture cannot validate $DEVICE_ADDRESS." >&2
