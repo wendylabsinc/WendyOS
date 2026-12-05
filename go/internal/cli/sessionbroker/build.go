@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 
@@ -17,12 +18,26 @@ import (
 )
 
 // The CLI and the detached helper compare executable builds even when two
-// development builds share a version string and IPC schema. Desktop embedders
-// compare against their bundled CLI. Mobile brokers live inside the installed
-// app and tunnel extension, which the OS updates together.
+// development builds share a version string and IPC schema. Only a broker
+// started from this CLI's own helper path is replaced: another installation,
+// such as the desktop app's bundled CLI, shares the same settings directory.
+// Mobile brokers live inside the installed app and tunnel extension, which the
+// OS updates together.
 const brokerBuildHeader = "wendy-session-broker-build"
 
 func embeddedBuildID() string { return "embedded-" + version.Version }
+
+// runningExecutablePath is the helper path a broker publishes with its build.
+var runningExecutablePath = func() string {
+	if embeddedHost.Load() != nil {
+		return ""
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return path
+}
 
 func runningBuildID() (string, error) {
 	if embeddedHost.Load() != nil {
@@ -115,10 +130,17 @@ func (s stateFile) checkBuild() error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errBrokerBuildUnknown, err)
 	}
-	if s.BuildID != expected {
-		return &obsoleteBroker{s.Spec}
+	if s.BuildID == expected {
+		return nil
 	}
-	return nil
+	if s.Executable != "" && embeddedHost.Load() == nil {
+		// Replacing another installation's compatible broker would make the
+		// two installations replace each other on every command.
+		if path, err := HelperExecutable(); err == nil && filepath.Clean(path) != filepath.Clean(s.Executable) {
+			return nil
+		}
+	}
+	return &obsoleteBroker{s.Spec}
 }
 
 func (s stateFile) checkResponse(header metadata.MD) error {

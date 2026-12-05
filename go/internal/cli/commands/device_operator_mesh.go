@@ -43,10 +43,7 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		defer cancel()
 		var failureMessage string
 		client, err := sessionbroker.EnableOperatorAutomatic(ctx, auth.Certificates[0], func(reason error) {
-			failureMessage = reason.Error()
-			if errors.Is(reason, sessionbroker.ErrCarrierStartupTimeout) {
-				failureMessage = fmt.Sprintf("Failed to start Wendy Net within %.0f seconds.", wait.Seconds())
-			}
+			failureMessage = netConnectFailureMessage(reason, wait)
 			if !jsonOutput {
 				fmt.Fprintln(cmd.ErrOrStderr(), failureMessage+" Cleaning up...")
 			}
@@ -78,6 +75,18 @@ func newDeviceOperatorMeshConnectCmd() *cobra.Command {
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Wendy Net is enabled with %s.\n", strings.ToUpper(strings.Join(client.OperatorCarriers, ", ")))
 		return err
 	}}
+}
+
+// netConnectFailureMessage explains why connect is withdrawing its attempt.
+func netConnectFailureMessage(reason error, wait time.Duration) string {
+	switch {
+	case errors.Is(reason, sessionbroker.ErrCarrierStartupTimeout):
+		return fmt.Sprintf("Failed to start Wendy Net within %.0f seconds.", wait.Seconds())
+	case errors.Is(reason, context.Canceled):
+		return "Connecting to Wendy Net was canceled."
+	default:
+		return reason.Error()
+	}
 }
 
 func newDeviceOperatorMeshDisconnectCmd() *cobra.Command {
