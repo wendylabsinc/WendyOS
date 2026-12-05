@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 /// Explicit opt-in: builds and mutates only a uniquely named app on the selected device.
 let httpAppTestsEnabled = ProcessInfo.processInfo.environment["WENDY_E2E_HTTP_APP"] == "true"
@@ -448,34 +449,21 @@ struct HTTPAppFixture: Sendable {
     }
 
     func setVersion(_ cli: WendyE2ESession, _ version: String) async throws {
-        if FirstAppWorkspace.local(cli) {
-            try AppsFixtureFiles.withRoot(cli) { root in
-                let path = app + "/wendy.json"
-                let document = try JSONSerialization.jsonObject(with: root.read(path))
-                guard var config = document as? [String: Any], var env = config["env"] as? [String: Any]
-                else {
-                    throw AppTerminalError("Expected HTTP app manifest with an environment object")
-                }
-                config["version"] = version
-                env["E2E_HTTP_VERSION"] = version
-                config["env"] = env
-                let bytes = try JSONSerialization.data(
-                    withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
-                try root.overwrite(bytes, to: path)
+        guard FirstAppWorkspace.local(cli) else { throw AppsFixtureFiles.Failure.unsupportedSession }
+        try AppsFixtureFiles.withRoot(cli) { root in
+            let path = app + "/wendy.json"
+            let document = try JSONSerialization.jsonObject(with: root.read(path))
+            guard var config = document as? [String: Any], var env = config["env"] as? [String: Any]
+            else {
+                throw AppTerminalError("Expected HTTP app manifest with an environment object")
             }
-            return
+            config["version"] = version
+            env["E2E_HTTP_VERSION"] = version
+            config["env"] = env
+            let bytes = try JSONSerialization.data(
+                withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
+            try root.overwrite(bytes, to: path)
         }
-        // Keep the manifest on its CLI machine when this session uses another host.
-        let script = """
-            import json
-            from pathlib import Path
-            p = Path(\(String(reflecting: app))) / 'wendy.json'
-            config = json.loads(p.read_text())
-            config['version'] = \(String(reflecting: version))
-            config['env']['E2E_HTTP_VERSION'] = \(String(reflecting: version))
-            p.write_text(json.dumps(config))
-            """
-        try await cli.sh("python3 -c \(Self.quote(script))")
     }
 
     struct LogEntry: Decodable, Sendable {
