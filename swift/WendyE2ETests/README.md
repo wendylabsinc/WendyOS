@@ -961,8 +961,8 @@ The Swift scenario owns the full enrollment, roster, retirement and reset
 lifecycle, including its private runtime and process receipts. It checks the
 installed CLI profile, public device leaf and final reset state in process.
 Offline profile controls also run in Swift. The remaining Python controls cover
-journal, process and private-runtime failure cases; port those before removing
-the fixture files.
+journal, CLI/process integration, cleanup and private-runtime failure cases;
+port those before removing the fixture files.
 One unique name and normal CLI-issued UUID bind the actual Cloud row, installed
 public leaf and direct authenticated retirement. Revocation is required in the normal CLI result
 for that exact leaf; Cloud absence and restarted Open state/key removal are

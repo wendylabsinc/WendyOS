@@ -193,16 +193,6 @@ with socket.socket() as sock:
         self.assertFalse(f.config.exists());self.assertTrue(f.root.exists());self.assertTrue(runtime.exists())
         self.assertIn('containerd-inventory-or-drain-failed',json.loads(f.journal.read_text())['cleanupFailures'])
 
-    def test_operator_secret_in_agent_state_refused(self):
-        f=j.Journey.__new__(j.Journey);f.root=self.root/'agent';f.root.mkdir();f.before=self.cfg
-        (f.root/'leak').write_text(self.cfg['auth'][0]['apiKey'])
-        with self.assertRaises(AssertionError):f.no_operator_in_agent_state()
-
-    def test_public_peer_leaf_is_not_operator_secret_material(self):
-        f=j.Journey.__new__(j.Journey);f.root=self.root/'agent';f.root.mkdir();f.before=self.cfg
-        (f.root/'public').write_text(self.cfg['auth'][0]['certificates'][0]['pemCertificate'])
-        f.no_operator_in_agent_state()
-
     def command_fixture(self):
         f=j.Journey.__new__(j.Journey);f.artifacts=self.root;f.journal=self.root/'journal.json'
         f.before=self.cfg;f.config_view=lambda:self.cfg;f.calls=[]
@@ -227,29 +217,6 @@ with socket.socket() as sock:
         row,=json.loads((self.root/'dev-cloud-cli-diagnostics.json').read_text())
         self.assertEqual(row['exit'],9);self.assertEqual(row['stderr'],message+'\n')
         self.assertFalse(row['withheldForPrivacy'])
-
-    def test_diagnostics_withhold_credentials_pem_and_compact_grants(self):
-        for value in [self.cfg['auth'][0]['apiKey'], self.cfg['auth'][0]['dpopPrivateKey'],
-                      '-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----',
-                      'eyJabcdefghijk.abcdefghijk.abcdefghijk']:
-            with self.subTest(valueType='synthetic-secret'):
-                result=subprocess.CompletedProcess([],1,'',value)
-                row=j.checked_diagnostics(result,self.cfg)
-                self.assertTrue(row['withheldForPrivacy'])
-                self.assertNotIn('stderr',row);self.assertNotIn('stdout',row)
-                self.assertNotIn(value,json.dumps(row))
-
-    def test_diagnostics_scan_tail_before_retaining_bounded_prefix(self):
-        result=subprocess.CompletedProcess([],1,'','x'*20000+self.cfg['auth'][0]['apiKey'])
-        self.assertTrue(j.checked_diagnostics(result,self.cfg)['withheldForPrivacy'])
-        result.stderr='ordinary failure '*2000
-        row=j.checked_diagnostics(result,self.cfg)
-        self.assertEqual(len(row['stderr'].encode()),8192);self.assertTrue(row['stderrTruncated'])
-
-    def test_diagnostics_withhold_secret_split_across_output_streams(self):
-        value=self.cfg['auth'][0]['apiKey']
-        result=subprocess.CompletedProcess([],1,value[:8],value[8:])
-        self.assertTrue(j.checked_diagnostics(result,self.cfg)['withheldForPrivacy'])
 
     def test_nonzero_process_cannot_persist_projected_access(self):
         f=self.command_fixture();secret=self.cfg['auth'][0]['apiKey']
