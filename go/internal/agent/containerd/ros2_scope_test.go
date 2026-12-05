@@ -93,13 +93,13 @@ func TestBuildROS2Env_PeripheralsWithoutHardwareIsDevice(t *testing.T) {
 
 func TestROS2SidecarKeepsPeripheralInterfaces(t *testing.T) {
 	limited := `<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo"/><NetworkInterface name="eth1"/></Interfaces></General></Domain></CycloneDDS>`
-	discovery := ros2AppDiscoveryEnv([]string{"ROS_LOCALHOST_ONLY=0", "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET", "CYCLONEDDS_URI=" + limited})
+	discovery := ros2AppDiscoveryEnv([]string{"ROS_LOCALHOST_ONLY=0", "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET", "CYCLONEDDS_URI=" + limited}, "humble")
 	got := ros2WithDiscoveryEnv([]string{"PATH=/usr/bin", "CYCLONEDDS_URI=stale"}, discovery)
 	if lastEnv(got, "CYCLONEDDS_URI") != limited || strings.Count(strings.Join(got, "\n"), "CYCLONEDDS_URI=") != 1 {
 		t.Errorf("sidecar env = %v, want only the app's interface limit", got)
 	}
 	// A loopback app's CycloneDDS config is not needed: loopback already limits it.
-	local := ros2AppDiscoveryEnv([]string{"ROS_LOCALHOST_ONLY=1", "CYCLONEDDS_URI=" + limited})
+	local := ros2AppDiscoveryEnv([]string{"ROS_LOCALHOST_ONLY=1", "CYCLONEDDS_URI=" + limited}, "humble")
 	if lastEnv(local, "CYCLONEDDS_URI") != "" {
 		t.Errorf("loopback sidecar discovery = %v, want no CycloneDDS override", local)
 	}
