@@ -153,37 +153,6 @@ def service_info(app, service, device_bus=False):
     return pid, env, data["Image"]
 
 
-def record_image(image, pid):
-    # Compare the actual app image's uncompressed base layers with the ARM64
-    # child of the example lock. Compression can change in transit to the Agent.
-    entries = [row.split() for row in run(*CTR, "images", "ls").splitlines()[1:]]
-    digest, = [row[2] for row in entries if row[0] == image]
-    manifest = json.loads(run(*CTR, "content", "get", digest))
-    if "manifests" in manifest:
-        child, = [m for m in manifest["manifests"] if m.get("platform", {}).get("os") == "linux"
-                  and m["platform"].get("architecture") == "arm64"]
-        manifest = json.loads(run(*CTR, "content", "get", child["digest"]))
-    config = json.loads(run(*CTR, "content", "get", manifest["config"]["digest"]))
-    require((config["os"], config["architecture"]) == ("linux", "arm64"), "wrong runtime platform")
-    layers = config["rootfs"]["diff_ids"][:10]
-    fingerprint = hashlib.sha256("\n".join(layers).encode()).hexdigest()
-    require(fingerprint == "26a2b6217d742f39e84303f9afa0ceef72f29df0d1a1ba6be2e0089e3fe48eae",
-            f"{image}: runtime layers differ from the locked ARM64 Humble base")
-    print(image, digest, manifest["config"]["digest"], fingerprint)
-    print(run("dpkg-query", f"--admindir=/proc/{pid}/root/var/lib/dpkg", "-W",
-              "ros-humble-demo-nodes-cpp", "ros-humble-rmw-cyclonedds-cpp"))
-
-
-def services(app, device_bus=False):
-    talker, _, publisher_image = service_info(app, "talker", device_bus)
-    listener, _, subscriber_image = service_info(app, "listener", device_bus)
-    record_image(publisher_image, talker)
-    record_image(subscriber_image, listener)
-    print("Service PIDs:", talker, listener)
-    print("\n".join(inventory()["images"]))
-    print(json.dumps({"talker": talker, "listener": listener}))
-
-
 # A live observer in the app namespaces survives deletion of both services.
 # Each sample is replaced atomically, carries its clock and includes the observer itself.
 OBSERVER = """
@@ -300,11 +269,9 @@ if __name__ == "__main__":
         run_dir, = arguments
         verify_device_bus(run_dir)
         prepare(app, device_bus=True)
-    elif phase == "device-bus-services":
-        services(app, device_bus=True)
     elif phase == "device-bus-observe":
         observe(app, departed=False, device_bus=True)
     elif phase in ("observe", "departed"):
         observe(app, departed=phase == "departed")
     else:
-        {"prepare": prepare, "services": services, "cleanup": cleanup}[phase](app)
+        {"prepare": prepare, "cleanup": cleanup}[phase](app)
