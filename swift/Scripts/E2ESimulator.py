@@ -2,7 +2,6 @@
 
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,25 +16,7 @@ import struct
 import subprocess
 import sys
 
-IMAGE_SHA = "f4237e58fbded13f661d9c053680ef3622fc0525a7f9fb76df13bb9354e3d762"
-RAW_SHA = "317f917e3975216a5e0850d656061a5bb02b339da1557a0b8680363206a430ff"
-RAW_SIZE = 7383041024
 PORT = 25151
-
-
-def digest(path, limit=None):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        while limit is None or limit > 0:
-            chunk = stream.read(min(4 << 20, limit) if limit is not None else 4 << 20)
-            if not chunk:
-                if limit:
-                    raise ValueError(f"short file: {path}")
-                break
-            h.update(chunk)
-            if limit is not None:
-                limit -= len(chunk)
-    return h.hexdigest()
 
 
 def data_needs_recovery(disk):
@@ -77,12 +58,10 @@ class Simulator:
         self.config = self.root / "config"
         self.vm = self.config / "vms" / name
         self.disk = self.vm / "disk.img"
-        self.cache = self.root / "cache/wendy/os-images" / f"vm-sha256-{IMAGE_SHA}.image"
         self.marker = self.root / "scenario-owner"
         self.receipt = self.root / "qemu-process.json"
-        self.unrelated = self.vm.parent / "notes.txt"
 
-    def prepare(self):
+    def preflight(self):
         assert platform.system() == "Linux" and platform.machine() == "aarch64" and os.getuid() != 0
         assert os.environ["WENDY_E2E_SIMULATOR"] == "true"
         ports_free()
@@ -93,13 +72,6 @@ class Simulator:
         )
         assert Path("/usr/share/AAVMF/AAVMF_CODE.fd").stat().st_size == 64 << 20
         assert shutil.which("qemu-system-aarch64")
-        self.root.mkdir(mode=0o700)
-        self.marker.write_text(str(Path.cwd()))
-        self.vm.parent.mkdir(parents=True)
-        self.unrelated.write_text(self.name)
-        self.cache.parent.mkdir(parents=True)
-        shutil.copyfile(os.environ["WENDY_E2E_SIMULATOR_IMAGE"], self.cache)
-        assert digest(self.cache) == IMAGE_SHA, "incorrect staged release"
 
     def run(self, *args, codes=(0,), timeout=30):
         binary = Path(os.environ["WENDY_E2E_CLI_BIN_DIR"]) / "wendy"
@@ -205,7 +177,6 @@ class Simulator:
 
     def boots(self):
         saved = self.identity()
-        assert digest(self.disk, RAW_SIZE) == RAW_SHA, "created disk differs from pinned image"
         start = ["vm", "start", self.name, "--net", "user", "--port", str(PORT)]
         start += ["--memory", "4096", "--cpus", "4", "--detach"]
         first_process = first_agent = None
@@ -282,4 +253,4 @@ if __name__ == "__main__":
         raise RuntimeError("simulator observations require assertions")
     os.umask(0o077)
     sim = Simulator(sys.argv[1])
-    {"prepare": sim.prepare, "boots": sim.boots, "cleanup": sim.cleanup}[sys.argv[2]]()
+    {"preflight": sim.preflight, "boots": sim.boots, "cleanup": sim.cleanup}[sys.argv[2]]()

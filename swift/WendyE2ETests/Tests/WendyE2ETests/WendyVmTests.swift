@@ -26,7 +26,12 @@ struct `'wendy vm'` {
         let scenario = CLIAndAgentScenario(
             before: { cli, _ in
                 if let verifyAgent { try await HTTPAppFixture.verifyManagedAgent(cli, verifyAgent) }
-                try await cli.sh(fixture + " prepare")
+                try await cli.sh(fixture + " preflight")
+                #if os(Linux) || os(macOS)
+                    let image = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_SIMULATOR_IMAGE"])
+                    let storage = try SimulatorStorage(name: name, parent: URL(fileURLWithPath: "/tmp"))
+                    try storage.stageRelease(cli, image: URL(fileURLWithPath: image))
+                #endif
             },
             after: { cli, _ in try await cli.sh(fixture + " cleanup") }
         )
@@ -34,6 +39,8 @@ struct `'wendy vm'` {
             #if os(Linux) || os(macOS)
                 let storage = try SimulatorStorage(name: name, parent: URL(fileURLWithPath: "/tmp"))
                 let original = try await storage.create(cli)
+                let release = try SimulatorStorage.prefixHash(storage.disk, bytes: 7_383_041_024)
+                try #require(release == "317f917e3975216a5e0850d656061a5bb02b339da1557a0b8680363206a430ff")
                 try await cli.sh(fixture + " boots")
                 try await storage.remove(cli, original: original)
             #else

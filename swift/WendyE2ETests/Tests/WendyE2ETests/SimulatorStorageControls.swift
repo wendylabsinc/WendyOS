@@ -3,6 +3,23 @@ import Testing
 
 #if os(macOS) || os(Linux)
     @Suite struct SimulatorStorageControls {
+        @Test func `hashes exactly the pinned release prefix of the grown disk`() throws {
+            let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: parent) }
+            let disk = parent.appendingPathComponent("disk.img")
+            let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            for contents in ["abc", "abc-grown-disk"] {
+                try Data(contents.utf8).write(to: disk)
+                #expect(try SimulatorStorage.prefixHash(disk, bytes: 3) == expected)
+            }
+            try Data("ab".utf8).write(to: disk)
+            #expect(throws: (any Error).self) { try SimulatorStorage.prefixHash(disk, bytes: 3) }
+            let link = parent.appendingPathComponent("linked.img")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: disk)
+            #expect(throws: (any Error).self) { try SimulatorStorage.prefixHash(link, bytes: 1) }
+        }
+
         @Test func `checks the owned release disk and rejects replacement or unsafe storage`()
             throws
         {
