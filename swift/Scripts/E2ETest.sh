@@ -714,10 +714,7 @@ if stage=$(mktemp -d "${TMPDIR:-/tmp}/wendy-cache-tools.XXXXXXXX"); then
   trap 'rm -rf -- "$stage"' EXIT
   trap 'exit 1' HUP INT TERM
   (umask 077; tar -xof - -C "$stage" swift-e2e-testing wendy-e2e-process)
-  if (ulimit -c 0; "$stage/swift-e2e-testing" _device-cache --help &&
-      "$stage/wendy-e2e-process" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
-    tool="$stage/swift-e2e-testing"
-  fi
+  tool="$stage/swift-e2e-testing"
 else
   cat >/dev/null
 fi
@@ -754,7 +751,13 @@ set -eu
 set -- --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")
 case "\$(uname -s)" in
   Darwin|Linux)
-    if [[ -x "\$tool" && -x "\${tool%/*}/wendy-e2e-process" ]]; then
+    # Older tools print root help and exit zero for unknown subcommands.
+    if [[ -x "\$tool" && -x "\${tool%/*}/wendy-e2e-process" ]] &&
+       help="\$(ulimit -c 0; "\$tool" _device-cache --help 2>/dev/null)" &&
+       grep -Eq '^USAGE: swift-e2e-testing _device-cache([[:space:]]|$)' <<< "\$help" &&
+       { [[ $(shell_quote "$LIMITED_AUTH") == true ]] ||
+         grep -Eq '^[[:space:]]+--ordinary-profile([[:space:]]|$)' <<< "\$help"; } &&
+       (ulimit -c 0; "\${tool%/*}/wendy-e2e-process" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
       if [[ $(shell_quote "$LIMITED_AUTH") == false ]]; then set -- --ordinary-profile "\$@"; fi
       exec "\$tool" _device-cache "\$@"
     fi ;;
