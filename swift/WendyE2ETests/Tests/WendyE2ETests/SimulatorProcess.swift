@@ -1,5 +1,5 @@
 #if os(Linux)
-    import CLinuxSimulator
+    import CLinuxProcess
     import CoreFoundation
     import Foundation
     import Glibc
@@ -46,7 +46,7 @@
 
         init(pid: Int32, storage: SimulatorStorage, mac: String) throws {
             guard pid > 1 else { throw AppTerminalError("Invalid QEMU PID") }
-            let handle = simulator_pidfd_open(pid)
+            let handle = wendy_pidfd_open(pid)
             guard handle >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
             do {
                 let proc = "/proc/\(pid)"
@@ -103,7 +103,7 @@
         }
 
         func terminateOwned() throws {
-            guard simulator_pidfd_signal(fd, SIGKILL) == 0, try exited(milliseconds: 5_000) else {
+            guard wendy_pidfd_signal(fd, SIGKILL) == 0, try exited(milliseconds: 5_000) else {
                 throw AppTerminalError("Could not stop the verified QEMU process")
             }
         }
