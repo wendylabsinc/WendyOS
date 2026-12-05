@@ -21,6 +21,38 @@ struct BridgeAppRuntimeControlTests {
     }
 
     @Test
+    func `parses only complete private containerd task rows`() throws {
+        #expect(try BridgeAppRuntime.taskNames("TASK PID STATUS\n") == [])
+        #expect(
+            try BridgeAppRuntime.taskNames("TASK PID STATUS\nbridge-app_web 42 RUNNING\n")
+                == ["bridge-app_web"]
+        )
+        #expect(throws: BridgeAppRuntime.Failure.self) {
+            try BridgeAppRuntime.taskNames("TASK PID STATUS\nbridge-app_web invalid RUNNING\n")
+        }
+        #expect(throws: BridgeAppRuntime.Failure.self) {
+            try BridgeAppRuntime.taskNames("TASK PID STATUS\nmalformed row\n")
+        }
+    }
+
+    @Test
+    func `process cleanup compares PID and birth time`() throws {
+        try BridgeAppRuntime.requireRetiredProcessIdentity([42, 100], current: nil, label: "test")
+        try BridgeAppRuntime.requireRetiredProcessIdentity(
+            [42, 100],
+            current: [42, 101],
+            label: "test"
+        )
+        #expect(throws: BridgeAppRuntime.Failure.self) {
+            try BridgeAppRuntime.requireRetiredProcessIdentity(
+                [42, 100],
+                current: [42, 100],
+                label: "test"
+            )
+        }
+    }
+
+    @Test
     func `accepts only exact ordered matching request receipts`() throws {
         let after = BridgeAppRuntime.uuid5(
             namespace: try #require(UUID(uuidString: nonce)),

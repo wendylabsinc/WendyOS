@@ -15,25 +15,12 @@ actor BridgeAppFixture {
     private static let service = HTTPAppFixture.supportDirectory.appendingPathComponent(
         "bridge_http.py"
     )
-    private static let observer = HTTPAppFixture.supportDirectory.appendingPathComponent(
-        "bridge_runtime.py"
-    )
     private static let command = NetworkAppFixture.command
 
     init(_ mode: Mode) { self.mode = mode }
 
     struct Network: Decodable {
         let ip, fileSHA256: String
-    }
-
-    private func observe(_ cli: WendyE2ESession, _ args: [String]) async throws -> Data {
-        let command = ([Self.observer.path] + args).map(LocalCLIAssertions.quote).joined(
-            separator: " "
-        )
-        return try await cli.sh("python3 -BI " + command) { result in
-            try result.requireSuccess()
-            return Data(result.stdout.utf8)
-        }
     }
 
     func prepare(_ cli: WendyE2ESession, _ agent: WendyE2ESession) async throws {
@@ -148,7 +135,7 @@ actor BridgeAppFixture {
         if try await NetworkAppFixture.inventory(cli).contains(app) {
             try await cli.sh("\(Self.command) device apps remove \(app) --force")
         }
-        _ = try await observe(cli, ["removed", app])
+        try await BridgeAppRuntime.verifyRemoved(cli, app: app)
         try #require(try await NetworkAppFixture.inventory(cli).isEmpty)
         ownsApp = false
     }

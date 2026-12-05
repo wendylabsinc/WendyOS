@@ -637,8 +637,8 @@ facts for the `NetworkAppFixture` services phase and the bridge app-facts phase.
 It validates the bridge egress rule or Avahi socket, refused endpoints, and
 payload digest before writing `network.json`. Swift writes the app project and
 Compose files and checks the private runtime, endpoint process, interfaces,
-routes and pre-deployment listener state. `bridge_runtime.py` remains for its
-`receipt` and `removed` phases. The runner uses the Swift
+routes and pre-deployment listener state. Bridge transfer receipts and
+post-removal cleanup are also verified by the Swift fixture. The runner uses the Swift
 `managed-agent network-preflight` command before test
 setup. `network_runtime.py` remains for `before`, `host`, `offline`, `stopped`,
 `removed` and `empty`; its `preflight` and `services` phases are native Swift.

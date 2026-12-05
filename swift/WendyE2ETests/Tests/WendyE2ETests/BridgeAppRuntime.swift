@@ -66,6 +66,264 @@ enum BridgeAppRuntime {
         }
     }
 
+    static func taskNames(_ output: String) throws -> [String] {
+        let rows = output.split(whereSeparator: \.isNewline)
+        guard
+            rows.first?.split(whereSeparator: \.isWhitespace).map(String.init)
+                == ["TASK", "PID", "STATUS"]
+        else { throw Failure.invalidState("unknown private containerd task inventory") }
+        return try rows.dropFirst().map { row in
+            let fields = row.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 3, Int(fields[1]) != nil else {
+                throw Failure.invalidState("malformed private containerd task row: \(row)")
+            }
+            return String(fields[0])
+        }
+    }
+
+    static func requireRetiredProcessIdentity(
+        _ saved: [Int],
+        current: [Int]?,
+        label: String
+    ) throws {
+        guard saved.count == 2, saved[0] > 1, saved[1] > 0 else {
+            throw Failure.invalidState("malformed saved \(label) identity")
+        }
+        try require(current != saved, "surviving \(label): \(saved)")
+    }
+
+    #if os(Linux)
+        private static func pathExists(_ path: String) -> Bool {
+            var value = stat()
+            return lstat(path, &value) == 0
+        }
+
+        private static func processIdentity(_ pid: Int) throws -> [Int]? {
+            guard FileManager.default.fileExists(atPath: "/proc/\(pid)") else { return nil }
+            do { return [pid, Int(try HTTPAppFixture.taskStartTicks(pid))] } catch {
+                guard FileManager.default.fileExists(atPath: "/proc/\(pid)") else { return nil }
+                throw error
+            }
+        }
+
+        private static func requireProcessRetired(_ identity: [Int], _ label: String) throws {
+            try requireRetiredProcessIdentity(identity, current: nil, label: label)
+            try requireRetiredProcessIdentity(
+                identity,
+                current: try processIdentity(identity[0]),
+                label: label
+            )
+        }
+
+        private static func cniInventory(
+            _ cli: WendyE2ESession
+        ) async throws
+            -> (tasks: [String], containers: [String])
+        {
+            let prefix = ["--address", "/run/containerd/containerd.sock", "--namespace", "default"]
+            let taskText = try await ManagedNetworkObservation.command(
+                cli,
+                "ctr",
+                prefix + ["tasks", "ls"]
+            )
+            let tasks = try taskNames(taskText)
+            let containersText = try await ManagedNetworkObservation.command(
+                cli,
+                "ctr",
+                prefix + ["containers", "ls", "-q"]
+            )
+            return (
+                tasks,
+                containersText.isEmpty
+                    ? [] : containersText.split(whereSeparator: \.isNewline).map(String.init)
+            )
+        }
+
+        static func verifyRemoved(_ cli: WendyE2ESession, app: String) async throws {
+            guard let workingDirectory = cli.workingDirectory else {
+                throw Failure.invalidState("missing bridge scenario working directory")
+            }
+            let appPath = URL(fileURLWithPath: workingDirectory).appendingPathComponent(app).path
+            let taskName = app + "_web"
+            let cni = "/run/wendy/cni"
+
+            let inventories = try await cniInventory(cli)
+            try require(!inventories.tasks.contains(taskName), "residual task: \(taskName)")
+            try require(
+                !inventories.containers.contains(taskName),
+                "residual container: \(taskName)"
+            )
+            try require(
+                !pathExists("/run/wendy/netns/\(taskName)"),
+                "residual namespace mount: \(taskName)"
+            )
+
+            let owner = "wendy-\(app)/\(taskName)/eth0"
+            let ownerDigest = SHA256.hash(data: Data(owner.utf8)).map { String(format: "%02x", $0) }
+                .joined()
+            let chainInput = Data(("wendy-\(app)\(taskName)").utf8)
+            let chainDigest = SHA512.hash(data: chainInput).map {
+                String(format: "%02x", $0)
+            }.joined()
+            let nat = try await ManagedNetworkObservation.command(
+                cli,
+                "iptables",
+                ["-t", "nat", "-S"]
+            )
+            let filter = try await ManagedNetworkObservation.command(
+                cli,
+                "iptables",
+                ["-t", "filter", "-S"]
+            )
+            try require(
+                !nat.contains("CNI-" + String(chainDigest.prefix(24))) && !nat.contains(taskName),
+                "residual NAT rules: \(taskName)"
+            )
+            try require(!filter.contains(ownerDigest), "residual filter rules: \(taskName)")
+            try require(
+                !pathExists("\(cni)/bridge-internet/\(ownerDigest).json"),
+                "residual bridge grant: \(taskName)"
+            )
+
+            let networkPath = appPath + "/network.json"
+            var savedRows: [String: Any] = [:]
+            if FileManager.default.fileExists(atPath: networkPath) {
+                let root = try object(
+                    JSONSerialization.jsonObject(with: data(networkPath)),
+                    "network receipt"
+                )
+                savedRows = root
+            }
+            let links = try rows(
+                json(
+                    await ManagedNetworkObservation.command(cli, "ip", ["-j", "link"]),
+                    "runtime links"
+                ),
+                "runtime links"
+            )
+            let namespacesText = try await ManagedNetworkObservation.command(
+                cli,
+                "lsns",
+                ["-rn", "-t", "net", "-o", "NS"]
+            )
+            let namespaces = try Set(
+                namespacesText.split(whereSeparator: \.isNewline).map { row in
+                    guard let inode = Int(row) else {
+                        throw Failure.invalidState(
+                            "malformed network namespace inventory row: \(row)"
+                        )
+                    }
+                    return inode
+                }
+            )
+            let selfNamespace = try ManagedNetworkObservation.namespaceInode(Int(getpid()), "net")
+            try require(namespaces.contains(selfNamespace), "incomplete namespace inventory")
+
+            if let row = savedRows["web"] {
+                let web = try object(row, "saved web network row")
+                guard let netns = web["netns"] as? Int,
+                    let process = web["process"] as? [Int], process.count == 2,
+                    let ip = web["ip"] as? String,
+                    let ifindex = web["ifindex"] as? Int
+                else { throw Failure.invalidState("malformed saved web network row") }
+                try require(!namespaces.contains(netns), "residual app namespace: \(taskName)")
+
+                let rules = try rows(
+                    json(
+                        await ManagedNetworkObservation.command(
+                            cli,
+                            "ip",
+                            ["-j", "-4", "rule", "show"]
+                        ),
+                        "IPv4 policy rules"
+                    ),
+                    "IPv4 policy rules"
+                )
+                try require(
+                    !rules.contains {
+                        $0["priority"] as? Int == 18_863
+                            && [ip, ip + "/32"].contains($0["dst"] as? String ?? "")
+                    },
+                    "residual app reply rule"
+                )
+                try require(
+                    !links.contains { $0["ifindex"] as? Int == ifindex },
+                    "residual veth: \(taskName)"
+                )
+                try requireProcessRetired(process, "app task")
+            }
+
+            let leases = "\(cni)/\(app)/wendy-\(app)"
+            if pathExists(leases) {
+                let entries = try FileManager.default.contentsOfDirectory(atPath: leases)
+                try require(
+                    entries.allSatisfy { $0 == "lock" || $0.hasPrefix("last_reserved_ip.") },
+                    "unreleased IPAM lease in \(leases)"
+                )
+            }
+            let bridge = ManagedNetworkObservation.bridgeName(for: app)
+            try require(
+                !links.contains { $0["master"] as? String == bridge },
+                "bridge still has an attached interface"
+            )
+
+            let avahiKey = String(
+                SHA256.hash(data: Data((taskName).utf8)).map { String(format: "%02x", $0) }.joined()
+                    .prefix(40)
+            )
+            try require(!pathExists("/run/wendy/avahi/\(avahiKey)"), "residual private Avahi stack")
+            let helperPath = appPath + "/avahi-processes.json"
+            if FileManager.default.fileExists(atPath: helperPath) {
+                let helpers = try object(
+                    JSONSerialization.jsonObject(with: data(helperPath)),
+                    "Avahi process receipt"
+                )
+                for (kind, value) in helpers {
+                    guard let identity = value as? [Int] else {
+                        throw Failure.invalidState("malformed saved \(kind) identity")
+                    }
+                    try requireProcessRetired(identity, "private \(kind)")
+                }
+            }
+
+            let empty = try await cniInventory(cli)
+            try require(
+                empty.tasks.isEmpty && empty.containers.isEmpty,
+                "residual tasks or containers"
+            )
+            let files = try FileManager.default.contentsOfDirectory(atPath: workingDirectory)
+            for file in files where file.hasSuffix(".task.json") {
+                let receipt = try object(
+                    JSONSerialization.jsonObject(with: data(workingDirectory + "/" + file)),
+                    "task receipt \(file)"
+                )
+                for key in ["process", "shim"] {
+                    guard let identity = receipt[key] as? [Int] else {
+                        throw Failure.invalidState("malformed \(key) receipt in \(file)")
+                    }
+                    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+                    while ContinuousClock.now < deadline {
+                        if try processIdentity(identity[0]) != identity { break }
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                    try requireProcessRetired(identity, "\(key) in \(file)")
+                }
+            }
+            for port in [18_080, 8_080] {
+                let listeners = try await ManagedNetworkObservation.command(
+                    cli,
+                    "ss",
+                    ["-H", "-lnt", "sport", "=", ":\(port)"]
+                )
+                try require(listeners.isEmpty, "residual listener on \(port)")
+            }
+        }
+    #else
+        static func verifyRemoved(_ cli: WendyE2ESession, app: String) async throws {
+            throw Failure.invalidState("bridge runtime cleanup verification requires Linux")
+        }
+    #endif
+
     private static func normalized(_ value: Any) throws -> Data {
         try JSONSerialization.data(
             withJSONObject: value,
