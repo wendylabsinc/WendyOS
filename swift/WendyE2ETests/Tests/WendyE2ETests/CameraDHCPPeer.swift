@@ -181,9 +181,12 @@ import WendyE2ETesting
                     "netns", "exec", "camclient", busybox, "udhcpc", "-i", "client0",
                     "-f", "-n", "-q", "-B", "-t", noLease ? "3" : "42", "-T", "2", "-s", callback,
                 ]
+                var clientEnvironment = cli.env
+                clientEnvironment["WENDY_E2E_CAMERA_DHCP_TOOL"] = tool
                 let clientResult = try await cli.withProcess(
                     executable: ip,
                     arguments: arguments,
+                    environment: clientEnvironment,
                     timeoutSeconds: noLease ? 12 : 92
                 ) { client in
                     let exit = try await client.wait(deadline: .now + .seconds(noLease ? 12 : 92))
