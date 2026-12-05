@@ -835,6 +835,10 @@ Both modes require the selected target's saved principal.
 
 For SSH, the runner first looks for `swift-e2e-testing` and
 `wendy-e2e-process` beside `wendy` in the CLI machine's `--cli-bin-dir`.
+For a macOS coordinator and Linux CLI, install the matching Linux builds in a
+private, writable CLI-side bin directory, or link both from the saved-context
+fixture's `WENDY_E2E_CONTEXT_TOOLS_DIR`. Pass the writable directory to
+`--cli-bin-dir`. The runner builds `wendy` alongside them.
 If the pair is absent and the machines have the same OS and architecture,
 it sends the two executables to a private temporary directory and checks
 that both start. A Linux coordinator first tries a build with the Swift runtime
