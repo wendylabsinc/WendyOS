@@ -18,7 +18,8 @@
         }
 
         struct Journal: Codable {
-            let name: String
+            let name, privateState, privateProjection: String
+            var privateStateRemoved = false
             var calls: [Call] = []
             var assetID: String?
             var principal: String?
@@ -54,7 +55,18 @@
             self.source = source
             self.config = config
             self.environment = environment
-            journal = Journal(name: "e2e-dev-linux-" + UUID().uuidString.lowercased())
+            guard
+                !FileManager.default.fileExists(
+                    atPath: artifacts.appendingPathComponent("dev-cloud-enrollment.json").path
+                )
+            else {
+                throw AppTerminalError("Existing Dev journal requires reconciliation")
+            }
+            journal = Journal(
+                name: "e2e-dev-linux-" + UUID().uuidString.lowercased(),
+                privateState: state.path,
+                privateProjection: config.path
+            )
             try JSONEncoder().encode(journal).write(
                 to: artifacts.appendingPathComponent("dev-cloud-signed-journal.json"),
                 options: .withoutOverwriting
@@ -264,6 +276,14 @@
             try save()
         }
 
+        func recordStateRemoval() throws {
+            guard mayRemoveState, !FileManager.default.fileExists(atPath: state.path) else {
+                throw AppTerminalError("Private Agent state removal was not verified")
+            }
+            journal.privateStateRemoved = true
+            try save()
+        }
+
         var mayRemoveState: Bool { !journal.enrollmentDispatched || journal.restartedOpen }
     }
 #endif
@@ -425,6 +445,7 @@
             )
             try await store.remove()
             try files.removeItem(at: state)
+            try await journey.recordStateRemoval()
         }
     }
 #elseif os(Linux)
