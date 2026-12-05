@@ -35,9 +35,9 @@ struct `'wendy device camera dhcp'` {
             try await cli.sh(Self.observe + " " + name) { result in
                 try result.requireSuccess()
                 var data = Data(result.stdout.utf8)
-                if name == "lease" {
+                if name == "lease" || name == "competition" {
                     let capture = URL(fileURLWithPath: "/run/wendy-e2e-camera-dhcp")
-                    data = try CameraDHCPLease.verify(data, in: capture)
+                    data = try CameraDHCPLease.verify(data, in: capture, competition: name == "competition")
                     try data.write(to: capture.appendingPathComponent("observed.json"), options: .withoutOverwriting)
                 }
                 return try JSONDecoder().decode(Receipt.self, from: data)

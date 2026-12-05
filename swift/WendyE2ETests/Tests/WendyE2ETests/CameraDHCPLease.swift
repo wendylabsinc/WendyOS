@@ -27,19 +27,35 @@ enum CameraDHCPLease {
         }
     }
 
-    static func verify(_ observations: Data, in directory: URL) throws -> Data {
+    static func verify(_ observations: Data, in directory: URL, competition: Bool = false) throws -> Data {
         struct Observation: Decodable {
             let client, serverCIDR: String
+            let competingServer, competingClientAddress, blockedDetail: String?
+            let permitted: [String]?
             let initialSnapshot, retainedSnapshot: Snapshot
         }
         let receipt = try JSONDecoder().decode(Observation.self, from: observations)
         guard receipt.serverCIDR.hasSuffix("/24") else { throw CameraDHCPExchange.Invalid("Invalid DHCP server CIDR") }
-        let rows = try CameraDHCPExchange.packets(Data(contentsOf: directory.appendingPathComponent("initial.pcap")))
+        func capture(_ name: String) throws -> [CameraDHCPExchange.Packet] {
+            try CameraDHCPExchange.packets(Data(contentsOf: directory.appendingPathComponent(name)))
+        }
+        let rows = try capture("initial.pcap")
         let xid = try CameraDHCPExchange.transaction(
             rows, client: clientMAC, address: receipt.client, server: String(receipt.serverCIDR.dropLast(3)), source: serverMAC
         )
-        let disabled = try CameraDHCPExchange.packets(Data(contentsOf: directory.appendingPathComponent("disabled.pcap")))
-        try CameraDHCPExchange.withdrawn(disabled, client: nextMAC)
+        if competition {
+            guard receipt.competingServer == "192.0.2.1", let address = receipt.competingClientAddress,
+                  receipt.blockedDetail?.lowercased().contains("competing dhcp") == true,
+                  receipt.permitted == ["camera0"] else {
+                throw CameraDHCPExchange.Invalid("Camera port did not retain permission and report competing DHCP")
+            }
+            try CameraDHCPExchange.competition(
+                trigger: capture("foreign-offer.pcap"), subsequent: capture("foreign-only.pcap"),
+                client: nextMAC, address: address, agentMAC: serverMAC
+            )
+        } else {
+            try CameraDHCPExchange.withdrawn(capture("disabled.pcap"), client: nextMAC)
+        }
         try receipt.initialSnapshot.requireLease(for: receipt.client)
         try receipt.retainedSnapshot.requireLease(for: receipt.client)
 
@@ -50,6 +66,9 @@ enum CameraDHCPLease {
               let entry = (initial["matching"] as? [NSDictionary])?.first,
               let final = (retained["matching"] as? [NSDictionary])?.first,
               entry == final else { throw CameraDHCPExchange.Invalid("Reservation changed on withdrawal") }
+        for key in ["competingClientAddress", "blockedDetail", "permitted"] {
+            result.removeValue(forKey: key)
+        }
         result["lease"] = entry
         result["retained"] = final
         result["xid"] = String(format: "%08x", xid)

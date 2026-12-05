@@ -38,6 +38,34 @@ struct CameraDHCPExchangeTests {
         }
     }
 
+    @Test func requiresIncomingCompetitorAndRejectsAgentRepliesOnAnyTransaction() throws {
+        typealias P = CameraDHCPExchange.Packet
+        let peer = "02:70:00:00:00:03"
+        let server = "192.0.2.1"
+        let address = "192.0.2.90"
+        let discover = P(kind: 1, xid: 42, mac: client, source: client, address: "0.0.0.0", server: nil, requested: nil)
+        let offer = P(kind: 2, xid: 42, mac: client, source: peer, address: address, server: server, requested: nil)
+        let request = P(kind: 3, xid: 42, mac: client, source: client, address: "0.0.0.0", server: server, requested: address)
+        let ack = P(kind: 5, xid: 42, mac: client, source: peer, address: address, server: server, requested: nil)
+        let exchange = [discover, offer, request, ack]
+        func check(_ trigger: [P], _ final: [P]) throws {
+            try CameraDHCPExchange.competition(trigger: trigger, subsequent: final, client: client, address: address, agentMAC: agent)
+        }
+        try check([discover, offer], exchange)
+        for trigger in [[discover], [offer]] {
+            #expect(throws: CameraDHCPExchange.Invalid.self) { try check(trigger, exchange) }
+        }
+        #expect(throws: CameraDHCPExchange.Invalid.self) { try check(exchange, Array(exchange.dropLast())) }
+        for kind: UInt8 in [1, 2, 5, 6] {
+            let other = P(kind: kind, xid: 87, mac: agent, source: agent, address: address, server: server, requested: nil)
+            if kind == 1 {
+                try check(exchange, exchange + [other])
+            } else {
+                #expect(throws: CameraDHCPExchange.Invalid.self) { try check(exchange, exchange + [other]) }
+            }
+        }
+    }
+
     @Test func requiresOneUnexpiredReservationForThisBootAndClient() throws {
         func check(boot: String = "current", expiry: Int64 = 20, address: String = "10.98.0.50", count: Int = 1, quarantined: Bool = false) throws {
             let entry = CameraDHCPLease.Entry(address: address, mac: client, expiresAfterBootNanos: expiry, quarantined: quarantined)

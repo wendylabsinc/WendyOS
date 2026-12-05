@@ -112,6 +112,20 @@ enum CameraDHCPExchange {
         throw Invalid("No matching ordered DHCP lease exchange for " + client)
     }
 
+    static func competition(trigger: [Packet], subsequent: [Packet], client: String, address: String, agentMAC: String) throws {
+        let competitorMAC = "02:70:00:00:00:03"
+        let server = "192.0.2.1"
+        guard trigger.contains(where: { $0.kind == 1 && $0.source == client && $0.mac == client }),
+              trigger.contains(where: { [2, 5].contains($0.kind) && $0.source == competitorMAC && $0.mac == client && $0.server == server })
+        else { throw Invalid("Missing discovery or incoming competing DHCP reply") }
+
+        // A valid competing lease can coexist with an Agent reply on a different transaction.
+        guard !subsequent.contains(where: { [2, 5, 6].contains($0.kind) && $0.source == agentMAC }) else {
+            throw Invalid("Agent still answers after observing the competing server")
+        }
+        _ = try transaction(subsequent, client: client, address: address, server: server, source: competitorMAC)
+    }
+
     static func withdrawn(_ rows: [Packet], client: String) throws {
         guard rows.contains(where: { $0.kind == 1 && $0.source == client && $0.mac == client }) else {
             throw Invalid("Missing post-disable client discovery")

@@ -205,35 +205,30 @@ def run(mode, agent):
     allow = agent.config/'camera-dhcp-interfaces'
     states.append(state(agent.call('enable'),'waiting',True,False))
     require(allow.read_text().splitlines()==[PORT] and not addresses('camagent',PORT),'wrong opt-in')
-    first, rows = capture_client('initial',CLIENT_MAC,decode=mode!='lease')
+    first, rows = capture_client('initial',CLIENT_MAC,decode=mode=='cidr')
     addr,server = first['address'],first['server']
     subnet = ipaddress.IPv4Interface(server+'/24').network
     require(subnet.subnet_of(ipaddress.IPv4Network('10.98.0.0/16')) and server==str(subnet[1]) and
             ipaddress.IPv4Address(addr) in subnet and 50<=int(addr.split('.')[-1])<=149,'wrong pool')
-    xid = dora(rows,CLIENT_MAC,addr,server,AGENT_MAC) if mode!='lease' else None
+    xid = dora(rows,CLIENT_MAC,addr,server,AGENT_MAC) if mode=='cidr' else None
     row = agent.call('status')
     states.append(state(row,'serving',True,True))
     cidr, = addresses('camagent',PORT)
     require(cidr == server+'/24' and server_sockets() and server_sockets() <= fds(Path('/proc')/str(agent.pid)),
             'wrong serving socket/address')
-    lease = agent.lease_snapshot(server) if mode=='lease' else agent.lease(server,addr)
+    lease = agent.lease(server,addr) if mode=='cidr' else agent.lease_snapshot(server)
     competitor = None
     if mode=='competition':
         fresh_client(first,NEXT_MAC)
         with competing_server("competitor"):
-            trigger, traffic = capture_client('foreign-offer',NEXT_MAC)
-            require(any(p['source']==OTHER_MAC and p['mac']==NEXT_MAC and p['kind'] in (2,5) and
-                        p['server']=='192.0.2.1' for p in traffic),'no incoming competing offer')
+            trigger, _ = capture_client('foreign-offer',NEXT_MAC,decode=False)
             verify_withdrawal()
             blocked = agent.call('status')
             states.append(state(blocked,'blocked',True,False))
-            require('competing dhcp' in blocked['detail'].lower() and allow.read_text().splitlines()==[PORT],blocked)
+            permitted = allow.read_text().splitlines()
             fresh_client(trigger,NEXT_MAC)
-            again, traffic = capture_client('foreign-only',NEXT_MAC)
+            again, _ = capture_client('foreign-only',NEXT_MAC,decode=False)
             competitor = again['server']
-            require(competitor=='192.0.2.1' and not any(p['source']==AGENT_MAC and p['kind'] in (2,5,6)
-                                                     for p in traffic),'Agent still answers')
-            dora(traffic,NEXT_MAC,again['address'],competitor,OTHER_MAC)
     states.append(state(agent.call('disable'),'disabled',False,False))
     verify_withdrawal()
     require(allow.read_text().strip()=='','permission survived disable')
@@ -242,7 +237,9 @@ def run(mode, agent):
         capture_client('disabled',NEXT_MAC,no_lease=True,decode=False)
     result = dict(states=states,client=addr,serverCIDR=cidr,reportedAddresses=row['ipv4_addresses'],
                   competingServer=competitor,agent=agent.pid,cli=agent.calls)
-    if mode=='lease':
+    if mode=='competition':
+        result.update(competingClientAddress=again['address'], blockedDetail=blocked['detail'], permitted=permitted)
+    if mode!='cidr':
         return dict(result, initialSnapshot=lease, retainedSnapshot=agent.lease_snapshot(server))
     retained = agent.lease(server,addr)
     require(lease==retained,'reservation changed on withdrawal')
@@ -271,7 +268,7 @@ def main(mode):
         except Exception as err:
             print('DHCP cleanup failed:',err,file=sys.stderr)
         raise
-    if mode!='lease':
+    if mode=='cidr':
         with (ROOT/'observed.json').open('x') as out:
             json.dump(receipt,out)
     print(json.dumps(receipt))
