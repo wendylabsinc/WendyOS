@@ -13,21 +13,7 @@ struct `'wendy device wifi'` {
      */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_QUALIFIED_WIFI_TABLE"] == "1"))
     func `connects to secured and open networks from the management table`() async throws {
-        try #require(WendyE2EEnvironment.cliOS == .linux && WendyE2EEnvironment.agentOS == .linux)
-        try #require(WendyE2EEnvironment.cliAddress == nil && WendyE2EEnvironment.agentAddress == nil)
-        try #require(WendyE2EEnvironment.deviceAddress == "127.0.0.1:50051")
-        try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
-        try #require(ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] == nil)
-        let python = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"])
-        try #require(python.hasPrefix("/"))
-        let observer = HTTPAppFixture.supportDirectory.appendingPathComponent("interactive_wifi.py").path
-        let command = "\(HTTPAppFixture.quote(python)) -I \(HTTPAppFixture.quote(observer))"
-        let scenario = CLIAndAgentScenario(after: { cli, _ in
-            try await cli.sh("\(command) cleanup")
-        })
-        try await scenario.run(authenticated: false) { cli, _ in
-            try await cli.sh(command)
-        }
+        try await table(saved: false, filePath: #filePath, function: #function, line: #line)
     }
 
     /**
@@ -37,20 +23,19 @@ struct `'wendy device wifi'` {
      */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_QUALIFIED_WIFI_TABLE"] == "1"))
     func `ranks and forgets saved networks from the management table`() async throws {
-        try #require(WendyE2EEnvironment.cliOS == .linux && WendyE2EEnvironment.agentOS == .linux)
-        try #require(WendyE2EEnvironment.cliAddress == nil && WendyE2EEnvironment.agentAddress == nil)
-        try #require(WendyE2EEnvironment.deviceAddress == "127.0.0.1:50051")
-        try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
-        try #require(ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] == nil)
-        let python = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"])
-        try #require(python.hasPrefix("/"))
-        let observer = HTTPAppFixture.supportDirectory.appendingPathComponent("interactive_wifi.py").path
-        let command = "\(HTTPAppFixture.quote(python)) -I \(HTTPAppFixture.quote(observer))"
+        try await table(saved: true, filePath: #filePath, function: #function, line: #line)
+    }
+    private func table(saved: Bool, filePath: String, function: String, line: Int) async throws {
+        #if os(Linux) || os(macOS)
         let scenario = CLIAndAgentScenario(after: { cli, _ in
-            try await cli.sh("\(command) cleanup")
+            try await PrivateWiFiFixture.checked(cli).clean()
         })
-        try await scenario.run(authenticated: false) { cli, _ in
-            try await cli.sh("\(command) manage-saved")
+        try await scenario.run(authenticated: false, filePath: filePath, function: function, line: line) { cli, _ in
+            let fixture = try await PrivateWiFiFixture.checked(cli)
+            try await fixture.manageTable(saved: saved)
         }
+        #else
+        throw AppTerminalError("Local Linux Wi-Fi fixture required")
+        #endif
     }
 }

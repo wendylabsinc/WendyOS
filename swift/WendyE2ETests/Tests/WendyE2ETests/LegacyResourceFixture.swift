@@ -9,6 +9,9 @@ actor LegacyResourceFixture {
         private var local: LocalResourceProject?
         private var acquired = false
     #endif
+    private var remote: RemoteResourceFiles?
+    private var selectedAddresses: String?
+    private var incompleteRemoteAction: String?
     private let script: String
     private let app = "e2e-res-" + UUID().uuidString.lowercased()
 
@@ -49,6 +52,9 @@ actor LegacyResourceFixture {
             let verify = try HTTPAppFixture.managedAgentVerification()
             try await verify(cli, agent)
             try await cli.sh(#"test ! -e "$WENDY_CONFIG_DIR/config.json""#)
+        }
+        if !managedHTTPAppTestsEnabled {
+            remote = try await RemoteResourceFiles.provisioned(cli)
         }
         #if os(macOS) || os(Linux)
             if cli.machine.isLocal, cli.machine.os == .current {
@@ -131,6 +137,13 @@ actor LegacyResourceFixture {
 
     func cleanUp(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
         guard let initialInventory else { return }
+        if let action = incompleteRemoteAction {
+            let error = AppTerminalError(
+                "Missing complete CLI-host reply for \(action); retaining owned resource project \(app)"
+            )
+            Issue.record("\(error)")
+            throw error
+        }
         do {
             if managedHTTPAppTestsEnabled {
                 let verify = try HTTPAppFixture.managedAgentVerification()
@@ -242,6 +255,73 @@ actor LegacyResourceFixture {
             throw AppTerminalError("Expected the native managed resource workflow")
         }
         let args = [script, action, name, app, agent.machine.address, "--owner", owner]
+        if let remote {
+            guard incompleteRemoteAction == nil else {
+                throw AppTerminalError(
+                    "Earlier CLI-host resource operation has an incomplete reply"
+                )
+            }
+            let nonce = UUID().uuidString.lowercased()
+            let nativeRemove = action == "remove" && remote.supportsRemoval
+            let isLiveAction = action == "run" || action == "remove"
+            let command: String
+            if isLiveAction && !nativeRemove {
+                command = "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " ")
+            } else {
+                var inputs = [action, name, app, agent.machine.address, owner, root]
+                if action != "target" {
+                    guard let selectedAddresses else {
+                        throw AppTerminalError("Missing selected resource addresses")
+                    }
+                    inputs.append(selectedAddresses)
+                }
+                if nativeRemove { inputs.append(nonce) }
+                command =
+                    remote.tool + " _resource-files "
+                    + inputs.map(LocalCLIAssertions.quote).joined(separator: " ")
+            }
+            let marker = "resource-" + nonce
+            incompleteRemoteAction = action
+            let result = try await remote.invoke(cli, command: command, marker: marker)
+            guard RemoteResourceFiles.completed(result, marker: marker) else {
+                throw AppTerminalError("Incomplete CLI-host resource reply for \(action)")
+            }
+            if nativeRemove
+                && !result.normalizedStderr.hasSuffix(
+                    "\nresource-remove-\(nonce)=complete\n\n\(marker)=\(result.status.exitCode ?? -1)\n"
+                )
+            {
+                throw AppTerminalError(
+                    "Missing target removal completion for \(app): \(result.readableStderr)"
+                )
+            }
+            if result.status.isSuccess && action == "target" {
+                let addresses = try JSONDecoder().decode(
+                    [String].self,
+                    from: Data(result.stdout.utf8)
+                )
+                let pin = String(decoding: try JSONEncoder().encode(addresses), as: UTF8.self)
+                guard !addresses.isEmpty, addresses.allSatisfy({ !$0.isEmpty }),
+                    addresses == Set(addresses).sorted(), result.normalizedStdout == pin + "\n"
+                else { throw AppTerminalError("Missing or invalid addresses from CLI host") }
+                selectedAddresses = pin
+            } else if result.status.isSuccess && !isLiveAction {
+                let answers: [String: [String]] = [
+                    "prepare": ["prepared"],
+                    "authorize": ["owned", "unclaimed"],
+                    "cleanup": ["clean"], "release": ["released"],
+                ]
+                guard
+                    answers[action]?.contains(where: { result.normalizedStdout == $0 + "\n" })
+                        == true
+                else {
+                    throw AppTerminalError("Unexpected CLI-host resource reply for \(action)")
+                }
+            }
+            incompleteRemoteAction = nil
+            try result.requireSuccess()
+            return result
+        }
         return try await cli.sh(
             posix: "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "),
             power: "python -I " + args.map(LocalCLIAssertions.powerQuote).joined(separator: " ")

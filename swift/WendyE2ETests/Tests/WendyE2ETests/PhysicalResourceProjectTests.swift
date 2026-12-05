@@ -1,3 +1,5 @@
+import WendyE2EWorkspace
+
 #if os(macOS) || os(Linux)
     import Foundation
     import Testing
@@ -15,7 +17,7 @@
                 "::", "[::1]:50051", "::ffff:127.0.0.2", "::ffff:0.0.0.0",
                 "[2001:db8::1]:0", "192.0.2.1:65536", "[2001:db8::1]trailing", "192.0.2.1\0bad",
             ] {
-                #expect(throws: AppTerminalError.self) {
+                #expect(throws: PhysicalResourceTarget.Invalid.self) {
                     try PhysicalResourceTarget.addresses(target)
                 }
             }
