@@ -7,8 +7,8 @@ import WendyE2ETesting
 #endif
 
 /// Shared Linux task, CNI and network observations for managed app services.
-/// The service and bridge app-facts phases use this observer; other lifecycle
-/// phases remain in their existing Python drivers.
+/// NetworkAppFixture can use `serviceNetwork` with `bridgeInternet: false` when its
+/// remaining network_runtime.py observations are moved into Swift.
 enum ManagedNetworkObservation {
     struct Service {
         let pid: Int
