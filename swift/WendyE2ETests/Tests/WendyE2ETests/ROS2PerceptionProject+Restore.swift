@@ -4,6 +4,10 @@ import WendyE2ETesting
 #if os(macOS)
     import Darwin
 #elseif os(Linux)
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
+    import CoreFoundation
     import Glibc
 #endif
 
