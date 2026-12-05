@@ -17,7 +17,8 @@ struct AppsDeploymentFilesFixtureTests {
                 Int(ProcessInfo.processInfo.environment["WENDY_E2E_APPS_FILE_CONTROL_PORT"] ?? "")
             )
             try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-                try await cli.sh("true")
+                let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+                try ready.requireSuccess()
                 try AppsBuilderFixture.copySmallSource(cli)
                 let cwd = try #require(cli.workingDirectory)
                 for (version, unit) in [("1.0.0", "fahrenheit"), ("2.0.0", "kelvin")] {
@@ -114,7 +115,8 @@ struct AppsDeploymentFilesFixtureTests {
         async throws
     {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("true")
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
             let header = "app=sh.wendy.e2e.files\nlabel=° quoted \"name\"\n"
             try AppsDeploymentFilesFixture.writeLedger(cli, text: header)
             try AppsDeploymentFilesFixture.appendLedger(
@@ -191,7 +193,8 @@ struct AppsDeploymentFilesFixtureTests {
         async throws
     {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("true")
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
             let path = AppsDeploymentFilesFixture.receiptPath(
                 app: "local-app",
                 asset: "local-asset"
@@ -261,21 +264,80 @@ struct AppsDeploymentFilesFixtureTests {
     @Test
     func `matches marker predicates while refusing unsafe evidence streams`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("true")
-            for setup in [
-                "true", "touch direct-owned-app", "mkdir direct-owned-app",
-                "mkfifo direct-owned-app",
-                "printf control > control && ln -s control direct-owned-app",
-                "ln -s missing direct-owned-app",
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
+            for fixture in [
+                "missing", "empty", "directory", "FIFO", "regular link", "dangling link",
             ] {
-                try await cli.sh("rm -rf direct-owned-app control && " + setup)
-                let old = try await cli.sh("test -f detached-owned-app || test -f direct-owned-app")
-                { $0.status.isSuccess }
-                #expect(try AppsDeploymentFilesFixture.hasDetachedMarker(cli) == old)
+                let cleared = try await cli.run(
+                    executable: "/bin/rm",
+                    arguments: ["-rf", "direct-owned-app", "control"],
+                    timeoutSeconds: 180
+                )
+                try cleared.requireSuccess()
+                try AppsFixtureFiles.withRoot(cli) { files in
+                    switch fixture {
+                    case "missing", "FIFO", "dangling link": break
+                    case "empty": try files.ensureRegularFile("direct-owned-app")
+                    case "directory":
+                        try files.makeDirectory("direct-owned-app", allowExisting: false)
+                    case "regular link": try files.write(Data("control".utf8), to: "control")
+                    default: throw AppsFixtureFiles.Failure.invalidSource
+                    }
+                }
+                if fixture == "FIFO" {
+                    let fifo = try await cli.run(
+                        executable: "/usr/bin/mkfifo",
+                        arguments: ["direct-owned-app"],
+                        timeoutSeconds: 180
+                    )
+                    try fifo.requireSuccess()
+                }
+                if fixture == "regular link" || fixture == "dangling link" {
+                    let link = try await cli.run(
+                        executable: "/bin/ln",
+                        arguments: [
+                            "-s", fixture == "regular link" ? "control" : "missing",
+                            "direct-owned-app",
+                        ],
+                        timeoutSeconds: 180
+                    )
+                    try link.requireSuccess()
+                }
+                // The independent POSIX oracle remains a real shell predicate.
+                let old = try await cli.run(
+                    executable: "/bin/sh",
+                    arguments: ["-c", "test -f detached-owned-app || test -f direct-owned-app"],
+                    timeoutSeconds: 5
+                )
+                try #require(!old.timedOut)
+                try #require(old.status.exitCode == 0 || old.status.exitCode == 1)
+                #expect(
+                    try AppsDeploymentFilesFixture.hasDetachedMarker(cli) == old.status.isSuccess
+                )
             }
-            try await cli.sh(
-                "rm direct-owned-app && printf retained > control && ln -s control owned-resources.txt && mkfifo blocked && mkdir directory"
+            let removedLink = try await cli.run(
+                executable: "/bin/rm",
+                arguments: ["direct-owned-app"],
+                timeoutSeconds: 180
             )
+            try removedLink.requireSuccess()
+            try AppsFixtureFiles.withRoot(cli) { files in
+                try files.write(Data("retained".utf8), to: "control")
+                try files.makeDirectory("directory", allowExisting: false)
+            }
+            let linked = try await cli.run(
+                executable: "/bin/ln",
+                arguments: ["-s", "control", "owned-resources.txt"],
+                timeoutSeconds: 180
+            )
+            try linked.requireSuccess()
+            let fifo = try await cli.run(
+                executable: "/usr/bin/mkfifo",
+                arguments: ["blocked"],
+                timeoutSeconds: 180
+            )
+            try fifo.requireSuccess()
             let start = ContinuousClock.now
             #expect(throws: AppsFixtureFiles.Failure.self) {
                 try AppsDeploymentFilesFixture.writeLedger(cli, text: "changed")
