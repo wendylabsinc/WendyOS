@@ -2644,14 +2644,27 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
 		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-		if changed || policyChanged {
+		// A device-scoped ROS 2 app created before WDY-4495 names no interface for
+		// CycloneDDS; move it to loopback so it keeps meeting apps created after.
+		rosChanged := false
+		if storedSpec.Process != nil {
+			if distro, _, ok := appconfig.ParseROS2Annotation(containerLabels[appconfig.ROS2AnnotationKey]); ok {
+				storedSpec.Process.Env, rosChanged = migrateROS2LoopbackEnv(storedSpec.Process.Env, distro)
+			}
+		}
+		if changed || policyChanged || rosChanged {
 			if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
 				if changed {
 					return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
 				}
-				// The task starts from the saved spec, in its old cgroup.
-				c.logger.Warn("could not save the app resource policy",
-					zap.String("app_name", appName), zap.Error(updateErr))
+				// The task starts from the saved spec, in its old cgroup and with
+				// its old ROS 2 environment.
+				c.logger.Warn("could not save the app resource policy or ROS 2 loopback environment",
+					zap.String("app_name", appName),
+					zap.Bool("resource_policy", policyChanged), zap.Bool("ros2_loopback", rosChanged),
+					zap.Error(updateErr))
+			} else if rosChanged {
+				c.logger.Info("ROS 2 app now names loopback for CycloneDDS", zap.String("app_name", appName))
 			}
 		}
 	} else {

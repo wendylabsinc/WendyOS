@@ -1,6 +1,7 @@
 package containerd
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -72,5 +73,48 @@ func TestBuildROS2Env_FastDDSGetsNoCycloneDDSConfig(t *testing.T) {
 	}
 	if got := lastEnv(env, "CYCLONEDDS_URI"); got != "" {
 		t.Errorf("CYCLONEDDS_URI = %q, want none", got)
+	}
+}
+
+func TestMigrateROS2LoopbackEnv(t *testing.T) {
+	old := "CYCLONEDDS_URI=" + cycloneDDSInlineConfig
+	pinned := "CYCLONEDDS_URI=" + cycloneDDSLoopbackConfig
+	wide := "CYCLONEDDS_URI=" + cycloneDDSBeyondDeviceConfig(nil, true)
+	loopback := []string{"ROS_LOCALHOST_ONLY=1", "ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST"}
+	with := func(entries ...string) []string { return append(entries, loopback...) }
+	for _, tc := range []struct {
+		name     string
+		declared string
+		env      []string
+		want     []string // nil: left alone
+	}{
+		{"declared Jazzy", "jazzy", with("PATH=/bin", "ROS_DOMAIN_ID=42", old), with("PATH=/bin", "ROS_DOMAIN_ID=42", pinned)},
+		{"image says Jazzy", "humble", with("ROS_DISTRO=jazzy", old), with("ROS_DISTRO=jazzy", pinned)},
+		{"only the effective entry changes", "jazzy", with("CYCLONEDDS_URI=file:///mine.xml", old), with("CYCLONEDDS_URI=file:///mine.xml", pinned)},
+		{"Humble", "humble", with(old), nil},
+		{"image says Humble, Jazzy declared", "jazzy", with("ROS_DISTRO=humble", old), nil},
+		{"already pinned", "jazzy", with(pinned), nil},
+		{"the app's own configuration is last", "jazzy", with(old, "CYCLONEDDS_URI=file:///mine.xml"), nil},
+		{"old host scope", "jazzy", []string{old, "ROS_LOCALHOST_ONLY=0", "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET"}, nil},
+		{"wider scope", "jazzy", []string{wide, "ROS_LOCALHOST_ONLY=0", "ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET"}, nil},
+		{"Fast DDS", "jazzy", with("RMW_IMPLEMENTATION=rmw_fastrtps_cpp"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := append([]string(nil), tc.env...)
+			got, changed := migrateROS2LoopbackEnv(input, tc.declared)
+			want := tc.want
+			if want == nil {
+				want = tc.env
+			}
+			if !reflect.DeepEqual(got, want) || changed != (tc.want != nil) {
+				t.Fatalf("got %v changed=%v, want %v changed=%v", got, changed, want, tc.want != nil)
+			}
+			if !reflect.DeepEqual(input, tc.env) {
+				t.Errorf("the input was modified: %v", input)
+			}
+			if again, changedAgain := migrateROS2LoopbackEnv(got, tc.declared); changedAgain || !reflect.DeepEqual(again, got) {
+				t.Errorf("a second pass changed it again: %v", again)
+			}
+		})
 	}
 }

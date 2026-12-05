@@ -45,3 +45,29 @@ func ros2EffectiveDistro(containerEnv []string, declared string) string {
 	}
 	return appconfig.ROS2DefaultDistro
 }
+
+// migrateROS2LoopbackEnv moves the stored environment of an app created before
+// WDY-4495 onto cycloneDDSLoopbackConfig, so that it keeps discovering apps
+// created after it (a loopback-only CycloneDDS participant never meets one bound
+// to a network address). It only touches an environment this package wrote: the
+// last CYCLONEDDS_URI is exactly cycloneDDSInlineConfig, the scope is app or
+// device (ROS_LOCALHOST_ONLY=1), and the app's distribution does not name
+// loopback itself. The input is not modified.
+func migrateROS2LoopbackEnv(env []string, declaredDistro string) ([]string, bool) {
+	uri, localhost := -1, ""
+	for i, entry := range env {
+		switch key, value, _ := strings.Cut(entry, "="); key {
+		case "CYCLONEDDS_URI":
+			uri = i
+		case "ROS_LOCALHOST_ONLY":
+			localhost = value
+		}
+	}
+	if uri < 0 || env[uri] != "CYCLONEDDS_URI="+cycloneDDSInlineConfig || localhost != "1" ||
+		ros2DistroPinsLoopbackItself(ros2EffectiveDistro(env, declaredDistro)) {
+		return env, false
+	}
+	migrated := append([]string(nil), env...)
+	migrated[uri] = "CYCLONEDDS_URI=" + cycloneDDSLoopbackConfig
+	return migrated, true
+}
