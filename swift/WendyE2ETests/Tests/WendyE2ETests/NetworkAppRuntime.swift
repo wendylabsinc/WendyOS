@@ -297,7 +297,7 @@ enum NetworkAppRuntime {
             let proc = "/proc/\(task.pid)"
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while ContinuousClock.now < deadline {
-                try check(
+                try require(
                     try currentIdentity(task.pid) == task.process
                         && ManagedNetworkObservation.namespaceInode(task.pid, "net") == task.netns,
                     "offline task identity changed during listener observation"
@@ -326,7 +326,7 @@ enum NetworkAppRuntime {
                             )
                         } catch { continue }
                         if listeners.contains(target) {
-                            try check(
+                            try require(
                                 try currentIdentity(task.pid) == task.process
                                     && ManagedNetworkObservation.namespaceInode(task.pid, "net")
                                         == task.netns,
