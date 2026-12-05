@@ -191,7 +191,7 @@ import WendyE2ETesting
                     let stderr = try await client.stderrSnapshot()
                     // This log is diagnostic only; the two original streams remain separately
                     // available in the session recording.
-                    try Data(stdout + stderr).write(to: outputLog, options: .withoutOverwriting)
+                    try save(stdout + stderr, to: outputLog)
                     return exit
                 }
                 guard clientResult.code == (noLease ? 1 : 0), clientResult.signal == 0,
