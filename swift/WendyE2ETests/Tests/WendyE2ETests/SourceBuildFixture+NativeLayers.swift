@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 extension SourceBuildFixture {
     static let nativeDockerRoot = ProcessInfo.processInfo.environment[

@@ -76,50 +76,21 @@ struct `'wendy device wifi connect'` {
      */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_QUALIFIED_WIFI"] == "1"))
     func `connects to a WiFi network`() async throws {
-        try #require(WendyE2EEnvironment.cliOS == .linux && WendyE2EEnvironment.agentOS == .linux)
-        try #require(WendyE2EEnvironment.cliAddress == nil && WendyE2EEnvironment.agentAddress == nil)
-        try #require(WendyE2EEnvironment.deviceAddress == "127.0.0.1:50051")
-        try #require(WendyE2EEnvironment.isolation == .perTest)
-        try #require(ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] == nil)
-        try await self.scenario.run(authenticated: false) { cli, _ in
-            let fixture = "/run/wendy-e2e-wifi"
-            // The packet publishes this directory only after two independently
-            // verified associations. Check the live transport before mutations.
-            try await cli.sh("""
-                set -eu
-                test "$(stat -c '%u:%a' \(fixture))" = 0:700
-                test "$(readlink /proc/self/ns/net)" = "$(cat \(fixture)/client-netns)"
-                test "$(readlink /proc/self/ns/net)" != "$(cat \(fixture)/guest-netns)"
-                agent=$(cat "$WENDY_E2E_RUN_DIR/managed-agent/pid")
-                test "$(readlink /proc/$agent/ns/net)" = "$(readlink /proc/self/ns/net)"
-                agent_mnt=$(readlink /proc/$agent/ns/mnt)
-                my_mnt=$(readlink /proc/self/ns/mnt)
-                test "$agent_mnt" = "$my_mnt"
-                test "$(stat -Lc '%d:%i' /run/dbus/system_bus_socket)" = "$(cat \(fixture)/bus-identity)"
-                test "$(ls /sys/class/ieee80211)" = wq-client
-                test "$(ls /sys/class/net)" = "$(printf 'lo\\nwqclient')"
-                routes4=$(ip route show default)
-                routes6=$(ip -6 route show default)
-                test -z "$routes4$routes6"
-                test -z "${WENDY_AGENT_SOCKET:-}"
-                """)
-            let tag = try await cli.sh("cat \(fixture)/tag") { result in
+        #if os(Linux) || os(macOS)
+        let owned = CLIAndAgentScenario(after: { cli, _ in
+            try await PrivateWiFiFixture.checked(cli).clean()
+        })
+        try await owned.run(authenticated: false) { cli, _ in
+            let fixture = try await PrivateWiFiFixture.checked(cli)
+            let (secured, open) = (fixture.secured, fixture.open)
+            let wifi = ["--json", "--device", "127.0.0.1:50051", "device", "wifi"]
+            func output(_ program: String, _ args: [String]) async throws -> String {
+                let result = try await cli.run(executable: program, arguments: args, timeoutSeconds: 30)
                 try result.requireSuccess()
                 return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            try #require(tag.range(of: #"^[a-f0-9]{8}$"#, options: .regularExpression) != nil && tag.utf8.count == 8)
-            let secured = "WQ-\(tag)-A"
-            let open = "WQ-\(tag)-B"
-            let wifi = "wendy --json --device 127.0.0.1:50051 device wifi"
-
-            func output(_ command: String) async throws -> String {
-                try await cli.sh(command) { result in
-                    try result.requireSuccess()
-                    return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            }
             func networks() async throws -> [VisibleNetwork] {
-                let text = try await output("\(wifi) list")
+                let text = try await output("wendy", wifi + ["list"])
                 let rows = try JSONDecoder().decode([VisibleNetwork].self, from: Data(text.utf8))
                 try #require(rows.count == 2 && Set(rows.map(\.ssid)) == [secured, open])
                 try #require(rows.first { $0.ssid == secured }?.security == "WPA2")
@@ -127,19 +98,19 @@ struct `'wendy device wifi connect'` {
                 return rows
             }
             func status(_ ssid: String?) async throws {
-                let text = try await output("\(wifi) status")
+                let text = try await output("wendy", wifi + ["status"])
                 let value = try JSONDecoder().decode(ConnectionStatus.self, from: Data(text.utf8))
                 try #require(value.connected == (ssid != nil) && value.ssid == (ssid ?? ""))
             }
             func disconnect() async throws {
-                let text = try await output("\(wifi) disconnect")
+                let text = try await output("wendy", wifi + ["disconnect"])
                 let value = try JSONDecoder().decode(Disconnect.self, from: Data(text.utf8))
                 try #require(value.state == "completed" && value.acknowledged && value.completionConfirmed && value.success)
-                try await cli.sh("test \"$(iw dev wqclient link)\" = 'Not connected.'")
+                let link = try await output("/usr/local/bin/iw", ["dev","wqclient","link"]); try #require(link == "Not connected.")
                 try await status(nil)
             }
             func uuid(_ ssid: String) async throws -> String {
-                let text = try await output("nmcli -g connection.uuid connection show id \(ssid)")
+                let text = try await output("/usr/local/bin/nmcli", ["-g","connection.uuid","connection","show","id",ssid])
                 try #require(UUID(uuidString: text) != nil)
                 return text
             }
@@ -147,44 +118,46 @@ struct `'wendy device wifi connect'` {
             let initial = try await networks()
             try #require(initial.allSatisfy { !$0.isKnown && !$0.isConnected })
             try await status(nil)
-            // Only the owned shell sees the fresh passphrase. Suppress the
-            // credential-bearing process's streams in case a backend echoes it.
-            try await cli.sh("\(wifi) connect --ssid \(secured) --allow-unverified-device --password \"$(cat \(fixture)/passphrase)\" >/dev/null 2>&1")
+            let credential = try fixture.passphrase()
+            let connected = try await cli.run(executable: "wendy", arguments: wifi + ["connect","--ssid",secured,"--allow-unverified-device","--password",String(decoding: credential, as: UTF8.self)], timeoutSeconds: 30, recording: .privateCommand)
+            guard connected.status.isSuccess && !connected.timedOut else { throw AppTerminalError("Secured Wi-Fi connect failed") }
             try await status(secured)
-            try await cli.sh("python3 -I \(fixture)/association.py secured")
+            try await fixture.observe("secured")
             let saved = try await uuid(secured)
             try await disconnect()
-            try await cli.sh("\(wifi) connect --ssid \(secured)")
+            _ = try await output("wendy", wifi + ["connect","--ssid",secured])
             try await status(secured)
-            try await cli.sh("python3 -I \(fixture)/association.py secured")
+            try await fixture.observe("secured")
             let reconnected = try await uuid(secured)
             try #require(reconnected == saved)
-            try await cli.sh("\(wifi) connect --ssid \(open) --password ''")
+            _ = try await output("wendy", wifi + ["connect","--ssid",open,"--password",""])
             try await status(open)
-            try await cli.sh("python3 -I \(fixture)/association.py open")
+            try await fixture.observe("open")
             let other = try await uuid(open)
             try #require(other != saved)
-            try await cli.sh("\(wifi) rank --ssid \(open) --priority 10")
-            let priority = try await output("nmcli -g connection.autoconnect-priority connection show uuid \(other)")
+            _ = try await output("wendy", wifi + ["rank","--ssid",open,"--priority","10"])
+            let priority = try await output("/usr/local/bin/nmcli", ["-g","connection.autoconnect-priority","connection","show","uuid",other])
             try #require(priority == "10")
-            try await cli.sh("\(wifi) rank --order \(secured),\(open)")
+            _ = try await output("wendy", wifi + ["rank","--order",secured + "," + open])
             let ranked = try await networks()
             try #require(ranked.allSatisfy { $0.isKnown })
             try #require(ranked.first { $0.ssid == secured }?.priority == 2)
             try #require(ranked.first { $0.ssid == open }?.priority == 1)
             try #require(ranked.filter(\.isConnected).map(\.ssid) == [open])
-            try await cli.sh("""
-                set -eu
-                test "$(nmcli -g connection.autoconnect-priority connection show uuid \(saved))" = 2
-                test "$(nmcli -g connection.autoconnect-priority connection show uuid \(other))" = 1
-                """)
+            for (id, expected) in [(saved,"2"),(other,"1")] {
+                let actual = try await output("/usr/local/bin/nmcli", ["-g","connection.autoconnect-priority","connection","show","uuid",id])
+                try #require(actual == expected)
+            }
             try await disconnect()
-            try await cli.sh("\(wifi) forget --ssid \(secured)")
-            try await cli.sh("\(wifi) forget --ssid \(open)")
+            _ = try await output("wendy", wifi + ["forget","--ssid",secured])
+            _ = try await output("wendy", wifi + ["forget","--ssid",open])
             let forgotten = try await networks()
             try #require(forgotten.allSatisfy { !$0.isKnown && !$0.isConnected })
-            try await cli.sh("python3 -I \(fixture)/association.py profiles-removed")
+            try await fixture.observe("profiles-removed")
         }
+        #else
+        throw AppTerminalError("Local Linux Wi-Fi fixture required")
+        #endif
     }
 
     private struct VisibleNetwork: Decodable {

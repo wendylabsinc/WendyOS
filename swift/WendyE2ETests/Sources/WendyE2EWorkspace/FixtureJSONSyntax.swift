@@ -1,9 +1,9 @@
-import Foundation
+package import Foundation
 
 /// Foundation accepts trailing commas. Check the original bytes before using a JSON decoder.
-enum FixtureJSONSyntax {
-    enum Problem { case encoding, controlByte, trailingComma }
-    static func problem(in data: Data) -> Problem? {
+package enum FixtureJSONSyntax {
+    package enum Problem { case encoding, controlByte, trailingComma }
+    package static func problem(in data: Data) -> Problem? {
         guard !data.contains(0), String(validating: data, as: UTF8.self) != nil else {
             return .encoding
         }
