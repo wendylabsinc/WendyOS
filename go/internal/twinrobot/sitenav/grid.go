@@ -33,6 +33,28 @@ type Grid struct {
 	// A blocked cell without voxel detail is a drop or a full-cell obstacle.
 	voxels       map[Cell][]obstacleVoxel
 	stoppingRoom bool
+	// An adapter may enlarge the default body envelope, never shrink it.
+	body BodyEnvelope
+}
+
+// BodyEnvelope describes the standing collision envelope in metres. Zero
+// values retain the Go2 dimensions; adapters for larger robots must supply
+// their complete swept standing envelope.
+type BodyEnvelope struct {
+	HalfLength float64 `json:"half_length"`
+	HalfWidth  float64 `json:"half_width"`
+	Height     float64 `json:"body_top"`
+}
+
+func (b BodyEnvelope) Valid() bool {
+	return finite(b.HalfLength) && finite(b.HalfWidth) && finite(b.Height) &&
+		b.HalfLength >= HalfLength && b.HalfLength <= 2 &&
+		b.HalfWidth >= HalfWidth && b.HalfWidth <= 2 &&
+		b.Height >= StandingHeight && b.Height <= 3
+}
+
+func (g Grid) halfExtents() (float64, float64) {
+	return math.Max(HalfLength, g.body.HalfLength), math.Max(HalfWidth, g.body.HalfWidth)
 }
 
 // ObservedClearFloor returns measured cells only. Call on the original scan,
@@ -121,7 +143,8 @@ func (g Grid) sweptCells(a, b Point, yaw, padding float64, visit func(Cell) bool
 		return false
 	}
 	s, c := math.Sincos(yaw)
-	l, w := HalfLength+Clearance+padding, HalfWidth+Clearance+padding
+	l, w := g.halfExtents()
+	l, w = l+Clearance+padding, w+Clearance+padding
 	rx, ry := math.Abs(c)*l+math.Abs(s)*w, math.Abs(s)*l+math.Abs(c)*w
 	lo := cell(Point{math.Min(a.X, b.X) - rx, math.Min(a.Y, b.Y) - ry})
 	hi := cell(Point{math.Max(a.X, b.X) + rx, math.Max(a.Y, b.Y) + ry})
@@ -207,7 +230,8 @@ func (g Grid) turnCellsAtMargin(p Point, from, to, margin float64, visit func(Ce
 	}
 	delta := math.Remainder(to-from, 2*math.Pi)
 	n := max(1, int(math.Ceil(math.Abs(delta)/(math.Pi/90))))
-	padding := margin + math.Hypot(HalfLength+Clearance+margin, HalfWidth+Clearance+margin)*math.Abs(delta)/float64(n)/2
+	l, w := g.halfExtents()
+	padding := margin + math.Hypot(l+Clearance+margin, w+Clearance+margin)*math.Abs(delta)/float64(n)/2
 	for i := 0; i <= n; i++ {
 		yaw := from + delta*float64(i)/float64(n)
 		if !g.sweptCells(p, p, yaw, padding, func(c Cell) bool { return visit(c, yaw, padding) }) {
@@ -271,7 +295,8 @@ func (g Grid) planningSweep(a, b Point, heading float64) bool {
 // waypoint. Reserve their turning stop envelope plus the tracking tolerance.
 func (g Grid) stoppingSweeps(heading float64, visit func(float64, float64) bool) bool {
 	steps := int(math.Ceil(2 * TurnStoppingAngle / (math.Pi / 90)))
-	padding := .05 + math.Hypot(HalfLength+Clearance, HalfWidth+Clearance)*TurnStoppingAngle/float64(steps)
+	l, w := g.halfExtents()
+	padding := .05 + math.Hypot(l+Clearance, w+Clearance)*TurnStoppingAngle/float64(steps)
 	for i := 0; i <= steps; i++ {
 		if !visit(heading-TurnStoppingAngle+2*TurnStoppingAngle*float64(i)/float64(steps), padding) {
 			return false

@@ -104,7 +104,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
-	if now.Sub(r.started) > 8*time.Second || now.Sub(turn.progressAt) > 2*time.Second {
+	if now.Sub(r.started) > r.lookTimeBudget() || now.Sub(turn.progressAt) > 2*time.Second {
 		r.message = "Look turn stopped: no timely rotation progress."
 		r.stopLocked()
 		return
@@ -121,7 +121,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		r.stopForObservationLossLocked()
 		return
 	}
-	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, turn.direction*lookSpeed); err != nil {
+	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, turn.direction*r.turningSpeed()); err != nil {
 		r.message = siteCommandFailure("Look turn command", err)
 		r.stopLocked()
 	}

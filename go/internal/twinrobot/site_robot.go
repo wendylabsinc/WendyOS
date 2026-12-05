@@ -33,6 +33,7 @@ type SiteRobotSnapshot struct {
 	X, Z, Yaw, FloorY                                    float64
 	ObservationRevision                                  uint64
 	ScanReceivedUnixNanos                                int64
+	PoseCapturedUnixNanos                                int64
 	MotionRecoveryAllowed                                bool
 	Route                                                []sitenav.Point // site X, -Z
 	Joints                                               []float64
@@ -57,6 +58,8 @@ type SiteRobot struct {
 	cancel                          context.CancelFunc
 	done                            chan struct{}
 	client                          pb.WendyUnitreeRobotServiceClient
+	commandTransport                func(context.Context, pb.UnitreeCommand, float64, float64) error
+	observationProfile              *ObservationRobotProfile
 	serial                          string
 	videoFrames                     chan []byte
 	observed                        sitenav.Observations
@@ -388,7 +391,12 @@ func (r *SiteRobot) command(command pb.UnitreeCommand, forward, turn float64) er
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	_, err := r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: command, Forward: forward, Yaw: turn})
+	var err error
+	if r.commandTransport != nil {
+		err = r.commandTransport(ctx, command, forward, turn)
+	} else {
+		_, err = r.client.Command(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: command, Forward: forward, Yaw: turn})
+	}
 	if err != nil && r.commandFaultSink != nil {
 		code, message := siteCommandError(err)
 		r.pendingCommandFaults = append(r.pendingCommandFaults, siteCommandFault{At: time.Now(), Command: command, Code: code.String(), Message: message, DurationMS: time.Since(started).Milliseconds()})
@@ -772,6 +780,9 @@ func (r *SiteRobot) snapshot(renew bool) SiteRobotSnapshot {
 	s.DiscoveryState = r.discoveryState
 	s.LookDirection = r.lookDirection
 	s.ObservationRevision = r.observed.Surfaces.Fingerprint()
+	if !r.observed.Pose.Captured.IsZero() {
+		s.PoseCapturedUnixNanos = r.observed.Pose.Captured.UnixNano()
+	}
 	if !r.observed.CloudAt.IsZero() {
 		s.ScanReceivedUnixNanos = r.observed.CloudAt.UnixNano()
 	}

@@ -56,6 +56,7 @@ type Observations struct {
 	Fault                  string
 	FloorFault             string
 	PoseFault              string
+	Body                   BodyEnvelope
 }
 
 // Timing changes invalidate the old map; a new packet must pass all checks.
@@ -346,6 +347,13 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 			}
 		}
 	}
+	o.acceptCloud(points, capture, received, captured, usingArrival, m.Resolution)
+	return nil
+}
+
+// Both wire and typed transports use the same measured-floor, surface and
+// obstacle extraction. Neither transport can supply an invented clear grid.
+func (o *Observations) acceptCloud(points []Vertex, capture float64, received, captured time.Time, usingArrival bool, resolution float64) {
 	// Decode structure before floor validation. A blocked navigation floor must
 	// not disable a visual position suggestion from the same valid packet.
 	o.Landmarks = structuralLandmarks(points, o.Pose.Height)
@@ -360,7 +368,7 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	floor, err := observedFloorHeight(points, o.Pose.Position)
 	if err != nil {
 		o.FloorFault = err.Error()
-		return nil
+		return
 	}
 	// Include supported lower walls even when upper returns pass readiness.
 	// Passing a minimum count is not a reason to discard the rest of the room;
@@ -378,8 +386,9 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	o.Surfaces = ExtractSurfaces(points, floor)
 	// The body top is about 10 cm above its odometry base. Follow a raised
 	// stance instead of assuming every pose has the nominal standing height.
-	top := math.Max(StandingHeight, o.Pose.Height-floor+.10)
-	g := navigationGridForBody(points, floor, top, m.Resolution)
+	top := math.Max(math.Max(StandingHeight, o.Body.Height), o.Pose.Height-floor+.10)
+	g := navigationGridForBody(points, floor, top, resolution)
+	g.body = o.Body
 	o.LocalNavigationSamples = nil
 	for _, v := range points {
 		if (Point{v.X, v.Y}).Distance(o.Pose.Position) <= 1 {
@@ -388,11 +397,10 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	}
 	if len(g.Floor) < 100 {
 		o.FloorFault = "The current scan does not show enough level floor."
-		return nil
+		return
 	}
 	o.Grid = g
 	o.FloorHeight = floor
-	return nil
 }
 
 // Require substantial vertical support above body height. Short chair sides

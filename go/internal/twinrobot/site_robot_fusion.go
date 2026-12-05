@@ -32,6 +32,8 @@ type SiteFusionReport struct {
 	VisualUsed             bool   `json:"visualUsed"`
 	WaitingForObservations bool   `json:"waitingForObservations"`
 	ObservationRevision    uint64 `json:"observationRevision"`
+	PoseCapturedUnixNanos  int64  `json:"poseCapturedUnixNanos,omitempty"`
+	DeclaredUnixNanos      int64  `json:"declaredUnixNanos,omitempty"`
 }
 
 func fusionTriangles(values []float64) ([]sitenav.Triangle, error) {
@@ -137,6 +139,8 @@ func (r *SiteRobot) FuseLocalization(sequence uint64, request SiteFusionRequest)
 		r.localizationSequence = sequence
 		p := alignment.ToSite(r.observed.Pose.Position)
 		report.Candidates = []SiteRobotCandidate{{p.X, -p.Y, r.observed.Pose.Yaw + c.Rotation, model.Base.FloorY, c.RMS, c.Coverage}}
+		report.PoseCapturedUnixNanos = r.observed.Pose.Captured.UnixNano()
+		report.DeclaredUnixNanos = time.Now().UnixNano()
 		referenceCloud := cloud
 		referenceCloud.Surfaces = append([]sitenav.Surface(nil), cloud.Surfaces...)
 		classes := report.Tracking.Fits[selected].Classes

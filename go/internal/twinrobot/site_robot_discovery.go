@@ -151,7 +151,7 @@ func discoveryClearanceError(grid sitenav.Grid, start, target sitenav.Point, yaw
 func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	move := r.discoveryMove
 	p := r.observed.Pose
-	if now.Sub(r.started) > 12*time.Second || now.Sub(move.progressAt) > 2*time.Second || r.discoveryHistory.epoch != r.poseEpoch {
+	if now.Sub(r.started) > r.discoveryTimeBudget() || now.Sub(move.progressAt) > 2*time.Second || r.discoveryHistory.epoch != r.poseEpoch {
 		r.message = "Discovery stopped: no timely progress or odometry changed."
 		r.stopLocked()
 		return
@@ -187,7 +187,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		r.stopForObservationLossLocked()
 		return
 	}
-	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, discoverySpeed, 0); err != nil {
+	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, r.walkingSpeed(), 0); err != nil {
 		r.message = siteCommandFailure("Discovery movement", err)
 		r.stopLocked()
 	}
@@ -230,7 +230,7 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 		r.stopForObservationLossLocked()
 		return
 	}
-	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, move.turnDirection*lookSpeed); err != nil {
+	if err := r.command(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, 0, move.turnDirection*r.turningSpeed()); err != nil {
 		r.message = siteCommandFailure("Discovery turn", err)
 		r.stopLocked()
 	}

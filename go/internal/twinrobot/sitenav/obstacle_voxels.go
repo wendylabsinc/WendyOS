@@ -79,7 +79,8 @@ func (g Grid) obstacleOverlaps(k Cell, a, b Point, yaw, padding float64) bool {
 		return true
 	}
 	s, c := math.Sincos(yaw)
-	l, w := HalfLength+Clearance+padding, HalfWidth+Clearance+padding
+	l, w := g.halfExtents()
+	l, w = l+Clearance+padding, w+Clearance+padding
 	axes := []Point{{1, 0}, {0, 1}, {c, s}, {-s, c}}
 	if d := a.Distance(b); d > 1e-9 {
 		axes = append(axes, Point{-(b.Y - a.Y) / d, (b.X - a.X) / d})
