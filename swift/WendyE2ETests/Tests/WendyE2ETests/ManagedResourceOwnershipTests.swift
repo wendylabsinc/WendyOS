@@ -11,14 +11,15 @@
             )
             try await scenario.run(authenticated: false) { cli, agent in
                 let app = "e2e-res-" + UUID().uuidString.lowercased()
-                func project(_ token: String) throws -> ManagedResourceProject {
-                    try ManagedResourceProject(
+                func project(_ token: String) throws -> LocalResourceProject {
+                    try LocalResourceProject(
                         cli,
                         name: "python-resources",
                         app: app,
                         owner: token,
                         selector: agent.machine.address,
-                        root: "/unused"
+                        root: "/unused",
+                        managed: true
                     )
                 }
                 let owned = try project(String(repeating: "a", count: 32))
