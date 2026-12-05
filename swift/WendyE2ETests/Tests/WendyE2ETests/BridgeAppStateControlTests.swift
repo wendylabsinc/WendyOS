@@ -78,6 +78,22 @@ struct BridgeAppStateControlTests {
     }
 
     @Test
+    func `serializes a successful connect result like the original observer`() throws {
+        let result = BridgeAppState.connectResultLabel(0)
+        #expect(result == "0")
+        do {
+            _ = try BridgeAppState.evaluate(
+                facts(mode: .egress, listenerResult: result),
+                app: app,
+                mode: .egress
+            )
+            Issue.record("Successful connection unexpectedly counted as a refusal")
+        } catch BridgeAppState.Failure.invalidFacts {
+            #expect(true)
+        }
+    }
+
+    @Test
     func `rejects a published listener before creating a receipt`() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("bridge-app-state-" + UUID().uuidString)

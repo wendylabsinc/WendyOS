@@ -29,6 +29,8 @@ enum BridgeAppState {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    static func connectResultLabel(_ value: Int32) -> String { String(value) }
+
     private static func object(_ value: Any?, _ name: String) throws -> [String: Any] {
         guard let value = value as? [String: Any] else {
             throw Failure.invalidFacts("missing or malformed \(name)")
