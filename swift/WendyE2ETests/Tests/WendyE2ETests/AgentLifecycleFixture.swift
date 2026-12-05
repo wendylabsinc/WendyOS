@@ -239,7 +239,8 @@ actor AgentLifecycleFixture {
                 try #require(environment.contains(Data("\(key)=\(value)".utf8)))
             }
             let digest = try Self.sha256(proc.appendingPathComponent("exe"))
-            try #require(digest == Self.sha256(expected))
+            let expectedDigest = try Self.sha256(expected)
+            try #require(digest == expectedDigest)
 
             let deadline = ContinuousClock.now.advanced(by: .seconds(35))
             while true {
