@@ -161,12 +161,12 @@ import WendyE2ETesting
             return [time.tv_sec, time.tv_nsec]
         }
 
-        private func run(
+        func run(
             _ cli: WendyE2ESession,
             _ args: [String],
-            exit: Int = 0,
+            exits: Set<Int> = [0],
             timeout: Int = 30
-        ) async throws -> String {
+        ) async throws -> WendyE2EShellResult {
             let files = FileManager.default
             guard let work = cli.workingDirectory, let bin = WendyE2EEnvironment.cliBinDirectory,
                 bin.hasPrefix("/")
@@ -218,33 +218,43 @@ import WendyE2ETesting
                 timeoutSeconds: timeout,
                 requireUTF8: true
             )
-            guard !result.timedOut, result.status.exitCode == exit else {
+            guard !result.timedOut, let exit = result.status.exitCode, exits.contains(exit) else {
                 throw AppTerminalError(
-                    "Simulator command returned \(result.status), expected \(exit)"
+                    "Simulator command returned \(result.status), expected \(exits.sorted())"
                 )
             }
-            return exit == 0 ? result.stdout : result.stderr
+            return result
         }
 
-        private func inventory(_ cli: WendyE2ESession, removed: Bool) async throws {
+        enum InventoryState: Equatable {
+            case removed, stopped, running(Int32)
+        }
+
+        func inventory(_ cli: WendyE2ESession, _ state: InventoryState) async throws {
+            let result = try await run(cli, ["vm", "list", "--json"])
+            try verifyInventory(Data(result.stdout.utf8), state)
+        }
+
+        func verifyInventory(_ data: Data, _ state: InventoryState) throws {
             struct Entry: Decodable {
                 let name, version, source, arch, state: String
                 let pid: Int?
                 let address: String?
             }
-            let out = try await run(cli, ["vm", "list", "--json"])
-            let rows = try JSONDecoder().decode([Entry].self, from: Data(out.utf8))
-            if removed {
+            let rows = try JSONDecoder().decode([Entry].self, from: data)
+            if state == .removed {
                 guard rows.isEmpty else {
                     throw AppTerminalError("Removed simulator remains in inventory")
                 }
             } else {
+                let pid: Int?
+                if case .running(let value) = state { pid = Int(value) } else { pid = nil }
                 guard rows.count == 1, let entry = rows.first, entry.name == name,
                     entry.version == "0.21.0", entry.source == "release",
-                    entry.arch == "arm64", entry.state == "stopped", entry.pid == nil,
-                    entry.address == nil
+                    entry.arch == "arm64", entry.state == (pid == nil ? "stopped" : "running"), entry.pid == pid,
+                    entry.address == (pid == nil ? nil : "127.0.0.1:25151")
                 else {
-                    throw AppTerminalError("Incorrect stopped simulator inventory")
+                    throw AppTerminalError("Incorrect simulator inventory")
                 }
             }
         }
@@ -256,12 +266,12 @@ import WendyE2ETesting
             ]
             _ = try await run(cli, args, timeout: 180)
             let saved = try identity()
-            try await inventory(cli, removed: false)
+            try await inventory(cli, .stopped)
             // A refused create cannot change even the serialized metadata. A boot can
             // record the last bound Agent port and learned hostname.
             let beforeDuplicate = try Data(contentsOf: metadataFile)
             let modified = try changeTime()
-            let error = try await run(cli, args, exit: 1)
+            let error = try await run(cli, args, exits: [1]).readableStderr
             guard error.contains("already exists"), error.contains(name),
                 try changeTime() == modified, try Data(contentsOf: metadataFile) == beforeDuplicate,
                 try identity() == saved
@@ -278,7 +288,7 @@ import WendyE2ETesting
                 throw AppTerminalError("Simulator storage changed across boots")
             }
             _ = try await run(cli, ["vm", "rm", name])
-            try await inventory(cli, removed: true)
+            try await inventory(cli, .removed)
             var info = stat()
             let note = machine.deletingLastPathComponent().appendingPathComponent("notes.txt")
             guard lstat(machine.path, &info) == -1, errno == ENOENT,
