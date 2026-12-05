@@ -131,7 +131,7 @@ enum ManagedNetworkObservation {
 
         static func namespaceInode(_ pid: Int, _ name: String) throws -> Int {
             var info = stat()
-            guard Glibc.stat("/proc/\(pid)/ns/\(name)", &info) == 0 else {
+            guard stat("/proc/\(pid)/ns/\(name)", &info) == 0 else {
                 throw fail("cannot stat \(pid) \(name) namespace: \(errno)")
             }
             return Int(info.st_ino)
