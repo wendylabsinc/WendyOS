@@ -65,6 +65,10 @@ struct AuthModesInstalledConfigTests {
             ("nonarray sessions", "not an array"),
         ] { try append(name, value) }
         result.append(Input(name: "malformed document", data: Data("{".utf8), accepted: false))
+        var invalidUTF8 = try JSONSerialization.data(withJSONObject: valid)
+        let marker = valid["inertMetadataControl"] as! String
+        invalidUTF8[invalidUTF8.range(of: Data(marker.utf8))!.lowerBound] = 0xff
+        result.append(Input(name: "invalid UTF8", data: invalidUTF8, accepted: false))
         var trailingComma = try JSONSerialization.data(withJSONObject: valid)
         trailingComma.removeLast()
         trailingComma.append(contentsOf: Data(",}".utf8))

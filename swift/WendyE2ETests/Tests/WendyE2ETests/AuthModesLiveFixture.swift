@@ -2,6 +2,12 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
+#if os(macOS)
+    import Darwin
+#elseif os(Linux)
+    import Glibc
+#endif
+
 @Suite(.serialized)
 struct AuthModesLiveAcceptance {}
 
@@ -221,10 +227,12 @@ struct AuthModesLiveFixture: Sendable, Decodable {
     }
 
     private func readJournalObject(_ path: URL) throws -> [String: Any] {
-        guard
-            let object = try AuthModesJSON.object(
-                String(contentsOf: path, encoding: .utf8)
-            ) as? [String: Any]
+        try journalObject(Data(contentsOf: path))
+    }
+
+    private func journalObject(_ data: Data) throws -> [String: Any] {
+        guard let text = String(data: data, encoding: .utf8),
+            let object = try AuthModesJSON.object(text) as? [String: Any]
         else { throw JournalFailure.invalidObject }
         guard object["device"] as? String == device,
             object["resource"] as? String == resource
@@ -329,17 +337,74 @@ struct AuthModesLiveFixture: Sendable, Decodable {
         }
     }
 
+    enum CleanupPreflightFailure: Error { case localCLIRequired, invalidSavedState }
+
+    /// Read only the recovery copy. A missing journal is a no-op, including
+    /// before the recovery directory exists. Return the exact checked bytes.
+    func cleanupJournal(_ cli: WendyE2ESession) throws -> Data? {
+        guard cli.machine.isLocal, cli.machine.os != .windows, recoveryDirectory.hasPrefix("/")
+        else { throw CleanupPreflightFailure.localCLIRequired }
+        let root = URL(fileURLWithPath: recoveryDirectory)
+        let path = root.appendingPathComponent("journal.json")
+        let data: Data
+        #if os(macOS) || os(Linux)
+            let descriptor = open(path.path, O_RDONLY | O_CLOEXEC)
+            guard descriptor >= 0 else {
+                // No exists/access probe: distinguish a missing path from an
+                // unreadable retained file using this actual read-only open.
+                let code = errno
+                if code == ENOENT || code == ENOTDIR { return nil }
+                throw CleanupPreflightFailure.invalidSavedState
+            }
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            defer {
+                do { try handle.close() } catch {
+                    Issue.record("Recovery journal descriptor close failed")
+                }
+            }
+            do { data = try handle.readToEnd() ?? Data() } catch {
+                throw CleanupPreflightFailure.invalidSavedState
+            }
+        #else
+            throw CleanupPreflightFailure.localCLIRequired
+        #endif
+        do {
+            let journal = try journalObject(data)
+            if Self.pythonTruthy(journal["cloudMayExist"]) {
+                guard let endpoint = cloudGRPC, !endpoint.isEmpty else {
+                    throw CleanupPreflightFailure.invalidSavedState
+                }
+                try AuthModesInstalledConfig.validate(
+                    Data(contentsOf: root.appendingPathComponent("owner/config.json")),
+                    endpoint: endpoint,
+                    tenant: tenant ?? ""
+                )
+            }
+            return data
+        } catch { throw CleanupPreflightFailure.invalidSavedState }
+    }
+
+    // Preserve json.loads + dict.get truthiness, including the string "false".
+    private static func pythonTruthy(_ value: Any?) -> Bool {
+        guard let value, !(value is NSNull) else { return false }
+        if let text = value as? String { return !text.isEmpty }
+        if let array = value as? [Any] { return !array.isEmpty }
+        if let object = value as? [String: Any] { return !object.isEmpty }
+        if let number = value as? NSNumber { return number.doubleValue != 0 }
+        return true
+    }
+
     /// Runs after thrown assertions and on the next acquisition after cancellation.
-    /// Uses only the journal's exact resources and retains credentials on failure.
+    /// Checked bytes travel through the owned private stdin pipe, leaving no
+    /// additional recovery document behind after an interrupted handoff.
     func cleanup(_ cli: WendyE2ESession) async throws {
+        guard let journal = try cleanupJournal(cli) else { return }
         let script = """
-            import json, os, subprocess, time
+            import json, os, subprocess, time, sys
             from pathlib import Path
             root=Path(\(String(reflecting: recoveryDirectory)))
             p=root/'journal.json'
-            if not p.exists(): raise SystemExit(0)
-            j=json.loads(p.read_text())
-            assert j['device']==\(String(reflecting: device)) and j['resource']==\(String(reflecting: resource))
+            j=json.loads(sys.stdin.buffer.read().decode('utf-8'))
             env=dict(os.environ,WENDY_CONFIG_DIR=str(root/'owner'),WENDY_RUN_NO_CLOUD_FALLBACK='1')
             def call(args,check=True,observer=False,attempt=0):
                 e=env.copy()
@@ -349,11 +414,6 @@ struct AuthModesLiveFixture: Sendable, Decodable {
                 return r
             cloud=\(cloudGRPC.map { String(reflecting: $0) } ?? "None")
             if j.get('cloudMayExist'):
-                assert cloud
-                c=json.loads((root/'owner'/'config.json').read_text())
-                assert len(c['auth'])==1 and c['auth'][0]['cloudGRPC']==cloud
-                a=c['auth'][0]; assert len(a['certificates'])==1
-                assert a['certificates'][0]['principalUri'].startswith('spiffe://wendy.sh/tenant/'+\(tenant.map { String(reflecting: $0) } ?? "''")+'/operator/')
                 catalog=json.loads(call(['--json','cloud','discover','--all','--cloud-grpc',cloud]).stdout)
                 assets=[x for x in catalog if x['name']==j['name']]
                 assert len(assets)<=1
@@ -414,6 +474,60 @@ struct AuthModesLiveFixture: Sendable, Decodable {
             p.unlink()
             print('Auth Modes cleanup verified: Open, owned apps absent, baseline inventory restored, exact Cloud name absent')
             """
-        try await cli.sh("python3 -c \(AuthModesFixture.quote(script))")
+        // Preserve the driver's 30-second per-product-call limits. The existing
+        // runner's default overall limit also bounds this owned continuation.
+        #if os(macOS) || os(Linux)
+            let observation = try await Self.handoffCleanupInput(
+                journal,
+                cli: cli,
+                executable: "/usr/bin/env",
+                arguments: ["python3", "-c", script],
+                timeoutSeconds: 5400
+            )
+            guard observation.exit.isSuccess else {
+                throw CleanupContinuationFailure(
+                    code: observation.exit.code,
+                    signal: observation.exit.signal,
+                    timedOut: observation.exit.timedOut
+                )
+            }
+            print("Auth Modes cleanup continuation verified")
+        #else
+            throw CleanupPreflightFailure.localCLIRequired
+        #endif
     }
+    private struct CleanupContinuationFailure: Error {
+        let code: Int32
+        let signal: Int32
+        let timedOut: Bool
+    }
+
+    #if os(macOS) || os(Linux)
+        /// One private stdin handoff, shared with the inert consumer control.
+        /// The caller checks the exit; raw streams stay in memory and out of errors.
+        static func handoffCleanupInput(
+            _ journal: Data,
+            cli: WendyE2ESession,
+            executable: String,
+            arguments: [String] = [],
+            timeoutSeconds: Double
+        ) async throws -> (exit: WendyE2EProcessExit, stdout: Data, stderr: Data) {
+            try await cli.withProcess(
+                executable: executable,
+                arguments: arguments,
+                mode: .pipes,
+                timeoutSeconds: timeoutSeconds,
+                recording: .privateCommand
+            ) { process in
+                let deadline = ContinuousClock.now.advanced(by: .seconds(timeoutSeconds))
+                try await process.write(Array(journal), deadline: deadline)
+                try await process.closeStdin()
+                let exit = try await process.wait(deadline: deadline)
+                return (
+                    exit, Data(try await process.stdoutSnapshot()),
+                    Data(try await process.stderrSnapshot())
+                )
+            }
+        }
+    #endif
 }

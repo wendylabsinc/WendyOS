@@ -16,8 +16,17 @@ enum AuthModesInstalledConfig {
         // in a thrown diagnostic. Inspect the scenario's installed copy only.
         do {
             let path = URL(fileURLWithPath: directory).appendingPathComponent("config.json")
+            try validate(Data(contentsOf: path), endpoint: endpoint, tenant: tenant)
+        } catch { throw Failure.invalidMetadata }
+    }
+
+    /// The recovery preflight supplies its saved-owner bytes, separately from
+    /// the authenticated scenario's installed copy.
+    static func validate(_ data: Data, endpoint: String, tenant: String) throws {
+        do {
             guard
-                let object = try AuthModesJSON.object(String(contentsOf: path, encoding: .utf8))
+                let text = String(data: data, encoding: .utf8),
+                let object = try AuthModesJSON.object(text)
                     as? [String: Any],
                 let sessions = object["auth"] as? [Any], sessions.count == 1,
                 let session = sessions[0] as? [String: Any],
