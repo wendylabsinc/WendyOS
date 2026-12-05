@@ -40,6 +40,8 @@ The Stable gate finding concerns selection: the default forwards 29 of 33 regist
 
 The two offline-LAN issues were filed after independent loopback reproductions; exact titles and Backlog states were checked December 5. Direct device TLS probes can be misclassified as Cloud contacts, and an empty Swift selection can still produce a successful wrapper verdict. Product behavior is unaffected by these findings. The [named selector still exists on main](https://github.com/wendylabsinc/WendyOS/blob/2071504a17e1be0ac86c95bb8f9846c9da4cb6c5/swift/WendyE2ETests/Tests/WendyE2ETests/HTTPAppFixtureGuardTests.swift#L29); the issue pages carry the public reproductions.
 
+Draft device head `6fa289884d053fe51c38609084c471e39ab4b53e` contains qualified Swift replacements for the two LAN harness controls: actual positive selector execution, seven zero guarded contacts and one unguarded contact. The historical main reproductions remain correct; these draft fixes do not claim a merged resolution.
+
 ## Auth Modes — filed by the lane
 
 | Issue | Tracker state |
