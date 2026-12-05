@@ -7,7 +7,6 @@ import runpy
 import socket
 import subprocess
 import sys
-import time
 
 CTR = ("ctr", "--address", "/run/containerd/containerd.sock", "--namespace", "default")
 CNI = Path("/run/wendy/cni")
@@ -58,65 +57,6 @@ def inventory():
 
 def identity(pid):
     return [pid, int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])]
-
-
-def task(app, service=""):
-    name = app + "_" + service if service else app
-    tasks, _ = inventory()
-    pid, status = tasks[name]
-    info = json.loads(output(*CTR, "containers", "info", name))
-    labels = info["Labels"]
-    require(status == "RUNNING" and pid > 1 and labels["sh.wendy/app.id"] == app and
-            labels.get("sh.wendy/service", "") == service, f"incorrect task owner: {name}")
-    caps = next(line.split()[1] for line in Path(f"/proc/{pid}/status").read_text().splitlines()
-                if line.startswith("CapEff:"))
-    require(int(caps, 16) & (1 << 12) == 0, f"unexpected CAP_NET_ADMIN: {name}")
-    if service:
-        require(labels["sh.wendy/isolation"] == "isolated", f"incorrect isolation: {name}")
-    shim = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
-    require(Path(f"/proc/{shim}/exe").resolve().name == "containerd-shim-runc-v2" and
-            ns(shim, "net") == ns("self", "net") and ns(shim, "pid") == ns("self", "pid"),
-            f"unexpected shim for {name}")
-    row = dict(process=identity(pid), shim=identity(shim), netns=ns(pid, "net"))
-    Path(name + ".task.json").write_text(json.dumps(row))
-    return row
-
-
-def require_no_default(ip):
-    for family in ("-4", "-6"):
-        routes = json.loads(output(*ip, family, "route", "show", "table", "all"))
-        require(not any(r.get("dst") in ("default", "0.0.0.0/0", "::/0") and
-                        r.get("type", "unicast") == "unicast" for r in routes),
-                f"unexpected {family} default route: {routes}")
-
-
-def wait_for_offline_listener(row):
-    pid, ticks = row["process"]
-    proc = Path(f"/proc/{pid}")
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        require(identity(pid) == [pid, ticks] and ns(pid, "net") == row["netns"],
-                f"offline task identity changed: {row}")
-        # /proc/PID/net/tcp includes every socket in the task's namespace.
-        # Match the wildcard listener to a descriptor held by this task itself.
-        listeners = {}
-        for line in (proc / "net/tcp").read_text().splitlines()[1:]:
-            fields = line.split()
-            if fields[1] == "00000000:1F90" and fields[3] == "0A":
-                inode = int(fields[9])
-                listeners[f"socket:[{inode}]"] = inode
-        if listeners:
-            for fd in (proc / "fd").iterdir():
-                try:
-                    target = os.readlink(fd)
-                except FileNotFoundError:
-                    continue
-                if target in listeners:
-                    require(identity(pid) == [pid, ticks] and ns(pid, "net") == row["netns"],
-                            f"offline task changed during listener observation: {row}")
-                    return dict(address="0.0.0.0", port=8080, inode=listeners[target], fd=int(fd.name))
-        time.sleep(0.05)
-    raise RuntimeError(f"offline task {pid}/{ticks} in netns {row['netns']} did not own a listener on 8080")
 
 
 def retired(app, removed, services=("api", "worker")):
@@ -173,21 +113,6 @@ def main(phase, *args):
         images = [row.split() for row in output(*CTR, "images", "ls").splitlines()[1:]]
         require(any(row[0] == image and row[2] == image.split("@")[1] for row in images),
                 "pinned image must already be loaded into the private runtime")
-    elif phase == "host":
-        row = task(*args)
-        require(row["netns"] == ns("self", "net"), "host peer has a private namespace")
-        print(json.dumps(row))
-    elif phase == "offline":
-        row = task(*args)
-        pid = str(row["process"][0])
-        require(row["netns"] != ns("self", "net"), "offline task shares runtime network")
-        ip = ("nsenter", "-t", pid, "-n", "ip", "-j")
-        require([x["ifname"] for x in json.loads(output(*ip, "link"))] == ["lo"], "offline interfaces")
-        require_no_default(ip)
-        row["listener"] = wait_for_offline_listener(row)
-        tasks, _ = inventory()
-        require(tasks.get(args[0]) == (row["process"][0], "RUNNING"), "offline task replaced before attach")
-        print(json.dumps(row))
     elif phase in ("stopped", "removed"):
         retired(args[0], phase == "removed")
     else:

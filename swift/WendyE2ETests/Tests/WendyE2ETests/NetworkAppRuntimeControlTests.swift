@@ -23,4 +23,28 @@ struct NetworkAppRuntimeControlTests {
             try NetworkAppRuntime.processIdentities(in: receipt)
         }
     }
+
+    @Test
+    func `selects the exact running task from a containerd inventory`() throws {
+        #expect(
+            try NetworkAppRuntime.runningTaskPID(
+                in: "TASK PID STATUS\nnetwork-host-web 42 RUNNING\nother 50 RUNNING\n",
+                named: "network-host-web"
+            ) == 42
+        )
+    }
+
+    @Test(arguments: [
+        "not a task table",
+        "TASK PID STATUS\nother 50 RUNNING\n",
+        "TASK PID STATUS\nnetwork-host-web 1 RUNNING\n",
+        "TASK PID STATUS\nnetwork-host-web 42 STOPPED\n",
+        "TASK PID STATUS\nnetwork-host-web 42 RUNNING\nnetwork-host-web 43 RUNNING\n",
+        "TASK PID STATUS\nnetwork-host-web invalid RUNNING\n",
+    ])
+    func `rejects malformed or ambiguous task inventories`(_ inventory: String) throws {
+        #expect(throws: NetworkAppRuntime.Failure.self) {
+            try NetworkAppRuntime.runningTaskPID(in: inventory, named: "network-host-web")
+        }
+    }
 }

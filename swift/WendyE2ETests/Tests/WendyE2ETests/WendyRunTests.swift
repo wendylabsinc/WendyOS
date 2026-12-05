@@ -50,7 +50,7 @@ struct `'wendy run'` {
             let host = await fixture.host
             let app = await fixture.app
             try await fixture.deploy(cli, peer: true)
-            _ = try await fixture.observe(cli, ["host", host])
+            try await NetworkAppRuntime.verifyHost(cli, app: host)
             let peer = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
             try await fixture.deploy(cli)
 
@@ -106,10 +106,10 @@ struct `'wendy run'` {
             let app = await fixture.app
             let host = await fixture.host
             try await fixture.deploy(cli, peer: true)
-            _ = try await fixture.observe(cli, ["host", host])
+            try await NetworkAppRuntime.verifyHost(cli, app: host)
             let peer = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
             try await fixture.deploy(cli)
-            _ = try await fixture.observe(cli, ["offline", app])
+            try await NetworkAppRuntime.verifyOffline(cli, app: app)
             _ = try await fixture.request(cli, from: app, to: "127.0.0.1", port: 8080, owner: app)
             try await fixture.requireRefused(cli, from: app, port: 18080)
             try await fixture.requireRefused(cli, port: 8080)
