@@ -72,7 +72,7 @@ enum FirstAppFixture {
             try #require(!result.timedOut && result.status.exitCode != nil)
         } else {
             try #require(configDirectory == nil, "Authoring config is local to the POSIX CLI")
-            result = try await runUsingPython(cli, arguments)
+            result = try await runOnCLIHost(cli, arguments, selectNative: true)
         }
         #expect(result.status.isSuccess == succeeds, "\(arguments): \(result.readableStderr)")
         #expect(!result.stderr.contains("could not open a new TTY"))
@@ -84,6 +84,14 @@ enum FirstAppFixture {
     static func runUsingPython(
         _ cli: WendyE2ESession,
         _ arguments: [String]
+    ) async throws -> WendyE2EShellResult {
+        try await runOnCLIHost(cli, arguments, selectNative: false)
+    }
+
+    private static func runOnCLIHost(
+        _ cli: WendyE2ESession,
+        _ arguments: [String],
+        selectNative: Bool
     ) async throws -> WendyE2EShellResult {
         // An absent answer must fail rather than read the agent's terminal.
         // A timeout is always an assertion failure, including in negative specs.
@@ -103,8 +111,13 @@ enum FirstAppFixture {
             sys.stderr.buffer.write(result.stderr)
             sys.exit(result.returncode)
             """
-        let result = try await python(cli, script, arguments: arguments)
-        #expect(!result.stderr.contains("FIRST_APP_COMMAND_TIMED_OUT"))
+        let result = try await authoringCommand(
+            cli,
+            fallback: script,
+            arguments: arguments,
+            native: selectNative ? ["run"] + arguments : nil
+        )
+        try #require(!result.stderr.contains("FIRST_APP_COMMAND_TIMED_OUT"))
         return result
     }
 
@@ -128,12 +141,35 @@ enum FirstAppFixture {
         _ script: String,
         arguments: [String] = []
     ) async throws -> WendyE2EShellResult {
-        try await cli.sh(
-            posix: "python3 -c "
-                + ([script] + arguments).map(LocalCLIAssertions.quote).joined(separator: " "),
+        try await authoringCommand(cli, fallback: script, arguments: arguments, native: nil)
+    }
+
+    static func authoringCommand(
+        _ cli: WendyE2ESession,
+        fallback script: String,
+        arguments: [String] = [],
+        native: [String]?
+    ) async throws -> WendyE2EShellResult {
+        let fallback =
+            "python3 -c "
+            + ([script] + arguments).map(LocalCLIAssertions.quote).joined(separator: " ")
+        let posix =
+            native.map {
+                targetCommand(
+                    cli,
+                    command: "_first-app-authoring",
+                    capability: "first-app-authoring-v1",
+                    arguments: $0,
+                    fallback: fallback
+                )
+            } ?? fallback
+        let result = try await cli.sh(
+            posix: posix,
             power: "python -c "
                 + ([script] + arguments).map(LocalCLIAssertions.powerQuote).joined(separator: " ")
         ) { $0 }
+        if native != nil { try #require(!result.stderr.contains("FIRST_APP_FIXTURE_ERROR")) }
+        return result
     }
 
     static func object(_ text: String) throws -> [String: Any] {
@@ -163,27 +199,45 @@ enum FirstAppFixture {
                     tree[p.as_posix()] = [stat.S_IMODE(mode), value]
             print(json.dumps(tree, sort_keys=True))
             """
-        let result: WendyE2EShellResult
-        if !cli.machine.isLocal, cli.machine.os == .linux || cli.machine.os == .macOS,
-            let bin = WendyE2EEnvironment.cliBinDirectory, !bin.isEmpty,
-            let home = cli.env["HOME"], cli.workingDirectory == home + "/work"
-        {
-            let tool = LocalCLIAssertions.quote(bin + "/swift-e2e-testing")
-            let runner = LocalCLIAssertions.quote(bin + "/wendy-e2e-process")
-            let command = """
-                if [ -x \(tool) ] && [ -x \(runner) ] &&
-                   capability=$(\(tool) _first-app-snapshot --capability 2>/dev/null) &&
-                   [ "$capability" = first-app-snapshot-v1 ]; then
-                    exec \(tool) _first-app-snapshot
-                fi
-                exec python3 -c \(LocalCLIAssertions.quote(legacy))
-                """
-            result = try await cli.sh(command) { $0 }
-        } else {
-            result = try await python(cli, legacy)
-        }
+        let result = try await cli.sh(
+            posix: targetCommand(
+                cli,
+                command: "_first-app-snapshot",
+                capability: "first-app-snapshot-v1",
+                arguments: [],
+                fallback: "python3 -c " + LocalCLIAssertions.quote(legacy)
+            ),
+            power: "python -c " + LocalCLIAssertions.powerQuote(legacy)
+        ) { $0 }
         try result.requireSuccess()
         return result.stdout
+    }
+
+    private static func targetCommand(
+        _ cli: WendyE2ESession,
+        command: String,
+        capability: String,
+        arguments: [String],
+        fallback: String
+    ) -> String {
+        guard !cli.machine.isLocal, cli.machine.os == .linux || cli.machine.os == .macOS,
+            let bin = WendyE2EEnvironment.cliBinDirectory, !bin.isEmpty,
+            let home = cli.env["HOME"], cli.workingDirectory == home + "/work"
+        else { return fallback }
+        let tool = LocalCLIAssertions.quote(bin + "/swift-e2e-testing")
+        let runner = LocalCLIAssertions.quote(bin + "/wendy-e2e-process")
+        let processCheck =
+            command == "_first-app-authoring"
+            ? " && " + runner + " --exec-environment 0 /bin/sh -c 'exit 0' >/dev/null 2>&1" : ""
+        let argv = arguments.map(LocalCLIAssertions.quote).joined(separator: " ")
+        return """
+            if [ -x \(tool) ] && [ -x \(runner) ] &&
+               capability=$(\(tool) \(command) --capability 2>/dev/null) &&
+               [ "$capability" = \(capability) ]\(processCheck); then
+                exec \(tool) \(command) \(argv)
+            fi
+            exec \(fallback)
+            """
     }
 
     static func validate(

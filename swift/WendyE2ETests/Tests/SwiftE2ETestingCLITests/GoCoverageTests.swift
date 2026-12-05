@@ -318,7 +318,7 @@ struct `coverage fixture child environments` {
     enum Fixture: CaseIterable {
         case context, firstApp, optimizer, local, firstAppPython, optimizerPython
         #if os(macOS) || os(Linux)
-            case nativeContext
+            case nativeContext, firstAppTarget, optimizerTarget
         #endif
     }
 
@@ -381,6 +381,17 @@ struct `coverage fixture child environments` {
                 )
                 stdout = try await LocalCLIAssertions.read(cli, path: "child-stdout")
             #if os(macOS) || os(Linux)
+                case .firstAppTarget, .optimizerTarget:
+                    let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                        .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+                    let mode = fixture == .optimizerTarget ? "optimize" : "run"
+                    stdout = try await checkedStdout(
+                        cli.run(
+                            executable: tool.path,
+                            arguments: ["_first-app-authoring", mode, "left"],
+                            timeoutSeconds: 30
+                        )
+                    )
                 case .nativeContext:
                     let prepared = try await cli.run(executable: "/usr/bin/true", timeoutSeconds: 2)
                     try prepared.requireSuccess()
@@ -403,7 +414,10 @@ struct `coverage fixture child environments` {
             }
             try await cli.end()
             // Optimizer prepends "project optimize", exercising the sample's other branch.
-            let usesOptimizer = fixture == .optimizer || fixture == .optimizerPython
+            var usesOptimizer = fixture == .optimizer || fixture == .optimizerPython
+            #if os(macOS) || os(Linux)
+                if fixture == .optimizerTarget { usesOptimizer = true }
+            #endif
             #expect(stdout.trimmingCharacters(in: .newlines) == (usesOptimizer ? "2" : "1"))
             #expect(try GoCoverage.checkCLICounters(native) == (enabled ? 1 : 0))
             if enabled {
