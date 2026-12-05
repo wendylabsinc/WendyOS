@@ -1,0 +1,4 @@
+module CLinuxSimulator [system] {
+    header "pidfd.h"
+    export *
+}

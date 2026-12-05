@@ -253,4 +253,4 @@ if __name__ == "__main__":
         raise RuntimeError("simulator observations require assertions")
     os.umask(0o077)
     sim = Simulator(sys.argv[1])
-    {"preflight": sim.preflight, "boots": sim.boots, "cleanup": sim.cleanup}[sys.argv[2]]()
+    {"ports": ports_free, "preflight": sim.preflight, "boots": sim.boots, "cleanup": sim.cleanup}[sys.argv[2]]()

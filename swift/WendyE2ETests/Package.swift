@@ -41,6 +41,7 @@ let package = Package(
             swiftSettings: swiftSettings
         ),
         .target(name: "CWendyProcess"),
+        .systemLibrary(name: "CLinuxSimulator"),
         .target(
             name: "WendyE2EWorkspace",
             dependencies: [
@@ -91,6 +92,7 @@ let package = Package(
         .testTarget(
             name: "WendyE2ETests",
             dependencies: [
+                .target(name: "CLinuxSimulator", condition: .when(platforms: [.linux])),
                 "WendyE2EWorkspace",
                 "WendyE2ETesting",
                 .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
