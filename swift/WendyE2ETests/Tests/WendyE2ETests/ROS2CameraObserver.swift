@@ -99,10 +99,10 @@ struct ROS2CameraObserver {
         try #require(seen.map(\.count) == [2, 2, 2] && seen.map(\.first) == [0, 1, 2])
         try #require(seen[0][1] < seen[1][1] && seen[1][1] < seen[2][1])
         try save(JSONEncoder().encode(seen), "viewed.json")
-        try await cli.sh("\(helper) before-remove")
+        try await observePeer(.beforeRemove)
     }
 
-    func requireDeparture(helper: String) async throws {
+    func requireDeparture() async throws {
         let baseline = try read("initial-cameras.json")
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(45)
@@ -113,7 +113,7 @@ struct ROS2CameraObserver {
                 max(1, Int(remaining.seconds) + (remaining.attoseconds > 0 ? 1 : 0))
             )
             if try await inventory(timeout: timeout) == baseline {
-                try await cli.sh("\(helper) departed")
+                try await observePeer(.departed)
                 let settled = try await inventory()
                 try #require(settled == baseline)
                 try save(settled, "cameras-after-remove.json")

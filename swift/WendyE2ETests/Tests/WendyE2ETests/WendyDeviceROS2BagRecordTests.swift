@@ -53,6 +53,7 @@ struct `'wendy device ros2 bag record'` {
                 throw CocoaError(.featureUnsupported)
             #endif
             let bag = fixture.command + " device ros2 bag"
+            let camera = try ROS2CameraObserver(cli, app: app)
             let result = try await fixture.output(cli, "\(bag) list --json")
             struct Bag: Decodable {
                 let name: String
@@ -68,9 +69,9 @@ struct `'wendy device ros2 bag record'` {
             let work = try #require(cli.workingDirectory)
             let directory = URL(fileURLWithPath: work).appendingPathComponent(app).appendingPathComponent("perception")
             try ROS2BagImages.verify(in: directory, camera: "p" + app.suffix(12))
-            try await cli.sh("\(helper) before-remove")
+            try await camera.observePeer(.beforeRemove)
             try await fixture.remove(cli)
-            try await cli.sh("\(helper) departed")
+            try await camera.observePeer(.departed)
         }
     }
 }

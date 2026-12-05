@@ -68,7 +68,6 @@ class Recording:
             image, self.peer, "/usr/bin/env", *args, "/bin/bash", "-c",
             "source /opt/ros/humble/setup.bash && exec python3 /perception/peer.py")
         save(self.art / "peer-id.json", self.peer_id())
-        self.observe("present")
 
     def peer_id(self):
         require(info(self.peer)["Labels"].get("e2e.observer") == self.app, "peer ownership changed")
@@ -81,41 +80,6 @@ class Recording:
         pid, birth = self.peer_id()
         require([pid, birth] == json.loads((self.art / "peer-id.json").read_text()), "peer replaced")
         return Path(f"/proc/{pid}/root/tmp")
-
-    def observe(self, phase):
-        path = self.peer_tmp() / "sample.json"
-        start = time.monotonic()
-        first = None
-        while time.monotonic() - start < 40:
-            if path.exists():
-                s = json.loads(path.read_text())
-                fresh = start <= s["time"] <= time.monotonic() and time.monotonic() - s["time"] < 1
-                source = self.name + "_source"
-                nodes = set(s["nodes"])
-                peers = {self.name + "_peer", self.name + "_receiver"}
-                good = fresh and peers <= nodes and s["heartbeat"] > 0 and s["images"] > 0
-                if phase == "departed":
-                    good = good and source not in nodes and not s["writers"]
-                else:
-                    good = good and source in nodes and s["writers"] == [source]
-                if phase == "recording":
-                    good = good and "rosbag2_recorder" in s["readers"]
-                if good:
-                    if first is None or s["time"] - last > 0.8:
-                        first = s
-                    last = s["time"]
-                    if (s["time"] - first["time"] >= 2 and s["heartbeat"] > first["heartbeat"]
-                            and (phase == "departed" or s["images"] > first["images"])):
-                        if phase == "departed":
-                            prior = json.loads((self.art / "before-remove.json").read_text())[-1]
-                            require(s["heartbeat"] > prior["heartbeat"], "stale peer heartbeat")
-                        self.peer_tmp()
-                        save(self.art / (phase + ".json"), [first, s])
-                        return
-                else:
-                    first = None
-            time.sleep(.15)
-        raise RuntimeError("no fresh DDS observations for " + phase)
 
     def camera(self, timeout=75):
         start = time.monotonic()
@@ -213,9 +177,7 @@ if __name__ == "__main__":
     app, step = sys.argv[1:]
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
     scenario = Recording(app)
-    if step in ("recording", "before-remove", "departed"):
-        scenario.observe(step)
-    elif step in ("phase-1", "phase-2"):
+    if step in ("phase-1", "phase-2"):
         scenario.set_phase(int(step[-1]))
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,

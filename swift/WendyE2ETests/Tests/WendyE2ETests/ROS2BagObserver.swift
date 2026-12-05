@@ -25,6 +25,7 @@
         }
 
         func record() async throws {
+            try await camera.observePeer(.present)
             // The Humble peer is receiving. Ask the Agent to reconcile its graph before
             // the ordinary inventory poll checks the exact topic, stable ID and node.
             let refresh = try await cli.run(
@@ -61,7 +62,7 @@
                 let exit: WendyE2EProcessExit
                 do {
                     try await recorder.closeStdin()
-                    try await cli.sh("\(helper) recording")
+                    try await camera.observePeer(.recording)
                     let first = try await camera.view(reopen: false, helper: helper)
                     let second = try await camera.view(reopen: true, helper: helper)
                     seen = first + second

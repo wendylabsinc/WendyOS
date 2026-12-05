@@ -1,0 +1,100 @@
+import Foundation
+import Testing
+import WendyE2ETesting
+
+#if os(Linux)
+    import Glibc
+#endif
+
+extension ROS2CameraObserver {
+    func observePeer(_ phase: ROS2PerceptionPhase) async throws {
+        #if os(Linux)
+            let name = String(topic.split(separator: "/")[0])
+            let peer = try await peerIdentity()
+            let sample = URL(fileURLWithPath: "/proc/\(peer.pid)/root/tmp/sample.json")
+            func now() throws -> Double {
+                var value = timespec()
+                guard clock_gettime(CLOCK_MONOTONIC, &value) == 0 else {
+                    throw POSIXError(.init(rawValue: errno) ?? .EIO)
+                }
+                return Double(value.tv_sec) + Double(value.tv_nsec) / 1e9
+            }
+            let start = try now()
+            var window = ROS2PerceptionWindow(name: name, phase: phase, start: start)
+            while try now() - start < 40 {
+                let bytes: Data?
+                do { bytes = try Data(contentsOf: sample) } catch let error as CocoaError
+                    where error.code == .fileReadNoSuchFile
+                { bytes = nil }
+                if let bytes, let pair = try window.observe(bytes, now: now()) {
+                    if phase == .departed {
+                        try ROS2PerceptionWindow.checkDeparture(
+                            pair.last,
+                            beforeRemoval: Data(
+                                contentsOf: directory.appendingPathComponent("before-remove.json")
+                            )
+                        )
+                    }
+                    let current = try await peerIdentity()
+                    try #require(current == peer, "Perception peer changed")
+                    // Keep the original Humble rows, including unrecognized fields.
+                    var receipt = Data("[".utf8)
+                    receipt.append(pair.first)
+                    receipt.append(contentsOf: ",\n".utf8)
+                    receipt.append(pair.last)
+                    receipt.append(contentsOf: "]\n".utf8)
+                    try receipt.write(
+                        to: directory.appendingPathComponent(phase.rawValue + ".json"),
+                        options: .withoutOverwriting
+                    )
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            throw ROS2ServiceProcesses.Invalid("No fresh DDS observations for " + phase.rawValue)
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
+    #if os(Linux)
+        private func peerIdentity() async throws -> MediaEpisodeFixture.ProcessIdentity {
+            let app = directory.deletingLastPathComponent().lastPathComponent
+            let peer = app + "-observer"
+            func ctr(_ args: [String]) async throws -> String {
+                let result = try await cli.run(
+                    executable: "/usr/bin/env",
+                    arguments: [
+                        "ctr", "--address", "/run/containerd/containerd.sock", "-n", "default",
+                    ] + args,
+                    timeoutSeconds: 10,
+                    requireUTF8: true
+                )
+                try result.requireSuccess()
+                return result.stdout
+            }
+            let info = try await ctr(["containers", "info", peer])
+            let labels = try WendyFixtureJSON.object(Data(info.utf8))["Labels"] as? [String: String]
+            try #require(labels?["e2e.observer"] == app, "Foreign perception peer")
+            let table = try await ctr(["tasks", "ls"])
+            let rows = table.split(whereSeparator: \.isNewline).map {
+                $0.split(whereSeparator: \.isWhitespace)
+            }
+            try #require(rows.first == ["TASK", "PID", "STATUS"])
+            let matches = rows.dropFirst().filter { $0.first == Substring(peer) }
+            let row = try #require(matches.count == 1 ? matches.first : nil)
+            try #require(row.count == 3 && row[2] == "RUNNING")
+            let pid = try #require(Int32(row[1]))
+            let receipt = try MediaJSON.read(directory.appendingPathComponent("peer-id.json"))
+            try #require(pid > 1)
+            let identity = try MediaEpisodeFixture.identity(pid)
+            try #require(
+                receipt == .array([.integer(Int64(pid)), .string(String(identity.birth))])
+            )
+            try #require(
+                try MediaEpisodeFixture.sameFile("/proc/self/ns/net", "/proc/\(pid)/ns/net")
+            )
+            return identity
+        }
+    #endif
+}
