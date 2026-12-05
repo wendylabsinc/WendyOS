@@ -22,13 +22,19 @@ import WendyE2ETesting
                 let initial = try await inspection.command(ROS2ServiceInspection.ctr + ["tasks", "ls"])
                 let pid = try ROS2ServiceProcesses.runningPID(peer, in: initial)
                 let original = try MediaEpisodeFixture.identity(pid)
+                let environment = try ROS2ServiceInspection.ddsEnvironment(
+                    Data(contentsOf: URL(fileURLWithPath: "/proc/\(pid)/environ"))
+                )
+                let keys = ["ROS_DOMAIN_ID", "ROS_LOCALHOST_ONLY", "RMW_IMPLEMENTATION", "CYCLONEDDS_URI"]
+                let variables = keys.compactMap { key in environment[key].map { key + "=" + $0 } }
                 var observations: [[String: Any]] = []
                 func snapshot(_ phase: String, spinTime: String) async throws {
                     let result = try await cli.run(
                         executable: "/usr/bin/env",
                         arguments: ROS2ServiceInspection.ctr + [
                             "tasks", "exec", "--exec-id", "node-list-" + UUID().uuidString.lowercased(),
-                            peer, "/bin/bash", "-c",
+                            peer, "/usr/bin/env",
+                        ] + variables + ["/bin/bash", "-c",
                             "source /opt/ros/humble/setup.bash && exec ros2 node list --no-daemon --spin-time " + spinTime + " --all",
                         ], timeoutSeconds: 10, requireUTF8: true
                     )
@@ -41,6 +47,7 @@ import WendyE2ETesting
                     try #require(try MediaEpisodeFixture.identity(pid) == original)
                     observations.append([
                         "phase": phase, "spinTime": spinTime, "nodes": nodes, "direct": direct,
+                        "ddsEnvironment": environment.filter { keys.contains($0.key) },
                         "seesPersistentObserver": nodes.contains("/" + peer.replacingOccurrences(of: "-", with: "_")),
                         "seesTalker": nodes.contains("/talker"), "seesListener": nodes.contains("/listener"),
                         "observerPID": pid, "observerBirth": original.birth,
