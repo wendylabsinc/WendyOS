@@ -5,7 +5,7 @@ import WendyE2ETesting
 /// One separately authorized Dev enrollment, using an access-only CLI fixture.
 enum DevCloudEnrollmentFixture {
     static var enabled: Bool {
-        #if os(Linux)
+        #if os(Linux) && arch(arm64)
             ProcessInfo.processInfo.environment["WENDY_E2E_DEV_ENROLLMENT"] == "true"
                 && WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal
         #else
@@ -73,22 +73,6 @@ enum DevCloudEnrollmentFixture {
         let directory = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_AGENT_BIN_DIR"])
         let artifacts = try WendyE2ERecorder(filePath: filePath, function: function, line: line)
             .testDirectoryPath
-        let processRunner = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
-        let receiptTool = processRunner.deletingLastPathComponent()
-            .appendingPathComponent("swift-e2e-testing")
-        guard FileManager.default.isExecutableFile(atPath: receiptTool.path) else {
-            throw AppTerminalError("Swift Dev enrollment receipt tool is unavailable")
-        }
-        let script =
-            CLIAndAgentScenario.repositoryRootDirectoryURL()
-            .appendingPathComponent("swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py").path
-        let command =
-            [
-                "python3", "-IB", script, "--agent", directory + "/wendy-agent", "--artifacts",
-                artifacts, "--receipt-tool", receiptTool.path,
-            ]
-            .map(LocalCLIAssertions.quote).joined(separator: " ")
-            + " --cli \"$(command -v wendy)\""
         try await CLIAndAgentScenario().run(
             filePath: filePath,
             function: function,
@@ -101,25 +85,22 @@ enum DevCloudEnrollmentFixture {
                     configDirectory: try #require(cli.env["WENDY_CONFIG_DIR"]),
                     source: try #require(WendyE2EEnvironment.cliAuthConfigPath)
                 ) {
-                    #if os(Linux)
-                        if ProcessInfo.processInfo.environment["WENDY_E2E_NATIVE_DEV_ENROLLMENT"] == "true" {
-                            try await DevCloudSignedJourney.run(cli: cli, agentBin: URL(fileURLWithPath: directory),
-                                artifacts: URL(fileURLWithPath: artifacts))
-                            return
-                        }
-                    #endif
-                    try await cli.sh(command) { result in
-                        #expect(result.status.isSuccess)
-                        #expect(result.stderr.isEmpty)
-                        #expect(
-                            result.stdout.contains(
-                                "Disposable Dev Agent identity, signed retirement and Open reset verified"
-                            )
+                    #if os(Linux) && arch(arm64)
+                        try await DevCloudSignedJourney.run(
+                            cli: cli,
+                            agentBin: URL(fileURLWithPath: directory),
+                            artifacts: URL(fileURLWithPath: artifacts)
                         )
-                    }
+                    #else
+                        throw AppTerminalError(
+                            "Dev enrollment requires the dedicated disposable Linux ARM64 fixture"
+                        )
+                    #endif
                 }
             #else
-                throw AppTerminalError("Dev enrollment requires the disposable Linux fixture")
+                throw AppTerminalError(
+                    "Dev enrollment requires the dedicated disposable Linux ARM64 fixture"
+                )
             #endif
         }
     }

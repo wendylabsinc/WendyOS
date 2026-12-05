@@ -230,6 +230,78 @@
             )
         }
 
+        @Test("uses the follow-up window after the initial enrollment check")
+        func usesFollowupWindowAfterInitialCheck() throws {
+            let reference = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+            let fixture = try Fixture(
+                operatorCertificateLifetime: 2_160,
+                oauthAccessLifetime: 2_160,
+                referenceDate: reference
+            )
+            defer { fixture.cleanup() }
+
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "initial",
+                    config: fixture.config,
+                    source: fixture.source,
+                    state: fixture.state,
+                    now: reference
+                ) == nil
+            )
+            let afterInitialCommand = reference.addingTimeInterval(61)
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: fixture.config,
+                    source: fixture.source,
+                    state: fixture.state,
+                    now: afterInitialCommand
+                ) == nil
+            )
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    "initial",
+                    config: fixture.config,
+                    source: fixture.source,
+                    state: fixture.state,
+                    now: afterInitialCommand
+                )
+            }
+
+            let exactFollowupMargin = try Fixture(
+                operatorCertificateLifetime: 1_025,
+                oauthAccessLifetime: 1_025,
+                referenceDate: reference
+            )
+            defer { exactFollowupMargin.cleanup() }
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: exactFollowupMargin.config,
+                    source: exactFollowupMargin.source,
+                    state: exactFollowupMargin.state,
+                    now: reference
+                )
+            }
+
+            let beyondFollowupMargin = try Fixture(
+                operatorCertificateLifetime: 1_026,
+                oauthAccessLifetime: 1_026,
+                referenceDate: reference
+            )
+            defer { beyondFollowupMargin.cleanup() }
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: beyondFollowupMargin.config,
+                    source: beyondFollowupMargin.source,
+                    state: beyondFollowupMargin.state,
+                    now: reference
+                ) == nil
+            )
+        }
+
         @Test("rejects duplicate JSON members before comparing the copied profile")
         func rejectsDuplicateJSONMembers() throws {
             let fixture = try Fixture()
@@ -439,7 +511,9 @@
 
             init(
                 operatorCertificateLifetime: TimeInterval = 4_000,
-                operatorCertificatePrincipal: String? = nil
+                operatorCertificatePrincipal: String? = nil,
+                oauthAccessLifetime: TimeInterval = 4_000,
+                referenceDate: Date = .now
             ) throws {
                 root = FileManager.default.temporaryDirectory
                     .appendingPathComponent("dev-cloud-private-observation-\(UUID().uuidString)")
@@ -453,14 +527,18 @@
 
                 devicePrincipal =
                     "spiffe://wendy.sh/tenant/\(Self.tenant)/device/11111111-1111-4111-8111-111111111111"
-                let device = try Self.certificate(principal: devicePrincipal)
+                let device = try Self.certificate(
+                    principal: devicePrincipal,
+                    referenceDate: referenceDate
+                )
                 devicePEM = device.pem
                 deviceFingerprint = device.fingerprint
                 deviceSerial = device.serial
                 let operatorPrincipal = "spiffe://wendy.sh/tenant/\(Self.tenant)/operator/test-user"
                 let operatorIdentity = try Self.certificate(
                     principal: operatorCertificatePrincipal ?? operatorPrincipal,
-                    lifetime: operatorCertificateLifetime
+                    lifetime: operatorCertificateLifetime,
+                    referenceDate: referenceDate
                 )
                 let proofKey = operatorIdentity.privateKey
                 operatorPrivateKey = proofKey
@@ -468,7 +546,7 @@
                     "name": "Dev test",
                     "apiKey": "synthetic-api-key-for-private-controls",
                     "oauthExpiresAt": ISO8601DateFormatter().string(
-                        from: Date().addingTimeInterval(4_000)
+                        from: referenceDate.addingTimeInterval(oauthAccessLifetime)
                     ),
                     "dpopPrivateKey": proofKey,
                     "certificates": [
@@ -528,7 +606,8 @@
 
             private static func certificate(
                 principal: String,
-                lifetime: TimeInterval = 4_000
+                lifetime: TimeInterval = 4_000,
+                referenceDate: Date = .now
             ) throws -> (
                 pem: String, privateKey: String, fingerprint: String, serial: String
             ) {
@@ -538,8 +617,8 @@
                     version: .v3,
                     serialNumber: Certificate.SerialNumber(),
                     publicKey: Certificate.PublicKey(key.publicKey),
-                    notValidBefore: Date().addingTimeInterval(-60),
-                    notValidAfter: Date().addingTimeInterval(lifetime),
+                    notValidBefore: referenceDate.addingTimeInterval(-60),
+                    notValidAfter: referenceDate.addingTimeInterval(lifetime),
                     issuer: name,
                     subject: name,
                     signatureAlgorithm: .ecdsaWithSHA256,

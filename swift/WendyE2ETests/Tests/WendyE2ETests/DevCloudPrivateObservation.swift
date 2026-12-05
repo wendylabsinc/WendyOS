@@ -61,14 +61,15 @@
             _ phase: String,
             config: URL,
             source: URL,
-            state: URL
+            state: URL,
+            now: Date = .now
         ) throws -> Leaf? {
             guard ["initial", "profile", "leaf", "reset", "state"].contains(phase) else {
                 throw Failure.invalidProfile
             }
             let initial = phase == "initial"
-            let sourceProfile = try cliConfig(source, initial: initial)
-            let currentProfile = try cliConfig(config, initial: initial)
+            let sourceProfile = try cliConfig(source, initial: initial, now: now)
+            let currentProfile = try cliConfig(config, initial: initial, now: now)
             guard
                 try canonicalJSON(sourceProfile.auth) == canonicalJSON(currentProfile.auth),
                 sourceProfile.context == currentProfile.context
@@ -118,7 +119,11 @@
             let context: String
         }
 
-        private static func cliConfig(_ url: URL, initial: Bool) throws -> Profile {
+        private static func cliConfig(
+            _ url: URL,
+            initial: Bool,
+            now: Date = .now
+        ) throws -> Profile {
             let document = try jsonObject(readPrivateConfig(url))
             guard
                 Set(document.keys) == [
@@ -170,8 +175,8 @@
             let leaf = try certificate(pem)
             guard leaf.principal == operatorPrincipal,
                 let accessExpiry = date(entry["oauthExpiresAt"] as? String),
-                accessExpiry.timeIntervalSinceNow > (initial ? initialWindow : followupWindow),
-                leaf.notAfter.timeIntervalSinceNow > (initial ? initialWindow : followupWindow),
+                accessExpiry.timeIntervalSince(now) > (initial ? initialWindow : followupWindow),
+                leaf.notAfter.timeIntervalSince(now) > (initial ? initialWindow : followupWindow),
                 let organizationID = nonnegativeInteger(certificateEntry["organizationId"])
             else { throw Failure.invalidProfile }
             _ = chain
