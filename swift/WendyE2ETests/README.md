@@ -644,7 +644,9 @@ setup. The same command accepts run, binary and pinned-image options for the
 fixture's managed-Agent identity, namespace, container inventory, port and image
 preflight; its existing no-argument runner invocation is unchanged. Host/offline
 task, namespace, listener, pinned-image and managed-Agent checks, service observations,
-stopped/removed-state checks and final cleanup are native Swift. HTTP/refusal probes and
+stopped/removed-state checks and final cleanup are native Swift. The obsolete
+`network_runtime.py` and `verify_managed_agent.py` helpers are removed.
+HTTP/refusal probes and
 project/lifecycle orchestration remain in their current fixtures.
 `bridge_http.py` remains the deployed workload; no Cloud service is used.
 
