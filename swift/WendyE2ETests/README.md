@@ -1004,8 +1004,10 @@ HOME from the prepared fixture and check reachability using the real CLI and
 its mandatory saved binding. Each run writes a separate refreshed snapshot;
 tests copy it into their own HOME. No TLS session cache, pin store or additional
 credentials are copied.
-The preflight command has a separate 30-second deadline; `--test-timeout` applies
-to the subsequent Swift test process.
+The Bash runner builds or stages the Swift suite tool on the CLI machine for this
+preflight. If that native command is unavailable, setup fails instead of using a
+Python fallback. The preflight command has a separate 30-second deadline;
+`--test-timeout` applies to the subsequent Swift test process.
 
 Only scenario calls with `run(useDeviceCache: true)` consume that snapshot;
 currently the explicit-device and non-interactive device-info specs opt in.
@@ -1020,8 +1022,9 @@ paying for fallback. Use a dedicated path, never your personal
 `~/.wendy/devices.json`. Do not commit fixture files. The PowerShell runner does
 not prepare these fixtures.
 
-Run `swift test --filter DeviceCachePreflightTests` to exercise the stock
-preflight and its native Swift replacement against disposable CLI homes.
+Run `swift test --filter DeviceCachePreflightTests` to exercise the native
+preflight against disposable CLI homes, including the local and staged-tool
+runner paths.
 To run the loopback trust regression, set `WENDY_E2E_CACHE_TEST_CLI` to an
 ordinary Wendy CLI. From the repository root, build and select the optional
 Swift gRPC fixture:
