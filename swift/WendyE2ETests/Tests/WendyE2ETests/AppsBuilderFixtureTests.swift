@@ -18,12 +18,16 @@ import WendyE2ETesting
             try await Self.withSession { cli in
                 let baseline = try await Self.builders(cli)
                 let containers = try await Self.containers(cli)
-                try await cli.sh("mkdir 'New Project'")
+                try AppsFixtureFiles.withRoot(cli) {
+                    try $0.makeDirectory("New Project", allowExisting: false)
+                }
+                let project = try #require(cli.workingDirectory) + "/New Project"
                 let initResult = try await cli.run(
-                    executable: "/bin/sh",
+                    executable: "/usr/bin/env",
                     arguments: [
-                        "-c",
-                        "cd 'New Project' && wendy init --here --target wendyos --language python --git-init no --assistant skip --no-extra-entitlements </dev/null",
+                        "-C", project, "wendy", "init", "--here", "--target", "wendyos",
+                        "--language", "python", "--git-init", "no", "--assistant", "skip",
+                        "--no-extra-entitlements",
                     ],
                     timeoutSeconds: 30
                 )
@@ -139,9 +143,15 @@ import WendyE2ETesting
                 let baseline = try await Self.builders(cli)
                 try await AppsBuilderFixture.withBuilder(cli) {}
                 let config = try #require(cli.env["DOCKER_CONFIG"])
-                try await cli.sh(
-                    "rm \(AppsDeploymentFixture.quote(config + "/cli-plugins/docker-buildx")) && ln -s /usr/bin/false \(AppsDeploymentFixture.quote(config + "/cli-plugins/docker-buildx"))"
+                let removedPlugin = try await cli.run(
+                    executable: "/bin/rm",
+                    arguments: [config + "/cli-plugins/docker-buildx"],
+                    timeoutSeconds: 180
                 )
+                try removedPlugin.requireSuccess()
+                try AppsFixtureFiles.withDirectory(cli, path: config + "/cli-plugins") {
+                    try $0.requireSymbolicLink("docker-buildx", to: "/usr/bin/false")
+                }
                 await #expect(throws: AppsFixtureFiles.Failure.unsafePath) {
                     try await AppsBuilderFixture.withBuilder(cli) {
                         Issue.record("Invalid plugin must prevent the body")
@@ -152,9 +162,16 @@ import WendyE2ETesting
                         atPath: config + "/cli-plugins/docker-buildx"
                     ) == "/usr/bin/false"
                 )
-                try await cli.sh(
-                    "mkdir 'Unsafe Project' && printf control > 'Unsafe Project/main.go' && mkfifo 'Unsafe Project/Dockerfile'"
+                try AppsFixtureFiles.withRoot(cli) { files in
+                    try files.makeDirectory("Unsafe Project", allowExisting: false)
+                    try files.write(Data("control".utf8), to: "Unsafe Project/main.go")
+                }
+                let unsafeFIFO = try await cli.run(
+                    executable: "/usr/bin/mkfifo",
+                    arguments: ["Unsafe Project/Dockerfile"],
+                    timeoutSeconds: 180
                 )
+                try unsafeFIFO.requireSuccess()
                 #expect(throws: AppsFixtureFiles.Failure.notRegular) {
                     try AppsBuilderFixture.copySmallSource(cli, directory: "Unsafe Project")
                 }
@@ -165,9 +182,25 @@ import WendyE2ETesting
                 #expect(throws: AppsFixtureFiles.Failure.unsafePath) {
                     try AppsBuilderFixture.copySmallSource(cli, directory: "../foreign")
                 }
-                try await cli.sh(
-                    "mkdir untouched-control plugin-control && printf retained > untouched-control/marker && ln -s untouched-control alias-config && mkfifo plugin-control/docker-buildx"
+                try AppsFixtureFiles.withRoot(cli) { files in
+                    try files.makeDirectory("untouched-control", allowExisting: false)
+                    try files.makeDirectory("plugin-control", allowExisting: false)
+                    try files.write(Data("retained".utf8), to: "untouched-control/marker")
+                }
+                // Retain the original relative-link input. The plugin-link
+                // helper deliberately accepts only absolute tool references.
+                let alias = try await cli.run(
+                    executable: "/bin/ln",
+                    arguments: ["-s", "untouched-control", "alias-config"],
+                    timeoutSeconds: 180
                 )
+                try alias.requireSuccess()
+                let pluginFIFO = try await cli.run(
+                    executable: "/usr/bin/mkfifo",
+                    arguments: ["plugin-control/docker-buildx"],
+                    timeoutSeconds: 180
+                )
+                try pluginFIFO.requireSuccess()
                 try AppsFixtureFiles.withRoot(cli) { files in
                     #expect(throws: AppsFixtureFiles.Failure.unsafePath) {
                         try files.makeDirectory("alias-config")
@@ -182,9 +215,12 @@ import WendyE2ETesting
                     #expect(String(decoding: marker, as: UTF8.self) == "retained")
                 }
                 // Restore only the test-owned wrong link before the final normal Docker observation.
-                try await cli.sh(
-                    "rm \(AppsDeploymentFixture.quote(config + "/cli-plugins/docker-buildx"))"
+                let removedWrongPlugin = try await cli.run(
+                    executable: "/bin/rm",
+                    arguments: [config + "/cli-plugins/docker-buildx"],
+                    timeoutSeconds: 180
                 )
+                try removedWrongPlugin.requireSuccess()
                 try await AppsBuilderFixture.withBuilder(cli) {}
                 #expect(try await Self.builders(cli) == baseline)
             }
@@ -203,7 +239,8 @@ import WendyE2ETesting
                 function: function,
                 line: line
             ) { cli, _ in
-                try await cli.sh("true")
+                let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+                try ready.requireSuccess()
                 let publicEnvironment = try AppsSmallLayoutFixture.environment(cli)
                 var environment = cli.env.merging(publicEnvironment) { _, value in value }
                 environment["WENDY_BUILDX_BUILDER"] = "e2e-apps-" + UUID().uuidString.lowercased()

@@ -27,7 +27,8 @@ import WendyE2ETesting
             let output = try #require(env["WENDY_E2E_APPS_PREPARE_SMALL_OUTPUT"])
             let port = try #require(Int(env["WENDY_E2E_APPS_SMALL_CONTROL_PORT"] ?? ""))
             try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-                try await cli.sh("true")
+                let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+                try ready.requireSuccess()
                 let report = try await AppsSmallLayoutFixture.prepare(
                     cli,
                     output: output,
