@@ -29,12 +29,16 @@ Initial tracker titles and states checked December 4, 2026; later additions note
 | [WDY-4491 — Swift E2E workspace comparison misses a change to a symlink target](https://linear.app/wendylabsinc/issue/WDY-4491/swift-e2e-workspace-comparison-misses-a-change-to-a-symlink-target) | Backlog |
 | [WDY-4492 — Stable CLI hardware gate omits four registered integration tests](https://linear.app/wendylabsinc/issue/WDY-4492/stable-cli-hardware-gate-omits-four-registered-integration-tests) | Backlog |
 | [WDY-4493 — Camera DHCP status omits the IPv4 prefix length from JSON](https://linear.app/wendylabsinc/issue/WDY-4493/camera-dhcp-status-omits-the-ipv4-prefix-length-from-json) | Backlog |
+| [WDY-4496 — Offline LAN E2E test counts direct device TLS probes as Cloud contacts](https://linear.app/wendylabsinc/issue/WDY-4496/offline-lan-e2e-test-counts-direct-device-tls-probes-as-cloud-contacts) | Backlog |
+| [WDY-4497 — Offline LAN selector control reports success when its Swift test filter matches nothing](https://linear.app/wendylabsinc/issue/WDY-4497/offline-lan-selector-control-reports-success-when-its-swift-test) | Backlog |
 
 The DHCP JSON defect was filed by E2E; its title and Backlog state were verified December 5. The original public CIDR comparison reached CLI address versus kernel address/prefix and failed. The published regression now recognizes only the exact bare-address singleton under a strict marker; native packet agreement and the marker do not resolve the defect.
 
 The GPU finding is a harness defect reproduced by two independent suite/gate replays: a failed identity/capability probe can report a pass without running the workload, and AMD/Thor fixture selection differs. An independent replay confirmed one false pass on main. These are replay results, not hardware qualification.
 
 The Stable gate finding concerns selection: the default forwards 29 of 33 registered names, omitting three Compose fixtures and host-sensor-loopback, while explicit requests work. This is gate evidence, not 29 hardware passes or a coverage measurement.
+
+The two offline-LAN issues were filed after independent loopback reproductions; exact titles and Backlog states were checked December 5. Direct device TLS probes can be misclassified as Cloud contacts, and an empty Swift selection can still produce a successful wrapper verdict. Product behavior is unaffected by these findings. The [named selector still exists on main](https://github.com/wendylabsinc/WendyOS/blob/2071504a17e1be0ac86c95bb8f9846c9da4cb6c5/swift/WendyE2ETests/Tests/WendyE2ETests/HTTPAppFixtureGuardTests.swift#L29); the issue pages carry the public reproductions.
 
 ## Auth Modes — filed by the lane
 
