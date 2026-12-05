@@ -5,6 +5,28 @@ import Testing
 
 #if os(macOS) || os(Linux)
     struct CameraDHCPFixtureTests {
+        @Test func callbackModeRequiresItsExplicitMarker() {
+            #expect(!CameraDHCPCallback.isRequested(environment: [:]))
+            #expect(
+                !CameraDHCPCallback.isRequested(environment: [
+                    CameraDHCPCallback.environmentKey: "true"
+                ])
+            )
+            #expect(
+                CameraDHCPCallback.isRequested(environment: [
+                    CameraDHCPCallback.environmentKey: "1"
+                ])
+            )
+        }
+
+        @Test func callbackReadsBusyBoxEventFromItsFirstArgument() throws {
+            #expect(try CameraDHCPCallback.event(arguments: ["bound"]) == "bound")
+            #expect(try CameraDHCPCallback.event(arguments: ["deconfig", "client0"]) == "deconfig")
+            #expect(throws: ValidationError.self) {
+                try CameraDHCPCallback.event(arguments: [])
+            }
+        }
+
         @Test func acceptsEquivalentMasksAndRequiresBothEndpointsOnTheSameSegment() throws {
             var env = ["ip": "10.98.0.50", "serverid": "10.98.0.1"]
             for mask in ["24", "024", "255.255.255.0", "0.0.0.255"] {

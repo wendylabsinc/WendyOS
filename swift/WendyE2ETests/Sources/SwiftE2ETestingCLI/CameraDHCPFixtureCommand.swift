@@ -16,16 +16,20 @@ struct CameraDHCPFixtureCommand: AsyncParsableCommand {
     enum Operation: String, ExpressibleByArgument {
         case topology
         case agent, addresses, serving, withdrawn
-        case binding
     }
     @Argument var operation: Operation
-    @Argument var event: String?
+
+    static func runCallback(arguments: [String]) async throws {
+        let event = try CameraDHCPCallback.event(arguments: arguments)
+        #if os(Linux)
+            try await CameraDHCPHost().bind(event: event)
+        #else
+            throw ValidationError("The camera DHCP callback requires Linux")
+        #endif
+    }
 
     func run() async throws {
         #if os(Linux)
-            guard (operation == .binding) == (event != nil) else {
-                throw ValidationError("Only binding takes a client event")
-            }
             let host = CameraDHCPHost()
             switch operation {
             case .agent:
@@ -69,9 +73,6 @@ struct CameraDHCPFixtureCommand: AsyncParsableCommand {
                 FileHandle.standardOutput.write(
                     try JSONSerialization.data(withJSONObject: inventory)
                 )
-            case .binding:
-                guard let event else { throw ValidationError("Missing client event") }
-                try await host.bind(event: event)
             }
         #else
             throw ValidationError("The camera DHCP host fixture requires Linux")
@@ -362,6 +363,21 @@ struct CameraDHCPFixtureCommand: AsyncParsableCommand {
         }
     }
 #endif
+
+enum CameraDHCPCallback {
+    static let environmentKey = "WENDY_E2E_CAMERA_DHCP_CALLBACK"
+
+    static func isRequested(environment: [String: String]) -> Bool {
+        environment[environmentKey] == "1"
+    }
+
+    static func event(arguments: [String]) throws -> String {
+        guard let event = arguments.first else {
+            throw ValidationError("Missing DHCP client event")
+        }
+        return event
+    }
+}
 
 #if os(macOS) || os(Linux)
     enum CameraDHCPBinding {

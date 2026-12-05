@@ -178,7 +178,7 @@ import WendyE2ETesting
 
                 let outputLog = try createLog(label, "client")
                 let arguments = [
-                    "WENDY_E2E_CAMERA_DHCP_TOOL=\(tool)", ip, "netns", "exec", "camclient", busybox,
+                    "WENDY_E2E_CAMERA_DHCP_CALLBACK=1", ip, "netns", "exec", "camclient", busybox,
                     "udhcpc", "-i", "client0",
                     "-f", "-n", "-q", "-B", "-t", noLease ? "3" : "42", "-T", "2", "-s", callback,
                 ]

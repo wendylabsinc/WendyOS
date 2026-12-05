@@ -24,6 +24,21 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             ReviewCommand.self,
         ]
     )
+
+    static func main() async {
+        if CameraDHCPCallback.isRequested(environment: ProcessInfo.processInfo.environment) {
+            do {
+                try await CameraDHCPFixtureCommand.runCallback(
+                    arguments: Array(CommandLine.arguments.dropFirst())
+                )
+            } catch {
+                exit(withError: error)
+            }
+            return
+        }
+
+        await main(nil)
+    }
 }
 
 struct ReferenceCommand: ParsableCommand {

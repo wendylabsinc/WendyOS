@@ -19,8 +19,7 @@ import WendyE2ETesting
 
         init(_ cli: WendyE2ESession) throws {
             let env = ProcessInfo.processInfo.environment
-            guard let bin = env["WENDY_E2E_CLI_BIN_DIR"], bin.hasPrefix("/"),
-                let repo = env["WENDY_E2E_CLI_REPO_DIR"], repo.hasPrefix("/")
+            guard let bin = env["WENDY_E2E_CLI_BIN_DIR"], bin.hasPrefix("/")
             else { throw CameraDHCPExchange.Invalid("Missing absolute camera fixture paths") }
             self.cli = cli
             tool = try URL(fileURLWithPath: WendyE2ESession.processRunnerPath())
@@ -31,7 +30,7 @@ import WendyE2ETesting
                 cli: cli,
                 tool: tool,
                 root: Self.root,
-                callback: repo + "/swift/WendyE2ETests/Support/camera-dhcp/bound.sh"
+                callback: tool
             )
         }
 
