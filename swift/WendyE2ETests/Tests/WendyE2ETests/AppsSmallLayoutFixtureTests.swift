@@ -14,9 +14,15 @@ import WendyE2ETesting
             async throws
         {
             try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-                try await cli.sh(
-                    "mkdir existing bad-source && printf control > existing/control && ln -s /dev/null bad-source/main.go && printf 'FROM scratch' > bad-source/Dockerfile"
-                )
+                let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+                try ready.requireSuccess()
+                try AppsFixtureFiles.withRoot(cli) { files in
+                    try files.makeDirectory("existing", allowExisting: false)
+                    try files.makeDirectory("bad-source", allowExisting: false)
+                    try files.write(Data("control".utf8), to: "existing/control")
+                    try files.requireSymbolicLink("bad-source/main.go", to: "/dev/null")
+                    try files.write(Data("FROM scratch".utf8), to: "bad-source/Dockerfile")
+                }
                 let cwd = try #require(cli.workingDirectory)
                 await #expect(throws: AppsSmallLayoutFixture.Failure.outputExists) {
                     try await AppsSmallLayoutFixture.prepare(
@@ -33,7 +39,12 @@ import WendyE2ETesting
                         source: cwd + "/bad-source"
                     )
                 }
-                try await cli.sh("rm bad-source/main.go")
+                let removedSource = try await cli.run(
+                    executable: "/bin/rm",
+                    arguments: ["bad-source/main.go"],
+                    timeoutSeconds: 180
+                )
+                try removedSource.requireSuccess()
                 await #expect(throws: AppsFixtureFiles.Failure.unsafePath) {
                     try await AppsSmallLayoutFixture.prepare(
                         cli,
@@ -57,7 +68,11 @@ import WendyE2ETesting
         )
         func `keeps a real failed build red and removes its owned builder`() async throws {
             try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-                try await cli.sh("mkdir broken-source")
+                let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+                try ready.requireSuccess()
+                try AppsFixtureFiles.withRoot(cli) {
+                    try $0.makeDirectory("broken-source", allowExisting: false)
+                }
                 let cwd = try #require(cli.workingDirectory)
                 let source = try AppsFixtureFiles.withDirectory(
                     cli,
@@ -127,7 +142,8 @@ import WendyE2ETesting
         {
             struct VerifierFailure: Error {}
             try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-                try await cli.sh("true")
+                let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+                try ready.requireSuccess()
                 let root = try #require(
                     ProcessInfo.processInfo.environment["WENDY_E2E_APPS_VERIFIED_SMALL_ROOT"]
                 )
