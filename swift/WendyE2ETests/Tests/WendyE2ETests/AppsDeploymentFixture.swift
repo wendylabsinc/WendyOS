@@ -231,7 +231,7 @@ struct AppsDeploymentFixture: Sendable {
             let loggedIn: Bool
             let sessions: [Session]
         }
-        let result = try await succeed(cli, "wendy --json auth status", recording: .privateCommand)
+        let result = try await AppsAuthStatusFixture.read(cli)
         let sanitized = Prerequisite(
             description: "Select a fresh native account in the intended Dev tenant"
         )
@@ -605,11 +605,7 @@ struct AppsDeploymentFixture: Sendable {
     }
 
     func verifyIdentity(_ cli: WendyE2ESession) async throws {
-        let authResult = try await succeed(
-            cli,
-            "wendy --json auth status",
-            recording: .privateCommand
-        )
+        let authResult = try await AppsAuthStatusFixture.read(cli)
         let sanitized = Prerequisite(
             description: "Supply the intended fresh native operator credentials"
         )

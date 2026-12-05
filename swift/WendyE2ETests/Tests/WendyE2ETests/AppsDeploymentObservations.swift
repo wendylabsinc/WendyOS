@@ -410,13 +410,14 @@ extension AppsDeploymentFixture {
             }
             let sessions: [Session]
         }
-        let status = try await succeed(cli, "wendy --json auth status", recording: .privateCommand)
+        let status = try await AppsAuthStatusFixture.read(cli)
         guard let summary = try? JSONDecoder().decode(Status.self, from: Data(status.stdout.utf8))
         else { throw sanitized }
-        let memberStatus = try await succeed(
+        let memberStatus = try await AppsAuthStatusFixture.read(
             cli,
-            "\(nativeEnvironment) wendy --json auth status",
-            recording: .privateCommand
+            environmentOverrides: [
+                "WENDY_CONFIG_DIR": memberDirectory, "WENDY_E2E_APPS_ACCOUNT": other,
+            ]
         )
         guard
             let memberSummary = try? JSONDecoder().decode(
@@ -440,10 +441,11 @@ extension AppsDeploymentFixture {
         var primaryError: (any Error)?
         do {
             _ = try await succeed(cli, "\(nativeEnvironment) wendy auth use \(Self.quote(other))")
-            let selected = try await succeed(
+            let selected = try await AppsAuthStatusFixture.read(
                 cli,
-                "\(nativeEnvironment) wendy --json auth status",
-                recording: .privateCommand
+                environmentOverrides: [
+                    "WENDY_CONFIG_DIR": memberDirectory, "WENDY_E2E_APPS_ACCOUNT": other,
+                ]
             )
             guard
                 let observed = try? JSONDecoder().decode(
