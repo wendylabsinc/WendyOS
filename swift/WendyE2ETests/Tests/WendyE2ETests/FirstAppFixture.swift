@@ -158,7 +158,8 @@ enum FirstAppFixture {
                 targetCommand(
                     cli,
                     command: "_first-app-authoring",
-                    capability: "first-app-authoring-v1",
+                    capability: $0.first == "package"
+                        ? "first-app-package-v1" : "first-app-authoring-v1",
                     arguments: $0,
                     fallback: fallback
                 )
@@ -229,10 +230,11 @@ enum FirstAppFixture {
         let processCheck =
             command == "_first-app-authoring"
             ? " && " + runner + " --exec-environment 0 /bin/sh -c 'exit 0' >/dev/null 2>&1" : ""
+        let probe = capability == "first-app-package-v1" ? "--package-capability" : "--capability"
         let argv = arguments.map(LocalCLIAssertions.quote).joined(separator: " ")
         return """
             if [ -x \(tool) ] && [ -x \(runner) ] &&
-               capability=$(\(tool) \(command) --capability 2>/dev/null) &&
+               capability=$(\(tool) \(command) \(probe) 2>/dev/null) &&
                [ "$capability" = \(capability) ]\(processCheck); then
                 exec \(tool) \(command) \(argv)
             fi

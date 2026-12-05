@@ -18,17 +18,26 @@ struct FirstAppAuthoringCommand: AsyncParsableCommand {
 
     mutating func run() async throws {
         #if os(macOS) || os(Linux)
-            if arguments == ["--capability"] {
+            if arguments == ["--capability"] || arguments == ["--package-capability"] {
                 let runner = try WendyE2ESession.processRunnerPath()
                 guard FileManager.default.isExecutableFile(atPath: runner) else {
                     throw ValidationError("Missing target process helper")
                 }
-                print("first-app-authoring-v1")
+                print(
+                    arguments == ["--package-capability"]
+                        ? "first-app-package-v1" : "first-app-authoring-v1"
+                )
                 return
             }
             let status: Int32
             do {
                 switch arguments.first {
+                case "package":
+                    guard arguments.count == 2 else {
+                        throw ValidationError("Expected a wheelhouse path")
+                    }
+                    try await installPackage(wheelhouse: arguments[1])
+                    status = 0
                 case "edit":
                     guard arguments.count == 2, let data = Data(base64Encoded: arguments[1]) else {
                         throw ValidationError("Invalid first-app edit request")
@@ -56,6 +65,47 @@ struct FirstAppAuthoringCommand: AsyncParsableCommand {
     }
 
     #if os(macOS) || os(Linux)
+        private func installPackage(wheelhouse: String) async throws {
+            let work = try WorkspaceSnapshot.withCurrent { _, _ in
+                FileManager.default.currentDirectoryPath
+            }
+            let environment = ProcessInfo.processInfo.environment
+            guard let temporary = environment["TMPDIR"], temporary.hasPrefix("/") else {
+                throw ValidationError("Expected a CLI-side temporary directory")
+            }
+            let clean = environment.filter {
+                !$0.key.hasPrefix("PYTHON") && !$0.key.hasPrefix("PIP_")
+            }.merging([
+                "PIP_CONFIG_FILE": "/dev/null", "PIP_NO_INDEX": "1",
+                "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            ]) { _, configured in configured }
+            let result = try await WendyE2ESession.with(.current) { cli in
+                try await FirstAppPythonPackage.install(
+                    wheelhouse: wheelhouse,
+                    work: work,
+                    temporary: temporary
+                ) { arguments, cwd in
+                    let child = try await cli.run(
+                        executable: "/bin/sh",
+                        arguments: ["-c", #"cd "$1" && shift && exec "$@""#, "package", cwd]
+                            + arguments,
+                        environment: clean,
+                        timeoutSeconds: 60,
+                        requireUTF8: true,
+                        recording: .privateCommand
+                    )
+                    if !child.status.isSuccess {
+                        FileHandle.standardOutput.write(Data(child.stdout.utf8))
+                        FileHandle.standardError.write(Data(child.stderr.utf8))
+                        try child.requireSuccess()
+                    }
+                    return child
+                }
+            }
+            let data = try JSONEncoder().encode(["stdout": result.stdout, "stderr": result.stderr])
+            FileHandle.standardOutput.write(data)
+        }
+
         private func execute(optimizer: Bool, args: [String]) async throws -> Int32 {
             // One target helper invocation owns one workload. The optimizer's
             // predecessor set its own umask before creating receipts and the child.
