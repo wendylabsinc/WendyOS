@@ -392,6 +392,46 @@ extension ConcurrencyTests {
         await settings.close()
     }
 
+    func testWiFiRefreshOnlyChecksStatusWhileAChangeIsInDoubt() async {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ], loseJoinReply: true)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        XCTAssertFalse(settings.awaitingConfirmation)
+        _ = try? await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        XCTAssertTrue(settings.awaitingConfirmation)
+        await settings.refresh(scan: false)
+        XCTAssertEqual(settings.notice, "Connected to New.")
+        XCTAssertFalse(settings.awaitingConfirmation)
+        await settings.close()
+    }
+
+    func testWiFiRefreshRescansAfterAJoinTheDeviceDidNotMake() async {
+        // The reply was lost and the device still reports its old network.
+        var transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "Old")
+        ], loseJoinReply: true)
+        var settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        _ = try? await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        XCTAssertTrue(settings.notice?.contains("Still connected to Old") == true)
+        XCTAssertFalse(settings.awaitingConfirmation)
+        await settings.close()
+        // A device without Wi-Fi answered that it did not join.
+        transport = WiFiTransportFixture(snapshots: [DeviceWiFiSnapshot(), DeviceWiFiSnapshot()],
+            joinFailure: DeviceWiFiJoinFailure(stage: .rejected, underlying: WendyError(message: "Rejected.")))
+        settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        _ = try? await settings.join(ssid: "New", password: "mistyped", security: 4, hidden: false)
+        XCTAssertEqual(settings.error, "Rejected.")
+        XCTAssertFalse(settings.awaitingConfirmation)
+        await settings.close()
+    }
+
     func testWiFiUnverifiedStatusMarksNoNetworkConnected() async {
         let old = DeviceWiFiNetwork(ssid: "Old", security: 4, signal: nil, known: true, connected: true, priority: 0)
         let transport = WiFiTransportFixture(snapshots: [

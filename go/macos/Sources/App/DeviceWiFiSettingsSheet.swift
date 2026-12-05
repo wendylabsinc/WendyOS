@@ -89,6 +89,9 @@ final class DeviceWiFiSettings: ObservableObject {
     }
     /// The device takes a Wi-Fi change only after a status read that succeeded.
     var statusVerified: Bool { snapshot?.wifiError.isEmpty == true }
+    /// A requested change stays in doubt until the device reports a connection again.
+    /// Until then a refresh only checks the status; afterwards it rescans.
+    var awaitingConfirmation: Bool { requestedSSID != nil && !(statusVerified && snapshot?.connected == true) }
     var networks: [DeviceWiFiNetwork] {
         guard let snapshot else { return [] }
         // Only a status that was read successfully says which network is connected.
@@ -228,7 +231,7 @@ struct DeviceWiFiSettingsSheet: View {
                     }
                     if let notice = settings.notice { Text(notice).foregroundStyle(.secondary) }
                     if let error = settings.error { FailureNote(message: error) }
-                    if settings.busy { ProgressView(settings.requestedSSID == nil ? "Loading Wi-Fi…" : "Checking connection…") }
+                    if settings.busy { ProgressView(settings.awaitingConfirmation ? "Checking connection…" : "Loading Wi-Fi…") }
                 }
                 if let snapshot = settings.snapshot {
                     Section("Networks") {
@@ -251,8 +254,8 @@ struct DeviceWiFiSettingsSheet: View {
                     }
                 }
                 Section {
-                    Button(settings.requestedSSID == nil ? "Refresh networks" : "Check connection") {
-                        actions.submit { await settings.refresh(scan: settings.requestedSSID == nil) }
+                    Button(settings.awaitingConfirmation ? "Check connection" : "Refresh networks") {
+                        actions.submit { await settings.refresh(scan: !settings.awaitingConfirmation) }
                     }.disabled(!current || settings.busy)
                 } footer: { Text("Changes apply to \(device.title). Keep this app open and stay near the device while its Wi-Fi changes.") }
             }
