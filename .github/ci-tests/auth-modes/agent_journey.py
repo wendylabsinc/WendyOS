@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import pwd
-import re
 import shutil
 import signal
 import socket
@@ -41,12 +40,12 @@ class Computer:
         self.public = self.directory / "public.txt"
         self.public.write_text(self.call("auth", "local-key", "show", device=False, as_json=False))
 
-    def call(self, *args, device=True, as_json=True, refused=None, refused_exit=None, stdin=None, connection_notice=False,
+    def call(self, *args, device=True, as_json=True, refused=None, refused_exit=None,
              expected_stderr=""):
         command = self.prefix + [str(self.binary), "--json=" + str(as_json).lower()]
         if device:
             command += ["--device", self.address]
-        result = subprocess.run(command + list(args), env=self.environment, input=stdin,
+        result = subprocess.run(command + list(args), env=self.environment, input=None,
                                 text=True, capture_output=True, timeout=20)
         output = result.stdout + result.stderr
         require("PRIVATE KEY" not in output, "private key appeared in CLI output")
@@ -58,9 +57,7 @@ class Computer:
                     f"expected functional refusal {refused!r}, got {output!r}")
             return output
         require(result.returncode == 0, f"CLI failed: {output}")
-        expected = (self.address.rsplit(":", 1)[0]
-                    + " is not enrolled: its identity was not verified against a saved device binding, and this connection is not encrypted.\n")
-        require(result.stderr == expected_stderr or (connection_notice and result.stderr == expected),
+        require(result.stderr == expected_stderr,
                 f"unexpected CLI stderr: {result.stderr}")
         return json.loads(result.stdout) if as_json else result.stdout
 
@@ -115,6 +112,9 @@ class Agent:
         Path(self.environment["HOME"]).mkdir(mode=0o700)
 
     def start(self):
+        require(self.namespace and self.prefix and self.namespace.get("clientPrefix")
+                and self.namespace.get("agentIP") and self.namespace.get("agentNetworkNamespace"),
+                "production Agent start requires its verified private LAN fixture")
         require(self.process is None, "previous Agent process was not reaped")
         number = len(self.records) + 1
         self.streams = [open(self.root / f"agent-{number}.{stream}.log", "w")
@@ -159,20 +159,13 @@ class Agent:
                                           "networkNamespace": str(Path(f"/proc/{self.pid}/ns/net").readlink())}), flush=True)
                         return
                 time.sleep(0.05)
-            else:
-                self.pid = self.process.pid
-                try:
-                    with socket.create_connection(("127.0.0.1", int(self.address.rsplit(":", 1)[1])), 0.2):
-                        return
-                except OSError:
-                    time.sleep(0.05)
         raise RuntimeError("production Agent did not open its listener")
 
-    def reap(self, restarting=False):
+    def reap(self):
         if self.process is None:
             return
         process = self.process
-        if not restarting and process.poll() is None:
+        if process.poll() is None:
             os.kill(self.pid or process.pid, signal.SIGTERM)
         forced = False
         try:
@@ -211,25 +204,14 @@ class Agent:
             require(all((self.native / ("covmeta." + h)).is_file() for h in metadata),
                     "production Agent counters have no matching native metadata")
 
-    def restart(self):
-        self.reap(restarting=True)
-        self.start()
-
-
-def access(computer, shape, role="", keyless=False, display=False, first_contact=False):
+def enrolled_access(computer, first_contact=False):
     notice = ("First contact with " + computer.address.rsplit(":", 1)[0]
               + ": its identity was not verified against a saved device binding.\n") if first_contact else ""
-    actual = computer.call("device", "access", connection_notice=shape == "open" or (keyless and not role),
-                           expected_stderr=notice)
-    require(actual == {"shape": shape, "yourRole": role, "keylessApps": keyless},
+    actual = computer.call("device", "access", expected_stderr=notice)
+    require(actual == {"shape": "enrolled", "yourRole": "", "keylessApps": False},
             f"wrong access result: {actual}")
-    if display:
-        text = computer.call("device", "access", as_json=False,
-                             connection_notice=shape == "open" or (keyless and not role))
-        expected = "Access: " + shape.title() + "\n"
-        if shape == "closed":
-            expected += "Keyless apps: " + ("on" if keyless else "off") + "\nYour role: " + (role or "none (connected without a key)") + "\n"
-        require(text == expected, "human access output differs from the observed state")
+    text = computer.call("device", "access", as_json=False)
+    require(text == "Access: Enrolled\n", "human access output differs from the observed state")
 
 
 
@@ -319,7 +301,7 @@ def offline_enrolled_journey(root, agent, cli_binary, fixture):
               for name in ("provisioning.json", "device-key.pem", "trusted-keys.json")}
     try:
         agent.start()
-        access(operator, "enrolled", display=True, first_contact=True)
+        enrolled_access(operator, first_contact=True)
         public_identity = json.loads((setup / "target-public.json").read_text())
         expected_principal = public_identity["principal"]
         binding = json.loads((operator.directory / "config.json").read_text())["devicePins"][fixture["agentIP"]]
@@ -364,7 +346,7 @@ def offline_enrolled_journey(root, agent, cli_binary, fixture):
         state.write_bytes(unusable)  # offline fixture state; enrollment itself is intact
         agent.start()
         pid = agent.pid
-        access(operator, "enrolled", display=True)
+        enrolled_access(operator)
         require(operator.call("device", "info")["version"] and agent.process.poll() is None and agent.pid == pid,
                 "unusable dormant state interrupted the same live Enrolled Agent")
         operator.call("device", "keys", "list", refused="Wendy Cloud manages who may use it")
@@ -375,7 +357,7 @@ def offline_enrolled_journey(root, agent, cli_binary, fixture):
         agent.reap()
         state.write_bytes(dormant)
         agent.start()
-        access(operator, "enrolled", display=True)
+        enrolled_access(operator)
         require(state.read_bytes() == dormant, "offline valid backup did not restore dormant Closed state")
         print("Offline Enrolled startup and six Cloud-managed refusals preserve the legitimate isolated tenant and dormant keys", flush=True)
     finally:
