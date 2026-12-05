@@ -4,6 +4,10 @@ import WendyE2ETesting
 extension HTTPAppFixture {
     static func taskStartTicks(_ pid: Int) throws -> UInt64 {
         let line = try String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)
+        return try taskStartTicks(line, pid: pid)
+    }
+
+    static func taskStartTicks(_ line: String, pid: Int) throws -> UInt64 {
         guard let end = line.lastIndex(of: ")") else {
             throw AppTerminalError("Malformed task stat")
         }
