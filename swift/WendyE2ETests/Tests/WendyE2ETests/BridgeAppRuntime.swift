@@ -41,6 +41,13 @@ enum BridgeAppRuntime {
         return value
     }
 
+    private static func string(_ value: Any?, _ name: String) throws -> String {
+        guard let value = value as? String else {
+            throw Failure.invalidState("missing or malformed \(name)")
+        }
+        return value
+    }
+
     private static func json(_ text: String, _ name: String) throws -> Any {
         do { return try JSONSerialization.jsonObject(with: Data(text.utf8)) } catch {
             throw Failure.invalidState("invalid \(name) JSON: \(error)")
@@ -57,6 +64,67 @@ enum BridgeAppRuntime {
         do { return try Data(contentsOf: URL(fileURLWithPath: path)) } catch {
             throw Failure.invalidState("cannot read \(path): \(error)")
         }
+    }
+
+    private static func normalized(_ value: Any) throws -> Data {
+        try JSONSerialization.data(
+            withJSONObject: value,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+    }
+
+    private static func equalJSON(_ first: Any, _ second: Any) throws -> Bool {
+        try normalized(first) == normalized(second)
+    }
+
+    static func uuid5(namespace: UUID, name: String) -> UUID {
+        var bytes = withUnsafeBytes(of: namespace.uuid) { Array($0) }
+        bytes.append(contentsOf: name.utf8)
+        var digest = Array(Insecure.SHA1.hash(data: Data(bytes)).prefix(16))
+        digest[6] = (digest[6] & 0x0f) | 0x50
+        digest[8] = (digest[8] & 0x3f) | 0x80
+        return UUID(
+            uuid: (
+                digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6],
+                digest[7],
+                digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14],
+                digest[15]
+            )
+        )
+    }
+
+    static func verifyJournal(
+        _ contents: String,
+        challenges: [String],
+        source: String,
+        expectedDigest: String
+    ) throws {
+        var matching: [[String: Any]] = []
+        for line in contents.split(whereSeparator: \.isNewline) {
+            let value: Any
+            do {
+                value = try JSONSerialization.jsonObject(with: Data(line.utf8))
+            } catch {
+                throw Failure.invalidState("invalid request journal JSON: \(error)")
+            }
+            guard let row = value as? [String: Any] else {
+                throw Failure.invalidState("malformed request journal row")
+            }
+            guard let nonce = row["nonce"] as? String else {
+                throw Failure.invalidState("request journal row has no nonce")
+            }
+            if challenges.contains(nonce) {
+                matching.append(row)
+            }
+        }
+        let expected = challenges.map { nonce in
+            ["nonce": nonce, "peer": source, "bytes": 65_537, "sha256": expectedDigest]
+                as [String: Any]
+        }
+        try require(
+            try equalJSON(matching, expected),
+            "unexpected ordered server receipts: \(matching)"
+        )
     }
 
     #if os(Linux)
@@ -197,7 +265,7 @@ enum BridgeAppRuntime {
             }
         }
 
-        private static func endpoint(_ cli: WendyE2ESession) async throws -> [String: Any] {
+        static func endpoint(_ cli: WendyE2ESession) async throws -> [String: Any] {
             guard
                 let pid = Int(
                     try text(endpointDirectory + "/pid").trimmingCharacters(
@@ -261,6 +329,176 @@ enum BridgeAppRuntime {
                 "netns": endpointNamespace,
                 "payload": digest,
             ]
+        }
+
+        private static func executableName(_ pid: Int) throws -> String {
+            let path = try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")
+            return URL(fileURLWithPath: path).lastPathComponent
+        }
+
+        private static func busOwner(_ path: String, executable: String) throws -> [Int] {
+            let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
+            guard fd >= 0 else { throw Failure.invalidState("cannot open Unix socket: \(errno)") }
+            defer { _ = close(fd) }
+            var timeout = timeval(tv_sec: 2, tv_usec: 0)
+            guard
+                setsockopt(
+                    fd,
+                    SOL_SOCKET,
+                    SO_RCVTIMEO,
+                    &timeout,
+                    socklen_t(MemoryLayout<timeval>.size)
+                ) == 0,
+                setsockopt(
+                    fd,
+                    SOL_SOCKET,
+                    SO_SNDTIMEO,
+                    &timeout,
+                    socklen_t(MemoryLayout<timeval>.size)
+                ) == 0
+            else { throw Failure.invalidState("cannot bound Unix socket connection: \(errno)") }
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            let bytes = Array(path.utf8)
+            guard !bytes.isEmpty, !bytes.contains(0),
+                bytes.count < MemoryLayout.size(ofValue: address.sun_path)
+            else {
+                throw Failure.invalidState("invalid Unix socket path")
+            }
+            withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+            let result = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard result == 0 else {
+                throw Failure.invalidState("cannot connect Unix socket: \(errno)")
+            }
+            var credentials = [Int32](repeating: 0, count: 3)
+            let expectedLength = socklen_t(credentials.count * MemoryLayout<Int32>.size)
+            var length = expectedLength
+            let status = credentials.withUnsafeMutableBytes {
+                getsockopt(fd, SOL_SOCKET, SO_PEERCRED, $0.baseAddress, &length)
+            }
+            let pid = Int(credentials[0])
+            try require(
+                status == 0 && length == expectedLength && pid > 1,
+                "missing Unix socket peer PID"
+            )
+            try require(try executableName(pid) == executable, "foreign \(executable) socket")
+            return [pid, Int(try HTTPAppFixture.taskStartTicks(pid))]
+        }
+
+        static func verifyReceipt(
+            _ cli: WendyE2ESession,
+            app: String,
+            nonce: String,
+            location: String
+        ) async throws {
+            guard let workingDirectory = cli.workingDirectory else {
+                throw Failure.invalidState("missing bridge scenario working directory")
+            }
+            let appPath = URL(fileURLWithPath: workingDirectory).appendingPathComponent(app).path
+            let network = try object(
+                JSONSerialization.jsonObject(with: data(appPath + "/network.json")),
+                "network receipt"
+            )
+            let row = try object(network["web"], "web network row")
+            guard let savedProcess = row["process"] as? [Int] else {
+                throw Failure.invalidState("malformed saved web process")
+            }
+            let pids = try await ManagedNetworkObservation.servicePIDs(
+                cli,
+                app: app,
+                services: ["web"]
+            )
+            guard let pid = pids["web"] else { throw Failure.invalidState("missing web task") }
+            let service = try await ManagedNetworkObservation.serviceNetwork(
+                cli,
+                app: app,
+                service: "web",
+                pid: pid,
+                bridgeInternet: true
+            )
+            try require(service.process == savedProcess, "replaced app")
+
+            let source: String
+            let digest: String
+            let directory: String
+            if location == "peer" {
+                let saved = try object(
+                    JSONSerialization.jsonObject(
+                        with: data(
+                            URL(fileURLWithPath: workingDirectory)
+                                .appendingPathComponent("egress-endpoint.json").path
+                        )
+                    ),
+                    "saved endpoint"
+                )
+                let current = try await endpoint(cli)
+                try require(try equalJSON(current, saved), "endpoint identity or file changed")
+                source = runtimeAddress
+                digest = try string(saved["payload"], "saved endpoint digest")
+                directory = endpointDirectory
+            } else {
+                try require(location == "app", "unknown receipt location")
+                source = try string(row["ip"], "app source address")
+                digest = try string(row["fileSHA256"], "app payload digest")
+                directory = "/proc/\(pid)/root/tmp/bridge-file"
+                let key = String(
+                    SHA256.hash(data: Data((app + "_web").utf8)).map { String(format: "%02x", $0) }
+                        .joined().prefix(40)
+                )
+                let state = "/run/wendy/avahi/\(key)"
+                guard
+                    let daemon = Int(
+                        try text(state + "/daemon-run/pid").trimmingCharacters(
+                            in: .whitespacesAndNewlines
+                        )
+                    )
+                else {
+                    throw Failure.invalidState("invalid Avahi daemon PID")
+                }
+                try require(try executableName(daemon) == "avahi-daemon", "unexpected Avahi daemon")
+                try require(
+                    try ManagedNetworkObservation.namespaceInode(daemon, "net") == row["netns"]
+                        as? Int,
+                    "private Avahi daemon outside app network"
+                )
+                let helpers = [
+                    "avahi": [daemon, Int(try HTTPAppFixture.taskStartTicks(daemon))],
+                    "bus": try busOwner(state + "/bus.sock", executable: "dbus-daemon"),
+                    "proxy": try busOwner(
+                        state + "/proxy/system_bus_socket",
+                        executable: "xdg-dbus-proxy"
+                    ),
+                ]
+                let helperData = try JSONSerialization.data(
+                    withJSONObject: helpers,
+                    options: [.sortedKeys]
+                )
+                try helperData.write(
+                    to: URL(fileURLWithPath: appPath + "/avahi-processes.json"),
+                    options: .atomic
+                )
+            }
+
+            let journal = try text(directory + "/requests.jsonl")
+            var challenges = [nonce]
+            if location == "app" {
+                guard let namespace = UUID(uuidString: nonce) else {
+                    throw Failure.invalidState("invalid challenge UUID")
+                }
+                challenges.append(
+                    uuid5(namespace: namespace, name: "after withdrawal").uuidString.lowercased()
+                )
+            }
+            try verifyJournal(
+                journal,
+                challenges: challenges,
+                source: source,
+                expectedDigest: digest
+            )
         }
 
         private static func linkRows(
@@ -349,6 +587,15 @@ enum BridgeAppRuntime {
                 actual == [expected + "/30"],
                 "endpoint addressing mismatch for \(name)"
             )
+        }
+    #else
+        static func verifyReceipt(
+            _ cli: WendyE2ESession,
+            app: String,
+            nonce: String,
+            location: String
+        ) async throws {
+            throw Failure.invalidState("bridge receipt verification requires Linux")
         }
     #endif
 
