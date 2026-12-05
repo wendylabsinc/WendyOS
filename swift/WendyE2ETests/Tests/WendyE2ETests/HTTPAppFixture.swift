@@ -725,7 +725,22 @@ struct HTTPAppFixture: Sendable {
             print(sorted(agent & http)[0])
             """
         let args = [script, device, agentHost, httpHost].map(Self.quote).joined(separator: " ")
-        return try await cli.sh("python3 -I -c " + args) { result in
+        let fallback = "python3 -I -c " + args
+        var command = fallback
+        if !cli.machine.isLocal, cli.machine.os == .linux || cli.machine.os == .macOS,
+            let bin = WendyE2EEnvironment.cliBinDirectory, !bin.isEmpty
+        {
+            let tool = Self.quote(bin + "/swift-e2e-testing")
+            let runner = Self.quote(bin + "/wendy-e2e-process")
+            let hosts = [device, agentHost, httpHost].map(Self.quote).joined(separator: " ")
+            command = """
+                if [ -x \(tool) ] && [ -x \(runner) ]; then
+                    exec \(tool) _http-app-address \(hosts)
+                fi
+                exec \(fallback)
+                """
+        }
+        return try await cli.sh(command) { result in
             try result.requireSuccess()
             return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
