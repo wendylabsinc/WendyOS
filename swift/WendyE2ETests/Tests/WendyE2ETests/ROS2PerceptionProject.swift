@@ -19,19 +19,29 @@ enum ROS2PerceptionProject {
         guard let work = cli.workingDirectory else { throw CocoaError(.fileNoSuchFile) }
         let source = sourceDirectory
         let project = URL(fileURLWithPath: work).appendingPathComponent(app)
-        func run(_ arguments: [String]) async throws -> Data {
-            let result = try await cli.run(
-                executable: "/usr/bin/env", arguments: arguments, timeoutSeconds: 90, requireUTF8: true
-            )
-            try result.requireSuccess()
-            return Data(result.stdout.utf8)
-        }
-        let owner = try await run(["python3", "-BI", source.appendingPathComponent("loopback.py").path])
+        let owner = try await loopback(cli, arguments: ["admit"], timeout: 90)
         try configure(project, source: source, owner: owner)
         if recordingBag {
-            let bags = try await run(["wendy", "--device", "127.0.0.1:50051", "device", "ros2", "bag", "list", "--json"])
+            let result = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: ["wendy", "--device", "127.0.0.1:50051", "device", "ros2", "bag", "list", "--json"],
+                timeoutSeconds: 90, requireUTF8: true
+            )
+            try result.requireSuccess()
+            let bags = Data(result.stdout.utf8)
             try saveInitialBags(bags, in: project)
         }
+    }
+
+    static func loopback(_ cli: WendyE2ESession, arguments: [String], timeout: Int) async throws -> Data {
+        let tool = try URL(fileURLWithPath: WendyE2ESession.processRunnerPath())
+            .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+        let result = try await cli.run(
+            executable: tool.path, arguments: ["ros-loopback"] + arguments,
+            timeoutSeconds: timeout, requireUTF8: true
+        )
+        try result.requireSuccess()
+        return Data(result.stdout.utf8)
     }
 
     private static func configure(_ project: URL, source: URL, owner: Data) throws {

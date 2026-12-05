@@ -35,16 +35,10 @@ extension ROS2CameraObserver {
                 continue
             }
             guard row["path"] as? String == "/dev/video\(id)" else { throw DiscoveryError("Unexpected camera path") }
-            let node = try await cli.run(
-                executable: "/usr/bin/env",
-                arguments: [
-                    "python3", "-BI", ROS2PerceptionProject.sourceDirectory.appendingPathComponent("loopback.py").path,
-                    "verify-node", directory.appendingPathComponent("binding.json").path, String(id), topic,
-                ],
-                timeoutSeconds: 10, requireUTF8: true
+            let identity = try await ROS2PerceptionProject.loopback(
+                cli, arguments: ["query", directory.appendingPathComponent("binding.json").path, String(id), topic],
+                timeout: 10
             )
-            try node.requireSuccess()
-            let identity = Data(node.stdout.utf8)
             _ = try WendyFixtureJSON.object(identity)
             let camera = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
             try identity.write(to: directory.appendingPathComponent("video-node.json"), options: .withoutOverwriting)
