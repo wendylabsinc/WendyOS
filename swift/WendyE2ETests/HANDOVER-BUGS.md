@@ -30,7 +30,7 @@ Initial tracker titles and states checked December 4, 2026; later additions note
 | [WDY-4492 — Stable CLI hardware gate omits four registered integration tests](https://linear.app/wendylabsinc/issue/WDY-4492/stable-cli-hardware-gate-omits-four-registered-integration-tests) | Backlog |
 | [WDY-4493 — Camera DHCP status omits the IPv4 prefix length from JSON](https://linear.app/wendylabsinc/issue/WDY-4493/camera-dhcp-status-omits-the-ipv4-prefix-length-from-json) | Backlog |
 
-The DHCP JSON defect was filed by E2E; its title and Backlog state were verified December 5. The public CIDR comparison reached CLI address versus kernel address/prefix and failed; native packet agreement does not resolve that defect.
+The DHCP JSON defect was filed by E2E; its title and Backlog state were verified December 5. The original public CIDR comparison reached CLI address versus kernel address/prefix and failed. The published regression now recognizes only the exact bare-address singleton under a strict marker; native packet agreement and the marker do not resolve the defect.
 
 The GPU finding is a harness defect reproduced by two independent suite/gate replays: a failed identity/capability probe can report a pass without running the workload, and AMD/Thor fixture selection differs. An independent replay confirmed one false pass on main. These are replay results, not hardware qualification.
 
