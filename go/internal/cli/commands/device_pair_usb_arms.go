@@ -69,7 +69,11 @@ func runArmPair(ctx context.Context, client pb.WendyRobotArmServiceClient, bind,
 				return err
 			}
 			for _, d := range resp.Devices {
-				fmt.Fprintf(out, "%s  %s  %s  %s\n", tui.StripControl(d.Id), tui.StripControl(d.DevicePath), armBindingState(d), tui.StripControl(d.ConnectionStatus))
+				endpoint := d.DevicePath
+				if endpoint == "" && d.Connected && robotarm.IsUSBCANCandidate(d.VendorId, d.ProductId) {
+					endpoint = "(no SocketCAN interface bound)"
+				}
+				fmt.Fprintf(out, "%s  %s  %s  %s\n", tui.StripControl(d.Id), tui.StripControl(endpoint), armBindingState(d), tui.StripControl(d.ConnectionStatus))
 			}
 			return nil
 		}

@@ -26,7 +26,8 @@ func isSO101Candidate(vid, pid string) bool {
 	return vid == "1a86" && (pid == "55d3" || pid == "55d4" || pid == "7523")
 }
 
-func isUSBCANCandidate(vid, pid string) bool {
+// IsUSBCANCandidate reports whether the USB IDs match a known gs_usb adapter.
+func IsUSBCANCandidate(vid, pid string) bool {
 	// 1d50:606f is OpenMoko / CANable / CANable2 / CandleLight gs_usb.
 	return vid == "1d50" && pid == "606f"
 }
@@ -46,12 +47,12 @@ func Identify(d *pb.RobotArm) {
 		d.IdentityKind, key, kind = "usb_location", d.UsbLocation, "l"
 	}
 	d.Id = fmt.Sprintf("usb:%s:%s:%s:%s:%s", d.VendorId, d.ProductId, kind, hex.EncodeToString([]byte(key)), d.UsbInterface)
-	d.Candidate = isSO101Candidate(d.VendorId, d.ProductId) || isUSBCANCandidate(d.VendorId, d.ProductId)
+	d.Candidate = isSO101Candidate(d.VendorId, d.ProductId) || IsUSBCANCandidate(d.VendorId, d.ProductId)
 	d.Connected, d.ConnectionStatus, d.AccessStatus = true, "present", "unknown"
 	switch {
 	case isSO101Candidate(d.VendorId, d.ProductId):
 		d.Note = "SO-101 adapter candidate (shared USB adapter IDs); attached arm is unverified."
-	case isUSBCANCandidate(d.VendorId, d.ProductId):
+	case IsUSBCANCandidate(d.VendorId, d.ProductId):
 		if d.DevicePath != "" {
 			d.Note = "USB-CAN (gs_usb) adapter candidate (e.g. YAM arm); attached arm is unverified."
 		} else {
@@ -206,7 +207,7 @@ func discoverLinuxUnboundUSBCAN(ctx context.Context, usbRoot string, seenLocatio
 		}
 		vid := strings.ToLower(readSysfsTrimmed(devDir, "idVendor"))
 		pid := strings.ToLower(readSysfsTrimmed(devDir, "idProduct"))
-		if !isUSBCANCandidate(vid, pid) {
+		if !IsUSBCANCandidate(vid, pid) {
 			continue
 		}
 		loc := filepath.Base(devDir)
