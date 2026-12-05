@@ -74,7 +74,8 @@ public actor WendyE2ESession {
             executable: String,
             arguments: [String] = [],
             configurationFile: String? = nil,
-            timeoutSeconds: Double = 90
+            timeoutSeconds: Double = 90,
+            transcriptLimit: Int = 2 * 1024 * 1024
         ) async throws -> WendyE2ELiveProcess {
             guard !machine.isLocal, machine.os != .windows else {
                 throw WendyOwnedProcessError.unsupportedMachine
@@ -123,7 +124,7 @@ public actor WendyE2ESession {
                 capture: .streaming,
                 timeoutSeconds: timeoutSeconds,
                 terminationGraceSeconds: 12,
-                transcriptLimit: 2 * 1024 * 1024,
+                transcriptLimit: transcriptLimit,
                 recording: .privateCommand,
                 runnerURL: Self.ownedRunnerURL()
             )
@@ -357,6 +358,8 @@ public actor WendyE2ESession {
         self.recorder = recorder
         self.verbose = verbose
     }
+
+    var admittedConnectionObserverTool: String?
 
     // Apply the normal first-command directory setup before the observer edits
     // a saved config. Otherwise that setup could delete the edited snapshot.

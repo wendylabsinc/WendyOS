@@ -248,9 +248,18 @@
                 let cli = try await WendyE2ESession.begin(
                     for: machine,
                     workingDirectory: "/unused",
-                    env: ["HOME": "/unused"]
+                    env: ["HOME": "/unused", "WENDY_E2E_CLI_BIN_DIR": ""]
                 )
                 #expect(!cli.supportsConnectionObservation)
+                if try await cli.supportsProvisionedConnectionObservation() {
+                    await #expect(throws: WendyConnectionObservationFailure.invalidRequest) {
+                        try await cli.runObservingConnections(
+                            executable: "bad\0command",
+                            arguments: []
+                        )
+                    }
+                    continue
+                }
                 await #expect(throws: WendyE2EConnectionObservationError.self) {
                     try await cli.runObservingConnections(
                         executable: "/does-not-exist",
