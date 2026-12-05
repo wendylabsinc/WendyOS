@@ -1,5 +1,6 @@
 import Foundation
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 extension ROS2CameraObserver {
     func findCamera(within timeout: Duration) async throws {
