@@ -597,14 +597,16 @@
     },
     {
       "id": "A23",
-      "implementedLocalAssertions": [
-        "normal open, deliberate stale-other-config cleanup, new sole owner without restored keys",
-        "ordinary positive normal-entry WDY-4393 regression after merged WendyOS #3165 (Fix Closed-device reopening and redirected key imports); no known-issue scope"
-      ],
+      "implementedLocalAssertions": [],
       "implementedLiveAssertions": [],
       "noExecutableAssertion": [
-        "physical reopen polling is covered by the worker evidence, not this PR run",
-        "wipe/reuse is unqualified; historical production-Agent successful reopen/reclose ending is excluded from the native port"
+        "owner in-place reopen refusal through both public CLI and Agent",
+        "Closed state retained after reconnect and restart, with a fresh unauthenticated caller unable to read a private test payload",
+        "separately authorized wipe proving previous private data unusable, including with previously valid credentials, before reuse"
+      ],
+      "historicalSupersededAssertions": [
+        "A23 reopens and creates a new sole owner without reviving keys retains historical successful owner-open, stale-config cleanup and new-owner assertions; it contradicts the current Closed-until-wipe contract and gives no current A23 credit",
+        "A23 reconnects Open after polling during restart WDY-4393 retains historical polling regression traceability to merged WendyOS #3165 (Fix Closed-device reopening and redirected key imports); it gives no current A23 refusal, Closed persistence, private-data or wipe credit"
       ],
       "testDeclarations": [
         {

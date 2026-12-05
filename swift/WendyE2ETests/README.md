@@ -1190,11 +1190,14 @@ rows. Every matrix row remains hardware-unverified by that run, even if its
 isolated admission succeeds. Live CLI recordings establish the specific commands
 and effects observed; they do not claim wire attribution for all 207 rows.
 
+Both retained A23 declarations are historical successful-reopen tests and must
+not run under the current Closed-until-wipe contract. Neither gives current A23
+coverage. Owner reopen refusal through CLI and Agent, Closed persistence across
+reconnect/restart, private-payload denial and a separately qualified wipe before
+reuse remain unproved. The polling declaration preserves traceability to
 [WDY-4393 — Owner CLI can keep treating a reopened device as Closed after polling
 during restart](https://linear.app/wendylabsinc/issue/WDY-4393/owner-cli-can-keep-treating-a-reopened-device-as-closed-after-polling)
-runs as an ordinary positive regression on supported local platforms after
-[WendyOS #3165 — Fix Closed-device reopening and redirected key imports](https://github.com/wendylabsinc/WendyOS/pull/3165)
-fixed polling during restart. It has no known-issue scope.
+and its fix in [WendyOS #3165 — Fix Closed-device reopening and redirected key imports](https://github.com/wendylabsinc/WendyOS/pull/3165).
 The normal-entry enrollment test protects the fix in
 [WendyOS #3071 — feat(cli): use, manage and install Closed devices](https://github.com/wendylabsinc/WendyOS/pull/3071)
 for [WDY-4392 — CLI refuses to enroll a Closed device with its verified owner key](https://linear.app/wendylabsinc/issue/WDY-4392/cli-refuses-to-enroll-a-closed-device-with-its-verified-owner-key).
