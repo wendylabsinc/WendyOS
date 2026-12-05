@@ -388,6 +388,7 @@ func avahiBrowse(ctx context.Context, conn avahiConn, serviceType string, emit f
 		return fmt.Errorf("avahi: ServiceBrowserNew for %s returned an unexpected reply: %v", serviceType, reply)
 	}
 
+	reportMDNSBrowseReady(ctx, nil)
 	jobs := make(chan avahiItemNew, avahiResolveJobBuffer)
 	var wg sync.WaitGroup
 	for i := 0; i < probeWorkers; i++ {

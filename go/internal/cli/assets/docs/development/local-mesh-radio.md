@@ -26,9 +26,10 @@ a connection failure. LAN connections use
 TCP with TLS; macOS and Linux also support outgoing Bluetooth connections.
 Direct Lite connections require firmware with native operator-router support.
 A C5 with PSRAM can route to other devices; C6 remains a leaf and cannot be the
-first router. The CLI can keep several connections and waits for a verified
-route before reporting readiness. You do not need to supply router addresses
-or Bluetooth identifiers.
+first router. `wendy net connect` tries every supported local carrier, then
+lists the ones that started successfully. It succeeds if at least one started,
+even before you power on a device. Discovery continues in the background.
+If every carrier fails or startup times out (10 seconds in an interactive terminal), the CLI stops Wendy Net and confirms when cleanup finishes. Run `wendy net connect` again after restoring a connection.
 
 Commands share one background router for the selected sign-in profile. After
 `connect`, it stays running when commands exit and can forward traffic between

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
@@ -41,6 +40,8 @@ type OperatorSpec struct {
 	Disconnected bool   `json:"disconnected,omitempty"`
 	Enabled      bool   `json:"enabled,omitempty"`
 	Principal    string `json:"principal"`
+	Session      string `json:"session,omitempty"` // Changes after disconnect to fence delayed helpers.
+	Attempt      string `json:"attempt,omitempty"` // Most recent explicit connect in this session.
 }
 
 // MeshSelector is the canonical full tenant/device selector. Parsing conveys
@@ -69,13 +70,17 @@ func ParseMeshSelector(text string) (meshid.Device, bool, error) {
 func operatorPrincipal(cert config.CertificateInfo) (meshoperator.Operator, error) {
 	chain, err := certs.ParseCertsFromPEM([]byte(cert.PemCertificate))
 	if err != nil || len(chain) == 0 {
-		return meshoperator.Operator{}, errors.New("the selected sign-in profile has no usable Wendy Net certificate; run 'wendy auth login' for your organization")
+		return meshoperator.Operator{}, errOperatorProfile
 	}
 	id, known, err := certs.IdentityFromCert(chain[0])
 	if err != nil || !known {
-		return meshoperator.Operator{}, errors.New("the selected certificate cannot identify your Wendy account for mesh access; check the sign-in profile")
+		return meshoperator.Operator{}, errOperatorProfile
 	}
-	return meshoperator.ParsePrincipal(id.Principal)
+	operator, err := meshoperator.ParsePrincipal(id.Principal)
+	if err != nil {
+		return meshoperator.Operator{}, errOperatorProfile
+	}
+	return operator, nil
 }
 func operatorExpected(device meshid.Device) certs.WendyIdentity {
 	return certs.WendyIdentity{EntityType: certs.EntityAsset, EntityID: device.UUID().String(), TenantUUID: device.Tenant().String(), Principal: device.Principal()}
@@ -131,7 +136,7 @@ func configuredOperator() (config.CertificateInfo, meshoperator.Operator, error)
 	return certificate, operator, err
 }
 
-func prepareOperatorRecipe(ctx context.Context, certificate config.CertificateInfo, recipe OperatorSpec, explicit bool) (*grpcclient.AgentConnection, error) {
+func prepareOperatorRecipe(ctx context.Context, certificate config.CertificateInfo, recipe OperatorSpec) (*grpcclient.AgentConnection, error) {
 	spec, err := operatorSpec(recipe, certificate)
 	if err != nil {
 		return nil, err
@@ -147,12 +152,12 @@ func prepareOperatorRecipe(ctx context.Context, certificate config.CertificateIn
 	if err = ensurePrivateDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	if err = writeOperatorRecipe(ctx, spec, path, recipe, explicit); err != nil {
+	if err = writeOperatorRecipe(ctx, spec, path, recipe); err != nil {
 		return nil, err
 	}
 	return connectOrStartOperator(ctx, spec, &certificate)
 }
-func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe OperatorSpec, explicit bool) error {
+func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe OperatorSpec) error {
 	if existing, migrated, err := readOperatorRecipeRecord(path); err == nil && !migrated && existing == recipe {
 		// Reusing unchanged intent must not wait behind another command's
 		// potentially slow join. The connection path rechecks stop intent.
@@ -176,19 +181,20 @@ func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe Ope
 		return err
 	}
 	defer func() { releaseLock(intent); _ = intent.Close() }()
-	existing, err := readOperatorRecipe(path)
-	if err == nil && existing.Disconnected && !explicit {
+	existing, migrated, err := readOperatorRecipeRecord(path)
+	if err == nil && existing.Disconnected {
 		return errOperatorDisconnected
 	}
-	if err == nil && sameOperatorRecipe(existing, recipe) {
-		// Enabling retained routing intent changes no identity or carrier.
-		// Publish it atomically without draining existing transit streams.
-		data, e := json.Marshal(recipe)
-		if e != nil {
-			return e
+	if err == nil {
+		if !sameOperatorRecipe(existing, recipe) {
+			return errors.New("your Wendy Net connection settings changed while this command was running; retry the command")
 		}
-		return writePrivateFile(path, data)
-	} else if err != nil && !os.IsNotExist(err) {
+		if !migrated {
+			return nil
+		}
+		return saveOperatorRecipe(path, existing)
+	}
+	if !os.IsNotExist(err) {
 		return err
 	}
 	owner, locked, err := acquireIdentityLock(socket)
@@ -199,6 +205,10 @@ func writeOperatorRecipe(ctx context.Context, spec Spec, path string, recipe Ope
 		return errors.New("the previous Wendy Net connection is still closing; wait a few seconds, then run 'wendy net connect' again")
 	}
 	defer func() { releaseLock(owner); owner.Close() }()
+	return saveOperatorRecipe(path, recipe)
+}
+
+func saveOperatorRecipe(path string, recipe OperatorSpec) error {
 	data, err := json.Marshal(recipe)
 	if err != nil {
 		return err
@@ -213,6 +223,10 @@ func lockOperatorStartup(ctx context.Context, socket string) (*os.File, error) {
 func lockOperatorFile(ctx context.Context, path string) (*os.File, error) {
 	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	return waitOperatorFile(wait, path)
+}
+
+func waitOperatorFile(wait context.Context, path string) (*os.File, error) {
 	for {
 		if err := wait.Err(); err != nil {
 			return nil, err
@@ -333,115 +347,19 @@ func ConnectOperator(ctx context.Context, selector string) (*grpcclient.AgentCon
 	if err != nil {
 		return nil, err
 	}
-	adjacent, err := connectOrStartOperator(ctx, spec, &certificate)
-	if err != nil {
-		return adjacent, err
-	}
-	_ = adjacent.Close()
-	return connectOperatorProxy(ctx, spec, &certificate, device)
+	return connectOperatorBroker(ctx, spec, &certificate, true, device)
 }
 
 var launchOperatorBroker = startSpec
 
 func connectOrStartOperator(ctx context.Context, spec Spec, certificate *config.CertificateInfo) (*grpcclient.AgentConnection, error) {
-	if host := embeddedHost.Load(); host != nil && !host.active.Load() {
-		return nil, ErrEmbeddedSuspended
-	}
-	if !configDirOwnershipSafe() {
-		return nil, errors.New("the Wendy settings directory is owned by another user; use a profile owned by your account")
-	}
-	wait, cancel := context.WithTimeout(ctx, operatormesh.JoinSetupTimeout)
-	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	var last error
-	var launchedAt time.Time
-	var startup *os.File
-	defer func() {
-		if startup != nil {
-			releaseLock(startup)
-			startup.Close()
-		}
-	}()
-	for {
-		if err := operatorRecipeCurrent(spec); err != nil {
-			return nil, err
-		}
-		client, err := connectOperatorProxy(wait, spec, certificate)
-		if err == nil {
-			return client, nil
-		}
-		last = err
-		if errors.Is(err, errOperatorCredentialsChanged) || errors.Is(err, errOperatorProtocolChanged) {
-			if err = disconnectOperatorSpec(wait, spec); err != nil {
-				return nil, err
-			}
-		}
-		if launchedAt.IsZero() || time.Since(launchedAt) >= time.Second {
-			// Avoid forking helpers while another context owner is joining/draining.
-			// Every child still takes this exact lock before any network handshake.
-			dir, dirErr := brokerDir()
-			if dirErr != nil {
-				return nil, dirErr
-			}
-			if err = ensurePrivateDir(dir); err != nil {
-				return nil, err
-			}
-			socket, _ := spec.paths(dir)
-			if startup == nil {
-				file, locked, lockErr := acquireIdentityLock(socket + ".startup")
-				if lockErr != nil {
-					return nil, lockErr
-				}
-				if locked {
-					startup = file
-				}
-			}
-			if startup == nil {
-				select {
-				case <-wait.Done():
-					return nil, wait.Err()
-				case <-ticker.C:
-					continue
-				}
-			}
-			file, locked, lockErr := acquireIdentityLock(socket)
-			if lockErr != nil {
-				return nil, lockErr
-			}
-			if locked {
-				releaseLock(file)
-				file.Close()
-				// Serialize the final recipe check and launch with explicit stop.
-				// Startup may have waited while disconnect published its tombstone.
-				err = func() error {
-					intent, err := lockOperatorFile(wait, socket+".intent")
-					if err != nil {
-						return err
-					}
-					defer func() { releaseLock(intent); _ = intent.Close() }()
-					if err := operatorRecipeCurrent(spec); err != nil {
-						return err
-					}
-					generation, err := uuid.NewRandom()
-					if err != nil {
-						return err
-					}
-					spec.DiagnosticGeneration = generation.String()
-					return launchOperatorBroker(spec)
-				}()
-				if err != nil {
-					return nil, err
-				}
-			}
-			launchedAt = time.Now()
-		}
-		select {
-		case <-wait.Done():
-			return nil, operatorStartupError(spec, errors.Join(wait.Err(), last))
-		case <-ticker.C:
-		}
-	}
+	return connectOperatorBroker(ctx, spec, certificate, true)
+}
+
+func connectOperatorBroker(ctx context.Context, spec Spec, certificate *config.CertificateInfo, allowStart bool, targets ...meshid.Device) (*grpcclient.AgentConnection, error) {
+	return connectBroker(ctx, spec, allowStart, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
+		return connectOperatorProxy(ctx, dir, spec, certificate, targets...)
+	})
 }
 
 var errOperatorCredentialsChanged = errors.New("your Wendy sign-in credentials changed; retry the command")
@@ -490,15 +408,16 @@ func DisconnectOperator(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return stopOperator(ctx, path, recipe, spec)
+}
+
+// Caller holds the intent lock through owner shutdown.
+func stopOperator(ctx context.Context, path string, recipe OperatorSpec, spec Spec) error {
 	recipe.Disconnected = true
 	if err := ensurePrivateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
-	data, err := json.Marshal(recipe)
-	if err != nil {
-		return err
-	}
-	if err := writePrivateFile(path, data); err != nil {
+	if err := saveOperatorRecipe(path, recipe); err != nil {
 		return err
 	}
 	return disconnectOperatorSpec(ctx, spec)
@@ -543,19 +462,12 @@ func disconnectOperatorSpec(ctx context.Context, spec Spec) error {
 	}
 }
 
-func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.CertificateInfo, targets ...meshid.Device) (*grpcclient.AgentConnection, error) {
-	dir, err := brokerDir()
-	if err != nil {
-		return nil, err
-	}
-	if err = validatePrivateDir(dir); err != nil {
-		return nil, err
-	}
+func connectOperatorProxy(ctx context.Context, dir string, spec Spec, certificate *config.CertificateInfo, targets ...meshid.Device) (*grpcclient.AgentConnection, error) {
 	socket, statePath := spec.paths(dir)
-	if err = validatePrivateFile(socket, true); err != nil {
+	if err := validatePrivateFile(socket, true); err != nil {
 		return nil, err
 	}
-	if err = validatePrivateFile(statePath, false); err != nil {
+	if err := validatePrivateFile(statePath, false); err != nil {
 		return nil, err
 	}
 	file, err := os.Open(statePath)
@@ -584,6 +496,9 @@ func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.Ce
 	if state.IPCVersion != operatorIPCVersion {
 		return nil, errOperatorProtocolChanged
 	}
+	if err := state.checkBuild(); err != nil {
+		return nil, err
+	}
 	host, expected := spec.Host, spec.Expected
 	var options []grpc.DialOption
 	timeout := healthTimeout
@@ -597,8 +512,12 @@ func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.Ce
 	}
 	probe, cancel := context.WithTimeout(ctx, timeout)
 	request, reply := rawMessage{}, rawMessage{}
-	err = client.Conn.Invoke(probe, operatorContextMethod, &request, &reply, grpc.ForceCodec(rawCodec{}), grpc.MaxCallRecvMsgSize(operatorContextBytes))
+	var header metadata.MD
+	err = client.Conn.Invoke(probe, operatorContextMethod, &request, &reply, grpc.ForceCodec(rawCodec{}), grpc.MaxCallRecvMsgSize(operatorContextBytes), grpc.Header(&header))
 	cancel()
+	if err == nil {
+		err = state.checkResponse(header)
+	}
 	var observation operatorContextStatus
 	if err == nil && (json.Unmarshal(reply, &observation) != nil || observation.Version != operatorIPCVersion || observation.Principal != spec.Operator.Principal) {
 		err = errors.New("the local Wendy Net background router returned connection details for a different account or version")
@@ -612,6 +531,7 @@ func connectOperatorProxy(ctx context.Context, spec Spec, certificate *config.Ce
 	client.RegistryDialer = func(ctx context.Context, port int) (net.Conn, error) {
 		return openOperatorTCP(ctx, client.Conn, host, port, nil)
 	}
+	client.OperatorCarriers = observation.Carriers
 	client.OperatorMeshTarget, _, _ = ParseMeshSelector(host)
 	client.AppDialer = func(ctx context.Context, port uint16) (net.Conn, error) {
 		return meshappstream.Dial(ctx, client.Conn, port)
@@ -656,6 +576,13 @@ func runOperator(ctx context.Context, dir string, spec Spec, idleTTL time.Durati
 	defer func() { cancel(); <-finished }()
 	remotes := newOperatorTargets(initial.session, nil, selected, directory, spec)
 	remotes.currentAdjacent = attachment.adjacent
+	remotes.readyCarriers = func() []string {
+		current, err := attachment.snapshot()
+		if err != nil {
+			return nil
+		}
+		return current.session.ReadyCarriers()
+	}
 	remotes.localSnapshot = func() localmesh.NodeSnapshot {
 		current, err := attachment.snapshot()
 		if err != nil {
@@ -723,4 +650,8 @@ func operatorTargetOptions(selector string) []grpc.DialOption {
 }
 
 // Enabled is local routing intent, not carrier identity or an authorization.
-func sameOperatorRecipe(a, b OperatorSpec) bool { a.Enabled = false; b.Enabled = false; return a == b }
+func sameOperatorRecipe(a, b OperatorSpec) bool {
+	a.Enabled, b.Enabled = false, false
+	a.Attempt, b.Attempt = "", ""
+	return a == b
+}
