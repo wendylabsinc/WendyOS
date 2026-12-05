@@ -42,6 +42,7 @@
         private struct Receipt: Encodable {
             let role = "fixture-containerd"
             let nativeCapture = false
+            var missingTools: [String] = []
             var privateState: String?
             var directoryIdentity: Identity?
             var socketIdentity: Identity?
@@ -66,11 +67,14 @@
         private var child: WendyE2ELiveProcess?
         private var ctr: String?
 
-        init(cli: WendyE2ESession, receipt: URL) throws {
+        init(
+            cli: WendyE2ESession,
+            receipt: URL,
+            searchPath: String = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/sbin:/usr/bin:/sbin:/bin"
+        ) throws {
             self.cli = cli
             receiptURL = receipt
-            searchPath =
-                ProcessInfo.processInfo.environment["PATH"] ?? "/usr/sbin:/usr/bin:/sbin:/bin"
+            self.searchPath = searchPath
             guard !FileManager.default.fileExists(atPath: receipt.path) else {
                 throw AppTerminalError("Prior private runtime receipt exists")
             }
@@ -80,13 +84,18 @@
             try JSONEncoder().encode(facts).write(to: receiptURL, options: .atomic)
         }
 
-        private func tool(_ name: String) throws -> String {
+        static func tool(_ name: String, on searchPath: String) -> String? {
             for dir in searchPath.split(separator: ":") where dir.hasPrefix("/") {
                 let url = URL(fileURLWithPath: String(dir)).appendingPathComponent(name)
                     .resolvingSymlinksInPath()
-                if files.isExecutableFile(atPath: url.path) { return url.path }
+                var info = stat()
+                if stat(url.path, &info) == 0, AppsFixtureFiles.isRegular(info.st_mode),
+                    FileManager.default.isExecutableFile(atPath: url.path)
+                {
+                    return url.path
+                }
             }
-            throw AppTerminalError("Private runtime needs " + name)
+            return nil
         }
 
         private var root: URL {
@@ -116,8 +125,14 @@
             guard facts.privateState == nil else {
                 throw AppTerminalError("Private store already started")
             }
-            let daemon = try tool("containerd")
-            let client = try tool("ctr")
+            let names = ["containerd", "ctr"]
+            var tools: [String: String] = [:]
+            for name in names { tools[name] = Self.tool(name, on: searchPath) }
+            facts.missingTools = names.filter { tools[$0] == nil }
+            try save()
+            guard let daemon = tools["containerd"], let client = tools["ctr"] else {
+                throw AppTerminalError("Private runtime needs " + facts.missingTools.joined(separator: ", "))
+            }
             ctr = client
             var template = Array("/tmp/wdy-ctr-XXXXXX".utf8CString)
             guard mkdtemp(&template) != nil else { throw POSIXError(.EIO) }
