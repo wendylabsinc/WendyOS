@@ -13,8 +13,7 @@ import time
 # Python isolated mode omits even the script's directory from the import path.
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from topology import AGENT_MAC, CLIENT_MAC, NEXT_MAC, OTHER_MAC, PORT, ROOT, check, ip, managed_agent_pid, require
-from wire import dora, packets
+from topology import CLIENT_MAC, NEXT_MAC, PORT, ROOT, check, ip, managed_agent_pid, require
 
 
 def wait(predicate, seconds=5):
@@ -118,15 +117,6 @@ class ManagedAgent:
                     now=time.clock_gettime_ns(time.CLOCK_BOOTTIME),
                     matching=[e for e in saved['leases'] if e.get('mac')==CLIENT_MAC])
 
-    def lease(self, server, address):
-        snapshot = self.lease_snapshot(server)
-        require(snapshot['version']==2 and snapshot['bootId']==snapshot['currentBoot'], 'invalid persisted lease identity')
-        entry, = snapshot['matching']
-        now = snapshot['now']
-        require(entry['address']==address and not entry.get('quarantined') and
-                now < entry['expiresAfterBootNanos'] <= now+43_200_000_000_000,entry)
-        return entry
-
 
 def state(row, expected, enabled, serving):
     require((row['state'],row.get('enabled',False),row.get('serving',False))==(expected,enabled,serving)
@@ -134,7 +124,7 @@ def state(row, expected, enabled, serving):
     return expected
 
 
-def capture_client(label, mac, *, no_lease=False, decode=True):
+def capture_client(label, *, no_lease=False):
     check()
     path = ROOT/(label+'.pcap')
     log = ROOT/(label+'.capture.log')
@@ -156,17 +146,12 @@ def capture_client(label, mac, *, no_lease=False, decode=True):
         tcp.send_signal(signal.SIGINT)
         require(tcp.wait(4)==0,'tcpdump exit')
     require('0 packets dropped by kernel' in log.read_text().splitlines(),log.read_text())
-    rows = packets(path) if decode else []
-    if decode:
-        require(any(p['source']==mac and p['mac']==mac and p['kind']==1 for p in rows),'missing client DISCOVER')
     if no_lease:
         require(not (ROOT/'bound.json').exists() and not addresses('camclient','client0'), 'client bound after disable')
-        if decode:
-            require(not any(p['kind'] in (2,5,6) for p in rows), 'DHCP replied after disable')
-        return None,rows
+        return None
     bound = json.loads((ROOT/'bound.json').read_bytes())
     require(addresses('camclient','client0') == [bound['address']+'/24'], 'callback and client netlink differ')
-    return bound,rows
+    return bound
 
 
 def fresh_client(bound, mac):
@@ -205,45 +190,40 @@ def run(mode, agent):
     allow = agent.config/'camera-dhcp-interfaces'
     states.append(state(agent.call('enable'),'waiting',True,False))
     require(allow.read_text().splitlines()==[PORT] and not addresses('camagent',PORT),'wrong opt-in')
-    first, rows = capture_client('initial',CLIENT_MAC,decode=mode=='cidr')
+    first = capture_client('initial')
     addr,server = first['address'],first['server']
     subnet = ipaddress.IPv4Interface(server+'/24').network
     require(subnet.subnet_of(ipaddress.IPv4Network('10.98.0.0/16')) and server==str(subnet[1]) and
             ipaddress.IPv4Address(addr) in subnet and 50<=int(addr.split('.')[-1])<=149,'wrong pool')
-    xid = dora(rows,CLIENT_MAC,addr,server,AGENT_MAC) if mode=='cidr' else None
     row = agent.call('status')
     states.append(state(row,'serving',True,True))
     cidr, = addresses('camagent',PORT)
     require(cidr == server+'/24' and server_sockets() and server_sockets() <= fds(Path('/proc')/str(agent.pid)),
             'wrong serving socket/address')
-    lease = agent.lease(server,addr) if mode=='cidr' else agent.lease_snapshot(server)
+    lease = agent.lease_snapshot(server)
     competitor = None
     if mode=='competition':
         fresh_client(first,NEXT_MAC)
         with competing_server("competitor"):
-            trigger, _ = capture_client('foreign-offer',NEXT_MAC,decode=False)
+            trigger = capture_client('foreign-offer')
             verify_withdrawal()
             blocked = agent.call('status')
             states.append(state(blocked,'blocked',True,False))
             permitted = allow.read_text().splitlines()
             fresh_client(trigger,NEXT_MAC)
-            again, _ = capture_client('foreign-only',NEXT_MAC,decode=False)
+            again = capture_client('foreign-only')
             competitor = again['server']
     states.append(state(agent.call('disable'),'disabled',False,False))
     verify_withdrawal()
     require(allow.read_text().strip()=='','permission survived disable')
     if mode=='lease':
         fresh_client(first,NEXT_MAC)
-        capture_client('disabled',NEXT_MAC,no_lease=True,decode=False)
+        capture_client('disabled',no_lease=True)
     result = dict(states=states,client=addr,serverCIDR=cidr,reportedAddresses=row['ipv4_addresses'],
                   competingServer=competitor,agent=agent.pid,cli=agent.calls)
     if mode=='competition':
         result.update(competingClientAddress=again['address'], blockedDetail=blocked['detail'], permitted=permitted)
-    if mode!='cidr':
-        return dict(result, initialSnapshot=lease, retainedSnapshot=agent.lease_snapshot(server))
-    retained = agent.lease(server,addr)
-    require(lease==retained,'reservation changed on withdrawal')
-    return dict(result,lease=lease,retained=retained,xid=xid)
+    return dict(result, initialSnapshot=lease, retainedSnapshot=agent.lease_snapshot(server))
 
 
 def main(mode):
@@ -268,9 +248,6 @@ def main(mode):
         except Exception as err:
             print('DHCP cleanup failed:',err,file=sys.stderr)
         raise
-    if mode=='cidr':
-        with (ROOT/'observed.json').open('x') as out:
-            json.dump(receipt,out)
     print(json.dumps(receipt))
 
 

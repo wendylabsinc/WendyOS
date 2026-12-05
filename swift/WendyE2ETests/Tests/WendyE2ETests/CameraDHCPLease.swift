@@ -27,7 +27,9 @@ enum CameraDHCPLease {
         }
     }
 
-    static func verify(_ observations: Data, in directory: URL, competition: Bool = false) throws -> Data {
+    enum Mode: String { case lease, competition, cidr }
+
+    static func verify(_ observations: Data, in directory: URL, mode: Mode) throws -> Data {
         struct Observation: Decodable {
             let client, serverCIDR: String
             let competingServer, competingClientAddress, blockedDetail: String?
@@ -43,7 +45,8 @@ enum CameraDHCPLease {
         let xid = try CameraDHCPExchange.transaction(
             rows, client: clientMAC, address: receipt.client, server: String(receipt.serverCIDR.dropLast(3)), source: serverMAC
         )
-        if competition {
+        switch mode {
+        case .competition:
             guard receipt.competingServer == "192.0.2.1", let address = receipt.competingClientAddress,
                   receipt.blockedDetail?.lowercased().contains("competing dhcp") == true,
                   receipt.permitted == ["camera0"] else {
@@ -53,8 +56,10 @@ enum CameraDHCPLease {
                 trigger: capture("foreign-offer.pcap"), subsequent: capture("foreign-only.pcap"),
                 client: nextMAC, address: address, agentMAC: serverMAC
             )
-        } else {
+        case .lease:
             try CameraDHCPExchange.withdrawn(capture("disabled.pcap"), client: nextMAC)
+        case .cidr:
+            break
         }
         try receipt.initialSnapshot.requireLease(for: receipt.client)
         try receipt.retainedSnapshot.requireLease(for: receipt.client)

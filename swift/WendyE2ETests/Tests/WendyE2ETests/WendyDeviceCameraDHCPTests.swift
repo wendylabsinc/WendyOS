@@ -23,7 +23,7 @@ struct `'wendy device camera dhcp'` {
         let competingServer: String?
     }
 
-    private func exercise(_ name: String, filePath: String = #filePath, function: String = #function, line: Int = #line) async throws -> Receipt {
+    private func exercise(_ mode: CameraDHCPLease.Mode, filePath: String = #filePath, function: String = #function, line: Int = #line) async throws -> Receipt {
         let hooks = CLIAndAgentScenario(before: { cli, agent in
             try #require(cli.machine.isLocal && agent.machine.isLocal && cli.machine.os == .linux)
             try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
@@ -32,14 +32,11 @@ struct `'wendy device camera dhcp'` {
             try await cli.sh(Self.observe + " after")
         })
         return try await hooks.run(authenticated: false, filePath: filePath, function: function, line: line) { cli, _ in
-            try await cli.sh(Self.observe + " " + name) { result in
+            try await cli.sh(Self.observe + " " + mode.rawValue) { result in
                 try result.requireSuccess()
-                var data = Data(result.stdout.utf8)
-                if name == "lease" || name == "competition" {
-                    let capture = URL(fileURLWithPath: "/run/wendy-e2e-camera-dhcp")
-                    data = try CameraDHCPLease.verify(data, in: capture, competition: name == "competition")
-                    try data.write(to: capture.appendingPathComponent("observed.json"), options: .withoutOverwriting)
-                }
+                let capture = URL(fileURLWithPath: "/run/wendy-e2e-camera-dhcp")
+                let data = try CameraDHCPLease.verify(Data(result.stdout.utf8), in: capture, mode: mode)
+                try data.write(to: capture.appendingPathComponent("observed.json"), options: .withoutOverwriting)
                 return try JSONDecoder().decode(Receipt.self, from: data)
             }
         }
@@ -52,7 +49,7 @@ struct `'wendy device camera dhcp'` {
      */
     @Test(.enabled(if: fixture == "lease"))
     func `assigns an Ethernet lease and withdraws on disable`() async throws {
-        let result = try await exercise("lease")
+        let result = try await exercise(.lease)
         #expect(result.states == ["disabled", "waiting", "serving", "disabled"])
         #expect(result.lease.address == result.client)
         #expect(result.lease == result.retained)
@@ -65,7 +62,7 @@ struct `'wendy device camera dhcp'` {
      */
     @Test(.enabled(if: fixture == "competition"))
     func `withdraws when another Ethernet address server replies`() async throws {
-        let result = try await exercise("competition")
+        let result = try await exercise(.competition)
         #expect(result.states == ["disabled", "waiting", "serving", "blocked", "disabled"])
         #expect(result.competingServer == "192.0.2.1")
         #expect(result.lease == result.retained)
@@ -74,7 +71,7 @@ struct `'wendy device camera dhcp'` {
     /** JSON status reports the serving Ethernet address with its actual CIDR prefix. */
     @Test(.enabled(if: fixture == "cidr"))
     func `reports the serving Ethernet address in CIDR notation`() async throws {
-        let result = try await exercise("cidr")
+        let result = try await exercise(.cidr)
         #expect(result.reportedAddresses == [result.serverCIDR])
     }
 }
