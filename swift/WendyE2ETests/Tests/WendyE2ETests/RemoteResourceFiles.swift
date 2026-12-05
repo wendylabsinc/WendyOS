@@ -5,6 +5,7 @@ import WendyE2ETesting
 /// completed target reply before the coordinator may proceed to teardown.
 struct RemoteResourceFiles {
     let tool: String
+    let supportsRemoval: Bool
 
     static func provisioned(_ cli: WendyE2ESession) async throws -> Self? {
         guard !cli.machine.isLocal, cli.machine.os == .macOS || cli.machine.os == .linux,
@@ -12,15 +13,23 @@ struct RemoteResourceFiles {
             let home = cli.env["HOME"], cli.workingDirectory == home + "/work"
         else { return nil }
         let tool = LocalCLIAssertions.quote(bin + "/swift-e2e-testing")
+        let runner = LocalCLIAssertions.quote(bin + "/wendy-e2e-process")
         let answer = try await cli.sh(
             """
             if [ -x \(tool) ] && version=$(\(tool) _resource-files --capability 2>/dev/null) &&
-                [ "$version" = resource-files-v1 ]; then printf 'native\\n'; else printf 'legacy\\n'; fi
+                [ "$version" = resource-files-v1 ]; then
+                if removal=$(\(tool) _resource-files --remove-capability 2>/dev/null) &&
+                    [ "$removal" = resource-remove-v1 ] &&
+                    \(runner) --exec-environment 0 /bin/sh -c 'exit 0' >/dev/null 2>&1; then
+                    printf 'native-remove\\n'
+                else printf 'native\\n'; fi
+            else printf 'legacy\\n'; fi
             """
         ) { $0 }
         try answer.requireSuccess()
         switch answer.normalizedStdout {
-        case "native\n": return Self(tool: tool)
+        case "native\n": return Self(tool: tool, supportsRemoval: false)
+        case "native-remove\n": return Self(tool: tool, supportsRemoval: true)
         case "legacy\n": return nil
         default: throw AppTerminalError("Incomplete CLI-host resource capability reply")
         }

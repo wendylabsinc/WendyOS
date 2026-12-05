@@ -261,9 +261,11 @@ actor LegacyResourceFixture {
                     "Earlier CLI-host resource operation has an incomplete reply"
                 )
             }
+            let nonce = UUID().uuidString.lowercased()
+            let nativeRemove = action == "remove" && remote.supportsRemoval
             let isLiveAction = action == "run" || action == "remove"
             let command: String
-            if isLiveAction {
+            if isLiveAction && !nativeRemove {
                 command = "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " ")
             } else {
                 var inputs = [action, name, app, agent.machine.address, owner, root]
@@ -273,15 +275,25 @@ actor LegacyResourceFixture {
                     }
                     inputs.append(selectedAddresses)
                 }
+                if nativeRemove { inputs.append(nonce) }
                 command =
                     remote.tool + " _resource-files "
                     + inputs.map(LocalCLIAssertions.quote).joined(separator: " ")
             }
-            let marker = "resource-" + UUID().uuidString.lowercased()
+            let marker = "resource-" + nonce
             incompleteRemoteAction = action
             let result = try await remote.invoke(cli, command: command, marker: marker)
             guard RemoteResourceFiles.completed(result, marker: marker) else {
                 throw AppTerminalError("Incomplete CLI-host resource reply for \(action)")
+            }
+            if nativeRemove
+                && !result.normalizedStderr.hasSuffix(
+                    "\nresource-remove-\(nonce)=complete\n\n\(marker)=\(result.status.exitCode ?? -1)\n"
+                )
+            {
+                throw AppTerminalError(
+                    "Missing target removal completion for \(app): \(result.readableStderr)"
+                )
             }
             if result.status.isSuccess && action == "target" {
                 let addresses = try JSONDecoder().decode(
