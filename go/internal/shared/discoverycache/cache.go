@@ -36,6 +36,7 @@ type Entry struct {
 	IP              string    `json:"ip,omitempty"`
 	Port            int       `json:"port"`
 	MTLS            bool      `json:"mtls,omitempty"`
+	Access          string    `json:"access,omitempty"`
 	AssetID         int32     `json:"assetId,omitempty"`
 	OrgID           int32     `json:"orgId,omitempty"`
 	MeshName        string    `json:"meshName,omitempty"`
@@ -214,6 +215,9 @@ func mergeEntry(stored, incoming Entry) Entry {
 	if incoming.MTLS {
 		result.MTLS = incoming.MTLS
 	}
+	if incoming.Access != "" {
+		result.Access = incoming.Access
+	}
 	if incoming.AssetID != 0 {
 		result.AssetID = incoming.AssetID
 	}
@@ -318,6 +322,7 @@ func EntryFromDevice(dev models.LANDevice) Entry {
 		IP:              dev.IPAddress,
 		Port:            dev.Port,
 		MTLS:            dev.IsMTLS,
+		Access:          dev.Access,
 		AssetID:         dev.AssetID,
 		OrgID:           dev.OrgID,
 		MeshName:        dev.MeshName,
@@ -343,6 +348,7 @@ func (e Entry) Device() models.LANDevice {
 		IPAddress:        e.IP,
 		Port:             e.Port,
 		IsMTLS:           e.MTLS,
+		Access:           e.Access,
 		AssetID:          e.AssetID,
 		OrgID:            e.OrgID,
 		MeshName:         e.MeshName,

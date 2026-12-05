@@ -1285,6 +1285,7 @@ func mdnsFieldsChanged(old, updated models.LANDevice) bool {
 	return probeTargetChanged(old, updated) ||
 		old.DisplayName != updated.DisplayName ||
 		old.IsMTLS != updated.IsMTLS ||
+		old.Access != updated.Access ||
 		old.AssetID != updated.AssetID ||
 		old.OrgID != updated.OrgID ||
 		old.MeshName != updated.MeshName ||
