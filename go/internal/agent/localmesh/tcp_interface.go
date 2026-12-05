@@ -5,6 +5,8 @@ package localmesh
 import (
 	"net"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
@@ -27,7 +29,40 @@ func tcpInterfaceCarrier(addr *net.TCPAddr) string {
 			}
 		}
 	}
-	return tcpLANCarrier(name)
+	return cachedLANCarrier(name)
+}
+
+// Classifying Wi-Fi runs iw or networksetup. Reuse a recent answer so
+// reconnects on the same interface do not repeat it during link attach.
+const lanCarrierTTL = 30 * time.Second
+
+var classifyTCPLANCarrier = tcpLANCarrier
+
+var lanCarriers struct {
+	sync.Mutex
+	byName map[string]lanCarrierEntry
+}
+
+type lanCarrierEntry struct {
+	carrier string
+	at      time.Time
+}
+
+func cachedLANCarrier(name string) string {
+	lanCarriers.Lock()
+	entry, ok := lanCarriers.byName[name]
+	lanCarriers.Unlock()
+	if ok && time.Since(entry.at) < lanCarrierTTL {
+		return entry.carrier
+	}
+	carrier := classifyTCPLANCarrier(name)
+	lanCarriers.Lock()
+	if lanCarriers.byName == nil {
+		lanCarriers.byName = map[string]lanCarrierEntry{}
+	}
+	lanCarriers.byName[name] = lanCarrierEntry{carrier, time.Now()}
+	lanCarriers.Unlock()
+	return carrier
 }
 
 // Match the socket's own address, including IPv6 scope. An address assigned
