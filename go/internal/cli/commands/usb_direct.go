@@ -142,9 +142,9 @@ func probeUSBDirectDevices(ctx context.Context) []models.LANDevice {
 				NetworkInterface: cand.Interface,
 				USB:              cand.Interface,
 				IsWendyDevice:    true,
-				AgentVersion:     resp.GetVersion(),
-				OS:               resp.GetOs(),
-				OSVersion:        resp.GetOsVersion(),
+				AgentVersion:     discovery.SanitiseDisplayName(resp.GetVersion()),
+				OS:               discovery.SanitiseDisplayName(resp.GetOs()),
+				OSVersion:        discovery.SanitiseDisplayName(resp.GetOsVersion()),
 				CPUArchitecture:  resp.GetCpuArchitecture(),
 				DeviceType:       resp.GetDeviceType(),
 			}

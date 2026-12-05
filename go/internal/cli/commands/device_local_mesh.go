@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -173,24 +174,27 @@ func newDeviceLocalMeshTopologyCmd() *cobra.Command {
 				return fmt.Errorf("--observation requires --json")
 			}
 			var topology *pb.LocalMeshTopology
-			var platform string
+			var reporter topologyReporter
 			var err error
 			if localCLI {
 				if cmd.Flags().Changed("device") || cmd.InheritedFlags().Changed("device") {
 					return fmt.Errorf("choose --local-cli for this computer or --device for a device, not both")
 				}
 				topology, err = readCLIReporter(cmd.Context())
-				platform = "wendy-cli"
+				reporter.platform = "wendy-cli"
+				if !jsonOutput {
+					reporter.hostname, _ = os.Hostname()
+				}
 			} else {
-				topology, platform, err = readLocalMeshReporter(cmd.Context())
+				topology, reporter, err = readLocalMeshReporter(cmd.Context())
 			}
 			if observation {
-				return printLocalMeshObservation(cmd, topology, err, platform)
+				return printLocalMeshObservation(cmd, topology, err, reporter.platform)
 			}
 			if err != nil {
 				return err
 			}
-			return printLocalMeshTopology(cmd, topology)
+			return printLocalMeshTopology(cmd, topology, reporter)
 		},
 	}
 	cmd.Flags().BoolVar(&localCLI, "local-cli", false, "Read this computer's running Wendy Net router without starting or enabling it")
@@ -222,7 +226,13 @@ func readCLIReporter(parent context.Context) (*pb.LocalMeshTopology, error) {
 	return snapshot, nil
 }
 
-func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, string, error) {
+type topologyReporter struct {
+	platform string
+	hostname string
+	fallback string
+}
+
+func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, topologyReporter, error) {
 	_, cloudCommand := cloudDeviceConfigFromContext(parent)
 	pick := deviceFlag == "" && !cloudCommand && os.Getenv("WENDY_AGENT_SOCKET") == "" && !jsonOutput && isInteractiveTerminal()
 	ctx := parent
@@ -239,10 +249,10 @@ func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, strin
 	}
 	target, err := resolveLocalMeshTopologyTarget(ctx, options...)
 	if err != nil {
-		return nil, "", err
+		return nil, topologyReporter{}, err
 	}
 	if target == nil {
-		return nil, "", fmt.Errorf("no device selected for mesh topology; discover a device and select it with --device")
+		return nil, topologyReporter{}, fmt.Errorf("no device selected for mesh topology; discover a device and select it with --device")
 	}
 	defer target.Close()
 	if target.External != nil {
@@ -250,19 +260,23 @@ func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, strin
 			NetTopology(context.Context, models.ExternalDevice) (*pb.LocalMeshTopology, error)
 		})
 		if !ok {
-			return nil, "", status.Error(codes.Unimplemented, "mesh topology is not supported for the selected device or connection")
+			return nil, topologyReporter{}, status.Error(codes.Unimplemented, "mesh topology is not supported for the selected device or connection")
 		}
 		liteCtx, stopLite := context.WithTimeout(parent, litetopology.SetupBudget+litetopology.AggregateBudget)
 		defer stopLite()
 		snapshot, err := provider.NetTopology(liteCtx, *target.External)
-		return snapshot, "wendy-lite", err
+		return snapshot, topologyReporter{
+			platform: "wendy-lite",
+			hostname: target.External.ConnectionInfo["hostname"],
+			fallback: target.External.DisplayName,
+		}, err
 	}
 	conn := target.Agent
 	if conn == nil {
-		return nil, "", fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
+		return nil, topologyReporter{}, fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
 	}
 	if conn.Conn == nil {
-		return nil, "", fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
+		return nil, topologyReporter{}, fmt.Errorf("mesh topology requires a WendyOS agent or a supported Wendy Lite device")
 	}
 	if pick {
 		ctx, cancel = context.WithTimeout(parent, localMeshTopologyTimeout)
@@ -271,16 +285,21 @@ func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, strin
 	client := pb.NewWendyLocalMeshAdminServiceClient(conn.Conn)
 	topology, err := client.GetLocalMeshTopology(ctx, &pb.GetLocalMeshTopologyRequest{})
 	if err != nil {
-		return nil, "", fmt.Errorf("reading the device's mesh topology: %w", err)
+		return nil, topologyReporter{}, fmt.Errorf("reading the device's mesh topology: %w", err)
 	}
 	peer, verified := observedLocalMeshTopologyIdentity(conn)
 	if !verified {
-		return nil, "", status.Error(codes.Unauthenticated, "the identity of the device returning mesh topology could not be verified")
+		return nil, topologyReporter{}, status.Error(codes.Unauthenticated, "the identity of the device returning mesh topology could not be verified")
 	}
 	if err := browserauth.ValidateTopologyReporter(topology, peer); err != nil {
-		return nil, "", err
+		return nil, topologyReporter{}, err
 	}
-	return topology, "wendyos", nil
+	version, _ := conn.CachedAgentVersion()
+	return topology, topologyReporter{
+		platform: "wendyos",
+		hostname: version.GetHostname(),
+		fallback: cmp.Or(conn.SimulatorName, target.PinKey, conn.DevicePinKey, conn.Host),
+	}, nil
 }
 
 func printLocalMeshObservation(cmd *cobra.Command, topology *pb.LocalMeshTopology, readErr error, platform string) error {
@@ -303,7 +322,7 @@ func printLocalMeshObservation(cmd *cobra.Command, topology *pb.LocalMeshTopolog
 	return encoder.Encode(observation)
 }
 
-func printLocalMeshTopology(cmd *cobra.Command, topology *pb.LocalMeshTopology) error {
+func printLocalMeshTopology(cmd *cobra.Command, topology *pb.LocalMeshTopology, reporter topologyReporter) error {
 	if topology == nil {
 		return fmt.Errorf("agent returned no local topology snapshot")
 	}
@@ -319,11 +338,15 @@ func printLocalMeshTopology(cmd *cobra.Command, topology *pb.LocalMeshTopology) 
 	if topology.GetCapturedAtUnixMs() > 0 {
 		captured = time.UnixMilli(topology.GetCapturedAtUnixMs()).UTC().Format(time.RFC3339Nano)
 	}
-	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Reporter: %s\nNet address: %s\nCaptured: %s\nRuntime available: %t\nState: %s\n%s\nObserved peers: %d\nRoutes: %d\nRoute announcements: %d\nSnapshot truncated: %t\nUse --json for peer, route and proof details.\n",
+	name, peers := topologyNodes(topology, reporter)
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "Reporter: %s\nNet address: %s\nCaptured: %s\nRuntime available: %t\nState: %s\n%s\nObserved peers: %d\nDirect links: %d\nRoutes: %d\nRoute announcements: %d\nSnapshot truncated: %t\nUse --json for peer, route and proof details.\n",
 		topology.GetSelfPrincipal(), topology.GetSelfMeshAddress(), captured, topology.GetRuntimeAvailable(),
-		localNetStateLabel(topology.GetStatus().GetState()), topology.GetStatus().GetDetail(), len(topology.GetPeers()),
+		localNetStateLabel(topology.GetStatus().GetState()), topology.GetStatus().GetDetail(), len(peers), len(topology.GetPeers()),
 		len(topology.GetRoutes()), len(topology.GetAnnouncements()), topology.GetTruncated())
-	return err
+	if err != nil {
+		return err
+	}
+	return printTopologyGraph(cmd.OutOrStdout(), name, peers)
 }
 
 func localMeshRequest(cmd *cobra.Command) (*pb.ConfigureLocalMeshRequest, error) {

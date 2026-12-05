@@ -99,6 +99,9 @@ func (r *SiteRobot) discoveryReadinessLocked(now time.Time) error {
 }
 
 func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting *sitenav.Point, search *localizationMotion, trace *ViewpointDecision, sideOnly bool) (result error) {
+	if r.observationProfile != nil {
+		turnSpeed = math.Min(turnSpeed, r.turningSpeed())
+	}
 	if r.capture != nil {
 		defer func() {
 			event := map[string]any{"root": root, "sequence": r.commandSequence, "sideOnly": sideOnly}
@@ -402,10 +405,10 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	move := r.discoveryMove
 	p := r.observed.Pose
 	operation := move.operation()
-	if now.Sub(r.started) > 12*time.Second || move.epoch != r.poseEpoch {
+	if now.Sub(r.started) > r.discoveryTimeBudget() || move.epoch != r.poseEpoch {
 		var faults []string
-		if now.Sub(r.started) > 12*time.Second {
-			faults = append(faults, fmt.Sprintf("movement elapsed %.2f s exceeds 12.00 s", now.Sub(r.started).Seconds()))
+		if now.Sub(r.started) > r.discoveryTimeBudget() {
+			faults = append(faults, fmt.Sprintf("movement elapsed %.2f s exceeds %.2f s", now.Sub(r.started).Seconds(), r.discoveryTimeBudget().Seconds()))
 		}
 		if move.epoch != r.poseEpoch {
 			faults = append(faults, fmt.Sprintf("odometry epoch changed from %d to %d", move.epoch, r.poseEpoch))
@@ -423,6 +426,9 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	travelYaw := move.yaw + float64(move.sidestep)*math.Pi/2
 	progress := dx*math.Cos(travelYaw) + dy*math.Sin(travelYaw)
 	speed := discoveryMoveSpeed(move)
+	if r.observationProfile != nil {
+		speed = math.Copysign(math.Min(math.Abs(speed), r.walkingSpeed()), speed)
+	}
 	if speed < 0 {
 		progress = -progress
 	}

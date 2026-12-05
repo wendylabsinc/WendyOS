@@ -141,6 +141,10 @@ type liteCameraOptions struct {
 func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOptions, picker cameraPicker) (*sensorlinkpb.SensorDescriptor, error) {
 	var candidates []*agentpb.VideoDevice
 	channels := make(map[uint32]*sensorlinkpb.SensorDescriptor)
+	var inputID uint32
+	singleInput := true
+	var preferred *sensorlinkpb.SensorDescriptor
+	var preferredPixels uint64
 	for _, ch := range liteVideoChannels(manifest) {
 		v := ch.GetVideo()
 		if opts.idSet && ch.GetChannelId() != opts.id {
@@ -151,6 +155,17 @@ func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOpti
 			(opts.fps != 0 && opts.fps != v.GetFps()) {
 			continue
 		}
+		if len(candidates) == 0 {
+			inputID = ch.GetInputId()
+		}
+		singleInput = singleInput && ch.GetInputId() == inputID
+		if v.GetCodec() == sensorlinkpb.VideoFormat_MJPEG || v.GetCodec() == sensorlinkpb.VideoFormat_H264 {
+			pixels := uint64(v.GetWidth()) * uint64(v.GetHeight())
+			if preferred == nil || pixels > preferredPixels ||
+				(pixels == preferredPixels && ch.GetChannelId() < preferred.GetChannelId()) {
+				preferred, preferredPixels = ch, pixels
+			}
+		}
 		channels[ch.GetChannelId()] = ch
 		candidates = append(candidates, &agentpb.VideoDevice{
 			Id:   ch.GetChannelId(),
@@ -160,6 +175,11 @@ func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOpti
 	}
 	if len(candidates) == 0 && (opts.idSet || opts.width != 0 || opts.height != 0 || opts.fps != 0) {
 		return nil, fmt.Errorf("no SensorLink video channel matches the requested ID or format; see `wendy device camera list`")
+	}
+	// Modes of one input are alternate formats of the same camera. Keep the
+	// normal picker when the matching streams belong to multiple inputs.
+	if !opts.idSet && singleInput && preferred != nil {
+		return preferred, nil
 	}
 	id, err := resolveCameraID(candidates, opts.id, opts.idSet, picker)
 	if err != nil {

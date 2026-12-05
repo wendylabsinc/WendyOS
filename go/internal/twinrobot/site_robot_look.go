@@ -172,6 +172,9 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search 
 	r.clearMotionFailureLocked()
 	r.lookState = 1
 	r.lookDirection = direction
+	if r.observationProfile != nil {
+		speed = math.Min(speed, r.turningSpeed())
+	}
 	r.lookTurn = &siteLookTurn{search: search, origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor, singleLease: singleLease}
 	if search != nil {
 		r.lookTurn.measurement = search.beginTurn("look", p, target, float64(side)*speed)
@@ -204,7 +207,7 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 		r.stopLocked()
 		return
 	}
-	if now.Sub(r.started) > 8*time.Second || now.Sub(turn.progressAt) > 2*time.Second {
+	if now.Sub(r.started) > r.lookTimeBudget() || now.Sub(turn.progressAt) > 2*time.Second {
 		r.message = "Look turn stopped: no timely rotation progress."
 		r.stopLocked()
 		return

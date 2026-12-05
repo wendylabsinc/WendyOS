@@ -70,6 +70,7 @@ type SiteRobotSnapshot struct {
 	Joints                                                 []float64
 	Hazards                                                []SiteRobotHazard
 	HazardsReady                                           bool
+	PoseCapturedUnixNanos                                  int64
 }
 
 type SiteRobotHazard struct {
@@ -94,6 +95,8 @@ type SiteRobot struct {
 	cancel                          context.CancelFunc
 	done                            chan struct{}
 	client                          pb.WendyUnitreeRobotServiceClient
+	commandTransport                func(context.Context, pb.UnitreeCommand, float64, float64) error
+	observationProfile              *ObservationRobotProfile
 	serial                          string
 	videoFrames                     chan []byte
 	localizationVideo               atomic.Pointer[localizationVideoBuffer]
@@ -569,7 +572,16 @@ func (r *SiteRobot) commandAxes(command pb.UnitreeCommand, forward, lateral, tur
 	if r.observed.ShortForwardLease && command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && forward > 0 && lateral == 0 && turn == 0 {
 		wireCommand = pb.UnitreeCommand(unitree.CommandShortForward)
 	}
-	_, err := r.recordedCommand(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: wireCommand, Forward: forward, Lateral: lateral, Yaw: turn})
+	var err error
+	if r.commandTransport != nil {
+		if lateral != 0 {
+			err = errors.New("Lateral movement unsupported by observation transport.")
+		} else {
+			err = r.commandTransport(ctx, command, forward, turn)
+		}
+	} else {
+		_, err = r.recordedCommand(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: wireCommand, Forward: forward, Lateral: lateral, Yaw: turn})
+	}
 	if err == nil && command == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && turn != 0 {
 		if m := r.turnMeasurement(); m != nil {
 			m.MoveCommands++
@@ -1146,6 +1158,9 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	s.DiscoveryState = r.discoveryState
 	s.LookDirection = r.lookDirection
 	s.ObservationRevision = r.observed.LocalizationRevision()
+	if !r.observed.Pose.Captured.IsZero() {
+		s.PoseCapturedUnixNanos = r.observed.Pose.Captured.UnixNano()
+	}
 	if !r.observed.CloudAt.IsZero() {
 		s.ScanReceivedUnixNanos = r.observed.CloudAt.UnixNano()
 	}

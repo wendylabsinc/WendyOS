@@ -82,6 +82,8 @@ type SiteFusionReport struct {
 	VisualUsed             bool   `json:"visualUsed"`
 	WaitingForObservations bool   `json:"waitingForObservations"`
 	ObservationRevision    uint64 `json:"observationRevision"`
+	PoseCapturedUnixNanos  int64  `json:"poseCapturedUnixNanos,omitempty"`
+	DeclaredUnixNanos      int64  `json:"declaredUnixNanos,omitempty"`
 }
 
 // A viewer can acknowledge this candidate while it still owns the live session.
@@ -299,6 +301,8 @@ func (r *SiteRobot) fuseLocalizationOwned(sequence uint64, request SiteFusionReq
 		r.localizationSequence = sequence
 		p := alignment.ToSite(r.observed.Pose.Position)
 		report.Candidates = []SiteRobotCandidate{{p.X, -p.Y, r.observed.Pose.Yaw + c.Rotation, model.Base.FloorY, c.RMS, c.Coverage}}
+		report.PoseCapturedUnixNanos = r.observed.Pose.Captured.UnixNano()
+		report.DeclaredUnixNanos = time.Now().UnixNano()
 		referenceCloud := cloud
 		referenceCloud.Surfaces = append([]sitenav.Surface(nil), cloud.Surfaces...)
 		classes := report.Tracking.Fits[selected].Classes

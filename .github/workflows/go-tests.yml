@@ -1040,7 +1040,7 @@ jobs:
       - name: Install native build dependencies
         run: brew install xcodegen pkg-config libusb cmake ninja
       - name: Download Linux bundles built from this commit
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: twin-linux-bundle-*
           merge-multiple: true
@@ -1184,6 +1184,8 @@ jobs:
         run: bash .github/scripts/test-thermal-raw-capture.sh
       - name: Decode shared SensorLink capture and reject loopback opens
         run: bash .github/scripts/test-sensorlink-capture.sh
+      - name: Share one SensorLink camera with two apps through kernel nodes and require a regression control
+        run: bash .github/scripts/test-sensorlink-camera-shares.sh
       - name: Decode shared app-owned camera capture and reject camera reopens
         run: bash .github/scripts/test-shared-camera-capture.sh
       - name: Pair derived camera pictures and H264 with their source frames and require a regression control

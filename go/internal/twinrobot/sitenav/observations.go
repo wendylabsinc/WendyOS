@@ -65,6 +65,7 @@ type Observations struct {
 	Fault                  string
 	FloorFault             string
 	PoseFault              string
+	Body                   BodyEnvelope
 }
 
 // Floor evidence can distinguish poses even when wall returns stay the same.
@@ -372,6 +373,13 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	if legs := o.scanLegs(captured, received, m.Resolution); legs != nil {
 		points = slices.DeleteFunc(points, legs.contains)
 	}
+	o.acceptCloud(points, capture, received, captured, usingArrival, m.Resolution)
+	return nil
+}
+
+// Both wire and typed transports use the same measured-floor, surface and
+// obstacle extraction. Neither transport can supply an invented clear grid.
+func (o *Observations) acceptCloud(points []Vertex, capture float64, received, captured time.Time, usingArrival bool, resolution float64) {
 	// Decode structure before floor validation. A blocked navigation floor must
 	// not disable a visual position suggestion from the same valid packet.
 	o.Landmarks = structuralLandmarks(points, o.Pose.Height)
@@ -383,7 +391,7 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	o.FloorFault = ""
 	o.Surfaces = SurfaceCloud{}
 	floor, err := observedFloorHeight(points, o.Pose.Position)
-	terrain, steep := measuredRamp(points, o.Pose, m.Resolution)
+	terrain, steep := measuredRamp(points, o.Pose, resolution)
 	if z, ok := terrain.height(o.Pose.Position); ok {
 		if err == nil && math.Abs(z-floor) > .06 {
 			terrain = nil // The two estimates disagree about the supporting surface.
@@ -394,7 +402,7 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	if err != nil {
 		o.setGrid(Grid{})
 		o.FloorFault = err.Error()
-		return nil
+		return
 	}
 	// Include supported lower walls even when upper returns pass readiness.
 	// Passing a minimum count is not a reason to discard the rest of the room;
@@ -412,17 +420,18 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 	o.Surfaces = ExtractSurfaces(points, floor)
 	// The body top is about 10 cm above its odometry base. Follow a raised
 	// stance instead of assuming every pose has the nominal standing height.
-	top := math.Max(StandingHeight, o.Pose.Height-floor+.10)
-	g := terrainGrid(points, floor, top, m.Resolution, terrain)
+	top := math.Max(math.Max(StandingHeight, o.Body.Height), o.Pose.Height-floor+.10)
+	g := terrainGrid(points, floor, top, resolution, terrain)
 	for c, z := range steep {
 		// Ignore overhead returns. A measured steep descent is a hazard
 		// even under the supervised unobserved-floor policy.
-		if z-floor-m.Resolution/2 <= top {
+		if z-floor-resolution/2 <= top {
 			g.Obstacles[c] = true
 			delete(g.voxels, c)
 			delete(g.Floor, c)
 		}
 	}
+	g.body = o.Body
 	o.LocalNavigationSamples = nil
 	for _, v := range points {
 		if (Point{v.X, v.Y}).Distance(o.Pose.Position) <= 1 {
@@ -434,11 +443,10 @@ func (o *Observations) cloud(raw []byte, isBinary bool, received, now time.Time)
 		o.roomFloor.observe(g)
 		o.setGrid(Grid{})
 		o.FloorFault = "The current scan does not show enough level floor."
-		return nil
+		return
 	}
 	o.setGrid(g)
 	o.FloorHeight = floor
-	return nil
 }
 
 // Require substantial vertical support above body height. Short chair sides

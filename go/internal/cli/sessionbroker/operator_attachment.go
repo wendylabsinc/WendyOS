@@ -80,7 +80,17 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 	}
 	joining, joined := context.WithTimeout(ctx, operatormesh.JoinSetupTimeout)
 	defer joined()
-	err = session.WaitForPeer(joining)
+	enabled := a.spec.Operator.Enabled
+	err = session.WaitForStartup(joining, func() bool {
+		if !enabled {
+			latest, err := readOperatorRecipe(operatorRecipePath(a.directory, a.spec.Operator.Principal))
+			enabled = err == nil && sameOperatorRecipe(latest, *a.spec.Operator) && latest.Enabled
+		}
+		return enabled
+	})
+	if enabled && errors.Is(err, context.DeadlineExceeded) {
+		err = ErrCarrierStartupTimeout
+	}
 	if err != nil {
 		session.Close()
 		return nil, err

@@ -1937,6 +1937,11 @@ func (s *VideoService) serviceContext() context.Context {
 }
 
 func (s *VideoService) identityOf(base string) (camera.Identity, error) {
+	if nr, ok := videoNodeNumber(base); ok {
+		if id, paired := s.sensorCameraIdentitiesByNode()[uint32(nr)]; paired {
+			return id, nil
+		}
+	}
 	if s.cameraIdentity != nil {
 		return s.cameraIdentity(base)
 	}
@@ -1944,10 +1949,36 @@ func (s *VideoService) identityOf(base string) (camera.Identity, error) {
 }
 
 func (s *VideoService) presentIdentities() map[string]camera.Identity {
+	var present map[string]camera.Identity
 	if s.presentCameras != nil {
-		return s.presentCameras()
+		present = s.presentCameras()
+	} else {
+		present = camera.PresentIdentities()
 	}
-	return camera.PresentIdentities()
+	for nr, id := range s.sensorCameraIdentitiesByNode() {
+		if present == nil {
+			present = make(map[string]camera.Identity)
+		}
+		present[filepath.Base(shareNodePath(int(nr)))] = id
+	}
+	return present
+}
+
+// sensorCameraIdentitiesByNode are the identities of the cameras paired over
+// SensorLink that are mounted now, by node number. Such a camera's node hangs
+// off no device, and its number goes by the order its source connected in, so
+// what names it is its source and channel. Its name is that too: a camera of
+// another source is never taken for it moved to another port (camera.Resolve).
+func (s *VideoService) sensorCameraIdentitiesByNode() map[uint32]camera.Identity {
+	if s.sensorCameraIdentities == nil {
+		return nil
+	}
+	mounted := s.sensorCameraIdentities()
+	out := make(map[uint32]camera.Identity, len(mounted))
+	for nr, identity := range mounted {
+		out[nr] = camera.Identity{Device: identity, Index: "0", Name: identity}
+	}
+	return out
 }
 
 // The state file: {"version":1,"containers":{"<id>":{"app":…,"shares":[…]}}},

@@ -554,7 +554,10 @@ type cameraCapture struct {
 	mappingSamples    uint64
 	mappingSummaries  []data.ClockMapping
 	maxCanonicalError int64
-	observedDomains   map[string]bool
+	// placedOneWay records a frame timed by a placement no clock echo
+	// measured: its uncertainty leaves out the link's transit time.
+	placedOneWay    bool
+	observedDomains map[string]bool
 	// mode is "continuous" or captureModeSnapshot; interval is the snapshot
 	// period in nanoseconds; rateCap is the campaign's continuous-mode capture
 	// rate cap in hertz (0 when uncapped). alignmentKnown records that the
@@ -1057,13 +1060,20 @@ func (c *cameraCapture) computeCanonicalTime(frame *videoFrame) (canonical, unce
 		mapError := (c.lastMapping.OffsetUpperNanos - c.lastMapping.OffsetLowerNanos + 1) / 2
 		// A wildly implausible driver timestamp is preserved but not promoted to
 		// canonical time. Receipt order remains valid.
-		if absCapture(mapped-receipt) <= int64(5*time.Second) {
+		plausible := absCapture(mapped-receipt) <= int64(5*time.Second)
+		if frame.nativeClock == producedFrameClock {
+			// A link holds a frame for as long as it takes, so a maker's time
+			// has no bound before the receipt; it cannot lie after it.
+			plausible = mapped-receipt <= mapError
+		}
+		if plausible {
 			canonical = mapped
-			uncertainty = mapError
+			uncertainty = mapError + frame.placedWithinNanos
 			mappingID = fmt.Sprintf("monotonic-boottime-%d", c.mappingNumber)
 			if mapError > c.mappingMaxError {
 				c.mappingMaxError = mapError
 			}
+			c.placedOneWay = c.placedOneWay || frame.placedOneWay
 		}
 	}
 	if uncertainty > c.maxCanonicalError {
@@ -1424,6 +1434,9 @@ func (c *cameraCapture) finishResultDetail(end int64) {
 	}
 	if c.webmBreaks > 0 {
 		c.notes = append(c.notes, fmt.Sprintf("reads of the WebM stream were lost before reaching this capture %d time(s); a WebM file cannot continue across missing bytes, so each time the recording resumed in a new segment at the next key frame, and the reads discarded on the way are counted as drops", c.webmBreaks))
+	}
+	if c.placedOneWay {
+		c.notes = append(c.notes, "capture times placed without a clock echo come from the board's clock by its fastest arrivals and are late by the unmeasured transit time of the link")
 	}
 	c.notes = append(c.notes, c.storeNotes()...)
 	if len(c.notes) > 0 {

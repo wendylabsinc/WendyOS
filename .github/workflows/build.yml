@@ -25,7 +25,7 @@ on:
       - 'web-client/**'
       - '.github/ci-tests/**'
       - '.github/regression-coverage/**'
-      - '.github/dependabot.yml'
+      - 'renovate.json5'
       - '.gitattributes'
       - 'Examples/G1CokeDemo/**'
       - 'Examples/ThermalNotify/**'
@@ -115,6 +115,7 @@ jobs:
     outputs:
       version: ${{ steps.set-version.outputs.version }}
       is_release: ${{ steps.set-version.outputs.is_release }}
+      channel: ${{ steps.set-version.outputs.channel }}
       is_prerelease: ${{ steps.set-version.outputs.is_prerelease }}
       tag_name: ${{ steps.set-version.outputs.tag_name }}
     steps:
@@ -136,9 +137,11 @@ jobs:
 
           # Stable release when manually triggered with publish=true
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.publish }}" == "true" ]]; then
+            CHANNEL=stable
             IS_RELEASE="true"
             IS_PRERELEASE="false"
           else
+            CHANNEL=nightly
             IS_RELEASE="false"
             IS_PRERELEASE="true"
           fi
@@ -146,6 +149,7 @@ jobs:
           TAG_NAME="$VERSION"
 
           echo "version=$VERSION, release=$IS_RELEASE, prerelease=$IS_PRERELEASE"
+          echo "channel=$CHANNEL" >> $GITHUB_OUTPUT
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "is_release=$IS_RELEASE" >> $GITHUB_OUTPUT
           echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
@@ -199,11 +203,12 @@ jobs:
         working-directory: go
         env:
           CGO_ENABLED: "0"
+          RELEASE_CHANNEL: ${{ needs.determine-version.outputs.channel }}
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
         run: |
           VERSION="${{ needs.determine-version.outputs.version }}"
-          LDFLAGS="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=${VERSION}"
+          LDFLAGS="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=${VERSION} -X github.com/wendylabsinc/wendy/go/internal/shared/version.ReleaseChannel=$RELEASE_CHANNEL"
           mkdir -p ../${{ matrix.artifact-name }}
           go build -ldflags "${LDFLAGS}" -o ../${{ matrix.artifact-name }}/${{ matrix.product }} ./cmd/${{ matrix.cmd }}
 
@@ -288,6 +293,8 @@ jobs:
         run: sudo apt-get update --error-on=any && sudo apt-get install -y musl-tools pkg-config build-essential curl bzip2
 
       - name: Build static release CLI
+        env:
+          RELEASE_CHANNEL: ${{ needs.determine-version.outputs.channel }}
         run: |
           set -euo pipefail
           ARTIFACT="${{ matrix.artifact-name }}"
@@ -383,6 +390,7 @@ jobs:
       # Homebrew archive may require symbols only available on its newer OS.
       - name: Build
         env:
+          RELEASE_CHANNEL: ${{ needs.determine-version.outputs.channel }}
           VERSION: ${{ needs.determine-version.outputs.version }}
           GOARCH: ${{ matrix.goarch }}
         run: |
@@ -1229,12 +1237,13 @@ jobs:
   publish-install-scripts:
     name: Publish install scripts to GCS
     runs-on: ubuntu-latest
-    needs: [determine-version, build, pre-release-checks]
+    # Advertise an update only after its downloadable release exists.
+    needs: [determine-version, release, pre-release-checks]
     if: |
       always() &&
       needs.pre-release-checks.result == 'success' &&
       needs.determine-version.result == 'success' &&
-      needs.build.result == 'success' &&
+      needs.release.result == 'success' &&
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && inputs.publish == true))
     permissions:

@@ -21,7 +21,6 @@
 @property (nonatomic, strong) NSLock *discoveredLock;
 @property (nonatomic) dispatch_semaphore_t readySem;
 @property (nonatomic) BOOL isReady;
-@property (nonatomic) BOOL scanning;
 
 @end
 
@@ -34,7 +33,6 @@
         _discoveredLock = [[NSLock alloc] init];
         _readySem = dispatch_semaphore_create(0);
         _isReady = NO;
-        _scanning = NO;
         _bleQueue = dispatch_queue_create("sh.wendy.ble.scan.session", DISPATCH_QUEUE_SERIAL);
         _centralManager = [[CBCentralManager alloc] initWithDelegate:self
                                                                queue:_bleQueue
@@ -149,31 +147,39 @@
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeoutSeconds * NSEC_PER_SEC));
 }
 
-- (void)startScanning {
+- (BOOL)startScanning {
     // AllowDuplicates YES so RSSI and late-arriving advertisement fields keep
     // refreshing for the whole session; the one-shot scanner in
     // shared/discovery passes NO because it only needs each device once.
     // Services nil so nothing is filtered out here — see scan_darwin.h.
-    dispatch_async(self.bleQueue, ^{
-        [self.centralManager scanForPeripheralsWithServices:nil options:@{
-            CBCentralManagerScanOptionAllowDuplicatesKey: @YES
-        }];
+    __block BOOL started = NO;
+    dispatch_sync(self.bleQueue, ^{
+        if (self.centralManager.state == CBManagerStatePoweredOn) {
+            [self.centralManager scanForPeripheralsWithServices:nil options:@{
+                CBCentralManagerScanOptionAllowDuplicatesKey: @YES
+            }];
+            started = self.centralManager.isScanning;
+        }
     });
-    self.scanning = YES;
+    return started;
 }
 
 - (void)stopScanning {
-    if (!self.scanning) {
-        return;
-    }
-    self.scanning = NO;
-    // Synchronous so the delegate is quiet before the session is released.
     dispatch_sync(self.bleQueue, ^{
-        [self.centralManager stopScan];
+        if (self.centralManager.isScanning) {
+            [self.centralManager stopScan];
+        }
     });
 }
 
 - (WendyBLEScanSnapshot)buildSnapshot {
+    __block BOOL active;
+    dispatch_sync(self.bleQueue, ^{
+        active = self.centralManager.state == CBManagerStatePoweredOn && self.centralManager.isScanning;
+    });
+    if (!active) {
+        return (WendyBLEScanSnapshot){NULL, 0, strdup("Bluetooth discovery is no longer running")};
+    }
     [self.discoveredLock lock];
     NSArray<NSString *> *addresses = [self.discovered allKeys];
     int count = (int)addresses.count;
@@ -249,10 +255,9 @@ WendyBLEScanHandle wendy_blescan_start(int ready_timeout_seconds) {
     @autoreleasepool {
         WendyBLEScanSession *session = [[WendyBLEScanSession alloc] init];
         [session waitForReady:ready_timeout_seconds];
-        if (!session.isReady) {
+        if (!session.isReady || ![session startScanning]) {
             return NULL;
         }
-        [session startScanning];
         // Hand ARC's reference to the caller; wendy_blescan_stop takes it back.
         return (WendyBLEScanHandle)CFBridgingRetain(session);
     }

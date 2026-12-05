@@ -171,7 +171,7 @@ func (p *MicroWendyProvider) mdnsExternalDevice(svc discovery.MDNSService) model
 	}
 	return models.ExternalDevice{
 		ID:          fmt.Sprintf("wendy-lite:%s", svc.Hostname),
-		DisplayName: displayName,
+		DisplayName: discovery.SanitiseDisplayName(displayName),
 		ProviderKey: p.Key(),
 		ConnectionInfo: map[string]string{
 			"type":     "LAN",

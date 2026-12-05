@@ -19,7 +19,28 @@ import (
 
 const (
 	wendyL2CAPPSM = 128
+
+	// An operator's mTLS certificate flight over an LE CoC gets the allowance
+	// the mesh gives the same flight (bleprovider.meshTLSHandshakeTimeout).
+	managementHandshakeTimeout = 30 * time.Second
+	// A pending handshake on which no bytes have moved for this long is closed.
+	// Once the kernel has accepted the device's certificate flight, sending it
+	// over a slow link shows no movement here, so this leaves several times
+	// the few seconds that flight takes at the rate measured for the mesh.
+	managementHandshakeIdle = 15 * time.Second
+	// Channels of all peers that are still authenticating, sized like the setup
+	// listener's slots. An authenticated session holds none.
+	managementHandshakeSlots = 4
 )
+
+// managementPeerKey identifies the link an accepted channel arrived on. It is
+// empty when the address is unavailable, which matches no other channel.
+func managementPeerKey(sa unix.Sockaddr) string {
+	if peer, ok := sa.(*unix.SockaddrL2); ok && peer.Addr != ([6]byte{}) {
+		return fmt.Sprintf("%x/%d", peer.Addr, peer.AddrType)
+	}
+	return ""
+}
 
 type l2capStreamConn struct {
 	ioMu      sync.RWMutex
@@ -244,6 +265,7 @@ func startL2CAPServer(ctx context.Context, logger *zap.Logger, d *Dispatcher, tl
 
 	logger.Info("BLE L2CAP server listening", zap.Uint16("psm", wendyL2CAPPSM))
 
+	handshakes := &managementHandshakes{limit: managementHandshakeSlots, idle: managementHandshakeIdle, timeout: managementHandshakeTimeout}
 	go func() {
 		defer unix.Close(fd)
 		for {
@@ -265,7 +287,7 @@ func startL2CAPServer(ctx context.Context, logger *zap.Logger, d *Dispatcher, tl
 				continue
 			}
 
-			connFd, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
+			connFd, peer, err := unix.Accept4(fd, unix.SOCK_CLOEXEC)
 			if err != nil {
 				select {
 				case <-ctx.Done():
@@ -275,14 +297,14 @@ func startL2CAPServer(ctx context.Context, logger *zap.Logger, d *Dispatcher, tl
 					continue
 				}
 			}
-			go serveL2CAPConn(ctx, connFd, logger, d, tlsConfig)
+			go serveL2CAPConn(ctx, connFd, managementPeerKey(peer), logger, d, tlsConfig, handshakes)
 		}
 	}()
 
 	return nil
 }
 
-func serveL2CAPConn(ctx context.Context, fd int, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config) {
+func serveL2CAPConn(ctx context.Context, fd int, peer string, logger *zap.Logger, d *Dispatcher, tlsConfig *tls.Config, handshakes *managementHandshakes) {
 	// Wrap the raw fd as a stream-like net.Conn for TLS.
 	// net.FileConn cannot be used here: it calls getsockname internally, which
 	// returns EAFNOSUPPORT for AF_BLUETOOTH sockets. l2capStreamConn bypasses
@@ -294,5 +316,5 @@ func serveL2CAPConn(ctx context.Context, fd int, logger *zap.Logger, d *Dispatch
 		rawConn.sndMTU = mtu
 	}
 
-	serveManagementStream(ctx, rawConn, logger, d, tlsConfig)
+	serveManagementStream(ctx, rawConn, peer, logger, d, tlsConfig, handshakes)
 }

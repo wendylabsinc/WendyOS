@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,8 +27,53 @@ type managedCarrier struct {
 	cost uint16
 }
 
+func (s *Session) setSourceReady(name string, available func() bool) {
+	s.carrierMu.Lock()
+	defer s.carrierMu.Unlock()
+	if available != nil {
+		if s.readySources == nil {
+			s.readySources = make(map[string]func() bool)
+		}
+		s.readySources[name] = available
+	} else {
+		delete(s.readySources, name)
+	}
+}
+
+// ReadyCarriers returns nil until every source finishes its initial attempt.
+// A completed scan with no usable carriers returns an empty list.
+func (s *Session) ReadyCarriers() []string {
+	s.runMu.Lock()
+	scanned := s.initialScanDone
+	s.runMu.Unlock()
+	select {
+	case <-scanned:
+	default:
+		return nil
+	}
+	names := []string{}
+	s.carrierMu.Lock()
+	sources := maps.Clone(s.readySources)
+	s.carrierMu.Unlock()
+	for name, available := range sources {
+		if available() {
+			names = append(names, name)
+		}
+	}
+	for _, link := range s.Snapshot().Links {
+		if link.ForwardingReady && !link.Retiring && link.Transport != "" {
+			names = append(names, link.Transport)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 func (s *Session) carrierConfig() carriers.Config {
-	return carriers.Config{Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
+	return carriers.Config{InitialScanComplete: func(pendingCandidates bool) {
+		s.pendingCandidates = pendingCandidates
+		close(s.initialScanDone)
+	}, SourceReady: s.setSourceReady, Credentials: s.Node.Credentials, Snapshot: s.Snapshot, Connect: s.connectCandidate, Sources: s.options.CarrierSources, Limits: carriers.Limits{AuthenticatedTTL: 15 * time.Minute}}
 }
 
 func (s *Session) runCarriers(ctx context.Context) error {

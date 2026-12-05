@@ -383,6 +383,44 @@ func (c *WendyLiteClient) Ping() error {
 	return nil
 }
 
+// ErrBadState is the result of a command the device refused in its present
+// state, which is also how firmware answers a command it does not allow the
+// connected peer.
+var ErrBadState = errors.New("bad state")
+
+// ClockPing is one answered ping command, for relating the device's clock to
+// this end's.
+type ClockPing struct {
+	// Sent is read just before the command was sent and Received once its
+	// answer was had, on this end's clock.
+	Sent, Received time.Time
+	// Reply holds rx_us and tx_us, the device's clock when the command arrived
+	// and when its answer left: the clock its SensorData.ts_us is on. It is
+	// nil from firmware that answers a ping without them.
+	Reply *sensorlinkpb.Ping
+}
+
+// ClockPing sends the ping command and waits for its answer, until ctx is done
+// or timeout has passed (<= 0 for no timeout). A device that refuses the
+// command answers with a result, which is the error: ErrBadState from firmware
+// that does not let a device peer ping.
+func (c *WendyLiteClient) ClockPing(ctx context.Context, timeout time.Duration) (ClockPing, error) {
+	ping := ClockPing{Sent: time.Now()}
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
+		RequestId: c.requestIdGen.Add(1),
+		Params:    &wendypb.WendyComCommand_Ping{Ping: &wendypb.WendyComPingParams{}},
+	}, timeout)
+	ping.Received = time.Now()
+	if err != nil {
+		return ClockPing{}, err
+	}
+	if err := resultToError(resp.Result); err != nil {
+		return ClockPing{}, fmt.Errorf("device returned error: %w", err)
+	}
+	ping.Reply = resp.GetPing()
+	return ping, nil
+}
+
 // ResetTargetDevice reboots the device. appAutoStart=false keeps the app
 // stopped after the reboot; delay postpones the auto-start (an AppStart
 // command cuts the delay short). Both settings apply to the next boot only.
@@ -960,7 +998,7 @@ func resultToError(result wendypb.WendyComResult) error {
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BAD_PROTOCOL_VERSION:
 		return errors.New("bad protocol version")
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BAD_STATE:
-		return errors.New("bad state")
+		return ErrBadState
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BUSY:
 		return errors.New("device busy")
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BAD_APP_TYPE:
