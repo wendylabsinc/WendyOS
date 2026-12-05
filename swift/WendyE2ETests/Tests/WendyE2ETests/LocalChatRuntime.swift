@@ -8,6 +8,7 @@
             import CDispatch
         #endif
         import Glibc
+        import CoreFoundation
     #elseif os(macOS)
         import Darwin
     #endif

@@ -7,6 +7,7 @@
             import CDispatch
         #endif
         import Glibc
+        import CoreFoundation
     #elseif os(macOS)
         import Darwin
     #endif
@@ -144,8 +145,13 @@
                 failures.append("role retirement observation: \(errno)")
             }
             if failures.isEmpty && roleExists {
+                #if os(Linux)
+                    let isDirectory = roleInfo.st_mode & Glibc.S_IFMT == Glibc.S_IFDIR
+                #else
+                    let isDirectory = roleInfo.st_mode & Darwin.S_IFMT == Darwin.S_IFDIR
+                #endif
                 try LocalChatWire.require(
-                    roleInfo.st_mode & S_IFMT == S_IFDIR,
+                    isDirectory,
                     "Refusing non-directory role retirement"
                 )
                 try LocalChatWire.require(
