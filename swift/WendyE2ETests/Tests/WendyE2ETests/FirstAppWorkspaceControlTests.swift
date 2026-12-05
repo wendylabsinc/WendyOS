@@ -138,6 +138,22 @@
         }
 
         #if os(Linux)
+            @Test func snapshotDistinguishesInvalidBytesFromReplacementCharacters() async throws {
+                try await isolated { _, cli in
+                    try await cli.sh(
+                        #"printf 'abc' > "$(printf '\377')"; ln -s "$(printf '\377')" target"#
+                    )
+                    let invalid = try await FirstAppFixture.snapshot(cli)
+                    #expect(invalid.contains(#""\udcff":"#))
+                    #expect(invalid.contains(#"["link","\udcff"]"#))
+                    try await cli.sh(#"mv "$(printf '\377')" '�'; rm target && ln -s '�' target"#)
+                    let valid = try await FirstAppFixture.snapshot(cli)
+                    #expect(valid.contains(#""\ufffd":"#))
+                    #expect(valid.contains(#"["link","\ufffd"]"#))
+                    #expect(invalid != valid)
+                }
+            }
+
             @Test func snapshotDistinguishesLiteralFilenames() async throws {
                 try await isolated { _, cli in
                     let composed = "caf\u{e9}"

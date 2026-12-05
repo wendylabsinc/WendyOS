@@ -1,3 +1,4 @@
+import WendyE2EWorkspace
 import Foundation
 import WendyE2ETesting
 
@@ -15,10 +16,7 @@ import WendyE2ETesting
 /// fixture symlink or block on a FIFO. Metadata-only predicates match test -f.
 /// Content never appears in error diagnostics.
 enum AppsFixtureFiles {
-    enum Failure: Error, Equatable {
-        case unsupportedSession, unsafePath, notRegular, tooLarge, io, invalidJSON, invalidSource,
-            alreadyExists
-    }
+    typealias Failure = WorkspaceFileError
 
     #if os(macOS) || os(Linux)
         static func isRegular(_ mode: mode_t) -> Bool {
@@ -74,6 +72,8 @@ enum AppsFixtureFiles {
 
         struct Directory {
             fileprivate let fd: Int32
+
+            func snapshot() throws -> String { try WorkspaceSnapshot.read(directory: fd) }
 
             /// Preserve an existing regular marker's bytes; never block on a FIFO.
             func ensureRegularFile(_ path: String) throws {
@@ -235,27 +235,7 @@ enum AppsFixtureFiles {
                         throw Failure.unsafePath
                     }
                     defer { _ = close(file) }
-                    var before = stat()
-                    guard fstat(file, &before) == 0 else { throw Failure.io }
-                    guard AppsFixtureFiles.isRegular(before.st_mode) else {
-                        throw Failure.notRegular
-                    }
-                    guard limit >= 0, before.st_size >= 0, before.st_size <= limit else {
-                        throw Failure.tooLarge
-                    }
-                    let handle = FileHandle(fileDescriptor: file, closeOnDealloc: false)
-                    var count: Int64 = 0
-                    while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
-                        try Task.checkCancellation()
-                        guard Int64(chunk.count) <= limit - count else { throw Failure.tooLarge }
-                        count += Int64(chunk.count)
-                        try consume(chunk)
-                    }
-                    var after = stat()
-                    guard fstat(file, &after) == 0, before.st_size == count,
-                        after.st_size == before.st_size
-                    else { throw Failure.io }
-                    return count
+                    return try WorkspaceFile.read(file, limit: limit, consume: consume)
                 }
             }
 
