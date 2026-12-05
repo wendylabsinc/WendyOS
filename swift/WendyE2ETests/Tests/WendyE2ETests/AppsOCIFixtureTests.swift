@@ -208,22 +208,31 @@ struct AppsOCIFixtureTests {
             #expect(throws: AppsFixtureFiles.Failure.self) {
                 try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
             }
-            try await cli.sh(
-                "printf control > control && ln -s \"$PWD/control\" \(AppsDeploymentFixture.quote(path))"
-            )
+            try AppsFixtureFiles.withRoot(cli) { try $0.write(Data("control".utf8), to: "control") }
+            let controlPath = try #require(cli.workingDirectory) + "/control"
+            try AppsFixtureFiles.withCacheRoot(cli) {
+                try $0.requireSymbolicLink(
+                    layout.root + "/blobs/sha256/" + digest.dropFirst(7),
+                    to: controlPath
+                )
+            }
             #expect(throws: AppsFixtureFiles.Failure.self) {
                 try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
             }
-            try await cli.sh(
-                "rm \(AppsDeploymentFixture.quote(path)) && mkfifo \(AppsDeploymentFixture.quote(path))"
-            )
+            _ = try await AppsSmallLayoutFixture.tool(cli, "/bin/rm", [path], seconds: 180)
+            _ = try await AppsSmallLayoutFixture.tool(cli, "/usr/bin/mkfifo", [path], seconds: 180)
             let start = ContinuousClock.now
             #expect(throws: AppsFixtureFiles.Failure.notRegular) {
                 try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
             }
             #expect(start.duration(to: .now) < .seconds(2))
-            try await cli.sh(
-                "test \"$(cat control)\" = control && rm control \(AppsDeploymentFixture.quote(path))"
+            let control = try AppsFixtureFiles.withRoot(cli) { try $0.read("control") }
+            try #require(control == Data("control".utf8))
+            _ = try await AppsSmallLayoutFixture.tool(
+                cli,
+                "/bin/rm",
+                ["control", path],
+                seconds: 180
             )
             try await Self.clean(cli, layout: layout)
         }
@@ -258,6 +267,67 @@ struct AppsOCIFixtureTests {
         }
     }
 
+    /** Native cleanup is repeatable and unlinks an owned alias without removing the sibling image or a control file. */
+    @Test
+    func `cleans only its OCI entry and tolerates a retry after removal`() async throws {
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let owned = try await Self.makeLayout(cli)
+            var sibling: Layout?
+            var primary: (any Error)?
+            do {
+                let other = try await Self.makeLayout(cli)
+                sibling = other
+                try AppsFixtureFiles.withRoot(cli) {
+                    try $0.write(Data("retained control".utf8), to: "control")
+                }
+                let ownedPath = cli.wendyCacheDirectory + "/" + owned.root
+                let missingBefore = try Self.cachePathIsMissing(ownedPath)
+                #expect(!missingBefore)
+                try await Self.clean(cli, layout: owned)
+                let absent = try Self.cachePathIsMissing(ownedPath)
+                #expect(absent)
+                try AppsFixtureFiles.withCacheRoot(cli) {
+                    try $0.requireSymbolicLink(
+                        owned.root,
+                        to: cli.wendyCacheDirectory + "/" + other.root
+                    )
+                }
+                let aliasMissing = try Self.cachePathIsMissing(ownedPath)
+                #expect(!aliasMissing)
+                try await Self.clean(cli, layout: owned)
+                try await Self.clean(cli, layout: owned)
+                try AppsFixtureFiles.withCacheRoot(cli) {
+                    try $0.requireSymbolicLink(
+                        owned.root,
+                        to: cli.wendyCacheDirectory + "/uncreated-" + UUID().uuidString
+                    )
+                }
+                let danglingMissing = try Self.cachePathIsMissing(ownedPath)
+                #expect(!danglingMissing)
+                try await Self.clean(cli, layout: owned)
+                let retained = try AppsOCIFixture.cachedARM64Image(cli, app: other.app)
+                #expect(retained.digest == other.digest)
+                let control = try AppsFixtureFiles.withRoot(cli) { try $0.read("control") }
+                #expect(control == Data("retained control".utf8))
+                try AppsFixtureFiles.withRoot(cli) { files in
+                    for name in [
+                        "main.go", "server", "version.txt", "layer.tar", "descriptor.json",
+                    ] {
+                        let exists = try files.regularFileExists(name)
+                        #expect(!exists)
+                    }
+                }
+            } catch { primary = error }
+            for layout in [owned, sibling].compactMap({ $0 }) {
+                do { try await Self.clean(cli, layout: layout) } catch {
+                    Issue.record("Real OCI control cleanup failed")
+                    primary = primary ?? error
+                }
+            }
+            if let primary { throw primary }
+        }
+    }
+
     /** Optional real exported images supplement the constructed real-byte fixture; no daemon is consulted. */
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_APPS_OCI_LAYOUT"] != nil))
     func `reads an actual supplied exported layout without Docker inspection`() async throws {
@@ -266,9 +336,15 @@ struct AppsOCIFixtureTests {
                 ProcessInfo.processInfo.environment["WENDY_E2E_APPS_OCI_LAYOUT"]
             )
             let app = "sh.wendy.e2e.supplied"
-            let destination = cli.wendyCacheDirectory + "/ocilayout/" + app + "-linux_arm64"
-            try await cli.sh(
-                "mkdir -p \(AppsDeploymentFixture.quote(destination)) && cp -R \(AppsDeploymentFixture.quote(source))/. \(AppsDeploymentFixture.quote(destination))/"
+            try (await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)).requireSuccess()
+            let root = "ocilayout/" + app + "-linux_arm64"
+            let destination = cli.wendyCacheDirectory + "/" + root
+            try Self.makeCacheDirectory(cli, root: root)
+            _ = try await AppsSmallLayoutFixture.tool(
+                cli,
+                "/bin/cp",
+                ["-R", source + "/.", destination + "/"],
+                seconds: 180
             )
             let image = try AppsOCIFixture.cachedARM64Image(cli, app: app)
             #expect(!image.layers.isEmpty)
@@ -284,9 +360,7 @@ struct AppsOCIFixtureTests {
                 )
                 #expect(observed == layer.digest)
             }
-            try await cli.sh(
-                "rm -rf \(AppsDeploymentFixture.quote(destination)) && test ! -e \(AppsDeploymentFixture.quote(destination))"
-            )
+            try await Self.removeCacheEntry(cli, root: root)
         }
     }
 
@@ -306,16 +380,7 @@ struct AppsOCIFixtureTests {
             cli,
             path: sample.deletingLastPathComponent().path
         ) { try $0.read(sample.lastPathComponent) }
-        let home = try #require(cli.env["HOME"])
-        try #require(cli.wendyCacheDirectory.hasPrefix(home + "/"))
-        let cache = String(cli.wendyCacheDirectory.dropFirst(home.count + 1))
-        try AppsFixtureFiles.withDirectory(cli, path: home) { files in
-            var prefix = ""
-            for component in (cache + "/" + root + "/blobs/sha256").split(separator: "/") {
-                prefix = prefix.isEmpty ? String(component) : prefix + "/" + component
-                try files.makeDirectory(prefix)
-            }
-        }
+        try makeCacheDirectory(cli, root: root)
         try AppsFixtureFiles.withRoot(cli) { files in
             try files.write(bytes, to: "main.go")
             try files.write(Data("1.0.0\n".utf8), to: "version.txt")
@@ -487,10 +552,50 @@ struct AppsOCIFixtureTests {
         }
     }
 
+    private static func makeCacheDirectory(_ cli: WendyE2ESession, root: String) throws {
+        let home = try #require(cli.env["HOME"])
+        try #require(cli.wendyCacheDirectory.hasPrefix(home + "/"))
+        let cache = String(cli.wendyCacheDirectory.dropFirst(home.count + 1))
+        try AppsFixtureFiles.withDirectory(cli, path: home) { files in
+            var prefix = ""
+            for component in (cache + "/" + root + "/blobs/sha256").split(separator: "/") {
+                prefix = prefix.isEmpty ? String(component) : prefix + "/" + component
+                try files.makeDirectory(prefix)
+            }
+        }
+    }
+
+    /// Metadata only. Permission and other I/O failures must not establish
+    /// absence; accept only the standard missing-file errors.
+    private static func cachePathIsMissing(_ path: String) throws -> Bool {
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: path)
+            return false
+        } catch let error as CocoaError
+            where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+        {
+            return true
+        }
+    }
+
+    private static func removeCacheEntry(_ cli: WendyE2ESession, root: String) async throws {
+        guard root.hasPrefix("ocilayout/sh.wendy.e2e."), root.hasSuffix("-linux_arm64"),
+            root.split(separator: "/", omittingEmptySubsequences: false).count == 2,
+            !root.utf8.contains(0)
+        else { throw ControlFailure.invalidFixture }
+        let path = cli.wendyCacheDirectory + "/" + root
+        _ = try await AppsSmallLayoutFixture.tool(cli, "/bin/rm", ["-rf", path], seconds: 180)
+        let absent = try cachePathIsMissing(path)
+        try #require(absent, "Owned OCI cache entry must be absent after cleanup")
+    }
+
     private static func clean(_ cli: WendyE2ESession, layout: Layout) async throws {
-        let path = cli.wendyCacheDirectory + "/" + layout.root
-        try await cli.sh(
-            "rm -rf \(AppsDeploymentFixture.quote(path)) && test ! -e \(AppsDeploymentFixture.quote(path)) && rm -f main.go server version.txt layer.tar descriptor.json"
+        try await removeCacheEntry(cli, root: layout.root)
+        _ = try await AppsSmallLayoutFixture.tool(
+            cli,
+            "/bin/rm",
+            ["-f", "main.go", "server", "version.txt", "layer.tar", "descriptor.json"],
+            seconds: 180
         )
     }
 }
