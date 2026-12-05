@@ -118,7 +118,6 @@ struct `'Auth Modes isolated acceptance'` {
             "./internal/cli/commands",
             [
                 "TestAuthModesA10Inputs", "TestDeviceKeysListEscapesLabels",
-                "TestLocalKeyShowOutputIsAddableAsIs",
                 "TestReadPublicKeyArgRefusesPrivateKeysAndJunk",
             ]
         )
@@ -251,7 +250,7 @@ struct `'Auth Modes isolated acceptance'` {
                 "TestInstallCloseSeedsThisComputerAsOwner",
                 "TestInstallCloseRefusedWhereNoConfigPartitionIsWritten",
                 "TestInstallCloseNeverLeavesTheDeviceOpenSilently",
-                "TestInstallCloseSurfacesAPinMismatchAtOnce", "TestInstallCloseRefusesPreEnroll",
+                "TestInstallCloseSurfacesAPinMismatchAtOnce",
             ]
         )
     }
@@ -268,30 +267,112 @@ struct `'Auth Modes isolated acceptance'` {
             let before = try Data(contentsOf: URL(fileURLWithPath: identity.path))
             let image = root.appendingPathComponent("absent.img")
             let drive = root.appendingPathComponent("absent-drive")
-            for (arguments, diagnostic) in [
-                (["install", "--close"], "--device-name"),
-                (
-                    ["install", "--close", "--pre-enroll", "--device-name", "auth-modes-inert"],
-                    "--pre-enroll"
-                ),
-                (["install", "--close", image.path, drive.path], "cannot be combined"),
-            ] {
-                let result = try await AuthModesDirectCLI.run(
-                    cli,
-                    ["--json=false"] + arguments,
-                    configDirectory: config
-                )
-                let refused =
-                    result.result.status.isFailure
-                    && (result.stdout + result.stderr).contains(diagnostic)
-                #expect(refused, "Incompatible flags must produce the existing early refusal")
-                #expect(!result.stdout.contains("Fetching available devices"))
-                try AuthModesDirectCLI.requireUnchanged(before, at: identity.path)
-                #expect(
-                    !FileManager.default.fileExists(atPath: image.path)
-                        && !FileManager.default.fileExists(atPath: drive.path)
-                )
+            struct FileState: Equatable {
+                let bytes: Data
+                let mode: Int
+                let owner: UInt64
             }
+            func regularFiles() throws -> [String: FileState] {
+                let walker = try #require(
+                    FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+                )
+                var files: [String: FileState] = [:]
+                for item in walker {
+                    let path = try #require(item as? URL)
+                    let attrs = try FileManager.default.attributesOfItem(atPath: path.path)
+                    let type = try #require(attrs[.type] as? FileAttributeType)
+                    if type == .typeDirectory { continue }
+                    try #require(type == .typeRegular)
+                    files[path.path] = FileState(
+                        bytes: try Data(contentsOf: path),
+                        mode: try #require((attrs[.posixPermissions] as? NSNumber)?.intValue),
+                        owner: try #require((attrs[.ownerAccountID] as? NSNumber)?.uint64Value)
+                    )
+                }
+                return files
+            }
+            let filesBefore = try regularFiles()
+            var observations: [[String: Any]] = []
+            for spelling in [["install"], ["os", "install"]] {
+                for (suffix, expectedMessage) in [
+                    (
+                        ["--close"],
+                        "--close requires --device-name: the install finds the device by that name after first boot to check that it came up Closed"
+                    ),
+                    (
+                        ["--close", "--pre-enroll", "--device-name", "auth-modes-inert"],
+                        "--close cannot be combined with --pre-enroll: a Closed device is enrolled by its owner afterwards with 'wendy device enroll'"
+                    ),
+                    (
+                        ["--close", image.path, drive.path],
+                        "--close cannot be combined with positional [image] [drive]; install, then run 'wendy device access close'"
+                    ),
+                ] {
+                    let arguments = spelling + suffix
+                    let result = try await AuthModesDirectCLI.run(
+                        cli,
+                        ["--json=false"] + arguments,
+                        configDirectory: config,
+                        timeoutSeconds: 20
+                    )
+                    let exit = try #require(result.result.status.exitCode)
+                    let actualDiagnostic = WendyE2EShellResult.readableErrorText(result.stderr)
+                    let refused = exit == 2 && result.stdoutBytes.isEmpty
+                    try #require(
+                        refused,
+                        "Incompatible flags must produce the existing early refusal"
+                    )
+                    let plainDiagnostic =
+                        actualDiagnostic.hasPrefix("✗ ")
+                        ? String(actualDiagnostic.dropFirst(2)) : actualDiagnostic
+                    let expectedOnly = plainDiagnostic == expectedMessage + "\n"
+                    try #require(
+                        expectedOnly,
+                        "Unexpected early-install diagnostic; payload stays private"
+                    )
+                    if suffix.contains("--pre-enroll") {
+                        try #require(
+                            actualDiagnostic.contains(
+                                "--close cannot be combined with --pre-enroll"
+                            ) && actualDiagnostic.contains("wendy device enroll")
+                        )
+                    }
+                    try #require(
+                        !(result.stdout + result.stderr).contains("Fetching available devices")
+                    )
+                    try AuthModesDirectCLI.requireUnchanged(before, at: identity.path)
+                    let unchangedFiles = try regularFiles() == filesBefore
+                    try #require(
+                        unchangedFiles,
+                        "Early refusal changed the private regular-file tree"
+                    )
+                    try #require(
+                        !FileManager.default.fileExists(atPath: image.path)
+                            && !FileManager.default.fileExists(atPath: drive.path)
+                    )
+                    observations.append([
+                        "arguments": arguments, "exit": exit,
+                        "diagnostic": actualDiagnostic, "regularFilesUnchanged": unchangedFiles,
+                        "imageAndDriveAbsent": true, "hardWatchdogSeconds": 20,
+                    ])
+                }
+            }
+            let artifacts = URL(
+                fileURLWithPath: try WendyE2ERecorder(
+                    filePath: #filePath,
+                    function: #function,
+                    line: #line
+                ).testDirectoryPath
+            )
+            try JSONSerialization.data(
+                withJSONObject: [
+                    "observations": observations,
+                    "identityFingerprint": identity.fingerprint, "privateKeyUnchanged": true,
+                    "regularFileCount": filesBefore.count,
+                ],
+                options: [.sortedKeys]
+            ).write(to: artifacts.appendingPathComponent("auth-modes-install-arguments.json"))
+
         }
     }
 

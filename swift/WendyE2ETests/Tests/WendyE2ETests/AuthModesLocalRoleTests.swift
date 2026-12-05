@@ -739,6 +739,7 @@ struct AuthModesLocalRoleTests {
                     _ = try await owner.success(["device", "access", "close", "--yes"])
                     try await agent.restartAfterMutation()
                     try await owner.access(shape: "closed", role: "owner")
+                    var exchanges: [[String: Any]] = []
                     for json in [false, true] {
                         let computer = try await AuthModesComputer.create(
                             cli: cli,
@@ -749,9 +750,16 @@ struct AuthModesLocalRoleTests {
                         let privateBefore = try Data(
                             contentsOf: URL(fileURLWithPath: computer.identity.path)
                         )
-                        if json {
-                            try computer.identity.stdoutBytes.write(to: computer.publicExport)
-                        }
+                        let shown = try await computer.run(
+                            ["auth", "local-key", "show"],
+                            json: json,
+                            device: false
+                        )
+                        try shown.result.requireSuccess()
+                        try #require(shown.stderr.isEmpty)
+                        let shownFingerprint = shown.stdout.contains(computer.identity.fingerprint)
+                        try #require(shownFingerprint)
+                        try shown.stdoutBytes.write(to: computer.publicExport)
                         let added = try await owner.success(
                             [
                                 "device", "keys", "add", computer.publicExport.path,
@@ -810,13 +818,35 @@ struct AuthModesLocalRoleTests {
                                 && listed[0].addedBy == owner.identity.fingerprint
                                 && !(listed[0].thisComputer ?? false)
                         )
+                        try #require(listed.count == 1)
+                        let wholeOutputRetained =
+                            try Data(contentsOf: computer.publicExport) == shown.stdoutBytes
+                        try #require(wholeOutputRetained)
+                        exchanges.append([
+                            "format": json ? "JSON" : "human",
+                            "exportBytes": shown.stdoutBytes.count,
+                            "wholeOutputRetained": wholeOutputRetained,
+                            "shownFingerprint": computer.identity.fingerprint,
+                            "fileInventoryFingerprint": entry.fingerprint,
+                            "fileRole": entry.role,
+                            "stdinInventoryFingerprint": listed[0].fingerprint,
+                            "stdinRole": listed[0].role, "addedBy": listed[0].addedBy ?? "",
+                        ])
                         try AuthModesDirectCLI.requireUnchanged(
                             privateBefore,
                             at: computer.identity.path
                         )
                     }
-                    #expect(try await owner.keys().count == 3)
+                    let finalInventoryCount = try await owner.keys().count
+                    try #require(finalInventoryCount == 3)
                     try await owner.access(shape: "closed", role: "owner")
+                    try JSONSerialization.data(
+                        withJSONObject: [
+                            "exchanges": exchanges, "finalInventoryCount": finalInventoryCount,
+                            "ownerFingerprint": owner.identity.fingerprint,
+                        ],
+                        options: [.sortedKeys]
+                    ).write(to: artifacts.appendingPathComponent("auth-modes-public-exchange.json"))
                 }
             }
         #endif

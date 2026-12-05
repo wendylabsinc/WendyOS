@@ -257,6 +257,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
           "name": "A03 A06 A07 A08 A18 local roles keyless and owner handoff stay Closed"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesLocalRoleTests.swift",
+          "name": "A01 accepts whole public output by file and stdin"
         }
       ],
       "implementedIsolatedAgentAssertions": [
@@ -265,7 +269,8 @@
         "real owner mistypes the received teammate public-export path: exact reading-public-key/missing-file diagnostic preserves file bytes and sorted inventory; immediate retry with the same teammate\u2019s valid CLI export verifies its intended viewer role and metadata",
         "native Swift owner CLI refuses five public-only P-256, Ed25519, RSA, ML-DSA-44 and ML-DSA-87 exports in both default human and JSON formats with the expected ML-DSA-65 diagnostic; complete trusted-file and public inventory bytes, key metadata and live Closed owner access remain unchanged after each call; raw first-owner admission remains separate Go evidence",
         "native Swift public CLI refuses a 129-byte label, then adds a genuine disposable teammate with a 128-byte label and verifies its default-format receipt, exact human row, JSON role/label/addedBy and viewer access; both human and strict JSON junk/private-instead-of-public file and missing/unrecognized role refusals preserve full stored/public bytes and private identity; retained Go control-character and raw handler checks are not relabeled as native E2E",
-        "unsupported public export refusals also preserve complete raw state and public inventory with all four legitimate identities, in human and JSON formats"
+        "unsupported public export refusals also preserve complete raw state and public inventory with all four legitimate identities, in human and JSON formats",
+        "A01 exports the entire actual human/JSON local-key output, adds it by filename as operator then unchanged stdin as viewer after removal; actual CLI receipts and independent inventory match the exported fingerprint; observed final count required to equal three; duplicate TestLocalKeyShowOutputIsAddableAsIs E2E selection retired, product unit remains"
       ]
     },
     {
@@ -745,7 +750,7 @@
     {
       "id": "A28",
       "implementedLocalAssertions": [
-        "public executable rejects missing name, pre-enroll conflict and direct image/drive",
+        "normal install and os install spellings refuse missing name, conflicting --close/--pre-enroll with exact wendy device enroll remediation, and positional image/drive; actual usage exits, empty stdout, precise stderr, no observable discovery and unchanged private regular-file bytes/modes/owner plus identity; each owned command has a 20-second hard watchdog; duplicate TestInstallCloseRefusesPreEnroll E2E selection retired, product unit remains",
         "isolated drive/Lite rejection, Open/old Agent/wrong-owner/unreachable first boots, prompt pin-mismatch failure",
         "seed 0600 serialization",
         "seed-write failure cannot report success",
@@ -881,7 +886,7 @@
     "registryTiers": "WENDY_E2E_AUTH_MODES_REGISTRY=true enables native setup: a missing/invalid descriptor fails, while unsupported platforms remain skipped. Deploy-only performs two stopped versions plus a separate stopped keyless app, with no app starts or network entitlement. APP_LIFECYCLE=true additionally checks viewer refusals, distinct running HTTP instances, operator attach, forced-chunk marker execution and foreground stdin/HTTP/quit. Both tiers independently verify exact image bytes/executable mode/digests, unchanged roles/control image, exact loopback registry socket ownership before Closed and keyless delivery, and owned-resource cleanup. Only lifecycle requires writable private /var/lib/wendy and /run/containerd/fifo.",
     "localRecoveryJournal": "AuthModesLiveFixture.initializeJournal and recordApp use Foundation only on the actual local POSIX CLI host and an existing private 0700 directory. Init remains after the baseline app read and before closing; opaque fields and exact device/resource bindings survive initialization/app appends, journal files are 0600 and each serialized update replaces the file atomically. AuthModesJournalBoundaryTests checks malformed/missing inputs and remote rejection; the real private registry case exercises these same entries before deploying its actual app IDs. This is local journal parity, not physical/Cloud lifecycle or cleanup proof. The Cloud credential validator, recovery cleanup and Cloud-cycle Python sites remain.",
     "historicalRegistryConflict": "The retired Python registry_journey ended with owner device access open --yes, Open reporting and absent trusted state. That assertion remains in historical Git/lane evidence and conflicts with the revised wipe requirement; it is not exercised or relabelled as a native pass. Native cleanup disposes its private Closed Agent and state.",
-    "ordinaryPublicExchange": "The A01 Swift-to-Go wrapper is retired after real whole-public-output file/stdin qualification, including human receipts and independent JSON state. The remaining Go terminal-decline caller still covers its additional valid starting states; native Close/No and Close/Yes do not replace those other assertions. Raw-terminal EOF remains explicitly unproved.",
+    "ordinaryPublicExchange": "Native A01 whole human/JSON output is imported unchanged by file and stdin; default-format receipts and independent role/label/addedBy/thisComputer inventory bind the same actual fingerprint. The A01 Go wrapper and duplicate A10 public-output selection are retired; original product unit definitions remain. Raw-terminal EOF remains explicitly unproved.",
     "legacy": "The read-only legacy Python route/delegate is retired after real native qualification. Legacy fixture selection remains explicit; requested missing/invalid setup fails, unsupported platforms skip. The separately identified old Agent is uninstrumented; its info and unsupported-command proof does not credit current-Agent counters."
   }
 }
