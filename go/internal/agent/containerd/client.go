@@ -2503,8 +2503,8 @@ func (c *Client) StartContainer(ctx context.Context, appName, postStartAgentComm
 // lifecycle serialization here prevents AttachContainer from bypassing CNI
 // CHECK or racing an ordinary start while c.mu is released for external work.
 func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy, primaryID string) (<-chan services.ContainerOutput, error) {
-	// A group start names its selected primary, including when starting the
-	// primary itself. Standalone starts leave primaryID empty.
+	// Group starts supply their primary. Direct starts can discover a live
+	// primary after resolving the service's identity.
 	startStarted := time.Now()
 	// Accept both "appID" and "appID_serviceName" forms. ParseContainerName
 	// validates both components so a crafted value cannot reach the label filter
@@ -2848,6 +2848,12 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// With its old task gone the service is down. It leaves the hosts file
 	// here, before the CNI DEL further down releases its old address.
 	c.dropServiceAddressLocked(ctx, appName, containerLabels)
+	if primaryID == "" && serviceName != "" && appconfig.IsSharedNamespaceIsolation(isolation) {
+		primaryID, err = c.liveGroupPrimaryForStart(ctx, appID, container.ID(), isolation)
+		if err != nil {
+			return nil, err
+		}
+	}
 	joiningPrimary := primaryID != "" && primaryID != container.ID()
 	var primaryPID uint32
 	if joiningPrimary {
@@ -4425,6 +4431,50 @@ func (c *Client) ensureGroupRestartAllowed(ctx context.Context, appID string, se
 		}
 	}
 	return nil
+}
+
+// liveGroupPrimaryForStart prefers the recorded owner while its task is live.
+// After an Agent restart, use the same dependency order as StartSharedGroup.
+// The caller holds c.mu.
+func (c *Client) liveGroupPrimaryForStart(ctx context.Context, appID, targetID, isolation string) (string, error) {
+	ctrs, err := c.containersForApp(ctx, appID)
+	if err != nil {
+		return "", err
+	}
+	recordedPID, hasPrimary := c.getPrimaryPID(appID)
+	var labelSets []map[string]string
+	for _, ctr := range ctrs {
+		labels, err := ctr.Labels(ctx)
+		if err != nil {
+			return "", fmt.Errorf("reading group service labels for %q: %w", ctr.ID(), err)
+		}
+		if labels[labelKeyAppID] != appID || labels[labelKeyIsolation] != isolation {
+			continue
+		}
+		service := labels[labelKeyServiceName]
+		if service == "" || ctr.ID() != ContainerName(appID, service) {
+			continue
+		}
+		labelSets = append(labelSets, labels)
+		if hasPrimary && ctr.ID() != targetID {
+			if pid, err := c.runningGroupPrimaryPID(ctx, ctr.ID()); err == nil && pid == recordedPID {
+				return ctr.ID(), nil
+			}
+		}
+	}
+	_, servicesByApp := rebuildCachesFromLabels(labelSets)
+	order, err := appconfig.ServiceTopoOrder(servicesByApp[appID])
+	if err != nil || len(order) == 0 {
+		return "", nil
+	}
+	primaryID := ContainerName(appID, order[0])
+	if primaryID == targetID {
+		return "", nil
+	}
+	if _, err := c.runningGroupPrimaryPID(ctx, primaryID); err != nil {
+		return "", nil
+	}
+	return primaryID, nil
 }
 
 func (c *Client) runningGroupPrimaryPID(ctx context.Context, name string) (uint32, error) {
