@@ -997,6 +997,18 @@ struct AuthModesLocalRoleTests {
                         )
                         print("A10 public input refusal: " + name)
                     }
+                    try await expectKeyInputRefusal(
+                        owner: owner,
+                        agent: agent,
+                        arguments: ["device", "keys", "add", "-", "--role", "viewer"],
+                        diagnostic:
+                            "no PEM \"PUBLIC KEY\" block found; pass the output of 'wendy auth local-key show'",
+                        state: state,
+                        expectedState: beforeState,
+                        expectedInventory: beforeInventory.stdoutBytes,
+                        stdin: Data("not a key".utf8)
+                    )
+                    print("A10 ordinary non-key stdin refused in human and JSON modes")
                     try AuthModesDirectCLI.requireUnchanged(privateBefore, at: privateKey.path)
                 }
             }
@@ -1272,15 +1284,53 @@ struct AuthModesLocalRoleTests {
             diagnostic: String,
             state: URL,
             expectedState: Data,
-            expectedInventory: Data
+            expectedInventory: Data,
+            stdin: Data? = nil
         ) async throws {
             for json in [false, true] {
-                let output = try await owner.run(arguments, json: json)
-                let exit = try #require(output.result.status.exitCode)
-                try #require(exit != 0)
-                try #require(output.stdoutBytes.isEmpty)
-                if json { _ = try AuthModesJSON.object(output.stderr) }
-                let actual = WendyE2EShellResult.readableErrorText(output.stderr)
+                let stdout: Data
+                let stderr: String
+                let exit: Int
+                if let stdin {
+                    try AuthModesDirectCLI.requirePublic(stdin, Data())
+                    let binary =
+                        (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin")
+                        + "/wendy"
+                    let command = ["--json=" + String(json), "--device", owner.address] + arguments
+                    (stdout, stderr, exit) = try await owner.cli.withProcess(
+                        executable: owner.commandPrefix.first ?? binary,
+                        arguments: owner.commandPrefix.isEmpty
+                            ? command : Array(owner.commandPrefix.dropFirst()) + [binary] + command,
+                        environment: AuthModesDirectCLI.privateEnvironment(
+                            owner.cli,
+                            configDirectory: owner.directory,
+                            socketPath: owner.socketPath
+                        ),
+                        mode: .pipes,
+                        timeoutSeconds: 20,
+                        recording: .privateCommand
+                    ) { process in
+                        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+                        try await process.write(Array(stdin), deadline: deadline)
+                        try await process.closeStdin()
+                        let ended = try await process.wait(deadline: deadline)
+                        let out = Data(try await process.stdoutSnapshot())
+                        let err = Data(try await process.stderrSnapshot())
+                        try AuthModesDirectCLI.requirePublic(out, err)
+                        try #require(!ended.timedOut && ended.signal == 0)
+                        return (out, String(decoding: err, as: UTF8.self), Int(ended.code))
+                    }
+                    print("A10 stdin refusal json=\(json) exit=\(exit)")
+                } else {
+                    let output = try await owner.run(arguments, json: json)
+                    stdout = output.stdoutBytes
+                    stderr = output.stderr
+                    exit = try #require(output.result.status.exitCode)
+                }
+                try #require(exit > 0)
+                try #require(stdout.isEmpty)
+                if json { _ = try AuthModesJSON.object(stderr) }
+                let actual = WendyE2EShellResult.readableErrorText(stderr)
                 let expectedDiagnostic = actual.range(of: diagnostic) != nil
                 try #require(
                     expectedDiagnostic,

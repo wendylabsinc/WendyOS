@@ -110,7 +110,7 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     // Public CLI format/role/label journeys run in AuthModesLocalRoleTests;
-    // retain raw first-owner admission, control rendering and parser unit evidence.
+    // retain raw first-owner admission and control rendering; product parser units stay.
     @Test
     func `A10 refuses unsupported algorithms and malformed input without adding keys`() async throws
     {
@@ -118,7 +118,6 @@ struct `'Auth Modes isolated acceptance'` {
             "./internal/cli/commands",
             [
                 "TestAuthModesA10Inputs", "TestDeviceKeysListEscapesLabels",
-                "TestReadPublicKeyArgRefusesPrivateKeysAndJunk",
             ]
         )
     }
