@@ -88,11 +88,14 @@ extension ROS2CameraObserver {
             let row = try #require(matches.count == 1 ? matches.first : nil)
             try #require(row.count == 3 && row[2] == "RUNNING")
             let pid = try #require(Int32(row[1]))
-            let receipt = try MediaJSON.read(directory.appendingPathComponent("peer-id.json"))
+            let receipt = try JSONDecoder().decode(
+                ROS2PerceptionPeer.self,
+                from: Data(contentsOf: directory.appendingPathComponent("peer-id.json"))
+            )
             try #require(pid > 1)
             let identity = try MediaEpisodeFixture.identity(pid)
             try #require(
-                receipt == .array([.integer(Int64(pid)), .string(String(identity.birth))])
+                receipt.pid == pid && receipt.birth == String(identity.birth)
             )
             try #require(
                 try MediaEpisodeFixture.sameFile("/proc/self/ns/net", "/proc/\(pid)/ns/net")

@@ -1,6 +1,19 @@
 import Foundation
 import WendyE2ETesting
 
+/// The fixture records the containerd PID as an integer and the Linux birth ticks as text.
+struct ROS2PerceptionPeer: Decodable, Equatable {
+    let pid: Int32
+    let birth: String
+
+    init(from decoder: any Decoder) throws {
+        var row = try decoder.unkeyedContainer()
+        pid = try row.decode(Int32.self)
+        birth = try row.decode(String.self)
+        guard row.isAtEnd else { throw CocoaError(.coderReadCorrupt) }
+    }
+}
+
 /// The peer publishes these observations by atomically replacing sample.json.
 struct ROS2PerceptionSample: Decodable {
     let time: Double

@@ -2,6 +2,21 @@ import Foundation
 import Testing
 
 struct ROS2PerceptionWindowTests {
+    @Test func peerReceiptPreservesPIDAndTextBirth() throws {
+        let decoder = JSONDecoder()
+        let receipt = try decoder.decode(
+            ROS2PerceptionPeer.self,
+            from: Data(#"[12843,"13006"]"#.utf8)
+        )
+        #expect(receipt.pid == 12843 && receipt.birth == "13006")
+        for input in [#"[12843,13006]"#, #"["12843","13006"]"#, #"[12843]"#, #"[12843,"13006",0]"#]
+        {
+            #expect(throws: (any Error).self) {
+                try decoder.decode(ROS2PerceptionPeer.self, from: Data(input.utf8))
+            }
+        }
+    }
+
     private func sample(
         _ time: Double,
         heartbeat: Int,
