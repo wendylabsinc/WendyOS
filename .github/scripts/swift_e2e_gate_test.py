@@ -168,11 +168,22 @@ class GateTests(unittest.TestCase):
                  for job in (ANALYZE, PASSED)}
         self.assertEqual(needs[ANALYZE], needs[PASSED])
 
+    def test_report_reads_the_review_outcome_before_continue_on_error(self):
+        # A step's conclusion is always success under continue-on-error.
+        self.assertTrue("WENDY_E2E_REVIEW_OUTCOME: ${{ steps.ai-review.outcome }}" in self.text)
+
+    def test_report_command_reads_the_variable_the_workflow_sets(self):
+        self.assertIn('environment["WENDY_E2E_REVIEW_OUTCOME"]', REPORT_COMMAND.read_text(encoding="utf-8"))
+
+
+class BootstrapAttemptTests(unittest.TestCase):
+    """Exercise the action for automation callers that run without Swift setup."""
+
     def test_analysis_run_directory_matches_producer_under_reusable_workflow(self):
         root = WORKFLOW.parents[2]
         action = yaml.safe_load((root / '.github/actions/swift-e2e-run/action.yml').read_text())
         producer = next(step for step in action['runs']['steps'] if step.get('id') == 'e2e-run-unix')
-        workflow = yaml.safe_load(self.text)
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         consumer = next(step for step in workflow['jobs'][ANALYZE]['steps'] if step.get('id') == 'e2e-run')
         for caller in ('Swift E2E Tests', 'Build products and release'):
             with self.subTest(caller=caller), tempfile.TemporaryDirectory() as directory:
@@ -189,13 +200,6 @@ class GateTests(unittest.TestCase):
                 run_id = outputs[0]['run_id'].rsplit('.', 2)[0]
                 self.assertEqual(outputs[1]['run_dir'], str(Path(directory) / 'wendy' / run_id))
                 self.assertEqual(outputs[1]['run_artifact_id'], run_id + '.run.0002')
-
-    def test_report_reads_the_review_outcome_before_continue_on_error(self):
-        # A step's conclusion is always success under continue-on-error.
-        self.assertTrue("WENDY_E2E_REVIEW_OUTCOME: ${{ steps.ai-review.outcome }}" in self.text)
-
-    def test_report_command_reads_the_variable_the_workflow_sets(self):
-        self.assertIn('environment["WENDY_E2E_REVIEW_OUTCOME"]', REPORT_COMMAND.read_text(encoding="utf-8"))
 
     def test_host_setup_leaves_successful_attempt_creation_to_the_runner(self):
         self.run_host_setup(0)

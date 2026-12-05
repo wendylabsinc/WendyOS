@@ -383,7 +383,31 @@
                     refused.status.exitCode == 1
                         && refused.stderr.contains("Use a dedicated single-account fixture")
                 )
+                #expect(!refused.stderr.contains("at most one Cloud account"))
                 #expect(!files.fileExists(atPath: f.snapshot.path))
+
+                // Some provisioned tools return successful root help for unknown commands.
+                // A cache command predating ordinary profiles is also insufficient for this call.
+                let installedTool = bin.appendingPathComponent("swift-e2e-testing")
+                try files.removeItem(at: installedTool)
+                for usage in [
+                    "USAGE: swift-e2e-testing <subcommand>",
+                    "USAGE: swift-e2e-testing _device-cache --cli <cli>",
+                ] {
+                    let script = """
+                        #!/bin/sh
+                        [ "$1" = _device-cache ] && [ "$2" = --help ] || exit 64
+                        echo '\(usage)'
+                        """
+                    try script.write(to: installedTool, atomically: true, encoding: .utf8)
+                    try files.setAttributes(
+                        [.posixPermissions: 0o700],
+                        ofItemAtPath: installedTool.path
+                    )
+                    let fallback = try await launch(limited: false, toolPath: absent, repo: repo)
+                    #expect(fallback.status.isSuccess && fallback.stderr.contains("(seeded)"))
+                    try f.expectRetired()
+                }
             }
         }
 
