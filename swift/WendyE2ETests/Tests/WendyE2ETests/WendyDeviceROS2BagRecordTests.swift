@@ -34,8 +34,7 @@ struct `'wendy device ros2 bag record'` {
                 var errors: [String] = []
                 do { try await fixture.cleanUp(cli) } catch { errors.append("\(error)") }
                 do {
-                    let tool = try LocalCLIAssertions.quote(ROS2PerceptionProject.loopbackTool())
-                    try await cli.sh("\(helper) restore \(tool)")
+                    try await ROS2PerceptionProject.restore(cli, app: app)
                 } catch { errors.append("\(error)") }
                 do {
                     let directory = try #require(cli.recorder?.testDirectoryPath)

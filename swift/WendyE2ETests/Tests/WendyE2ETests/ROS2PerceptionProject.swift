@@ -22,29 +22,30 @@ enum ROS2PerceptionProject {
         let owner = try await loopback(cli, arguments: ["admit"], timeout: 90)
         try configure(project, source: source, owner: owner)
         if recordingBag {
-            let result = try await cli.run(
-                executable: "/usr/bin/env",
-                arguments: ["wendy", "--device", "127.0.0.1:50051", "device", "ros2", "bag", "list", "--json"],
-                timeoutSeconds: 90, requireUTF8: true
-            )
-            try result.requireSuccess()
-            let bags = Data(result.stdout.utf8)
+            let bags = try await listBags(cli)
             try saveInitialBags(bags, in: project)
         }
     }
 
-    static func loopback(_ cli: WendyE2ESession, arguments: [String], timeout: Int) async throws -> Data {
+    static func listBags(_ cli: WendyE2ESession) async throws -> Data {
         let result = try await cli.run(
-            executable: try loopbackTool(), arguments: ["ros-loopback"] + arguments,
-            timeoutSeconds: timeout, requireUTF8: true
+            executable: "/usr/bin/env",
+            arguments: ["wendy", "--device", "127.0.0.1:50051", "device", "ros2", "bag", "list", "--json"],
+            timeoutSeconds: 90, requireUTF8: true
         )
         try result.requireSuccess()
         return Data(result.stdout.utf8)
     }
 
-    static func loopbackTool() throws -> String {
-        try URL(fileURLWithPath: WendyE2ESession.processRunnerPath())
-            .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing").path
+    static func loopback(_ cli: WendyE2ESession, arguments: [String], timeout: Int) async throws -> Data {
+        let tool = try URL(fileURLWithPath: WendyE2ESession.processRunnerPath())
+            .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+        let result = try await cli.run(
+            executable: tool.path, arguments: ["ros-loopback"] + arguments,
+            timeoutSeconds: timeout, requireUTF8: true
+        )
+        try result.requireSuccess()
+        return Data(result.stdout.utf8)
     }
 
     private static func configure(_ project: URL, source: URL, owner: Data) throws {
@@ -75,11 +76,16 @@ enum ROS2PerceptionProject {
         #endif
     }
 
-    private static func saveInitialBags(_ bytes: Data, in project: URL) throws {
+    static func bagRows(_ bytes: Data) throws -> [[String: Any]] {
         guard FixtureJSONSyntax.problem(in: bytes) == nil,
             let rows = try JSONSerialization.jsonObject(with: bytes) as? [[String: Any]],
             rows.allSatisfy({ $0["name"] != nil })
         else { throw CocoaError(.fileReadCorruptFile) }
+        return rows
+    }
+
+    private static func saveInitialBags(_ bytes: Data, in project: URL) throws {
+        let rows = try bagRows(bytes)
         guard !rows.contains(where: { $0["name"] as? String == project.lastPathComponent }) else {
             throw CocoaError(.fileWriteFileExists, userInfo: [NSLocalizedDescriptionKey: "Bag already exists: " + project.lastPathComponent])
         }
