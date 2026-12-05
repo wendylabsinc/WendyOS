@@ -18,6 +18,8 @@
         static func request(
             _ target: HTTPAppFixture,
             using cli: WendyE2ESession,
+            port: Int? = nil,
+            version: String = "1.0.0",
             retry: Bool = false
         ) async throws -> HTTPAppFixture.Response {
             var arguments = [
@@ -25,7 +27,8 @@
                 "--show-error", "--max-time", "2", "--write-out", "\n%{http_code}",
             ]
             if retry { arguments.append("--verbose") }
-            arguments.append(target.url)
+            let port = port ?? target.port
+            arguments.append("http://\(target.httpHost):\(port)/ready")
             let deadline = ContinuousClock.now.advanced(by: .seconds(10))
             while true {
                 let result = try await cli.run(
@@ -40,14 +43,14 @@
                         exit: result.status.exitCode,
                         output: result.stdout,
                         diagnostic: result.stderr,
-                        port: target.port
+                        port: port
                     )
                 {
                     try await Task.sleep(for: .milliseconds(200))
                     continue
                 }
                 try result.requireSuccess()
-                return try Self.readyResponse(result.stdout, for: target.app)
+                return try Self.readyResponse(result.stdout, for: target.app, version: version)
             }
         }
 
@@ -66,7 +69,8 @@
 
         static func readyResponse(
             _ output: String,
-            for app: String
+            for app: String,
+            version: String = "1.0.0"
         ) throws -> HTTPAppFixture.Response {
             guard let separator = output.lastIndex(of: "\n"),
                 output[output.index(after: separator)...] == "200"
@@ -77,7 +81,7 @@
                 HTTPAppFixture.Response.self,
                 from: Data(output[..<separator].utf8)
             )
-            try #require(reply.app == app && reply.version == "1.0.0" && reply.requests > 0)
+            try #require(reply.app == app && reply.version == version && reply.requests > 0)
             try #require(
                 UUID(uuidString: reply.instance)?.uuidString.lowercased() == reply.instance
             )
