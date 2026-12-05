@@ -78,7 +78,13 @@ enum LocalCLIAssertions {
         brokerOnly: Bool = false
     ) async throws -> WendyE2EShellResult {
         #if os(macOS) || os(Linux)
-            if monitorNetwork && cli.supportsConnectionObservation {
+            let nativeObservation: Bool
+            if monitorNetwork && !cli.supportsConnectionObservation {
+                nativeObservation = try await cli.supportsProvisionedConnectionObservation()
+            } else {
+                nativeObservation = monitorNetwork
+            }
+            if nativeObservation {
                 try #require(!monitorSavedDefault || monitorNetwork)
                 let result = try await cli.runObservingConnections(
                     executable: "wendy",

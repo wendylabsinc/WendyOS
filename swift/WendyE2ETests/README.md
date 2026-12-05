@@ -1418,7 +1418,16 @@ independent listener into both before launch. The child receives only the CLI
 fixture environment, including the resolved PATH and GOCOVERDIR, closed stdin,
 and the owned runner's split output and ten-second deadline. Deadline failures
 retain partial output and are explicitly rejected by `LocalCLIAssertions`.
-Remote/Windows validation retains the on-session backend pending qualification.
+For provisioned POSIX SSH validation, the normal `--cli-bin-dir` pair is probed
+using an explicit observer capability identifier and sibling startup.
+`supportsProvisionedConnectionObservation()` enables the same run call, with all
+listeners, config changes and receipts on that host. An older or absent normal
+pair retains the existing fallback. `WENDY_E2E_OBSERVER_TOOLS_DIR` is an optional
+strict override; failed admission there fails the run. `WENDY_E2E_SSH_CONFIG` may
+select a coordinator-side OpenSSH config. The private one-shot result is bounded
+to 8 MiB, with five seconds to receive a request; missing executables and helper failures are distinct from CLI refusals,
+and the ten-second child deadline retains partial output and `timedOut`.
+Windows and unprovisioned SSH validation retain the existing on-session backend.
 
 Persistent saved-context checks can instead keep a
 `WendyE2ETCPConnectionObserver`, seed its `endpoint` before starting Wendy, and
