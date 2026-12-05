@@ -159,6 +159,52 @@ public actor WendyE2ESession {
         return try await body(execution.result)
     }
 
+    /// Prepare argv using the same sandbox setup as sh. No user argument is shell code.
+    func prepareOwnedCommand(
+        executable: String, arguments: [String], environment: [String: String]?,
+        recording: WendyProcessRecording
+    ) throws -> (argv: [String], command: String, prefix: [String]) {
+        guard machine.isLocal, machine.os != .windows else { throw WendyOwnedProcessError.unsupportedMachine }
+        guard !executable.isEmpty, !executable.hasPrefix("-"),
+              ([executable] + arguments).allSatisfy({ !$0.utf8.contains(0) }),
+              (environment ?? [:]).allSatisfy({ Self.isValidEnvironmentKey($0.key) && !$0.value.utf8.contains(0) })
+        else { throw WendyOwnedProcessError.invalidArguments }
+        var target = [executable] + arguments
+        if let environment {
+            target = [try Self.ownedRunnerURL().path, "--exec-environment", String(environment.count)]
+                + environment.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value)" } + target
+        }
+        let prefix = self.harnessPrefix(resetDirectories: self.resetDirectoriesForNextCommand())
+        let script = self.wrapped("exec \"$@\"", harnessPrefix: prefix)
+        let display: String
+        if recording == .privateCommand {
+            display = "<private command>"
+        } else {
+            // Redact the literal argument before quoting can split a secret into fragments.
+            display = target.map { arg in
+                let safe = WendyE2ERecorder.redactedRecordingText(arg, environment: environment ?? [:])
+                return Self.shellQuote(WendyE2ERecorder.redactedRecordingText(safe, environment: env))
+            }.joined(separator: " ")
+        }
+        return (["/bin/sh", "-c", script, "wendy-e2e"] + target, display, prefix)
+    }
+
+    func recordOwned(
+        _ result: WendyE2EShellResult, prefix: [String], recording: WendyProcessRecording,
+        environment: [String: String]?
+    ) {
+        let hidden = recording == .privateCommand
+        func safe(_ text: String) -> String {
+            hidden ? "<private>" : WendyE2ERecorder.redactedRecordingText(text, environment: environment ?? [:])
+        }
+        self.recorder?.record(
+            session: self, command: safe(result.command), processID: result.processID,
+            status: "\(result.status); timedOut=\(result.timedOut)", duration: result.duration,
+            standardOutput: safe(result.stdout), standardError: safe(result.stderr),
+            harnessPrefix: hidden ? [] : prefix.map(safe), scriptShellName: "sh", omitDetails: hidden
+        )
+    }
+
     public func pty(_ command: String) async throws {
         try await self.pty(posix: command, power: command)
     }
@@ -685,14 +731,8 @@ public actor WendyE2ESession {
             return Self.shellEnvironmentValue(path)
         }
 
-        switch reference.suffix {
-        case "":
-            return "$\(reference.name)"
-        case let suffix where Self.isShellSafePathSuffix(suffix):
-            return "$\(reference.name)\(suffix)"
-        default:
-            return "$\(reference.name)\(Self.shellQuote(reference.suffix))"
-        }
+        let base = "\"${\(reference.name)}\""
+        return reference.suffix.isEmpty ? base : base + Self.shellQuote(reference.suffix)
     }
 
     private func powerShellPathValue(_ path: String) -> String {
@@ -791,14 +831,6 @@ public actor WendyE2ESession {
         return result
     }
 
-    private static func isShellSafePathSuffix(_ value: String) -> Bool {
-        !value.isEmpty
-            && value.unicodeScalars.allSatisfy { scalar in
-                scalar == "/" || scalar == "." || scalar == "_" || scalar == "-"
-                    || CharacterSet.alphanumerics.contains(scalar)
-            }
-    }
-
     private static func shellEnvironmentValue(_ value: String) -> String {
         var parts: [String] = []
         var literal = ""
@@ -842,7 +874,7 @@ public actor WendyE2ESession {
                 }
 
                 flushLiteral()
-                parts.append("${\(name)}")
+                parts.append("\"${\(name)}\"")
                 index = value.index(after: close)
                 continue
             }
@@ -859,7 +891,7 @@ public actor WendyE2ESession {
             }
 
             flushLiteral()
-            parts.append("$\(String(value[next..<end]))")
+            parts.append("\"${\(String(value[next..<end]))}\"")
             index = end
         }
 
