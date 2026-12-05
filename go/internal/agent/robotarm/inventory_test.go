@@ -280,3 +280,17 @@ func TestLinuxUSBCANBoundUnboundDedupeAndIgnoresPlatformCAN(t *testing.T) {
 		t.Fatalf("unexpected bound note: %q", bound.Note)
 	}
 }
+
+func TestLinuxGenericUSBCANNote(t *testing.T) {
+	f := newLinuxFixture(t)
+	endpoint := f.usbInterface(t, "1-2", "CAN", "abcd", "1234")
+	f.addNetCAN(t, "adapter0", endpoint, "usb")
+
+	ds, err := DiscoverLinuxAll(context.Background(), f.tty, f.dev, filepath.Join(f.root, "sys/class/net"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds) != 1 || ds[0].DevicePath != "adapter0" || ds[0].Candidate || !strings.HasPrefix(ds[0].Note, "USB-CAN device (SocketCAN)") {
+		t.Fatalf("unexpected generic USB-CAN inventory: %v", ds)
+	}
+}

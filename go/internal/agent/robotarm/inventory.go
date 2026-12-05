@@ -41,6 +41,10 @@ func HasSerialDevicePath(d *pb.RobotArm) bool {
 // Identify derives an endpoint identity from USB metadata, never a tty number.
 // A serial number is adapter identity, not proof of the attached arm's model.
 func Identify(d *pb.RobotArm) {
+	identify(d, false)
+}
+
+func identify(d *pb.RobotArm, socketCAN bool) {
 	d.IdentityKind = "usb_serial"
 	key, kind := d.SerialNumber, "s"
 	if key == "" {
@@ -50,7 +54,7 @@ func Identify(d *pb.RobotArm) {
 	d.Candidate = isSO101Candidate(d.VendorId, d.ProductId) || IsUSBCANCandidate(d.VendorId, d.ProductId)
 	d.Connected, d.ConnectionStatus, d.AccessStatus = true, "present", "unknown"
 	switch {
-	case isSO101Candidate(d.VendorId, d.ProductId):
+	case !socketCAN && isSO101Candidate(d.VendorId, d.ProductId):
 		d.Note = "SO-101 adapter candidate (shared USB adapter IDs); attached arm is unverified."
 	case IsUSBCANCandidate(d.VendorId, d.ProductId):
 		if d.DevicePath != "" {
@@ -58,6 +62,8 @@ func Identify(d *pb.RobotArm) {
 		} else {
 			d.Note = "USB-CAN (gs_usb) adapter candidate (e.g. YAM arm); no SocketCAN interface bound (gs_usb driver may not be loaded)."
 		}
+	case socketCAN:
+		d.Note = "USB-CAN device (SocketCAN); attached arm is unverified."
 	default:
 		d.Note = "USB serial device; arm model, motor power, port access and busy state are unverified."
 	}
@@ -99,7 +105,7 @@ func DiscoverLinux(ctx context.Context, ttyRoot, devRoot string) ([]*pb.RobotArm
 		}
 		path := filepath.Join(devRoot, entry.Name())
 		// No serial node is opened; an unpowered arm can still expose its adapter.
-		if d, ok := readUSBDeviceFromEndpoint(endpoint, path, func() bool {
+		if d, ok := readUSBDeviceFromEndpoint(endpoint, path, false, func() bool {
 			_, statErr := os.Stat(path)
 			return statErr == nil
 		}); ok {
@@ -174,7 +180,7 @@ func discoverLinuxUSBCANNet(ctx context.Context, netRoot string) ([]*pb.RobotArm
 		if err != nil || filepath.Base(subsystem) != "usb" {
 			continue
 		}
-		if d, ok := readUSBDeviceFromEndpoint(endpoint, entry.Name(), nil); ok {
+		if d, ok := readUSBDeviceFromEndpoint(endpoint, entry.Name(), true, nil); ok {
 			devices = append(devices, d)
 		}
 	}
@@ -264,7 +270,7 @@ func readSysfsTrimmed(dir, name string) string {
 	return strings.TrimSpace(string(b))
 }
 
-func readUSBDeviceFromEndpoint(endpoint, devicePath string, validateNode func() bool) (*pb.RobotArm, bool) {
+func readUSBDeviceFromEndpoint(endpoint, devicePath string, socketCAN bool, validateNode func() bool) (*pb.RobotArm, bool) {
 	iface := ""
 	for dir := endpoint; dir != "/" && dir != "."; dir = filepath.Dir(dir) {
 		if parsed, ok := parseInterfaceNumber(readSysfsTrimmed(dir, "bInterfaceNumber")); ok {
@@ -287,7 +293,7 @@ func readUSBDeviceFromEndpoint(endpoint, devicePath string, validateNode func() 
 			UsbLocation:  filepath.Base(dir),
 			UsbInterface: iface,
 		}
-		Identify(d)
+		identify(d, socketCAN)
 		return d, true
 	}
 	return nil, false
