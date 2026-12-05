@@ -163,6 +163,47 @@
             }
         }
 
+        @Test("allows the public peer certificate in Agent state")
+        func allowsPublicPeerCertificateInAgentState() throws {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let profile = try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: fixture.config))
+                    as? [String: Any]
+            )
+            let auth = try #require((profile["auth"] as? [[String: Any]])?.first)
+            let certificates = try #require(auth["certificates"] as? [[String: Any]])
+            let certificate = try #require(
+                certificates.first?[
+                    "pemCertificate"
+                ] as? String
+            )
+            try fixture.write(
+                certificate,
+                to: fixture.state.appendingPathComponent("peer-certificate.pem")
+            )
+
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "state",
+                    config: fixture.config,
+                    source: fixture.source,
+                    state: fixture.state
+                ) == nil
+            )
+        }
+
+        @Test("extracts diagnostic secrets from the validated private CLI profile")
+        func extractsDiagnosticSecrets() throws {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let secrets = try DevCloudPrivateObservation.diagnosticSecrets(config: fixture.config)
+
+            #expect(secrets.contains("synthetic-api-key-for-private-controls"))
+            #expect(secrets.contains(fixture.operatorPrivateKey))
+            #expect(secrets.count == 5)
+        }
+
         private struct Fixture {
             private static let tenant = "45daaa8d-c04a-44b7-929e-b70aa6c124b9"
             private static let endpoint = "api.dev.wendy.sh:443"

@@ -54,6 +54,7 @@
         let binary, state, artifacts, source, config: URL
         let environment: [String: String]
         private var journal: Journal
+        private var diagnostics: [DevCloudCLIDiagnostics.Record] = []
         private var asset: DevEnrollmentAsset?
         private var leaf: Leaf?
 
@@ -76,6 +77,9 @@
             guard
                 !FileManager.default.fileExists(
                     atPath: artifacts.appendingPathComponent("dev-cloud-enrollment.json").path
+                ),
+                !FileManager.default.fileExists(
+                    atPath: artifacts.appendingPathComponent("dev-cloud-cli-diagnostics.json").path
                 )
             else {
                 throw AppTerminalError("Existing Dev journal requires reconciliation")
@@ -158,6 +162,22 @@
                 if ids.count == 1 { journal.recoveryAssetID = ids.first }
             }
             try save()
+            if result.status.isFailure || result.timedOut || result.status.terminationSignal != nil
+            {
+                let diagnostic = DevCloudCLIDiagnostics.record(
+                    command: arguments,
+                    exit: result.status.exitCode
+                        ?? result.status.terminationSignal.map { -Int($0) } ?? -1,
+                    stdout: result.stdout,
+                    stderr: result.stderr,
+                    secrets: try DevCloudPrivateObservation.diagnosticSecrets(config: config)
+                )
+                diagnostics.append(diagnostic)
+                try DevCloudCLIDiagnostics.write(
+                    diagnostics,
+                    to: artifacts.appendingPathComponent("dev-cloud-cli-diagnostics.json")
+                )
+            }
             guard result.status.isSuccess && !result.timedOut,
                 result.descendantCleanupRequired != true,
                 !result.stdout.contains("PRIVATE KEY"), !result.stderr.contains("PRIVATE KEY"),

@@ -51,6 +51,12 @@
             "principalUri",
         ]
 
+        #if os(Linux)
+            private static let fileTypeMask = mode_t(Glibc.S_IFMT)
+        #else
+            private static let fileTypeMask = mode_t(Darwin.S_IFMT)
+        #endif
+
         static func observe(
             _ phase: String,
             config: URL,
@@ -90,6 +96,21 @@
                 else { throw Failure.invalidAgentState }
             }
             return nil
+        }
+
+        /// Values that must never appear in persisted CLI failure diagnostics.
+        static func diagnosticSecrets(config: URL) throws -> [String] {
+            let auth = try cliConfig(config, initial: false).auth
+            guard let apiKey = auth["apiKey"] as? String,
+                let dpopPrivateKey = auth["dpopPrivateKey"] as? String,
+                let certificates = auth["certificates"] as? [[String: Any]],
+                certificates.count == 1,
+                let certificate = certificates.first,
+                let pemPrivateKey = certificate["pemPrivateKey"] as? String,
+                let pemCertificate = certificate["pemCertificate"] as? String,
+                let pemCertificateChain = certificate["pemCertificateChain"] as? String
+            else { throw Failure.invalidProfile }
+            return [apiKey, dpopPrivateKey, pemPrivateKey, pemCertificate, pemCertificateChain]
         }
 
         private struct Profile {
@@ -242,7 +263,7 @@
                 for child in children {
                     var info = stat()
                     guard lstat(child.path, &info) == 0 else { throw Failure.unsafeFile }
-                    let kind = info.st_mode & mode_t(S_IFMT)
+                    let kind = info.st_mode & fileTypeMask
                     #if os(Linux)
                         let symbolicLink = mode_t(Glibc.S_IFLNK)
                         let directory = mode_t(Glibc.S_IFDIR)
@@ -292,7 +313,8 @@
 
         private static func readPrivateConfig(_ url: URL) throws -> Data {
             var before = stat()
-            guard lstat(url.path, &before) == 0, before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+            guard lstat(url.path, &before) == 0,
+                before.st_mode & fileTypeMask == mode_t(S_IFREG),
                 before.st_uid == getuid(), before.st_nlink == 1, before.st_mode & 0o7777 == 0o600
             else { throw Failure.unsafeFile }
             let bytes = try readRegular(
@@ -318,7 +340,7 @@
             defer { _ = close(descriptor) }
             var before = stat()
             guard fstat(descriptor, &before) == 0,
-                before.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                before.st_mode & fileTypeMask == mode_t(S_IFREG),
                 expectedIdentity == nil
                     || (before.st_dev == expectedIdentity?.device
                         && before.st_ino == expectedIdentity?.inode),
