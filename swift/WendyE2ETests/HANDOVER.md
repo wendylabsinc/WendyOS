@@ -14,7 +14,7 @@ Open PRs (status checked December 5; links track later changes):
 - [WendyOS #3228 — test(e2e): reconcile native coverage and report unrecorded test outcomes](https://github.com/wendylabsinc/WendyOS/pull/3228) — draft, coverage/reporting; cross-OS cache placement qualified; LAN positive pending.
 - [WendyOS #3229 — test(e2e): verify app builds, deployment recovery and MCP workflows](https://github.com/wendylabsinc/WendyOS/pull/3229) — draft, app workflows; managed resources passed; tutorial reds retained.
 - [WendyOS #3230 — test(e2e): verify device access, recovery and network workflows](https://github.com/wendylabsinc/WendyOS/pull/3230) — draft, device workflows; doctor passed; signed Dev unqualified.
-- [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) — draft, media; telemetry host retired; DHCP outer failure retained.
+- [WendyOS #3231 — test(e2e): verify media, ROS and local assistant workflows](https://github.com/wendylabsinc/WendyOS/pull/3231) — draft, media; telemetry host retired; CIDR failed; outer failure retained.
 - [WendyOS #3072 — test: add Apps and Deployments operator acceptance specs](https://github.com/wendylabsinc/WendyOS/pull/3072) — draft, Apps acceptance; profile interpretation passed; transport remains Go.
 - [WendyOS #3112 — test(e2e): add executable Auth Modes acceptance coverage](https://github.com/wendylabsinc/WendyOS/pull/3112) — draft, Auth; config controls passed; pinned Go CI cancelled; eight live sites excluded.
 - [WendyOS #3190 — Run E2E defect specs by default and report known issues separately](https://github.com/wendylabsinc/WendyOS/pull/3190) — ready; OTA regression assertions retained after marker removal.
