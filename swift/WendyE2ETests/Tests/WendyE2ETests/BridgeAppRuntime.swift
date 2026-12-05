@@ -388,7 +388,18 @@ enum BridgeAppRuntime {
     #if os(Linux)
         private static func processArguments(_ pid: Int) throws -> [Data] {
             let raw = try data("/proc/\(pid)/cmdline")
-            return raw.split(separator: 0, omittingEmptySubsequences: false).map(Data.init)
+            var arguments: [Data] = []
+            var start = raw.startIndex
+            for end in raw.indices where raw[end] == 0 {
+                arguments.append(Data(raw[start..<end]))
+                start = raw.index(after: end)
+            }
+            if start < raw.endIndex {
+                arguments.append(Data(raw[start..<raw.endIndex]))
+            } else if raw.last == 0 {
+                arguments.append(Data())
+            }
+            return arguments
         }
 
         private static func sameFile(_ first: String, _ second: String) throws -> Bool {
