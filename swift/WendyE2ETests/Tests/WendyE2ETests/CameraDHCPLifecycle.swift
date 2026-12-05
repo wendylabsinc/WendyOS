@@ -15,6 +15,7 @@ import WendyE2ETesting
         private let cli: WendyE2ESession
         private let wendy: String
         private let peer: String
+        private let tool: String
 
         init(_ cli: WendyE2ESession) throws {
             let env = ProcessInfo.processInfo.environment
@@ -22,6 +23,9 @@ import WendyE2ETesting
                 let repo = env["WENDY_E2E_CLI_REPO_DIR"], repo.hasPrefix("/")
             else { throw CameraDHCPExchange.Invalid("Missing absolute camera fixture paths") }
             self.cli = cli
+            tool = try URL(fileURLWithPath: WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent()
+                .appendingPathComponent("swift-e2e-testing").path
             wendy = bin + "/wendy"
             peer = repo + "/swift/WendyE2ETests/Support/camera-dhcp/peer.py"
         }
@@ -156,7 +160,11 @@ import WendyE2ETesting
 
         @discardableResult
         private func observe(_ args: String...) async throws -> Data {
-            try await command("/usr/bin/python3", ["-BI", peer] + args, seconds: 110).1
+            try await command(
+                "/usr/bin/env",
+                ["WENDY_E2E_CAMERA_DHCP_TOOL=" + tool, "/usr/bin/python3", "-BI", peer] + args,
+                seconds: 110
+            ).1
         }
 
         private func agent() async throws -> Agent {
@@ -215,8 +223,11 @@ import WendyE2ETesting
         private func competition(_ owner: Agent) async throws -> Competition {
             try await observe("fresh-client")
             return try await cli.withProcess(
-                executable: "/usr/bin/python3",
-                arguments: ["-BI", peer, "competitor"],
+                executable: "/usr/bin/env",
+                arguments: [
+                    "WENDY_E2E_CAMERA_DHCP_TOOL=" + tool, "/usr/bin/python3", "-BI", peer,
+                    "competitor",
+                ],
                 timeoutSeconds: 240
             ) { child in
                 var ready: [UInt8] = []

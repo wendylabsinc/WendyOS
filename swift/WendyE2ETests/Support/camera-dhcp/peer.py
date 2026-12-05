@@ -9,10 +9,31 @@ import subprocess
 import sys
 import time
 
-# Python isolated mode omits even the script's directory from the import path.
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from topology import CLIENT_MAC, NEXT_MAC, PORT, ROOT, check, ip, managed_agent_pid, require
+ROOT = Path('/run/wendy-e2e-camera-dhcp')
+PORT = 'camera0'
+CLIENT_MAC = '02:70:00:00:00:02'
+NEXT_MAC = '02:70:00:00:00:12'
+OTHER_MAC = '02:70:00:00:00:03'
+
+
+def require(ok, detail):
+    if not ok:
+        raise RuntimeError(detail)
+
+
+def native(*args):
+    tool = os.environ['WENDY_E2E_CAMERA_DHCP_TOOL']
+    require(os.path.isabs(tool), 'expected an absolute fixture tool path')
+    return subprocess.check_output([tool, 'camera-dhcp-fixture', *args], timeout=110)
+
+
+def check():
+    return json.loads(native('topology'))
+
+
+def ip(ns, *args):
+    return json.loads(subprocess.check_output(['ip','-n',ns,'-j',*args], timeout=4))
 
 
 def wait(predicate, seconds=5):
@@ -75,7 +96,7 @@ def fds(proc):
 def managed_agent():
     env = os.environ
     run = Path(env['WENDY_E2E_RUN_DIR'])
-    pid = managed_agent_pid()
+    pid = int(native('agent-pid'))
     proc = Path('/proc')/str(pid)
     require(env['WENDY_E2E_DEVICE_ADDRESS'] == '127.0.0.1:50051' and not any(env.get(k) for k in
             ('WENDY_E2E_AGENT_ADDRESS','WENDY_E2E_CLI_ADDRESS','WENDY_AGENT_SOCKET')), 'unexpected target')
@@ -105,7 +126,7 @@ def capture_client(label, *, no_lease=False):
             return 'listening on' in log.read_text()
         wait(listening)
         args = [str(ROOT/'bin/ip'),'netns','exec','camclient',str(ROOT/'busybox'),'udhcpc','-i','client0',
-                '-f','-n','-q','-B','-t','3' if no_lease else '42','-T','2','-s',str(HERE/'bound.py')]
+                '-f','-n','-q','-B','-t','3' if no_lease else '42','-T','2','-s',str(HERE/'bound.sh')]
         with (ROOT/(label+'.client.log')).open('xb') as out, child(args,stdout=out,stderr=subprocess.STDOUT) as client:
             rc = client.wait(12 if no_lease else 92)
         require(rc == (1 if no_lease else 0),f'udhcpc {label} exited {rc}')
