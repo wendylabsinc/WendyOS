@@ -131,7 +131,9 @@ enum ContextCLIAssertions {
                     print("{\"contextFixtureHostPID\":\(ready.pid!),\"observerPositiveControl\":1}")
                     return fixture
                 } catch {
-                    try await host.close()
+                    do { try await host.close() } catch let cleanup {
+                        throw ObservationFailure(primary: error, observer: cleanup)
+                    }
                     throw error
                 }
             }
