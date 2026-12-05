@@ -169,16 +169,16 @@ enum AuthModesDiscovery {
         return name
     }
 
-    enum ClosedDisplay: Equatable {
+    enum DeviceDisplay: Equatable {
         case closed
-        case missingClosedMarker
+        case unprovisioned
     }
 
-    static func closedDisplay(
+    static func deviceDisplay(
         _ table: String,
         service: String,
         address: String
-    ) throws -> ClosedDisplay {
+    ) throws -> DeviceDisplay {
         let name = try NSRegularExpression(
             pattern: #"(?<![\w.-])"# + NSRegularExpression.escapedPattern(for: service)
                 + #"(?![\w.-])"#
@@ -211,7 +211,7 @@ enum AuthModesDiscovery {
             !table.contains("◐ closed (trusted keys only)"),
             legends == ["● provisioned  ○ unprovisioned"]
         else { throw Failure.unexpectedDisplay }
-        return .missingClosedMarker
+        return .unprovisioned
     }
 
     struct AvahiService: Equatable, Sendable {

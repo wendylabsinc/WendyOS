@@ -47,6 +47,7 @@
         }
         let scope: Scope
         let artifacts: URL
+        let initialAdvertisement: Advertisement
         private let avahi = URL(fileURLWithPath: "/etc/avahi/services/wendy-agent.service")
         private let avahiDevice, avahiInode: UInt64
 
@@ -92,6 +93,7 @@
                 )
             )
             let original = try Self.parseXML(template)
+            initialAdvertisement = original
             try #require(original.txt["access"] == nil && original.txt["tls"] == nil)
             let createdPath = avahi
             try template.write(to: createdPath, options: .withoutOverwriting)
@@ -142,7 +144,8 @@
         private func tool(
             _ cli: WendyE2ESession,
             prefix: [String] = [],
-            arguments: [String]
+            arguments: [String],
+            timeoutSeconds: Int = 12
         ) async throws -> Data {
             let result = try await cli.run(
                 executable: prefix.first ?? arguments[0],
@@ -151,7 +154,7 @@
                 environment: [
                     "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
                 ],
-                timeoutSeconds: 12,
+                timeoutSeconds: timeoutSeconds,
                 recording: .privateCommand
             )
             try AuthModesDirectCLI.requirePublic(Data(result.stdout.utf8), Data(result.stderr.utf8))
@@ -176,7 +179,10 @@
             )
         }
 
-        func resolve(_ cli: WendyE2ESession) async throws -> AuthModesDiscovery.AvahiService {
+        func resolve(
+            _ cli: WendyE2ESession,
+            timeoutSeconds: Int = 12
+        ) async throws -> AuthModesDiscovery.AvahiService {
             let bytes = try await tool(
                 cli,
                 prefix: scope.clientPrefix,
@@ -184,7 +190,8 @@
                     "/usr/bin/env", "LD_LIBRARY_PATH=" + scope.avahiLibraryPath,
                     "DBUS_SYSTEM_BUS_ADDRESS=" + scope.clientBus, scope.avahiBrowse, "-prtk",
                     "_wendyos._udp",
-                ]
+                ],
+                timeoutSeconds: timeoutSeconds
             )
             return try AuthModesDiscovery.avahiService(
                 String(decoding: bytes, as: UTF8.self),
@@ -192,6 +199,46 @@
                 interface: "client0",
                 address: scope.agentIP
             )
+        }
+
+        static func displayName(_ service: AuthModesDiscovery.AvahiService) -> String {
+            let name = service.txt["displayname"] ?? String(service.host.dropLast(".local".count))
+            return name.isEmpty ? service.instance : name
+        }
+
+        struct DiscoveryRow: Decodable, Sendable {
+            let displayName, hostname, ipAddress: String
+            let port: Int
+            let access: String?
+            let isMTLS: Bool?
+        }
+
+        /// Empty exact-target scans alone may retry. Any returned wrong or
+        /// duplicate row, unrelated stderr or command failure remains red.
+        func discover(
+            _ computer: AuthModesComputer,
+            matching service: AuthModesDiscovery.AvahiService
+        ) async throws -> (row: DiscoveryRow, attempts: Int) {
+            struct Discovery: Decodable { let lanDevices: [DiscoveryRow] }
+            for attempt in 0..<3 {
+                let output = try await computer.run(
+                    ["discover", "--type", "lan", "--timeout", "5s"],
+                    device: false
+                )
+                try output.result.requireSuccess()
+                try #require(output.stderr.isEmpty)
+                _ = try AuthModesJSON.object(output.stdout)
+                let rows = try JSONDecoder().decode(Discovery.self, from: output.stdoutBytes)
+                    .lanDevices
+                if rows.isEmpty && attempt < 2 { continue }
+                try #require(rows.count == 1)
+                let row = rows[0]
+                try #require(row.displayName == Self.displayName(service))
+                try #require(row.hostname == service.host && row.ipAddress == service.address)
+                try #require(row.port == service.port)
+                return (row, attempt + 1)
+            }
+            throw AuthModesDiscovery.Failure.missingOrDuplicatedTarget
         }
 
         func cleanup(pids: [Int32]) throws {

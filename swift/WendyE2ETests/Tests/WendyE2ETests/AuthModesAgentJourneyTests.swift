@@ -268,7 +268,120 @@ struct `'Auth Modes production Agent journey'` {
                                 address: agent.address
                             ).scoped(socketPath: "/var/lib/wendy/agent-control/agent.sock")
                             try await agent.start()
-                            _ = try await agent.actualPID()
+                            let openPID = try await agent.actualPID()
+                            try await owner.access(shape: "open", display: true)
+                            let openXML = try fixture.advertisement()
+                            let bootstrapPort = try #require(
+                                Int(agent.address.split(separator: ":").last ?? "")
+                            )
+                            try #require(openXML.port == bootstrapPort)
+                            try #require(openXML.txt["access"] == "open")
+                            try #require(openXML.txt["tls"] == "false")
+                            try #require(openXML.txt["principal"] == nil)
+                            let publicationDeadline = ContinuousClock.now.advanced(by: .seconds(12))
+                            var publicationObservations = [[String: Any]]()
+                            var readyPublication: AuthModesDiscovery.AvahiService?
+                            repeat {
+                                try await agent.requireRunning()
+                                try #require(try await agent.actualPID() == openPID)
+                                let remaining = Int(
+                                    ContinuousClock.now.duration(to: publicationDeadline).components
+                                        .seconds
+                                )
+                                try #require(
+                                    remaining > 0,
+                                    "Agent-authored service did not propagate within 12 seconds"
+                                )
+                                let observed = try await fixture.resolve(
+                                    cli,
+                                    timeoutSeconds: remaining
+                                )
+                                try await agent.requireRunning()
+                                let agentRecord =
+                                    observed.port == openXML.port && observed.txt == openXML.txt
+                                let initialRecord =
+                                    observed.port == fixture.initialAdvertisement.port
+                                    && observed.txt == fixture.initialAdvertisement.txt
+                                var receipt: [String: Any] = [
+                                    "instance": observed.instance, "host": observed.host,
+                                    "address": observed.address, "interface": observed.interface,
+                                    "port": observed.port, "AgentPID": openPID, "AgentAlive": true,
+                                    "matchesPackagedInitial": initialRecord,
+                                    "matchesAgentWritten": agentRecord,
+                                    "txtFieldNames": observed.txt.keys.sorted(),
+                                ]
+                                if agentRecord || initialRecord { receipt["txt"] = observed.txt }
+                                publicationObservations.append(receipt)
+                                try JSONSerialization.data(
+                                    withJSONObject: publicationObservations,
+                                    options: [.sortedKeys]
+                                )
+                                .write(
+                                    to: artifacts.appendingPathComponent(
+                                        "auth-modes-open-publication.json"
+                                    )
+                                )
+                                try #require(
+                                    agentRecord || initialRecord,
+                                    "Unexpected service fields cannot be treated as propagation"
+                                )
+                                if agentRecord {
+                                    readyPublication = observed
+                                    break
+                                }
+                                try await Task.sleep(for: .milliseconds(100))
+                            } while ContinuousClock.now < publicationDeadline
+                            let openResolved = try #require(
+                                readyPublication,
+                                "No matching Agent-written SRV and TXT before deadline"
+                            )
+                            try #require(openResolved.port == bootstrapPort)
+                            try #require(
+                                openResolved.host == fixture.scope.nativeInstance + ".local"
+                            )
+                            try #require(openResolved.txt == openXML.txt)
+                            let openName = AuthModesLANFixture.displayName(openResolved)
+                            let openJSONCache = owner.directory.appendingPathComponent(
+                                "devices.json"
+                            )
+                            try #require(
+                                !FileManager.default.fileExists(atPath: openJSONCache.path)
+                            )
+                            let openJSON = try await fixture.discover(owner, matching: openResolved)
+                            try #require(
+                                openJSON.row.access == "open" && openJSON.row.isMTLS != true
+                            )
+                            let openBrowser = try await AuthModesComputer.create(
+                                cli: cli,
+                                root: agent.root,
+                                name: "open-browser",
+                                address: agent.address,
+                                prefix: fixture.scope.clientPrefix
+                            )
+                            let openBrowserCache = openBrowser.directory.appendingPathComponent(
+                                "devices.json"
+                            )
+                            try #require(
+                                !FileManager.default.fileExists(atPath: openBrowserCache.path)
+                            )
+                            let openView = try await AuthModesTerminal.call(
+                                openBrowser,
+                                arguments: ["discover", "--type", "lan", "--timeout", "5s"],
+                                prompt: "Scanning for WendyOS devices|" + openName,
+                                answer: []
+                            )
+                            try #require(openView.exit.isSuccess)
+                            let openDisplay = try AuthModesDiscovery.deviceDisplay(
+                                openView.text,
+                                service: openName,
+                                address: openResolved.address
+                            )
+                            try #require(openDisplay == .unprovisioned)
+                            try await owner.access(shape: "open", display: true)
+                            try await agent.requireRunning()
+                            try #require(try await agent.actualPID() == openPID)
+                            let afterOpenView = try fixture.advertisement()
+                            try #require(afterOpenView == openXML)
                             _ = try await owner.success(["device", "access", "close", "--yes"])
                             try await agent.restartAfterMutation()
                             try await owner.access(shape: "closed", role: "owner", display: true)
@@ -323,40 +436,9 @@ struct `'Auth Modes production Agent journey'` {
                                     && resolved.host == fixture.scope.nativeInstance + ".local"
                             )
                             try #require(resolved.txt == xml.txt)
-                            var displayName =
-                                resolved.txt["displayname"]
-                                ?? String(resolved.host.dropLast(".local".count))
-                            if displayName.isEmpty { displayName = resolved.instance }
-                            struct Row: Decodable {
-                                let displayName, hostname, ipAddress: String
-                                let port: Int
-                                let access: String?
-                            }
-                            struct Discovery: Decodable { let lanDevices: [Row] }
-                            var observations = 0
-                            for attempt in 0..<3 {
-                                let output = try await viewer.run(
-                                    ["discover", "--type", "lan", "--timeout", "5s"],
-                                    device: false
-                                )
-                                try output.result.requireSuccess()
-                                try #require(output.stderr.isEmpty)
-                                _ = try AuthModesJSON.object(output.stdout)
-                                let rows = try JSONDecoder().decode(
-                                    Discovery.self,
-                                    from: output.stdoutBytes
-                                ).lanDevices
-                                observations += 1
-                                if rows.isEmpty && attempt < 2 { continue }
-                                try #require(rows.count == 1)
-                                let row = rows[0]
-                                try #require(
-                                    row.displayName == displayName && row.hostname == resolved.host
-                                        && row.ipAddress == resolved.address
-                                        && row.port == resolved.port && row.access == "closed"
-                                )
-                                break
-                            }
+                            let displayName = AuthModesLANFixture.displayName(resolved)
+                            let closedJSON = try await fixture.discover(viewer, matching: resolved)
+                            try #require(closedJSON.row.access == "closed")
                             let browser = try await AuthModesComputer.create(
                                 cli: cli,
                                 root: agent.root,
@@ -384,7 +466,7 @@ struct `'Auth Modes production Agent journey'` {
                                 answer: []
                             )
                             try #require(cold.exit.isSuccess)
-                            let coldDisplay = try AuthModesDiscovery.closedDisplay(
+                            let coldDisplay = try AuthModesDiscovery.deviceDisplay(
                                 cold.text,
                                 service: displayName,
                                 address: resolved.address
@@ -431,7 +513,7 @@ struct `'Auth Modes production Agent journey'` {
                             let afterXML = try fixture.advertisement()
                             try #require(afterXML == xml)
                             try #require(try fixture.marker() == actualPID)
-                            let warmDisplay = try AuthModesDiscovery.closedDisplay(
+                            let warmDisplay = try AuthModesDiscovery.deviceDisplay(
                                 warm.text,
                                 service: displayName,
                                 address: resolved.address
@@ -440,6 +522,23 @@ struct `'Auth Modes production Agent journey'` {
                                 withJSONObject: [
                                     "publication":
                                         "ordinary native Avahi service in private rootfs",
+                                    "firstViewOpen": [
+                                        "AgentPID": openPID,
+                                        "observedInstance": openResolved.instance,
+                                        "observedServer": openResolved.host,
+                                        "observedAddress": openResolved.address,
+                                        "observedInterface": openResolved.interface,
+                                        "observedPort": openResolved.port,
+                                        "observedTXT": openResolved.txt,
+                                        "agentAuthoredAccess": openXML.txt["access"] ?? "",
+                                        "agentAuthoredTLS": openXML.txt["tls"] ?? "",
+                                        "agentAuthoredPort": openXML.port,
+                                        "publicDisplayName": openName,
+                                        "JSONAttempts": openJSON.attempts,
+                                        "freshHumanUnprovisioned": openDisplay == .unprovisioned,
+                                        "afterViewAgentAuthoredAccess": afterOpenView.txt["access"]
+                                            ?? "",
+                                    ],
                                     "browserCache": [
                                         "hostname": cached.hostname, "ip": cached.ip,
                                         "displayName": cached.displayName, "port": cached.port,
@@ -453,7 +552,7 @@ struct `'Auth Modes production Agent journey'` {
                                     "agentAuthoredAccess": xml.txt["access"] ?? "",
                                     "agentAuthoredTLS": xml.txt["tls"] ?? "",
                                     "agentAuthoredPort": xml.port, "AgentPID": actualPID,
-                                    "markerPID": marker, "JSONAttempts": observations,
+                                    "markerPID": marker, "JSONAttempts": closedJSON.attempts,
                                     "coldClosed": coldDisplay == .closed,
                                     "warmClosed": warmDisplay == .closed,
                                     "browserFingerprint": browser.identity.fingerprint,

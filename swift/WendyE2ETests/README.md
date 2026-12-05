@@ -1074,7 +1074,8 @@ compares the native identity observations before classifying each actual result.
 Agent-only Linux Desktop/Unitree installation previews remain no-write checks.
 
 `WENDY_E2E_AUTH_MODES_LAN_FIXTURE=/private/lan.json` selects native Linux
-Closed discovery. Start the stock runner as the ordinary user inside the
+first-view Open discovery before its first Close, then Closed discovery. Start
+the stock runner as the ordinary user inside the
 provisioned Agent mount/network scope, with the disposable-Agent flag and explicit
 Agent binary directory. The descriptor supplies distinct typed Agent/client/outer
 namespace IDs, `agentIP`, `clientIP`, `clientPrefix`, `nativeInstance`,
@@ -1085,7 +1086,12 @@ normal Avahi and D-Bus services in disposable root filesystems with private
 accounts/runtime paths, restricted to the paired interfaces, and owns teardown.
 The test installs only its absent packaged service template. A real client-side
 DNS-SD resolution binds the instance/address to Agent-authored access/TLS/port XML.
-Local UDS status reports operator without setting the LAN marker; authenticated
+A single bounded passive readiness check distinguishes only the exact packaged
+initial record from the matching Agent-written SRV/TXT, with Agent liveness;
+unrelated observations remain failures. Open JSON and fresh human views require
+the actual target, unprovisioned glyph and no Closed legend. This does not prove
+missing access TXT or Enrolled display; their Go selections stay. Local UDS
+status reports operator without setting the LAN marker; authenticated
 viewer info/log replay records the actual Agent PID. Fresh trusted-browser PTY
 and pipe JSON discovery check the exact target. The browser starts without a
 discovery cache; its own cached target is checked before the second view. Only

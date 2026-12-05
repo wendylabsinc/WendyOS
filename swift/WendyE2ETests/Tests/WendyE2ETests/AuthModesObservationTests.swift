@@ -234,14 +234,14 @@ struct AuthModesObservationTests {
         let correct =
             "◐ AuthModes-fixture 192.0.2.1\n● provisioned  ○ unprovisioned  ◐ closed (trusted keys only)\n"
         #expect(
-            try AuthModesDiscovery.closedDisplay(
+            try AuthModesDiscovery.deviceDisplay(
                 known,
                 service: "AuthModes-fixture",
                 address: "192.0.2.1"
-            ) == .missingClosedMarker
+            ) == .unprovisioned
         )
         #expect(
-            try AuthModesDiscovery.closedDisplay(
+            try AuthModesDiscovery.deviceDisplay(
                 correct,
                 service: "AuthModes-fixture",
                 address: "192.0.2.1"
@@ -266,7 +266,7 @@ struct AuthModesObservationTests {
             ),
         ] {
             #expect(throws: AuthModesDiscovery.Failure.self) {
-                try AuthModesDiscovery.closedDisplay(
+                try AuthModesDiscovery.deviceDisplay(
                     table,
                     service: "AuthModes-fixture",
                     address: "192.0.2.1"
