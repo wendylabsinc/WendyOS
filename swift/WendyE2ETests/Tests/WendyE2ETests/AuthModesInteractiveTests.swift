@@ -2,6 +2,10 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
+#if os(Linux)
+    import Glibc
+#endif
+
 private let authModesOwnedInteractiveEnabled: Bool = {
     #if os(Linux)
         WendyE2EMachine.cli.isLocal
@@ -37,6 +41,172 @@ struct AuthModesInteractiveTests {
             let before = try Data(contentsOf: URL(fileURLWithPath: owner.identity.path))
             try await Self.desktopRoutes(owner, identity: before)
         }
+    }
+
+    /// Requires externally verified VM custody plus this boot's virtual-input-only USB view.
+    /// Both public branches stop before Wi-Fi, enrollment or any firmware write.
+    @Test(
+        .timeLimit(.minutes(3)),
+        .enabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_NO_USB_FIXTURE"] != nil,
+            "Requires the verified private no-USB-passthrough guest descriptor"
+        )
+    )
+    func `A28 Lite picker refuses close and reports no board without close`() async throws {
+        #if os(Linux)
+            struct NoUSBFixture: Decodable, Sendable {
+                let disposable, noUSBPassthrough: Bool
+                let bootID: String
+                let uid: UInt32
+            }
+            let path = try #require(
+                ProcessInfo.processInfo.environment["WENDY_E2E_AUTH_MODES_NO_USB_FIXTURE"]
+            )
+            let fixture = try JSONDecoder().decode(
+                NoUSBFixture.self,
+                from: Data(contentsOf: URL(fileURLWithPath: path))
+            )
+            @Sendable func requireNoBoard() throws {
+                try #require(fixture.disposable && fixture.noUSBPassthrough)
+                try #require(geteuid() != 0 && geteuid() == fixture.uid)
+                let boot = try String(
+                    contentsOfFile: "/proc/sys/kernel/random/boot_id",
+                    encoding: .utf8
+                )
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                try #require(boot == fixture.bootID && UUID(uuidString: boot) != nil)
+                let files = FileManager.default
+                let bus = URL(fileURLWithPath: "/sys/bus/usb/devices")
+                if files.fileExists(atPath: bus.path) {
+                    for entry in try files.contentsOfDirectory(atPath: bus.path) {
+                        let path = bus.appendingPathComponent(entry)
+                        guard files.fileExists(atPath: path.appendingPathComponent("idVendor").path)
+                        else { continue }
+                        func field(_ name: String) throws -> String {
+                            try String(
+                                contentsOf: path.appendingPathComponent(name),
+                                encoding: .utf8
+                            )
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        let vendor = try field("idVendor")
+                        let product = try field("idProduct")
+                        let label = try field("product")
+                        let kind = try field("bDeviceClass")
+                        let rootHub =
+                            vendor == "1d6b" && ["0002", "0003"].contains(product) && kind == "09"
+                        let virtualInput =
+                            vendor == "05ac" && kind == "00"
+                            && ((product == "8105" && label == "Virtual USB Keyboard")
+                                || (product == "8106" && label == "Virtual USB Digitizer"))
+                        try #require(
+                            rootHub || virtualInput,
+                            "No-board fixture permits only verified virtual USB input and root hubs"
+                        )
+                    }
+                }
+                let serial = try files.contentsOfDirectory(atPath: "/sys/class/tty")
+                try #require(!serial.contains { $0.hasPrefix("ttyUSB") || $0.hasPrefix("ttyACM") })
+            }
+            try requireNoBoard()
+            try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+                let root = try AuthModesInstallerFixture.privateRoot()
+                defer { AuthModesInstallerFixture.remove(root) }
+                let owner = try await AuthModesComputer.create(
+                    cli: cli,
+                    root: root,
+                    name: "lite-owner",
+                    address: "unused"
+                )
+                let before = try Data(contentsOf: URL(fileURLWithPath: owner.identity.path))
+                var observations = [[String: Any]]()
+                var chosenBoardRow: String?
+                for close in [true, false] {
+                    try requireNoBoard()
+                    var arguments = [
+                        "os", "install", "--device-name", "auth-modes-inert", "--no-wifi",
+                        "--pre-enroll=false",
+                    ]
+                    if close { arguments.append("--close") }
+                    let result = try await AuthModesTerminal.call(
+                        owner,
+                        arguments: arguments,
+                        prompt: "Select a device",
+                        answer: [27, 91, 90],
+                        target: "ESP32-C6",
+                        seekTarget: true,
+                        followingSelection: .init(
+                            prompt: "Select your board model",
+                            answer: [27, 91, 66],
+                            target: "Generic ESP32-C6 board, 4MB flash",
+                            seekTarget: true
+                        )
+                    )
+                    try #require(
+                        result.selectedTargets == ["ESP32-C6", "Generic ESP32-C6 board, 4MB flash"]
+                    )
+                    try #require(result.selectedRows.count == 2)
+                    let boardRow = result.selectedRows[1].trimmingCharacters(
+                        in: .whitespacesAndNewlines
+                    )
+                    try #require(!boardRow.isEmpty)
+                    if let chosenBoardRow {
+                        try #require(boardRow == chosenBoardRow)
+                    } else {
+                        chosenBoardRow = boardRow
+                    }
+                    try #require(result.exit.code != 0 && result.exit.signal == 0)
+                    let ordinaryResult: Bool
+                    if close {
+                        ordinaryResult =
+                            result.text.contains(
+                                "--close is not supported for Wendy Lite installs: they write no config partition"
+                            )
+                            && result.text.contains(
+                                "install without --close, then run 'wendy device access close'"
+                            )
+                            && result.text.contains(owner.identity.fingerprint)
+                            && !result.text.contains("Scanning for ESP32 devices...")
+                    } else {
+                        ordinaryResult =
+                            result.text.contains("Scanning for ESP32 devices...")
+                            && result.text.contains("No ESP32 device detected.")
+                            && result.text.contains("ESP32 not found: no ESP32 serial port found")
+                            && !result.text.contains("--close is not supported")
+                    }
+                    try #require(
+                        ordinaryResult,
+                        "Real catalog choice must reach the exact safe Lite branch"
+                    )
+                    try #require(
+                        !result.text.contains("WARNING:") && !result.text.contains("Flashing")
+                    )
+                    try AuthModesDirectCLI.requireUnchanged(before, at: owner.identity.path)
+                    try #require(AuthModesDirectCLI.mode(owner.identity) == 0o600)
+                    try requireNoBoard()
+                    observations.append([
+                        "close": close, "selectedTargets": result.selectedTargets,
+                        "selectedRows": result.selectedRows, "exit": result.exit.code,
+                        "ownerFingerprint": owner.identity.fingerprint,
+                        "ownerMode": try AuthModesDirectCLI.mode(owner.identity),
+                    ])
+                    let artifacts = URL(
+                        fileURLWithPath: try WendyE2ERecorder(
+                            filePath: #filePath,
+                            function: #function,
+                            line: #line
+                        ).testDirectoryPath
+                    )
+                    try JSONSerialization.data(withJSONObject: observations, options: [.sortedKeys])
+                        .write(
+                            to: artifacts.appendingPathComponent("auth-modes-lite-no-board.json")
+                        )
+                    print(
+                        "A28 real Lite board selection close=\(close) normalExit=\(result.exit.code); owner unchanged; only verified virtual USB devices and no serial board"
+                    )
+                }
+            }
+        #endif
     }
 
     /** Explicit terminal Yes establishes only this owned local key as owner.

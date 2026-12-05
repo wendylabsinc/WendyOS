@@ -1120,7 +1120,16 @@ No real account, live Cloud issuance, Cloud authorization substitute or live une
 are explicit skips without their fixture; opted-in missing prerequisites fail.
 
 `WENDY_E2E_AUTH_MODES_INTERACTIVE=true` adds bounded PTY desktop selection and
-owner Yes consent on the disposable Agent. The same 0600 identity traverses both
+owner Yes consent on the disposable Agent. The additional
+`WENDY_E2E_AUTH_MODES_NO_USB_FIXTURE` descriptor gates A28's real two-stage Lite
+picker: `disposable`, `noUSBPassthrough`, current Linux `bootID` and ordinary
+`uid` must match an externally verified private guest. Only known virtual USB
+input/root hubs and no USB serial ports are allowed, checked before/after both
+commands. The same actual release-catalog board must refuse `--close`, then
+report no board during normal discovery without it, before Wi-Fi/enrollment or
+firmware writes. A missing catalog row or unsafe guest is no installation proof.
+The original product unit remains; no physical board is attached for this test.
+The same 0600 identity traverses both
 desktop choices and establishes the confirmed Closed owner; cleanup disposes its
 private state. Navigation waits for the selected desktop row before Enter.
 Linux instructions must include `--network-access network`; Mac instructions

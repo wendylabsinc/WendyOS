@@ -247,7 +247,6 @@ struct `'Auth Modes isolated acceptance'` {
                 "TestAuthModesA28DesktopRefusalBeforeReadiness", "TestAuthModesA28FailedFirstBoot",
                 "TestAuthModesA28SeedWriteFailure",
                 "TestInstallCloseSeedsThisComputerAsOwner",
-                "TestInstallCloseRefusedWhereNoConfigPartitionIsWritten",
                 "TestInstallCloseNeverLeavesTheDeviceOpenSilently",
                 "TestInstallCloseSurfacesAPinMismatchAtOnce",
             ]

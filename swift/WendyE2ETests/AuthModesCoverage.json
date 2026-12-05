@@ -787,6 +787,10 @@
         {
           "file": "Tests/WendyE2ETests/AuthModesInteractiveTests.swift",
           "name": "A28 native desktop picker prints platform instructions and refuses close"
+        },
+        {
+          "file": "Tests/WendyE2ETests/AuthModesInteractiveTests.swift",
+          "name": "A28 Lite picker refuses close and reports no board without close"
         }
       ],
       "knownIssues": [
@@ -891,6 +895,7 @@
     "historicalRegistryConflict": "The retired Python registry_journey ended with owner device access open --yes, Open reporting and absent trusted state. That assertion remains in historical Git/lane evidence and conflicts with the revised wipe requirement; it is not exercised or relabelled as a native pass. Native cleanup disposes its private Closed Agent and state.",
     "ordinaryPublicExchange": "Native A01 whole human/JSON output is imported unchanged by file and stdin; default-format receipts and independent role/label/addedBy/thisComputer inventory bind the same actual fingerprint. The A01 Go wrapper and duplicate A10 public-output selection are retired; original product unit definitions remain. Raw-terminal EOF remains explicitly unproved.",
     "firstViewOpenDiscovery": "Native paired-Linux A20 observes a fresh production Agent before its first Close: actual Open status, Agent-written access=open/tls=false/port XML, exact separate client DNS-SD identity and matching JSON/human row with unprovisioned glyph and no Closed legend. Passive publication readiness has one 12-second deadline and live PID; only the exact packaged initial SRV/TXT may precede the matching Agent-written record. Unexpected fields stay red. Shared local name/strict JSON operations retain empty-only three-attempt retries; Closed warm WDY-4450 stays strict. This adds no absent-access, Enrolled or no-plaintext-fallback-hook proof; all unmatched Go selections and original units remain.",
+    "liteNoBoardInstallation": "The native A28 two-stage release-backed picker observes a real target family and board before each Enter. A dedicated boot-bound disposable no-USB-passthrough descriptor and strict virtual-input/root-hub-only USB plus no serial-port checks gate both branches. With close, the normal Lite refusal names device access close; without close, the CLI scans and reports no ESP32 before Wi-Fi/enrollment/firmware. Exact chosen board row, statuses and unchanged owner bytes/0600 mode are retained. The existing positional CLI proof completes TestInstallCloseRefusedWhereNoConfigPartitionIsWritten parity; only its E2E selection retires, product unit stays. No installation or hardware proof is inferred.",
     "legacy": "The read-only legacy Python route/delegate is retired after real native qualification. Legacy fixture selection remains explicit; requested missing/invalid setup fails, unsupported platforms skip. The separately identified old Agent is uninstrumented; its info and unsupported-command proof does not credit current-Agent counters."
   }
 }
