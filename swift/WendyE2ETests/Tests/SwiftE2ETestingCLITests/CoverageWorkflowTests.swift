@@ -270,6 +270,7 @@ struct `stock Bash coverage lifecycle` {
                 let argv = root.appendingPathComponent("argv")
                 var environment = ProcessInfo.processInfo.environment
                 environment["COVERAGE_TOOL"] = tool.path
+                environment["SUITE_TOOL"] = tool.path
                 environment["PACKAGE_DIR"] = root.path
                 environment["FAKE_BIN"] = root.path
                 environment["PATH"] = root.path + ":" + environment["PATH", default: ""]

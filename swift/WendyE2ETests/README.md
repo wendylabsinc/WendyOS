@@ -417,7 +417,7 @@ The most useful environment variables are:
 | `WENDY_E2E_CLI_OS` / `WENDY_E2E_AGENT_OS` | Override machine OS metadata. |
 | `WENDY_E2E_ISOLATION` | Sandbox mode: `per-test`, `per-run`, or `none`. |
 | `WENDY_E2E_PARALLEL` | Enables parallel test execution when supported by the runner. |
-| `WENDY_E2E_TEST_TIMEOUT_SECONDS` | SwiftPM test process timeout in seconds; 0 disables. |
+| `WENDY_E2E_TEST_TIMEOUT_SECONDS` | Suite deadline in seconds (`--test-timeout`), starting with `swift test`; companion-tool and CLI/Agent builds are outside it. 0 disables. |
 | `WENDY_E2E_VERBOSE` | Print every machine command before it runs. |
 
 Sandbox isolation modes:
@@ -693,6 +693,12 @@ as `wendy --version`.
 
 ### Scenarios
 
+Write E2E actions, fixture orchestration and behavioral assertions in Swift. Use
+the scenario’s sessions and its existing before/after hooks so commands, cleanup
+and observations belong to the same test. Drive the real product binaries; put
+a missing shared capability in the harness when a concrete scenario requires it.
+Sample applications and inputs may use the language whose behavior is under test.
+
 Use scenarios for setup and teardown. Do not start E2E sessions in suite `init`
 or `deinit`; the harness needs the `@Test` call site to choose the right sandbox
 and recording paths.
@@ -810,6 +816,69 @@ let cli = try await WendyE2ESession.begin(for: WendyE2EMachine.cli)
 try await cli.sh("wendy --version")
 try await cli.end()
 ```
+
+For a bounded foreground command on a **local POSIX session**, pass literal argv:
+
+```swift
+let result = try await cli.run(executable: "wendy", arguments: ["--version"], timeoutSeconds: 20)
+try result.requireSuccess()
+```
+
+The child inherits the session environment and working directory. Supply
+`environment:` for an exact replacement, including any required PATH and coverage
+location. Ordinary commands and streams use the existing redacted recorder.
+For credential-bearing commands pass `recording: .privateCommand`; only execution
+metadata is recorded. Keep sensitive values out of assertion diagnostics.
+
+SwiftPM builds the sibling `wendy-e2e-process` tool with the package. Its dedicated
+process group is owned through command completion, timeout or task cancellation.
+The foreground child has closed input. On normal exit the harness drains any
+remaining members of that group and returns the leader’s status. A deadline
+returns 124, sets `timedOut` and preserves partial stdout and stderr. Cancellation
+throws after cleanup. Under the stock suite watchdog, each supervisor also
+registers before spawning so it can drain its group on the outer suite deadline.
+SSH and Windows sessions are rejected before launch.
+
+For live local children, `signal(_:deadline:)` targets the leader only.
+`interruptGroup(deadline:)` sends SIGINT to the original owned group while its
+leader remains unreaped. Neither operation establishes a natural foreground exit;
+group interruption also leaves the leader-only interrupt observation indeterminate.
+
+For CLI validation that must avoid network contact, local macOS and Linux
+sessions can use `runObservingConnections(executable:arguments:savedDefault:)`.
+It replaces the `127.0.0.1:1` argument sentinel with an owned loopback listener,
+proves a real handshake before launch, and writes the existing
+`network-observation.json` counts after exit. With `savedDefault: true`, it
+requires identical unauthenticated config/snapshot files and seeds a second,
+independent listener into both before launch. The child receives only the CLI
+fixture environment, including the resolved PATH and GOCOVERDIR, closed stdin,
+and the owned runner's split output and ten-second deadline. Deadline failures
+retain partial output and are explicitly rejected by `LocalCLIAssertions`.
+For provisioned POSIX SSH validation, the normal `--cli-bin-dir` pair is probed
+using an explicit observer capability identifier and sibling startup.
+`supportsProvisionedConnectionObservation()` enables the same run call, with all
+listeners, config changes and receipts on that host. An older or absent normal
+pair retains the existing fallback. `WENDY_E2E_OBSERVER_TOOLS_DIR` is an optional
+strict override; failed admission there fails the run. `WENDY_E2E_SSH_CONFIG` may
+select a coordinator-side OpenSSH config. The private one-shot result is bounded
+to 8 MiB, with five seconds to receive a request; missing executables and helper failures are distinct from CLI refusals,
+and the ten-second child deadline retains partial output and `timedOut`.
+Windows and unprovisioned SSH validation retain the existing on-session backend.
+
+Persistent saved-context checks can instead keep a
+`WendyE2ETCPConnectionObserver`, seed its `endpoint` before starting Wendy, and
+call `drain()` between commands. `positiveControl` records the successful initial
+handshake; each drain counts only subsequent queued connections and closes those
+peers. Close the observer in `defer`; separate instances have independent queues.
+
+For saved-context specs on a qualified SSH POSIX host, set
+`WENDY_E2E_CONTEXT_TOOLS_DIR` to its absolute directory containing the prebuilt
+`swift-e2e-testing` and `wendy-e2e-process` pair. No remote compiler is used.
+`WENDY_E2E_SSH_CONFIG` optionally selects a coordinator-side OpenSSH config;
+host-key verification stays enabled. The native backend requires an absolute,
+isolated CLI HOME/work directory and keeps one private listener/file owner across
+all calls. An explicitly configured helper failure fails the case. Without this
+qualified pair, and on Windows, the existing on-session backend remains active.
 
 Use `WendyE2ESession.with` for cleanup-safe lifetimes:
 

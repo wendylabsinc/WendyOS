@@ -14,6 +14,22 @@ public struct WendyE2EShellStatus: Sendable, CustomStringConvertible {
         String(describing: self.terminationStatus)
     }
 
+    /// A normal process exit status. Signal termination has no exit code.
+    package var exitCode: Int? {
+        guard case .exited(let code) = self.terminationStatus else { return nil }
+        return Int(code)
+    }
+
+    /// The POSIX signal that terminated a child, if it did not exit normally.
+    public var terminationSignal: Int32? {
+        #if os(Windows)
+            nil
+        #else
+            guard case .signaled(let signal) = terminationStatus else { return nil }
+            return signal
+        #endif
+    }
+
     // MARK: - Internal
 
     let terminationStatus: TerminationStatus
@@ -24,6 +40,12 @@ public struct WendyE2EShellStatus: Sendable, CustomStringConvertible {
 }
 
 public struct WendyE2EShellResult: Sendable {
+    /// Distinguishes a harness deadline from a program that returned 124 itself.
+    public internal(set) var timedOut = false
+    /// Original-group observation before cleanup; nil is not a clean-exit claim.
+    public internal(set) var descendantCleanupRequired: Bool? = nil
+    /// Separate pre-cleanup observation after an operator-directed leader SIGINT.
+    public internal(set) var descendantCleanupRequiredAfterLeaderInterrupt: Bool? = nil
     public let machine: WendyE2EMachine
     public let command: String
     public let processID: String?
