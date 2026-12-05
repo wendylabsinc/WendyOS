@@ -38,12 +38,12 @@ For other selections, start with the source and fixture contract at the exact PR
 | Work | Published source / fixture contract | What remains to supply |
 |---|---|---|
 | Core scenarios and process support | [shared harness README](https://github.com/wendylabsinc/WendyOS/blob/0e0bd7e2ba67ee0848ac987566b630b1846f0d4e/swift/WendyE2ETests/README.md) | Explicit selection, isolated outputs and actual domain fixture. |
-| Cache preflight on a separate CLI host | [current reporting/cache guide](https://github.com/wendylabsinc/WendyOS/blob/bdf8dfc492e29a280ac3dba9e8a4f552b329000d/swift/WendyE2ETests/README.md) | Bash cache prefers an adjacent CLI-side pair, then privately delivers the runner pair on matching Darwin/Linux OS and architecture. Compatible CLI runtime libraries and a dedicated fixture remain required; authenticated LAN cold/warm proof is pending. |
-| Apps, builds, attach and MCP | [app workflow suite](https://github.com/wendylabsinc/WendyOS/blob/e3785514e426e244c64e958a38c3f99feb41a867/swift/WendyE2ETests/README.md) | Docker/Buildx or private containerd as the selected spec requires; owned runtime, payloads and independent HTTP observations. |
-| Device/network/simulator | [device workflow suite](https://github.com/wendylabsinc/WendyOS/blob/640e7f528bb78b8b199f7c0ad057e663e85f05eb/swift/WendyE2ETests/README.md) | Actual reserved device, issued-identity/retirement path, private network/radio or simulator fixtures, depending on selection. |
-| Media, ROS and local assistant | [media workflow suite](https://github.com/wendylabsinc/WendyOS/blob/6001168a1ca3bb65d23bbbcaa17396f2bc18d3bb/swift/WendyE2ETests/README.md) | Actual camera/audio/ROS/model inputs, independent decoded observations and exact cleanup. |
-| Auth Modes | [AuthModesCoverage.json](https://github.com/wendylabsinc/WendyOS/blob/ea9856971260727eb65f1f55a4b9a5882a1d6d6e/swift/WendyE2ETests/AuthModesCoverage.json) | Guard observes provisioned loopback PID/mnt/net/UTS; A30 requires private /config; Closed seed consumption is qualified on Linux. Standalone Linux A20 discovery is qualified; A01/A27 sudo is qualified only for the isolated invoking-user/profile on Ubuntu; live named TXT, Cloud, USB and other sudo platforms remain separate. Eight live-fixture call sites are excluded from wipe-compliant readiness; see the Auth inventory. |
-| Apps & Deployments | [AppsDeploymentsDraft.md](https://github.com/wendylabsinc/WendyOS/blob/acadb66b9cbac9f541388d7e813634e44a124d79/swift/WendyE2ETests/AppsDeploymentsDraft.md#swift-port-inventory) | Signed Cloud/registry access and scoped restoration, actual workload and fleet/device or browser fixture as selected. |
+| Cache preflight on a separate CLI host | [current reporting/cache guide](https://github.com/wendylabsinc/WendyOS/blob/ff98cc153123783e127a12f7fc2d49413ea53c7a/swift/WendyE2ETests/README.md) | Bash cache prefers an adjacent CLI-side pair, then privately delivers the runner pair on matching Darwin/Linux OS and architecture. A compatible system ABI and dedicated fixture remain required; the Linux static-Swift pair is qualified for its target, and authenticated LAN cold/warm proof is pending. |
+| Apps, builds, attach and MCP | [app workflow suite](https://github.com/wendylabsinc/WendyOS/blob/f7ad2629c54369da57e4f9af36a7eb5e60dfa300/swift/WendyE2ETests/README.md) | Docker/Buildx or private containerd as the selected spec requires; owned runtime, payloads and independent HTTP observations. |
+| Device/network/simulator | [device workflow suite](https://github.com/wendylabsinc/WendyOS/blob/9798898542cc598bd2ca09deffc69e6f3e1e1fb0/swift/WendyE2ETests/README.md) | Actual reserved device, issued-identity/retirement path, private network/radio or simulator fixtures, depending on selection. |
+| Media, ROS and local assistant | [media workflow suite](https://github.com/wendylabsinc/WendyOS/blob/22ab5be9f4d304995dafe04e5b80fcfa27ddf57c/swift/WendyE2ETests/README.md) | Actual camera/audio/ROS/model inputs, independent decoded observations and exact cleanup. |
+| Auth Modes | [AuthModesCoverage.json](https://github.com/wendylabsinc/WendyOS/blob/99ffebfcd670684c1e52c252adae652a3864d27a/swift/WendyE2ETests/AuthModesCoverage.json) | Guard observes provisioned loopback PID/mnt/net/UTS; A30 requires private /config; Closed seed consumption is qualified on Linux. Standalone Linux A20 discovery is qualified; A01/A27 sudo is qualified only for the isolated invoking-user/profile on Ubuntu; live named TXT, Cloud, USB and other sudo platforms remain separate. Eight static live-fixture callers serving nine selectors are excluded from wipe-compliant readiness; see the Auth inventory. |
+| Apps & Deployments | [AppsDeploymentsDraft.md](https://github.com/wendylabsinc/WendyOS/blob/0e0bc3db70c83dd9d09b1fee3644a3aaad863007/swift/WendyE2ETests/AppsDeploymentsDraft.md#swift-port-inventory) | Signed Cloud/registry access and scoped restoration, actual workload and fleet/device or browser fixture as selected. |
 
 These pointers intentionally use immutable PR blobs: the draft-only guides and fixtures are absent from this documentation PR's main base. Source paths and APIs in later slices can differ; follow the live PR from the entry page and record the actual tested head. Never turn a missing fixture into an invented pass or use a product fix from another branch as baseline credit.
 
@@ -62,7 +62,17 @@ At app head `c1da9269f7e4150294322e09ab73251a1e731915`, [the separate real-produ
 
 The [SSH delivery qualification](HANDOVER-E2E-INVENTORY.md#published-bash-cache-delivery-over-ssh--december-5) applies to Bash cache preflight only. Other limited-auth, PowerShell and configuration-copy consumers retain their separate placement/validation rules.
 
-The [limited-auth CLI-side API](https://github.com/wendylabsinc/WendyOS/blob/bdf8dfc492e29a280ac3dba9e8a4f552b329000d/swift/WendyE2ETests/README.md#L485) accepts `_limited-auth SOURCE` or `_limited-auth SOURCE DESTINATION` on the original CLI machine/user before HOME changes. Provisioned POSIX admission, direct preflight and scenario copying now consume it; authenticated cache success remains unqualified. Follow the [API/propagation limits](HANDOVER-E2E-INVENTORY.md#published-limited-auth-validationcopy-api--december-4); Windows and unqualified deployments retain their prior backend.
+The [limited-auth CLI-side API](https://github.com/wendylabsinc/WendyOS/blob/ff98cc153123783e127a12f7fc2d49413ea53c7a/swift/WendyE2ETests/README.md#L485) accepts `_limited-auth SOURCE` or `_limited-auth SOURCE DESTINATION` on the original CLI machine/user before HOME changes. Provisioned POSIX admission, direct preflight and scenario copying now consume it; authenticated cache success remains unqualified. Follow the [API/propagation limits](HANDOVER-E2E-INVENTORY.md#published-limited-auth-validationcopy-api--december-4); Windows and unqualified deployments retain their prior backend.
+
+## Cache delivery regression command
+
+With `WENDY_E2E_CACHE_TEST_CLI` and `WENDY_E2E_CACHE_TEST_SERVER` set to the real built binaries, the reporting owner ran this from the repository root on macOS and Ubuntu, with **18/18** on each:
+
+```bash
+swift test --package-path swift/WendyE2ETests --disable-automatic-resolution --filter DeviceCachePreflightTests
+```
+
+The [static-pair scope](HANDOVER-E2E-INVENTORY.md#published-linux-static-swift-cache-pair--december-5) retains target ABI/architecture limits and the pending live Dev LAN proof. This docs update validates the command from source/receipt without rerunning the fixture.
 
 ## CI pointers
 
