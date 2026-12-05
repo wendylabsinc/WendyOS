@@ -69,6 +69,167 @@
             }
         }
 
+        @Test("rejects refresh, registry, and secret-reference authority")
+        func rejectsRefreshRegistryAndSecretReferences() throws {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let baseline = try profile(fixture)
+            for (field, value) in [
+                ("refreshToken", "synthetic-refresh" as Any),
+                ("oauthRefreshTokenRef", "synthetic-refresh-ref" as Any),
+                ("registryPrivateKey", "synthetic-registry-key" as Any),
+                ("registryKeyId", "synthetic-registry-id" as Any),
+                ("apiKey", "keychain:synthetic" as Any),
+                ("dpopPrivateKey", "secret-store:synthetic" as Any),
+            ] {
+                let invalid = try mutatingAuth(in: baseline) { $0[field] = value }
+                try expectRejected(invalid, fixture: fixture)
+            }
+        }
+
+        @Test("rejects typed nested fields and unexpected profile settings")
+        func rejectsTypedNestedAndUnexpectedValues() throws {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let baseline = try profile(fixture)
+            let invalid = [
+                try mutatingAuth(in: baseline) { $0["apiKey"] = ["nested": "value"] },
+                try mutatingCertificate(in: baseline) { $0["userId"] = ["nested": "value"] },
+                try mutatingCertificate(in: baseline) {
+                    $0["organizationId"] = NSNumber(value: true)
+                },
+                try mutating(in: baseline) { $0["analytics"] = ["enabled": NSNumber(value: 0)] },
+                try mutatingAuth(in: baseline) { $0["unexpected"] = "value" },
+            ]
+            for profile in invalid { try expectRejected(profile, fixture: fixture) }
+        }
+
+        @Test("rejects a wrong operator tenant or route")
+        func rejectsWrongOperatorTenantOrRoute() throws {
+            let fixture = try Fixture()
+            defer { fixture.cleanup() }
+            let baseline = try profile(fixture)
+            let wrongTenant = try mutatingCertificate(in: baseline) {
+                $0["principalUri"] = "spiffe://wendy.sh/tenant/other/operator/test-user"
+            }
+            let wrongRoute = try mutatingAuth(in: baseline) {
+                $0["cloudGRPC"] = "api.wendy.dev:443"
+            }
+            try expectRejected(wrongTenant, fixture: fixture)
+            try expectRejected(wrongRoute, fixture: fixture)
+
+            let mismatchedCertificate = try Fixture(
+                operatorCertificatePrincipal:
+                    "spiffe://wendy.sh/tenant/\(Self.tenant)/operator/other-user"
+            )
+            defer { mismatchedCertificate.cleanup() }
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    "initial",
+                    config: mismatchedCertificate.config,
+                    source: mismatchedCertificate.source,
+                    state: mismatchedCertificate.state
+                )
+            }
+        }
+
+        @Test("enforces separate initial and follow-up credential windows")
+        func enforcesCredentialWindows() throws {
+            let shortInitialAccess = try Fixture()
+            defer { shortInitialAccess.cleanup() }
+            var initialProfile = try profile(shortInitialAccess)
+            var initialAuth = try #require(initialProfile["auth"] as? [[String: Any]])
+            initialAuth[0]["oauthExpiresAt"] = ISO8601DateFormatter().string(
+                from: Date().addingTimeInterval(34 * 60)
+            )
+            initialProfile["auth"] = initialAuth
+            let initialBytes = try JSONSerialization.data(withJSONObject: initialProfile)
+            try shortInitialAccess.write(initialBytes, to: shortInitialAccess.config)
+            try shortInitialAccess.write(initialBytes, to: shortInitialAccess.source)
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    "initial",
+                    config: shortInitialAccess.config,
+                    source: shortInitialAccess.source,
+                    state: shortInitialAccess.state
+                )
+            }
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: shortInitialAccess.config,
+                    source: shortInitialAccess.source,
+                    state: shortInitialAccess.state
+                ) == nil
+            )
+
+            let shortInitialCertificate = try Fixture(operatorCertificateLifetime: 34 * 60)
+            defer { shortInitialCertificate.cleanup() }
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    "initial",
+                    config: shortInitialCertificate.config,
+                    source: shortInitialCertificate.source,
+                    state: shortInitialCertificate.state
+                )
+            }
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: shortInitialCertificate.config,
+                    source: shortInitialCertificate.source,
+                    state: shortInitialCertificate.state
+                ) == nil
+            )
+
+            let shortFollowupCertificate = try Fixture(operatorCertificateLifetime: 1_024)
+            defer { shortFollowupCertificate.cleanup() }
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: shortFollowupCertificate.config,
+                    source: shortFollowupCertificate.source,
+                    state: shortFollowupCertificate.state
+                )
+            }
+            let sufficientFollowupCertificate = try Fixture(operatorCertificateLifetime: 1_100)
+            defer { sufficientFollowupCertificate.cleanup() }
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: sufficientFollowupCertificate.config,
+                    source: sufficientFollowupCertificate.source,
+                    state: sufficientFollowupCertificate.state
+                ) == nil
+            )
+
+            let followup = try Fixture()
+            defer { followup.cleanup() }
+            let baseline = try profile(followup)
+            let shortAccess = try mutatingAuth(in: baseline) {
+                $0["oauthExpiresAt"] = ISO8601DateFormatter().string(
+                    from: Date().addingTimeInterval(1_024)
+                )
+            }
+            try expectRejected(shortAccess, fixture: followup, phase: "profile")
+            let sufficientAccess = try mutatingAuth(in: baseline) {
+                $0["oauthExpiresAt"] = ISO8601DateFormatter().string(
+                    from: Date().addingTimeInterval(1_100)
+                )
+            }
+            let sufficientAccessBytes = try JSONSerialization.data(withJSONObject: sufficientAccess)
+            try followup.write(sufficientAccessBytes, to: followup.config)
+            try followup.write(sufficientAccessBytes, to: followup.source)
+            #expect(
+                try DevCloudPrivateObservation.observe(
+                    "profile",
+                    config: followup.config,
+                    source: followup.source,
+                    state: followup.state
+                ) == nil
+            )
+        }
+
         @Test("rejects duplicate JSON members before comparing the copied profile")
         func rejectsDuplicateJSONMembers() throws {
             let fixture = try Fixture()
@@ -204,6 +365,65 @@
             #expect(secrets.count == 5)
         }
 
+        private func profile(_ fixture: Fixture) throws -> [String: Any] {
+            try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: fixture.source))
+                    as? [String: Any]
+            )
+        }
+
+        private func mutating(
+            in profile: [String: Any],
+            _ update: (inout [String: Any]) throws -> Void
+        ) throws -> [String: Any] {
+            var result = profile
+            try update(&result)
+            return result
+        }
+
+        private func mutatingAuth(
+            in profile: [String: Any],
+            _ update: (inout [String: Any]) throws -> Void
+        ) throws -> [String: Any] {
+            try mutating(in: profile) { result in
+                var rows = try #require(result["auth"] as? [[String: Any]])
+                var auth = try #require(rows.first)
+                try update(&auth)
+                rows[0] = auth
+                result["auth"] = rows
+            }
+        }
+
+        private func mutatingCertificate(
+            in profile: [String: Any],
+            _ update: (inout [String: Any]) throws -> Void
+        ) throws -> [String: Any] {
+            try mutatingAuth(in: profile) { auth in
+                var rows = try #require(auth["certificates"] as? [[String: Any]])
+                var certificate = try #require(rows.first)
+                try update(&certificate)
+                rows[0] = certificate
+                auth["certificates"] = rows
+            }
+        }
+
+        private func expectRejected(
+            _ profile: [String: Any],
+            fixture: Fixture,
+            phase: String = "initial"
+        ) throws {
+            try fixture.write(JSONSerialization.data(withJSONObject: profile), to: fixture.config)
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    phase,
+                    config: fixture.config,
+                    source: fixture.source,
+                    state: fixture.state
+                )
+            }
+            try fixture.write(Data(contentsOf: fixture.source), to: fixture.config)
+        }
+
         private struct Fixture {
             private static let tenant = "45daaa8d-c04a-44b7-929e-b70aa6c124b9"
             private static let endpoint = "api.dev.wendy.sh:443"
@@ -217,7 +437,10 @@
             private let devicePEM: String
             let operatorPrivateKey: String
 
-            init() throws {
+            init(
+                operatorCertificateLifetime: TimeInterval = 4_000,
+                operatorCertificatePrincipal: String? = nil
+            ) throws {
                 root = FileManager.default.temporaryDirectory
                     .appendingPathComponent("dev-cloud-private-observation-\(UUID().uuidString)")
                 config = root.appendingPathComponent("config.json")
@@ -235,7 +458,10 @@
                 deviceFingerprint = device.fingerprint
                 deviceSerial = device.serial
                 let operatorPrincipal = "spiffe://wendy.sh/tenant/\(Self.tenant)/operator/test-user"
-                let operatorIdentity = try Self.certificate(principal: operatorPrincipal)
+                let operatorIdentity = try Self.certificate(
+                    principal: operatorCertificatePrincipal ?? operatorPrincipal,
+                    lifetime: operatorCertificateLifetime
+                )
                 let proofKey = operatorIdentity.privateKey
                 operatorPrivateKey = proofKey
                 let auth: [String: Any] = [
@@ -301,7 +527,8 @@
             }
 
             private static func certificate(
-                principal: String
+                principal: String,
+                lifetime: TimeInterval = 4_000
             ) throws -> (
                 pem: String, privateKey: String, fingerprint: String, serial: String
             ) {
@@ -312,7 +539,7 @@
                     serialNumber: Certificate.SerialNumber(),
                     publicKey: Certificate.PublicKey(key.publicKey),
                     notValidBefore: Date().addingTimeInterval(-60),
-                    notValidAfter: Date().addingTimeInterval(4_000),
+                    notValidAfter: Date().addingTimeInterval(lifetime),
                     issuer: name,
                     subject: name,
                     signatureAlgorithm: .ecdsaWithSHA256,
