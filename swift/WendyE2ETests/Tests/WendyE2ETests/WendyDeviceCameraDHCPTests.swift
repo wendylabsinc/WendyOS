@@ -5,7 +5,6 @@ import WendyE2ETesting
 @Suite
 struct `'wendy device camera dhcp'` {
     private static let fixture = ProcessInfo.processInfo.environment["WENDY_E2E_CAMERA_DHCP_CASE"]
-    private static let observe = #"python3 -BI "$WENDY_E2E_CLI_REPO_DIR/swift/WendyE2ETests/Support/camera-dhcp/journey.py""#
 
     private struct Lease: Equatable, Decodable {
         let mac: String
@@ -24,22 +23,31 @@ struct `'wendy device camera dhcp'` {
     }
 
     private func exercise(_ mode: CameraDHCPLease.Mode, filePath: String = #filePath, function: String = #function, line: Int = #line) async throws -> Receipt {
+        #if os(Linux)
         let hooks = CLIAndAgentScenario(before: { cli, agent in
             try #require(cli.machine.isLocal && agent.machine.isLocal && cli.machine.os == .linux)
             try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
-            try await cli.sh(Self.observe + " before")
+            try await CameraDHCPLifecycle(cli).boundary(cleanup: false)
         }, after: { cli, _ in
-            try await cli.sh(Self.observe + " after")
+            try await CameraDHCPLifecycle(cli).boundary(cleanup: true)
         })
         return try await hooks.run(authenticated: false, filePath: filePath, function: function, line: line) { cli, _ in
-            try await cli.sh(Self.observe + " " + mode.rawValue) { result in
-                try result.requireSuccess()
-                let capture = URL(fileURLWithPath: "/run/wendy-e2e-camera-dhcp")
-                let data = try CameraDHCPLease.verify(Data(result.stdout.utf8), in: capture, mode: mode)
-                try data.write(to: capture.appendingPathComponent("observed.json"), options: .withoutOverwriting)
-                return try JSONDecoder().decode(Receipt.self, from: data)
+            let fixture = try CameraDHCPLifecycle(cli)
+            let data: Data
+            do {
+                data = try await fixture.run(mode)
+            } catch {
+                do { try await fixture.recover() } catch let cleanupError {
+                    FileHandle.standardError.write(Data("Camera DHCP cleanup failed: \(cleanupError)\n".utf8))
+                }
+                throw error
             }
+            try data.write(to: CameraDHCPLifecycle.root.appendingPathComponent("observed.json"), options: .withoutOverwriting)
+            return try JSONDecoder().decode(Receipt.self, from: data)
         }
+        #else
+        throw CameraDHCPExchange.Invalid("The isolated camera DHCP fixture requires Linux")
+        #endif
     }
 
     /**
