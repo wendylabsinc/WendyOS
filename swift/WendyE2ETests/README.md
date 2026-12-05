@@ -628,6 +628,15 @@ before Agent startup. The recorder captures the live tasks, addresses, peer
 responses and cleanup. The CNI subprocess environment omits `GOCOVERDIR`, so
 child-only bridge and IPAM execution supplies no native coverage counters.
 
+For the isolated bridge app cases, set `WENDY_E2E_BRIDGE_CASE=egress` or
+`WENDY_E2E_BRIDGE_CASE=avahi` and select `downloads a file through app bridge
+egress without publishing its listener` or `discovers a private Avahi file
+service and withdraws its registration` respectively.
+Swift validates the bridge egress rule, app route or Avahi socket receipt,
+exact refused endpoints, listener receipt and payload digest before writing
+`network.json`. The existing Python adapter remains only for Linux procfs/CNI
+facts and its independent listener-owner observation; no Cloud service is used.
+
 ### Redeploy the Stagefile tutorial after a source edit
 
 Run the following `wendy run` cases with `WENDY_E2E_NATIVE_LAYER_DOCKER_ROOT`

@@ -59,7 +59,12 @@ actor BridgeAppFixture {
     func deploy(_ cli: WendyE2ESession) async throws -> Network {
         try await cli.sh("\(Self.command) run --prefix \(app) --skip-cloud-registration --detach --no-restart </dev/null")
         try #require(try await NetworkAppFixture.inventory(cli) == [app])
-        return try JSONDecoder().decode(Network.self, from: try await observe(cli, ["app", app, mode.rawValue]))
+        let facts = try await observe(cli, ["app-facts", app, mode.rawValue])
+        let state = try BridgeAppState.evaluate(
+            facts, app: app, mode: mode == .egress ? .egress : .avahi
+        )
+        try await LocalCLIAssertions.write(cli, path: app + "/network.json", text: state.receipt)
+        return state.network
     }
 
     private func attach(_ cli: WendyE2ESession, _ args: [String]) async throws {

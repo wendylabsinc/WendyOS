@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shlex
 import socket
 import struct
 import sys
@@ -91,39 +90,35 @@ os.execv(sys.executable, [sys.executable, "-I", path, "serve", "/tmp/bridge-file
             json.dump(document, f)
 
 
-def app_state(app, mode):
+def app_facts(app, mode):
     row = net["service_network"](app, "web", bridge_internet=True)
-    require(row["bridge"] == "wendy-" + hashlib.sha256(app.encode()).hexdigest()[:8], "foreign app bridge")
-    marker = "wendy-bridge-internet:" + hashlib.sha256(f"wendy-{app}/{app}_web/eth0".encode()).hexdigest()
-    rules = [shlex.split(line) for line in output("iptables", "-t", "filter", "-S", "WENDY-BRIDGE-INTERNET").splitlines()]
-    grant = {("--comment", marker), ("-i", row["bridge"]), ("-s", row["ip"] + "/32"), ("-j", "ACCEPT")}
-    require(any(grant.issubset(zip(rule, rule[1:])) for rule in rules), "missing bridge egress grant for app address")
-    row["grant"] = marker
-    row["listener"] = net["wait_for_offline_listener"](row)
+    rules = output("iptables", "-t", "filter", "-S", "WENDY-BRIDGE-INTERNET")
+    listener = net["wait_for_offline_listener"](row)
+    bus = None
+    route = None
     proc = Path("/proc") / str(row["process"][0]) / "root"
     if mode == "avahi":
         state = avahi_state(app)
         bus_socket = proc / "var/run/dbus/system_bus_socket"
-        require(bus_socket.is_socket() and bus_socket.samefile(state / "proxy/system_bus_socket"), "foreign Avahi socket")
-        row["busInode"] = bus_socket.stat().st_ino
+        try:
+            bus = dict(isSocket=bus_socket.is_socket(), sameFile=bus_socket.samefile(state / "proxy/system_bus_socket"),
+                       inode=bus_socket.stat().st_ino)
+        except FileNotFoundError:
+            bus = dict(isSocket=False, sameFile=False, inode=0)
     addresses = ["127.0.0.1", row["gateway"]]
     if mode == "egress":
         addresses.append(RUNTIME_ADDRESS)
-        route, = json.loads(output("nsenter", "-t", str(row["process"][0]), "-n", "ip", "-j", "-4",
-                                   "route", "get", PEER_ADDRESS))
-        require((route["dev"], route["gateway"], route["prefsrc"]) == ("eth0", row["gateway"], row["ip"]),
-                f"unexpected app egress route: {route}")
-        row["endpointRoute"] = route
+        route = json.loads(output("nsenter", "-t", str(row["process"][0]), "-n", "ip", "-j", "-4",
+                                  "route", "get", PEER_ADDRESS))
+    probes = []
     for address in addresses:
         with socket.socket() as client:
             client.settimeout(2)
             result = client.connect_ex((address, 8080))
-            require(result == errno.ECONNREFUSED, f"expected refusal at {address}:8080, got {result}")
-    row["refused"] = addresses
-    require(not output("ss", "-H", "-lnt", "sport = :8080"), "unexpected runtime listener")
-    row["fileSHA256"] = hashlib.sha256((proc / "tmp/bridge-file/payload.bin").read_bytes()).hexdigest()
-    Path(app, "network.json").write_text(json.dumps({"web": row}))
-    print(json.dumps(row))
+            probes.append(dict(address=address, port=8080, result=errno.errorcode.get(result, str(result))))
+    return dict(row=row, rules=rules, listener=listener, bus=bus, route=route, probes=probes,
+                hostListeners=output("ss", "-H", "-lnt", "sport = :8080"),
+                payloadSHA256=hashlib.sha256((proc / "tmp/bridge-file/payload.bin").read_bytes()).hexdigest())
 
 
 def avahi_state(app):
@@ -179,8 +174,8 @@ if __name__ == "__main__":
         before(*args)
     elif action == "project":
         write_project(*args)
-    elif action == "app":
-        app_state(*args)
+    elif action == "app-facts":
+        print(json.dumps(app_facts(*args)))
     elif action == "receipt":
         receipt(*args)
     elif action == "removed":
