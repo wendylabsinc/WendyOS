@@ -170,7 +170,8 @@ struct AppsProjectFixtureTests {
         async throws
     {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("true")  // Materialize the scenario's own directories first.
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
 
             for input in ["not JSON", "[]", #"{"env":null}"#] {
                 try AppsFixtureFiles.withRoot(cli) {
@@ -203,11 +204,23 @@ struct AppsProjectFixtureTests {
         async throws
     {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh(
-                "printf control > \"$TMPDIR/control\" && ln -s \"$TMPDIR/control\" link && ln -s \"$TMPDIR\" escape && mkfifo blocked"
-            )
-            let start = ContinuousClock.now
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
             let external = try #require(cli.env["TMPDIR"])
+            try AppsFixtureFiles.withDirectory(cli, path: external) {
+                try $0.write(Data("control".utf8), to: "control")
+            }
+            try AppsFixtureFiles.withRoot(cli) { files in
+                try files.requireSymbolicLink("link", to: external + "/control")
+                try files.requireSymbolicLink("escape", to: external)
+            }
+            let fifo = try await cli.run(
+                executable: "/usr/bin/mkfifo",
+                arguments: ["blocked"],
+                timeoutSeconds: 180
+            )
+            try fifo.requireSuccess()
+            let start = ContinuousClock.now
             try AppsFixtureFiles.withRoot(cli) { files in
                 for path in [
                     "link", "blocked", "escape/control", "../control", external + "/control",
@@ -245,9 +258,16 @@ struct AppsProjectFixtureTests {
                 }
             }
             #expect(start.duration(to: .now) < .seconds(2))
-            try await cli.sh(
-                "test \"$(cat \"$TMPDIR/control\")\" = control && rm link escape blocked bounded \"$TMPDIR/control\""
+            let control = try AppsFixtureFiles.withDirectory(cli, path: external) {
+                try $0.read("control")
+            }
+            try #require(control == Data("control".utf8))
+            let cleanup = try await cli.run(
+                executable: "/bin/rm",
+                arguments: ["link", "escape", "blocked", "bounded", external + "/control"],
+                timeoutSeconds: 180
             )
+            try cleanup.requireSuccess()
         }
     }
 
@@ -256,12 +276,18 @@ struct AppsProjectFixtureTests {
     func `keeps original files on refusal and leaves no atomic write temporary files`() async throws
     {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("true")  // Materialize the scenario's own directories first.
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
 
             try AppsFixtureFiles.withRoot(cli) { files in
                 try files.write(Data("var imageVersion string\n".utf8), to: "main.go")
             }
-            try await cli.sh("mkfifo version.txt")
+            let fifo = try await cli.run(
+                executable: "/usr/bin/mkfifo",
+                arguments: ["version.txt"],
+                timeoutSeconds: 180
+            )
+            try fifo.requireSuccess()
             #expect(throws: AppsFixtureFiles.Failure.notRegular) {
                 try AppsProjectFixture.bakeCachedVersionA(cli)
             }
@@ -269,7 +295,12 @@ struct AppsProjectFixtureTests {
                 try AppsFixtureFiles.withRoot(cli) { try $0.read("main.go") }
                     == Data("var imageVersion string\n".utf8)
             )
-            try await cli.sh("rm version.txt")
+            let removedFIFO = try await cli.run(
+                executable: "/bin/rm",
+                arguments: ["version.txt"],
+                timeoutSeconds: 180
+            )
+            try removedFIFO.requireSuccess()
             try AppsProjectFixture.bakeCachedVersionA(cli)
             try AppsFixtureFiles.withRoot(cli) { files in
                 #expect(throws: AppsFixtureFiles.Failure.tooLarge) {
@@ -278,9 +309,19 @@ struct AppsProjectFixtureTests {
                 let version = try files.read("version.txt")
                 #expect(version == Data("1.0.0\n".utf8))
             }
-            try await cli.sh(
-                "test -z \"$(find . -name '.apps-fixture-*' -print)\" && rm main.go version.txt"
+            let temporaryFiles = try await cli.run(
+                executable: "/usr/bin/find",
+                arguments: [".", "-name", ".apps-fixture-*", "-print"],
+                timeoutSeconds: 180
             )
+            try temporaryFiles.requireSuccess()
+            try #require(temporaryFiles.stdout.isEmpty)
+            let cleanup = try await cli.run(
+                executable: "/bin/rm",
+                arguments: ["main.go", "version.txt"],
+                timeoutSeconds: 180
+            )
+            try cleanup.requireSuccess()
         }
     }
 
