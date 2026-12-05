@@ -53,16 +53,13 @@ struct `'wendy data record'` {
             )
             try await scenario.run(authenticated: false) { cli, _ in
                 let owner = try await fixture.owner(cli)
-                let label = try owner["label"].text
                 try await fixture.idle()
                 var captures: [(id: String, directory: URL, manifest: MediaJSON)] = []
                 try await fixture.withPhaseFeeder(cli, owner: owner) { writer in
                     try await fixture.onlyHolders([writer.identity])
-                    let feed = MediaEpisodeFixture.packet.appendingPathComponent("v4l2-feed.py")
-                        .path
                     let format = try await fixture.machineJSON(
                         cli,
-                        command: ["/usr/bin/python3", "-BI", feed, "inspect", label]
+                        command: MediaEpisodeFixture.feedCommand("inspect", owner: owner)
                     )
                     try mediaRequire(
                         format
@@ -74,7 +71,7 @@ struct `'wendy data record'` {
                     )
                     let probe = try await fixture.machineJSON(
                         cli,
-                        command: ["/usr/bin/python3", "-BI", feed, "native-probe", label]
+                        command: MediaEpisodeFixture.feedCommand("native-probe", owner: owner)
                     )
                     try mediaRequire(
                         ["EINVAL", "normalized to YUYV"].contains(
@@ -85,7 +82,7 @@ struct `'wendy data record'` {
                     try await fixture.awaitFreshInput(from: writer.identity)
                     for phase in 0...3 {
                         if phase > 0 {
-                            try writer.advance(phase)
+                            try await writer.advance(phase)
                             try fixture.event(["requestedPhase": phase])
                         }
                         try await fixture.observeRaw(

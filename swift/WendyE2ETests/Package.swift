@@ -61,6 +61,7 @@ let package = Package(
             name: "SwiftE2ETestingCLI",
             dependencies: [
                 "WendyE2EWorkspace",
+                .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
                 "WendyE2ETesting",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Subprocess", package: "swift-subprocess"),

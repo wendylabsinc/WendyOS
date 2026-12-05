@@ -38,9 +38,6 @@
         }
 
         func capture() async throws {
-            let feeder = MediaEpisodeFixture.repo.appendingPathComponent(
-                "swift/WendyE2ETests/Support/v4l2/v4l2-feed.py"
-            )
             let label = try owner["label"].text
             guard mkdir(fixture.work.path, 0o700) == 0 else {
                 throw POSIXError(.init(rawValue: errno) ?? .EIO)
@@ -51,15 +48,10 @@
                 }
             }
             var report: MediaJSON?
-            try await fixture.withPhaseFeeder(cli, owner: owner, script: feeder) { writer in
+            try await fixture.withPhaseFeeder(cli, owner: owner) { writer in
                 var abi: [String: MediaJSON] = [:]
                 for mode in ["inspect", "native-probe"] {
-                    let result = try await fixture.run(
-                        cli,
-                        "/usr/bin/python3",
-                        ["-BI", feeder.path, mode, label]
-                    )
-                    abi[mode] = try MediaJSON.parse(Data(result.utf8))
+                    abi[mode] = try await fixture.machineJSON(cli, command: MediaEpisodeFixture.feedCommand(mode, owner: owner))
                 }
                 let binary = try #require(WendyE2EEnvironment.cliBinDirectory) + "/wendy"
                 let address = try #require(WendyE2EEnvironment.deviceAddress)
@@ -185,7 +177,7 @@
                         fixture: fixture,
                         cli: cli
                     )
-                    try writer.advance(phase)
+                    try await writer.advance(phase)
                     async let rawFrames = reader.observe(phase: phase)
                     async let decodedFrames = decoded.observe(phase: phase)
                     let samples = try await (rawFrames, decodedFrames)
@@ -209,7 +201,7 @@
                 result.pids["raw\(phase)"] = .integer(Int64(pid))
                 result.phases[String(phase)] = .object(["raw": rawFrames, "decoded": decodedFrames])
                 if phase == 1 {
-                    try writer.advance(2)
+                    try await writer.advance(2)
                     result.phases["2"] = .object(["decoded": try await decoded.observe(phase: 2)])
                     try mediaRequire(
                         fixture.producer(owner: owner) == producer,

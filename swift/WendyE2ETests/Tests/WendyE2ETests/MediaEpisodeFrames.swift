@@ -45,96 +45,59 @@
             return fd
         }
 
+        static func feedCommand(_ mode: String, owner: MediaJSON) throws -> [String] {
+            let node = try verifiedNode(owner: owner)
+            let tool = try URL(fileURLWithPath: WendyE2ESession.processRunnerPath()).deletingLastPathComponent()
+                .appendingPathComponent("swift-e2e-testing")
+            return [tool.path, "v4l2-feed", mode, try owner["label"].text, String(node.st_ino), String(node.st_rdev)]
+        }
+
         struct PhaseFeeder {
-            let pipe: FileHandle
+            let process: WendyE2ELiveProcess
             let identity: ProcessIdentity
-            func advance(_ phase: Int) throws {
+            func advance(_ phase: Int) async throws {
                 try mediaRequire((1...3).contains(phase), "Unexpected feeder phase")
-                let rc = wendy_write_phase(pipe.fileDescriptor, UInt8(ascii: "0") + UInt8(phase))
-                guard rc == 0 else { throw POSIXError(.init(rawValue: rc) ?? .EIO) }
+                try await process.write([UInt8(ascii: "0") + UInt8(phase)], deadline: .now + .seconds(5))
             }
         }
 
         func withPhaseFeeder(
             _ cli: WendyE2ESession,
             owner: MediaJSON,
-            script feeder: URL = Self.packet.appendingPathComponent("v4l2-feed.py"),
             _ body: (PhaseFeeder) async throws -> Void
         ) async throws {
-            let fifo = work.appendingPathComponent("phase.fifo")
-            guard mkfifo(fifo.path, 0o600) == 0 else {
-                throw POSIXError(.init(rawValue: errno) ?? .EIO)
-            }
-            defer {
-                if unlink(fifo.path) != 0 { Issue.record("Could not remove owned phase FIFO") }
-            }
-            let ready = work.appendingPathComponent("writer.ready")
-            let pidFile = work.appendingPathComponent("writer.pid")
-            let label = try owner["label"].text
-            let script =
-                #"printf '%s\n' "$$" > "$1"; exec /usr/bin/python3 -BI "$2" phase-feed "$3" < "$4" > "$5" 2> "$6""#
-            let child = Task {
-                try await cli.run(
-                    executable: "/bin/sh",
-                    arguments: [
-                        "-c", script, "phase-feed", pidFile.path,
-                        feeder.path, label, fifo.path,
-                        ready.path,
-                        work.appendingPathComponent("writer.stderr").path,
-                    ],
-                    timeoutSeconds: 145
-                )
-            }
-            var input: FileHandle?
-            var writer: ProcessIdentity?
+            let argv = try Self.feedCommand("phase-feed", owner: owner)
+            let child = try await cli.startProcess(executable: argv[0], arguments: Array(argv.dropFirst()), timeoutSeconds: 145)
             do {
+                var ready = Data()
                 let deadline = ContinuousClock.now + .seconds(5)
-                while input == nil && ContinuousClock.now < deadline {
-                    let fd = open(fifo.path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
-                    if fd >= 0 {
-                        input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                    } else if errno == ENXIO {
-                        try await Task.sleep(for: .milliseconds(20))
-                    } else {
-                        throw POSIXError(.init(rawValue: errno) ?? .EIO)
-                    }
+                while ready.last != 10, let part = try await child.readStdout(deadline: deadline) {
+                    ready.append(contentsOf: part)
+                    try mediaRequire(ready.count <= 256, "Oversized feeder readiness")
                 }
-                let pipe = try #require(input)
-                while (try? Data(contentsOf: ready).last) != 10 && ContinuousClock.now < deadline {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-                let readiness = try Self.text(ready.path)
                 try mediaRequire(
-                    MediaJSON.parse(Data(readiness.utf8))
-                        == .object(["firstWrite": .integer(153600)]),
+                    ready.last == 10 && (try MediaJSON.parse(ready)) == .object(["firstWrite": .integer(153600)]),
                     "Writer failed first complete frame"
                 )
-                let identity = try Self.identity(#require(Int32(try Self.text(pidFile.path))))
-                writer = identity
-                try event(["writerPID": identity.pid, "readiness": readiness])
-                try await body(PhaseFeeder(pipe: pipe, identity: identity))
-                try pipe.close()
-                let result = try await child.value
-                try event([
-                    "writerPID": identity.pid,
-                    "exit": result.status.exitCode as Any? ?? result.status.description,
-                ])
-                try result.requireSuccess()
+                let identity = try await Self.identity(child.pid)
+                try event(["writerPID": identity.pid, "readiness": String(decoding: ready.dropLast(), as: UTF8.self)])
+                try ready.write(to: work.appendingPathComponent("writer.ready"), options: .withoutOverwriting)
+                try Data("\(identity.pid)\n".utf8).write(to: work.appendingPathComponent("writer.pid"), options: .withoutOverwriting)
+                try await body(PhaseFeeder(process: child, identity: identity))
+                try await child.closeStdin()
+                let exit = try await child.wait(deadline: .now + .seconds(5))
+                try event(["writerPID": identity.pid, "exit": exit.code])
+                try exit.requireCleanForegroundExit()
             } catch {
-                try? input?.close()
-                child.cancel()
+                do { try await child.cleanup() } catch let cleanupError { Issue.record("Feeder termination: \(cleanupError)") }
                 do {
-                    let r = try await child.value
-                    try event([
-                        "writerPID": writer?.pid as Any? ?? NSNull(),
-                        "exit": r.status.exitCode as Any? ?? r.status.description,
-                    ])
-                } catch is CancellationError {
-                    // The owned runner joins its supervisor before returning cancellation.
-                    try event(["writerCancelled": true])
-                } catch { Issue.record("Feeder termination: \(error)") }
+                    try await Data(child.stderrSnapshot()).write(to: work.appendingPathComponent("writer.stderr"), options: .withoutOverwriting)
+                } catch let diagnostic { Issue.record("Feeder diagnostics: \(diagnostic)") }
+                if error is CancellationError { try event(["writerCancelled": true]) }
                 throw error
             }
+            try await child.cleanup()
+            try await Data(child.stderrSnapshot()).write(to: work.appendingPathComponent("writer.stderr"), options: .withoutOverwriting)
         }
 
         /// One readiness acknowledgement proves only the first buffer was written. On a

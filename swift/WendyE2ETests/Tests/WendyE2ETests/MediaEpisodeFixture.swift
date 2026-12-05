@@ -190,11 +190,10 @@
             try Self.requireManagedAgent(pid, run: root.path, executable: agentBin + "/wendy-agent")
             let packet = Self.packet
             try Self.privatePath(packet, type: .typeDirectory, mode: 0o700)
-            for (file, digest) in [
-                "packet.sha256": "60fe71db8139016fe6eba1623d903ae5b41b81f4c30487ca4e597af51c7ce1c9",
-                "v4l2-feed.py": "df9dcceb32408b91e2c097a58b70ae2b0b807e6067eea60900c787dfb198a74c",
-                "pixels.py": "b0e96f5d25aa27841425d96325a528a448fc9e7313c003914d96d5996acd0782",
-            ] { try await Self.pin(cli, packet.appendingPathComponent(file), digest) }
+            // The operator owns the immutable module/codec packet. The phase source and probes
+            // execute from the sibling suite tool built with this test, outside that packet.
+            try await Self.pin(cli, packet.appendingPathComponent("packet.sha256"),
+                "60fe71db8139016fe6eba1623d903ae5b41b81f4c30487ca4e597af51c7ce1c9")
             return try Self.cameraOwner(journal: packet.appendingPathComponent("camera-owner.json"), agent: pid)
         }
 

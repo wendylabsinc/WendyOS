@@ -5,31 +5,22 @@
     import WendyE2ETesting
 
     @Suite struct MediaEpisodeGuardTests {
-        @Test func lostPhaseReaderReturnsEPIPE() throws {
-            let path = FileManager.default.temporaryDirectory.appendingPathComponent(
-                UUID().uuidString
-            ).path
-            try #require(mkfifo(path, 0o600) == 0)
-            defer { #expect(unlink(path) == 0) }
-            let reader = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-            try #require(reader >= 0)
-            let fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC)
-            guard fd >= 0 else {
-                close(reader)
-                throw POSIXError(.EIO)
+        @Test func lostPhaseReaderReturnsEPIPE() async throws {
+            let cli = try await WendyE2ESession.begin(for: .current)
+            // Keep the receiver alive after it closes stdin so EPIPE is distinct from process exit.
+            let script = #"value=$(dd bs=1 count=1 status=none); exec 0<&-; printf '%s\n' "$value"; exec sleep 10"#
+            try await cli.withProcess(executable: "/bin/sh", arguments: ["-c", script], timeoutSeconds: 15) { proc in
+                let writer = try await MediaEpisodeFixture.PhaseFeeder(process: proc, identity: MediaEpisodeFixture.identity(proc.pid))
+                try await writer.advance(1)
+                var output = Data()
+                let deadline = ContinuousClock.now + .seconds(3)
+                while output.last != 10, let part = try await proc.readStdout(deadline: deadline) { output.append(contentsOf: part) }
+                try #require(output == Data("1\n".utf8))
+                await #expect(throws: WendyE2ELiveProcessError.systemCall(operation: "write", code: EPIPE)) {
+                    try await writer.advance(2)
+                }
             }
-            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            defer { try? file.close() }
-            let writer = MediaEpisodeFixture.PhaseFeeder(
-                pipe: file,
-                identity: try MediaEpisodeFixture.identity(getpid())
-            )
-            try writer.advance(1)
-            var byte: UInt8 = 0
-            let count = read(reader, &byte, 1)
-            let closed = close(reader)
-            try #require(count == 1 && byte == UInt8(ascii: "1") && closed == 0)
-            #expect(throws: POSIXError(.EPIPE)) { try writer.advance(2) }
+            try await cli.end()
         }
 
         @Test func machineOutputPreservesOriginalUTF8Bytes() async throws {
