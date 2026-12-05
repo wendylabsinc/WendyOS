@@ -142,9 +142,11 @@ enum BridgeAppRuntime {
                 guard FileManager.default.fileExists(atPath: path) else { continue }
                 for line in try text(path).split(whereSeparator: \.isNewline).dropFirst() {
                     let fields = line.split(whereSeparator: \.isWhitespace)
-                    if fields.count > 9, fields[1].split(separator: ":").last == "C363",
-                        fields[3] == "0A"
-                    {
+                    let port =
+                        fields.count > 9
+                        ? fields[1].split(separator: ":").last.flatMap { Int($0, radix: 16) }
+                        : nil
+                    if port == 50051, fields[3] == "0A" {
                         listeners.insert("socket:[\(fields[9])]")
                     }
                 }
@@ -233,19 +235,13 @@ enum BridgeAppRuntime {
 
             let remote = ["-t", String(pid), "-n"]
             let links = try await linkRows(cli, prefix: [])
-            let linkByName = Dictionary(
-                uniqueKeysWithValues: links.compactMap { row -> (String, [String: Any])? in
-                    guard let name = row["ifname"] as? String else { return nil }
-                    return (name, row)
-                }
-            )
             try require(
-                Set(linkByName.keys) == Set(["lo", "e2e-out"]),
+                try interfaceNames(links, "runtime") == Set(["lo", "e2e-out"]),
                 "unowned runtime interfaces"
             )
             let peerLinks = try await linkRows(cli, prefix: remote)
             try require(
-                Set(peerLinks.compactMap { $0["ifname"] as? String }) == Set(["lo", "e2e-in"]),
+                try interfaceNames(peerLinks, "endpoint") == Set(["lo", "e2e-in"]),
                 "unexpected endpoint interfaces"
             )
 
@@ -282,6 +278,20 @@ enum BridgeAppRuntime {
                 )
             }
             return try rows(json(output, "link"), "link")
+        }
+
+        private static func interfaceNames(
+            _ rows: [[String: Any]],
+            _ name: String
+        ) throws -> Set<String> {
+            try Set(
+                rows.map { row in
+                    guard let interface = row["ifname"] as? String, !interface.isEmpty else {
+                        throw Failure.invalidState("malformed \(name) interface")
+                    }
+                    return interface
+                }
+            )
         }
 
         private static func link(
@@ -404,7 +414,7 @@ enum BridgeAppRuntime {
                 ),
                 "runtime links"
             )
-            let names = Set(interfaceRows.compactMap { $0["ifname"] as? String })
+            let names = try interfaceNames(interfaceRows, "runtime")
             try require(
                 interfaceRows.contains {
                     $0["ifname"] as? String == "lo"
