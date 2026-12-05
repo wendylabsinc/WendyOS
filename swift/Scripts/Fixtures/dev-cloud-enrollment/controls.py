@@ -130,17 +130,6 @@ with socket.socket() as sock:
         with self.assertRaises(AssertionError):f.clean()
         self.assertTrue(f.root.exists());self.assertTrue(saved.exists());self.assertFalse(f.config.exists())
 
-    def test_bash_runner_requires_limited_fixture_for_new_optin(self):
-        text=(j.REPO/'swift/Scripts/E2ETest.sh').read_text()
-        block=text[text.index('LIMITED_AUTH=false'):text.index('\nCLI_USER=')]
-        start=text.index('resolve_cli_auth_config_path() {')
-        function=text[start:text.index('\n}\n',start)+3]
-        code=block+'\n'+function+'\nCLI_AUTH_CONFIG_PATH=\nCLI_ADDRESS=\nresolve_cli_auth_config_path\n'
-        result=subprocess.run(['/bin/bash','-c',code],env={'PATH':'/usr/bin:/bin',
-                              'HOME':str(self.root),'WENDY_E2E_DEV_ENROLLMENT':'true'},capture_output=True,text=True)
-        self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,'')
-        self.assertIn('explicit limited --cli-auth-config',result.stderr)
-
     def test_constructor_rejection_removes_only_scenario_copy(self):
         home=self.root.resolve()/'home';(home/'.wendy').mkdir(parents=True,mode=0o700);(home/'work').mkdir()
         config=home/'.wendy/config.json';config.write_text('{"auth":[]}');config.chmod(0o600)

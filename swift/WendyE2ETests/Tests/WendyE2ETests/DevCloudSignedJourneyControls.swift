@@ -107,6 +107,45 @@
             #expect(journal.mayRemoveState)
         }
 
+        @Test func limitedEnrollmentRunnerRequiresAnExplicitConfigFixture() async throws {
+            let runner = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Scripts/E2ETest.sh")
+            let source = try String(contentsOf: runner, encoding: .utf8)
+            let options = try #require(source.range(of: "LIMITED_AUTH=false"))
+            let optionsEnd = try #require(source[options.lowerBound...].range(of: "\nCLI_USER="))
+            let resolver = try #require(source.range(of: "resolve_cli_auth_config_path() {"))
+            let resolverEnd = try #require(source[resolver.lowerBound...].range(of: "\n}\n"))
+            let code = [
+                String(source[options.lowerBound..<optionsEnd.lowerBound]),
+                String(source[resolver.lowerBound..<resolverEnd.upperBound]),
+                "CLI_AUTH_CONFIG_PATH=\nCLI_ADDRESS=\nresolve_cli_auth_config_path",
+            ].joined(separator: "\n")
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let session = try await WendyE2ESession.begin(
+                for: .current,
+                workingDirectory: root.path
+            )
+            let result = try await session.run(
+                executable: "/bin/bash",
+                arguments: ["-c", code],
+                environment: [
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": root.path,
+                    "WENDY_E2E_DEV_ENROLLMENT": "true",
+                ],
+                timeoutSeconds: 5
+            )
+            #expect(!result.status.isSuccess)
+            #expect(result.stdout.isEmpty)
+            #expect(
+                result.stderr.contains("explicit limited --cli-auth-config fixture")
+            )
+        }
+
         @Test func journalRetainsReturnedCommandPIDAndExit() throws {
             var journal = DevCloudSignedJourney.Journal(
                 name: "owned",
