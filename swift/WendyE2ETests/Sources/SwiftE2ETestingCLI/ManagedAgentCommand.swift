@@ -79,9 +79,32 @@ struct ManagedAgentCommand: ParsableCommand {
             abstract: "Verify the isolated Linux app-network runtime."
         )
 
+        @Option(name: .long, help: "Managed E2E run directory to verify.")
+        var runDirectory: String?
+
+        @Option(name: .long, help: "Managed Agent binary directory to verify.")
+        var binaryDirectory: String?
+
+        @Option(name: .long, help: "Pinned image reference expected in private containerd.")
+        var image: String?
+
         func run() throws {
             #if os(Linux)
-                try ManagedAgentRuntime.networkPreflight()
+                switch (runDirectory, binaryDirectory, image) {
+                case (nil, nil, nil):
+                    // Keep the suite's existing host preflight invocation stable.
+                    try ManagedAgentRuntime.networkPreflight()
+                case (let run?, let binaries?, let image?):
+                    try ManagedAgentRuntime.networkFixturePreflight(
+                        run: run,
+                        binaries: binaries,
+                        image: image
+                    )
+                default:
+                    throw ValidationError(
+                        "Run directory, binary directory and image must be provided together"
+                    )
+                }
             #else
                 throw ValidationError("Managed app-network preflight requires Linux")
             #endif
@@ -126,6 +149,10 @@ struct ManagedAgentCommand: ParsableCommand {
         }
 
         static func networkPreflight() throws {
+            try requireNetworkRuntime(loopbackOnly: true)
+        }
+
+        private static func requireNetworkRuntime(loopbackOnly: Bool) throws {
             try requirePrivateContainerd()
             let currentPID = getpid()
             let containerd = try containerdPeer()
@@ -136,7 +163,8 @@ struct ManagedAgentCommand: ParsableCommand {
                 }
                 guard
                     try sameFile(
-                        "/proc/\(containerd)/ns/\(kind)", "/proc/\(currentPID)/ns/\(kind)"
+                        "/proc/\(containerd)/ns/\(kind)",
+                        "/proc/\(currentPID)/ns/\(kind)"
                     )
                 else {
                     throw ValidationError(
@@ -145,21 +173,119 @@ struct ManagedAgentCommand: ParsableCommand {
                 }
             }
 
-            let links = try commandOutput(["ip", "-j", "link"])
-            guard
-                let rows = try JSONSerialization.jsonObject(with: Data(links.utf8))
-                    as? [[String: Any]],
-                rows.count == 1,
-                rows[0]["ifname"] as? String == "lo",
-                (rows[0]["flags"] as? [String])?.contains("UP") == true
-            else {
-                throw ValidationError("Managed app network must start with owned loopback only")
+            if loopbackOnly {
+                let links = try commandOutput(["ip", "-j", "link"])
+                guard
+                    let rows = try JSONSerialization.jsonObject(with: Data(links.utf8))
+                        as? [[String: Any]],
+                    rows.count == 1,
+                    rows[0]["ifname"] as? String == "lo",
+                    (rows[0]["flags"] as? [String])?.contains("UP") == true
+                else {
+                    throw ValidationError("Managed app network must start with owned loopback only")
+                }
             }
 
             let propagation = try commandOutput(["findmnt", "-n", "-o", "PROPAGATION", "-T", "/"])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard propagation == "private" else {
                 throw ValidationError("Managed app network requires private mount propagation")
+            }
+        }
+
+        static func networkFixturePreflight(run: String, binaries: String, image: String) throws {
+            try requireNetworkRuntime(loopbackOnly: false)
+
+            let agent = try ManagedAgentIdentity(run: run, binaries: binaries)
+            let containerd = try containerdPeer()
+            let processName = try String(
+                contentsOfFile: "/proc/\(containerd)/comm",
+                encoding: .utf8
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard processName == "containerd" else {
+                throw ValidationError("Unexpected private containerd socket peer")
+            }
+            for kind in ["mnt", "pid", "net"] {
+                guard try sameFile("/proc/self/ns/\(kind)", "/proc/\(agent.pid)/ns/\(kind)") else {
+                    throw ValidationError("Managed Agent is outside the private \(kind) namespace")
+                }
+                guard try sameFile("/proc/self/ns/\(kind)", "/proc/\(containerd)/ns/\(kind)") else {
+                    throw ValidationError("containerd is outside the private \(kind) namespace")
+                }
+            }
+
+            try requireEmptyContainerInventory()
+            try requireAvailablePort(18080)
+            try requireAvailablePort(8080)
+            try requireLoadedImage(image)
+        }
+
+        private static func requireEmptyContainerInventory() throws {
+            let ctr = [
+                "ctr", "--address", "/run/containerd/containerd.sock", "--namespace", "default",
+            ]
+            let tasks = try commandOutput(ctr + ["tasks", "ls"])
+            let taskRows = tasks.split(whereSeparator: \.isNewline)
+            guard
+                taskRows.first?.split(whereSeparator: \.isWhitespace).map(String.init)
+                    == ["TASK", "PID", "STATUS"]
+            else { throw ValidationError("Unknown private containerd task inventory") }
+            guard taskRows.count == 1 else {
+                throw ValidationError("Requires an empty private containerd task inventory")
+            }
+
+            let containers = try commandOutput(ctr + ["containers", "ls", "-q"])
+            let containerRows =
+                containers.isEmpty ? [] : containers.components(separatedBy: .newlines)
+            guard containerRows.isEmpty else {
+                throw ValidationError("Requires an empty private containerd container inventory")
+            }
+        }
+
+        private static func requireAvailablePort(_ port: UInt16) throws {
+            let fd = try streamSocket(AF_INET)
+            defer { _ = close(fd) }
+            var reuse: Int32 = 1
+            guard
+                setsockopt(
+                    fd,
+                    SOL_SOCKET,
+                    SO_REUSEADDR,
+                    &reuse,
+                    socklen_t(MemoryLayout<Int32>.size)
+                ) == 0
+            else {
+                throw systemError("set SO_REUSEADDR for port \(port)")
+            }
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr.s_addr = in_addr_t(INADDR_ANY).bigEndian
+            let result = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard result == 0 else { throw systemError("bind 0.0.0.0:\(port)") }
+        }
+
+        private static func requireLoadedImage(_ image: String) throws {
+            guard let digest = image.split(separator: "@", maxSplits: 1).last.map(String.init),
+                digest.hasPrefix("sha256:")
+            else { throw ValidationError("Expected a digest-pinned image reference") }
+            let ctr = [
+                "ctr", "--address", "/run/containerd/containerd.sock", "--namespace", "default",
+            ]
+            let output = try commandOutput(ctr + ["images", "ls"])
+            let rows = output.split(whereSeparator: \.isNewline).dropFirst()
+            guard
+                rows.contains(where: { row in
+                    let columns = row.split(whereSeparator: \.isWhitespace)
+                    return columns.count > 2 && columns[0] == Substring(image)
+                        && columns[2] == Substring(digest)
+                })
+            else {
+                throw ValidationError("Pinned image must already be loaded into private containerd")
             }
         }
 

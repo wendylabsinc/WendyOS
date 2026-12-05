@@ -640,9 +640,11 @@ Compose files and checks the private runtime, endpoint process, interfaces,
 routes and pre-deployment listener state. Bridge transfer receipts and
 post-removal cleanup are also verified by the Swift fixture. The runner uses the Swift
 `managed-agent network-preflight` command before test
-setup. `network_runtime.py` remains for the `before` preflight; host/offline task,
-namespace and listener checks, service observations, stopped/removed-state
-checks and final cleanup are native Swift. HTTP/refusal probes and
+setup. The same command accepts run, binary and pinned-image options for the
+fixture's managed-Agent identity, namespace, container inventory, port and image
+preflight; its existing no-argument runner invocation is unchanged. Host/offline
+task, namespace, listener, pinned-image and managed-Agent checks, service observations,
+stopped/removed-state checks and final cleanup are native Swift. HTTP/refusal probes and
 project/lifecycle orchestration remain in their current fixtures.
 `bridge_http.py` remains the deployed workload; no Cloud service is used.
 

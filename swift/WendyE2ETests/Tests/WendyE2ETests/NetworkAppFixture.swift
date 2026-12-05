@@ -4,10 +4,6 @@ import WendyE2ETesting
 
 actor NetworkAppFixture {
     static let enabled = ProcessInfo.processInfo.environment["WENDY_E2E_NETWORK_APP"] == "true"
-    private static let observer = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent(".github/ci-tests/http-app-loop/network_runtime.py").path
     static let command =
         "env WENDY_RUN_NO_CLOUD_FALLBACK=1 wendy --json --device 127.0.0.1:50051"
     private let project = "network-" + UUID().uuidString.lowercased()
@@ -28,12 +24,7 @@ actor NetworkAppFixture {
         try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        _ = try await observeBefore(
-            cli,
-            runDirectory: run,
-            binaryDirectory: bin,
-            image: HTTPAppFixture.prebuiltImage
-        )
+        try await observeBefore(cli, runDirectory: run, binaryDirectory: bin)
         try #require(try await Self.inventory(cli).isEmpty)
         ownsProjects = true
         try await writeProject(cli, path: project + "-host", mode: "host", port: 18080)
@@ -144,15 +135,21 @@ actor NetworkAppFixture {
     private func observeBefore(
         _ cli: WendyE2ESession,
         runDirectory: String,
-        binaryDirectory: String,
-        image: String
-    ) async throws -> Data {
-        let args = ([Self.observer, "before", runDirectory, binaryDirectory, image])
-            .map(LocalCLIAssertions.quote).joined(separator: " ")
-        return try await cli.sh("python3 -BI " + args) { result in
-            try result.requireSuccess()
-            return Data(result.stdout.utf8)
-        }
+        binaryDirectory: String
+    ) async throws {
+        let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+            .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+        let result = try await cli.run(
+            executable: tool.path,
+            arguments: [
+                "managed-agent", "network-preflight",
+                "--run-directory", runDirectory,
+                "--binary-directory", binaryDirectory,
+                "--image", HTTPAppFixture.prebuiltImage,
+            ],
+            timeoutSeconds: 30
+        )
+        try result.requireSuccess()
     }
 
     private func readTextIfPresent(_ path: String) throws -> String? {
