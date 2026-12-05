@@ -171,7 +171,9 @@ enum FirstAppFixture {
             let tool = LocalCLIAssertions.quote(bin + "/swift-e2e-testing")
             let runner = LocalCLIAssertions.quote(bin + "/wendy-e2e-process")
             let command = """
-                if [ -x \(tool) ] && [ -x \(runner) ] && \(tool) _first-app-snapshot --help >/dev/null 2>&1; then
+                if [ -x \(tool) ] && [ -x \(runner) ] &&
+                   capability=$(\(tool) _first-app-snapshot --capability 2>/dev/null) &&
+                   [ "$capability" = first-app-snapshot-v1 ]; then
                     exec \(tool) _first-app-snapshot
                 fi
                 exec python3 -c \(LocalCLIAssertions.quote(legacy))

@@ -80,6 +80,32 @@
             }
         }
 
+        @Test(
+            .enabled(
+                if: ProcessInfo.processInfo.environment["WENDY_E2E_FIRST_APP_REDIRECTED_HOME"]
+                    != nil
+            )
+        )
+        func provisionedSSHRefusesRedirectedWorkspace() async throws {
+            let home = try #require(
+                ProcessInfo.processInfo.environment["WENDY_E2E_FIRST_APP_REDIRECTED_HOME"]
+            )
+            let machine = WendyE2EMachine.cli
+            try #require(!machine.isLocal && (machine.os == .linux || machine.os == .macOS))
+            let cli = try await WendyE2ESession.begin(
+                for: machine,
+                workingDirectory: home + "/work",
+                env: ["HOME": home]
+            )
+            do {
+                _ = try await FirstAppFixture.snapshot(cli)
+                Issue.record("Accepted a redirected CLI workspace")
+            } catch WendyE2EMachineError.commandFailed(_, _, let status) {
+                #expect(status.exitCode == 1)
+            }
+            try await cli.end()
+        }
+
         @Test func snapshotRecordsModesLinksAndHashes() async throws {
             try await isolated { home, cli in
                 try await FirstAppWorkspace.change(
