@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 /// Local static optimization checks use POSIX file modes and symlinks, with no
 /// image builds, daemon, device or saved sign-in. Fixtures require Python 3.
@@ -448,13 +449,22 @@ enum OptimizeFixture {
             #expect(result.status.exitCode == exit)
             return result
         }
-        return try await runUsingPython(cli, flags, exit: exit)
+        return try await runOnCLIHost(cli, flags, exit: exit, selectNative: true)
     }
 
     static func runUsingPython(
         _ cli: WendyE2ESession,
         _ flags: [String],
         exit: Int
+    ) async throws -> WendyE2EShellResult {
+        try await runOnCLIHost(cli, flags, exit: exit, selectNative: false)
+    }
+
+    private static func runOnCLIHost(
+        _ cli: WendyE2ESession,
+        _ flags: [String],
+        exit: Int,
+        selectNative: Bool
     ) async throws -> WendyE2EShellResult {
         // Record the exact exit outside the project snapshot. Timeout is never
         // accepted as an expected nonzero CLI result. No inherited routes/auth.
@@ -474,7 +484,12 @@ enum OptimizeFixture {
             sys.stderr.buffer.write(result.stderr)
             sys.exit(result.returncode)
             """
-        let result = try await FirstAppFixture.python(cli, script, arguments: flags)
+        let result = try await FirstAppFixture.authoringCommand(
+            cli,
+            fallback: script,
+            arguments: flags,
+            native: selectNative ? ["optimize"] + flags : nil
+        )
         let code = try await LocalCLIAssertions.read(cli, path: "../optimizer-exit")
         #expect(
             code == String(exit),

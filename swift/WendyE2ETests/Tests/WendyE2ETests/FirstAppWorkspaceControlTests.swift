@@ -2,6 +2,7 @@
     import Foundation
     import Testing
     import WendyE2ETesting
+    import WendyE2EWorkspace
 
     @Suite struct FirstAppWorkspaceControlTests {
         private func isolated(
@@ -104,6 +105,112 @@
                 #expect(status.exitCode == 1)
             }
             try await cli.end()
+        }
+
+        @Test(arguments: ["run", "optimize"], [false, true])
+        func authoringToolDistinguishesTimeoutFromExit124(mode: String, timeout: Bool) async throws
+        {
+            try await isolated { home, cli in
+                let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+                try await FirstAppWorkspace.change(
+                    cli,
+                    [
+                        .text(
+                            "wendy",
+                            """
+                            #!/bin/sh
+                            if IFS= read -r line; then exit 6; fi
+                                sleep 45 &
+                                printf '%s' "$!" > "$HOME/owned-child-pid"
+                            for arg do
+                                if [ "$arg" = timeout ]; then printf partial; exec sleep 45; fi
+                                printf '<%s>\\n' "$arg"
+                            done
+                            printf '%s\\n' "$WENDY_CONFIG_DIR" "$GOCOVERDIR" "${UNRELATED-missing}"
+                            printf diagnostic >&2
+                            exit 124
+
+                            """
+                        ),
+                        .mode("wendy", 0o700),
+                    ],
+                    legacy: ""
+                )
+                let receipt = home.appendingPathComponent("optimizer-exit")
+                try Data("stale".utf8).write(to: receipt)
+                let arg = timeout ? "timeout" : "a ' quote $HOME"
+                let work = try #require(cli.workingDirectory)
+                let result = try await cli.run(
+                    executable: tool.path,
+                    arguments: ["_first-app-authoring", mode, arg],
+                    environment: [
+                        "HOME": home.path, "TMPDIR": home.path, "PATH": work + ":/usr/bin:/bin",
+                        "GOCOVERDIR": home.path + "/counters", "UNRELATED": "must be filtered",
+                    ],
+                    timeoutSeconds: 30
+                )
+                let child = try String(
+                    contentsOf: home.appendingPathComponent("owned-child-pid"),
+                    encoding: .utf8
+                )
+                let pid = try #require(Int32(child))
+                try #require(pid > 1)
+                try await cli.sh("! kill -0 \(pid) 2>/dev/null")
+                try #require(!result.timedOut)
+                #expect(result.status.exitCode == (timeout && mode == "optimize" ? 1 : 124))
+                if timeout {
+                    #expect(result.stdout.isEmpty)
+                    #expect(
+                        result.stderr
+                            == (mode == "optimize"
+                                ? "Optimizer command timed out after 10 seconds\n"
+                                : "FIRST_APP_COMMAND_TIMED_OUT")
+                    )
+                } else {
+                    let prefix = mode == "optimize" ? "<project>\n<optimize>\n" : ""
+                    #expect(
+                        result.stdout == prefix + "<" + arg + ">\n" + home.path + "/.wendy\n"
+                            + home.path + "/counters\nmissing\n"
+                    )
+                    #expect(result.stderr == "diagnostic")
+                }
+                if mode == "optimize" {
+                    let cwd = try String(
+                        contentsOf: home.appendingPathComponent("optimizer-directory"),
+                        encoding: .utf8
+                    )
+                    let physical = try await cli.sh("/bin/pwd -P") { result in
+                        try result.requireSuccess()
+                        return result.stdout.trimmingCharacters(in: .newlines)
+                    }
+                    #expect(cwd == physical)
+                    if timeout {
+                        #expect(!FileManager.default.fileExists(atPath: receipt.path))
+                    } else {
+                        #expect(try String(contentsOf: receipt, encoding: .utf8) == "124")
+                    }
+                } else {
+                    #expect(try String(contentsOf: receipt, encoding: .utf8) == "stale")
+                }
+            }
+        }
+
+        @Test func workspaceEditsPreserveForeignHardLinkContents() async throws {
+            try await isolated { home, cli in
+                try await cli.sh(":")
+                let foreign = home.appendingPathComponent("peer")
+                let work = try #require(cli.workingDirectory)
+                try Data("original".utf8).write(to: foreign)
+                try FileManager.default.linkItem(
+                    at: foreign,
+                    to: URL(fileURLWithPath: work).appendingPathComponent("alias")
+                )
+                await #expect(throws: AppsFixtureFiles.Failure.self) {
+                    try await FirstAppWorkspace.change(cli, [.text("alias", "changed")], legacy: "")
+                }
+                #expect(try Data(contentsOf: foreign) == Data("original".utf8))
+            }
         }
 
         @Test func snapshotRecordsModesLinksAndHashes() async throws {

@@ -1,5 +1,6 @@
 import Foundation
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 #if os(macOS)
     import Darwin
@@ -57,64 +58,22 @@ enum FirstAppWorkspace {
         }
     }
 
-    enum Change {
-        case directory(String, allowExisting: Bool = false)
-        case text(String, String)
-        case bytes(String, Data)
-        case copy(String, to: String)
-        case mode(String, Int)
-        case link(String, to: String)
-        case remove(String)
-    }
+    typealias Change = FirstAppChange
 
-    /// Keep a remote or Windows session's existing fixture program on that machine.
+    /// An older CLI host applies the original fixture program in its own workspace.
     static func change(_ cli: WendyE2ESession, _ changes: [Change], legacy: String) async throws {
         if local(cli) {
             #if os(macOS) || os(Linux)
-                try await withRoot(cli) { files, url in
-                    for change in changes {
-                        switch change {
-                        case .directory(let name, let allowExisting):
-                            try files.makeDirectory(name, allowExisting: allowExisting)
-                        case .text(let name, let text):
-                            try files.overwrite(Data(text.utf8), to: name)
-                        case .bytes(let name, let bytes):
-                            try files.overwrite(bytes, to: name)
-                        case .copy(let name, let destination):
-                            try files.overwrite(files.read(name), to: destination)
-                        case .mode(let name, let mode):
-                            try atRoot(url, name: name) { parent in
-                                let fd = openat(
-                                    parent,
-                                    name,
-                                    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-                                )
-                                guard fd >= 0 else { throw failure() }
-                                defer { _ = close(fd) }
-                                var info = stat()
-                                guard fstat(fd, &info) == 0,
-                                    AppsFixtureFiles.isRegular(info.st_mode),
-                                    info.st_nlink == 1,
-                                    fchmod(fd, mode_t(mode)) == 0
-                                else {
-                                    throw AppTerminalError("Cannot set mode of owned fixture file")
-                                }
-                            }
-                        case .link(let name, let target):
-                            try atRoot(url, name: name) { parent in
-                                guard symlinkat(target, parent, name) == 0 else { throw failure() }
-                            }
-                        case .remove(let name):
-                            try atRoot(url, name: name) { parent in
-                                guard unlinkat(parent, name, 0) == 0 else { throw failure() }
-                            }
-                        }
-                    }
-                }
+                try await withRoot(cli) { files, _ in try files.apply(changes) }
                 return
             #endif
         }
-        let result = try await FirstAppFixture.python(cli, legacy)
+        let payload = try JSONEncoder().encode(changes).base64EncodedString()
+        let result = try await FirstAppFixture.authoringCommand(
+            cli,
+            fallback: legacy,
+            native: ["edit", payload]
+        )
         try result.requireSuccess()
     }
 

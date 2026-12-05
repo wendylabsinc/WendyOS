@@ -1,6 +1,6 @@
-import WendyE2EWorkspace
 import Foundation
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 #if canImport(Darwin)
     import Darwin
@@ -73,6 +73,10 @@ enum AppsFixtureFiles {
         struct Directory {
             fileprivate let fd: Int32
 
+            func apply(_ changes: [FirstAppChange]) throws {
+                try WorkspaceDirectory(fd: fd).apply(changes, creation: .privateFiles)
+            }
+
             func snapshot() throws -> String { try WorkspaceSnapshot.read(directory: fd) }
 
             /// Preserve an existing regular marker's bytes; never block on a FIFO.
@@ -96,19 +100,7 @@ enum AppsFixtureFiles {
 
             /// Create one owned directory, accepting an existing actual directory only.
             func makeDirectory(_ path: String, allowExisting: Bool = true) throws {
-                try parent(of: path) { directory, name in
-                    if mkdirat(directory, name, 0o700) != 0 {
-                        guard errno == EEXIST else { throw Failure.io }
-                        guard allowExisting else { throw Failure.alreadyExists }
-                    }
-                    let child = openat(
-                        directory,
-                        name,
-                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-                    )
-                    guard child >= 0 else { throw Failure.unsafePath }
-                    _ = close(child)
-                }
+                try WorkspaceDirectory(fd: fd).makeDirectory(path, allowExisting: allowExisting)
             }
 
             /// Do not replace an existing plugin or accept a link to a different tool.
@@ -173,33 +165,12 @@ enum AppsFixtureFiles {
 
             private func writeDirect(_ data: Data, to path: String, append: Bool, limit: Int) throws
             {
-                guard limit >= 0, data.count <= limit else { throw Failure.tooLarge }
-                try parent(of: path) { directory, name in
-                    let file = openat(
-                        directory,
-                        name,
-                        O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
-                            | (append ? O_APPEND : 0),
-                        mode_t(0o600)
-                    )
-                    guard file >= 0 else { throw Failure.unsafePath }
-                    defer { _ = close(file) }
-                    var info = stat()
-                    guard fstat(file, &info) == 0 else { throw Failure.io }
-                    guard AppsFixtureFiles.isRegular(info.st_mode) else {
-                        throw Failure.notRegular
-                    }
-                    if append {
-                        guard info.st_size >= 0, info.st_size <= Int64(limit - data.count) else {
-                            throw Failure.tooLarge
-                        }
-                    } else {
-                        guard ftruncate(file, 0) == 0 else { throw Failure.io }
-                    }
-                    try FileHandle(fileDescriptor: file, closeOnDealloc: false).write(
-                        contentsOf: data
-                    )
-                }
+                try WorkspaceDirectory(fd: fd).writeDirect(
+                    data,
+                    to: path,
+                    append: append,
+                    limit: limit
+                )
             }
 
             /// Stream exact bytes from a regular descriptor, with a fixed memory
@@ -302,27 +273,7 @@ enum AppsFixtureFiles {
                 of path: String,
                 _ body: (Int32, String) throws -> Result
             ) throws -> Result {
-                let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(
-                    String.init
-                )
-                guard !path.hasPrefix("/"), !path.utf8.contains(0),
-                    !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != ".." })
-                else { throw Failure.unsafePath }
-                var directory = fd
-                var opened: [Int32] = []
-                defer { for file in opened.reversed() { _ = close(file) } }
-                for part in parts.dropLast() where part != "." {
-                    let next = openat(
-                        directory,
-                        part,
-                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
-                    )
-                    guard next >= 0 else { throw Failure.unsafePath }
-                    opened.append(next)
-                    directory = next
-                }
-                guard let name = parts.last, name != "." else { throw Failure.unsafePath }
-                return try body(directory, name)
+                try WorkspaceDirectory(fd: fd).parent(of: path, body)
             }
         }
     #else
