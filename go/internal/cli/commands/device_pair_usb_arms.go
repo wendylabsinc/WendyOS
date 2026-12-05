@@ -10,6 +10,7 @@ import (
 
 	bubbleTable "github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/wendylabsinc/wendy/go/internal/agent/robotarm"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
@@ -236,7 +237,7 @@ func (m armPairModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch msg.String() {
 			case "y":
 				m.confirming = false
-				if d := m.selected(); d != nil {
+				if d := m.selected(); m.scanOK && d.GetConnected() && robotarm.HasSerialDevicePath(d) {
 					m.busy = true
 					return m, m.handler.bind(d.Id)
 				}
@@ -270,7 +271,7 @@ func (m armPairModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.busy = true
 				return m, m.handler.forget(d.Id)
 			}
-			if !m.scanOK || !d.Connected {
+			if !m.scanOK || !d.Connected || !robotarm.HasSerialDevicePath(d) {
 				return m, nil
 			}
 			m.confirming = true
@@ -300,7 +301,11 @@ func (m armPairModel) View() string {
 	if m.message != "" {
 		body += tui.StripControl(m.message) + "\n"
 	}
-	body += "Pairing saves host-local configuration. Motor power / busy / access: unknown.\n↑/↓ move · enter bind as SO-101 · f forget · r rescan · q quit\n"
+	body += "Pairing saves host-local configuration. Motor power / busy / access: unknown.\n↑/↓ move"
+	if d := m.selected(); d.GetConnected() && robotarm.HasSerialDevicePath(d) {
+		body += " · enter bind as SO-101"
+	}
+	body += " · f forget · r rescan · q quit\n"
 
 	if m.width > 0 {
 		body = tui.CropANSIView(body, 0, m.width)

@@ -31,6 +31,12 @@ func isUSBCANCandidate(vid, pid string) bool {
 	return vid == "1d50" && pid == "606f"
 }
 
+// HasSerialDevicePath reports whether the target supplied a serial device node.
+// Linux USB-CAN entries carry a SocketCAN interface name or an empty path.
+func HasSerialDevicePath(d *pb.RobotArm) bool {
+	return strings.HasPrefix(d.GetDevicePath(), "/")
+}
+
 // Identify derives an endpoint identity from USB metadata, never a tty number.
 // A serial number is adapter identity, not proof of the attached arm's model.
 func Identify(d *pb.RobotArm) {

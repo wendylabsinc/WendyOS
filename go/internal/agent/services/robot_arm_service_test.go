@@ -133,6 +133,27 @@ func TestRobotArmAmbiguityWeakIdentityAndValidation(t *testing.T) {
 	}
 }
 
+func TestRobotArmRejectsUSBCANBinding(t *testing.T) {
+	ctx := context.Background()
+	store := robotarm.NewStore(filepath.Join(t.TempDir(), "bindings.json"))
+	for _, d := range []*pb.RobotArm{
+		{VendorId: "abcd", ProductId: "1234", UsbLocation: "1-2", DevicePath: "can0"},
+		{VendorId: "1d50", ProductId: "606f", UsbLocation: "1-3"},
+	} {
+		robotarm.Identify(d)
+		svc := NewRobotArmService(store, func(context.Context) ([]*pb.RobotArm, error) {
+			return []*pb.RobotArm{d}, nil
+		})
+		req := &pb.BindRobotArmRequest{Id: d.Id, Model: "so101", AllowLocationBinding: true}
+		if _, err := svc.BindRobotArm(ctx, req); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("USB-CAN bind for %q: %v", d.DevicePath, err)
+		}
+	}
+	if saved, err := store.List(); err != nil || len(saved) != 0 {
+		t.Fatalf("USB-CAN binding persisted: %v %v", saved, err)
+	}
+}
+
 func TestRobotArmUnsupportedAndUnavailableInventory(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

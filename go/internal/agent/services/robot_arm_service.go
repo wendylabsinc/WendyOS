@@ -62,6 +62,9 @@ func (s *RobotArmService) BindRobotArm(ctx context.Context, req *pb.BindRobotArm
 		if !d.Connected {
 			return nil, status.Error(codes.FailedPrecondition, "USB identity is disconnected or ambiguous; rescan on target Agent")
 		}
+		if !robotarm.HasSerialDevicePath(d) {
+			return nil, status.Error(codes.FailedPrecondition, "SO-101 binding requires a USB serial device")
+		}
 		if d.IdentityKind == "usb_location" && !req.AllowLocationBinding {
 			return nil, status.Error(codes.FailedPrecondition, "no USB serial ID; explicitly acknowledge a location binding that follows the USB port")
 		}
