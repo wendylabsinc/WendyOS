@@ -925,6 +925,19 @@ struct AuthModesLocalRoleTests {
                         expectedInventory: beforeInventory.stdoutBytes
                     )
                     print("A10 public input refusal: 129-byte label")
+                    try await expectKeyInputRefusal(
+                        owner: owner,
+                        agent: agent,
+                        arguments: [
+                            "device", "keys", "add", teammate.publicExport.path, "--role", "viewer",
+                            "--label", "invalid\nlabel",
+                        ],
+                        diagnostic: "a key label is at most 128 bytes of printable text",
+                        state: state,
+                        expectedState: beforeState,
+                        expectedInventory: beforeInventory.stdoutBytes
+                    )
+                    print("A10 ordinary two-line pasted label refused without changing state")
                     let added = try await owner.success(
                         [
                             "device", "keys", "add", teammate.publicExport.path, "--role", "viewer",

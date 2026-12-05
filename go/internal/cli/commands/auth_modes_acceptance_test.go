@@ -276,7 +276,6 @@ func TestAuthModesA24EnrollNormalEntry(t *testing.T) {
 var _ = agentpb.WendyAgentService_ServiceDesc
 
 func TestAuthModesA10Inputs(t *testing.T) {
-	d, o := authClosed(t)
 	algs := map[string]func() (crypto.Signer, error){
 		"RSA":       func() (crypto.Signer, error) { return rsa.GenerateKey(rand.Reader, 2048) },
 		"P-256":     func() (crypto.Signer, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) },
@@ -308,11 +307,4 @@ func TestAuthModesA10Inputs(t *testing.T) {
 			}
 		})
 	}
-	labelKey := authComputerFor(t)
-	beforeLabels := authSnapshot(t, d)
-	// Ordinary public input/role errors and boundary labels run through the
-	// native Swift scenario. Keep this inert control-character admission check
-	// and the raw first-owner algorithm checks above as separate Go evidence.
-	o.refused(t, d.Addr, "label", "device", "keys", "add", labelKey.public, "--role", "viewer", "--label", "invalid\nlabel")
-	authUnchanged(t, d, beforeLabels)
 }
