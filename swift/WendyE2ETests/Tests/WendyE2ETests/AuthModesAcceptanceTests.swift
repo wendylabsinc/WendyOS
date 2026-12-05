@@ -211,11 +211,6 @@ struct `'Auth Modes isolated acceptance'` {
     }
 
     @Test
-    func `A23 reopens and creates a new sole owner without reviving keys`() async throws {
-        try await AuthModesFixture.isolated("./internal/cli/commands", ["TestAuthModesA23Reopen"])
-    }
-
-    @Test
     func `A24 checks Closed ownership before public enrollment submits to Cloud`() async throws {
         try await AuthModesFixture.isolated(
             "./internal/cli/commands",
@@ -618,13 +613,4 @@ struct `'Auth Modes isolated acceptance'` {
 
     }
 
-    /** WDY-4393. A status read on the outgoing listener must not leave the
-     owner unable to use the settled Open device. The assertion stays positive. */
-    @Test
-    func `A23 reconnects Open after polling during restart WDY-4393`() async throws {
-        try await AuthModesFixture.isolated(
-            "./internal/cli/commands",
-            ["TestAuthModesA23ReopenDuringRestart"]
-        )
-    }
 }

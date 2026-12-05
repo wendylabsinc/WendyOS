@@ -1190,11 +1190,11 @@ rows. Every matrix row remains hardware-unverified by that run, even if its
 isolated admission succeeds. Live CLI recordings establish the specific commands
 and effects observed; they do not claim wire attribution for all 207 rows.
 
-Both retained A23 declarations are historical successful-reopen tests and must
-not run under the current Closed-until-wipe contract. Neither gives current A23
-coverage. Owner reopen refusal through CLI and Agent, Closed persistence across
-reconnect/restart, private-payload denial and a separately qualified wipe before
-reuse remain unproved. The polling declaration preserves traceability to
+The two historical successful-reopen A23 Swift dispatches are removed; their Go
+bodies and original receipts remain. The map links their immutable source and
+assigns no current A23 coverage. Owner reopen refusal through CLI and Agent,
+Closed persistence across reconnect/restart, private-payload denial and a separately qualified wipe before
+reuse remain unproved. The historical polling source preserves traceability to
 [WDY-4393 — Owner CLI can keep treating a reopened device as Closed after polling
 during restart](https://linear.app/wendylabsinc/issue/WDY-4393/owner-cli-can-keep-treating-a-reopened-device-as-closed-after-polling)
 and its fix in [WendyOS #3165 — Fix Closed-device reopening and redirected key imports](https://github.com/wendylabsinc/WendyOS/pull/3165).
