@@ -4,8 +4,6 @@ import Testing
 import WendyE2ETesting
 
 #if os(Linux)
-    import CDispatch
-    import CoreFoundation
     import Glibc
 #endif
 
@@ -87,17 +85,17 @@ extension BridgeAppState {
             _ second: String
         ) throws -> (socket: Bool, same: Bool, inode: Int) {
             var source = stat()
-            guard stat(first, &source) == 0 else {
+            guard Glibc.stat(first, &source) == 0 else {
                 if errno == ENOENT { return (false, false, 0) }
                 throw fail("cannot stat \(first): \(errno)")
             }
             var destination = stat()
-            guard stat(second, &destination) == 0 else {
+            guard Glibc.stat(second, &destination) == 0 else {
                 if errno == ENOENT { return (false, false, 0) }
                 throw fail("cannot stat \(second): \(errno)")
             }
             return (
-                source.st_mode & mode_t(Glibc.S_IFMT) == mode_t(Glibc.S_IFSOCK),
+                source.st_mode & mode_t(S_IFMT) == mode_t(S_IFSOCK),
                 source.st_dev == destination.st_dev && source.st_ino == destination.st_ino,
                 Int(source.st_ino)
             )
