@@ -25,7 +25,7 @@ package enum FirstAppChange: Codable, Sendable {
         package enum Creation { case privateFiles, processUmask }
 
         package func apply(_ changes: [FirstAppChange], creation: Creation) throws {
-            let mode: mode_t = creation == .privateFiles ? 0o600 : 0o666
+            let mode: UInt16 = creation == .privateFiles ? 0o600 : 0o666
             func overwrite(_ bytes: Data, _ name: String) throws {
                 try writeDirect(
                     bytes,

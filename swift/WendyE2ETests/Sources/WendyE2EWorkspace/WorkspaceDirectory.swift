@@ -1,9 +1,9 @@
 package import Foundation
 
 #if os(macOS)
-    package import Darwin
+    import Darwin
 #elseif os(Linux)
-    package import Glibc
+    import Glibc
     import CoreFoundation
     #if canImport(CDispatch)
         import CDispatch
@@ -18,10 +18,10 @@ package import Foundation
         package func makeDirectory(
             _ path: String,
             allowExisting: Bool = true,
-            mode: mode_t = 0o700
+            mode: UInt16 = 0o700
         ) throws {
             try parent(of: path) { directory, name in
-                if mkdirat(directory, name, mode) != 0 {
+                if mkdirat(directory, name, mode_t(mode)) != 0 {
                     guard errno == EEXIST else { throw WorkspaceFileError.io }
                     guard allowExisting else { throw WorkspaceFileError.alreadyExists }
                 }
@@ -40,7 +40,7 @@ package import Foundation
             to path: String,
             append: Bool,
             limit: Int,
-            mode: mode_t = 0o600,
+            mode: UInt16 = 0o600,
             requireSingleLink: Bool = false
         ) throws {
             guard limit >= 0, data.count <= limit else { throw WorkspaceFileError.tooLarge }
@@ -50,7 +50,7 @@ package import Foundation
                     name,
                     O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
                         | (append ? O_APPEND : 0),
-                    mode
+                    mode_t(mode)
                 )
                 guard file >= 0 else { throw WorkspaceFileError.unsafePath }
                 defer { _ = close(file) }
