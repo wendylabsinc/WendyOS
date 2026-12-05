@@ -186,11 +186,7 @@
                 }
             }
             let after = try await exactTasks(tasks)
-            let freshPIDs = Set(after.filter { $0.key != peerTask }.values)
-            try #require(
-                after[peerTask] == before[peerTask] && freshPIDs.count == 2
-                    && freshPIDs.isDisjoint(with: before.values)
-            )
+            try #require(Self.replacedGroupProcesses(before: before, after: after, peer: peerTask))
             let web = try await Self.request(app, using: cli, retry: true)
             let siblingResponse = try await Self.request(
                 app,
@@ -200,12 +196,38 @@
                 retry: true
             )
             let peerAfter = try await Self.request(peer, using: cli, retry: true)
-            let freshIDs = Set([web.instance, siblingResponse.instance])
-            try #require(freshIDs.count == 2 && freshIDs.isDisjoint(with: ids))
             try #require(
-                peerAfter.instance == initialPeer.instance
-                    && peerAfter.requests > initialPeer.requests
+                Self.replacedGroupInstances(
+                    previous: ids,
+                    web: web.instance,
+                    sibling: siblingResponse.instance,
+                    peerBefore: initialPeer,
+                    peerAfter: peerAfter
+                )
             )
+        }
+
+        static func replacedGroupProcesses(
+            before: [String: Int],
+            after: [String: Int],
+            peer: String
+        ) -> Bool {
+            let fresh = Set(after.filter { $0.key != peer }.values)
+            return before.keys == after.keys && before[peer] != nil && after[peer] == before[peer]
+                && fresh.count == 2 && fresh.isDisjoint(with: before.values)
+        }
+
+        static func replacedGroupInstances(
+            previous: Set<String>,
+            web: String,
+            sibling: String,
+            peerBefore: HTTPAppFixture.Response,
+            peerAfter: HTTPAppFixture.Response
+        ) -> Bool {
+            let fresh = Set([web, sibling])
+            return fresh.count == 2 && fresh.isDisjoint(with: previous)
+                && peerAfter.instance == peerBefore.instance
+                && peerAfter.requests > peerBefore.requests
         }
     }
 #endif

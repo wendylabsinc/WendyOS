@@ -60,6 +60,46 @@
             #expect(try DeviceTopTable(off, app: app, peer: peer, running: true) == nil)
         }
 
+        @Test func replacesBothServicesAndPreservesTheServingPeer() {
+            let before = ["web": 10104, "sibling": 10059, "peer": 10253]
+            let after = ["web": 10643, "sibling": 10598, "peer": 10253]
+            func processes(_ final: [String: Int]) -> Bool {
+                DashboardRuntime.replacedGroupProcesses(before: before, after: final, peer: "peer")
+            }
+            #expect(processes(after))
+            for change in [
+                ["web": 10059], ["sibling": 10643], ["peer": 10599], ["other": 101],
+            ] {
+                #expect(!processes(after.merging(change) { _, value in value }))
+            }
+            #expect(!processes(after.filter { $0.key != "sibling" }))
+
+            func reply(_ instance: String, _ requests: Int) -> HTTPAppFixture.Response {
+                .init(
+                    app: peer,
+                    instance: instance,
+                    version: "1.0.0",
+                    requests: requests,
+                    burstBytesPerStream: 0
+                )
+            }
+            func instances(_ web: String, _ sibling: String, _ peerID: String, _ count: Int) -> Bool
+            {
+                DashboardRuntime.replacedGroupInstances(
+                    previous: ["web1", "sibling1", "peer1"],
+                    web: web,
+                    sibling: sibling,
+                    peerBefore: reply("peer1", 4),
+                    peerAfter: reply(peerID, count)
+                )
+            }
+            #expect(instances("web2", "sibling2", "peer1", 7))
+            #expect(!instances("sibling1", "sibling2", "peer1", 7))
+            #expect(!instances("web2", "web2", "peer1", 7))
+            #expect(!instances("web2", "sibling2", "peer2", 7))
+            #expect(!instances("web2", "sibling2", "peer1", 4))
+        }
+
         @Test func bindsHostMetersListenerPanelAndFreshServiceLog() {
             let memory = "Mem[|||3.1 GB/12 GB]"
             #expect(DeviceTopTable.hasMeters(["CPU(4)[—]", memory], sampled: false))
