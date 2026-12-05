@@ -32,6 +32,11 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CLocalChatPlatform",
+            path: "Sources/CLocalChatPlatform",
+            publicHeadersPath: "."
+        ),
+        .target(
             name: "WendyE2ETesting",
             dependencies: [
                 .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
@@ -54,6 +59,7 @@ let package = Package(
             name: "WendyE2EProcess",
             dependencies: [
                 "WendyE2ETesting",
+                .target(name: "CLocalChatPlatform", condition: .when(platforms: [.linux, .macOS])),
                 .target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])),
             ],
             swiftSettings: swiftSettings
@@ -62,6 +68,7 @@ let package = Package(
             name: "SwiftE2ETestingCLI",
             dependencies: [
                 "WendyE2EWorkspace",
+                .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
                 "WendyE2ETesting",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Subprocess", package: "swift-subprocess"),
@@ -87,12 +94,15 @@ let package = Package(
             path: "Tests/SwiftE2ETestingCLITests",
             swiftSettings: swiftSettings
         ),
+        .target(name: "CameraDevice", path: "Tests/CameraDevice"),
         .testTarget(
             name: "WendyE2ETests",
             dependencies: [
                 .target(name: "CLinuxProcess", condition: .when(platforms: [.linux])),
                 "WendyE2EWorkspace",
                 "WendyE2ETesting",
+                .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
+                .target(name: "CLocalChatPlatform", condition: .when(platforms: [.linux, .macOS])),
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
                 .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.linux, .macOS])),
                 .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.linux, .macOS])),

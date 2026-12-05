@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -73,16 +74,29 @@ struct `'wendy device telemetry-stream'` {
     func `reports unreachable devices without partial success`() async throws {}
 
     /**
-     Streams selected logs, metrics, and traces as JSON lines with stable
-     envelope fields and timestamps. The stream continues until cancelled or
-     the device closes it.
+     Streams a serving app's SDK logs, request counts, duration measurements and server
+     spans as JSONL. The response identifies the trace and span for each request.
+     A second app keeps serving with its own telemetry. Both filtered observers
+     exit on cancellation and the selected app's last two request logs replay.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: JSONL framing needs seeded logs, metrics, and traces plus bounded stream control."
-        )
-    )
-    func `streams telemetry as JSONL`() async throws {}
+    @Test(.enabled(if: managedHTTPAppTestsEnabled
+        && ProcessInfo.processInfo.environment["WENDY_E2E_TELEMETRY_SDK_ARCHIVE"] != nil))
+    func `streams telemetry as JSONL`() async throws {
+        #if os(Linux)
+        let image = TelemetrySDKImage()
+        let scenario = CLIAndAgentScenario(before: { cli, _ in try await image.prepare(cli) },
+                                          after: { cli, _ in try await image.clean(cli) })
+        try await scenario.run(authenticated: false) { cli, _ in
+            try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { selected in
+                try await HTTPAppFixture.withComposeApp(cli: cli, telemetry: true) { peer in
+                    try await TelemetryServingApps.observe(cli, selected: selected, peer: peer)
+                }
+            }
+        }
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
+    }
 
     /**
      App, service, logs, metrics, and traces filters constrain the stream
