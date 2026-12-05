@@ -475,7 +475,10 @@ if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
     echo "ERROR: app network specs require a local, private managed runtime on 127.0.0.1:50051." >&2
     exit 64
   fi
-  python3 -BI "$SWIFT_DIR/../.github/ci-tests/http-app-loop/network_runtime.py" preflight
+  if [[ -z "$SUITE_TOOL" ]]; then
+    build_suite_tool
+  fi
+  "$SUITE_TOOL" managed-agent network-preflight
 fi
 if [[ "$COVERAGE" == "true" ]]; then
   if [[ "$PARALLEL" == "true" ]]; then

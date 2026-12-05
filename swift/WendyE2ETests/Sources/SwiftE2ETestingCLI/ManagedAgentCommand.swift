@@ -1,4 +1,5 @@
 import ArgumentParser
+import Foundation
 
 #if os(Linux)
     import Glibc
@@ -8,7 +9,9 @@ struct ManagedAgentCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "managed-agent",
         abstract: "Verify the isolated Linux runtime and the running managed Agent.",
-        subcommands: [Preflight.self, Verify.self, Simulator.self, Runtime.self]
+        subcommands: [
+            Preflight.self, NetworkPreflight.self, Verify.self, Simulator.self, Runtime.self,
+        ]
     )
 
     struct Runtime: ParsableCommand {
@@ -69,6 +72,21 @@ struct ManagedAgentCommand: ParsableCommand {
             #endif
         }
     }
+
+    struct NetworkPreflight: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "network-preflight",
+            abstract: "Verify the isolated Linux app-network runtime."
+        )
+
+        func run() throws {
+            #if os(Linux)
+                try ManagedAgentRuntime.networkPreflight()
+            #else
+                throw ValidationError("Managed app-network preflight requires Linux")
+            #endif
+        }
+    }
 }
 
 #if os(Linux)
@@ -105,6 +123,74 @@ struct ManagedAgentCommand: ParsableCommand {
                 }
             }
             guard result == 0 else { throw systemError("bind 127.0.0.1:50051") }
+        }
+
+        static func networkPreflight() throws {
+            try requirePrivateContainerd()
+            let currentPID = getpid()
+            let containerd = try containerdPeer()
+            for kind in ["mnt", "pid", "net"] {
+                let guest = "/proc/1/root/proc/1/ns/\(kind)"
+                guard try !sameFile("/proc/self/ns/\(kind)", guest) else {
+                    throw ValidationError("Managed app network shares the guest \(kind) namespace")
+                }
+                guard
+                    try sameFile(
+                        "/proc/\(containerd)/ns/\(kind)", "/proc/\(currentPID)/ns/\(kind)"
+                    )
+                else {
+                    throw ValidationError(
+                        "Managed app network containerd is outside the private \(kind) namespace"
+                    )
+                }
+            }
+
+            let links = try commandOutput(["ip", "-j", "link"])
+            guard
+                let rows = try JSONSerialization.jsonObject(with: Data(links.utf8))
+                    as? [[String: Any]],
+                rows.count == 1,
+                rows[0]["ifname"] as? String == "lo",
+                (rows[0]["flags"] as? [String])?.contains("UP") == true
+            else {
+                throw ValidationError("Managed app network must start with owned loopback only")
+            }
+
+            let propagation = try commandOutput(["findmnt", "-n", "-o", "PROPAGATION", "-T", "/"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard propagation == "private" else {
+                throw ValidationError("Managed app network requires private mount propagation")
+            }
+        }
+
+        private static func commandOutput(_ arguments: [String]) throws -> String {
+            let process = Process()
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/timeout")
+            process.arguments = ["10s"] + arguments
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = stdout
+            process.standardError = stderr
+            do {
+                try process.run()
+                process.waitUntilExit()
+            } catch {
+                throw ValidationError("Could not run \(arguments.first ?? "command"): \(error)")
+            }
+            let output = stdout.fileHandleForReading.readDataToEndOfFile()
+            let diagnostic = stderr.fileHandleForReading.readDataToEndOfFile()
+            guard process.terminationStatus == 0 else {
+                let message = String(decoding: diagnostic, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                throw ValidationError(
+                    "\(arguments.first ?? "Command") exited \(process.terminationStatus): \(message)"
+                )
+            }
+            guard let text = String(data: output, encoding: .utf8) else {
+                throw ValidationError("\(arguments.first ?? "Command") returned non-UTF-8 output")
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         static func sameFile(_ first: String, _ second: String) throws -> Bool {

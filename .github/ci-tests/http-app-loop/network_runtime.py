@@ -161,9 +161,6 @@ def retired(app, removed, services=("api", "worker")):
 
 
 def main(phase, *args):
-    if phase == "preflight":
-        print(json.dumps(runtime()))
-        return
     if phase == "before":
         run_dir, bin_dir, image = args
         _, _, agent = managed["verify_identity"](Path(run_dir), Path(bin_dir))
