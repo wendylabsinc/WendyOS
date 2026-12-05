@@ -17,6 +17,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             ContextFixtureCommand.self,
             AggregateCommand.self,
             ReportCommand.self,
+            ResourceFilesCommand.self,
             ReviewCommand.self,
         ]
     )
