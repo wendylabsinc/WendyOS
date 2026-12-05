@@ -26,7 +26,7 @@ func NewContainerServiceV2(v1 *ContainerService) *ContainerServiceV2 {
 }
 
 func (s *ContainerServiceV2) StartContainer(req *agentpbv2.StartContainerRequest, stream grpc.ServerStreamingServer[agentpbv2.ContainerStreamResponse]) error {
-	return s.v1.streamContainerOutput(stream.Context(), req.GetAppName(), postStartAgentHookFromContext(stream.Context()), nil, &containerStreamV1Adapter{v2stream: stream})
+	return s.v1.StartContainer(&agentpb.StartContainerRequest{AppName: req.GetAppName()}, &containerStreamV1Adapter{v2stream: stream})
 }
 
 func (s *ContainerServiceV2) AttachContainer(stream grpc.BidiStreamingServer[agentpbv2.AttachContainerRequest, agentpbv2.ContainerStreamResponse]) error {

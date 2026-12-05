@@ -648,11 +648,7 @@ func (s *ContainerService) startGroup(
 	// client disconnecting, so detach it from the request's cancellation.
 	startCtx := context.WithoutCancel(ctx)
 
-	for _, id := range containerIDs {
-		outputCh, startErr := s.containerd.StartContainer(startCtx, id, "", restartPolicy)
-		if startErr != nil {
-			return refusalOrInternal(startErr, fmt.Sprintf("failed to start service %q", id))
-		}
+	started := func(id string, outputCh <-chan ContainerOutput) {
 		// Drain the output channel in the background so the containerd goroutine
 		// does not block. The container runs independently after this.
 		go func(ch <-chan ContainerOutput) {
@@ -661,6 +657,26 @@ func (s *ContainerService) startGroup(
 		}(outputCh)
 
 		s.recordContainerStart(startCtx, id, restartPolicy)
+	}
+
+	handled := false
+	if runtime, ok := s.containerd.(interface {
+		StartSharedGroup(context.Context, string, []string, *agentpb.RestartPolicy, func(string, <-chan ContainerOutput)) (bool, error)
+	}); ok {
+		var err error
+		handled, err = runtime.StartSharedGroup(startCtx, appName, containerIDs, restartPolicy, started)
+		if err != nil {
+			return refusalOrInternal(err, "failed to start shared group")
+		}
+	}
+	if !handled {
+		for _, id := range containerIDs {
+			outputCh, err := s.containerd.StartContainer(startCtx, id, "", restartPolicy)
+			if err != nil {
+				return refusalOrInternal(err, fmt.Sprintf("failed to start service %q", id))
+			}
+			started(id, outputCh)
+		}
 	}
 
 	return stream.Send(&agentpb.RunContainerLayersResponse{
