@@ -243,10 +243,19 @@
                     var info = stat()
                     guard lstat(child.path, &info) == 0 else { throw Failure.unsafeFile }
                     let kind = info.st_mode & mode_t(S_IFMT)
-                    if kind == mode_t(S_IFLNK) { throw Failure.unsafeFile }
-                    if kind == mode_t(S_IFDIR) {
+                    #if os(Linux)
+                        let symbolicLink = mode_t(Glibc.S_IFLNK)
+                        let directory = mode_t(Glibc.S_IFDIR)
+                        let regularFile = mode_t(Glibc.S_IFREG)
+                    #else
+                        let symbolicLink = mode_t(Darwin.S_IFLNK)
+                        let directory = mode_t(Darwin.S_IFDIR)
+                        let regularFile = mode_t(Darwin.S_IFREG)
+                    #endif
+                    if kind == symbolicLink { throw Failure.unsafeFile }
+                    if kind == directory {
                         pending.append(child)
-                    } else if kind == mode_t(S_IFREG) {
+                    } else if kind == regularFile {
                         let bytes = try readRegular(child, limit: nil)
                         guard
                             !secrets.contains(where: { !$0.isEmpty && bytes.range(of: $0) != nil })
