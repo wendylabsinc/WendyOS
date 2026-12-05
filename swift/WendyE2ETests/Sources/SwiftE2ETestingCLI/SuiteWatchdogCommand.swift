@@ -100,7 +100,7 @@ struct SuiteWatchdogCommand: AsyncParsableCommand {
                     }
                     // Even a naturally exited suite may leave children retaining
                     // inherited output. Signal while its unreaped PID pins PGID.
-                    try Self.signalGroup(pid, SIGKILL)
+                    try await Self.signalGroup(pid, SIGKILL)
                     return Optional<TimeoutReceipt>.none
                 }
 
@@ -115,11 +115,11 @@ struct SuiteWatchdogCommand: AsyncParsableCommand {
                     + "terminated before the GitHub Actions job timeout."
                 print("::error::\(message)")
                 print("==> \(message)")
-                try Self.signalGroup(pid, SIGTERM)
+                try await Self.signalGroup(pid, SIGTERM)
                 var signal = "SIGTERM"
                 if try await !Self.waitForExit(pid, until: .now.advanced(by: .seconds(30))) {
                     print("==> Swift E2E test process did not exit after SIGTERM; sending SIGKILL")
-                    try Self.signalGroup(pid, SIGKILL)
+                    try await Self.signalGroup(pid, SIGKILL)
                     signal = "SIGKILL"
                     guard try await Self.waitForExit(pid, until: .now.advanced(by: .seconds(30)))
                     else {
@@ -130,7 +130,7 @@ struct SuiteWatchdogCommand: AsyncParsableCommand {
                 }
                 // A TERM handler exiting zero does not establish descendant
                 // cleanup. The direct leader still pins the original group.
-                try Self.signalGroup(pid, SIGKILL)
+                try await Self.signalGroup(pid, SIGKILL)
                 let parts = elapsed.components
                 return TimeoutReceipt(
                     timeoutSeconds: timeoutSeconds,
@@ -145,7 +145,9 @@ struct SuiteWatchdogCommand: AsyncParsableCommand {
             // Only observe after reaping: never send a signal using a released
             // PID/PGID. A failed absence check is not a clean drain receipt.
             let groupGone = await Self.waitForGroupAbsence(result.processIdentifier.value)
-            if !groupGone { print("==> ERROR: suite process group drain was not verified") }
+            guard groupGone else {
+                throw SuiteWatchdogFailure("suite process group drain was not verified")
+            }
             if let receipt = result.closureOutput {
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -157,9 +159,6 @@ struct SuiteWatchdogCommand: AsyncParsableCommand {
                 bytes.append(0x0A)
                 try bytes.write(to: timeoutURL, options: .atomic)
                 return 124
-            }
-            guard groupGone else {
-                throw SuiteWatchdogFailure("suite process group drain was not verified")
             }
             switch result.terminationStatus {
             case .exited(let code): return code
@@ -190,19 +189,28 @@ struct SuiteWatchdogCommand: AsyncParsableCommand {
             }
         }
 
-        private static func signalGroup(_ pid: pid_t, _ signal: Int32) throws {
-            if kill(-pid, signal) == 0 || errno == ESRCH { return }
+        static func signalGroup(
+            _ pid: pid_t,
+            _ signal: Int32,
+            send: (pid_t, Int32) -> Int32 = { kill($0, $1) }
+        ) async throws {
+            let status = send(-pid, signal)
+            let signalError = errno
+            if status == 0 || signalError == ESRCH { return }
             #if os(macOS)
-                // Darwin rejects signalling a group containing only its zombie leader.
-                var info = siginfo_t()
-                if errno == EPERM,
-                    waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0,
-                    info.si_pid == pid
+                // Darwin can reject a dying group before its leader is waitable.
+                // Keep the direct leader unreaped and bound that exit observation;
+                // a live or unobservable leader is still an error. Reaping below
+                // must then establish that the original group is absent.
+                if signalError == EPERM,
+                    try await waitForExit(pid, until: .now.advanced(by: .seconds(2)))
                 {
                     return
                 }
             #endif
-            throw SuiteWatchdogFailure("cannot signal suite group (errno \(errno))")
+            throw SuiteWatchdogFailure(
+                "cannot signal suite group \(pid) with signal \(signal) (errno \(signalError))"
+            )
         }
 
         private static func waitForGroupAbsence(_ pid: pid_t) async -> Bool {
