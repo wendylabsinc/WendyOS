@@ -32,26 +32,6 @@ class Recording:
         self.art = self.directory / "perception"
         self.peer = app + "-observer"
 
-    def configure_source(self):
-        binding = loopback.validate_initial()
-        self.art.mkdir(mode=0o700)
-        save(self.art / "binding.json", binding)
-        (self.art / "download").mkdir(mode=0o700)
-        context = self.directory / "talker"
-        config = self.directory / "wendy.json"
-        manifest = json.loads(config.read_text())
-        del manifest["services"]["listener"]
-        config.write_text(json.dumps(manifest))
-        for file in ("image_source.py", "read_bag.py", "peer.py", "build.stagefile.yaml", "build.stagefile.lock.yaml"):
-            shutil.copyfile(HERE / file, context / file)
-        (context / "identity").write_text(self.name)
-
-    def configure(self):
-        self.configure_source()
-        bags = json.loads(run(*CLI, "ros2", "bag", "list", "--json"))
-        require(all(b["name"] != self.app for b in bags), "bag already exists")
-        save(self.art / "initial-bags.json", bags)
-
     def start_peer(self):
         source, env, image = service_info(self.app, "talker", device_bus=True)
         require(Path("/proc/self/ns/net").samefile(f"/proc/{source}/ns/net"), "wrong source network")
@@ -157,7 +137,7 @@ if __name__ == "__main__":
     app, step = sys.argv[1:]
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
     scenario = Recording(app)
-    {"configure": scenario.configure, "start-peer": scenario.start_peer,
+    {"start-peer": scenario.start_peer,
      "restore": scenario.restore,
-     "configure-camera": scenario.configure_source, "find-camera": scenario.camera,
+     "find-camera": scenario.camera,
      "find-bag-camera": lambda: scenario.camera(timeout=45)}[step]()
