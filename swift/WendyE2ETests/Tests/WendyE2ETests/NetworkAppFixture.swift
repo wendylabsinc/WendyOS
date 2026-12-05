@@ -144,18 +144,6 @@ actor NetworkAppFixture {
         }
     }
 
-    private func readTextIfPresent(_ path: String) throws -> String? {
-        do { return try String(contentsOfFile: path, encoding: .utf8) } catch {
-            let cocoa = error as NSError
-            if cocoa.domain == NSCocoaErrorDomain
-                && cocoa.code == CocoaError.fileReadNoSuchFile.rawValue
-            {
-                return nil
-            }
-            throw error
-        }
-    }
-
     struct Service: Decodable {
         let process: [UInt64]
         let ip, gateway: String
@@ -163,61 +151,8 @@ actor NetworkAppFixture {
     }
 
     func services(_ cli: WendyE2ESession) async throws -> [String: Service] {
-        let pids = try await ManagedNetworkObservation.servicePIDs(
-            cli,
-            app: app,
-            services: ["api", "worker"]
-        )
-        let apiPID = try #require(pids["api"], "missing api task PID")
-        let workerPID = try #require(pids["worker"], "missing worker task PID")
-        let api = try await ManagedNetworkObservation.serviceNetwork(
-            cli,
-            app: app,
-            service: "api",
-            pid: apiPID,
-            bridgeInternet: false
-        )
-        let worker = try await ManagedNetworkObservation.serviceNetwork(
-            cli,
-            app: app,
-            service: "worker",
-            pid: workerPID,
-            bridgeInternet: false
-        )
-        try #require(
-            api.process != worker.process && api.netns != worker.netns
-                && api.ip != worker.ip && api.ifindex != worker.ifindex
-                && api.subnet == worker.subnet && api.bridge == worker.bridge
-                && api.bridge == ManagedNetworkObservation.bridgeName(for: app)
-        )
-        try #require(
-            try await ManagedNetworkObservation.command(cli, "ss", ["-H", "-lnt", "sport = :8080"])
-                .isEmpty
-        )
-
-        let hostsPath = "/proc/\(worker.pid)/root/etc/hosts"
-        let hosts = try readTextIfPresent(hostsPath) ?? ""
-        let aliases: [String] = hosts.split(whereSeparator: \.isNewline).compactMap { line in
-            let content = line.split(
-                separator: "#",
-                maxSplits: 1,
-                omittingEmptySubsequences: false
-            )[0]
-            let fields = content.split(whereSeparator: \.isWhitespace)
-            return fields.count > 1 && fields.dropFirst().contains("api") ? String(fields[0]) : nil
-        }
-        var workerRow = worker.row
-        workerRow["apiAliases"] = aliases
-        let receipt = try JSONSerialization.data(
-            withJSONObject: ["api": api.row, "worker": workerRow],
-            options: [.sortedKeys, .withoutEscapingSlashes]
-        )
-        try await LocalCLIAssertions.write(
-            cli,
-            path: app + "/network.json",
-            text: String(decoding: receipt, as: UTF8.self)
-        )
-        return try JSONDecoder().decode([String: Service].self, from: receipt)
+        let data = try await observe(cli, ["services", app])
+        return try JSONDecoder().decode([String: Service].self, from: data)
     }
 
     struct Reply: Decodable {
