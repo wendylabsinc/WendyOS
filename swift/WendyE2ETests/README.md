@@ -959,8 +959,10 @@ an empty private runtime on a short owned socket before enrollment; reset cleanu
 must be able to inspect that runtime. Neither process receives operator credentials.
 The Swift test passes its built `swift-e2e-testing` executable as the fixture's
 required receipt tool; Swift owns validation of enrollment, roster, retirement,
-and final cleanup receipts. The Python journey still owns the outer lifecycle
-orchestration while that remaining driver is being ported.
+and final cleanup receipts. Swift E2E now also checks the installed CLI profile,
+public device leaf and reset state in process, without launching Python for each
+observation. The legacy Python journey retains its checks while it still owns
+the outer lifecycle orchestration.
 One unique name and normal CLI-issued UUID bind the actual Cloud row, installed
 public leaf and direct authenticated retirement. Revocation is required in the normal CLI result
 for that exact leaf; Cloud absence and restarted Open state/key removal are

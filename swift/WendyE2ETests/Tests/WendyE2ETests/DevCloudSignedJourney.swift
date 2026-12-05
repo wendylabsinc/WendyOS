@@ -105,26 +105,23 @@
             )
         }
 
-        /// Keep the predecessor's private file, validity-window and certificate checks
-        /// until their native replacements have the same descriptor and clock controls.
+        /// Validate the copied CLI profile and private Agent state without a second process.
+        /// Failures are collapsed here so private values cannot reach public artifacts.
         @discardableResult
         func privateObservation(_ phase: String) async throws -> String {
-            let script = CLIAndAgentScenario.repositoryRootDirectoryURL()
-                .appendingPathComponent("swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py")
-            let result = try await cli.run(
-                executable: "/usr/bin/python3",
-                arguments: [
-                    "-IB", script.path, "--observe-private", phase, config.path, source.path,
-                    state.path,
-                ],
-                environment: ["PATH": "/usr/bin:/bin"],
-                timeoutSeconds: 8,
-                recording: .privateCommand
-            )
-            guard result.status.isSuccess && !result.timedOut && result.stderr.isEmpty else {
+            do {
+                guard
+                    let leaf = try DevCloudPrivateObservation.observe(
+                        phase,
+                        config: config,
+                        source: source,
+                        state: state
+                    )
+                else { return "" }
+                return String(decoding: try JSONEncoder().encode(leaf), as: UTF8.self)
+            } catch {
                 throw AppTerminalError("Private Dev observation failed: " + phase)
             }
-            return result.stdout
         }
 
         private func call(_ arguments: [String], direct: Bool = true) async throws -> String {

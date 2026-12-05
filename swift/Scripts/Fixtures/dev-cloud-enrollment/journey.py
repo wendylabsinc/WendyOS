@@ -440,27 +440,6 @@ def installed_leaf(config):
     return facts
 
 
-def private_observation(mode, config, source, state):
-    # File custody only. The Swift scenario dispatches each public command itself.
-    require(mode in ('initial', 'profile', 'leaf', 'reset', 'state'), 'unknown private observation')
-    before = cli_config(source, initial=mode == 'initial')
-    current = cli_config(config, initial=mode == 'initial')
-    require(before['auth'] == current['auth'] and before['currentContext'] == current['currentContext'],
-            'scenario projection changed')
-    if mode == 'leaf':
-        facts = installed_leaf(state)
-        print(json.dumps({key: facts[key] for key in ('principal', 'fingerprint', 'serial')}))
-    if mode in ('reset', 'state'):
-        no_operator_secrets(state, current['auth'][0])
-    if mode == 'reset':
-        require(all(not (state/name).exists() and not (state/name).is_symlink() for name in ENROLLMENT_KEYS),
-                'reset retained enrollment files')
-        persisted = load((state/'provisioning.json').read_bytes())
-        require(persisted.get('enrolled') is False and not any(persisted.get(k) for k in
-                ('certPem', 'chainPem', 'keyPem', 'principalURI', 'acmeDirectoryURL', 'cloudHost')),
-                'reset retained issued identity')
-
-
 class Journey:
     def __init__(self, cli, agent_binary, artifacts):
         self.config = self.config_parent_identity = self.before = None
@@ -788,10 +767,7 @@ def main():
 
 if __name__ == '__main__':
     try:
-        if sys.argv[1:2] == ['--observe-private'] and len(sys.argv) == 6:
-            private_observation(sys.argv[2], *map(Path, sys.argv[3:]))
-        else:
-            main()
+        main()
     except BaseException:
         # Raw service errors may contain credential material. Public artifacts retain
         # stages/actual exits/owned identities; private logs await export privacy checks.
