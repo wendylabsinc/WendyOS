@@ -450,6 +450,49 @@ class EnrollmentAgent:
                 'production Agent counters have no matching native metadata')
 
 
+def no_operator_secrets(root, auth):
+    # The public operator leaf necessarily participates in endpoint mTLS.
+    # Its secret access/proof material must never be installed in Agent state.
+    values = [auth['apiKey'].encode(), auth['dpopPrivateKey'].encode(),
+              auth['certificates'][0]['pemPrivateKey'].encode()]
+    for path in root.rglob('*'):
+        require(not path.is_symlink(), 'Agent state contains a redirected path')
+        if path.is_file():
+            raw = path.read_bytes()
+            require(not any(value in raw for value in values), 'Operator credential appeared in Agent state')
+
+
+def installed_leaf(config):
+    state = load((config/'provisioning.json').read_bytes())
+    require(state.get('enrolled') is True and state.get('cloudHost') == ENDPOINT
+            and not state.get('keyPem'), 'Expected actual Dev-issued enrollment with private key in its own file')
+    facts = certificate(state['certPem'])
+    require(facts['principal'] == state.get('principalURI'), 'Installed leaf and persisted principal differ')
+    principal(facts['principal'], 'device')
+    return facts
+
+
+def private_observation(mode, config, source, state):
+    # File custody only. The Swift scenario dispatches each public command itself.
+    require(mode in ('initial', 'profile', 'leaf', 'reset', 'state'), 'unknown private observation')
+    before = cli_config(source, initial=mode == 'initial')
+    current = cli_config(config, initial=mode == 'initial')
+    require(before['auth'] == current['auth'] and before['currentContext'] == current['currentContext'],
+            'scenario projection changed')
+    if mode == 'leaf':
+        facts = installed_leaf(state)
+        print(json.dumps({key: facts[key] for key in ('principal', 'fingerprint', 'serial')}))
+    if mode in ('reset', 'state'):
+        no_operator_secrets(state, current['auth'][0])
+    if mode == 'reset':
+        require(all(not (state/name).exists() and not (state/name).is_symlink() for name in ENROLLMENT_KEYS),
+                'reset retained enrollment files')
+        persisted = load((state/'provisioning.json').read_bytes())
+        require(persisted.get('enrolled') is False and not any(persisted.get(k) for k in
+                ('certPem', 'chainPem', 'keyPem', 'principalURI', 'acmeDirectoryURL', 'cloudHost')),
+                'reset retained issued identity')
+
+
 class Journey:
     def __init__(self, cli, agent_binary, artifacts):
         self.config = self.config_parent_identity = self.before = None
@@ -595,34 +638,61 @@ class Journey:
                 self.save()
 
     def no_operator_in_agent_state(self):
-        auth = self.before['auth'][0]
-        # The public operator leaf necessarily participates in endpoint mTLS.
-        # Its secret access/proof material must never be installed in Agent state.
-        values = [auth['apiKey'].encode(), auth['dpopPrivateKey'].encode(),
-                  auth['certificates'][0]['pemPrivateKey'].encode()]
-        for path in self.root.rglob('*'):
-            require(not path.is_symlink(), 'Agent state contains a redirected path')
-            if path.is_file():
-                raw = path.read_bytes()
-                require(not any(value in raw for value in values), 'Operator credential appeared in Agent state')
+        no_operator_secrets(self.root, self.before['auth'][0])
 
     def leaf(self):
-        state = load((self.agent.config/'provisioning.json').read_bytes())
-        require(state.get('enrolled') is True and state.get('cloudHost') == ENDPOINT
-                and not state.get('keyPem'), 'Expected actual Dev-issued enrollment with private key in its own file')
-        facts = certificate(state['certPem'])
-        require(facts['principal'] == state.get('principalURI'), 'Installed leaf and persisted principal differ')
-        principal(facts['principal'], 'device')
-        return facts
+        return installed_leaf(self.agent.config)
+
+    def receipt(self, phase, response):
+        state = self.state
+        tool = getattr(self, 'receipt_tool', None)
+        if tool is not None:
+            # Only command responses and expected public bindings cross this boundary.
+            request = dict(tenant=TENANT, endpoint=ENDPOINT, response=response)
+            if phase in ('issued', 'roster', 'completed'):
+                request['name'] = state['name']
+            if phase == 'roster':
+                request['deviceId'] = state['deviceId']
+            if phase != 'issued':
+                request.update(principal=state['principal'], assetId=state['assetId'])
+            if phase in ('retired', 'prepare-retirement'):
+                request.update(certificateSHA256=state['leaf']['fingerprint'], certificateSerial=state['leaf']['serial'])
+            result = subprocess.run([str(tool), '_dev-enrollment-receipt', phase],
+                                    input=json.dumps(request), text=True, capture_output=True,
+                                    env={'PATH': os.defpath}, timeout=10)
+            require(result.returncode == 0 and not result.stderr, 'Unexpected Dev enrollment ' + phase + ' receipt')
+            return load(result.stdout)
+        # Standalone invocations retain the existing verifier.
+        if phase == 'issued':
+            identity, device, asset = enrollment_result(response, state['name'])
+            return dict(principal=identity, deviceId=device, assetId=asset)
+        if phase == 'roster':
+            return selected(response, state['name'], state['assetId'], state['deviceId'])
+        if phase == 'retired':
+            revoked_and_reset(response, state['principal'], state['assetId'], state['leaf'])
+        elif phase == 'preflight':
+            require(response.get('principal') == state['principal'] and response.get('cloudBindingVerified') is True
+                    and all(response.get(k) is False for k in ('revocationAttempted', 'assetDeleted', 'deviceReset')),
+                    'Read-only retirement preflight must preserve this enrolled identity')
+        else:
+            raise AssertionError('Unknown receipt phase')
+        return response
 
     def retire(self):
-        require(self.state['retirementInvocations'] == 0 and self.state['retirementAttempts'] < 2 and self.state.get('assetId')
-                and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
-        self.state['retirementAttempts'] += 1; self.save()
-        result = self.call(['device', 'unenroll', '--asset-id', self.state['assetId'],
-                            '--cloud-grpc', ENDPOINT, '--yes'])
-        out = load(result.stdout)
-        revoked_and_reset(out, self.state['principal'], self.state['assetId'], self.state['leaf'])
+        if getattr(self, 'receipt_tool', None):
+            intent = self.receipt('prepare-retirement', dict(retirementAttempts=self.state['retirementAttempts'],
+                                  retirementInvocations=self.state['retirementInvocations'],
+                                  leafPrincipal=self.state['leaf']['principal']))
+            self.state['retirementAttempts'] = intent['retirementAttempts']
+            command = intent['command']
+        else:
+            require(self.state['retirementInvocations'] == 0 and self.state['retirementAttempts'] < 2 and self.state.get('assetId')
+                    and self.state.get('principal') and self.state.get('leaf'), 'Exact issued identity required for retirement')
+            self.state['retirementAttempts'] += 1
+            command = ['device', 'unenroll', '--asset-id', self.state['assetId'], '--cloud-grpc', ENDPOINT, '--yes']
+        self.save()
+        result = self.call(command)
+        out = self.receipt('retired', load(result.stdout))
         atomic(self.artifacts/'dev-cloud-unenrollment.json', {key:out[key] for key in
                ('cloud', 'principal', 'assetId', 'certificateSHA256', 'certificateSerial',
                 'certificateRevoked', 'assetDeleted', 'deviceReset')})
@@ -658,27 +728,26 @@ class Journey:
         if len(set(recovery)) == 1:
             self.state['reservedAssetId'] = recovery[0]; self.save()
         require(enrolled.returncode == 0, 'Enrollment failed; exact journal retained, no second enrollment attempted')
-        identity, device, asset = enrollment_result(enrolled.stdout, self.state['name'])
+        issued = self.receipt('issued', enrolled.stdout)
+        identity, device, asset = issued['principal'], issued['deviceId'], issued['assetId']
         require(asset not in previous, 'Enrollment returned a pre-existing Cloud asset')
         self.state.update(principal=identity, deviceId=device, assetId=asset); self.save()
         leaf = self.leaf()
         require(leaf['principal'] == identity, 'CLI result differs from the actual installed device leaf')
         self.state['leaf'] = {k:leaf[k] for k in ('principal', 'fingerprint', 'serial')}; self.save()
         self.no_operator_in_agent_state()
-        row = selected(self.roster(), self.state['name'], asset, device)
+        row = self.receipt('roster', self.roster())
         atomic(self.artifacts/'dev-cloud-roster-row.json', {key:row[key] for key in
                ('id', 'name', 'pkiDeviceName', 'selector')})
         require(load(self.call(['device', 'access']).stdout).get('shape') == 'enrolled', 'Same live Agent must be Enrolled')
         info = load(self.call(['device', 'info', '--read-only']).stdout)
         require(info.get('os') == 'ubuntu' and info.get('cpuArchitecture') == 'arm64', 'Fresh Linux Agent metadata differs')
         checked = load(self.call(['device', 'unenroll', '--check', '--asset-id', asset, '--cloud-grpc', ENDPOINT]).stdout)
-        require(checked.get('principal') == identity and checked.get('cloudBindingVerified') is True
-                and all(checked.get(k) is False for k in ('revocationAttempted', 'assetDeleted', 'deviceReset')),
-                'Read-only retirement preflight must preserve this enrolled identity')
+        checked = self.receipt('preflight', checked)
         atomic(self.artifacts/'dev-cloud-preflight.json', {key:checked[key] for key in
                ('principal', 'cloudBindingVerified', 'revocationAttempted', 'assetDeleted', 'deviceReset')})
         require(self.leaf()['fingerprint'] == leaf['fingerprint'], 'Read-only check changed the installed certificate')
-        selected(self.roster(), self.state['name'], asset, device)
+        self.receipt('roster', self.roster())
         self.retire()
         print(SUCCESS, flush=True)
 
@@ -751,22 +820,31 @@ def main():
     parser.add_argument('--cli', type=Path, required=True)
     parser.add_argument('--agent', type=Path, required=True)
     parser.add_argument('--artifacts', type=Path, required=True)
+    parser.add_argument('--receipt-tool', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     def interrupted(signum, frame):
         raise InterruptedError('Fixture interrupted; no second enrollment')
     signal.signal(signal.SIGTERM, interrupted)
     journey = Journey.__new__(Journey)
+    journey.receipt_tool = args.receipt_tool
     try:
         journey.__init__(args.cli, args.agent, args.artifacts)
         journey.exercise()
     finally:
         journey.clean()
+    if journey.receipt_tool:
+        journey.receipt('completed', dict(journal=load(journey.journal.read_bytes()),
+                        calls=load((journey.artifacts/'dev-cloud-cli-calls.json').read_bytes()),
+                        reset=load((journey.artifacts/'dev-cloud-after-reset.json').read_bytes())))
 
 
 if __name__ == '__main__':
     try:
-        main()
+        if sys.argv[1:2] == ['--observe-private'] and len(sys.argv) == 6:
+            private_observation(sys.argv[2], *map(Path, sys.argv[3:]))
+        else:
+            main()
     except BaseException:
         # Raw service errors may contain credential material. Public artifacts retain
         # stages/actual exits/owned identities; private logs await export privacy checks.

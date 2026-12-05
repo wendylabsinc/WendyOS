@@ -88,15 +88,33 @@ enum DevCloudEnrollmentFixture {
             function: function,
             line: line
         ) { cli, _ in
-            try await cli.sh(command) { result in
-                #expect(result.status.isSuccess)
-                #expect(result.stderr.isEmpty)
-                #expect(
-                    result.stdout.contains(
-                        "Disposable Dev Agent identity, signed retirement and Open reset verified"
-                    )
-                )
-            }
+            #if os(Linux) || os(macOS)
+                try await DevCloudEnrollmentProjection.withCleanup(
+                    home: try #require(cli.env["HOME"]),
+                    work: try #require(cli.workingDirectory),
+                    configDirectory: try #require(cli.env["WENDY_CONFIG_DIR"]),
+                    source: try #require(WendyE2EEnvironment.cliAuthConfigPath)
+                ) {
+                    #if os(Linux)
+                        if ProcessInfo.processInfo.environment["WENDY_E2E_NATIVE_DEV_ENROLLMENT"] == "true" {
+                            try await DevCloudSignedJourney.run(cli: cli, agentBin: URL(fileURLWithPath: directory),
+                                artifacts: URL(fileURLWithPath: artifacts))
+                            return
+                        }
+                    #endif
+                    try await cli.sh(command) { result in
+                        #expect(result.status.isSuccess)
+                        #expect(result.stderr.isEmpty)
+                        #expect(
+                            result.stdout.contains(
+                                "Disposable Dev Agent identity, signed retirement and Open reset verified"
+                            )
+                        )
+                    }
+                }
+            #else
+                throw AppTerminalError("Dev enrollment requires the disposable Linux fixture")
+            #endif
         }
     }
 }

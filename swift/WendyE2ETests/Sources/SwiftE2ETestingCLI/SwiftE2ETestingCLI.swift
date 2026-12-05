@@ -13,6 +13,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             BuildFailureLogCommand.self, HTTPAppTCPProbe.self, HTTPAppAddressCommand.self,
             FirstAppSnapshotCommand.self, FirstAppAuthoringCommand.self, ManagedAgentCommand.self,
             CameraDHCPFixtureCommand.self, V4L2FeedCommand.self, ROS2LoopbackCommand.self,
+            DevEnrollmentReceiptCommand.self,
             CaptureCommand.self, SourceCommand.self,
             SuiteWatchdogCommand.self,
             ContextFixtureCommand.self,
