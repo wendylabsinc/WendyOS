@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -226,6 +227,33 @@ func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 		{name: "logged out, unprovisioned", state: "unprovisioned", check: func(t *testing.T, target *SelectedDevice, err error) {
 			if err != nil || target == nil || target.unverifiedSetup {
 				t.Fatalf("logged-out Wi-Fi left the ordinary plaintext path: target=%+v err=%v", target, err)
+			}
+			// That path marks the connection unverified too, so a password is
+			// refused with how to claim the device first.
+			if !target.Agent.UnverifiedPlaintext() {
+				t.Fatal("logged-out connection to an unenrolled device is not marked unverified")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client, err := newWifiClient(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if err := client.Connect(ctx, &agentpb.ConnectToWiFiRequest{Ssid: "Setup WiFi", Password: "fixture-password"}); !errors.Is(err, errUnverifiedWiFiCredentials) {
+				t.Fatalf("logged-out Wi-Fi credentials sent without consent: %v", err)
+			}
+			if err := confirmUnverifiedWiFiCredentials(target); !errors.Is(err, errUnverifiedWiFiCredentials) ||
+				!strings.Contains(err.Error(), "claim the device first with 'wendy device enroll' or 'wendy device access close'") {
+				t.Fatalf("refusal = %v, want one that asks to claim the device first", err)
+			}
+			// MCP's device_connect dials the same way; its Wi-Fi tool reads the mark.
+			session, err := connectMCPDevice(ctx, target.Agent.Addr)
+			if session != nil {
+				defer session.Close()
+			}
+			if err != nil || !session.UnverifiedPlaintext() {
+				t.Fatalf("device_connect: unverified=%v err=%v", session.UnverifiedPlaintext(), err)
 			}
 		}},
 		{name: "logged in, unprovisioned", loggedIn: true, state: "unprovisioned", check: func(t *testing.T, target *SelectedDevice, err error) {
