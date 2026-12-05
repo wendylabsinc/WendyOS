@@ -947,10 +947,15 @@ unsupported remote-readiness cases remain deferred because the supported
 no-fallback setting exempts build hosts. Use a trusted hostname or saved
 identity binding; a bare IP may be refused by identity verification.
 
-For the offline no-Cloud contact control, point `WENDY_E2E_CONTROL_CLI` at a
-locally built CLI and run `test_lan_no_cloud.py` with Python's unittest runner.
-It uses only synthetic credentials, an unreachable loopback Agent, and a local
-Cloud contact counter, including an unset-guard positive control.
+Run the two offline LAN contact controls from the repository root with a local CLI:
+
+```sh
+WENDY_E2E_CONTROL_CLI=/absolute/path/to/wendy swift test --package-path swift/WendyE2ETests --filter LANNoCloudControls
+```
+
+The controls use synthetic credentials, two reserved loopback Agent ports, and a
+separate Cloud listener. Each guarded command must produce zero contacts, and
+the unguarded run must produce one.
 
 ### Chat with local Ollama
 
@@ -1582,7 +1587,16 @@ independent listener into both before launch. The child receives only the CLI
 fixture environment, including the resolved PATH and GOCOVERDIR, closed stdin,
 and the owned runner's split output and ten-second deadline. Deadline failures
 retain partial output and are explicitly rejected by `LocalCLIAssertions`.
-Remote/Windows validation retains the on-session backend pending qualification.
+For provisioned POSIX SSH validation, the normal `--cli-bin-dir` pair is probed
+using an explicit observer capability identifier and sibling startup.
+`supportsProvisionedConnectionObservation()` enables the same run call, with all
+listeners, config changes and receipts on that host. An older or absent normal
+pair retains the existing fallback. `WENDY_E2E_OBSERVER_TOOLS_DIR` is an optional
+strict override; failed admission there fails the run. `WENDY_E2E_SSH_CONFIG` may
+select a coordinator-side OpenSSH config. The private one-shot result is bounded
+to 8 MiB, with five seconds to receive a request; missing executables and helper failures are distinct from CLI refusals,
+and the ten-second child deadline retains partial output and `timedOut`.
+Windows and unprovisioned SSH validation retain the existing on-session backend.
 
 Persistent saved-context checks can instead keep a
 `WendyE2ETCPConnectionObserver`, seed its `endpoint` before starting Wendy, and
