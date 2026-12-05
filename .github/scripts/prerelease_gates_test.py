@@ -10,6 +10,9 @@ import unittest
 from ci_execution_test import workflow
 
 
+REUSE_CONDITION = "${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}"
+
+
 class PrereleaseGatesTests(unittest.TestCase):
     def test_broad_suites_run_before_release_and_are_available_manually(self):
         build = workflow('build.yml')['jobs']
@@ -18,11 +21,13 @@ class PrereleaseGatesTests(unittest.TestCase):
         # These suites also keep a narrow PR trigger for the files only they test.
         scoped = {'validate-simulator': 'so101-simulator.yml'}
         self.assertEqual(set(build['pre-release-checks']['needs']),
-                         set(suites) | set(scoped) | {'test-templates'})
+                         set(suites) | set(scoped) | {'test-templates', 'main-validation'})
         for name, filename in {**suites, **scoped}.items():
             with self.subTest(workflow=filename):
                 self.assertEqual(build[name]['uses'], './.github/workflows/' + filename)
-                self.assertNotIn('if', build[name])
+                # Skipped only when a passed push build of this commit exists.
+                self.assertEqual(build[name]['needs'], ['main-validation'])
+                self.assertEqual(build[name]['if'], REUSE_CONDITION)
                 self.assertNotIn('continue-on-error', build[name])
         for filename in (*suites.values(), 'security.yml', 'plugin-launcher.yml'):
             with self.subTest(workflow=filename):
@@ -79,10 +84,21 @@ class PrereleaseGatesTests(unittest.TestCase):
         step = gate['steps'][0]
         self.assertEqual(step['env']['RESULTS'], '${{ toJSON(needs) }}')
         baseline = {name: {'result': 'success'} for name in gate['needs']}
-        cases = [('all passed', baseline, True)]
+        baseline['main-validation'] = {'result': 'success', 'outputs': {'run_id': ''}}
+        cases = [('all passed', baseline, True),
+                 ('push build, no lookup', dict(baseline, **{'main-validation': {'result': 'skipped', 'outputs': {}}}), True)]
         for name in baseline:
             for result in ('failure', 'cancelled', 'skipped'):
+                if name == 'main-validation' and result == 'skipped':
+                    continue
                 cases.append((f'{name}: {result}', dict(baseline, **{name: {'result': result}}), False))
+        reused = dict(baseline, **{'main-validation': {'result': 'success', 'outputs': {'run_id': '42'}}})
+        suites = [name for name in baseline if name.startswith('validate-')]
+        cases.append(('reused, suites skipped', dict(reused, **{n: {'result': 'skipped'} for n in suites}), True))
+        cases.append(('reused, templates skipped', dict(reused, **{'test-templates': {'result': 'skipped'}}), False))
+        for name in suites:
+            for result in ('failure', 'cancelled'):
+                cases.append((f'reused, {name}: {result}', dict(reused, **{name: {'result': result}}), False))
         for description, results, expected in cases:
             with self.subTest(case=description):
                 run = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
