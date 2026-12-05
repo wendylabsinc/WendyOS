@@ -1,6 +1,6 @@
 # Filed defect index
 
-Tracker titles and states checked December 4, 2026. A filed defect is not necessarily still open, and tracker Done does not prove a spec ran against a fixed binary. The E2E list was checked against the historical CLI coverage record, campaign creation/readback receipts and WIP histories, rather than only the current short checkpoint. Auth and Apps attribution follows their verified lane lists. Reproduced-only observations and spec stubs are excluded.
+Initial tracker titles and states checked December 4, 2026; later additions note their own check date. A filed defect is not necessarily still open, and tracker Done does not prove a spec ran against a fixed binary. The E2E list was checked against the historical CLI coverage record, campaign creation/readback receipts and WIP histories, rather than only the current short checkpoint. Auth and Apps attribution follows their verified lane lists. Reproduced-only observations and spec stubs are excluded.
 
 ## E2E — filed after reproduction
 
@@ -28,6 +28,9 @@ Tracker titles and states checked December 4, 2026. A filed defect is not necess
 | [WDY-4490 — Swift GPU E2E reports a pass when the workload never ran and selects the wrong CUDA fixture](https://linear.app/wendylabsinc/issue/WDY-4490/swift-gpu-e2e-reports-a-pass-when-the-workload-never-ran-and-selects) | Backlog |
 | [WDY-4491 — Swift E2E workspace comparison misses a change to a symlink target](https://linear.app/wendylabsinc/issue/WDY-4491/swift-e2e-workspace-comparison-misses-a-change-to-a-symlink-target) | Backlog |
 | [WDY-4492 — Stable CLI hardware gate omits four registered integration tests](https://linear.app/wendylabsinc/issue/WDY-4492/stable-cli-hardware-gate-omits-four-registered-integration-tests) | Backlog |
+| [WDY-4493 — Camera DHCP status omits the IPv4 prefix length from JSON](https://linear.app/wendylabsinc/issue/WDY-4493/camera-dhcp-status-omits-the-ipv4-prefix-length-from-json) | Backlog |
+
+The DHCP JSON defect was filed by E2E; its title and Backlog state were verified December 5. The public CIDR comparison reached CLI address versus kernel address/prefix and failed; native packet agreement does not resolve that defect.
 
 The GPU finding is a harness defect reproduced by two independent suite/gate replays: a failed identity/capability probe can report a pass without running the workload, and AMD/Thor fixture selection differs. An independent replay confirmed one false pass on main. These are replay results, not hardware qualification.
 
