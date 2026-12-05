@@ -79,6 +79,7 @@ type Spec struct {
 
 type stateFile struct {
 	BuildID    string `json:"buildId,omitempty"`
+	Executable string `json:"executable,omitempty"`
 	IPCVersion int    `json:"ipcVersion,omitempty"`
 	Spec       Spec   `json:"spec"`
 }
@@ -923,7 +924,7 @@ func serveResolvedLocal(ctx context.Context, dir string, spec Spec, upstream *gr
 	if err != nil {
 		return err
 	}
-	published := stateFile{Spec: spec, BuildID: buildID}
+	published := stateFile{Spec: spec, BuildID: buildID, Executable: runningExecutablePath()}
 	published.Spec.ReplacementID = uuid.Nil
 	if spec.Operator != nil {
 		published.IPCVersion = operatorIPCVersion

@@ -38,7 +38,7 @@ func TestBrokerBuildTracksBundledHelperReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := stateFile{BuildID: id}
+	state := stateFile{BuildID: id, Executable: path}
 	write("first build")
 	if err := state.checkBuild(); err != nil {
 		t.Fatalf("identical build was not reused: %v", err)
@@ -47,8 +47,40 @@ func TestBrokerBuildTracksBundledHelperReplacement(t *testing.T) {
 	if err := state.checkBuild(); err == nil {
 		t.Fatal("reused the old build after an atomic update")
 	}
+	if err := (stateFile{BuildID: id}).checkBuild(); err == nil {
+		t.Fatal("reused an old build that did not record its executable")
+	}
 	if err := state.checkResponse(metadata.Pairs(brokerBuildHeader, "another owner")); err == nil {
 		t.Fatal("accepted a live handshake from a different broker than the publication")
+	}
+}
+
+// The desktop app's bundled CLI and a standalone CLI share one settings
+// directory. Neither may replace the other's compatible broker.
+func TestBrokerBuildKeepsAnotherInstallationsBroker(t *testing.T) {
+	dir := t.TempDir()
+	old := HelperExecutable
+	t.Cleanup(func() { HelperExecutable = old })
+	builds := map[string]string{}
+	for _, name := range []string{"app-bundled", "standalone"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(name+" build"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		id, err := executableBuildID(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		builds[path] = id
+	}
+	app, standalone := filepath.Join(dir, "app-bundled"), filepath.Join(dir, "standalone")
+	HelperExecutable = func() (string, error) { return standalone, nil }
+	if err := (stateFile{BuildID: builds[app], Executable: app}).checkBuild(); err != nil {
+		t.Fatalf("standalone CLI replaced the app's broker: %v", err)
+	}
+	HelperExecutable = func() (string, error) { return app, nil }
+	if err := (stateFile{BuildID: builds[standalone], Executable: standalone}).checkBuild(); err != nil {
+		t.Fatalf("app replaced the standalone CLI's broker: %v", err)
 	}
 }
 
