@@ -1,5 +1,4 @@
 """Host-side coordination for the private perception recording; the CLI owns both streams."""
-import base64
 import json
 import os
 from pathlib import Path
@@ -7,7 +6,6 @@ import re
 import shutil
 import stat
 import sys
-import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -54,37 +52,6 @@ class Recording:
         birth = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
         require(Path("/proc/self/ns/net").samefile(f"/proc/{pid}/ns/net"), "peer network changed")
         return [pid, birth]
-
-    def camera(self, timeout=75):
-        start = time.monotonic()
-        polls = sightings = 0
-        last_count = 0
-        while time.monotonic() - start < timeout:
-            cams = json.loads(run(*CLI, "camera", "list", "--json")) or []
-            polls += 1
-            last_count = len(cams)
-            found = [c for c in cams if c.get("topic") == self.topic]
-            if found:
-                sightings += 1
-                cam, = found
-                stable = base64.urlsafe_b64encode(("graph=host:lo;domain=42;topic=" + self.topic).encode())
-                require(cam["transport"] == 4 and cam["online"] and 128 <= cam["id"] <= 199
-                        and cam["stable_id"] == "ros2:" + stable.decode().rstrip("="), "wrong ROS camera")
-                if not cam.get("path"):
-                    time.sleep(.2)
-                    continue
-                require(cam["path"] == f"/dev/video{cam['id']}", "unexpected camera path")
-                control = loopback.open_control(json.loads((self.art / "binding.json").read_text()))
-                try:
-                    identity = loopback.verify_node(control, cam["id"], "ROS 2 " + self.topic)
-                    save(self.art / "video-node.json", identity)
-                finally:
-                    os.close(control)
-                save(self.art / "camera.json", cam)
-                return cam
-            time.sleep(.4)
-        raise RuntimeError(f"No usable public camera for {self.topic}: {polls} polls, "
-                           f"{sightings} matching topic responses, {last_count} cameras in final list")
 
     def restore(self):
         if not (self.art / "binding.json").exists():
@@ -137,7 +104,4 @@ if __name__ == "__main__":
     app, step = sys.argv[1:]
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
     scenario = Recording(app)
-    {"start-peer": scenario.start_peer,
-     "restore": scenario.restore,
-     "find-camera": scenario.camera,
-     "find-bag-camera": lambda: scenario.camera(timeout=45)}[step]()
+    {"start-peer": scenario.start_peer, "restore": scenario.restore}[step]()
