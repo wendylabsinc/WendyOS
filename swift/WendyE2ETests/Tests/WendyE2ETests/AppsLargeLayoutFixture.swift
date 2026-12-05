@@ -167,19 +167,11 @@ enum AppsLargeLayoutFixture {
                     "/usr/bin/tar",
                     ["-cf", raw] + archives + ["@" + paddingTar]
                 )
-                let compressed = stage.appendingPathComponent("layer.gz").path
-                _ = try await tool(
-                    cli,
-                    "/bin/sh",
-                    [
-                        "-c",
-                        "exec /usr/bin/gzip -n -1 -c \(AppsDeploymentFixture.quote(raw)) > \(AppsDeploymentFixture.quote(compressed))",
-                    ]
-                )
+                let compressed = try await compressLayer(cli, directory: stage.path)
                 let digests = try AppsFixtureFiles.withDirectory(cli, path: stage.path) { files in
                     (
                         try AppsOCIFixture.digest(files, path: "merged.tar"),
-                        try AppsOCIFixture.digest(files, path: "layer.gz")
+                        try AppsOCIFixture.digest(files, path: "merged.tar.gz")
                     )
                 }
                 try FileManager.default.moveItem(
@@ -278,6 +270,14 @@ enum AppsLargeLayoutFixture {
         let digest = try AppsOCIFixture.digest(files, path: "descriptor.json")
         try files.write(data, to: blob(digest.digest))
         return ["mediaType": media, "digest": digest.digest, "size": digest.size]
+    }
+
+    /// gzip owns its output in the private staging directory. Keep the raw tar
+    /// for the independent uncompressed diff ID; no shell or binary stdout.
+    static func compressLayer(_ cli: WendyE2ESession, directory: String) async throws -> String {
+        let raw = URL(fileURLWithPath: directory).appendingPathComponent("merged.tar").path
+        _ = try await tool(cli, "/usr/bin/gzip", ["-n", "-1", "-k", raw])
+        return raw + ".gz"
     }
 
     private static func tool(
