@@ -28,6 +28,24 @@
             var retirementDispatched = false
             var retired = false
             var restartedOpen = false
+
+            mutating func reserve(_ arguments: [String], direct: Bool) throws -> Int {
+                if arguments.starts(with: ["device", "enroll"]) {
+                    guard !enrollmentDispatched else {
+                        throw AppTerminalError("Enrollment already dispatched")
+                    }
+                    enrollmentDispatched = true
+                }
+                if arguments.starts(with: ["device", "unenroll"]) && arguments.contains("--yes") {
+                    guard !retirementDispatched else {
+                        throw AppTerminalError("Retirement already dispatched")
+                    }
+                    retirementDispatched = true
+                }
+                let index = calls.count
+                calls.append(Call(arguments: arguments, direct: direct))
+                return index
+            }
         }
 
         struct Leaf: Codable, Equatable { let principal, fingerprint, serial: String }
@@ -111,20 +129,7 @@
 
         private func call(_ arguments: [String], direct: Bool = true) async throws -> String {
             try await privateObservation("profile")
-            if arguments.starts(with: ["device", "enroll"]) {
-                guard !journal.enrollmentDispatched else {
-                    throw AppTerminalError("Enrollment already dispatched")
-                }
-                journal.enrollmentDispatched = true
-            }
-            if arguments.starts(with: ["device", "unenroll"]) && arguments.contains("--yes") {
-                guard !journal.retirementDispatched else {
-                    throw AppTerminalError("Retirement already dispatched")
-                }
-                journal.retirementDispatched = true
-            }
-            let index = journal.calls.count
-            journal.calls.append(Call(arguments: arguments, direct: direct))
+            let index = try journal.reserve(arguments, direct: direct)
             try save()
             let target = direct ? ["--device", "127.0.0.1:\(Self.port)"] : []
             let result = try await cli.run(
