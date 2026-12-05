@@ -32,8 +32,12 @@ func WDDeviceWiFiRead(id C.uint64_t, scan C.int32_t) *C.WDDeviceWiFiSnapshot {
 }
 
 //export WDDeviceWiFiJoin
-func WDDeviceWiFiJoin(id C.uint64_t, ssid, password *C.char, security, hidden C.int32_t) *C.WDStatus {
-	return statusResult(desktop.DeviceWiFiJoin(uint64(id), C.GoString(ssid), C.GoString(password), int32(security), hidden != 0))
+func WDDeviceWiFiJoin(id C.uint64_t, ssid, password *C.char, security, hidden C.int32_t, outcome *C.int32_t) *C.WDStatus {
+	result, err := desktop.DeviceWiFiJoin(uint64(id), C.GoString(ssid), C.GoString(password), int32(security), hidden != 0)
+	if outcome != nil {
+		*outcome = C.int32_t(result)
+	}
+	return statusResult(err)
 }
 
 //export WDDeviceWiFiCancel

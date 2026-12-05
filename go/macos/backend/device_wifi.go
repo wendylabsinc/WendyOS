@@ -145,20 +145,20 @@ func readDeviceWiFi(ctx context.Context, conn grpc.ClientConnInterface, scan boo
 	return result, statusErr
 }
 
-func (b *Backend) DeviceWiFiJoin(id uint64, ssid, password string, security int32, hidden bool) error {
+func (b *Backend) DeviceWiFiJoin(id uint64, ssid, password string, security int32, hidden bool) (WiFiJoinOutcome, error) {
 	s := b.deviceWiFiSession(id)
 	if s == nil {
-		return errors.New("Wi-Fi settings are closed")
+		return WiFiJoinNotSent, errors.New("Wi-Fi settings are closed")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ctx.Err(); err != nil {
-		return err
+		return WiFiJoinNotSent, err
 	}
 	// Require a successful authenticated opening read. Never dial or retry a
 	// write implicitly; reconnect through a read before the next explicit action.
 	if !s.ready || s.backend.conn == nil || !s.backend.conn.IsMTLS {
-		return errors.New("open the device's Wi-Fi settings before changing networks")
+		return WiFiJoinNotSent, errors.New("open the device's Wi-Fi settings before changing networks")
 	}
 	return joinAgentWiFi(s.ctx, s.backend.conn.Conn, ssid, password, security, hidden)
 }

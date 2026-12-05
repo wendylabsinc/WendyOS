@@ -354,6 +354,44 @@ extension ConcurrencyTests {
         await settings.close()
     }
 
+    func testWiFiRejectedJoinIsNotConfirmedByAStatusThatAlreadyMatched() async {
+        let rejection = "The network did not accept the password."
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Home"),
+            DeviceWiFiSnapshot(connected: true, ssid: "Home")
+        ], joinFailure: DeviceWiFiJoinFailure(stage: .rejected, underlying: WendyError(message: rejection)))
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        do {
+            try await settings.join(ssid: "Home", password: "mistyped", security: 4, hidden: false)
+            XCTFail("A join the device rejected must not report success")
+        } catch { XCTAssertEqual(error.localizedDescription, rejection) }
+        XCTAssertEqual(settings.error, rejection)
+        XCTAssertNil(settings.notice)
+        XCTAssertTrue(settings.statusVerified)
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.scans, [true, false])
+        await settings.close()
+    }
+
+    func testWiFiUnsentJoinLeavesStatusAndRequestAsTheyWere() async {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old")
+        ], joinFailure: DeviceWiFiJoinFailure(stage: .notSent, underlying: WendyError(message: "Enter the password.")))
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        do {
+            try await settings.join(ssid: "New", password: "", security: 4, hidden: false)
+            XCTFail("A join that was not sent must not report success")
+        } catch { }
+        XCTAssertEqual(settings.error, "Enter the password.")
+        XCTAssertNil(settings.requestedSSID)
+        XCTAssertTrue(settings.statusVerified)
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.scans, [true])
+        await settings.close()
+    }
+
     func testWiFiUnverifiedStatusMarksNoNetworkConnected() async {
         let old = DeviceWiFiNetwork(ssid: "Old", security: 4, signal: nil, known: true, connected: true, priority: 0)
         let transport = WiFiTransportFixture(snapshots: [
@@ -414,15 +452,16 @@ extension ConcurrencyTests {
 private actor WiFiTransportFixture: DeviceWiFiTransport {
     var snapshots: [DeviceWiFiSnapshot]
     let loseJoinReply: Bool
+    let joinFailure: DeviceWiFiJoinFailure?
     let failReadAt: Int?
     let readStarted: AsyncCallback<Void>?
     let delayedRead: AsyncCallback<DeviceWiFiSnapshot>?
     var scans: [Bool] = []
     var joins = 0
     var closes = 0
-    init(snapshots: [DeviceWiFiSnapshot], loseJoinReply: Bool = false, failReadAt: Int? = nil,
-         readStarted: AsyncCallback<Void>? = nil, delayedRead: AsyncCallback<DeviceWiFiSnapshot>? = nil) {
-        self.snapshots = snapshots; self.loseJoinReply = loseJoinReply; self.failReadAt = failReadAt
+    init(snapshots: [DeviceWiFiSnapshot], loseJoinReply: Bool = false, joinFailure: DeviceWiFiJoinFailure? = nil,
+         failReadAt: Int? = nil, readStarted: AsyncCallback<Void>? = nil, delayedRead: AsyncCallback<DeviceWiFiSnapshot>? = nil) {
+        self.snapshots = snapshots; self.loseJoinReply = loseJoinReply; self.joinFailure = joinFailure; self.failReadAt = failReadAt
         self.readStarted = readStarted; self.delayedRead = delayedRead
     }
     nonisolated func create(selector: String, secure: Bool) -> UInt64 { 1 }
@@ -438,6 +477,7 @@ private actor WiFiTransportFixture: DeviceWiFiTransport {
     func join(_ handle: UInt64, ssid: String, password: String, security: Int32, hidden: Bool) async throws {
         joins += 1
         if loseJoinReply { throw WendyError(message: "The connection dropped before the reply arrived.") }
+        if let joinFailure { throw joinFailure }
     }
     nonisolated func cancel(_ handle: UInt64) { }
     func close(_ handle: UInt64) async { closes += 1 }

@@ -28,7 +28,8 @@ typedef struct {
 } WDDeviceWiFiSnapshot;
 uint64_t WDDeviceWiFiCreate(char *selector, int32_t requires_mtls);
 WDDeviceWiFiSnapshot *WDDeviceWiFiRead(uint64_t handle, int32_t scan);
-WDStatus *WDDeviceWiFiJoin(uint64_t handle, char *ssid, char *password, int32_t security, int32_t hidden);
+// outcome: 0 no reply (the device may have joined), 1 not sent, 2 rejected by the device, 3 joined.
+WDStatus *WDDeviceWiFiJoin(uint64_t handle, char *ssid, char *password, int32_t security, int32_t hidden, int32_t *outcome);
 void WDDeviceWiFiCancel(uint64_t handle);
 void WDDeviceWiFiClose(uint64_t handle);
 void WDDeviceWiFiSnapshotFree(WDDeviceWiFiSnapshot *value);

@@ -18,6 +18,14 @@ protocol DeviceWiFiTransport: Sendable {
     func close(_ handle: UInt64) async
 }
 
+/// A failed join and how far it got. Only a request the device never answered leaves its Wi-Fi in doubt.
+struct DeviceWiFiJoinFailure: Error {
+    /// Raw values are the backend's WiFiJoinOutcome.
+    enum Stage: Int32 { case unconfirmed, notSent, rejected }
+    let stage: Stage
+    let underlying: any Error
+}
+
 /// A separate request queue and handle leave the interactive camera session alone.
 struct DeviceWiFiBridge: DeviceWiFiTransport {
     private static let queue = DispatchQueue(label: "dev.wendy.wifi", qos: .userInitiated, attributes: .concurrent)
@@ -47,7 +55,9 @@ struct DeviceWiFiBridge: DeviceWiFiTransport {
         try await BlockingWork.run(on: Self.queue) {
             try GoClient.withCString(ssid) { name in
                 try GoClient.withCString(password) { secret in
-                    try GoClient.finish(WDDeviceWiFiJoin(handle, name, secret, security, hidden ? 1 : 0))
+                    var outcome: Int32 = 0
+                    do { try GoClient.finish(WDDeviceWiFiJoin(handle, name, secret, security, hidden ? 1 : 0, &outcome)) }
+                    catch { throw DeviceWiFiJoinFailure(stage: .init(rawValue: outcome) ?? .unconfirmed, underlying: error) }
                 }
             }
         }
@@ -65,6 +75,7 @@ final class DeviceWiFiSettings: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var requestedSSID: String?
     @Published private(set) var isOpen = false
+    private static let statusUnverified = "The device's current Wi-Fi connection could not be verified."
     private let client: any DeviceWiFiTransport
     private var handle: UInt64 = 0
     init(client: any DeviceWiFiTransport = DeviceWiFiBridge()) { self.client = client }
@@ -125,7 +136,7 @@ final class DeviceWiFiSettings: ObservableObject {
         catch {
             if isOpen, handle == current, !Task.isCancelled {
                 self.error = errorMessage(error)
-                snapshot?.wifiError = "The device's current Wi-Fi connection could not be verified."
+                snapshot?.wifiError = Self.statusUnverified
             }
         }
     }
@@ -144,19 +155,33 @@ final class DeviceWiFiSettings: ObservableObject {
         // Reconnecting is a read's job. Without one the device takes no change, so nothing is requested.
         guard statusVerified else { throw WendyError(message: "Check the device's Wi-Fi connection before changing networks.") }
         let current = handle
+        let earlierRequest = requestedSSID
         busy = true; error = nil; requestedSSID = ssid
         // Never use pre-request status as confirmation of this mutation.
         snapshot?.wifiError = "The new connection has not been verified."
         defer { if handle == current { busy = false } }
         var failure: Error?
+        var stage = DeviceWiFiJoinFailure.Stage.unconfirmed
         do { try await client.join(current, ssid: ssid, password: password, security: security, hidden: hidden) }
+        catch let error as DeviceWiFiJoinFailure { failure = error.underlying; stage = error.stage }
         catch { failure = error }
         guard isOpen, handle == current, !Task.isCancelled else { throw CancellationError() }
+        if let failure, stage == .notSent {
+            // Nothing reached the device: its status and any earlier request stand.
+            requestedSSID = earlierRequest; snapshot?.wifiError = ""
+            error = errorMessage(failure)
+            throw WendyError(message: errorMessage(failure))
+        }
         // A lost reply can mean Wi-Fi changed. Read/reconnect, never replay Join.
+        var statusRead = true
         do { try await read(current, scan: false) }
-        catch { failure = failure ?? error }
+        catch { statusRead = false; failure = failure ?? error }
         guard isOpen, handle == current, !Task.isCancelled else { throw CancellationError() }
-        if let snapshot, snapshot.wifiError.isEmpty, snapshot.connected, snapshot.ssid == ssid { return }
+        if failure != nil, stage == .rejected {
+            // The device answered: a status that already matched proves nothing, and nothing is left to confirm.
+            requestedSSID = nil
+            if !statusRead { snapshot?.wifiError = Self.statusUnverified }
+        } else if let snapshot, snapshot.wifiError.isEmpty, snapshot.connected, snapshot.ssid == ssid { return }
         let message = failure.map(errorMessage) ?? notice ?? "The requested Wi-Fi network has not been verified."
         error = message
         throw WendyError(message: message)

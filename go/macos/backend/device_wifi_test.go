@@ -25,6 +25,7 @@ type deviceWiFiAgent struct {
 	ssid         string
 	joins        []*pb.ConnectToWiFiRequest
 	lostResponse bool
+	reject       string
 	failRead     bool
 	scans        atomic.Int32
 	known        atomic.Int32
@@ -57,6 +58,9 @@ func (a *deviceWiFiAgent) ConnectToWiFi(_ context.Context, req *pb.ConnectToWiFi
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.joins = append(a.joins, proto.Clone(req).(*pb.ConnectToWiFiRequest))
+	if a.reject != "" {
+		return &pb.ConnectToWiFiResponse{Success: false, ErrorMessage: proto.String(a.reject)}, nil
+	}
 	a.ssid = req.GetSsid()
 	if a.lostResponse {
 		a.failRead = true
@@ -124,8 +128,8 @@ func TestDeviceWiFiLostJoinResponseNeverReplaysMutation(t *testing.T) {
 	if _, err := b.DeviceWiFiRead(id, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.DeviceWiFiJoin(id, "Saved", "", 4, false); err == nil {
-		t.Fatal("expected lost response")
+	if outcome, err := b.DeviceWiFiJoin(id, "Saved", "", 4, false); err == nil || outcome != WiFiJoinUnconfirmed {
+		t.Fatalf("expected lost response: %v %v", outcome, err)
 	}
 	value, err := b.DeviceWiFiRead(id, false)
 	if err != nil || value.WiFi.GetSsid() != "Saved" {
@@ -141,14 +145,48 @@ func TestDeviceWiFiLostJoinResponseNeverReplaysMutation(t *testing.T) {
 	}
 }
 
+func TestDeviceWiFiJoinReportsHowFarItGot(t *testing.T) {
+	a := &deviceWiFiAgent{ssid: "Original"}
+	b, _ := deviceWiFiFixture(t, a, true)
+	id := b.DeviceWiFiCreate("mesh://selected-device", false)
+	if _, err := b.DeviceWiFiRead(id, false); err != nil {
+		t.Fatal(err)
+	}
+	join := func(password string) (WiFiJoinOutcome, error) {
+		return b.DeviceWiFiJoin(id, "Other", password, 4, false)
+	}
+	if outcome, err := join("short"); err == nil || outcome != WiFiJoinNotSent {
+		t.Fatalf("invalid password: %v %v", outcome, err)
+	}
+	if outcome, err := join(""); err == nil || outcome != WiFiJoinNotSent {
+		t.Fatalf("no saved password: %v %v", outcome, err)
+	}
+	a.mu.Lock()
+	sent := len(a.joins)
+	a.reject = "the network did not accept the password"
+	a.mu.Unlock()
+	if sent != 0 {
+		t.Fatalf("requests that were not sent reached the device: %d", sent)
+	}
+	if outcome, err := join("password"); err == nil || outcome != WiFiJoinRejected || err.Error() != "the network did not accept the password" {
+		t.Fatalf("rejected join: %v %v", outcome, err)
+	}
+	a.mu.Lock()
+	a.reject = ""
+	a.mu.Unlock()
+	if outcome, err := join("password"); err != nil || outcome != WiFiJoinAccepted {
+		t.Fatalf("accepted join: %v %v", outcome, err)
+	}
+}
+
 func TestDeviceWiFiRejectsUnverifiedAndRetiresBeforeAccountChange(t *testing.T) {
 	b, _ := deviceWiFiFixture(t, &deviceWiFiAgent{}, false)
 	id := b.DeviceWiFiCreate("mesh://selected-device", false)
 	if _, err := b.DeviceWiFiRead(id, false); err == nil {
 		t.Fatal("accepted plaintext device")
 	}
-	if err := b.DeviceWiFiJoin(id, "Saved", "", 4, false); err == nil {
-		t.Fatal("write on unauthenticated device")
+	if outcome, err := b.DeviceWiFiJoin(id, "Saved", "", 4, false); err == nil || outcome != WiFiJoinNotSent {
+		t.Fatalf("write on unauthenticated device: %v %v", outcome, err)
 	}
 	if err := b.RetirePreviews(func() error {
 		if b.DeviceWiFiCreate("mesh://selected-device", false) != 0 {
