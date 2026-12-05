@@ -4,6 +4,8 @@ import Testing
 import WendyE2ETesting
 
 #if os(Linux)
+    import CDispatch
+    import CoreFoundation
     import Glibc
 #endif
 
