@@ -2,16 +2,11 @@
 import json
 from pathlib import Path
 import re
-import shutil
-import stat
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from E2EROS2Fixture import CTR, pid_of, info, record_image, run, require, service_info
-
-CLI = ["wendy", "--device", "127.0.0.1:50051", "device"]
-
 
 def save(path, value):
     with path.open("x") as output:
@@ -47,34 +42,9 @@ class Recording:
         require(Path("/proc/self/ns/net").samefile(f"/proc/{pid}/ns/net"), "peer network changed")
         return [pid, birth]
 
-    def restore(self, tool):
-        if not (self.art / "binding.json").exists():
-            return
-        print(run(tool, "ros-loopback", "restore", str(self.art)))
-        baseline = self.art / "initial-bags.json"
-        if baseline.exists():
-            initial = json.loads(baseline.read_text())
-            bags = json.loads(run(*CLI, "ros2", "bag", "list", "--json"))
-            require([b for b in bags if b["name"] != self.app] == initial, "foreign bag inventory changed")
-            path = Path("/var/wendy/ros2-bags") / self.app
-            if path.exists():
-                require(path.resolve(strict=True) == path and path.is_dir() and
-                        all(b["name"] != self.app for b in initial), "bag ownership mismatch")
-                files = list(path.iterdir())
-                allowed = re.compile(re.escape(self.app) + r"_\d+\.db3(?:-shm|-wal|-journal)?")
-                require(all(stat.S_ISREG(f.lstat().st_mode) and
-                            (f.name == "metadata.yaml" or allowed.fullmatch(f.name)) for f in files),
-                        "unexpected bag member; preserve for inspection")
-                # Keep even a partial recording before disposing of the owned bag.
-                shutil.copytree(path, self.art / "device-original")
-                for f in files:
-                    f.unlink()
-                path.rmdir()
-            require(json.loads(run(*CLI, "ros2", "bag", "list", "--json")) == initial, "bag restore failed")
-
 
 if __name__ == "__main__":
-    app, step, *arguments = sys.argv[1:]
+    app, step = sys.argv[1:]
+    require(step == "start-peer", "unknown perception step")
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
-    scenario = Recording(app)
-    {"start-peer": scenario.start_peer, "restore": scenario.restore}[step](*arguments)
+    Recording(app).start_peer()
