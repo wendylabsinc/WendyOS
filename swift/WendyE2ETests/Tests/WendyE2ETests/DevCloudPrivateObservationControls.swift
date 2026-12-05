@@ -249,6 +249,16 @@
                     now: reference
                 ) == nil
             )
+            let atInitialThreshold = reference.addingTimeInterval(60)
+            #expect(throws: (any Error).self) {
+                try DevCloudPrivateObservation.observe(
+                    "initial",
+                    config: fixture.config,
+                    source: fixture.source,
+                    state: fixture.state,
+                    now: atInitialThreshold
+                )
+            }
             let afterInitialCommand = reference.addingTimeInterval(61)
             #expect(
                 try DevCloudPrivateObservation.observe(

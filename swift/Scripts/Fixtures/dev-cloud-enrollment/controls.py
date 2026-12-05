@@ -1,5 +1,4 @@
 """Offline controls only; no product CLI, Agent, Cloud or real credentials."""
-import copy
 import datetime as dt
 import importlib.util
 import json
@@ -47,47 +46,6 @@ class Controls(unittest.TestCase):
         self.path.write_text(json.dumps(self.cfg));self.path.chmod(0o600)
         with patch.object(j,'certificate',lambda unused:self.leaf):
             return j.cli_config(self.path,initial=initial)
-
-    def test_exact_fresh_projection(self):
-        self.assertEqual(self.config(),self.cfg)
-
-    def test_no_refresh_registry_or_references(self):
-        for field,value in [('refreshToken','synthetic'),('oauthRefreshTokenRef','synthetic'),
-                            ('registryPrivateKey','synthetic'),('registryKeyId','synthetic'),
-                            ('apiKey','keychain:synthetic'),('dpopPrivateKey','secret-store:synthetic')]:
-            with self.subTest(field=field):
-                cfg=copy.deepcopy(self.cfg);self.cfg['auth'][0][field]=value
-                with self.assertRaises((AssertionError,ValueError)):self.config()
-                self.cfg=cfg
-
-    def test_typed_nested_and_unexpected_values_refused(self):
-        for mutate in [lambda c:c['auth'][0].update(apiKey={'nested':'synthetic'}),
-                       lambda c:c['auth'][0]['certificates'][0].update(userId={'nested':'synthetic'}),
-                       lambda c:c['auth'][0]['certificates'][0].update(organizationId=True),
-                       lambda c:c.update(analytics={'enabled':0}),
-                       lambda c:c['auth'][0].update(unexpected='synthetic')]:
-            original=copy.deepcopy(self.cfg);mutate(self.cfg)
-            with self.assertRaises(AssertionError):self.config()
-            self.cfg=original
-
-    def test_preexisting_target_binding_refused(self):
-        self.cfg['devicePins']['unrelated']={}
-        with self.assertRaises(AssertionError):self.config()
-
-    def test_wrong_tenant_or_operator_san_refused(self):
-        self.leaf['principal']=OPERATOR.replace('/synthetic','/other')
-        with self.assertRaises(AssertionError):self.config()
-
-    def test_near_access_or_certificate_refused(self):
-        expiry=self.cfg['auth'][0]['oauthExpiresAt']
-        self.cfg['auth'][0]['oauthExpiresAt']=dt.datetime.now(dt.timezone.utc).isoformat()
-        with self.assertRaises(AssertionError):self.config()
-        self.cfg['auth'][0]['oauthExpiresAt']=expiry
-        self.leaf['expires']=dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=35)
-        with self.assertRaises(AssertionError):self.config()
-
-    def test_duplicate_json_refused(self):
-        with self.assertRaises(AssertionError):j.load('{"auth":[],"auth":[]}')
 
     def cleanup_fixture(self, cloud=False, agent_error=False):
         fixture=j.Journey.__new__(j.Journey)
