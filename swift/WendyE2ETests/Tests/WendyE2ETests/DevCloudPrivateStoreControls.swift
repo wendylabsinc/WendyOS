@@ -26,6 +26,77 @@
             return false
         }
 
+        @Test(arguments: ["containerd", "ctr"])
+        func resolvesOnlyExecutableFilesInPathOrder(name: String) throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                .resolvingSymlinksInPath()
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: root) }
+            let early = root.appendingPathComponent("first")
+            let late = root.appendingPathComponent("second")
+            for dir in [early, late] {
+                try files.createDirectory(at: dir, withIntermediateDirectories: false)
+            }
+            let first = early.appendingPathComponent(name)
+            let second = late.appendingPathComponent(name)
+            let path = early.path + ":" + late.path
+            func resolved() -> String? { DevCloudPrivateStore.tool(name, on: path) }
+
+            #expect(resolved() == nil)
+            try files.createDirectory(at: first, withIntermediateDirectories: false)
+            #expect(resolved() == nil)
+            try Data().write(to: second)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: second.path)
+            #expect(resolved() == second.path)
+            try files.removeItem(at: first)
+            try Data().write(to: first)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: first.path)
+            #expect(resolved() == second.path)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: first.path)
+            #expect(resolved() == first.path)
+            try files.removeItem(at: first)
+            try files.createSymbolicLink(at: first, withDestinationURL: second)
+            #expect(DevCloudPrivateStore.tool(name, on: early.path) == second.path)
+            try files.removeItem(at: second)
+            #expect(resolved() == nil)
+            try files.createDirectory(at: second, withIntermediateDirectories: false)
+            #expect(resolved() == nil)
+        }
+
+        @Test(arguments: [[], ["ctr"], ["containerd"]] as [[String]])
+        func recordsAllMissingToolsBeforeCreatingTheStore(available: [String]) async throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: root) }
+            let names = ["containerd", "ctr"]
+            for name in names {
+                let entry = root.appendingPathComponent(name)
+                if available.contains(name) {
+                    try Data("#!/bin/sh\n: > \"$0-ran\"\nexit 1\n".utf8).write(to: entry)
+                    try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: entry.path)
+                } else {
+                    try files.createDirectory(at: entry, withIntermediateDirectories: false)
+                }
+            }
+            let receipt = root.appendingPathComponent("receipt.json")
+            let cli = try await WendyE2ESession.begin(for: .current, workingDirectory: root.path)
+            let store = try DevCloudPrivateStore(cli: cli, receipt: receipt, searchPath: root.path)
+            await #expect(throws: AppTerminalError.self) { try await store.start() }
+            let data = try Data(contentsOf: receipt)
+            let facts = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(facts["missingTools"] as? [String] == names.filter { !available.contains($0) })
+            #expect(facts["privateState"] == nil && facts["directoryIdentity"] == nil)
+            #expect(facts["pid"] == nil && facts["startTicks"] == nil)
+            #expect(facts["socketIdentity"] == nil)
+            #expect(Set(try files.contentsOfDirectory(atPath: root.path)) == Set(names + ["receipt.json"]))
+            try await store.stop()
+            try await store.remove()
+            #expect(try Data(contentsOf: receipt) == data)
+            try await cli.end()
+        }
+
         @Test func unixConnectionRequiresBothOwnedEndpoints() {
             let listener =
                 #"u_str ESTAB 0 0 /tmp/owned/c.sock 101 * 201 users:(("containerd",pid=10,fd=7))"#
