@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import stat
 import struct
-import sys
 import time
 
 OWNER = Path("/root/wendy-camera-0001/attempt")
@@ -102,17 +101,3 @@ def remove(fd, nr, label, original):
         require(time.monotonic() < deadline, "dynamic device did not disappear")
         time.sleep(.05)
     validate_initial()
-
-
-if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        result = validate_initial()
-    else:
-        action, binding, nr, topic = sys.argv[1:]
-        require(action == "verify-node", "unknown loopback action")
-        fd = open_control(json.loads(Path(binding).read_bytes()))
-        try:
-            result = verify_node(fd, int(nr), "ROS 2 " + topic)
-        finally:
-            os.close(fd)
-    print(json.dumps(result, indent=2), end="")
