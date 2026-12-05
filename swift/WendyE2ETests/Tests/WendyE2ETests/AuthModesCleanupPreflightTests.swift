@@ -34,6 +34,14 @@ struct AuthModesCleanupPreflightTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
     }
 
+    private func privateDirectory(_ path: URL) throws {
+        try FileManager.default.createDirectory(
+            at: path,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+    }
+
     private func retained(_ root: URL) throws -> [String: Stored] {
         var result = [String: Stored]()
         for path in [""] + (try FileManager.default.subpathsOfDirectory(atPath: root.path)) {
@@ -352,4 +360,183 @@ struct AuthModesCleanupPreflightTests {
             throw AuthModesLiveFixture.CleanupPreflightFailure.localCLIRequired
         #endif
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `terminal file retirement matches success missing and partial failure outcomes`()
+        async throws
+    {
+        let recorder = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
+        try await withFiles(recorder) { cli, base, marker in
+            let roles = [
+                "owner", "operator", "viewer", "stranger", "observer", "recovery-owner",
+                "local-owner-only", "open-origin-observer", "cleanup-observer-0",
+                "cleanup-observer-initial-123",
+            ]
+            let names = ["local-operator-key.pem", "config.json"]
+            let targets = Set(roles.flatMap { role in names.map { role + "/" + $0 } })
+            for label in ["populated", "missing-files", "directory-at-file"] {
+                let root = base.appendingPathComponent(label)
+                try privateDirectory(root)
+                for role in roles + ["foreign-role"] {
+                    let directory = root.appendingPathComponent(role)
+                    try privateDirectory(directory)
+                    for name in names + ["unrelated.json"]
+                    where label != "missing-files" || name == "unrelated.json"
+                        || role == "foreign-role"
+                    {
+                        try write(Data(marker.utf8), to: directory.appendingPathComponent(name))
+                    }
+                }
+                let journal = root.appendingPathComponent("journal.json")
+                try write(Data(marker.utf8), to: journal)
+                for name in [
+                    "initial.json", "baseline-apps.json", "unrelated.txt", "cleanup-observer-file",
+                ] {
+                    try write(Data(marker.utf8), to: root.appendingPathComponent(name))
+                }
+                if label == "directory-at-file" {
+                    let bad = root.appendingPathComponent("operator/config.json")
+                    try FileManager.default.removeItem(at: bad)
+                    try privateDirectory(bad)
+                }
+                let before = try retained(root)
+                var failed = false
+                do { try await fixture(root).completeCleanup(cli) {} } catch AuthModesLiveFixture
+                    .CleanupRetirementFailure.fileOperation
+                { failed = true }
+                try #require(failed == (label == "directory-at-file"))
+                let after = try retained(root)
+                let unrelated = before.filter {
+                    !targets.contains($0.key) && $0.key != "journal.json"
+                }
+                let unchanged = unrelated.allSatisfy { after[$0.key] == $0.value }
+                try #require(unchanged, "Unrelated bytes, modes and role directories must remain")
+                let remaining = Set(after.keys).intersection(targets)
+                let expected =
+                    failed
+                    ? targets.subtracting([
+                        "owner/local-operator-key.pem", "owner/config.json",
+                        "operator/local-operator-key.pem",
+                    ]) : []
+                try #require(remaining == expected)
+                let journalKeptExactly = after["journal.json"] == before["journal.json"]
+                try #require(failed ? journalKeptExactly : after["journal.json"] == nil)
+                print(
+                    "File retirement: \(label), failed=\(failed), remainingTargets=\(remaining.count), journalRetained=\(failed)"
+                )
+            }
+            try #require(!FileManager.default.fileExists(atPath: recorder.recordPath))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `failed and cancelled continuations leave all retirement files intact`() async throws {
+        enum Expected: Error { case continuation }
+        let recorder = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
+        try await withFiles(recorder) { cli, root, marker in
+            let owner = root.appendingPathComponent("owner")
+            try privateDirectory(owner)
+            for path in [
+                root.appendingPathComponent("journal.json"),
+                owner.appendingPathComponent("config.json"),
+                owner.appendingPathComponent("local-operator-key.pem"),
+            ] {
+                try write(Data(marker.utf8), to: path)
+            }
+            let before = try retained(root)
+            do {
+                try await fixture(root).completeCleanup(cli) { throw Expected.continuation }
+                Issue.record("Expected continuation failure")
+            } catch Expected.continuation {}
+            let failedUnchanged = try retained(root) == before
+            try #require(failedUnchanged)
+            let target = fixture(root)
+            let cancelled = Task {
+                try await target.completeCleanup(cli) {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+            do {
+                try await cancelled.value
+                Issue.record("Expected cancellation")
+            } catch is CancellationError {}
+            let cancelledUnchanged = try retained(root) == before
+            try #require(cancelledUnchanged)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o755],
+                ofItemAtPath: root.path
+            )
+            do {
+                try await target.completeCleanup(cli) {}
+                Issue.record("Retirement requires its existing private 0700 root")
+            } catch AuthModesLiveFixture.JournalFailure.privateDirectoryRequired {}
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: root.path
+            )
+            let privateRootUnchanged = try retained(root) == before
+            try #require(privateRootUnchanged)
+            try #require(!FileManager.default.fileExists(atPath: recorder.recordPath))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `retirement refuses directory links and unlinks leaf links without their targets`()
+        async throws
+    {
+        let recorder = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
+        try await withFiles(recorder) { cli, base, marker in
+            let outside = base.appendingPathComponent("outside-control")
+            try privateDirectory(outside)
+            for name in ["local-operator-key.pem", "config.json"] {
+                try write(Data(marker.utf8), to: outside.appendingPathComponent(name))
+            }
+            let originalOutside = try retained(outside)
+            for role in ["owner", "cleanup-observer-linked"] {
+                let root = base.appendingPathComponent(role)
+                try privateDirectory(root)
+                let journal = root.appendingPathComponent("journal.json")
+                let data = Data(marker.utf8)
+                try write(data, to: journal)
+                try FileManager.default.createSymbolicLink(
+                    at: root.appendingPathComponent(role),
+                    withDestinationURL: outside
+                )
+                await #expect(
+                    throws: AuthModesLiveFixture.CleanupRetirementFailure.symlinkDirectory
+                ) {
+                    try await fixture(root).completeCleanup(cli) {}
+                }
+                let journalUnchanged = try Data(contentsOf: journal) == data
+                try #require(journalUnchanged)
+            }
+            let leaf = base.appendingPathComponent("leaf-control")
+            try privateDirectory(leaf)
+            try privateDirectory(leaf.appendingPathComponent("owner"))
+            try write(Data(marker.utf8), to: leaf.appendingPathComponent("journal.json"))
+            for name in ["local-operator-key.pem", "config.json"] {
+                try FileManager.default.createSymbolicLink(
+                    at: leaf.appendingPathComponent("owner/" + name),
+                    withDestinationURL: outside.appendingPathComponent(name)
+                )
+            }
+            try await fixture(leaf).completeCleanup(cli) {}
+            // No control restores outside files: one final byte/mode snapshot
+            // covers both refused directories and both unlinked leaf names.
+            let outsideUnchanged = try retained(outside) == originalOutside
+            try #require(outsideUnchanged)
+            try #require(
+                try FileManager.default.contentsOfDirectory(
+                    atPath: leaf.appendingPathComponent("owner").path
+                ).isEmpty
+            )
+            try #require(
+                !FileManager.default.fileExists(
+                    atPath: leaf.appendingPathComponent("journal.json").path
+                )
+            )
+            try #require(!FileManager.default.fileExists(atPath: recorder.recordPath))
+        }
+    }
+
 }

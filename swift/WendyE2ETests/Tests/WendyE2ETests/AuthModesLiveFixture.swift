@@ -467,35 +467,130 @@ struct AuthModesLiveFixture: Sendable, Decodable {
             assert inventory(after)==inventory(before), 'baseline app inventory changed'
             if j.get('cloudMayExist'):
                 assert not any(x['name']==j['name'] for x in json.loads(call(['--json','cloud','discover','--all','--cloud-grpc',cloud]).stdout))
-            # Only credentials generated/copied by this fixture are removed.
-            for role in ('owner','operator','viewer','stranger','observer','recovery-owner','local-owner-only','open-origin-observer',*[d.name for d in root.glob('cleanup-observer-*') if d.is_dir()]):
-                for name in ('local-operator-key.pem','config.json'):
-                    (root/role/name).unlink(missing_ok=True)
-            p.unlink()
-            print('Auth Modes cleanup verified: Open, owned apps absent, baseline inventory restored, exact Cloud name absent')
             """
         // Preserve the driver's 30-second per-product-call limits. The existing
         // runner's default overall limit also bounds this owned continuation.
         #if os(macOS) || os(Linux)
-            let observation = try await Self.handoffCleanupInput(
-                journal,
-                cli: cli,
-                executable: "/usr/bin/env",
-                arguments: ["python3", "-c", script],
-                timeoutSeconds: 5400
-            )
-            guard observation.exit.isSuccess else {
-                throw CleanupContinuationFailure(
-                    code: observation.exit.code,
-                    signal: observation.exit.signal,
-                    timedOut: observation.exit.timedOut
+            try await completeCleanup(cli) {
+                let observation = try await Self.handoffCleanupInput(
+                    journal,
+                    cli: cli,
+                    executable: "/usr/bin/env",
+                    arguments: ["python3", "-c", script],
+                    timeoutSeconds: 5400
                 )
+                guard observation.exit.isSuccess else {
+                    throw CleanupContinuationFailure(
+                        code: observation.exit.code,
+                        signal: observation.exit.signal,
+                        timedOut: observation.exit.timedOut
+                    )
+                }
             }
-            print("Auth Modes cleanup continuation verified")
+            print(
+                "Auth Modes cleanup verified: Open, owned apps absent, baseline inventory restored, exact Cloud name absent"
+            )
         #else
             throw CleanupPreflightFailure.localCLIRequired
         #endif
     }
+    /// The local suffix runs only after a successful, uncancelled continuation.
+    /// Inert file controls exercise this same boundary without live operations.
+    func completeCleanup(
+        _ cli: WendyE2ESession,
+        after continuation: @Sendable () async throws -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        try await continuation()
+        try Task.checkCancellation()
+        #if os(macOS) || os(Linux)
+            let root = try journalRoot(cli)
+            let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard descriptor >= 0 else { throw CleanupRetirementFailure.fileOperation }
+            defer { if close(descriptor) != 0 { Issue.record("Recovery directory close failed") } }
+            var rootInfo = stat()
+            guard fstat(descriptor, &rootInfo) == 0, rootInfo.st_mode & 0o777 == 0o700 else {
+                throw CleanupRetirementFailure.fileOperation
+            }
+            let fixed = [
+                "owner", "operator", "viewer", "stranger", "observer", "recovery-owner",
+                "local-owner-only", "open-origin-observer",
+            ]
+            var observers = [String]()
+            let listingDescriptor = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+            guard listingDescriptor >= 0 else { throw CleanupRetirementFailure.fileOperation }
+            guard let listing = fdopendir(listingDescriptor) else {
+                _ = close(listingDescriptor)
+                throw CleanupRetirementFailure.fileOperation
+            }
+            defer { if closedir(listing) != 0 { Issue.record("Recovery listing close failed") } }
+            // Enumeration, opens and unlinks all use this same held tree.
+            while true {
+                errno = 0
+                guard let entry = readdir(listing) else {
+                    guard errno == 0 else { throw CleanupRetirementFailure.fileOperation }
+                    break
+                }
+                let bytes = withUnsafeBytes(of: entry.pointee.d_name) {
+                    Array($0.prefix { $0 != 0 })
+                }
+                guard let name = String(bytes: bytes, encoding: .utf8) else {
+                    throw CleanupRetirementFailure.fileOperation
+                }
+                guard name.hasPrefix("cleanup-observer-") else { continue }
+                var info = stat()
+                guard fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    throw CleanupRetirementFailure.fileOperation
+                }
+                let type = info.st_mode & mode_t(S_IFMT)
+                guard type != mode_t(S_IFLNK) else {
+                    throw CleanupRetirementFailure.symlinkDirectory
+                }
+                if type == mode_t(S_IFDIR) { observers.append(name) }
+            }
+            for role in fixed {
+                var info = stat()
+                if fstatat(descriptor, role, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                    if errno == ENOENT { continue }
+                    throw CleanupRetirementFailure.fileOperation
+                }
+                guard info.st_mode & mode_t(S_IFMT) != mode_t(S_IFLNK) else {
+                    throw CleanupRetirementFailure.symlinkDirectory
+                }
+            }
+            for role in fixed + observers {
+                try Task.checkCancellation()
+                let directory = openat(
+                    descriptor,
+                    role,
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+                )
+                if directory < 0 {
+                    if errno == ENOENT { continue }
+                    throw CleanupRetirementFailure.fileOperation
+                }
+                defer {
+                    if close(directory) != 0 {
+                        Issue.record("Recovery role directory close failed")
+                    }
+                }
+                for name in ["local-operator-key.pem", "config.json"] {
+                    try Task.checkCancellation()
+                    if unlinkat(directory, name, 0) != 0 && errno != ENOENT {
+                        throw CleanupRetirementFailure.fileOperation
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            guard unlinkat(descriptor, "journal.json", 0) == 0 else {
+                throw CleanupRetirementFailure.fileOperation
+            }
+        #else
+            throw CleanupPreflightFailure.localCLIRequired
+        #endif
+    }
+    enum CleanupRetirementFailure: Error { case fileOperation, symlinkDirectory }
+
     private struct CleanupContinuationFailure: Error {
         let code: Int32
         let signal: Int32
