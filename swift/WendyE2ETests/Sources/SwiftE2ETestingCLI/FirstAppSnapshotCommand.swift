@@ -9,19 +9,13 @@ struct FirstAppSnapshotCommand: ParsableCommand {
 
     @Flag(help: .hidden) var capability = false
 
-    @Flag(help: .hidden) var manifestMode = false
-
     func run() throws {
         #if os(macOS) || os(Linux)
             if capability {
-                print(manifestMode ? "first-app-manifest-mode-v1" : "first-app-snapshot-v1")
+                print("first-app-snapshot-v1")
                 return
             }
-            if manifestMode {
-                print(try WorkspaceSnapshot.manifestMode())
-            } else {
-                print(try WorkspaceSnapshot.current(), terminator: "")
-            }
+            print(try WorkspaceSnapshot.current(), terminator: "")
         #else
             throw ValidationError("Workspace snapshot requires a POSIX CLI host")
         #endif

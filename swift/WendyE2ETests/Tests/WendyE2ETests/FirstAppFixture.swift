@@ -255,12 +255,7 @@ enum FirstAppFixture {
         let processCheck =
             command == "_first-app-authoring"
             ? " && " + runner + " --exec-environment 0 /bin/sh -c 'exit 0' >/dev/null 2>&1" : ""
-        let probe =
-            switch capability {
-            case "first-app-package-v1": "--package-capability"
-            case "first-app-manifest-mode-v1": "--manifest-mode --capability"
-            default: "--capability"
-            }
+        let probe = capability == "first-app-package-v1" ? "--package-capability" : "--capability"
         let argv = arguments.map(LocalCLIAssertions.quote).joined(separator: " ")
         return """
             if [ -x \(tool) ] && [ -x \(runner) ] &&
@@ -345,28 +340,32 @@ enum FirstAppFixture {
             try await FirstAppWorkspace.read(cli, path: "notes.txt")
                 == "Keep my source and instructions.\n"
         )
-        if cli.machine.os != .windows {
-            #if os(macOS) || os(Linux)
-                if FirstAppWorkspace.local(cli) {
-                    #expect(
-                        try await FirstAppWorkspace.regularMode(cli, name: "wendy.json") == 0o640
-                    )
-                    return
-                }
-            #endif
-            let legacy = "import os, stat; print(stat.S_IMODE(os.stat('wendy.json').st_mode))"
-            let permissions = try await cli.sh(
-                posix: targetCommand(
-                    cli,
-                    command: "_first-app-snapshot",
-                    capability: "first-app-manifest-mode-v1",
-                    arguments: ["--manifest-mode"],
-                    fallback: "python3 -c " + LocalCLIAssertions.quote(legacy)
-                ),
-                power: "python -c " + LocalCLIAssertions.powerQuote(legacy)
-            ) { $0 }
-            try permissions.requireSuccess()
-            #expect(permissions.normalizedStdout == "416\n")  // 0640
+        guard let observation = manifestModeCommand(for: cli.machine.os) else { return }
+        #if os(macOS) || os(Linux)
+            if FirstAppWorkspace.local(cli) {
+                #expect(try await FirstAppWorkspace.regularMode(cli, name: "wendy.json") == 0o640)
+                return
+            }
+        #endif
+        let fallback = try await cli.sh(observation) { $0 }
+        try fallback.requireSuccess()
+        guard
+            let mode = Int(
+                fallback.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines),
+                radix: 8
+            )
+        else { throw AppTerminalError("CLI host returned an invalid manifest permission mode") }
+        #expect(mode == 0o640)
+    }
+
+    static func manifestModeCommand(for os: WendyE2EMachineOS) -> String? {
+        switch os {
+        case .macOS:
+            "test -e wendy.json && stat -L -f %Lp wendy.json"
+        case .linux, .wendyOS:
+            "test -e wendy.json && stat -L -c %a -- wendy.json"
+        case .windows:
+            nil
         }
     }
 }

@@ -213,32 +213,30 @@
             }
         }
 
-        @Test func manifestModeObservesOnlyTheReferent() async throws {
+        @Test func remoteManifestModeCommandFollowsTheReferent() async throws {
             try await isolated { home, cli in
-                let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
-                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
-                func observe() async throws -> WendyE2EShellResult {
-                    try await cli.run(
-                        executable: tool.path,
-                        arguments: ["_first-app-snapshot", "--manifest-mode"],
-                        timeoutSeconds: 5
-                    )
-                }
                 try await cli.sh(":")
-                let work = home.appendingPathComponent("work")
-                let target = work.appendingPathComponent("actual-manifest")
-                let link = work.appendingPathComponent("wendy.json")
-                let fm = FileManager.default
+                let work = try #require(cli.workingDirectory)
+                let target = URL(fileURLWithPath: work).appendingPathComponent("actual-manifest")
+                let link = URL(fileURLWithPath: work).appendingPathComponent("wendy.json")
                 try Data("{}".utf8).write(to: target)
-                try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: target.path)
-                try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "actual-manifest")
-                let observed = try await observe()
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o640],
+                    ofItemAtPath: target.path
+                )
+                try FileManager.default.createSymbolicLink(
+                    atPath: link.path,
+                    withDestinationPath: "actual-manifest"
+                )
+
+                let command = try #require(FirstAppFixture.manifestModeCommand(for: cli.machine.os))
+                let observed = try await cli.sh(command) { $0 }
                 try observed.requireSuccess()
-                #expect(observed.stdout == "416\n")
-                try fm.removeItem(at: target)
-                #expect(try await observe().status.isFailure)
-                try fm.removeItem(at: link)
-                #expect(try await observe().status.isFailure)
+                #expect(observed.normalizedStdout == "640\n")
+
+                try FileManager.default.removeItem(at: target)
+                let missing = try await cli.sh(command) { $0 }
+                #expect(missing.status.isFailure)
             }
         }
 
