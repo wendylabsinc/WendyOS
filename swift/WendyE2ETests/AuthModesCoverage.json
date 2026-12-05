@@ -835,13 +835,13 @@
         }
       ],
       "implementedIsolatedAgentAssertions": [
-        "native Swift truncated/group-writable/incompatible-role saved state is written only while the owned production Agent is stopped; ordinary CLI app refusal, private startup diagnostics and authenticated PID identity prove protective Closed with no keys; exact input bytes/mode remain; its own valid 0600 backup restores identical owner/operator human/JSON roles and full inventory bytes",
+        "native Swift truncated/group-writable/incompatible-role/missing-owner/unrecognized-shape saved state is written only while the owned production Agent is stopped; ordinary CLI app refusal, private startup diagnostics and authenticated PID identity prove protective Closed with no keys; exact input bytes/mode remain; its own valid 0600 backup restores identical owner/operator human/JSON roles and full inventory bytes",
         "native ordinary owner keyless writes to the private read-only config directory refuse in human and JSON formats with writing trusted keys/permission denied diagnostics; disk bytes, full inventory, Closed owner/operator access and actual PID/birth identity remain unchanged; permissions restore in defer; keyless on survives product-requested restart and independent cold start, off survives its product restart, with original exact trusted bytes, 0600 mode and inventory recovered; all processes/private state are disposed"
       ],
       "historicalSupersededAssertions": [
         "Python reopening/removal-error branches and successful in-place Open ending are preserved only in historical source/evidence, not executed or credited by this Closed-only port. Wipe requires separate evidence."
       ],
-      "retainedGoEvidence": "Both A29 Go selectors remain unchanged and unrun in this slice: TestOpenUnusableFileFailsClosed has distinct missing-owner/unsupported-shape/empty-inventory/keyless-off/already-closed/refused-open assertions; TestAuthModesA29EnrolledPrecedence is separate from local recovery."
+      "retainedGoEvidence": "Both A29 Go selectors remain unchanged and unrun in this slice: native startup/read refusals cover its missing-owner and unsupported saved-shape inputs, while TestOpenUnusableFileFailsClosed retains distinct internal empty-inventory/keyless-off/already-closed/refused-open assertions; TestAuthModesA29EnrolledPrecedence is separate from local recovery."
     },
     {
       "id": "A30",

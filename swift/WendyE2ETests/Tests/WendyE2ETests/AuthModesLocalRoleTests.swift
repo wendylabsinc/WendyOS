@@ -1093,6 +1093,15 @@ struct AuthModesLocalRoleTests {
                         ),
                         ("group writable", before, 0o660, "writable by group or others"),
                         ("incompatible saved role", incompatibleBytes, 0o600, "unknown role"),
+                        (
+                            "missing owner", Data(#"{"shape":"closed","keys":[]}"#.utf8), 0o600,
+                            "a closed device needs at least one owner key"
+                        ),
+                        (
+                            "unrecognized saved-state shape",
+                            Data(#"{"shape":"open","keys":[]}"#.utf8), 0o600,
+                            #"shape is \"open\"; the file only exists for a closed device"#
+                        ),
                     ]
                     var savedStateReceipts: [[String: Any]] = []
                     for (name, data, mode, diagnostic) in inputs {

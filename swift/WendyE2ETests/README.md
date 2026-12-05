@@ -1058,8 +1058,9 @@ owned Agent and removes only its exact seed. The provisioner unmounts and
 removes its owned mountpoint. This is Closed-only behavior, separate from the
 three deferred assisted USB cases; no image, disk or successful reopen is used.
 A29 uses only its own private store and valid backup: truncation occurs while the
-Agent is stopped. Truncated, group-writable and incompatible saved-role fixtures
-retain their exact bytes/modes while the same live PID refuses them protectively.
+Agent is stopped. Truncated, group-writable, incompatible-role, missing-owner and
+unrecognized-shape fixtures retain their exact bytes/modes while the same live
+PID refuses them protectively.
 The valid backup restores identical Closed owner/operator roles and inventory.
 A temporarily read-only private config directory must reject owner keyless writes
 without changing the stored bytes, inventory or live PID. Permissions are always
