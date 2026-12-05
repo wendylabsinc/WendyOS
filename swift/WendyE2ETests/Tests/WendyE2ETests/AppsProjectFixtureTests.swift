@@ -8,12 +8,9 @@ struct AppsProjectFixtureTests {
     @Test
     func `configures a real initialized project without replacing its identity`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("mkdir 'New Project'")
-            let initialized = try await AppsDeploymentFixture.command(
-                cli,
-                "cd 'New Project' && wendy init --here --target wendyos --language python --git-init no --assistant skip --no-extra-entitlements </dev/null"
-            )
-            try initialized.requireSuccess()
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
+            try await AppsProjectFixture.initializePublishProject(cli, directory: "New Project")
             let before = try Self.object(
                 AppsProjectFixture.projectData(cli, directory: "New Project")
             )
@@ -55,16 +52,33 @@ struct AppsProjectFixtureTests {
     @Test
     func `bakes version A and edits version B using the real sample source`() async throws {
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            let source = URL(fileURLWithPath: AppsDeploymentFixture.observerPath)
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
+            let sourceDirectory = URL(fileURLWithPath: AppsDeploymentFixture.observerPath)
                 .deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent(".github/ci-tests/apps-deployments-small/main.go").path
-            try await cli.sh("cp \(AppsDeploymentFixture.quote(source)) main.go")
+                .appendingPathComponent(".github/ci-tests/apps-deployments-small").path
+            let source = try AppsFixtureFiles.withDirectory(
+                cli,
+                path: sourceDirectory
+            ) { try $0.read("main.go") }
+            try AppsFixtureFiles.withRoot(cli) { try $0.write(source, to: "main.go") }
             try AppsProjectFixture.bakeCachedVersionA(cli)
-            let compile =
-                "env -u GOOS -u GOARCH CGO_ENABLED=0 GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags '-s -w'"
-            let a = try await AppsDeploymentFixture.command(cli, compile + " -o sample-A main.go")
+            let compile = [
+                "-u", "GOOS", "-u", "GOARCH", "CGO_ENABLED=0", "GOPROXY=off", "GOSUMDB=off",
+                "GOTOOLCHAIN=local", "go", "build", "-trimpath", "-buildvcs=false", "-ldflags",
+                "-s -w",
+            ]
+            let a = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: compile + ["-o", "sample-A", "main.go"],
+                timeoutSeconds: 180
+            )
             try a.requireSuccess()
-            let aVersion = try await AppsDeploymentFixture.command(cli, "./sample-A --version")
+            let aVersion = try await cli.run(
+                executable: "./sample-A",
+                arguments: ["--version"],
+                timeoutSeconds: 180
+            )
             try aVersion.requireSuccess()
             #expect(aVersion.stdout == "1.0.0\n")
             let cached = try AppsProjectFixture.recordCompiledServer(
@@ -85,9 +99,17 @@ struct AppsProjectFixtureTests {
             let receipt = try AppsFixtureFiles.withRoot(cli) { try $0.read("cached-A.sha256") }
             #expect(String(decoding: receipt, as: UTF8.self) == independent.stdout)
             try AppsProjectFixture.editSourceToVersionB(cli)
-            let b = try await AppsDeploymentFixture.command(cli, compile + " -o sample-B main.go")
+            let b = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: compile + ["-o", "sample-B", "main.go"],
+                timeoutSeconds: 180
+            )
             try b.requireSuccess()
-            let bVersion = try await AppsDeploymentFixture.command(cli, "./sample-B --version")
+            let bVersion = try await cli.run(
+                executable: "./sample-B",
+                arguments: ["--version"],
+                timeoutSeconds: 180
+            )
             try bVersion.requireSuccess()
             #expect(bVersion.stdout == "2.0.0\n")
             let edited = try AppsProjectFixture.recordCompiledServer(
@@ -106,14 +128,39 @@ struct AppsProjectFixtureTests {
             let marker = try AppsFixtureFiles.withRoot(cli) { try $0.read("direct-owned-app") }
             #expect(String(decoding: marker, as: UTF8.self) == "retained marker")
             #expect(retainedReceipt == receipt)
-            let retained = try await AppsDeploymentFixture.command(cli, "./sample-A --version")
+            let retained = try await cli.run(
+                executable: "./sample-A",
+                arguments: ["--version"],
+                timeoutSeconds: 180
+            )
             try retained.requireSuccess()
             #expect(retained.stdout == "1.0.0\n")
             #expect(
                 try AppsFixtureFiles.withRoot(cli) { try $0.read("version.txt") }
                     == Data("2.0.0\n".utf8)
             )
-            try await cli.sh("rm main.go version.txt sample-A sample-B")
+            let removed = ["main.go", "version.txt", "sample-A", "sample-B"]
+            let cleanup = try await cli.run(
+                executable: "/bin/rm",
+                arguments: removed,
+                timeoutSeconds: 180
+            )
+            try cleanup.requireSuccess()
+            try AppsFixtureFiles.withRoot(cli) { files in
+                for path in removed {
+                    let exists = try files.regularFileExists(path)
+                    #expect(!exists)
+                }
+                let retainedMarker = try files.read("direct-owned-app")
+                let retainedReceipt = try files.read("cached-A.sha256")
+                #expect(retainedMarker == Data("retained marker".utf8))
+                #expect(retainedReceipt == receipt)
+            }
+            let retainedSource = try AppsFixtureFiles.withDirectory(
+                cli,
+                path: sourceDirectory
+            ) { try $0.read("main.go") }
+            #expect(retainedSource == source)
         }
     }
 
