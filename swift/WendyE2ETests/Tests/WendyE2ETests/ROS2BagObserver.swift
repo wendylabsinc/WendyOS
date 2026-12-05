@@ -25,7 +25,15 @@
         }
 
         func record() async throws {
-            try await cli.sh("\(helper) find-camera")
+            // The Humble peer is receiving. Ask the Agent to reconcile its graph before
+            // the ordinary inventory poll checks the exact topic, stable ID and node.
+            let refresh = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: ["wendy", "--device", "127.0.0.1:50051", "device", "camera", "list", "--refresh", "--json"],
+                timeoutSeconds: 30, requireUTF8: true
+            )
+            try refresh.requireSuccess()
+            try await cli.sh("\(helper) find-bag-camera")
             let args = [
                 "wendy", "--device", "127.0.0.1:50051", "device", "ros2", "bag", "record", topic,
                 "--domain", "42", "--output", app, "--json=false",

@@ -117,11 +117,11 @@ class Recording:
             time.sleep(.15)
         raise RuntimeError("no fresh DDS observations for " + phase)
 
-    def camera(self):
+    def camera(self, timeout=75):
         start = time.monotonic()
         polls = sightings = 0
         last_count = 0
-        while time.monotonic() - start < 45:
+        while time.monotonic() - start < timeout:
             cams = json.loads(run(*CLI, "camera", "list", "--json")) or []
             polls += 1
             last_count = len(cams)
@@ -220,4 +220,5 @@ if __name__ == "__main__":
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,
          "read-bag": scenario.read_bag, "restore": scenario.restore,
-         "configure-camera": scenario.configure_source, "find-camera": scenario.camera}[step]()
+         "configure-camera": scenario.configure_source, "find-camera": scenario.camera,
+         "find-bag-camera": lambda: scenario.camera(timeout=45)}[step]()
