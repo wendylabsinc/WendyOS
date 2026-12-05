@@ -13,6 +13,8 @@ struct AppsOCIFixtureTests {
         let layerSize: Int64
     }
 
+    private enum ControlFailure: Error, Equatable { case invalidFixture, intendedBody }
+
     /// Share the actual ARM64 sample/tar/OCI control, including its independent
     /// system checksum and scoped cleanup, with raw RPC evidence consumers.
     static func withRealManifest(
@@ -70,18 +72,17 @@ struct AppsOCIFixtureTests {
             let layout = try await Self.makeLayout(cli)
             let config = try #require(layout.manifest["config"] as? [String: Any])
             let configDigest = try #require(config["digest"] as? String)
+            let valid = try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
+            #expect(valid.digest == layout.digest)
             for digest in [layout.digest, configDigest, layout.layer] {
-                let blob =
-                    cli.wendyCacheDirectory + "/" + layout.root + "/blobs/sha256/"
-                    + digest.dropFirst(7)
-                let quoted = AppsDeploymentFixture.quote(blob)
-                try await cli.sh(
-                    "cp \(quoted) blob-backup && printf X | dd of=\(quoted) bs=1 count=1 conv=notrunc 2>/dev/null"
-                )
-                #expect(throws: AppsOCIFixture.Failure.digestMismatch) {
-                    try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
+                let blob = layout.root + "/blobs/sha256/" + digest.dropFirst(7)
+                try Self.withCorruptedBlob(cli, path: blob) {
+                    #expect(throws: AppsOCIFixture.Failure.digestMismatch) {
+                        try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
+                    }
                 }
-                try await cli.sh("cp blob-backup \(quoted) && rm blob-backup")
+                let restored = try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
+                #expect(restored.digest == layout.digest)
             }
             for field in ["config", "layers"] {
                 var manifest = layout.manifest
@@ -147,13 +148,31 @@ struct AppsOCIFixtureTests {
             let arm = try await Self.makeLayout(cli)
             let amdDescriptor = try await Self.putJSON(cli, root: amd.root, value: amd.manifest)
             let armDescriptor = try await Self.putJSON(cli, root: arm.root, value: arm.manifest)
-            let source = AppsDeploymentFixture.quote(
-                cli.wendyCacheDirectory + "/" + amd.root + "/blobs/sha256"
-            )
-            let destination = AppsDeploymentFixture.quote(
-                cli.wendyCacheDirectory + "/" + arm.root + "/blobs/sha256"
-            )
-            try await cli.sh("cp \(source)/* \(destination)/")
+            let amdConfig = try #require(amd.manifest["config"] as? [String: Any])
+            let configDigest = try #require(amdConfig["digest"] as? String)
+            try AppsFixtureFiles.withCacheRoot(cli) { files in
+                for digest in [amd.digest, configDigest, amd.layer] {
+                    let suffix = "/blobs/sha256/" + digest.dropFirst(7)
+                    try files.writeFile(to: arm.root + suffix, limit: 1_073_741_824) { handle in
+                        _ = try files.chunks(amd.root + suffix, limit: 1_073_741_824) {
+                            try handle.write(contentsOf: $0)
+                        }
+                    }
+                }
+            }
+            for digest in [amd.digest, configDigest, amd.layer] {
+                let suffix = "/blobs/sha256/" + digest.dropFirst(7)
+                let sourceHash = try await Self.digest(
+                    cli,
+                    path: cli.wendyCacheDirectory + "/" + amd.root + suffix
+                )
+                let copiedHash = try await Self.digest(
+                    cli,
+                    path: cli.wendyCacheDirectory + "/" + arm.root + suffix
+                )
+                #expect(sourceHash == digest)
+                #expect(copiedHash == digest)
+            }
             try Self.writeIndex(cli, root: arm.root, descriptors: [amdDescriptor, armDescriptor])
             let selected = try AppsOCIFixture.cachedARM64Image(cli, app: arm.app)
             #expect(selected.digest == arm.digest)
@@ -207,6 +226,35 @@ struct AppsOCIFixtureTests {
                 "test \"$(cat control)\" = control && rm control \(AppsDeploymentFixture.quote(path))"
             )
             try await Self.clean(cli, layout: layout)
+        }
+    }
+
+    /** A thrown control body still restores the original owned blob and leaves an unrelated file intact. */
+    @Test
+    func `restores an owned blob when the corruption control body throws`() async throws {
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let layout = try await Self.makeLayout(cli)
+            var primary: (any Error)?
+            do {
+                try AppsFixtureFiles.withRoot(cli) {
+                    try $0.write(Data("retained control".utf8), to: "control")
+                }
+                #expect(throws: ControlFailure.intendedBody) {
+                    try Self.withCorruptedBlob(
+                        cli,
+                        path: layout.root + "/blobs/sha256/" + layout.digest.dropFirst(7)
+                    ) { throw ControlFailure.intendedBody }
+                }
+                let restored = try AppsOCIFixture.cachedARM64Image(cli, app: layout.app)
+                #expect(restored.digest == layout.digest)
+                let control = try AppsFixtureFiles.withRoot(cli) { try $0.read("control") }
+                #expect(control == Data("retained control".utf8))
+            } catch { primary = error }
+            do { try await Self.clean(cli, layout: layout) } catch {
+                Issue.record("Real OCI control cleanup failed")
+                primary = primary ?? error
+            }
+            if let primary { throw primary }
         }
     }
 
@@ -408,6 +456,35 @@ struct AppsOCIFixtureTests {
         let value = try #require(output.split(whereSeparator: \.isWhitespace).first)
         try #require(value.count == 64)
         return "sha256:" + value
+    }
+
+    /// Control data only: preserve the same regular file's permissions
+    /// and length. Restore even when mutation/body fails; restoration errors
+    /// remain failures instead of being swallowed by a best-effort defer.
+    private static func withCorruptedBlob(
+        _ cli: WendyE2ESession,
+        path: String,
+        _ body: () throws -> Void
+    ) throws {
+        try AppsFixtureFiles.withCacheRoot(cli) { files in
+            let limit = 65 * 1_048_576
+            let original = try files.read(path, limit: limit)
+            guard let first = original.first, first != 0x58 else {
+                throw ControlFailure.invalidFixture
+            }
+            var changed = original
+            changed[changed.startIndex] = 0x58
+            var primary: (any Error)?
+            do {
+                try files.overwrite(changed, to: path, limit: limit)
+                try body()
+            } catch { primary = error }
+            do { try files.overwrite(original, to: path, limit: limit) } catch {
+                Issue.record("Owned OCI blob restoration failed")
+                primary = primary ?? error
+            }
+            if let primary { throw primary }
+        }
     }
 
     private static func clean(_ cli: WendyE2ESession, layout: Layout) async throws {
