@@ -213,6 +213,35 @@
             }
         }
 
+        @Test func manifestModeObservesOnlyTheReferent() async throws {
+            try await isolated { home, cli in
+                let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+                func observe() async throws -> WendyE2EShellResult {
+                    try await cli.run(
+                        executable: tool.path,
+                        arguments: ["_first-app-snapshot", "--manifest-mode"],
+                        timeoutSeconds: 5
+                    )
+                }
+                try await cli.sh(":")
+                let work = home.appendingPathComponent("work")
+                let target = work.appendingPathComponent("actual-manifest")
+                let link = work.appendingPathComponent("wendy.json")
+                let fm = FileManager.default
+                try Data("{}".utf8).write(to: target)
+                try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: target.path)
+                try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "actual-manifest")
+                let observed = try await observe()
+                try observed.requireSuccess()
+                #expect(observed.stdout == "416\n")
+                try fm.removeItem(at: target)
+                #expect(try await observe().status.isFailure)
+                try fm.removeItem(at: link)
+                #expect(try await observe().status.isFailure)
+            }
+        }
+
         @Test func snapshotRecordsModesLinksAndHashes() async throws {
             try await isolated { home, cli in
                 try await FirstAppWorkspace.change(

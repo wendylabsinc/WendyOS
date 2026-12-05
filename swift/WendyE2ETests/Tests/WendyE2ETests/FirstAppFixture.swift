@@ -255,7 +255,12 @@ enum FirstAppFixture {
         let processCheck =
             command == "_first-app-authoring"
             ? " && " + runner + " --exec-environment 0 /bin/sh -c 'exit 0' >/dev/null 2>&1" : ""
-        let probe = capability == "first-app-package-v1" ? "--package-capability" : "--capability"
+        let probe =
+            switch capability {
+            case "first-app-package-v1": "--package-capability"
+            case "first-app-manifest-mode-v1": "--manifest-mode --capability"
+            default: "--capability"
+            }
         let argv = arguments.map(LocalCLIAssertions.quote).joined(separator: " ")
         return """
             if [ -x \(tool) ] && [ -x \(runner) ] &&
@@ -349,10 +354,17 @@ enum FirstAppFixture {
                     return
                 }
             #endif
-            let permissions = try await python(
-                cli,
-                "import os, stat; print(stat.S_IMODE(os.stat('wendy.json').st_mode))"
-            )
+            let legacy = "import os, stat; print(stat.S_IMODE(os.stat('wendy.json').st_mode))"
+            let permissions = try await cli.sh(
+                posix: targetCommand(
+                    cli,
+                    command: "_first-app-snapshot",
+                    capability: "first-app-manifest-mode-v1",
+                    arguments: ["--manifest-mode"],
+                    fallback: "python3 -c " + LocalCLIAssertions.quote(legacy)
+                ),
+                power: "python -c " + LocalCLIAssertions.powerQuote(legacy)
+            ) { $0 }
             try permissions.requireSuccess()
             #expect(permissions.normalizedStdout == "416\n")  // 0640
         }

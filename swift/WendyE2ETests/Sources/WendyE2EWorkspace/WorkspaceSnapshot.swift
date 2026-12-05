@@ -16,6 +16,15 @@ package enum WorkspaceSnapshot {
             try withCurrent { _, work in try read(directory: work) }
         }
 
+        /// Match the remote project-edit observer's stat of the manifest referent.
+        package static func manifestMode() throws -> Int {
+            try withCurrent { _, work in
+                var info = stat()
+                guard fstatat(work, "wendy.json", &info, 0) == 0 else { throw failure() }
+                return Int(info.st_mode & 0o7777)
+            }
+        }
+
         package static func withCurrent<Result>(
             _ body: (Int32, Int32) throws -> Result
         ) throws -> Result {
