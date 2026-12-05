@@ -477,7 +477,7 @@
         "real serving app, trusted list and roles preserved when switching off; stranger refused"
       ],
       "noExecutableAssertion": [
-        "already-open keyless stream termination and off-state registry push refusal",
+        "off-state registry push refusal",
         "persistence of keyless off across a real subsequent reboot"
       ],
       "testDeclarations": [
@@ -505,6 +505,7 @@
       "implementedIsolatedAgentAssertions": [
         "production Agent restarts into keyless off and retains it on an extra ordinary cold start; all four trusted roles and complete stored SPKI/timestamps/metadata persist, with JSON setting acknowledgment, separate human off receipt and untrusted-key refusal",
         "owner removes the keyless app and switches keyless off through a real Agent restart; fresh keyless caller is refused while the owner remains usable; private Closed state is disposed without reopening",
+        "opted-in private registry lifecycle: a real keyless CLI log subscription delivers the exact owned app/HTTP instance and remains the same live CLI before owner keyless-off. It ends within fifteen seconds with no watchdog or test signal; only its terminal structured stderr classifies nonzero exit. Fresh app-log reconnect is an exact nonretryable key refusal. Full stored entries, owner/operator/viewer roles, image bytes and the same running HTTP instance survive before the original post-off operator deployment and separate A09 instance. Deploy-only never starts this stream or app; this adds no registry-transport, physical reboot or Cloud proof",
         "native live-fixture waitForApps entry on a private production Agent and empty target store: keyless on permits valid empty inventory, off returns exact key refusal, two expected reads after six seconds, hard ten-second commands and forty-second barrier; original session environment and local identity/trusted roles preserved; no board or app lifecycle proof"
       ]
     },

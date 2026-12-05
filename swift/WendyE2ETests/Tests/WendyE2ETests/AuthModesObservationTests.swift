@@ -5,6 +5,27 @@ import Testing
 @Suite
 struct AuthModesObservationTests {
     @Test
+    func `keyless stream end uses only the terminal structured CLI diagnostic`() {
+        let transport = #"{"error":{"code":"grpc_unavailable","message":"EOF","retryable":true}}"#
+        #expect(AuthModesStreamRevocation.isExpectedKeylessEnd(transport + "\n"))
+        #expect(
+            AuthModesStreamRevocation.isExpectedKeylessEnd(
+                "Log connection lost. Reconnecting...\n" + transport + "\n"
+            )
+        )
+        for stderr in [
+            "Log connection lost: unavailable\n",
+            transport + "\nunrelated trailing failure\n",
+            #"{"error":{"code":"internal_error","message":"EOF","retryable":false}}"#,
+            "Log connection lost: EOF\n"
+                + #"{"error":{"code":"file_not_found","message":"unavailable file","retryable":false}}"#,
+            #"{"error":{"code":"grpc_unavailable","message":"context deadline exceeded","retryable":true}}"#,
+            #"{"error":{"code":"grpc_unavailable","message":"EOF",}}"#,
+            #"{"error":{"code":"grpc_unavailable"}}"#,
+        ] { #expect(!AuthModesStreamRevocation.isExpectedKeylessEnd(stderr)) }
+    }
+
+    @Test
     func `terminal Enter requires the intended active row in a fresh frame`() {
         #expect(
             AuthModesTerminal.selected(

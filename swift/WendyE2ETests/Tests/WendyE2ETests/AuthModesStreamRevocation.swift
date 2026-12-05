@@ -301,6 +301,125 @@ enum AuthModesStreamRevocation {
         try AuthModesDirectCLI.requireUnchanged(identity, at: operatorKey.identity.path)
     }
 
+    /// Only the final structured CLI error can identify a failed subscription.
+    /// Retry chatter and application stdout never participate in this decision.
+    static func isExpectedKeylessEnd(_ stderr: String) -> Bool {
+        guard let last = stderr.split(whereSeparator: \.isNewline).last,
+            let error = try? AuthModesReadiness.diagnostic(in: String(last)),
+            let message = error.message, !message.isEmpty, error.retryable != nil
+        else { return false }
+        return [
+            "device_unreachable", "grpc_unavailable", "connection_closed",
+            "unexpected_eof", "device_auth_required", "grpc_permission_denied",
+        ]
+        .contains(error.code ?? "")
+            && !message.lowercased().contains("deadline")
+    }
+
+    #if os(Linux)
+        /// A19 changes only the owner's keyless setting. Trust removal belongs to
+        /// run() above; the caller checks the surviving app, roles and fresh refusal.
+        static func keylessOff(
+            owner: AuthModesComputer,
+            caller: AuthModesComputer,
+            app: String,
+            evidence: String,
+            agent: AuthModesOwnedAgent
+        ) async throws -> (WendyE2EProcessExit, Double, String?) {
+            let binary =
+                (WendyE2EEnvironment.cliBinDirectory ?? AuthModesFixture.root + "/go/bin")
+                + "/wendy"
+            return try await owner.cli.withProcess(
+                executable: binary,
+                arguments: [
+                    "--json", "--device", owner.address, "device", "logs", "--read-only", "--app",
+                    app, "--tail",
+                    "20",
+                ],
+                environment: AuthModesDirectCLI.privateEnvironment(
+                    owner.cli,
+                    configDirectory: caller.directory
+                ),
+                mode: .pipes,
+                timeoutSeconds: 40,
+                recording: .privateCommand
+            ) { process in
+                let pid = await process.pid
+                let entryDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+                var bytes = Data()
+                var observed = false
+                struct Log: Decodable {
+                    let service: String?
+                    let body: String?
+                }
+                while let next = try await process.readStdout(deadline: entryDeadline) {
+                    bytes.append(contentsOf: next)
+                    try AuthModesDirectCLI.requirePublic(bytes, Data())
+                    // Parse only complete JSONL records; retain an unfinished suffix
+                    // for the next read rather than accepting malformed full lines.
+                    for line in String(decoding: bytes, as: UTF8.self).split(
+                        separator: "\n",
+                        omittingEmptySubsequences: false
+                    ).dropLast() {
+                        _ = try AuthModesJSON.object(String(line))
+                        let log = try JSONDecoder().decode(Log.self, from: Data(line.utf8))
+                        try #require(log.service == app)
+                        if log.body?.trimmingCharacters(in: .newlines) == evidence {
+                            observed = true
+                        }
+                    }
+                    if observed { break }
+                }
+                try #require(observed, "Keyless stream must deliver this actual owned app instance")
+                let entryErrorBytes = Data(try await process.stderrSnapshot())
+                try AuthModesDirectCLI.requirePublic(Data(), entryErrorBytes)
+                let expectedEntry = AuthModesComputer.acceptsDiagnostic(
+                    String(decoding: entryErrorBytes, as: UTF8.self),
+                    connectionNotice: true,
+                    address: owner.address
+                )
+                try #require(expectedEntry, "Unrelated stream setup diagnostics must fail")
+                let birth = try processBirth(pid, executable: binary)
+                try await agent.requireRunning()
+                try #require(try processBirth(pid, executable: binary) == birth)
+                let changed = try await owner.success(["device", "access", "keyless", "off"])
+                struct Keyless: Decodable { let keylessApps: Bool }
+                try #require(
+                    try JSONDecoder().decode(Keyless.self, from: changed.stdoutBytes).keylessApps
+                        == false
+                )
+                let acknowledged = ContinuousClock.now
+                async let restarted: Void = agent.restartAfterMutation()
+                let exit = try await process.wait(deadline: acknowledged.advanced(by: .seconds(15)))
+                let elapsed = acknowledged.duration(to: .now)
+                try await restarted
+                let out = Data(try await process.stdoutSnapshot())
+                let err = Data(try await process.stderrSnapshot())
+                try AuthModesDirectCLI.requirePublic(out, err)
+                try #require(
+                    !exit.timedOut && exit.signal == 0 && elapsed <= .seconds(15),
+                    "The stream must end without a watchdog, deadline or test signal"
+                )
+                var terminalCode: String?
+                if exit.code != 0 {
+                    let expectedEnd = isExpectedKeylessEnd(String(decoding: err, as: UTF8.self))
+                    try #require(
+                        expectedEnd,
+                        "Nonzero exit requires its terminal transport/auth error"
+                    )
+                    let last = try #require(
+                        String(decoding: err, as: UTF8.self).split(whereSeparator: \.isNewline).last
+                    )
+                    terminalCode = try AuthModesReadiness.diagnostic(in: String(last)).code
+                }
+                let parts = elapsed.components
+                return (
+                    exit, Double(parts.seconds) + Double(parts.attoseconds) / 1e18, terminalCode
+                )
+            }
+        }
+    #endif
+
     /// The physical caller's existing supervisor can settle after the stream
     /// ends. Retry only classified read transport failures or the known outgoing
     /// listener's missing role, never an authorization denial or a mutation.

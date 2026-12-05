@@ -198,6 +198,7 @@ struct AuthModesRegistryTests {
                         var controlVersion = ""
                         var deployments = [(owner, "1.0.0", "off"), (operatorKey, "2.0.0", "off")]
                         if lifecycle { deployments.append((operatorKey, "3.0.0", "force")) }
+                        var streamViewer: AuthModesComputer?
                         for (computer, version, chunking) in deployments {
                             let marker = "Auth Modes " + version + "\n"
                             try fixture.prepare(
@@ -269,6 +270,7 @@ struct AuthModesRegistryTests {
                                     "--role", "viewer", "--label", viewer.name,
                                 ])
                                 try await viewer.access(shape: "closed", role: "viewer")
+                                streamViewer = viewer
                                 #expect(
                                     try await !fixture.backend(["tasks", "list", "--quiet"]).split(
                                         whereSeparator: \.isNewline
@@ -526,18 +528,7 @@ struct AuthModesRegistryTests {
                         _ = try await owner.success([
                             "device", "apps", "remove", fixture.keylessApp, "--force", "--cleanup",
                         ])
-                        _ = try await owner.success(["device", "access", "keyless", "off"])
-                        try await agent.restartAfterMutation()
-                        try await owner.access(shape: "closed", role: "owner")
-                        try await AuthModesReadiness.wait(for: stranger, allowed: false) {
-                            try await agent.requireRunning()
-                        }
-                        if lifecycle {
-                            // Qualify the physical A09 caller's exact app-filtered
-                            // stream on this already-owned payload and runtime.
-                            // The foreground probe retains its --stdin-echo OCI
-                            // arguments. Restore this same project's ordinary
-                            // stopped deployment before a normal detached start.
+                        func startStreamApp() async throws -> String {
                             let reset = try await fixture.deploy(
                                 operatorKey,
                                 project: project,
@@ -572,6 +563,154 @@ struct AuthModesRegistryTests {
                                     && running[0].version == controlVersion
                                     && running[0].runningState == "RUNNING"
                             )
+                            return response
+                        }
+                        var keylessHTTP: String?
+                        var streamEnd: (WendyE2EProcessExit, Double, String?)?
+                        let state = agent.config.appendingPathComponent("trusted-keys.json")
+                        var expectedOff = try #require(
+                            try AuthModesJSON.object(String(contentsOf: state, encoding: .utf8))
+                                as? [String: Any]
+                        )
+                        expectedOff["keyless_apps"] = false
+                        let expectedOffBytes = try JSONSerialization.data(
+                            withJSONObject: expectedOff,
+                            options: [.sortedKeys]
+                        )
+                        if lifecycle {
+                            let response = try await startStreamApp()
+                            keylessHTTP = response
+                            let instance = try #require(
+                                response.split(separator: "\n").first { $0.hasPrefix("instance:") }
+                            )
+                            .dropFirst("instance:".count)
+                            try #require(instance.count == 32 && instance.allSatisfy(\.isHexDigit))
+                            let evidence =
+                                "Auth Modes instance " + instance + " "
+                                + controlMarker.trimmingCharacters(in: .newlines)
+                            streamEnd = try await AuthModesStreamRevocation.keylessOff(
+                                owner: owner,
+                                caller: stranger,
+                                app: fixture.app,
+                                evidence: evidence,
+                                agent: agent
+                            )
+                        } else {
+                            _ = try await owner.success(["device", "access", "keyless", "off"])
+                            try await agent.restartAfterMutation()
+                        }
+                        try await owner.access(shape: "closed", role: "owner")
+                        try await AuthModesReadiness.wait(for: stranger, allowed: false) {
+                            try await agent.requireRunning()
+                        }
+                        if lifecycle {
+                            let survivingResponse = try #require(keylessHTTP)
+                            let (ended, seconds, terminalCode) = try #require(streamEnd)
+                            let viewer = try #require(streamViewer)
+                            for (computer, role) in [
+                                (owner, "owner"), (operatorKey, "operator"), (viewer, "viewer"),
+                            ] {
+                                let output = try await computer.success(["device", "access"])
+                                let actual = try JSONDecoder().decode(
+                                    AuthModesComputer.Access.self,
+                                    from: output.stdoutBytes
+                                )
+                                try #require(
+                                    actual
+                                        == AuthModesComputer.Access(
+                                            shape: "closed",
+                                            yourRole: role,
+                                            keylessApps: false
+                                        )
+                                )
+                            }
+                            try #require(try await owner.keys() == trusted)
+                            let actualState = try AuthModesJSON.object(
+                                String(contentsOf: state, encoding: .utf8)
+                            )
+                            let stateUnchanged =
+                                try JSONSerialization.data(
+                                    withJSONObject: actualState,
+                                    options: [.sortedKeys]
+                                ) == expectedOffBytes
+                            try #require(stateUnchanged)
+                            let refusal = try await stranger.run([
+                                "device", "logs", "--read-only", "--app", fixture.app, "--tail",
+                                "1",
+                                "--no-follow",
+                            ])
+                            _ = try AuthModesJSON.object(refusal.stderr)
+                            struct Refusal: Decodable { let error: AuthModesReadiness.Diagnostic }
+                            let error = try JSONDecoder().decode(
+                                Refusal.self,
+                                from: refusal.stderrBytes
+                            ).error
+                            let expectedRefusal =
+                                refusal.result.status.exitCode == 3 && refusal.stdout.isEmpty
+                                && error.code == "device_auth_required" && error.retryable == false
+                                && (error.message ?? "").contains(
+                                    "does not trust this computer's key"
+                                )
+                                && (error.message ?? "").contains(stranger.identity.fingerprint)
+                            try #require(
+                                expectedRefusal,
+                                "Fresh keyless reconnect must be an exact nonretryable authorization refusal"
+                            )
+                            let after = try await fixture.inventory(owner)
+                            try #require(
+                                after.count == 1 && after[0].name == fixture.app
+                                    && after[0].version == controlVersion
+                                    && after[0].runningState == "RUNNING"
+                            )
+                            try #require(
+                                try await fixture.waitHTTP(port: port, marker: controlMarker)
+                                    == survivingResponse
+                            )
+                            try #require(
+                                try await fixture.imageDigest(
+                                    app: fixture.app,
+                                    project: project,
+                                    version: controlVersion,
+                                    marker: controlMarker
+                                ) == previousDigest
+                            )
+                            try JSONSerialization.data(
+                                withJSONObject: [
+                                    "scope":
+                                        "owned app keyless log stream; no registry-transport or physical reboot proof",
+                                    "app": fixture.app, "httpResponse": survivingResponse,
+                                    "streamPID": ended.pid, "exitCode": ended.code,
+                                    "signal": ended.signal,
+                                    "timedOut": ended.timedOut, "secondsAfterKeylessOff": seconds,
+                                    "terminalCode": terminalCode ?? "clean_eof",
+                                    "streamEndBoundSeconds": 15, "exactInstanceObserved": true,
+                                    "sameCLILiveBeforeSwitch": true, "freshReconnectRefused": true,
+                                    "savedKeysAndRolesUnchanged": true,
+                                    "appAndImageUnchanged": true,
+                                ],
+                                options: [.sortedKeys]
+                            ).write(
+                                to: artifacts.appendingPathComponent(
+                                    "auth-modes-keyless-stream.json"
+                                )
+                            )
+                            print(
+                                "Auth keyless app stream ended: exit=\(ended.code), signal=\(ended.signal), timedOut=\(ended.timedOut), secondsAfterOff=\(seconds)"
+                            )
+                            // Preserve the original post-off operator deployment:
+                            // A19's survival proof precedes this ordinary stop and
+                            // replacement; A09 follows the newly started instance.
+                            _ = try await operatorKey.success([
+                                "device", "apps", "stop", fixture.app,
+                            ])
+                            let stoppedBeforeDeploy = try await fixture.inventory(owner)
+                            try #require(
+                                stoppedBeforeDeploy.count == 1
+                                    && stoppedBeforeDeploy[0].name == fixture.app
+                                    && stoppedBeforeDeploy[0].version == controlVersion
+                                    && stoppedBeforeDeploy[0].runningState == "STOPPED"
+                            )
+                            let response = try await startStreamApp()
                             // Test-owned view of the same entry used by the booked
                             // device scenario; no external fixture is loaded.
                             let target = AuthModesLiveFixture(

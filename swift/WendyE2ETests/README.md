@@ -1023,7 +1023,10 @@ uses normal `wendy run --chunking force --no-restart` and that one-shot marker
 command, proving chunked delivery, actual output, stopped state and independently
 exported replacement bytes/digest. A fourth foreground operator `wendy run`
 forwards a benign stdin value, checks its stdout acknowledgment and running HTTP
-effect, then quits normally. The base registry tier remains stopped-only.
+effect, then quits normally. A keyless app log subscription observes the owned
+instance before keyless-off, ends within fifteen seconds, and refuses a fresh
+reconnect. The same serving instance and trusted roles survive; a subsequent
+operator deployment after keyless-off starts the separate A09 revocation case. The base registry tier remains stopped-only.
 This requires containerd's standard client FIFO directory `/run/containerd/fifo`
 to be provisioned for the ordinary Agent user in the disposable guest. The
 registry/chunk tier also needs an externally owned, writable private
