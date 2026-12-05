@@ -1,5 +1,4 @@
 """Prepare the bridge app project and record its network and HTTP observations."""
-import errno
 import hashlib
 import json
 import os
@@ -90,37 +89,6 @@ os.execv(sys.executable, [sys.executable, "-I", path, "serve", "/tmp/bridge-file
             json.dump(document, f)
 
 
-def app_facts(app, mode):
-    row = net["service_network"](app, "web", bridge_internet=True)
-    rules = output("iptables", "-t", "filter", "-S", "WENDY-BRIDGE-INTERNET")
-    listener = net["wait_for_offline_listener"](row)
-    bus = None
-    route = None
-    proc = Path("/proc") / str(row["process"][0]) / "root"
-    if mode == "avahi":
-        state = avahi_state(app)
-        bus_socket = proc / "var/run/dbus/system_bus_socket"
-        try:
-            bus = dict(isSocket=bus_socket.is_socket(), sameFile=bus_socket.samefile(state / "proxy/system_bus_socket"),
-                       inode=bus_socket.stat().st_ino)
-        except FileNotFoundError:
-            bus = dict(isSocket=False, sameFile=False, inode=0)
-    addresses = ["127.0.0.1", row["gateway"]]
-    if mode == "egress":
-        addresses.append(RUNTIME_ADDRESS)
-        route = json.loads(output("nsenter", "-t", str(row["process"][0]), "-n", "ip", "-j", "-4",
-                                  "route", "get", PEER_ADDRESS))
-    probes = []
-    for address in addresses:
-        with socket.socket() as client:
-            client.settimeout(2)
-            result = client.connect_ex((address, 8080))
-            probes.append(dict(address=address, port=8080, result=errno.errorcode.get(result, str(result))))
-    return dict(row=row, rules=rules, listener=listener, bus=bus, route=route, probes=probes,
-                hostListeners=output("ss", "-H", "-lnt", "sport = :8080"),
-                payloadSHA256=hashlib.sha256((proc / "tmp/bridge-file/payload.bin").read_bytes()).hexdigest())
-
-
 def avahi_state(app):
     key = hashlib.sha256((app + "_web").encode()).hexdigest()[:40]
     return Path("/run/wendy/avahi") / key
@@ -174,8 +142,6 @@ if __name__ == "__main__":
         before(*args)
     elif action == "project":
         write_project(*args)
-    elif action == "app-facts":
-        print(json.dumps(app_facts(*args)))
     elif action == "receipt":
         receipt(*args)
     elif action == "removed":
