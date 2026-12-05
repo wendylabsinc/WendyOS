@@ -4,7 +4,6 @@ import WendyE2EWorkspace
 
 #if os(macOS) || os(Linux)
     #if os(Linux)
-        import CLocalChatPlatform
         import CDispatch
         import CoreFoundation
         import Glibc
