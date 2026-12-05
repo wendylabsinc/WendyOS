@@ -1,13 +1,17 @@
 import Foundation
 import WendyE2ETesting
 
-#if os(Linux)
-    import CDispatch
-    import CoreFoundation
-    import Glibc
+#if os(macOS) || os(Linux)
+    #if os(Linux)
+        import CDispatch
+        import CoreFoundation
+        import Glibc
+    #else
+        import Darwin
+    #endif
 
-    /// A claim on one local session directory, the private runtime and this Agent incarnation.
-    struct ManagedResourceProject {
+    /// Bind each project operation to the acquired directory and the original CLI-side target.
+    struct LocalResourceProject {
         private struct Identity: Codable, Equatable {
             let device: UInt64
             let inode: UInt64
@@ -17,14 +21,21 @@ import WendyE2ETesting
                 guard fstatat(AT_FDCWD, path, &info, follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0 else {
                     throw AppTerminalError("Cannot identify \(path): errno \(errno)")
                 }
-                device = UInt64(info.st_dev)
+                device = UInt64(truncatingIfNeeded: info.st_dev)
                 inode = UInt64(info.st_ino)
             }
         }
 
         private struct Receipt: Codable, Equatable {
-            let app, fixture, selector, token, namespace: String
-            let directory, docker, containerd: Identity
+            let app, fixture, selector, token: String
+            let directory: Identity
+            let addresses: [String]?
+            let runtime: Runtime?
+        }
+
+        private struct Runtime: Codable, Equatable {
+            let namespace: String
+            let docker, containerd: Identity
             let pid: Int32
             let birth: UInt64
         }
@@ -32,7 +43,7 @@ import WendyE2ETesting
         let name, app, token, selector: String
         let work, source: URL
         private let resources: SourceBuildResources
-        private let runDirectory: String
+        private let runDirectory: String?
 
         init(
             _ cli: WendyE2ESession,
@@ -40,21 +51,32 @@ import WendyE2ETesting
             app: String,
             owner: String,
             selector: String,
-            root: String
+            root: String,
+            managed: Bool
         ) throws {
-            guard cli.machine.isLocal, cli.machine.os == .linux,
+            guard
+                (cli.env["WENDY_AGENT_SOCKET"] ?? ProcessInfo.processInfo.environment[
+                    "WENDY_AGENT_SOCKET"
+                ] ?? "").isEmpty, cli.machine.isLocal, cli.machine.os == .current,
                 let cwd = cli.workingDirectory, cwd.hasPrefix("/"), cwd != "/",
                 ["python-resources", "python-multiservice-resources"].contains(name),
                 owner.utf8.count == 32,
                 owner.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-                selector == HTTPAppFixture.managedSelector,
-                let run = WendyE2EEnvironment.runDirectory, run.hasPrefix("/")
+                root.hasPrefix("/")
             else { throw AppTerminalError("Invalid local managed resource target") }
             self.app = app
             self.name = name
             self.token = owner
             self.selector = selector
-            runDirectory = run
+            if managed {
+                guard cli.machine.os == .linux, selector == HTTPAppFixture.managedSelector,
+                    let run = WendyE2EEnvironment.runDirectory, run.hasPrefix("/")
+                else { throw AppTerminalError("Expected the private Linux resource target") }
+                runDirectory = run
+            } else {
+                _ = try PhysicalResourceTarget.addresses(selector)
+                runDirectory = nil
+            }
             resources = try SourceBuildResources(
                 resourceApp: app,
                 multiservice: name == "python-multiservice-resources"
@@ -65,37 +87,51 @@ import WendyE2ETesting
         }
 
         private func receipt() throws -> Receipt {
-            let pidFile = URL(fileURLWithPath: runDirectory).appendingPathComponent(
-                "managed-agent/pid"
-            )
-            guard
-                let pid = Int32(
-                    try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(
-                        in: .whitespacesAndNewlines
-                    )
-                ), pid > 0
-            else {
-                throw AppTerminalError("Invalid managed Agent PID")
-            }
-            let proc = try String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)
-            guard let end = proc.lastIndex(of: ")"),
-                let birth = proc[proc.index(after: end)...].split(whereSeparator: \.isWhitespace)
-                    .dropFirst(19).first.flatMap({ UInt64($0) })
-            else { throw AppTerminalError("Missing managed Agent birth") }
+            let runtime = try runDirectory.map { try Self.runtime(at: $0) }
             return try Receipt(
                 app: app,
                 fixture: name,
                 selector: selector,
                 token: token,
-                namespace: FileManager.default.destinationOfSymbolicLink(
-                    atPath: "/proc/self/ns/mnt"
-                ),
                 directory: Identity(work.path, follow: false),
-                docker: Identity("/run/docker.sock"),
-                containerd: Identity("/run/containerd/containerd.sock"),
-                pid: pid,
-                birth: birth
+                addresses: runtime == nil ? PhysicalResourceTarget.addresses(selector) : nil,
+                runtime: runtime
             )
+        }
+
+        private static func runtime(at runDirectory: String) throws -> Runtime {
+            #if os(Linux)
+                let pidFile = URL(fileURLWithPath: runDirectory).appendingPathComponent(
+                    "managed-agent/pid"
+                )
+                guard
+                    let pid = Int32(
+                        try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(
+                            in: .whitespacesAndNewlines
+                        )
+                    ), pid > 0
+                else {
+                    throw AppTerminalError("Invalid managed Agent PID")
+                }
+                let proc = try String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)
+                guard let end = proc.lastIndex(of: ")"),
+                    let birth = proc[proc.index(after: end)...].split(
+                        whereSeparator: \.isWhitespace
+                    )
+                    .dropFirst(19).first.flatMap({ UInt64($0) })
+                else { throw AppTerminalError("Missing managed Agent birth") }
+                return try Runtime(
+                    namespace: FileManager.default.destinationOfSymbolicLink(
+                        atPath: "/proc/self/ns/mnt"
+                    ),
+                    docker: Identity("/run/docker.sock"),
+                    containerd: Identity("/run/containerd/containerd.sock"),
+                    pid: pid,
+                    birth: birth
+                )
+            #else
+                throw AppTerminalError("Private resource runtime requires Linux")
+            #endif
         }
 
         private func receiptBytes() throws -> Data {
@@ -128,11 +164,13 @@ import WendyE2ETesting
             _ argv: [String],
             timeout: Int = 30
         ) async throws -> WendyE2EShellResult {
-            let settings = [
-                "DOCKER_HOST=unix:///run/docker.sock", "DOCKER_CONFIG=" + work.path + "/docker",
-                "XDG_CACHE_HOME=" + work.path + "/cache", "WENDY_BUILDX_BUILDER=" + app,
-                "NO_COLOR=1", "WENDY_RUN_NO_CLOUD_FALLBACK=1",
-            ]
+            var settings = ["NO_COLOR=1", "WENDY_RUN_NO_CLOUD_FALLBACK=1"]
+            if runDirectory != nil {
+                settings += [
+                    "DOCKER_HOST=unix:///run/docker.sock", "DOCKER_CONFIG=" + work.path + "/docker",
+                    "XDG_CACHE_HOME=" + work.path + "/cache", "WENDY_BUILDX_BUILDER=" + app,
+                ]
+            }
             let result = try await cli.run(
                 executable: "/usr/bin/env",
                 arguments: settings + argv,
@@ -169,7 +207,7 @@ import WendyE2ETesting
             }
         }
 
-        func prepare(_ cli: WendyE2ESession) async throws {
+        private func requireCapacity(_ cli: WendyE2ESession) async throws {
             let keys = [
                 "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "BUILDX_CONFIG", "BUILDKIT_HOST",
                 "BUILDX_BUILDER", "WENDY_AGENT_SOCKET",
@@ -197,7 +235,14 @@ import WendyE2ETesting
             }
             let info = try await command(cli, ["docker", "info", "--format", "{{json .}}"])
             try ManagedResourceCapabilities.requireLimits(Data(info.stdout.utf8))
-            try await checkResources(cli, cleanup: false)
+        }
+
+        func prepare(_ cli: WendyE2ESession) async throws {
+            try requireOwned(cli)
+            if runDirectory != nil {
+                try await requireCapacity(cli)
+                try await checkResources(cli, cleanup: false)
+            }
             let project = work.appendingPathComponent("project")
             try FileManager.default.copyItem(at: source, to: project)
             try AppsFixtureFiles.withRoot(cli) { files in
@@ -222,8 +267,8 @@ import WendyE2ETesting
                 cli,
                 [
                     "wendy", "run", "--device", selector, "--prefix", work.path + "/project",
-                    "--no-restart", "--skip-cloud-registration", "--builder", "docker",
-                ],
+                    "--no-restart", "--skip-cloud-registration",
+                ] + (runDirectory == nil ? [] : ["--builder", "docker"]),
                 timeout: 240
             )
         }
@@ -240,7 +285,8 @@ import WendyE2ETesting
         }
 
         func cleanUp(_ cli: WendyE2ESession) async throws {
-            try await checkResources(cli, cleanup: true)
+            try requireOwned(cli)
+            if runDirectory != nil { try await checkResources(cli, cleanup: true) }
         }
 
         func release(_ cli: WendyE2ESession) throws {
