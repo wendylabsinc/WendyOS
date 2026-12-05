@@ -327,6 +327,23 @@ extension ConcurrencyTests {
         await settings.close()
     }
 
+    func testWiFiUnverifiedStatusMarksNoNetworkConnected() async {
+        let old = DeviceWiFiNetwork(ssid: "Old", security: 4, signal: nil, known: true, connected: true, priority: 0)
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old", networks: [old], known: [old])
+        ], loseJoinReply: true, failReadAt: 2)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        XCTAssertEqual(settings.networks.filter(\.connected).map(\.ssid), ["Old"])
+        do {
+            try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+            XCTFail("A join that could not be read back must not report success")
+        } catch { }
+        XCTAssertEqual(settings.networks.map(\.ssid), ["Old"])
+        XCTAssertTrue(settings.networks.filter(\.connected).isEmpty)
+        await settings.close()
+    }
+
     func testWiFiFailedRefreshDoesNotKeepReportingVerifiedConnection() async throws {
         let transport = WiFiTransportFixture(snapshots: [
             DeviceWiFiSnapshot(connected: true, ssid: "Old"),

@@ -78,16 +78,18 @@ final class DeviceWiFiSettings: ObservableObject {
     }
     var networks: [DeviceWiFiNetwork] {
         guard let snapshot else { return [] }
+        // Only a status that was read successfully says which network is connected.
+        let connected = snapshot.wifiError.isEmpty && snapshot.connected ? snapshot.ssid : nil
         let saved = Dictionary(snapshot.known.map { ($0.ssid, $0) }, uniquingKeysWith: { first, _ in first })
         var rows = snapshot.networks.map {
             DeviceWiFiNetwork(ssid: $0.ssid, security: $0.security, signal: $0.signal,
-                known: $0.known || saved[$0.ssid] != nil, connected: snapshot.connected && snapshot.ssid == $0.ssid,
+                known: $0.known || saved[$0.ssid] != nil, connected: $0.ssid == connected,
                 priority: saved[$0.ssid]?.priority ?? $0.priority)
         }
         let visible = Set(rows.map(\.ssid))
         rows += snapshot.known.filter { !visible.contains($0.ssid) }.map {
             DeviceWiFiNetwork(ssid: $0.ssid, security: $0.security, signal: $0.signal,
-                known: true, connected: snapshot.connected && snapshot.ssid == $0.ssid, priority: $0.priority)
+                known: true, connected: $0.ssid == connected, priority: $0.priority)
         }
         return Dictionary(grouping: rows.filter { !$0.ssid.isEmpty }, by: \.id).compactMap { _, group in
             group.max { ($0.signal ?? -1) < ($1.signal ?? -1) }
