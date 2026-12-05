@@ -9,7 +9,7 @@ import WendyE2ETesting
 #endif
 
 extension ROS2CameraObserver {
-    func view(reopen: Bool, helper: String) async throws -> [[Int]] {
+    func view(reopen: Bool) async throws -> [[Int]] {
         #if os(Linux) || os(macOS)
             struct Selection: Decodable {
                 let id: Int
@@ -40,7 +40,7 @@ extension ROS2CameraObserver {
             defer {
                 if unlink(fifo) != 0 { Issue.record("Could not remove ROS camera stream FIFO") }
             }
-            if reopen { try await cli.sh("\(helper) phase-2") }
+            if reopen { try await requestExposurePhase(2) }
 
             // Both children exec in place. SIGINT targets the public CLI and EOF flushes its decoder.
             let write =
@@ -52,7 +52,7 @@ extension ROS2CameraObserver {
                     var pending = Data()
                     var seen: [[Int]] = []
                     for phase in (reopen ? [2] : [0, 1]) {
-                        if phase == 1 { try await cli.sh("\(helper) phase-1") }
+                        if phase == 1 { try await requestExposurePhase(1) }
                         let deadline = ContinuousClock.now + .seconds(45)
                         while true {
                             while pending.count < ROS2Exposure.size {

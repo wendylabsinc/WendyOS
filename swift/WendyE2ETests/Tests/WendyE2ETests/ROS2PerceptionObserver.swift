@@ -60,6 +60,16 @@ extension ROS2CameraObserver {
         #endif
     }
 
+    func requestExposurePhase(_ phase: Int) async throws {
+        #if os(Linux)
+            let peer = try await peerIdentity()
+            let request = URL(fileURLWithPath: "/proc/\(peer.pid)/root/tmp/request-phase")
+            try Data(String(phase).utf8).write(to: request, options: .atomic)
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
     func readDownloadedBag() async throws {
         #if os(Linux)
             _ = try await peerIdentity()

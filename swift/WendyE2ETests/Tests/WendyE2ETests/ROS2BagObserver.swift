@@ -63,8 +63,8 @@
                 do {
                     try await recorder.closeStdin()
                     try await camera.observePeer(.recording)
-                    let first = try await camera.view(reopen: false, helper: helper)
-                    let second = try await camera.view(reopen: true, helper: helper)
+                    let first = try await camera.view(reopen: false)
+                    let second = try await camera.view(reopen: true)
                     seen = first + second
                     try #require(seen.map(\.count) == [2, 2, 2] && seen.map(\.first) == [0, 1, 2])
                     try #require(seen[0][1] < seen[1][1] && seen[1][1] < seen[2][1])
