@@ -120,3 +120,19 @@ func TestTopologyGraphFitsSmallTerminal(t *testing.T) {
 		t.Fatalf("missing links: %s", graph)
 	}
 }
+
+func TestTopologyGraphFitsEveryTerminalWidth(t *testing.T) {
+	r := lipgloss.NewRenderer(io.Discard)
+	camera := topologyPeer{"カメラ\nLite", []string{"BLE", "Wi-Fi"}}
+	console := topologyPeer{"console\nWendyOS", []string{"Ethernet"}}
+	for width := 19; width <= 120; width++ {
+		for _, peers := range [][]topologyPeer{{camera}, {camera, console, camera}} {
+			graph := renderTopologyGraph(r, width, "athabasca\nWendy CLI", peers)
+			for _, line := range strings.Split(graph, "\n") {
+				if lipgloss.Width(line) > width {
+					t.Fatalf("graph wraps on a %d-column terminal: %q\n%s", width, line, graph)
+				}
+			}
+		}
+	}
+}

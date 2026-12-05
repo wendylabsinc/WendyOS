@@ -120,7 +120,8 @@ func renderTopologyGraph(r *lipgloss.Renderer, width int, title string, peers []
 	keys := map[string]string{}
 	var legend []string
 	edgeLabel := func(carrier string) string {
-		if lipgloss.Width(carrier) <= max(3, wingWidth/2-2) {
+		// Leave a peer box at least two columns wide, enough for one wide rune.
+		if lipgloss.Width(carrier) <= min(max(3, wingWidth/2-2), wingWidth-8) {
 			return carrier
 		}
 		if keys[carrier] == "" {
