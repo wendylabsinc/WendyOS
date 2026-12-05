@@ -95,10 +95,22 @@ extension ROS2CameraObserver {
     }
 
     #if os(Linux)
-        private static let containerd = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
+        static let containerd = ["ctr", "--address", "/run/containerd/containerd.sock", "-n", "default"]
         private var app: String { directory.deletingLastPathComponent().lastPathComponent }
 
         private func peerIdentity() async throws -> MediaEpisodeFixture.ProcessIdentity {
+            let identity = try await currentPeerIdentity()
+            let receipt = try JSONDecoder().decode(
+                ROS2PerceptionPeer.self,
+                from: Data(contentsOf: directory.appendingPathComponent("peer-id.json"))
+            )
+            try #require(
+                receipt.pid == identity.pid && receipt.birth == String(identity.birth)
+            )
+            return identity
+        }
+
+        func currentPeerIdentity() async throws -> MediaEpisodeFixture.ProcessIdentity {
             let peer = app + "-observer"
             func ctr(_ args: [String]) async throws -> String {
                 let result = try await cli.run(
@@ -114,27 +126,24 @@ extension ROS2CameraObserver {
             let labels = try WendyFixtureJSON.object(Data(info.utf8))["Labels"] as? [String: String]
             try #require(labels?["e2e.observer"] == app, "Foreign perception peer")
             let table = try await ctr(["tasks", "ls"])
-            let rows = table.split(whereSeparator: \.isNewline).map {
-                $0.split(whereSeparator: \.isWhitespace)
-            }
-            try #require(rows.first == ["TASK", "PID", "STATUS"])
-            let matches = rows.dropFirst().filter { $0.first == Substring(peer) }
-            let row = try #require(matches.count == 1 ? matches.first : nil)
-            try #require(row.count == 3 && row[2] == "RUNNING")
-            let pid = try #require(Int32(row[1]))
-            let receipt = try JSONDecoder().decode(
-                ROS2PerceptionPeer.self,
-                from: Data(contentsOf: directory.appendingPathComponent("peer-id.json"))
-            )
-            try #require(pid > 1)
+            let pid = try Self.runningPID(peer, in: table)
             let identity = try MediaEpisodeFixture.identity(pid)
-            try #require(
-                receipt.pid == pid && receipt.birth == String(identity.birth)
-            )
             try #require(
                 try MediaEpisodeFixture.sameFile("/proc/self/ns/net", "/proc/\(pid)/ns/net")
             )
             return identity
+        }
+        static func runningPID(_ task: String, in table: String) throws -> Int32 {
+            let rows = table.split(whereSeparator: \.isNewline).map {
+                $0.split(whereSeparator: \.isWhitespace)
+            }
+            try #require(rows.first == ["TASK", "PID", "STATUS"])
+            let matches = rows.dropFirst().filter { $0.first == Substring(task) }
+            let row = try #require(matches.count == 1 ? matches.first : nil)
+            try #require(row.count == 3 && row[2] == "RUNNING")
+            let pid = try #require(Int32(row[1]))
+            try #require(pid > 1)
+            return pid
         }
     #endif
 }

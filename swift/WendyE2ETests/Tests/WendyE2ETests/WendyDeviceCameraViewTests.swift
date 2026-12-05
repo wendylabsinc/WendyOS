@@ -97,8 +97,6 @@ struct `'wendy device camera view'` {
     func `reopens a live ROS camera and observes its removal`() async throws {
         let fixture = ROS2Fixture(deviceBus: true)
         let app = fixture.app
-        let helper =
-            "python3 -BI \"$WENDY_E2E_CLI_REPO_DIR/swift/Scripts/ROS2Perception/journey.py\" " + app
         let camera = CLIAndAgentScenario(
             before: { cli, agent in
                 try await fixture.prepare(cli, agent: agent)
@@ -123,8 +121,8 @@ struct `'wendy device camera view'` {
         )
         try await camera.run(authenticated: false) { cli, _ in
             try await fixture.deployApp(cli)
-            try await cli.sh("\(helper) start-peer")
             let observer = try ROS2CameraObserver(cli, app: app)
+            try await observer.startPeer()
             try await observer.observePeer(.present)
             try await observer.watch()
             try await fixture.remove(cli)

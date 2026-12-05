@@ -21,10 +21,6 @@ struct `'wendy device ros2 bag record'` {
     {
         let fixture = ROS2Fixture(deviceBus: true)
         let app = fixture.app
-        let script = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Scripts/ROS2Perception/journey.py")
-        let helper = "python3 -BI " + LocalCLIAssertions.quote(script.path) + " " + app
         let scenario = CLIAndAgentScenario(
             before: { cli, agent in
                 try await fixture.prepare(cli, agent: agent)
@@ -48,14 +44,14 @@ struct `'wendy device ros2 bag record'` {
         )
         try await scenario.run(authenticated: false) { cli, _ in
             try await fixture.deployApp(cli)
-            try await cli.sh("\(helper) start-peer")
+            let camera = try ROS2CameraObserver(cli, app: app)
+            try await camera.startPeer()
             #if os(Linux)
                 try await ROS2BagObserver(cli, app: app).record()
             #else
                 throw CocoaError(.featureUnsupported)
             #endif
             let bag = fixture.command + " device ros2 bag"
-            let camera = try ROS2CameraObserver(cli, app: app)
             let result = try await fixture.output(cli, "\(bag) list --json")
             struct Bag: Decodable {
                 let name: String
