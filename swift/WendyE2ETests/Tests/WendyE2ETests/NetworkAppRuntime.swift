@@ -357,7 +357,7 @@ enum NetworkAppRuntime {
 
     #if os(Linux)
         private static func pathExists(_ path: String) -> Bool {
-            var value = stat()
+            var value = Glibc.stat()
             return lstat(path, &value) == 0
         }
 
