@@ -8,7 +8,6 @@ import shutil
 import stat
 import sys
 import time
-import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -163,15 +162,6 @@ class Recording:
                 path.rmdir()
             require(json.loads(run(*CLI, "ros2", "bag", "list", "--json")) == initial, "bag restore failed")
 
-    def read_bag(self):
-        self.peer_tmp()
-        reader = run(*CTR, "tasks", "exec", "--exec-id", "read-" + uuid.uuid4().hex,
-                     self.peer, "/bin/bash", "-c",
-                     'source /opt/ros/humble/setup.bash && exec python3 /perception/read_bag.py "$1"',
-                     "_", "/download/" + self.app)
-        with (self.art / "reader.stdout").open("x") as output:
-            output.write(reader)
-
 
 if __name__ == "__main__":
     app, step = sys.argv[1:]
@@ -181,6 +171,6 @@ if __name__ == "__main__":
         scenario.set_phase(int(step[-1]))
     else:
         {"configure": scenario.configure, "start-peer": scenario.start_peer,
-         "read-bag": scenario.read_bag, "restore": scenario.restore,
+         "restore": scenario.restore,
          "configure-camera": scenario.configure_source, "find-camera": scenario.camera,
          "find-bag-camera": lambda: scenario.camera(timeout=45)}[step]()
