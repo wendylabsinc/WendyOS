@@ -70,6 +70,72 @@ struct AppsAuthStatusFixtureTests {
         }
     }
 
+    /** A real CLI alias reachable only through deferred HOME expansion must survive per-command config overrides. */
+    @Test
+    func `preserves deferred session PATH while selecting inert config metadata`() async throws {
+        let recorder = try WendyE2ERecorder(filePath: #filePath, function: #function, line: #line)
+        try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
+            let found = try await cli.run(
+                executable: "/usr/bin/which",
+                arguments: ["wendy"],
+                timeoutSeconds: 5,
+                recording: .privateCommand
+            )
+            try found.requireSuccess()
+            let executable = found.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard executable.hasPrefix("/"),
+                FileManager.default.isExecutableFile(atPath: executable),
+                let home = cli.env["HOME"]
+            else { throw ControlFailure.status }
+            try AppsFixtureFiles.withDirectory(cli, path: home) { files in
+                try files.makeDirectory("auth-status-bin")
+                try files.requireSymbolicLink("auth-status-bin/wendy", to: executable)
+            }
+            let marker = "apps-status-inherited-private-" + UUID().uuidString
+            let config = try Self.config(cli, directory: "inherited status config", marker: marker)
+            var environment = cli.env
+            environment["PATH"] = "$HOME/auth-status-bin:/usr/bin:/bin"
+            let inherited = try await WendyE2ESession.begin(
+                for: cli.machine,
+                workingDirectory: cli.workingDirectory,
+                env: environment,
+                resetDirectoriesOnFirstCommand: false,
+                recorder: recorder
+            )
+            var primary: (any Error)?
+            do {
+                let overrides = ["WENDY_CONFIG_DIR": config.path]
+                let before = try await Self.shellStatus(inherited, overrides: overrides)
+                guard before.status.isSuccess else { throw ControlFailure.status }
+                let actual = try await AppsAuthStatusFixture.request(
+                    inherited,
+                    environmentOverrides: overrides
+                )
+                try Self.samePrivateResult(actual, before)
+                let status = try JSONDecoder().decode(Status.self, from: Data(actual.stdout.utf8))
+                guard status.sessions.map(\.context) == [marker] else {
+                    throw ControlFailure.status
+                }
+                for key in ["", "-x", "bad=key", "line\nnext", "Ä"] {
+                    do {
+                        _ = try await AppsAuthStatusFixture.request(
+                            inherited,
+                            environmentOverrides: [key: "ignored"]
+                        )
+                        throw ControlFailure.status
+                    } catch WendyOwnedProcessError.invalidArguments {}
+                }
+                try Self.unchanged(cli, config)
+                let recording = try String(contentsOfFile: recorder.recordPath, encoding: .utf8)
+                guard !recording.contains(marker), recording.contains("<private>") else {
+                    throw ControlFailure.privacy
+                }
+            } catch { primary = error }
+            do { try await inherited.end() } catch { primary = primary ?? error }
+            if let primary { throw primary }
+        }
+    }
+
     /** Real file errors retain exit/streams, while callers receive sanitized failures. */
     @Test
     func `preserves a real CLI failure without recording its stderr`() async throws {
