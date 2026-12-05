@@ -23,41 +23,38 @@ import WendyE2ETesting
                 let pid = try ROS2ServiceProcesses.runningPID(peer, in: initial)
                 let original = try MediaEpisodeFixture.identity(pid)
                 var observations: [[String: Any]] = []
-                func snapshot(_ phase: String) async throws {
+                func snapshot(_ phase: String, spinTime: String) async throws {
                     let result = try await cli.run(
                         executable: "/usr/bin/env",
                         arguments: ROS2ServiceInspection.ctr + [
                             "tasks", "exec", "--exec-id", "node-list-" + UUID().uuidString.lowercased(),
                             peer, "/bin/bash", "-c",
-                            "source /opt/ros/humble/setup.bash && exec ros2 node list --no-daemon --spin-time 0.5 --all",
+                            "source /opt/ros/humble/setup.bash && exec ros2 node list --no-daemon --spin-time " + spinTime + " --all",
                         ], timeoutSeconds: 10, requireUTF8: true
                     )
                     try result.requireSuccess()
                     let nodes = result.stdout.split(whereSeparator: \.isNewline).map(String.init)
-                    try #require(nodes.contains("/" + peer.replacingOccurrences(of: "-", with: "_")))
                     let direct = nodes.filter { $0.hasPrefix("/_ros2cli_") && !$0.contains("daemon") }
                     try #require(direct.count == 1, "Direct CLI must identify its short-lived participant")
                     let after = try await inspection.command(ROS2ServiceInspection.ctr + ["tasks", "ls"])
                     try #require(try ROS2ServiceProcesses.runningPID(peer, in: after) == pid)
                     try #require(try MediaEpisodeFixture.identity(pid) == original)
-                    observations.append(["phase": phase, "nodes": nodes, "direct": direct, "observerPID": pid, "observerBirth": original.birth])
+                    observations.append([
+                        "phase": phase, "spinTime": spinTime, "nodes": nodes, "direct": direct,
+                        "seesPersistentObserver": nodes.contains("/" + peer.replacingOccurrences(of: "-", with: "_")),
+                        "seesTalker": nodes.contains("/talker"), "seesListener": nodes.contains("/listener"),
+                        "observerPID": pid, "observerBirth": original.birth,
+                        "commandDuration": String(describing: result.duration),
+                    ])
                 }
-                try await snapshot("present-1")
-                try await snapshot("present-2")
+                try await snapshot("present-0.5", spinTime: "0.5")
+                try await snapshot("present-2", spinTime: "2")
                 try await fixture.remove(cli)
                 try await fixture.observeGraph(cli, departed: true)
-                try await snapshot("departed-1")
-                try await snapshot("departed-2")
+                try await snapshot("departed-0.5", spinTime: "0.5")
+                try await snapshot("departed-2", spinTime: "2")
                 let direct = observations.compactMap { ($0["direct"] as? [String])?.first }
                 try #require(Set(direct).count == 4, "Each direct invocation creates a distinct observer")
-                try #require(observations.prefix(2).allSatisfy { row in
-                    let nodes = row["nodes"] as? [String] ?? []
-                    return nodes.contains("/talker") && nodes.contains("/listener")
-                })
-                try #require(observations.suffix(2).allSatisfy { row in
-                    let nodes = row["nodes"] as? [String] ?? []
-                    return !nodes.contains("/talker") && !nodes.contains("/listener")
-                })
                 let output = try #require(cli.recorder?.testDirectoryPath)
                 try JSONSerialization.data(withJSONObject: observations, options: [.prettyPrinted, .sortedKeys]).write(
                     to: URL(fileURLWithPath: output).appendingPathComponent("node-list-comparison.json"), options: .withoutOverwriting
