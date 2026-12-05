@@ -15,7 +15,7 @@ struct CameraDHCPFixtureCommand: AsyncParsableCommand {
     )
     enum Operation: String, ExpressibleByArgument {
         case topology
-        case agentPID = "agent-pid"
+        case agent, addresses, serving, withdrawn
         case binding
     }
     @Argument var operation: Operation
@@ -28,7 +28,42 @@ struct CameraDHCPFixtureCommand: AsyncParsableCommand {
             }
             let host = CameraDHCPHost()
             switch operation {
-            case .agentPID: print(try host.managedAgent())
+            case .agent:
+                _ = try await host.inventory()
+                let agent = try host.agentIdentity()
+                FileHandle.standardOutput.write(
+                    try JSONSerialization.data(withJSONObject: [
+                        "pid": agent.pid, "config": agent.config.path,
+                    ])
+                )
+            case .addresses, .serving:
+                let addresses = try await host.addresses()
+                if operation == .serving {
+                    let agent = try host.agentIdentity()
+                    guard try agent.ownsAll(host.serverSockets()) else {
+                        throw ValidationError("Camera DHCP server socket ownership mismatch")
+                    }
+                }
+                FileHandle.standardOutput.write(
+                    try JSONSerialization.data(withJSONObject: addresses)
+                )
+            case .withdrawn:
+                let until = ContinuousClock.now + .seconds(5)
+                while true {
+                    let addresses = try await host.addresses()
+                    if addresses.isEmpty, try host.serverSockets().isEmpty,
+                        try await host.rows("camagent", ["-4", "route", "show", "dev", "camera0"])
+                            .isEmpty
+                    {
+                        break
+                    }
+                    guard ContinuousClock.now < until else {
+                        throw ValidationError(
+                            "Camera address, route or server socket survived withdrawal"
+                        )
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
             case .topology:
                 let inventory = try await host.inventory()
                 FileHandle.standardOutput.write(
@@ -252,6 +287,62 @@ struct CameraDHCPFixtureCommand: AsyncParsableCommand {
                 try text("/sys/class/net/camera0/carrier") == "1"
             else { throw ValidationError("Agent sysfs mismatch") }
             return inventory
+        }
+
+        func agentIdentity() throws -> ManagedAgentIdentity {
+            guard env["WENDY_E2E_DEVICE_ADDRESS"] == "127.0.0.1:50051",
+                ["WENDY_E2E_AGENT_ADDRESS", "WENDY_E2E_CLI_ADDRESS", "WENDY_AGENT_SOCKET"]
+                    .allSatisfy({ (env[$0] ?? "").isEmpty }),
+                let run = env["WENDY_E2E_RUN_DIR"], let bins = env["WENDY_E2E_AGENT_BIN_DIR"]
+            else {
+                throw ValidationError("Unexpected camera CLI target")
+            }
+            let agent = try ManagedAgentIdentity(run: run, binaries: bins)
+            let config = URL(fileURLWithPath: run).appendingPathComponent("managed-agent/config")
+            var info = stat()
+            guard try agent.pid == managedAgent(),
+                config.path == config.resolvingSymlinksInPath().path,
+                agent.config.path == config.path, stat(config.path, &info) == 0, info.st_uid == 0
+            else {
+                throw ValidationError("Unexpected managed camera configuration")
+            }
+            return agent
+        }
+
+        func serverSockets() throws -> Set<String> {
+            var sockets = Set<String>()
+            for line in try text("/proc/net/udp").split(separator: "\n").dropFirst() {
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                guard fields.count > 9 else {
+                    throw ValidationError("Malformed Linux UDP socket table")
+                }
+                if fields[1].hasSuffix(":0043") { sockets.insert("socket:[\(fields[9])]") }
+            }
+            return sockets
+        }
+
+        func addresses() async throws -> [String] {
+            let links = try await inventory()
+            let addrs = try await rows("camagent", ["addr", "show", "dev", "camera0"])
+            guard addrs.count == 1, let row = addrs.first, let link = links["camagent"]?["camera0"],
+                row["ifname"] as? String == "camera0",
+                row["ifindex"] as? Int == link["ifindex"] as? Int,
+                row["address"] as? String == link["address"] as? String,
+                let flags = row["flags"] as? [String],
+                Set(["UP", "LOWER_UP"]).isSubset(of: flags),
+                let entries = row["addr_info"] as? [Row]
+            else {
+                throw ValidationError("Address dump lost the owned camera interface")
+            }
+            return try entries.compactMap { entry in
+                if entry["family"] as? String == "inet6" { return nil }
+                guard entry["family"] as? String == "inet", let ip = entry["local"] as? String,
+                    let prefix = entry["prefixlen"] as? Int
+                else {
+                    throw ValidationError("Invalid camera interface address")
+                }
+                return "\(ip)/\(prefix)"
+            }
         }
 
         func bind(event: String) async throws {

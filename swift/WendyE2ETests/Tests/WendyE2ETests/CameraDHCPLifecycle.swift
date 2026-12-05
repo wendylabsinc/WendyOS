@@ -167,8 +167,13 @@ import WendyE2ETesting
             ).1
         }
 
+        @discardableResult
+        private func network(_ operation: String) async throws -> Data {
+            try await command(tool, ["camera-dhcp-fixture", operation], seconds: 110).1
+        }
+
         private func agent() async throws -> Agent {
-            try await JSONDecoder().decode(Agent.self, from: observe("agent"))
+            try await JSONDecoder().decode(Agent.self, from: network("agent"))
         }
 
         private func action(
@@ -206,7 +211,7 @@ import WendyE2ETesting
             if cleanup, try owner.permittedInterfaces() == ["camera0"] {
                 _ = try await action("disable", expecting: "disabled")
             }
-            try await observe("withdrawn")
+            try await network("withdrawn")
             guard try owner.permission().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else {
                 throw CameraDHCPExchange.Invalid("Unexpected camera interface permission")
@@ -242,7 +247,7 @@ import WendyE2ETesting
                     Binding.self,
                     from: observe("client", "foreign-offer")
                 )
-                try await observe("withdrawn")
+                try await network("withdrawn")
                 let (pid, blocked) = try await action("status", expecting: "blocked")
                 let granted = try owner.permittedInterfaces()
                 try await observe("fresh-client")
@@ -268,7 +273,7 @@ import WendyE2ETesting
         func recover() async throws {
             _ = try await agent()
             _ = try await action("disable", expecting: "disabled")
-            try await observe("withdrawn")
+            try await network("withdrawn")
         }
 
         func run(_ mode: CameraDHCPLease.Mode) async throws -> Data {
@@ -279,7 +284,7 @@ import WendyE2ETesting
             let owner = try await agent()
             let disabled = try await action("status", expecting: "disabled")
             let waiting = try await action("enable", expecting: "waiting")
-            let idle = try await JSONDecoder().decode([String].self, from: observe("addresses"))
+            let idle = try await JSONDecoder().decode([String].self, from: network("addresses"))
             guard try owner.permittedInterfaces() == ["camera0"], idle.isEmpty else {
                 throw CameraDHCPExchange.Invalid("Unexpected camera interface opt-in or address")
             }
@@ -289,7 +294,7 @@ import WendyE2ETesting
             )
             try first.requireCameraPool()
             let serving = try await action("status", expecting: "serving")
-            let addresses = try await JSONDecoder().decode([String].self, from: observe("serving"))
+            let addresses = try await JSONDecoder().decode([String].self, from: network("serving"))
             guard addresses == [first.server + "/24"], let cidr = addresses.first,
                 let reported = serving.1.ipv4_addresses
             else {
@@ -313,7 +318,7 @@ import WendyE2ETesting
                 observations["competingServer"] = other.lease.server
             }
             let stopped = try await action("disable", expecting: "disabled")
-            try await observe("withdrawn")
+            try await network("withdrawn")
             guard try owner.permission().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else {
                 throw CameraDHCPExchange.Invalid("Permission survived disable")

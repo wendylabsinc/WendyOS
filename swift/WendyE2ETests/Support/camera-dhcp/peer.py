@@ -78,11 +78,6 @@ def addresses(ns, dev):
     return [f"{a['local']}/{a['prefixlen']}" for a in entries if a['family'] == 'inet']
 
 
-def server_sockets():
-    return {f'socket:[{c[9]}]' for line in Path('/proc/net/udp').read_text().splitlines()[1:]
-            if (c:=line.split())[1].endswith(':0043')}
-
-
 def fds(proc):
     result = set()
     for fd in (proc/'fd').iterdir():
@@ -91,27 +86,6 @@ def fds(proc):
         except FileNotFoundError:
             continue
     return result
-
-
-def managed_agent():
-    env = os.environ
-    run = Path(env['WENDY_E2E_RUN_DIR'])
-    pid = int(native('agent-pid'))
-    proc = Path('/proc')/str(pid)
-    require(env['WENDY_E2E_DEVICE_ADDRESS'] == '127.0.0.1:50051' and not any(env.get(k) for k in
-            ('WENDY_E2E_AGENT_ADDRESS','WENDY_E2E_CLI_ADDRESS','WENDY_AGENT_SOCKET')), 'unexpected target')
-    listeners = set()
-    for table in ('tcp','tcp6'):
-        for line in Path('/proc/net',table).read_text().splitlines()[1:]:
-            c = line.split()
-            if c[3]=='0A' and int(c[1].split(':')[1],16)==50051:
-                listeners.add(f'socket:[{c[9]}]')
-    require(listeners and listeners <= fds(proc),'foreign target listener')
-    config = run/'managed-agent/config'
-    en = (proc/'environ').read_bytes().split(b'\0')
-    require(os.fsencode('WENDY_CONFIG_PATH='+str(config)) in en and config.resolve()==config
-            and config.stat().st_uid == 0, 'unexpected managed configuration')
-    return dict(pid=pid, config=str(config))
 
 
 def capture_client(label, *, no_lease=False):
@@ -153,11 +127,6 @@ def fresh_client(bound, mac):
     wait(lambda: not addresses('camclient','client0') and ip('camclient','link','show','client0')[0]['address']==mac)
 
 
-def verify_withdrawal():
-    wait(lambda: not addresses('camagent',PORT) and not server_sockets() and
-         not ip('camagent','-4','route','show','dev',PORT))
-
-
 @contextlib.contextmanager
 def competing_server(label):
     check()
@@ -178,18 +147,7 @@ def competing_server(label):
 def observe(args):
     check()
     action, *options = args
-    if action == 'agent' and not options:
-        return managed_agent()
-    if action == 'withdrawn' and not options:
-        verify_withdrawal()
-    elif action == 'addresses' and not options:
-        return addresses('camagent', PORT)
-    elif action == 'serving' and not options:
-        pid = managed_agent()['pid']
-        sockets = server_sockets()
-        require(sockets and sockets <= fds(Path('/proc')/str(pid)), 'wrong serving socket')
-        return addresses('camagent', PORT)
-    elif action == 'client' and options in (['initial'], ['foreign-offer'], ['foreign-only'], ['disabled']):
+    if action == 'client' and options in (['initial'], ['foreign-offer'], ['foreign-only'], ['disabled']):
         return capture_client(options[0], no_lease=options == ['disabled'])
     elif action == 'fresh-client' and not options:
         fresh_client(json.loads((ROOT/'bound.json').read_bytes()), NEXT_MAC)
