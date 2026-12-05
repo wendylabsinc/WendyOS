@@ -12,6 +12,7 @@ actor LegacyResourceFixture {
     private var remote: RemoteResourceFiles?
     private var selectedAddresses: String?
     private var incompleteRemoteAction: String?
+    private var attachedRecovery: (command: String, marker: String, nonce: String)?
     private let script: String
     private let app = "e2e-res-" + UUID().uuidString.lowercased()
 
@@ -136,7 +137,34 @@ actor LegacyResourceFixture {
     }
 
     func cleanUp(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
+        if Task.isCancelled && remote?.supportsAttached == true {
+            try await Task { try await finishCleanup(cli, agent: agent) }.value
+        } else {
+            try await finishCleanup(cli, agent: agent)
+        }
+    }
+
+    private func finishCleanup(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
         guard let initialInventory else { return }
+        if let recovery = attachedRecovery, let remote, incompleteRemoteAction == "run" {
+            // The test task or its original SSH transport may already be cancelled.
+            // A new connection can authorize cleanup, but can never turn that failure into a pass.
+            let proof = try await remote.invoke(
+                cli,
+                command: recovery.command,
+                marker: recovery.marker
+            )
+            guard RemoteResourceFiles.completed(proof, marker: recovery.marker),
+                proof.status.isSuccess,
+                proof.normalizedStderr.hasSuffix(
+                    "\nrun-\(recovery.nonce)=drained\n\n\(recovery.marker)=0\n"
+                )
+            else {
+                throw AppTerminalError("Cannot prove the original attached resource group drained")
+            }
+            incompleteRemoteAction = nil
+            attachedRecovery = nil
+        }
         if let action = incompleteRemoteAction {
             let error = AppTerminalError(
                 "Missing complete CLI-host reply for \(action); retaining owned resource project \(app)"
@@ -246,6 +274,70 @@ actor LegacyResourceFixture {
         }
     }
 
+    private func runRemoteAttached(
+        _ cli: WendyE2ESession,
+        remote: RemoteResourceFiles,
+        selector: String,
+        addresses: String
+    ) async throws -> WendyE2EShellResult {
+        let nonce = UUID().uuidString.lowercased()
+        let base = ["attached", name, app, selector, owner, root, addresses]
+        func command(_ step: String, _ binding: [String] = []) -> String {
+            remote.tool + " _resource-files "
+                + (base + [step, nonce] + binding)
+                .map(LocalCLIAssertions.quote).joined(separator: " ")
+        }
+        let marker = "attached-" + nonce
+        incompleteRemoteAction = "run"
+        let acquired = try await remote.invoke(cli, command: command("acquire"), marker: marker)
+        let identity = acquired.normalizedStdout.trimmingCharacters(in: .newlines)
+        let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+        guard RemoteResourceFiles.completed(acquired, marker: marker), acquired.status.isSuccess,
+            parts.count == 2, parts.allSatisfy({ UInt64($0) != nil }),
+            acquired.normalizedStdout == identity + "\n"
+        else { throw AppTerminalError("Incomplete attached resource acquisition") }
+
+        let dispatch = command("launch", [identity])
+        async let launched = remote.invoke(cli, command: dispatch, marker: marker)
+        let started = try await remote.invoke(
+            cli,
+            command: command("started", [identity]),
+            marker: marker
+        )
+        let fields = started.normalizedStdout.trimmingCharacters(in: .newlines).split(
+            separator: ":"
+        )
+        guard RemoteResourceFiles.completed(started, marker: marker), started.status.isSuccess,
+            fields.count == 2, ["live", "ended"].contains(String(fields[0])),
+            let pid = Int32(fields[1]), pid > 1, started.normalizedStdout == "\(fields[0]):\(pid)\n"
+        else { throw AppTerminalError("Incomplete attached resource start") }
+        let binding = [identity, String(pid)]
+        let recovery = (command("recover", binding), marker, nonce)
+        if fields[0] == "live" { attachedRecovery = recovery }
+        let launch = try await launched
+        try Task.checkCancellation()
+        guard RemoteResourceFiles.completed(launch, marker: marker), launch.status.isSuccess else {
+            throw AppTerminalError(
+                "Lost attached resource transport or supervisor failure: \(launch.readableStderr)"
+            )
+        }
+        attachedRecovery = recovery
+        let result = try await remote.invoke(
+            cli,
+            command: command("collect", binding),
+            marker: marker
+        )
+        guard RemoteResourceFiles.completed(result, marker: marker),
+            result.normalizedStderr.hasSuffix(
+                "\nrun-\(nonce)=drained\n\n\(marker)=\(result.status.exitCode ?? -1)\n"
+            )
+        else { throw AppTerminalError("Missing authenticated attached workload completion") }
+        incompleteRemoteAction = nil
+        attachedRecovery = nil
+        try result.requireSuccess()
+        return result
+    }
+
     private func helper(
         _ cli: WendyE2ESession,
         agent: WendyE2ESession,
@@ -259,6 +351,17 @@ actor LegacyResourceFixture {
             guard incompleteRemoteAction == nil else {
                 throw AppTerminalError(
                     "Earlier CLI-host resource operation has an incomplete reply"
+                )
+            }
+            if action == "run", remote.supportsAttached {
+                guard let selectedAddresses else {
+                    throw AppTerminalError("Missing selected resource addresses")
+                }
+                return try await runRemoteAttached(
+                    cli,
+                    remote: remote,
+                    selector: agent.machine.address,
+                    addresses: selectedAddresses
                 )
             }
             let nonce = UUID().uuidString.lowercased()

@@ -213,6 +213,33 @@
             }
         }
 
+        @Test func remoteManifestModeCommandFollowsTheReferent() async throws {
+            try await isolated { home, cli in
+                try await cli.sh(":")
+                let work = try #require(cli.workingDirectory)
+                let target = URL(fileURLWithPath: work).appendingPathComponent("actual-manifest")
+                let link = URL(fileURLWithPath: work).appendingPathComponent("wendy.json")
+                try Data("{}".utf8).write(to: target)
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: 0o640],
+                    ofItemAtPath: target.path
+                )
+                try FileManager.default.createSymbolicLink(
+                    atPath: link.path,
+                    withDestinationPath: "actual-manifest"
+                )
+
+                let command = try #require(FirstAppFixture.manifestModeCommand(for: cli.machine.os))
+                let observed = try await cli.sh(command) { $0 }
+                try observed.requireSuccess()
+                #expect(observed.normalizedStdout == "640\n")
+
+                try FileManager.default.removeItem(at: target)
+                let missing = try await cli.sh(command) { $0 }
+                #expect(missing.status.isFailure)
+            }
+        }
+
         @Test func snapshotRecordsModesLinksAndHashes() async throws {
             try await isolated { home, cli in
                 try await FirstAppWorkspace.change(
