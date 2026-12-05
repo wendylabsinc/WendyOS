@@ -2,6 +2,7 @@ import Foundation
 import WendyE2ETesting
 
 #if os(Linux)
+    import CoreFoundation
     import Glibc
 #endif
 
@@ -72,7 +73,7 @@ import WendyE2ETesting
             }
         }
 
-        private struct Status: Decodable {
+        struct Status: Decodable {
             let interfaces: [Interface]
             let configuration_error: String?
             let interface_error: String?
@@ -80,9 +81,33 @@ import WendyE2ETesting
             struct Interface: Decodable {
                 let interface_name: String
                 let present, carrier, up: Bool?
-                let enabled, serving: Bool?
+                let enabled, serving: Bool
                 let state, detail: String
                 let ipv4_addresses: [String]?
+
+                private enum CodingKeys: String, CodingKey {
+                    case interface_name, present, carrier, up, enabled, serving, state, detail,
+                        ipv4_addresses
+                }
+
+                init(from decoder: any Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    interface_name = try fields.decode(String.self, forKey: .interface_name)
+                    present = try fields.decodeIfPresent(Bool.self, forKey: .present)
+                    carrier = try fields.decodeIfPresent(Bool.self, forKey: .carrier)
+                    up = try fields.decodeIfPresent(Bool.self, forKey: .up)
+                    // The CLI omits false fields. An explicitly present value must be boolean.
+                    enabled =
+                        try fields.contains(.enabled) && fields.decode(Bool.self, forKey: .enabled)
+                    serving =
+                        try fields.contains(.serving) && fields.decode(Bool.self, forKey: .serving)
+                    state = try fields.decode(String.self, forKey: .state)
+                    detail = try fields.decode(String.self, forKey: .detail)
+                    ipv4_addresses = try fields.decodeIfPresent(
+                        [String].self,
+                        forKey: .ipv4_addresses
+                    )
+                }
             }
         }
 
@@ -147,6 +172,10 @@ import WendyE2ETesting
             ]
             if action != "status" { args.append("camera0") }
             let (pid, data) = try await command(wendy, args, seconds: 10)
+            return (pid, try Self.interface(from: data, expecting: state))
+        }
+
+        static func interface(from data: Data, expecting state: String) throws -> Status.Interface {
             let status = try JSONDecoder().decode(Status.self, from: data)
             guard status.configuration_error?.isEmpty != false,
                 status.interface_error?.isEmpty != false,
@@ -154,14 +183,14 @@ import WendyE2ETesting
                 row.interface_name == "camera0",
                 row.up == true, row.present == true, row.carrier == true, row.state == state,
                 !row.detail.isEmpty,
-                (row.enabled ?? false) == (state != "disabled"),
-                (row.serving ?? false) == (state == "serving")
+                row.enabled == (state != "disabled"),
+                row.serving == (state == "serving")
             else {
                 throw CameraDHCPExchange.Invalid(
-                    "Unexpected \(action) result: " + String(decoding: data, as: UTF8.self)
+                    "Unexpected \(state) status: " + String(decoding: data, as: UTF8.self)
                 )
             }
-            return (pid, row)
+            return row
         }
 
         func boundary(cleanup: Bool) async throws {
