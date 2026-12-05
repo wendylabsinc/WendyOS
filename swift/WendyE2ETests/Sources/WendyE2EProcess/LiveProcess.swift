@@ -74,7 +74,6 @@
         )
         let cancelURL = directory.appendingPathComponent("cancel")
         let terminatePath = directory.appendingPathComponent("terminate").path
-        let signalURL = directory.appendingPathComponent("signal")
         var lastSequence: UInt64 = 0
         var terminationDeadline: ContinuousClock.Instant?
         var timedOut = false
@@ -118,7 +117,9 @@
                 if let terminationDeadline, tickNow >= terminationDeadline {
                     do { try Data().write(to: cancelURL) } catch { controlFailed = true }
                 }
-                if access(signalURL.path, F_OK) == 0 {
+                for (file, group) in [("signal", false), ("group-interrupt", true)] {
+                    let signalURL = directory.appendingPathComponent(file)
+                    guard access(signalURL.path, F_OK) == 0 else { continue }
                     do {
                         let signal = try JSONDecoder().decode(
                             WendyLiveSignal.self,
@@ -127,12 +128,14 @@
                         if signal.sequence > lastSequence {
                             lastSequence = signal.sequence
                             let error: Int32
-                            if signal.number <= 0 || signal.number >= NSIG {
+                            if signal.number <= 0 || signal.number >= NSIG
+                                || (group && signal.number != SIGINT)
+                            {
                                 error = EINVAL
                             } else {
                                 intervenedBeforeExit = true
-                                error = kill(pid, signal.number) == 0 ? 0 : errno
-                                if signal.number == SIGINT && error == 0 {
+                                error = kill(group ? -pid : pid, signal.number) == 0 ? 0 : errno
+                                if !group && signal.number == SIGINT && error == 0 {
                                     leaderInterruptDelivered = true
                                 } else {
                                     otherIntervention = true

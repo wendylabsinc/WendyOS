@@ -77,6 +77,23 @@ enum LocalCLIAssertions {
         monitorSavedDefault: Bool = false,
         brokerOnly: Bool = false
     ) async throws -> WendyE2EShellResult {
+        #if os(macOS) || os(Linux)
+            if monitorNetwork && cli.supportsConnectionObservation {
+                try #require(!monitorSavedDefault || monitorNetwork)
+                let result = try await cli.runObservingConnections(
+                    executable: "wendy",
+                    arguments: args,
+                    savedDefault: monitorSavedDefault
+                )
+                return try await checked(
+                    cli,
+                    result,
+                    exit: exit,
+                    monitorNetwork: monitorNetwork,
+                    monitorSavedDefault: monitorSavedDefault
+                )
+            }
+        #endif
         let posixArgs = args.map(quote).joined(separator: " ")
         let powerArgs = args.map(powerQuote).joined(separator: ", ")
         try #require(!monitorSavedDefault || monitorNetwork)
@@ -109,6 +126,23 @@ enum LocalCLIAssertions {
                 $code = $LASTEXITCODE; [IO.File]::WriteAllText((Join-Path $pwd 'cli-exit'), [string]$code); exit $code
                 """
         ) { $0 }
+        return try await checked(
+            cli,
+            result,
+            exit: exit,
+            monitorNetwork: monitorNetwork,
+            monitorSavedDefault: monitorSavedDefault
+        )
+    }
+
+    private static func checked(
+        _ cli: WendyE2ESession,
+        _ result: WendyE2EShellResult,
+        exit: Int,
+        monitorNetwork: Bool,
+        monitorSavedDefault: Bool
+    ) async throws -> WendyE2EShellResult {
+        try #require(!result.timedOut, "CLI validation exceeded its child deadline")
         #expect(result.status.isSuccess == (exit == 0))
         try await cli.sh(
             posix: "test \"$(cat cli-exit)\" = \(exit)",
@@ -133,7 +167,8 @@ enum LocalCLIAssertions {
     // Each listener gets a real handshake positive control. The optional LAN
     // default is bound in both config and its preservation snapshot BEFORE the
     // command starts, so fallback is observed rather than sent to a dead port.
-    // Requires Python 3 on the CLI machine; saved-default mode is unauthed only.
+    // Retained for unqualified remote/Windows sessions. Native local POSIX
+    // observation uses the same unauthenticated saved-default requirement.
     private static let networkCounter = """
         import contextlib, json, os, pathlib, shutil, socket, subprocess, sys
         def listen(stack):

@@ -205,42 +205,14 @@ import Subprocess
         /// The supervisor signals the actual child while its PID remains unreaped.
         /// Cleanup signals the whole owned group; this method targets only the child.
         public func signal(_ number: Int32, deadline: ContinuousClock.Instant) async throws {
-            try await checkCancellation()
-            try pump()
-            try checkFailure()
-            guard exitReceipt == nil else { throw WendyE2ELiveProcessError.alreadyExited }
-            guard .now < deadline else {
-                throw WendyE2ELiveProcessError.deadlineExceeded(operation: "signal")
-            }
-            guard number > 0 && number < NSIG else {
-                throw WendyE2ELiveProcessError.invalidConfiguration
-            }
-            guard !signalPending else { throw WendyE2ELiveProcessError.invalidConfiguration }
-            signalPending = true
-            defer { signalPending = false }
-            sequence += 1
-            let requestedSequence = sequence
-            try JSONEncoder().encode(WendyLiveSignal(sequence: requestedSequence, number: number))
-                .write(to: directory.appendingPathComponent("signal"), options: .atomic)
-            while true {
-                try await checkCancellation()
-                try pump()
-                try checkFailure()
-                if let receipt = signalReceipt, receipt.sequence == requestedSequence {
-                    guard receipt.error == 0 else {
-                        throw WendyE2ELiveProcessError.systemCall(
-                            operation: "signal",
-                            code: receipt.error
-                        )
-                    }
-                    return
-                }
-                guard exitReceipt == nil else { throw WendyE2ELiveProcessError.alreadyExited }
-                guard .now < deadline else {
-                    throw WendyE2ELiveProcessError.deadlineExceeded(operation: "signal")
-                }
-                try await pause()
-            }
+            try await requestSignal(number, group: false, deadline: deadline)
+        }
+
+        /// Sends SIGINT to the original owned group while the supervisor pins
+        /// its unreaped leader. This is separate from leader-only signal(_:).
+        /// An ended process or expired deadline fails before writing a request.
+        public func interruptGroup(deadline: ContinuousClock.Instant) async throws {
+            try await requestSignal(SIGINT, group: true, deadline: deadline)
         }
 
         /// Changes this PTY's actual geometry. The kernel delivers SIGWINCH to
@@ -713,6 +685,52 @@ import Subprocess
             finalization = task
             await task.value
             finalized = true
+        }
+
+        private func requestSignal(
+            _ number: Int32,
+            group: Bool,
+            deadline: ContinuousClock.Instant
+        ) async throws {
+            try await checkCancellation()
+            try pump()
+            try checkFailure()
+            guard exitReceipt == nil else { throw WendyE2ELiveProcessError.alreadyExited }
+            guard .now < deadline else {
+                throw WendyE2ELiveProcessError.deadlineExceeded(operation: "signal")
+            }
+            guard number > 0 && number < NSIG else {
+                throw WendyE2ELiveProcessError.invalidConfiguration
+            }
+            guard !signalPending else { throw WendyE2ELiveProcessError.invalidConfiguration }
+            signalPending = true
+            defer { signalPending = false }
+            sequence += 1
+            let requestedSequence = sequence
+            try JSONEncoder().encode(WendyLiveSignal(sequence: requestedSequence, number: number))
+                .write(
+                    to: directory.appendingPathComponent(group ? "group-interrupt" : "signal"),
+                    options: .atomic
+                )
+            while true {
+                try await checkCancellation()
+                try pump()
+                try checkFailure()
+                if let receipt = signalReceipt, receipt.sequence == requestedSequence {
+                    guard receipt.error == 0 else {
+                        throw WendyE2ELiveProcessError.systemCall(
+                            operation: "signal",
+                            code: receipt.error
+                        )
+                    }
+                    return
+                }
+                guard exitReceipt == nil else { throw WendyE2ELiveProcessError.alreadyExited }
+                guard .now < deadline else {
+                    throw WendyE2ELiveProcessError.deadlineExceeded(operation: "signal")
+                }
+                try await pause()
+            }
         }
 
         private func checkFailure() throws {
