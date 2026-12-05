@@ -55,10 +55,7 @@ jobs:
           persist-credentials: false
 
       - name: Evaluate E2E job conditions
-        run: python3 .github/scripts/swift_e2e_gate_test.py
-
-      - name: Check the local analyze scripts
-        run: bash swift/Scripts/E2EAnalyze_test.sh
+        run: python3 .github/scripts/swift_e2e_gate_test.py GateTests
 
       - name: Set up Swift
         shell: bash

@@ -5,7 +5,6 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,8 +38,8 @@ def target_cache(document, target):
     return {"version": 1, "devices": entries}
 
 
-def require_target_binding(auth_config, target):
-    config = json.loads(Path(auth_config).read_text())
+def require_target_binding(data, target):
+    config = json.loads(data.decode("utf-8"))
     host = urlsplit("//" + target).hostname
     pin = config.get("devicePins", {}).get(normalized_host(host), {})
     if not isinstance(pin.get("principal"), str) or not pin["principal"]:
@@ -49,11 +48,16 @@ def require_target_binding(auth_config, target):
     # cannot supply or replace this selected-name binding (dial_target.go).
 
 
-def prepare(cli, auth_config, target, fixture, output):
+def prepare(cli, auth_config, target, fixture, output, limited=False):
     started = time.monotonic()
     if os.environ.get("WENDY_AGENT_SOCKET"):
         raise ValueError("unset WENDY_AGENT_SOCKET when using an explicit device cache fixture")
-    require_target_binding(auth_config, target)
+    if limited:
+        from E2EReadOnlyAuth import limited_auth
+        data = limited_auth(auth_config)
+    else:
+        data = Path(auth_config).read_bytes()
+    require_target_binding(data, target)
     fixture = Path(fixture)
     if fixture.resolve() in {
         (Path.home() / ".wendy/devices.json").resolve(),
@@ -72,7 +76,7 @@ def prepare(cli, auth_config, target, fixture, output):
     with tempfile.TemporaryDirectory(prefix="wendy-e2e-cache-preflight-") as home:
         config_dir = Path(home) / ".wendy"
         config_dir.mkdir(mode=0o700)
-        shutil.copyfile(auth_config, config_dir / "config.json")
+        (config_dir / "config.json").write_bytes(data)
         (config_dir / "config.json").chmod(0o600)
         if seed is not None:
             (config_dir / "devices.json").write_text(json.dumps(seed))
@@ -80,7 +84,7 @@ def prepare(cli, auth_config, target, fixture, output):
         result = subprocess.run(
             [cli, "--json", "--device", target, "device", "info", "--read-only"],
             env={**os.environ, "HOME": home, "WENDY_CONFIG_DIR": str(config_dir), "WENDY_ANALYTICS": "false"},
-            check=True, stdout=subprocess.PIPE, text=True, timeout=PREFLIGHT_TIMEOUT_SECONDS,
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=PREFLIGHT_TIMEOUT_SECONDS,
         )
         json.loads(result.stdout)  # A successful preflight must return JSON.
         cache = target_cache(json.loads((config_dir / "devices.json").read_text()), target)
@@ -111,9 +115,10 @@ def main():
     parser.add_argument("--target", required=True)
     parser.add_argument("--fixture", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--limited-auth", action="store_true")
     args = parser.parse_args()
     try:
-        prepare(args.cli, args.auth_config, args.target, args.fixture, args.output)
+        prepare(args.cli, args.auth_config, args.target, args.fixture, args.output, args.limited_auth)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"ERROR: device cache fixture preflight failed: {error}", file=sys.stderr)
         return 1

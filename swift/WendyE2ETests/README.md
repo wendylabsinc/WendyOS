@@ -120,6 +120,43 @@ but interrupted/unexecuted work is explicitly incomplete, never inferred passed.
 Suite capture completeness is retained in the existing `coverage/source.json`;
 no separate runner or test-list/XML assembly is used.
 
+The issued-mesh fixture can supply exactly two measured guest Agents to the
+same scenario boundary. For its single publisher/withdrawal case on Linux,
+`WENDY_E2E_ISSUED_MESH=true WENDY_E2E_MESH_AGENT_COVERAGE=true` with
+`--coverage --no-managed-agent` builds the normal covered Agent beside the CLI.
+The fixture consumes that binary for both measured boots. Pass its owned
+`MeshAgentCoverageAdapter` to `run(mesh:)` only in this mode. Roles A and B
+reset before setup and export after teardown while both Agents are alive. Each
+acknowledgement binds the owned channel, generation, measured boot, PID, birth
+ticks, executable and source. Both exports and every CLI invocation must match
+the flat native directory. Equal guest PIDs are valid across boots. Counter
+basenames must be unique. Imports take only explicit socket exports; guest
+bootstrap, retirement and exit directories remain outside the interval.
+An incomplete pair contributes no profile. The ordinary CLI-only mesh uses its
+existing binaries and supplies no adapter.
+
+The focused Ubuntu Agent restart spec sets `WENDY_E2E_AGENT_LIFECYCLE=true`.
+With its exact filter and the normal sequential covered managed build, the test
+starts two Agents in succession against its private store and loopback endpoint.
+The scenario registers each child before exec and keeps its normal-exit counters
+in the test directory. Both process receipts include the observed executable hash,
+PID, start ticks and reaped exit. Collection and aggregation require the passing
+case and reconcile both lifetimes with all CLI starts and native counters. A
+failed or interrupted restart contributes no lifecycle profile.
+
+The local binary upload case uses the same lifetime receipts. In the private
+Linux container runtime, set `WENDY_E2E_AGENT_BINARY_UPDATE=true` and
+`WENDY_E2E_MANAGED_HTTP_APP=true`, and pass the filter
+`wendy device update../.uploads a local binary when requested`
+with sequential per-test isolation, coverage, a managed build and device
+`127.0.0.1:50051`. Build both Agents from the checkout with the same coverage
+flags. The replacement carries a distinct Go linker build ID. The scenario runs
+a private installed copy, reaps its update-triggered exit, and starts the installed
+path once while the CLI reconnects. It checks both the running executable and
+the serving Agent's digest, the two still-running app tasks, and persisted bytes
+after an ordinary app stop/start. The disposable namespace needs the lifecycle
+identity probe and the managed HTTP fixture's containerd socket and cached image.
+
 Native files use `observations/<suite>/<test>/coverage/go/`. CI packages these
 paths, plus startup native evidence, losslessly in `coverage/go-native.tar.gz`.
 Ordinary tar hard links store byte-identical metadata once while restoring every
@@ -174,6 +211,16 @@ denominator. The run's `coverage/summary.json` saves totals and scope;
 `coverage/coverage.out` is its one overall profile. Generated Go files and test-only
 hooks are excluded by file from derived handwritten-source totals. Native data
 remains lossless. Non-Go and unlinked source are outside the overall build scope.
+
+A CLI-only attempt can contribute to the run-level CLI+Agent total when both
+use the same revision, source identity, atomic counter mode and Go build information
+for the covered CLI. Each attempt records the SHA-256 of its own executable.
+Separate checkout paths can change those bytes in an untrimmed build. The build
+comparison ignores only the local executable path printed by `go version -m`.
+The reference is an actual passing CLI+Agent profile. Its CLI package, file and
+weighted block subset must match the CLI-only build. Each attempt supplies its
+own validated passing intervals. A failed interval contributes zero to this
+union and its recorded error remains in the report.
 
 Aggregation compacts each input attempt in place: binaries (after recording
 hashes/settings) and reproducible per-test profiles are omitted, while native
@@ -435,6 +482,13 @@ sandbox. Prefer a dedicated E2E fixture config instead of your live
 credential-related values directly in shell history. If the variable is not set,
 the runner uses the current CLI user's `~/.wendy/config.json` where possible.
 
+On a POSIX CLI host, the harness tool accepts `_limited-auth SOURCE` for
+validation alone and `_limited-auth SOURCE DESTINATION` for a private copy.
+Run it as the original CLI user before changing `HOME`. Both paths belong to
+that machine. Validation is silent on success, and the copy contains exactly
+the bytes checked. The limited-mode cache preflight uses the same validation and
+also requires the Wendy CLI's UTF-8 config and saved target principal.
+
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or
 `WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE`) alongside `--device-address`. The first
@@ -466,6 +520,46 @@ fallback. Remove a stale fixture to prepare a fresh one rather than repeatedly
 paying for fallback. Use a dedicated path, never your personal
 `~/.wendy/devices.json`. Do not commit fixture files. The PowerShell runner does
 not prepare these fixtures.
+
+Run `swift test --filter DeviceCachePreflightTests` to exercise the stock
+preflight and its native Swift replacement against disposable CLI homes.
+To run the loopback trust regression, set `WENDY_E2E_CACHE_TEST_CLI` to an
+ordinary Wendy CLI. From the repository root, build and select the optional
+Swift gRPC fixture:
+
+```sh
+swift build --package-path swift/Scripts/Fixtures/PlaintextAgent --product E2EPlaintextAgent
+export WENDY_E2E_CACHE_TEST_SERVER="$(swift build --package-path swift/Scripts/Fixtures/PlaintextAgent --show-bin-path)/E2EPlaintextAgent"
+swift test --package-path swift/WendyE2ETests --filter 'real CLI retains authority'
+```
+
+An existing compatible server executable can also be supplied. With no
+argument it binds a loopback TCP port; with one argument it binds the given
+unused Unix socket path in a private directory. It prints the bound address on one line and answers the v1
+`GetAgentVersion` RPC with `test-plaintext`. The control checks that a successful
+plaintext response cannot authenticate a saved target binding, including with
+two accounts. All profiles are synthetic.
+
+On macOS and Linux, the Bash runner uses the native cache helper. Ordinary
+preflight stages the CLI-side profile byte-for-byte, including multiple
+accounts. Wendy selects the account. The Cloud read-only, LAN read-only, HTTP
+app and Dev enrollment fixtures require a dedicated limited profile instead.
+Both modes require the selected target's saved principal.
+
+For SSH, the runner first looks for `swift-e2e-testing` and
+`wendy-e2e-process` beside `wendy` in the CLI machine's `--cli-bin-dir`.
+For a macOS coordinator and Linux CLI, install the matching Linux builds in a
+private, writable CLI-side bin directory, or link both from the saved-context
+fixture's `WENDY_E2E_CONTEXT_TOOLS_DIR`. Pass the writable directory to
+`--cli-bin-dir`. The runner builds `wendy` alongside them.
+If the pair is absent and the machines have the same OS and architecture,
+it sends the two executables to a private temporary directory and checks
+that both start. A Linux coordinator first tries a build with the Swift runtime
+linked into both executables. The target needs compatible system libraries.
+The CLI host still builds Wendy with Go and keeps the profile
+locally. It needs no Swift compiler. Hosts without a compatible pair use
+Python with the same profile mode.
+A selected backend's failure ends the preflight.
 
 ## Artifacts
 
@@ -771,6 +865,12 @@ Prefer direct, useful assertions while a pattern is new:
 #expect(result.stderr.isEmpty)
 #expect(result.stdout.contains("Project Commands:"))
 ```
+
+Check which resource produced the observation, for example by reading the app ID
+inside the running app. For a filtered result, require every expected row and
+reject any row outside the filter. When a command should fail, verify that the
+child exited normally before checking its error. A timeout, signal, or test
+harness error must fail the test.
 
 When a pattern repeats, move it into a named helper so test bodies read like
 executable requirements.

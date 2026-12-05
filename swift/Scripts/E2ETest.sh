@@ -52,6 +52,10 @@ CLI_AUTH_CONFIG_EXPLICIT="${WENDY_E2E_CLI_AUTH_CONFIG_PATH:-}"
 CLI_AUTH_CONFIG_PATH="$CLI_AUTH_CONFIG_EXPLICIT"
 CLI_DEVICE_CACHE_FIXTURE="${WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE:-}"
 CLI_DEVICE_CACHE_PATH=""
+LIMITED_AUTH=false
+if [[ "${WENDY_E2E_CLOUD_READ_ONLY:-}" == true || "${WENDY_E2E_LAN_READ_ONLY:-}" == true || "${WENDY_E2E_HTTP_APP:-}" == true || "${WENDY_E2E_DEV_ENROLLMENT:-}" == true ]]; then
+  LIMITED_AUTH=true
+fi
 CLI_USER="${WENDY_E2E_CLI_USER:-}"
 CLI_ADDRESS="${WENDY_E2E_CLI_ADDRESS:-}"
 CLI_OS="${WENDY_E2E_CLI_OS:-}"
@@ -411,6 +415,41 @@ TEST_TIMEOUT_SECONDS="$(normalize_timeout_seconds "WENDY_E2E_TEST_TIMEOUT_SECOND
 VERBOSE="$(normalize_bool "WENDY_E2E_VERBOSE" "$VERBOSE")"
 MANAGED_AGENT="$(normalize_bool "WENDY_E2E_MANAGED_AGENT" "$MANAGED_AGENT")"
 
+SCENARIO_AGENT="${WENDY_E2E_AGENT_LIFECYCLE:-false}"
+BINARY_UPDATE="${WENDY_E2E_AGENT_BINARY_UPDATE:-false}"
+GUEST_AGENTS="$(normalize_bool WENDY_E2E_MESH_AGENT_COVERAGE "${WENDY_E2E_MESH_AGENT_COVERAGE:-false}")"
+if [[ "$GUEST_AGENTS" == true ]]; then
+  mesh_filter="forwards to a discovered Wendy Net publisher and withdraws it while the peer survives"
+  if [[ "${WENDY_E2E_ISSUED_MESH:-}" != true || "$TRANSPORT" != local || "$COVERAGE" != true || "$MANAGED_AGENT" == true ||
+        "$SCENARIO_AGENT" == true || "$BINARY_UPDATE" == true || "$LIMITED_AUTH" == true ||
+        "$(uname -s)" != Linux || "$(normalized_agent_os)" != linux || "$ISOLATION" != per-test ||
+        "$PARALLEL" == true || -n "$CLI_ADDRESS$AGENT_ADDRESS$DEVICE_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
+        -n "${WENDY_DEVICE:-}${WENDY_E2E_COVERAGE_SOCKET:-}${WENDY_E2E_COVERAGE_CONTROL:-}" ||
+        "${#TEST_FILTERS[@]}" != 1 || "${TEST_FILTERS[0]}" != "$mesh_filter" ]]; then
+    echo "ERROR: guest coverage requires the single issued-mesh case with its two fixture-owned Agents." >&2
+    exit 64
+  fi
+fi
+lifecycle_filter="preserves a disarmed campaign across a graceful restart"
+if [[ "$BINARY_UPDATE" == true ]]; then
+  if [[ "$SCENARIO_AGENT" == true || "${WENDY_E2E_MANAGED_HTTP_APP:-}" != true ]]; then
+    echo "ERROR: the Agent binary update requires its own lifecycle and the private HTTP app runtime." >&2
+    exit 64
+  fi
+  SCENARIO_AGENT=true
+  # The Cloud update suite has the same leaf name. Match the local suite and its SwiftPM separator.
+  lifecycle_filter="wendy device update../.uploads a local binary when requested"
+fi
+if [[ "$SCENARIO_AGENT" == true ]]; then
+  if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$COVERAGE" != true ||
+        "$ISOLATION" != per-test || "$PARALLEL" == true || "$LIMITED_AUTH" == true ||
+        "$DEVICE_ADDRESS" != 127.0.0.1:50051 || -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
+        "${#TEST_FILTERS[@]}" != 1 || "${TEST_FILTERS[0]}" != "$lifecycle_filter" ]]; then
+    echo "ERROR: scenario-owned Agent requires the isolated, covered Linux restart case on explicit loopback." >&2
+    exit 64
+  fi
+fi
+
 if [[ "$COVERAGE" == "true" ]]; then
   if [[ "$PARALLEL" == "true" ]]; then
     echo "ERROR: --coverage requires sequential execution without --parallel." >&2
@@ -478,7 +517,9 @@ if [[ -n "$TRANSPORT" && ! "$TRANSPORT" =~ ^[A-Za-z0-9._-]{1,40}$ ]]; then
 fi
 
 shell_quote() {
-  printf "'%s'" "${1//\'/\'\\\'\'}"
+  # Bash 3.2 and newer parse literal quotes in a replacement differently.
+  local quote="'" escaped="'\\''"
+  printf "'%s'" "${1//$quote/$escaped}"
 }
 
 expand_local_path() {
@@ -553,7 +594,7 @@ if [[ "$COVERAGE" == "true" ]]; then
     echo "ERROR: coverage attempt already exists; choose a new --run-id to preserve native evidence." >&2
     exit 64
   fi
-  if [[ "$CLI_REPO_DIR" != "$REPO_DIR" || "$MANAGED_AGENT" == "true" && "$AGENT_REPO_DIR" != "$REPO_DIR" ]]; then
+  if [[ "$CLI_REPO_DIR" != "$REPO_DIR" || ( "$MANAGED_AGENT" == true || "$GUEST_AGENTS" == true ) && "$AGENT_REPO_DIR" != "$REPO_DIR" ]]; then
     echo "ERROR: --coverage requires binaries built from this harness checkout." >&2
     exit 64
   fi
@@ -565,7 +606,7 @@ if [[ "$COVERAGE" == "true" ]]; then
   # caller supplies --cli-bin-dir or --agent-bin-dir.
   CLI_BIN_DIR="$RUN_DIR/coverage/bin"
   AGENT_BIN_DIR="$RUN_DIR/coverage/bin"
-  if [[ "$MANAGED_AGENT" == "true" ]]; then
+  if [[ "$MANAGED_AGENT" == "true" && "$SCENARIO_AGENT" != true ]]; then
     # AF_UNIX paths are short even when the attempt directory is deeply nested.
     COVERAGE_CONTROL="$(mktemp -d /tmp/wendy-cover.XXXXXXXX)/agent.sock"
   fi
@@ -608,9 +649,10 @@ ssh_target() {
 
 run_cli_command() {
   local command="$1"
+  shift
 
   if [[ -n "$CLI_ADDRESS" ]]; then
-    ssh \
+    ssh "$@" \
       -o BatchMode=yes \
       -o StrictHostKeyChecking=no \
       -o UserKnownHostsFile=/dev/null \
@@ -630,6 +672,10 @@ resolve_cli_auth_config_path() {
     return
   fi
 
+  if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" && "$LIMITED_AUTH" == true ]]; then
+    echo "ERROR: hardware specs require an explicit limited --cli-auth-config fixture." >&2
+    return 1
+  fi
   if [[ -n "$CLI_ADDRESS" ]]; then
     run_cli_command 'printf "%s/.wendy/config.json" "$HOME"'
   else
@@ -637,13 +683,89 @@ resolve_cli_auth_config_path() {
   fi
 }
 
+linux_cache_tool_directory() {
+  # The shipping Linux toolchain has static Foundation archives. SwiftPM's
+  # static stdlib flag alone omits these Foundation and XML link dependencies.
+  local build=(--package-path "$PACKAGE_DIR" --disable-automatic-resolution -c release)
+  swift build "${build[@]}" --static-swift-stdlib -Xlinker -s -Xlinker --gc-sections \
+    -Xlinker -lCoreFoundation -Xlinker -l_CFXMLInterface -Xlinker -l_FoundationICU \
+    -Xlinker -l_FoundationCShims -Xlinker -l_FoundationCollections -Xlinker -lxml2 >&2 || return 1
+  swift build "${build[@]}" --show-bin-path
+}
+
+# Only the two runner executables travel to the CLI machine. Their startup
+# probes take no fixture arguments and run before choosing a cache backend.
+run_cache_command() {
+  local tool="$1" command="$2" platform
+  local default_command="tool=$(shell_quote "$tool")"$'\n'"$command"
+  if [[ -n "$CLI_ADDRESS" && -x "$SUITE_TOOL" && -x "${SUITE_TOOL%/*}/wendy-e2e-process" ]] && command -v tar >/dev/null; then
+    local installed="[[ -x $(shell_quote "$tool") && -x $(shell_quote "${tool%/*}/wendy-e2e-process") ]]"
+    platform="$(run_cli_command "if ! $installed && command -v tar >/dev/null && command -v mktemp >/dev/null; then uname -sm; fi")" || return 1
+    case "$platform" in
+      Darwin\ *|Linux\ *)
+        if [[ "$platform" == "$(uname -sm)" ]]; then
+          local staging directory="${SUITE_TOOL%/*}" static_dir
+          if [[ "$platform" == Linux\ * ]] && static_dir="$(linux_cache_tool_directory)"; then
+            directory="$static_dir"
+          fi
+          IFS= read -r -d '' staging <<'EOF' || true
+set -eu
+if stage=$(mktemp -d "${TMPDIR:-/tmp}/wendy-cache-tools.XXXXXXXX"); then
+  trap 'rm -rf -- "$stage"' EXIT
+  trap 'exit 1' HUP INT TERM
+  (umask 077; tar -xof - -C "$stage" swift-e2e-testing wendy-e2e-process)
+  tool="$stage/swift-e2e-testing"
+else
+  cat >/dev/null
+fi
+EOF
+          # The subshell lets the regular command exec its backend while the
+          # outer shell still retires the stage on success or refusal.
+          COPYFILE_DISABLE=1 tar -chf - -C "$directory" swift-e2e-testing wendy-e2e-process |
+            run_cli_command "tool=$(shell_quote "$tool")"$'\n'"$staging"$'\n('"$command"$'\n)' -C
+          return
+        fi ;;
+    esac
+  fi
+  run_cli_command "$default_command"
+}
+
 preflight_cli_auth_fixture() {
   if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" ]]; then
     echo "==> Checking device address hints against the saved target binding"
+    # The scenario copies this path after switching cwd and HOME on the CLI machine.
+    if [[ -n "$CLI_ADDRESS" && "$CLI_RUN_DIR" != /* ]]; then
+      local cli_base
+      case "$CLI_RUN_DIR" in
+        '$HOME/'*|'~/'*) cli_base="$(run_cli_command 'printf %s "$HOME"')"; CLI_RUN_DIR="${CLI_RUN_DIR#*/}" ;;
+        *) cli_base="$(run_cli_command 'pwd -P')" ;;
+      esac
+      [[ "$cli_base" == /* ]] || { echo "ERROR: could not resolve the CLI run directory." >&2; return 1; }
+      CLI_RUN_DIR="$cli_base/$CLI_RUN_DIR"
+    fi
     CLI_DEVICE_CACHE_PATH="$CLI_RUN_DIR/device-cache.json"
-    local cache_command
-    cache_command="python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")"
-    if ! AGENT_INFO_JSON="$(run_cli_command "$cache_command")"; then
+    local cache_command cache_tool="$SUITE_TOOL"
+    if [[ -n "$CLI_ADDRESS" ]]; then cache_tool="$CLI_BIN_DIR/swift-e2e-testing"; fi
+    IFS= read -r -d '' cache_command <<EOF || true
+set -eu
+set -- --cli $(shell_quote "$CLI_BIN_DIR/wendy") --auth-config $(shell_quote "$CLI_AUTH_CONFIG_PATH") --target $(shell_quote "$DEVICE_ADDRESS") --fixture $(shell_quote "$CLI_DEVICE_CACHE_FIXTURE") --output $(shell_quote "$CLI_DEVICE_CACHE_PATH")
+case "\$(uname -s)" in
+  Darwin|Linux)
+    # Older tools print root help and exit zero for unknown subcommands.
+    if [[ -x "\$tool" && -x "\${tool%/*}/wendy-e2e-process" ]] &&
+       help="\$(ulimit -c 0; "\$tool" _device-cache --help 2>/dev/null)" &&
+       grep -Eq '^USAGE: swift-e2e-testing _device-cache([[:space:]]|$)' <<< "\$help" &&
+       { [[ $(shell_quote "$LIMITED_AUTH") == true ]] ||
+         grep -Eq '^[[:space:]]+--ordinary-profile([[:space:]]|$)' <<< "\$help"; } &&
+       (ulimit -c 0; "\${tool%/*}/wendy-e2e-process" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
+      if [[ $(shell_quote "$LIMITED_AUTH") == false ]]; then set -- --ordinary-profile "\$@"; fi
+      exec "\$tool" _device-cache "\$@"
+    fi ;;
+esac
+if [[ $(shell_quote "$LIMITED_AUTH") == true ]]; then set -- --limited-auth "\$@"; fi
+exec python3 $(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EDeviceCache.py") "\$@"
+EOF
+    if ! AGENT_INFO_JSON="$(run_cache_command "$cache_tool" "$cache_command")"; then
       echo "ERROR: CLI device cache fixture cannot validate $DEVICE_ADDRESS." >&2
       exit 1
     fi
@@ -853,6 +975,11 @@ build_managed_agent() {
     (
       cd "$REPO_DIR/go"
       go build $COVERAGE_BUILD_FLAGS -o "$agent_path" ./cmd/wendy-agent
+      if [[ "$BINARY_UPDATE" == true ]]; then
+        mkdir "$RUN_DIR/coverage/update"
+        go build $COVERAGE_BUILD_FLAGS -ldflags=-buildid=wendy-e2e-update \
+          -o "$RUN_DIR/coverage/update/wendy-agent" ./cmd/wendy-agent
+      fi
     )
     "$agent_path" --version
   fi
@@ -1223,10 +1350,13 @@ prepare_managed_agent_auth_fixture
 # Coverage already uses this same tool; ordinary runs need the bootstrap too.
 echo "==> Building Swift E2E tools"
 swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" ]]; then
+  swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
+fi
 SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
 if [[ "$COVERAGE" == "true" ]]; then
   coverage_prepare_args=()
-  [[ "$MANAGED_AGENT" != "true" ]] || coverage_prepare_args+=(--managed-agent)
+  [[ "$MANAGED_AGENT" != "true" && "$GUEST_AGENTS" != true ]] || coverage_prepare_args+=(--managed-agent)
   COVERAGE_TOOL="$SUITE_TOOL"
   "$COVERAGE_TOOL" _capture --phase prepare --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${coverage_prepare_args[@]+"${coverage_prepare_args[@]}"}
   # Setup, version checks and readiness polling are outside test intervals.
@@ -1236,7 +1366,9 @@ fi
 build_cli
 if [[ "$MANAGED_AGENT" == "true" ]]; then
   build_managed_agent
-  start_managed_agent
+  if [[ "$SCENARIO_AGENT" != true ]]; then start_managed_agent; fi
+elif [[ "$GUEST_AGENTS" == true ]]; then
+  build_managed_agent
 fi
 preflight_cli_auth_fixture
 
@@ -1300,6 +1432,9 @@ set +e
   export "${SWIFT_TEST_ENV[@]}"
   if [[ "$COVERAGE" == "true" ]]; then
     capture_start_args=()
+    [[ "$SCENARIO_AGENT" != true ]] || capture_start_args+=(--scenario-agent)
+    [[ "$GUEST_AGENTS" != true ]] || capture_start_args+=(--guest-agents)
+    [[ "$BINARY_UPDATE" != true ]] || capture_start_args+=(--binary-update)
     [[ -z "$COVERAGE_CONTROL" ]] || capture_start_args+=(--control "$COVERAGE_CONTROL")
     "$COVERAGE_TOOL" _capture --phase start --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${capture_start_args[@]+"${capture_start_args[@]}"} || exit $?
     export WENDY_E2E_COVERAGE_CONTROL="$COVERAGE_CONTROL"
