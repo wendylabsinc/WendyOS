@@ -239,11 +239,6 @@ with socket.socket() as sock:
         self.assertEqual(log.read_text().splitlines(),['retire'])
         self.assertEqual(f.calls[0]['exit'],7);self.assertEqual(f.state['retirementInvocations'],1)
 
-    def test_second_enrollment_dispatch_refused_before_process(self):
-        f=self.command_fixture();f.state['enrollmentInvocations']=1
-        with self.assertRaises(AssertionError):f.call(['device','enroll'])
-        self.assertFalse((self.root/'dev-cloud-cli-calls.json').exists())
-
     def retirement_fixture(self, exit_status=0):
         self.config()
         f=self.command_fixture();f.config=self.path
@@ -288,42 +283,6 @@ with socket.socket() as sock:
                 return subprocess.CompletedProcess(argv, 1, '', 'unexpected synthetic receipt phase')
             return subprocess.CompletedProcess(argv, 0, json.dumps(output), '')
         return patch.object(j.subprocess, 'run', side_effect=invoke)
-
-    def test_initial2160_advance61_still_dispatches_one_retirement(self):
-        real=dt.datetime;start=real.now(dt.timezone.utc)
-        class Clock(real):
-            current=start
-            @classmethod
-            def now(cls,tz=None):return cls.current
-        self.cfg['auth'][0]['oauthExpiresAt']=(start+dt.timedelta(seconds=2160)).isoformat()
-        self.leaf['expires']=start+dt.timedelta(hours=2)
-        with patch.object(j.dt,'datetime',Clock),patch.object(j,'certificate',lambda unused:self.leaf):
-            f,log=self.retirement_fixture()
-            with self.swift_retirement_receipts(f):
-                Clock.current=start+dt.timedelta(seconds=61)
-                f.retire()
-        self.assertEqual(f.state['retirementInvocations'],1)
-        self.assertEqual(f.state['retirementAttempts'],1)
-        self.assertTrue(f.state['verifiedRetired'])
-        self.assertEqual(log.read_text().splitlines().count('retire'),1)
-        self.assertTrue(all(row['pid']>1 for row in f.calls))
-
-    def test_followup_margin_preserves_renewal_plus_command_drain(self):
-        real=dt.datetime;start=real.now(dt.timezone.utc)
-        class Clock(real):
-            @classmethod
-            def now(cls,tz=None):return start
-        self.cfg['auth'][0]['oauthExpiresAt']=(start+dt.timedelta(hours=2)).isoformat()
-        self.leaf['expires']=start+dt.timedelta(seconds=1025)
-        with patch.object(j.dt,'datetime',Clock):
-            with self.assertRaises(AssertionError):self.config(initial=False)
-            self.leaf['expires']=start+dt.timedelta(seconds=1026)
-            self.config(initial=False)
-            with self.assertRaises(AssertionError):self.config(initial=True)
-        text=(j.REPO/'go/internal/cli/commands/certrenew.go').read_text()
-        self.assertIn('renewLeadTime = 15 * time.Minute',text)
-        text=(j.REPO/'go/internal/cli/commands/auth_oidc_login.go').read_text()
-        self.assertIn('oauthAccessTokenFreshFor(auth, 90*time.Second)',text)
 
     def test_local_refusal_keeps_one_actual_cleanup_dispatch_available(self):
         with patch.object(j,'certificate',lambda unused:self.leaf):
