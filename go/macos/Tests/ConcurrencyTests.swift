@@ -327,6 +327,33 @@ extension ConcurrencyTests {
         await settings.close()
     }
 
+    func testWiFiJoinWaitsForAVerifiedStatus() async throws {
+        let transport = WiFiTransportFixture(snapshots: [
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "Old"),
+            DeviceWiFiSnapshot(connected: true, ssid: "New")
+        ], failReadAt: 2)
+        let settings = DeviceWiFiSettings(client: transport)
+        await settings.open(selector: "mesh:test", secure: false)
+        await settings.refresh(scan: true)
+        XCTAssertFalse(settings.statusVerified)
+        do {
+            try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+            XCTFail("A change must wait for a status read that succeeded")
+        } catch { }
+        var counts = await transport.counts()
+        XCTAssertEqual(counts.joins, 0)
+        XCTAssertNil(settings.requestedSSID)
+        XCTAssertNil(settings.notice)
+        await settings.refresh(scan: true)
+        XCTAssertTrue(settings.statusVerified)
+        try await settings.join(ssid: "New", password: "password", security: 4, hidden: false)
+        counts = await transport.counts()
+        XCTAssertEqual(counts.joins, 1)
+        XCTAssertEqual(settings.notice, "Connected to New.")
+        await settings.close()
+    }
+
     func testWiFiUnverifiedStatusMarksNoNetworkConnected() async {
         let old = DeviceWiFiNetwork(ssid: "Old", security: 4, signal: nil, known: true, connected: true, priority: 0)
         let transport = WiFiTransportFixture(snapshots: [

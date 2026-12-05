@@ -76,6 +76,8 @@ final class DeviceWiFiSettings: ObservableObject {
         if snapshot.connected { return "Still connected to \(snapshot.ssid). The requested network has not been verified." }
         return "Waiting to confirm \(requestedSSID). Check the connection again before retrying."
     }
+    /// The device takes a Wi-Fi change only after a status read that succeeded.
+    var statusVerified: Bool { snapshot?.wifiError.isEmpty == true }
     var networks: [DeviceWiFiNetwork] {
         guard let snapshot else { return [] }
         // Only a status that was read successfully says which network is connected.
@@ -139,6 +141,8 @@ final class DeviceWiFiSettings: ObservableObject {
     }
     func join(ssid: String, password: String, security: Int32, hidden: Bool) async throws {
         guard isOpen, handle != 0, !busy, !Task.isCancelled else { throw CancellationError() }
+        // Reconnecting is a read's job. Without one the device takes no change, so nothing is requested.
+        guard statusVerified else { throw WendyError(message: "Check the device's Wi-Fi connection before changing networks.") }
         let current = handle
         busy = true; error = nil; requestedSSID = ssid
         // Never use pre-request status as confirmation of this mutation.
@@ -215,9 +219,10 @@ struct DeviceWiFiSettingsSheet: View {
                                     if network.connected { Image(systemName: "checkmark") }
                                     else if network.security != 1 { Image(systemName: "lock.fill").foregroundStyle(.secondary) }
                                 }
-                            }.disabled(!current || settings.busy || network.connected)
+                            }.disabled(!current || settings.busy || !settings.statusVerified || network.connected)
                         }
-                        Button("Join another network…") { joining = WiFiSelection() }.disabled(!current || settings.busy)
+                        Button("Join another network…") { joining = WiFiSelection() }
+                            .disabled(!current || settings.busy || !settings.statusVerified)
                     }
                 }
                 Section {
