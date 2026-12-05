@@ -83,6 +83,16 @@ func heldToken(_ context.Context, a *config.AuthConfig) error {
 		if err != nil || time.Until(expiry) < 90*time.Second || !a.HasAPIKey() {
 			return atFixtureStage("saved_session_freshness", errors.New("fresh selected session required; adapter never refreshes"))
 		}
+		// TokenProvider returns this private per-RPC snapshot's APIKey.
+		// Resolve a normal saved reference in memory without refresh or Save.
+		token, err := a.BearerToken()
+		if err != nil {
+			return atFixtureStage("saved_session_token", err)
+		}
+		if token == "" {
+			return atFixtureStage("saved_session_token", errors.New("readable selected token required"))
+		}
+		a.APIKey = token
 	}
 	return nil
 }
