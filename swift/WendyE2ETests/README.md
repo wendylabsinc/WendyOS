@@ -1068,8 +1068,9 @@ WDY-4446's explicit desktop-alias early-refusal assertion runs by default. Only
 the exact alias-not-found route after an otherwise successful manifest lookup is
 a known issue through unconditional strict `withKnownIssue`; a fixed result is an
 unexpected pass. Mixed alias outcomes, catalog warnings, setup/tool errors and
-changed identity stay red. Swift classifies the existing sanitized route records;
-the Python launch fixture retains its 20-second watchdog and identity checks.
+changed identity stay red. Swift runs the commands through
+`AuthModesDirectCLI.run` with a 20-second private owned-process timeout and
+compares the native identity observations before classifying each actual result.
 Agent-only Linux Desktop/Unitree installation previews remain no-write checks.
 
 `WENDY_E2E_AUTH_MODES_LAN_FIXTURE=/private/lan.json` selects native Linux
@@ -1181,11 +1182,16 @@ for [WDY-4392 — CLI refuses to enroll a Closed device with its verified owner 
 Its isolated Cloud intentionally denies enrollment authority after local ownership
 passes. It never labels a partial synthetic enrollment as success.
 
-Physical suites are nested under one serialized `AuthModesLiveAcceptance` parent;
-setup, both saved-keyless Cloud cases and recovery cannot overlap within one Swift
-Testing process. Set `WENDY_E2E_AUTH_MODES_LIVE=true`, select the exact
-`--device-address`, and provide `WENDY_E2E_AUTH_MODES_TARGET` pointing to a private
-JSON file with these fields:
+The physical suites and their historical evidence are retained under one serialized
+`AuthModesLiveAcceptance` parent. Do not run that selector under the current wipe
+contract: shared acquisition/cleanup can reopen a Closed target, and A26 constructs
+an Open origin through successful reopening. Those paths need a qualified
+wipe-and-reprovision lifecycle before a future authorized live run. Serialization
+prevents overlap but does not resolve that contract gap. Existing gates remain.
+
+The retained interface uses `WENDY_E2E_AUTH_MODES_LIVE=true`, an exact
+`--device-address`, and `WENDY_E2E_AUTH_MODES_TARGET` pointing to a private JSON
+file with these fields; this documents the historical interface, not a run recipe:
 
 ```json
 {
@@ -1203,11 +1209,12 @@ JSON file with these fields:
 `RANCH_ORGANIZATION_ROOT/reservations/<resource>` must already contain that exact
 holder and a future ISO8601 `until` time. The suite never creates/releases a
 reservation. The runner owns that booking through final cleanup and must not run
-another process against the same target concurrently. A fresh device journey
-requires an independently observed Open baseline. Reconcile a prior journal
-under the same booking before preparing new keys; recovery failure retains the
-journal and credentials and fails the test. No fault injection, privileged shell,
-updater, recovery boot or automated flash is performed.
+another process against the same target concurrently. The historical journey
+requires an independently observed Open baseline and reconciles a prior journal
+before preparing keys. That reconciliation can itself reopen a Closed target;
+it must not be used as recovery under the current contract. Historical failures
+retain the journal and credentials. No fault injection, privileged shell, updater,
+recovery boot or automated flash is performed.
 
 `WENDY_E2E_AUTH_MODES_DISCOVERY=true` enables target-only TXT observations on
 macOS with `dns-sd`. Provide `mdnsInstance` for this exact board and use its
@@ -1242,9 +1249,9 @@ ID is required. Before deletion, the public read-only
 installed device principal, leaf, tenant, endpoint, Cloud binding and guarded
 reset capability. Cleanup refuses a changed UUID, never deletes by name alone,
 and uses the normal Cloud-owned signed removal path. Secret config values and
-private keys are never printed. Run with the same runner entry point and filter
-`AuthModesLiveAcceptance`; Cloud and reboot cases remain skipped unless their
-additional switches are set.
+private keys are never printed. `AuthModesLiveAcceptance` remains the retained
+selector; its switches do not authorize a run while acquisition/cleanup can reopen
+Closed state. Cloud and reboot cases retain their existing additional gates.
 
 The three USB first-boot cases remain **assisted and deferred** pending discussion
 with the E2E area lane. Their external-provisioning interface is retained for a
