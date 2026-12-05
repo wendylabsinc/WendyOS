@@ -47,4 +47,44 @@ struct NetworkAppRuntimeControlTests {
             try NetworkAppRuntime.runningTaskPID(in: inventory, named: "network-host-web")
         }
     }
+
+    @Test
+    func `reads service identities from saved network state`() throws {
+        #expect(
+            try NetworkAppRuntime.savedServices(
+                in: #"{"api":{"process":[42,100],"netns":55,"ip":"10.0.0.2","ifindex":8,"gateway":"10.0.0.1"}}"#
+            ) == ["api": .init(process: [42, 100], netns: 55, ip: "10.0.0.2", ifindex: 8)]
+        )
+    }
+
+    @Test(arguments: [
+        "not JSON",
+        #"{"api":{"process":[42],"netns":55,"ip":"10.0.0.2","ifindex":8}}"#,
+        #"{"api":{"process":[42,100],"netns":"55","ip":"10.0.0.2","ifindex":8}}"#,
+    ])
+    func `rejects malformed saved network state`(_ state: String) throws {
+        #expect(throws: NetworkAppRuntime.Failure.self) {
+            try NetworkAppRuntime.savedServices(in: state)
+        }
+    }
+
+    @Test
+    func `reads names from a containerd task inventory`() throws {
+        #expect(
+            try NetworkAppRuntime.taskNames(
+                in: "TASK PID STATUS\nnetwork-api 42 STOPPED\nnetwork-worker 43 STOPPED\n"
+            ) == ["network-api", "network-worker"]
+        )
+    }
+
+    @Test(arguments: [
+        "not a task table",
+        "TASK PID STATUS\nnetwork-api 42\n",
+        "TASK PID STATUS\nnetwork-api invalid STOPPED\n",
+    ])
+    func `rejects malformed containerd task inventories`(_ inventory: String) throws {
+        #expect(throws: NetworkAppRuntime.Failure.self) {
+            try NetworkAppRuntime.taskNames(in: inventory)
+        }
+    }
 }

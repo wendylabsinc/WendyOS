@@ -28,7 +28,12 @@ actor NetworkAppFixture {
         try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        _ = try await observe(cli, ["before", run, bin, HTTPAppFixture.prebuiltImage])
+        _ = try await observeBefore(
+            cli,
+            runDirectory: run,
+            binaryDirectory: bin,
+            image: HTTPAppFixture.prebuiltImage
+        )
         try #require(try await Self.inventory(cli).isEmpty)
         ownsProjects = true
         try await writeProject(cli, path: project + "-host", mode: "host", port: 18080)
@@ -136,10 +141,14 @@ actor NetworkAppFixture {
         try #require(try await Self.inventory(cli) == [host])
     }
 
-    func observe(_ cli: WendyE2ESession, _ arguments: [String]) async throws -> Data {
-        let args = ([Self.observer] + arguments).map(LocalCLIAssertions.quote).joined(
-            separator: " "
-        )
+    private func observeBefore(
+        _ cli: WendyE2ESession,
+        runDirectory: String,
+        binaryDirectory: String,
+        image: String
+    ) async throws -> Data {
+        let args = ([Self.observer, "before", runDirectory, binaryDirectory, image])
+            .map(LocalCLIAssertions.quote).joined(separator: " ")
         return try await cli.sh("python3 -BI " + args) { result in
             try result.requireSuccess()
             return Data(result.stdout.utf8)
@@ -314,7 +323,7 @@ actor NetworkAppFixture {
             } catch { Issue.record("Could not remove \(peer ? host : app): \(error)") }
         }
         if isolated {
-            do { _ = try await observe(cli, ["removed", app]) } catch {
+            do { try await NetworkAppRuntime.verifyRetired(cli, app: app, removed: true) } catch {
                 Issue.record("Residual network state for \(app): \(error)")
             }
         }

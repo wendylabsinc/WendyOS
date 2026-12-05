@@ -74,7 +74,7 @@ struct `'wendy run'` {
             let original = try await fixture.services(cli)
             let first = try await exchange(original)
             try await fixture.stop(cli)
-            _ = try await fixture.observe(cli, ["stopped", app])
+            try await NetworkAppRuntime.verifyRetired(cli, app: app, removed: false)
             let during = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
             try #require(during.instance == peer.instance && during.requests > peer.requests)
             try await fixture.start(cli)
@@ -85,7 +85,7 @@ struct `'wendy run'` {
             let restarted = try await exchange(services)
             try #require(restarted != first)
             try await fixture.remove(cli)
-            _ = try await fixture.observe(cli, ["removed", app])
+            try await NetworkAppRuntime.verifyRetired(cli, app: app, removed: true)
             let after = try await fixture.request(cli, to: "127.0.0.1", port: 18080, owner: host)
             try #require(after.instance == peer.instance && after.requests > during.requests)
         }

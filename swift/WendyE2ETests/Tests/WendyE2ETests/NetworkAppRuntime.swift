@@ -1,6 +1,11 @@
 import Foundation
 import WendyE2ETesting
 
+#if os(Linux)
+    import Crypto
+    import Glibc
+#endif
+
 enum NetworkAppRuntime {
     enum Failure: Error, CustomStringConvertible {
         case invalidObservation(String)
@@ -21,6 +26,13 @@ enum NetworkAppRuntime {
         let pid: Int
         let process: [Int]
         let netns: Int
+    }
+
+    struct SavedService: Decodable, Equatable {
+        let process: [Int]
+        let netns: Int
+        let ip: String
+        let ifindex: Int
     }
 
     private static func fail(_ message: String) -> Failure { .invalidObservation(message) }
@@ -53,6 +65,27 @@ enum NetworkAppRuntime {
             let pid = Int(row[1]), pid > 1, row[2] == "RUNNING"
         else { throw fail("expected one running task named \(name)") }
         return pid
+    }
+
+    static func taskNames(in text: String) throws -> Set<String> {
+        let rows = text.split(whereSeparator: \.isNewline)
+        guard
+            rows.first?.split(whereSeparator: \.isWhitespace).map(String.init)
+                == ["TASK", "PID", "STATUS"]
+        else { throw fail("unknown private containerd inventory") }
+        return try Set(rows.dropFirst().map { row in
+            let fields = row.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 3, Int(fields[1]) != nil else {
+                throw fail("malformed private containerd task row: \(row)")
+            }
+            return String(fields[0])
+        })
+    }
+
+    static func savedServices(in text: String) throws -> [String: SavedService] {
+        do {
+            return try JSONDecoder().decode([String: SavedService].self, from: Data(text.utf8))
+        } catch { throw fail("invalid saved network state: \(error)") }
     }
 
     static func verifyHost(_ cli: WendyE2ESession, app: String) async throws {
@@ -117,6 +150,156 @@ enum NetworkAppRuntime {
         #endif
     }
 
+    static func verifyRetired(
+        _ cli: WendyE2ESession,
+        app: String,
+        removed: Bool
+    ) async throws {
+        #if os(Linux)
+            guard cli.machine.isLocal && cli.machine.os == .linux else {
+                throw fail("network lifecycle verification requires a local Linux CLI")
+            }
+            let prefix = [
+                "--address", "/run/containerd/containerd.sock", "--namespace", "default",
+            ]
+            let taskOutput = try await ManagedNetworkObservation.command(
+                cli,
+                "ctr",
+                prefix + ["tasks", "ls"]
+            )
+            let taskNames = try taskNames(in: taskOutput)
+            let containerOutput = try await ManagedNetworkObservation.command(
+                cli,
+                "ctr",
+                prefix + ["containers", "ls", "-q"]
+            )
+            let containers = Set(
+                containerOutput.split(whereSeparator: \.isNewline).map(String.init)
+            )
+
+            let nat = try await ManagedNetworkObservation.command(
+                cli,
+                "iptables",
+                ["-t", "nat", "-S"]
+            )
+            let filter = try await ManagedNetworkObservation.command(
+                cli,
+                "iptables",
+                ["-t", "filter", "-S"]
+            )
+            let ruleText = try await ManagedNetworkObservation.command(
+                cli,
+                "ip",
+                ["-j", "-4", "rule", "show"]
+            )
+            let rules = try networkRows(ruleText, named: "IPv4 policy rules")
+            let linkText = try await ManagedNetworkObservation.command(cli, "ip", ["-j", "link"])
+            let links = try networkRows(linkText, named: "runtime links")
+            let namespaceText = try await ManagedNetworkObservation.command(
+                cli,
+                "lsns",
+                ["-rn", "-t", "net", "-o", "NS"]
+            )
+            let namespaces = try Set(namespaceText.split(whereSeparator: \.isNewline).map { row in
+                guard let inode = Int(row) else {
+                    throw fail("malformed network namespace row: \(row)")
+                }
+                return inode
+            })
+            try require(
+                namespaces.contains(
+                    try ManagedNetworkObservation.namespaceInode(Int(getpid()), "net")
+                ),
+                "incomplete namespace inventory"
+            )
+
+            guard let workingDirectory = cli.workingDirectory else {
+                throw fail("missing network scenario working directory")
+            }
+            let statePath = URL(fileURLWithPath: workingDirectory)
+                .appendingPathComponent(app)
+                .appendingPathComponent("network.json").path
+            let saved: [String: SavedService]
+            if FileManager.default.fileExists(atPath: statePath) {
+                let stateData: Data
+                do { stateData = try Data(contentsOf: URL(fileURLWithPath: statePath)) } catch {
+                    throw fail("cannot read saved network state: \(error)")
+                }
+                guard let stateText = String(data: stateData, encoding: .utf8) else {
+                    throw fail("saved network state is not UTF-8")
+                }
+                saved = try Self.savedServices(in: stateText)
+            } else {
+                saved = [:]
+            }
+
+            let cni = "/run/wendy/cni"
+            let services = ["api", "worker"]
+            for service in services {
+                let name = app + "_" + service
+                try require(!taskNames.contains(name), "residual task: \(name)")
+                try require(
+                    containers.contains(name) != removed,
+                    "unexpected container inventory: \(name)"
+                )
+                try require(
+                    !pathExists("/run/wendy/netns/\(name)"),
+                    "residual namespace mount: \(name)"
+                )
+
+                let owner = "wendy-\(app)/\(name)/eth0"
+                let ownerDigest = SHA256.hash(data: Data(owner.utf8))
+                    .map { String(format: "%02x", $0) }.joined()
+                let chainInput = Data(("wendy-" + app + name).utf8)
+                let chainDigest = SHA512.hash(data: chainInput)
+                    .map { String(format: "%02x", $0) }.joined()
+                try require(
+                    !nat.contains("CNI-" + String(chainDigest.prefix(24))) && !nat.contains(name),
+                    "residual NAT rules: \(name)"
+                )
+                try require(!filter.contains(ownerDigest), "residual filter rules: \(name)")
+                try require(
+                    !FileManager.default.fileExists(
+                        atPath: "\(cni)/bridge-internet/\(ownerDigest).json"
+                    ),
+                    "residual bridge grant: \(name)"
+                )
+
+                if let row = saved[service] {
+                    try require(!namespaces.contains(row.netns), "residual app namespace: \(name)")
+                    try require(
+                        !rules.contains {
+                            $0["priority"] as? Int == 18_863
+                                && [row.ip, row.ip + "/32"].contains($0["dst"] as? String ?? "")
+                        },
+                        "residual app reply rule: \(name)"
+                    )
+                    try require(
+                        !links.contains { $0["ifindex"] as? Int == row.ifindex },
+                        "residual veth: \(name)"
+                    )
+                    try await waitForRetirement(row.process, label: "\(name) process")
+                }
+            }
+
+            let leases = "\(cni)/\(app)/wendy-\(app)"
+            if pathExists(leases) {
+                let entries = try FileManager.default.contentsOfDirectory(atPath: leases)
+                try require(
+                    entries.allSatisfy { $0 == "lock" || $0.hasPrefix("last_reserved_ip.") },
+                    "unreleased IPAM lease in \(leases)"
+                )
+            }
+            let bridge = ManagedNetworkObservation.bridgeName(for: app)
+            try require(
+                !links.contains { $0["master"] as? String == bridge },
+                "bridge still has an attached interface: \(bridge)"
+            )
+        #else
+            throw fail("network lifecycle verification requires Linux")
+        #endif
+    }
+
     static func verifyEmpty(_ cli: WendyE2ESession) async throws {
         #if os(Linux)
             guard cli.machine.isLocal && cli.machine.os == .linux else {
@@ -173,6 +356,11 @@ enum NetworkAppRuntime {
     }
 
     #if os(Linux)
+        private static func pathExists(_ path: String) -> Bool {
+            var value = stat()
+            return lstat(path, &value) == 0
+        }
+
         private static func observeTask(
             _ cli: WendyE2ESession,
             app: String,
