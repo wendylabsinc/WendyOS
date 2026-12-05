@@ -1,0 +1,195 @@
+import ArgumentParser
+import Foundation
+import WendyE2ETesting
+
+#if os(macOS) || os(Linux)
+    import CoreFoundation
+#endif
+
+/// Reads only the command response and its expected public identity from stdin.
+struct DevEnrollmentReceiptCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "_dev-enrollment-receipt",
+        shouldDisplay: false
+    )
+
+    enum Phase: String, ExpressibleByArgument {
+        case issued, roster, preflight, retired, completed
+        case prepareRetirement = "prepare-retirement"
+    }
+    @Argument var phase: Phase
+
+    func run() throws {
+        #if os(macOS) || os(Linux)
+            do {
+                let input = try FileHandle.standardInput.readToEnd() ?? Data()
+                let result = try Self.check(phase, input)
+                let output = try JSONSerialization.data(
+                    withJSONObject: result,
+                    options: [.sortedKeys]
+                )
+                try FileHandle.standardOutput.write(contentsOf: output)
+            } catch {
+                // Raw service errors and unrelated roster rows do not belong in a public log.
+                throw ValidationError("Unexpected Dev enrollment \(phase.rawValue) receipt")
+            }
+        #else
+            throw ValidationError("Dev enrollment receipt verification requires POSIX")
+        #endif
+    }
+
+    #if os(macOS) || os(Linux)
+        static func check(_ phase: Phase, _ bytes: Data) throws -> [String: Any] {
+            let input = try CLIFixtureFile.object(bytes, requireUniqueKeys: true)
+            let invalid = ValidationError("Unexpected Dev enrollment \(phase.rawValue) receipt")
+            guard let tenant = input["tenant"] as? String,
+                tenant == "45daaa8d-c04a-44b7-929e-b70aa6c124b9",
+                let endpoint = input["endpoint"] as? String, endpoint == "api.dev.wendy.sh:443"
+            else { throw invalid }
+
+            if phase == .issued {
+                guard let name = input["name"] as? String, let text = input["response"] as? String
+                else { throw invalid }
+                let issued = try DevEnrollmentAsset(issued: text, name: name, tenant: tenant, endpoint: endpoint)
+                return ["principal": issued.principal, "deviceId": issued.deviceID, "assetId": issued.assetID]
+            }
+
+            guard let identity = input["principal"] as? String,
+                let asset = input["assetId"] as? String, DevEnrollmentAsset.validID(asset)
+            else { throw invalid }
+            let device = try DevEnrollmentAsset.deviceID(principal: identity, tenant: tenant)
+            if phase == .prepareRetirement {
+                struct Intent: Decodable {
+                    let retirementAttempts, retirementInvocations: Int
+                    let leafPrincipal: String
+                }
+                struct Input: Decodable { let response: Intent }
+                let intent = try JSONDecoder().decode(Input.self, from: bytes).response
+                guard intent.leafPrincipal == identity, (0..<2).contains(intent.retirementAttempts),
+                    intent.retirementInvocations == 0,
+                    let serial = input["certificateSerial"] as? String, !serial.isEmpty,
+                    let fingerprint = input["certificateSHA256"] as? String, !fingerprint.isEmpty
+                else { throw invalid }
+                return [
+                    "retirementAttempts": intent.retirementAttempts + 1,
+                    "command": [
+                        "device", "unenroll", "--asset-id", asset, "--cloud-grpc", endpoint,
+                        "--yes",
+                    ],
+                ]
+            }
+            if phase == .completed {
+                return try completed(bytes, device: device)
+            }
+            if phase == .roster {
+                guard let name = input["name"] as? String, !name.isEmpty,
+                    input["deviceId"] as? String == device,
+                    let rows = input["response"] as? [[String: Any]]
+                else { throw invalid }
+                let issued = try DevEnrollmentAsset(
+                    name: name, assetID: asset, principal: identity, tenant: tenant, endpoint: endpoint
+                )
+                return try issued.selected(in: rows)
+            }
+
+            guard let row = input["response"] as? [String: Any] else { throw invalid }
+            let issued = try DevEnrollmentAsset(
+                name: input["name"] as? String ?? "issued", assetID: asset,
+                principal: identity, tenant: tenant, endpoint: endpoint
+            )
+            return try issued.verifiedRetirementResponse(
+                row, endpoint: endpoint, preflight: phase == .preflight,
+                fingerprint: input["certificateSHA256"] as? String,
+                serial: input["certificateSerial"] as? String
+            )
+        }
+
+        /// Reconcile the command births with the journal only after the owner has finished cleanup.
+        private static func completed(_ bytes: Data, device: String) throws -> [String: Any] {
+            struct Journal: Decodable {
+                let name, cloud, tenant, principal, assetId, deviceId: String
+                let enrollmentAttempts, enrollmentInvocations, retirementAttempts,
+                    retirementInvocations: Int
+                let signedRetirementVerified, verifiedRetired, cloudMayExist: Bool
+                let allAgentProcessesReaped, allRuntimeProcessesReaped: Bool
+                let privateStateRemoved, privateRuntimeStateRemoved, limitedConfigRemoved: Bool
+                let projectedAuthPreserved, noOperatorSecretInAgentState: Bool
+                let cleanupFailures: [String]
+            }
+            struct Call: Decodable {
+                let command: [String]
+                let directDevice: String?
+                let pid: Int32
+                let dispatchedAtNs, reapedAtNs: UInt64
+                let exit: Int32
+                let interrupted, timedOut: Bool
+            }
+            struct Reset: Decodable {
+                let shape: String
+                let cloudAssetAbsent, enrollmentKeysRemoved: Bool
+            }
+            struct Input: Decodable {
+                struct Response: Decodable {
+                    let journal: Journal
+                    let calls: [Call]
+                    let reset: Reset
+                }
+                let endpoint, tenant, name, principal, assetId: String
+                let response: Response
+            }
+            let input = try JSONDecoder().decode(Input.self, from: bytes)
+            let journal = input.response.journal
+            let reset = input.response.reset
+            let invalid = ValidationError("Incomplete Dev enrollment journal")
+            guard journal.name == input.name, journal.cloud == input.endpoint,
+                journal.tenant == input.tenant,
+                journal.principal == input.principal, journal.assetId == input.assetId,
+                journal.deviceId == device,
+                journal.enrollmentAttempts == 1, journal.enrollmentInvocations == 1,
+                (1...2).contains(journal.retirementAttempts), journal.retirementInvocations == 1,
+                journal.signedRetirementVerified, journal.verifiedRetired, !journal.cloudMayExist,
+                journal.allAgentProcessesReaped, journal.allRuntimeProcessesReaped,
+                journal.privateStateRemoved, journal.privateRuntimeStateRemoved,
+                journal.limitedConfigRemoved,
+                journal.projectedAuthPreserved, journal.noOperatorSecretInAgentState,
+                journal.cleanupFailures.isEmpty, reset.shape == "open", reset.cloudAssetAbsent,
+                reset.enrollmentKeysRemoved
+            else { throw invalid }
+
+            let calls = input.response.calls
+            guard
+                calls.allSatisfy({
+                    $0.pid > 1 && $0.dispatchedAtNs > 0 && $0.reapedAtNs >= $0.dispatchedAtNs
+                        && $0.exit == 0 && !$0.interrupted && !$0.timedOut
+                })
+            else { throw invalid }
+            let lifecycle = calls.filter {
+                $0.command.starts(with: ["device", "enroll"])
+                    || $0.command.starts(with: ["device", "unenroll"])
+            }
+            guard
+                lifecycle.map(\.command) == [
+                    ["device", "enroll", "--name", input.name, "--cloud-grpc", input.endpoint],
+                    [
+                        "device", "unenroll", "--check", "--asset-id", input.assetId,
+                        "--cloud-grpc", input.endpoint,
+                    ],
+                    [
+                        "device", "unenroll", "--asset-id", input.assetId, "--cloud-grpc",
+                        input.endpoint, "--yes",
+                    ],
+                ], let address = lifecycle.first?.directDevice, address.hasPrefix("127.0.0.1:"),
+                let port = UInt16(address.dropFirst("127.0.0.1:".count)), port > 0,
+                lifecycle.allSatisfy({ $0.directDevice == address }),
+                zip(lifecycle, lifecycle.dropFirst()).allSatisfy({
+                    $0.reapedAtNs <= $1.dispatchedAtNs
+                })
+            else { throw invalid }
+            return [
+                "enrollmentInvocations": journal.enrollmentInvocations,
+                "retirementInvocations": journal.retirementInvocations, "cliCalls": calls.count,
+            ]
+        }
+
+    #endif
+}

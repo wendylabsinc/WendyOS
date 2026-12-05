@@ -450,6 +450,13 @@ if [[ "$SCENARIO_AGENT" == true ]]; then
   fi
 fi
 
+build_suite_tool() {
+  echo "==> Building Swift E2E tools"
+  swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+  SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
+}
+SUITE_TOOL=""
+
 if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
         -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
@@ -457,9 +464,22 @@ if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
     echo "ERROR: managed container apps require a local Linux --managed-agent at 127.0.0.1:50051, serial per-test isolation, and no supplied credentials, socket override or LAN/Cloud opt-ins." >&2
     exit 64
   fi
-  python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/verify_managed_agent.py" --preflight
+  build_suite_tool
+  "$SUITE_TOOL" managed-agent preflight
 fi
 
+if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
+  if [[ "$MANAGED_AGENT" != true || "$ISOLATION" != per-test || "$PARALLEL" != false ||
+        "$DEVICE_ADDRESS" != 127.0.0.1:50051 || -n "$CLI_ADDRESS$AGENT_ADDRESS${WENDY_AGENT_SOCKET:-}" ||
+        -n "$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE" || "$LIMITED_AUTH" == true ]]; then
+    echo "ERROR: app network specs require a local, private managed runtime on 127.0.0.1:50051." >&2
+    exit 64
+  fi
+  if [[ -z "$SUITE_TOOL" ]]; then
+    build_suite_tool
+  fi
+  "$SUITE_TOOL" managed-agent network-preflight
+fi
 if [[ "$COVERAGE" == "true" ]]; then
   if [[ "$PARALLEL" == "true" ]]; then
     echo "ERROR: --coverage requires sequential execution without --parallel." >&2
@@ -1405,12 +1425,10 @@ fi
 
 # The watchdog must exist before it can supervise the SwiftPM test/build process.
 # Coverage already uses this same tool; ordinary runs need the bootstrap too.
-echo "==> Building Swift E2E tools"
-swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+if [[ -z "$SUITE_TOOL" ]]; then build_suite_tool; fi
 if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" || ( -z "$CLI_ADDRESS" && "$LIMITED_AUTH" == true ) ]]; then
   swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
 fi
-SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
 if [[ "$LIMITED_AUTH" == true ]]; then
   admit_limited_cli_auth_fixture
 fi
@@ -1433,6 +1451,7 @@ fi
 preflight_cli_auth_fixture
 
 SWIFT_TEST_ENV=(
+  "WENDY_E2E_MANAGED_DATA_PID=$MANAGED_AGENT_PID"
   "WENDY_E2E_RUN_ID=$RUN_ID"
   "WENDY_E2E_RUN_DIR=$RUN_DIR"
   "WENDY_E2E_CLI_RUN_DIR=$CLI_RUN_DIR"

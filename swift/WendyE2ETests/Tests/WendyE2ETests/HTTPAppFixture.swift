@@ -130,9 +130,9 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    static func scenario() throws -> CLIAndAgentScenario {
+    static func scenario(device: String? = WendyE2EEnvironment.deviceAddress) throws -> CLIAndAgentScenario {
         // Reject explicit transport selectors before setup can issue any command.
-        _ = try requireLANDevice(WendyE2EEnvironment.deviceAddress)
+        _ = try requireLANDevice(device)
         try #require(
             (ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty,
             "Unset WENDY_AGENT_SOCKET before a device test; it overrides --device"
@@ -141,14 +141,19 @@ struct HTTPAppFixture: Sendable {
             WendyE2EEnvironment.isolation != .none,
             "HTTP app tests require an isolated HOME"
         )
-        let script = supportDirectory.appendingPathComponent("prepare_lan_auth.py").path
         return CLIAndAgentScenario(
             before: { cli, _ in
                 try #require(
                     cli.machine.isLocal && cli.machine.os != .windows,
                     "LAN fixture preparation requires a local POSIX CLI host"
                 )
-                try await cli.sh("python3 \(Self.quote(script))")
+                #if os(macOS) || os(Linux)
+                    let env = ProcessInfo.processInfo.environment
+                    let home = try #require(cli.env["HOME"])
+                    try await LANHeldCertificate.prepare(cli, home: URL(fileURLWithPath: home),
+                        override: cli.env["WENDY_CONFIG_DIR"] ?? env["WENDY_CONFIG_DIR"],
+                        socket: env["WENDY_AGENT_SOCKET"], timeout: env["WENDY_E2E_TEST_TIMEOUT_SECONDS"])
+                #endif
             },
             after: { cli, _ in
                 try await cli.sh(#"rm -f "$HOME/.wendy/config.json""#)
@@ -188,10 +193,22 @@ struct HTTPAppFixture: Sendable {
         try #require((ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty)
         let run = try #require(WendyE2EEnvironment.runDirectory)
         let bin = try #require(WendyE2EEnvironment.agentBinDirectory)
-        let script = supportDirectory.appendingPathComponent("verify_managed_agent.py").path
         return { cli, _ in
-            try await cli.sh("python3 -I \(quote(script)) \(quote(run)) \(quote(bin))")
+            try await verifyManagedAgent(cli, ["verify", run, bin])
         }
+    }
+
+    static func verifyManagedAgent(_ cli: WendyE2ESession, _ arguments: [String]) async throws {
+        #if os(Linux)
+            try #require(cli.machine.isLocal && cli.machine.os == .linux)
+            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+            let result = try await cli.run(
+                executable: tool.path, arguments: ["managed-agent"] + arguments, timeoutSeconds: 5)
+            try result.requireSuccess()
+        #else
+            throw AppTerminalError("Managed Agent verification requires the local Linux CLI")
+        #endif
     }
 
     static func withApp(
@@ -250,6 +267,7 @@ struct HTTPAppFixture: Sendable {
 
     static func withProject<Output: Sendable>(
         cli: WendyE2ESession,
+        deviceAddress: String? = WendyE2EEnvironment.deviceAddress,
         imageMayBeImported: Bool = true,
         mode: ProjectMode = .sourceBuild,
         persistedData: Bool = false,
@@ -258,7 +276,7 @@ struct HTTPAppFixture: Sendable {
         allowKeylessInventoryWarning: Bool = false,
         body: @Sendable (HTTPAppFixture) async throws -> Output
     ) async throws -> Output {
-        let device = try #require(WendyE2EEnvironment.deviceAddress)
+        let device = try #require(deviceAddress)
         try #require(
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"

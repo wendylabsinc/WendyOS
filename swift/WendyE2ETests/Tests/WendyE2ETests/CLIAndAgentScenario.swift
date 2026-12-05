@@ -67,8 +67,50 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         return result!
     }
 
+    func runWithCloudObserver(
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        _ body: @Sendable (_ cli: WendyE2ESession, _ observer: WendyE2ESession) async throws -> Void
+    ) async throws {
+        try #require(WendyE2EEnvironment.isolation == .perTest && CloudReferenceFixture.enabled)
+        try await run(filePath: filePath, function: function, line: line) { cli, _ in
+            let home = try #require(cli.env["HOME"])
+            let testDirectory = Self.parentPath(Self.parentPath(home))
+            let sandbox = Self.roleSandbox(
+                role: "cloudObserver",
+                runDirectory: nil,
+                fallbackTestDirectory: testDirectory,
+                testName: "",
+                isolation: .perTest
+            )
+            // Keep the managed binary and per-test counters from the primary CLI.
+            let environment = cli.env.merging(
+                Self.roleEnvironment(sandbox: sandbox, binDirectory: nil, machineOS: cli.machine.os)
+            ) { _, observerValue in observerValue }
+            let observer = try await WendyE2ESession.begin(
+                for: cli.machine,
+                workingDirectory: sandbox.workingDirectory,
+                env: environment,
+                recorder: cli.recorder
+            )
+            var primaryError: (any Error)?
+            do {
+                try await Self.installCLIAuthFixture(into: observer)
+                try await body(cli, observer)
+            } catch { primaryError = error }
+            do { try await CloudReferenceFixture.cleanUp(observer) } catch {
+                Issue.record("Cloud observer cleanup failed: \(error)")
+                primaryError = primaryError ?? error
+            }
+            do { try await observer.end() } catch { primaryError = primaryError ?? error }
+            if let primaryError { throw primaryError }
+        }
+    }
+
     private static var requiresLimitedAuth: Bool {
         CloudReferenceFixture.enabled || CloudReferenceFixture.lanEnabled || httpAppTestsEnabled
+            || DevCloudEnrollmentFixture.enabled
     }
 
     // MARK: - Private
