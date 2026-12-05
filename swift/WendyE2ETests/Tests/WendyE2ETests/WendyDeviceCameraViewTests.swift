@@ -102,7 +102,7 @@ struct `'wendy device camera view'` {
         let camera = CLIAndAgentScenario(
             before: { cli, agent in
                 try await fixture.prepare(cli, agent: agent)
-                try await cli.sh("\(helper) configure-camera")
+                try await ROS2PerceptionProject.prepare(cli, app: app, recordingBag: false)
                 try await ROS2CameraObserver(cli, app: app).recordBaseline()
             },
             after: { cli, _ in

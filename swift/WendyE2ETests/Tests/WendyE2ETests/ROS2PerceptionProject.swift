@@ -1,0 +1,70 @@
+import Foundation
+import WendyE2ETesting
+
+#if os(macOS)
+    import Darwin
+#elseif os(Linux)
+    import Glibc
+#endif
+
+enum ROS2PerceptionProject {
+    static func prepare(_ cli: WendyE2ESession, app: String, recordingBag: Bool) async throws {
+        guard let work = cli.workingDirectory else { throw CocoaError(.fileNoSuchFile) }
+        let repo = WendyE2EEnvironment.cliRepoDirectory.map { URL(fileURLWithPath: $0) }
+            ?? CLIAndAgentScenario.repositoryRootDirectoryURL()
+        let source = repo.appendingPathComponent("swift/Scripts/ROS2Perception")
+        let project = URL(fileURLWithPath: work).appendingPathComponent(app)
+        func run(_ arguments: [String]) async throws -> Data {
+            let result = try await cli.run(
+                executable: "/usr/bin/env", arguments: arguments, timeoutSeconds: 90, requireUTF8: true
+            )
+            try result.requireSuccess()
+            return Data(result.stdout.utf8)
+        }
+        let owner = try await run(["python3", "-BI", source.appendingPathComponent("loopback.py").path])
+        try configure(project, source: source, owner: owner)
+        if recordingBag {
+            let bags = try await run(["wendy", "--device", "127.0.0.1:50051", "device", "ros2", "bag", "list", "--json"])
+            try saveInitialBags(bags, in: project)
+        }
+    }
+
+    private static func configure(_ project: URL, source: URL, owner: Data) throws {
+        let art = project.appendingPathComponent("perception")
+        try createDirectory(art)
+        try owner.write(to: art.appendingPathComponent("binding.json"), options: .withoutOverwriting)
+        try createDirectory(art.appendingPathComponent("download"))
+
+        let config = project.appendingPathComponent("wendy.json")
+        var manifest = try WendyFixtureJSON.object(Data(contentsOf: config))
+        guard var services = manifest["services"] as? [String: Any],
+            services.removeValue(forKey: "listener") != nil
+        else { throw CocoaError(.fileReadCorruptFile) }
+        manifest["services"] = services
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys]).write(to: config)
+        let talker = project.appendingPathComponent("talker")
+        for file in ["image_source.py", "read_bag.py", "peer.py", "build.stagefile.yaml", "build.stagefile.lock.yaml"] {
+            try Data(contentsOf: source.appendingPathComponent(file)).write(to: talker.appendingPathComponent(file))
+        }
+        try Data(("p" + project.lastPathComponent.suffix(12)).utf8).write(to: talker.appendingPathComponent("identity"))
+    }
+
+    private static func createDirectory(_ directory: URL) throws {
+        #if os(macOS) || os(Linux)
+            guard mkdir(directory.path, 0o700) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
+    private static func saveInitialBags(_ bytes: Data, in project: URL) throws {
+        guard FixtureJSONSyntax.problem(in: bytes) == nil,
+            let rows = try JSONSerialization.jsonObject(with: bytes) as? [[String: Any]],
+            rows.allSatisfy({ $0["name"] != nil })
+        else { throw CocoaError(.fileReadCorruptFile) }
+        guard !rows.contains(where: { $0["name"] as? String == project.lastPathComponent }) else {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSLocalizedDescriptionKey: "Bag already exists: " + project.lastPathComponent])
+        }
+        try bytes.write(to: project.appendingPathComponent("perception/initial-bags.json"), options: .withoutOverwriting)
+    }
+}

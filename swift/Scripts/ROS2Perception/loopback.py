@@ -101,3 +101,7 @@ def remove(fd, nr, label, original):
         require(time.monotonic() < deadline, "dynamic device did not disappear")
         time.sleep(.05)
     validate_initial()
+
+
+if __name__ == "__main__":
+    print(json.dumps(validate_initial(), indent=2), end="")

@@ -28,7 +28,7 @@ struct `'wendy device ros2 bag record'` {
         let scenario = CLIAndAgentScenario(
             before: { cli, agent in
                 try await fixture.prepare(cli, agent: agent)
-                try await cli.sh("\(helper) configure")
+                try await ROS2PerceptionProject.prepare(cli, app: app, recordingBag: true)
             },
             after: { cli, _ in
                 var errors: [String] = []
