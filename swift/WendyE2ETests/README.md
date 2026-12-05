@@ -47,6 +47,12 @@ swift test --filter WendyE2ETests
 
 ## Common workflows
 
+The [Apps & Deployments guide](AppsDeploymentsDraft.md) describes the opt-in
+Swift specs, tiny HTTP app, ARM64 layouts, public client adapter, real DOM checks
+and separate isolation tier. It includes explicit saved-account execution using
+the normal credential store without copying private material. Live observations
+and original compile-only validation must be reported separately.
+
 ### Run a single test or suite
 
 From `swift/`:
@@ -693,6 +699,12 @@ as `wendy --version`.
 
 ### Scenarios
 
+Write E2E actions, fixture orchestration and behavioral assertions in Swift. Use
+the scenario’s sessions and its existing before/after hooks so commands, cleanup
+and observations belong to the same test. Drive the real product binaries; put
+a missing shared capability in the harness when a concrete scenario requires it.
+Sample applications and inputs may use the language whose behavior is under test.
+
 Use scenarios for setup and teardown. Do not start E2E sessions in suite `init`
 or `deinit`; the harness needs the `@Test` call site to choose the right sandbox
 and recording paths.
@@ -810,6 +822,28 @@ let cli = try await WendyE2ESession.begin(for: WendyE2EMachine.cli)
 try await cli.sh("wendy --version")
 try await cli.end()
 ```
+
+For a bounded foreground command on a **local POSIX session**, pass literal argv:
+
+```swift
+let result = try await cli.run(executable: "wendy", arguments: ["--version"], timeoutSeconds: 20)
+try result.requireSuccess()
+```
+
+The child inherits the session environment and working directory. Supply
+`environment:` for an exact replacement, including any required PATH and coverage
+location. Ordinary commands and streams use the existing redacted recorder.
+For credential-bearing commands pass `recording: .privateCommand`; only execution
+metadata is recorded. Keep sensitive values out of assertion diagnostics.
+
+SwiftPM builds the sibling `wendy-e2e-process` tool with the package. Its dedicated
+process group is owned through command completion, timeout or task cancellation.
+The foreground child has closed input. On normal exit the harness drains any
+remaining members of that group and returns the leader’s status. A deadline
+returns 124, sets `timedOut` and preserves partial stdout and stderr. Cancellation
+throws after cleanup. Under the stock suite watchdog, each supervisor also
+registers before spawning so it can drain its group on the outer suite deadline.
+SSH and Windows sessions are rejected before launch.
 
 Use `WendyE2ESession.with` for cleanup-safe lifetimes:
 
