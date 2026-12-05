@@ -834,10 +834,15 @@ unsupported remote-readiness cases remain deferred because the supported
 no-fallback setting exempts build hosts. Use a trusted hostname or saved
 identity binding; a bare IP may be refused by identity verification.
 
-For the offline no-Cloud contact control, point `WENDY_E2E_CONTROL_CLI` at a
-locally built CLI and run `test_lan_no_cloud.py` with Python's unittest runner.
-It uses only synthetic credentials, an unreachable loopback Agent, and a local
-Cloud contact counter, including an unset-guard positive control.
+Run the two offline LAN contact controls from the repository root with a local CLI:
+
+```sh
+WENDY_E2E_CONTROL_CLI=/absolute/path/to/wendy swift test --package-path swift/WendyE2ETests --filter LANNoCloudControls
+```
+
+The controls use synthetic credentials, two reserved loopback Agent ports, and a
+separate Cloud listener. Each guarded command must produce zero contacts, and
+the unguarded run must produce one.
 
 ## Test environment
 

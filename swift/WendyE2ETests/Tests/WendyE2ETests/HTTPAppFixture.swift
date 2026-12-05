@@ -129,9 +129,9 @@ struct HTTPAppFixture: Sendable {
         }
     }
 
-    static func scenario() throws -> CLIAndAgentScenario {
+    static func scenario(device: String? = WendyE2EEnvironment.deviceAddress) throws -> CLIAndAgentScenario {
         // Reject explicit transport selectors before setup can issue any command.
-        _ = try requireLANDevice(WendyE2EEnvironment.deviceAddress)
+        _ = try requireLANDevice(device)
         try #require(
             (ProcessInfo.processInfo.environment["WENDY_AGENT_SOCKET"] ?? "").isEmpty,
             "Unset WENDY_AGENT_SOCKET before a device test; it overrides --device"
@@ -266,6 +266,7 @@ struct HTTPAppFixture: Sendable {
 
     static func withProject<Output: Sendable>(
         cli: WendyE2ESession,
+        deviceAddress: String? = WendyE2EEnvironment.deviceAddress,
         imageMayBeImported: Bool = true,
         mode: ProjectMode = .sourceBuild,
         persistedData: Bool = false,
@@ -274,7 +275,7 @@ struct HTTPAppFixture: Sendable {
         allowKeylessInventoryWarning: Bool = false,
         body: @Sendable (HTTPAppFixture) async throws -> Output
     ) async throws -> Output {
-        let device = try #require(WendyE2EEnvironment.deviceAddress)
+        let device = try #require(deviceAddress)
         try #require(
             cli.machine.isLocal && cli.machine.os != .windows,
             "Fixture requires a local POSIX CLI host"
