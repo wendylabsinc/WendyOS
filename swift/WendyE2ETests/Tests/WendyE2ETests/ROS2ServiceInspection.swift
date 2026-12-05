@@ -103,6 +103,8 @@ struct ROS2ServiceInspection {
                     "ros-humble-demo-nodes-cpp", "ros-humble-rmw-cyclonedds-cpp",
                 ])
             }
+            let resources = try await inventory()
+            print(resources.images.joined(separator: "\n"))
             return ["talker": Int(publisher.pid), "listener": Int(subscriber.pid)]
         }
     #endif

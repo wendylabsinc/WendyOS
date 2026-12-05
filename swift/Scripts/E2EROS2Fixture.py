@@ -300,8 +300,6 @@ if __name__ == "__main__":
         run_dir, = arguments
         verify_device_bus(run_dir)
         prepare(app, device_bus=True)
-    elif phase == "image-inventory":
-        print("\n".join(inventory()["images"]))
     elif phase == "device-bus-services":
         services(app, device_bus=True)
     elif phase == "device-bus-observe":
