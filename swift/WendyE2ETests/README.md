@@ -755,13 +755,20 @@ service and withdraws its registration` respectively.
 Swift collects the shared Linux task, CNI, namespace, route and listener-owner
 facts for the `NetworkAppFixture` services phase and the bridge app-facts phase.
 It validates the bridge egress rule or Avahi socket, refused endpoints, and
-payload digest before writing `network.json`. The `bridge_runtime.py` driver
-remains for its `before`, `project`, `receipt` and `removed` phases. The
-`network_runtime.py` driver remains for `preflight`, `before`, `host`, `offline`,
-`stopped`, `removed` and `empty`; its `services` phase is now native Swift.
-HTTP/refusal probes and project/lifecycle orchestration remain in their current
-fixtures. `bridge_http.py` remains the deployed workload; no Cloud service is
-used.
+payload digest before writing `network.json`. Swift writes the app project and
+Compose files and checks the private runtime, endpoint process, interfaces,
+routes and pre-deployment listener state. Bridge transfer receipts and
+post-removal cleanup are also verified by the Swift fixture. The runner uses the Swift
+`managed-agent network-preflight` command before test
+setup. The same command accepts run, binary and pinned-image options for the
+fixture's managed-Agent identity, namespace, container inventory, port and image
+preflight; its existing no-argument runner invocation is unchanged. Host/offline
+task, namespace, listener, pinned-image and managed-Agent checks, service observations,
+stopped/removed-state checks and final cleanup are native Swift. The obsolete
+`network_runtime.py` and `verify_managed_agent.py` helpers are removed.
+HTTP/refusal probes and
+project/lifecycle orchestration remain in their current fixtures.
+`bridge_http.py` remains the deployed workload; no Cloud service is used.
 
 ### Redeploy the Stagefile tutorial after a source edit
 
@@ -941,10 +948,12 @@ with repeated filters:
 --filter "lists the same populated volume and owning app as the LAN device"
 ```
 
-Before deployment the fixture verifies the process sandbox, the pinned target
-and the target's live Bonjour service port. This profile supports direct Agent
-ports 50051 and 50052 and their TLS successors (through 50053), and a Cloud
-endpoint on port 443. It requires a principal-bearing Bonjour advertisement.
+Before deployment the fixture's native TCP probe verifies that the process
+sandbox returns `EPERM` for the broker ports, alongside the pinned target and
+the target's live Bonjour service port. Swift collects the bounded Bonjour
+snapshot without recording device identity data. This profile supports direct
+Agent ports 50051 and 50052 and their TLS successors (through 50053), and a
+Cloud endpoint on port 443. It requires a principal-bearing Bonjour advertisement.
 Only the populated observer command runs under the port restriction. Its exit
 status must be zero and its entire route output must be the selected device's
 tunnel notice. The ordinary fixture allows the CLI's usual LAN/tunnel race.
@@ -1138,6 +1147,12 @@ The case starts its own fresh production Agent using the runner's exact binary
 and native capture. It requires genuine `containerd` and `ctr` on PATH and starts
 an empty private runtime on a short owned socket before enrollment; reset cleanup
 must be able to inspect that runtime. Neither process receives operator credentials.
+The Swift scenario owns the full enrollment, roster, retirement and reset
+lifecycle, including its private runtime and process receipts. It checks the
+installed CLI profile, public device leaf and final reset state in process.
+Offline profile controls also run in Swift. The remaining Python controls cover
+journal, CLI/process integration, cleanup and private-runtime failure cases;
+port those before removing the fixture files.
 One unique name and normal CLI-issued UUID bind the actual Cloud row, installed
 public leaf and direct authenticated retirement. Revocation is required in the normal CLI result
 for that exact leaf; Cloud absence and restarted Open state/key removal are

@@ -16,10 +16,12 @@ enum CloudReferenceFixture {
         || (WendyE2EMachine.cli.isLocal && WendyE2EMachine.cli.os == .macOS
             && WendyE2EMachineOS.current == .macOS)
     static let brokerPorts = [50051, 50052, 50053]
-    static let brokerLauncher: String = {
+    static let brokerProfile: String = {
         let destinations = brokerPorts.map { #"(remote tcp "*:\#($0)")"# }.joined(separator: " ")
-        let profile = "(version 1)(allow default)(deny network-outbound \(destinations))"
-        return "/usr/bin/sandbox-exec -p " + LocalCLIAssertions.quote(profile)
+        return "(version 1)(allow default)(deny network-outbound \(destinations))"
+    }()
+    static let brokerLauncher: String = {
+        "/usr/bin/sandbox-exec -p " + LocalCLIAssertions.quote(brokerProfile)
     }()
 
     struct Target: Sendable {
@@ -80,57 +82,37 @@ enum CloudReferenceFixture {
             rows.first { $0["id"] as? String == target.asset }?["address"] as? String
         )
         try #require(hint.isEmpty || hint == address, "Unsupported Cloud roster LAN address")
-        let probe = """
-            import errno, socket, sys
-            for port in map(int, sys.argv[1:]):
-                with socket.socket() as sock:
-                    assert sock.connect_ex(('127.0.0.1', port)) == errno.EPERM, f'Sandbox failed to deny TCP {port}'
-            """
-        try await observer.sh(
-            brokerLauncher + " python3 -I -c " + LocalCLIAssertions.quote(probe) + " "
-                + brokerPorts.map(String.init).joined(separator: " ")
+        let probe = try HTTPAppFixture.tcpProbePath(observer)
+        for port in brokerPorts {
+            let result = try await observer.run(
+                executable: "/usr/bin/sandbox-exec",
+                arguments: [
+                    "-p", brokerProfile, probe, "http-app-tcp-probe", "denied",
+                    "127.0.0.1", String(port),
+                ],
+                timeoutSeconds: 30,
+                requireUTF8: true
+            )
+            guard result.status.isSuccess else {
+                throw AppTerminalError(
+                    "Broker-only TCP denial probe \(result.status): \(result.stderr)"
+                )
+            }
+        }
+        // Read only the bounded DNS-SD snapshot; keep service identities private
+        // in the recorder and never connect to another device.
+        let snapshot = try await observer.run(
+            executable: "/usr/bin/dns-sd",
+            arguments: ["-Z", "_wendyos._udp", "local."],
+            timeoutSeconds: 4,
+            requireUTF8: true,
+            recording: .privateCommand
         )
-        // Read the DNS-SD advertisements without connecting to other devices.
-        // The resolver tries both the advertised agent port and its successor.
-        try await python(
-            observer,
-            """
-            import shlex, subprocess, sys
-            principal, asset, name, pki, *ports = sys.argv[1:]
-            allowed = set(map(int, ports))
-            try:
-                subprocess.run(['/usr/bin/dns-sd', '-Z', '_wendyos._udp', 'local.'],
-                               stdout=subprocess.PIPE, timeout=4, check=True)
-                sys.exit('DNS-SD browser ended before the snapshot completed')
-            except subprocess.TimeoutExpired as snapshot:
-                lines = (snapshot.stdout or b'').decode().splitlines()
-            services = {}
-            matches = set()
-            principals = set()
-            for line in lines:
-                row = line.split(None, 2)
-                if len(row) != 3:
-                    continue
-                service, kind, value = row
-                if kind == 'SRV':
-                    _, _, port, host, *_ = value.split()
-                    services.setdefault(service, set()).add(int(port))
-                    if host.removesuffix('.local.') == pki:
-                        matches.add(service)
-                elif kind == 'TXT':
-                    fields = dict(field.split('=', 1) for field in shlex.split(value) if '=' in field)
-                    if fields.get('principal') == principal:
-                        principals.add(service)
-                    if fields.get('id') in (asset, pki) or fields.get('wendyosdevice') in (asset, pki) or fields.get('displayname') == name:
-                        matches.add(service)
-            assert principals, 'Expected a live advertisement for the selected device principal'
-            for service in principals | matches:
-                assert service in services, 'Missing selected service port'
-                for port in services[service]:
-                    assert {port, port + 1} <= allowed, f'Unsupported direct Agent ports {port}/{port + 1} for {service}'
-            """,
-            [target.principal, target.asset, target.name, target.pkiName]
-                + brokerPorts.map(String.init)
+        try #require(!snapshot.timedOut, "DNS-SD browser ended before the snapshot completed")
+        try requireBonjourSnapshot(
+            snapshot.stdout,
+            target: target,
+            allowedPorts: Set(brokerPorts)
         )
     }
 
@@ -311,6 +293,109 @@ enum CloudReferenceFixture {
 
     static func brokerReadSucceeded(success: Bool, stderr: String, deviceName: String) -> Bool {
         success && stderr == "Connecting to \(deviceName) via cloud tunnel...\n"
+    }
+
+    static func requireBonjourSnapshot(
+        _ output: String,
+        target: Target,
+        allowedPorts: Set<Int>
+    ) throws {
+        var services: [String: Set<Int>] = [:]
+        var matches = Set<String>()
+        var principals = Set<String>()
+
+        for line in output.split(whereSeparator: \.isNewline) {
+            let row = line.split(maxSplits: 2, whereSeparator: \.isWhitespace)
+            guard row.count == 3 else { continue }
+            let service = String(row[0])
+            let kind = row[1]
+            let value = String(row[2])
+
+            if kind == "SRV" {
+                let fields = value.split(whereSeparator: \.isWhitespace)
+                guard fields.count >= 4, let port = Int(fields[2]) else {
+                    throw AppTerminalError("Malformed DNS-SD SRV record")
+                }
+                services[service, default: []].insert(port)
+                let host = String(fields[3])
+                let pkiHost = host.hasSuffix(".local.") ? String(host.dropLast(7)) : host
+                if pkiHost == target.pkiName { matches.insert(service) }
+            } else if kind == "TXT" {
+                let fields = try txtWords(value)
+                var values: [String: String] = [:]
+                for field in fields {
+                    guard let equals = field.firstIndex(of: "=") else { continue }
+                    values[String(field[..<equals])] = String(field[field.index(after: equals)...])
+                }
+                if values["principal"] == target.principal { principals.insert(service) }
+                if values["id"] == target.asset || values["id"] == target.pkiName
+                    || values["wendyosdevice"] == target.asset
+                    || values["wendyosdevice"] == target.pkiName
+                    || values["displayname"] == target.name
+                {
+                    matches.insert(service)
+                }
+            }
+        }
+
+        try #require(
+            !principals.isEmpty,
+            "Expected a live advertisement for the selected device principal"
+        )
+        for service in principals.union(matches) {
+            guard let ports = services[service] else {
+                throw AppTerminalError("Missing selected service port")
+            }
+            for port in ports {
+                guard port < Int.max, allowedPorts.contains(port), allowedPorts.contains(port + 1)
+                else {
+                    throw AppTerminalError(
+                        "Unsupported direct Agent ports \(port)/\(port + 1) for \(service)"
+                    )
+                }
+            }
+        }
+    }
+
+    private static func txtWords(_ value: String) throws -> [String] {
+        var words = [String]()
+        var word = ""
+        var quote: Character?
+        var escaped = false
+        var started = false
+
+        for character in value {
+            if escaped {
+                word.append(character)
+                escaped = false
+                started = true
+            } else if character == "\\" {
+                escaped = true
+                started = true
+            } else if let openQuote = quote {
+                if character == openQuote {
+                    quote = nil
+                } else {
+                    word.append(character)
+                }
+            } else if character == "'" || character == "\"" {
+                quote = character
+                started = true
+            } else if character.isWhitespace {
+                if started {
+                    words.append(word)
+                    word = ""
+                    started = false
+                }
+            } else {
+                word.append(character)
+                started = true
+            }
+        }
+
+        guard quote == nil, !escaped else { throw AppTerminalError("Malformed DNS-SD TXT record") }
+        if started { words.append(word) }
+        return words
     }
 
     static func readDevice(

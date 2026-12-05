@@ -43,6 +43,62 @@ struct `HTTP app fixture guards` {
     }
 
     @Test
+    func `selects the principal advertisement and verifies both direct Agent ports`() throws {
+        let target = CloudReferenceFixture.Target(
+            endpoint: "api.wendy.dev:443",
+            tenant: "11111111-1111-4111-8111-111111111111",
+            asset: "22222222-2222-4222-8222-222222222222",
+            name: "Kitchen Pi",
+            pkiName: "pki-kitchen",
+            deviceType: "Raspberry Pi 5",
+            os: "WendyOS",
+            architecture: "aarch64"
+        )
+        let service = "pki-kitchen._wendyos._udp.local."
+        let snapshot = """
+            \(service) SRV 0 0 50051 pki-kitchen.local. ; target host
+            \(service) TXT "principal=\(target.principal)" "id=\(target.asset)" "displayname=Kitchen Pi"
+            other._wendyos._udp.local. SRV 0 0 50051 unrelated.local.
+            other._wendyos._udp.local. TXT "principal=spiffe://wendy.sh/tenant/other/device/other" "id=\(target.asset)"
+            """
+        try CloudReferenceFixture.requireBonjourSnapshot(
+            snapshot,
+            target: target,
+            allowedPorts: Set([50051, 50052, 50053])
+        )
+    }
+
+    @Test
+    func `rejects missing principal data and unsupported resolver ports`() throws {
+        let target = CloudReferenceFixture.Target(
+            endpoint: "api.wendy.dev:443",
+            tenant: "11111111-1111-4111-8111-111111111111",
+            asset: "22222222-2222-4222-8222-222222222222",
+            name: "Kitchen Pi",
+            pkiName: "pki-kitchen",
+            deviceType: "Raspberry Pi 5",
+            os: "WendyOS",
+            architecture: "aarch64"
+        )
+        let service = "pki-kitchen._wendyos._udp.local."
+        let validIdentity = "\(service) TXT \"principal=\(target.principal)\""
+        #expect(throws: (any Error).self) {
+            try CloudReferenceFixture.requireBonjourSnapshot(
+                validIdentity,
+                target: target,
+                allowedPorts: Set([50051, 50052, 50053])
+            )
+        }
+        #expect(throws: (any Error).self) {
+            try CloudReferenceFixture.requireBonjourSnapshot(
+                "\(service) SRV 0 0 50053 pki-kitchen.local.\n\(validIdentity)",
+                target: target,
+                allowedPorts: Set([50051, 50052, 50053])
+            )
+        }
+    }
+
+    @Test
     func `accepts only supported plain LAN hosts`() throws {
         for host in ["wendyos-kb-jetson-orin-nano-004.local", "127.0.0.1", "192.168.50.251"] {
             #expect(try HTTPAppFixture.requireLANDevice(host) == host)

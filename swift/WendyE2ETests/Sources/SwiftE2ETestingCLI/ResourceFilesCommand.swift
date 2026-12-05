@@ -35,6 +35,41 @@ struct ResourceFilesCommand: AsyncParsableCommand {
                 print("resource-remove-v1")
                 return
             }
+            if arguments == ["--attached-capability"] {
+                _ = try WendyE2ESession.processRunnerPath()
+                print("resource-attached-v1")
+                return
+            }
+            if arguments.first == "attached" {
+                guard arguments.count >= 9,
+                    let step = ResourceAttachedCommand.Step(rawValue: arguments[7]),
+                    UUID(uuidString: arguments[8])?.uuidString.lowercased() == arguments[8]
+                else { throw ValidationError("Invalid resource run or operation ID") }
+                let project = try ResourceProjectFiles(
+                    name: arguments[1],
+                    app: arguments[2],
+                    selector: arguments[3],
+                    token: arguments[4],
+                    repository: arguments[5]
+                )
+                let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                    .appendingPathComponent(arguments[2]).appendingPathComponent(
+                        "run-" + arguments[8]
+                    )
+                let addresses = try JSONDecoder().decode(
+                    [String].self,
+                    from: Data(arguments[6].utf8)
+                )
+                try await ResourceAttachedCommand(
+                    directory: directory,
+                    selector: arguments[3],
+                    project: project,
+                    addresses: addresses,
+                    operation: Array(arguments[1...4]) + addresses + [arguments[8]]
+                )
+                .perform(step, binding: Array(arguments.dropFirst(9)))
+                return
+            }
             let removing = arguments.first == "remove"
             guard let first = arguments.first,
                 let action = ResourceProjectFiles.Action(rawValue: removing ? "authorize" : first),

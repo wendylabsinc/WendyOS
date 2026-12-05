@@ -73,10 +73,6 @@ struct `'wendy cloud tunnel'` {
         for key in ["WENDY_AGENT_SOCKET", "WENDY_CLOUD_INSECURE", "WENDY_BROKER_URL"] {
             try #require((ProcessInfo.processInfo.environment[key] ?? "").isEmpty, "Unset \(key)")
         }
-        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".github/ci-tests/http-app-loop/cloud_tunnel_contract.py").path
         try await HTTPAppFixture.scenario().runWithCloudObserver { cli, observer in
             var primaryError: (any Error)?
             do {
@@ -93,14 +89,15 @@ struct `'wendy cloud tunnel'` {
                         let direct = try await app.response(cli)
                         let unrelated = try await other.response(cli)
                         let inventory = try await app.inventory(cli)
-                        let arguments = [
-                            "--endpoint", target.endpoint, "--tenant", target.tenant,
-                            "--asset", target.asset, "--app", app.app,
-                            "--instance", direct.instance, "--remote-port", String(app.port),
-                            "--minimum-requests", String(direct.requests),
-                        ].map(LocalCLIAssertions.quote).joined(separator: " ")
-                        try await observer.sh(
-                            "python3 -I \(LocalCLIAssertions.quote(script)) \(arguments)"
+                        try await CloudTunnelObserver.run(
+                            on: observer,
+                            endpoint: target.endpoint,
+                            tenant: target.tenant,
+                            asset: target.asset,
+                            app: app.app,
+                            instance: direct.instance,
+                            remotePort: app.port,
+                            minimumRequests: direct.requests
                         )
                         #expect(try await app.inventory(cli) == inventory)
                         let after = try await other.response(cli, retryStartup: false)
@@ -198,25 +195,7 @@ struct `'wendy cloud tunnel'` {
         // should not imply that a listener or forwarding session remains active.
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await LocalCLIAssertions.prepare(cli)
-            let probe = """
-                import pathlib, socket
-                with socket.socket() as listener:
-                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    listener.bind(('127.0.0.1', 0))
-                    listener.listen()
-                    port = listener.getsockname()[1]
-                    with socket.create_connection(('127.0.0.1', port), timeout=1):
-                        accepted, _ = listener.accept()
-                        accepted.close()
-                    pathlib.Path('tunnel-local-port').write_text(str(port))
-                """
-            try await cli.sh(
-                posix: "python3 -I -c \(LocalCLIAssertions.quote(probe))",
-                power: "python -I -c \(LocalCLIAssertions.powerQuote(probe))"
-            )
-            let port = try #require(
-                Int(try await LocalCLIAssertions.read(cli, path: "tunnel-local-port"))
-            )
+            let port = try CloudTunnelObserver.selectUnusedLoopbackPort()
             for format in ["--json", "--json=false"] {
                 let result = try await LocalCLIAssertions.run(
                     cli,
@@ -241,23 +220,7 @@ struct `'wendy cloud tunnel'` {
                 #expect(result.stderr.contains("wendy auth login"))
                 #expect(!result.stderr.contains("Forwarding"))
                 #expect(!result.stderr.contains("Press Ctrl+C"))
-                let closed = """
-                    import socket
-                    with socket.socket() as probe:
-                        probe.settimeout(1)
-                        assert probe.connect_ex(('127.0.0.1', \(port))) != 0, 'listener remains open'
-                    with socket.socket() as listener:
-                        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                        listener.bind(('127.0.0.1', \(port)))
-                        listener.listen()
-                        with socket.create_connection(('127.0.0.1', \(port)), timeout=1):
-                            accepted, _ = listener.accept()
-                            accepted.close()
-                    """
-                try await cli.sh(
-                    posix: "python3 -I -c \(LocalCLIAssertions.quote(closed))",
-                    power: "python -I -c \(LocalCLIAssertions.powerQuote(closed))"
-                )
+                try CloudTunnelObserver.requireClosedAndReusable(port: port)
                 try await LocalCLIAssertions.unchanged(cli)
             }
         }

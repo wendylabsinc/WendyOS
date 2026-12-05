@@ -54,6 +54,7 @@
         let binary, state, artifacts, source, config: URL
         let environment: [String: String]
         private var journal: Journal
+        private var diagnostics: [DevCloudCLIDiagnostics.Record] = []
         private var asset: DevEnrollmentAsset?
         private var leaf: Leaf?
 
@@ -76,6 +77,9 @@
             guard
                 !FileManager.default.fileExists(
                     atPath: artifacts.appendingPathComponent("dev-cloud-enrollment.json").path
+                ),
+                !FileManager.default.fileExists(
+                    atPath: artifacts.appendingPathComponent("dev-cloud-cli-diagnostics.json").path
                 )
             else {
                 throw AppTerminalError("Existing Dev journal requires reconciliation")
@@ -105,26 +109,23 @@
             )
         }
 
-        /// Keep the predecessor's private file, validity-window and certificate checks
-        /// until their native replacements have the same descriptor and clock controls.
+        /// Validate the copied CLI profile and private Agent state without a second process.
+        /// Failures are collapsed here so private values cannot reach public artifacts.
         @discardableResult
         func privateObservation(_ phase: String) async throws -> String {
-            let script = CLIAndAgentScenario.repositoryRootDirectoryURL()
-                .appendingPathComponent("swift/Scripts/Fixtures/dev-cloud-enrollment/journey.py")
-            let result = try await cli.run(
-                executable: "/usr/bin/python3",
-                arguments: [
-                    "-IB", script.path, "--observe-private", phase, config.path, source.path,
-                    state.path,
-                ],
-                environment: ["PATH": "/usr/bin:/bin"],
-                timeoutSeconds: 8,
-                recording: .privateCommand
-            )
-            guard result.status.isSuccess && !result.timedOut && result.stderr.isEmpty else {
+            do {
+                guard
+                    let leaf = try DevCloudPrivateObservation.observe(
+                        phase,
+                        config: config,
+                        source: source,
+                        state: state
+                    )
+                else { return "" }
+                return String(decoding: try JSONEncoder().encode(leaf), as: UTF8.self)
+            } catch {
                 throw AppTerminalError("Private Dev observation failed: " + phase)
             }
-            return result.stdout
         }
 
         private func call(_ arguments: [String], direct: Bool = true) async throws -> String {
@@ -161,6 +162,22 @@
                 if ids.count == 1 { journal.recoveryAssetID = ids.first }
             }
             try save()
+            if result.status.isFailure || result.timedOut || result.status.terminationSignal != nil
+            {
+                let diagnostic = DevCloudCLIDiagnostics.record(
+                    command: arguments,
+                    exit: result.status.exitCode
+                        ?? result.status.terminationSignal.map { -Int($0) } ?? -1,
+                    stdout: result.stdout,
+                    stderr: result.stderr,
+                    secrets: try DevCloudPrivateObservation.diagnosticSecrets(config: config)
+                )
+                diagnostics.append(diagnostic)
+                try DevCloudCLIDiagnostics.write(
+                    diagnostics,
+                    to: artifacts.appendingPathComponent("dev-cloud-cli-diagnostics.json")
+                )
+            }
             guard result.status.isSuccess && !result.timedOut,
                 result.descendantCleanupRequired != true,
                 !result.stdout.contains("PRIVATE KEY"), !result.stderr.contains("PRIVATE KEY"),

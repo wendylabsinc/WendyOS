@@ -340,21 +340,32 @@ enum FirstAppFixture {
             try await FirstAppWorkspace.read(cli, path: "notes.txt")
                 == "Keep my source and instructions.\n"
         )
-        if cli.machine.os != .windows {
-            #if os(macOS) || os(Linux)
-                if FirstAppWorkspace.local(cli) {
-                    #expect(
-                        try await FirstAppWorkspace.regularMode(cli, name: "wendy.json") == 0o640
-                    )
-                    return
-                }
-            #endif
-            let permissions = try await python(
-                cli,
-                "import os, stat; print(stat.S_IMODE(os.stat('wendy.json').st_mode))"
+        guard let observation = manifestModeCommand(for: cli.machine.os) else { return }
+        #if os(macOS) || os(Linux)
+            if FirstAppWorkspace.local(cli) {
+                #expect(try await FirstAppWorkspace.regularMode(cli, name: "wendy.json") == 0o640)
+                return
+            }
+        #endif
+        let fallback = try await cli.sh(observation) { $0 }
+        try fallback.requireSuccess()
+        guard
+            let mode = Int(
+                fallback.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines),
+                radix: 8
             )
-            try permissions.requireSuccess()
-            #expect(permissions.normalizedStdout == "416\n")  // 0640
+        else { throw AppTerminalError("CLI host returned an invalid manifest permission mode") }
+        #expect(mode == 0o640)
+    }
+
+    static func manifestModeCommand(for os: WendyE2EMachineOS) -> String? {
+        switch os {
+        case .macOS:
+            "test -e wendy.json && stat -L -f %Lp wendy.json"
+        case .linux, .wendyOS:
+            "test -e wendy.json && stat -L -c %a -- wendy.json"
+        case .windows:
+            nil
         }
     }
 }
