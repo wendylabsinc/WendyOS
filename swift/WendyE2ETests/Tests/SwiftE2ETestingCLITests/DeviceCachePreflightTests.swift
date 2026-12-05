@@ -170,6 +170,117 @@
 
     @Suite
     struct DeviceCachePreflightTests {
+        private static let scripts = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts")
+
+        private static func runnerFunctions(_ names: [String]) throws -> String {
+            let source = try String(
+                contentsOf: scripts.appendingPathComponent("E2ETest.sh"),
+                encoding: .utf8
+            )
+            return try names.map { name in
+                let start = try #require(source.range(of: "\n\(name)() {")).lowerBound
+                let end = try #require(source[start...].range(of: "\n}\n")).upperBound
+                return String(source[start..<end])
+            }.joined(separator: "\n")
+        }
+
+        @Test func limitedAdmissionAndDirectCopyUseTheOriginalUser() async throws {
+            let f = try await CacheFixture(.swift)
+            let fm = FileManager.default
+            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+            let functions = try Self.runnerFunctions([
+                "shell_quote", "run_cli_command", "select_limited_auth_command",
+                "admit_limited_cli_auth_fixture", "preflight_cli_auth_fixture",
+            ])
+            let command = functions + "\nadmit_limited_cli_auth_fixture\n"
+            let bin = f.root.appendingPathComponent("bin")
+            try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+            let observer = bin.appendingPathComponent("wendy")
+            let script = #"""
+                #!/bin/bash
+                set -eu
+                test "$*" = "--json --device fixture.local device info"
+                test "$HOME" != "$CONTROL"
+                cmp "$WENDY_CONFIG_DIR/config.json" "$CONTROL/auth.json"
+                test -n "$(find "$WENDY_CONFIG_DIR/config.json" -perm 0600 -print)"
+                printf done > "$CONTROL/copied"
+                printf '{"version":"fixture"}'
+                """#
+            try script.write(to: observer, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: observer.path)
+            func run(
+                _ source: URL,
+                toolPath: URL,
+                repo: URL,
+                afterAdmission: String = ""
+            ) async throws -> WendyE2EShellResult {
+                var env = f.environment()
+                env.merge([
+                    "CLI_BIN_DIR": bin.path, "CLI_REPO_DIR": repo.path, "CLI_ADDRESS": "",
+                    "CLI_DEVICE_CACHE_FIXTURE": "", "CLI_AUTH_CONFIG_PATH": source.path,
+                    "AGENT_ADDRESS": "fixture.local", "LIMITED_AUTH": "true",
+                    "SUITE_TOOL": toolPath.path,
+                ]) { _, fixture in fixture }
+                return try await f.session.run(
+                    executable: "/bin/bash",
+                    arguments: [
+                        "-eu", "-c", command + afterAdmission + "\npreflight_cli_auth_fixture",
+                    ],
+                    environment: env,
+                    timeoutSeconds: 10,
+                    recording: .privateCommand
+                )
+            }
+            let good = Data("  {\"auth\":[]}\n".utf8)
+            try good.write(to: f.auth)
+            let copied = f.root.appendingPathComponent("copied")
+            let missing = f.root.appendingPathComponent("unprovisioned")
+            let actualRepo = Self.scripts.deletingLastPathComponent().deletingLastPathComponent()
+            // Older parsers accept --help anywhere, even for an unknown subcommand.
+            let stale = bin.appendingPathComponent("swift-e2e-testing")
+            let helpOnly = """
+                #!/bin/sh
+                [ "$#" = 2 ] && [ "$1" = _limited-auth ] && [ "$2" = --help ] || exit 64
+                echo 'USAGE: swift-e2e-testing <subcommand>'
+                """
+            try helpOnly.write(to: stale, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stale.path)
+            try fm.createSymbolicLink(
+                atPath: bin.appendingPathComponent("wendy-e2e-process").path,
+                withDestinationPath: try WendyE2ESession.processRunnerPath()
+            )
+            for (candidate, repo) in [(tool, missing), (missing, actualRepo), (stale, actualRepo)] {
+                let positive = try await run(f.auth, toolPath: candidate, repo: repo)
+                try positive.requireSuccess()
+                try fm.removeItem(at: copied)
+            }
+            let changed = try await run(
+                f.auth,
+                toolPath: tool,
+                repo: missing,
+                afterAdmission:
+                    #"printf '%s' '{"refreshToken":"synthetic"}' > "$CLI_AUTH_CONFIG_PATH""#
+            )
+            #expect(changed.status.isFailure)
+            #expect(!fm.fileExists(atPath: copied.path))
+            let personal = f.root.appendingPathComponent(".wendy/config.json")
+            try fm.createDirectory(
+                at: personal.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try good.write(to: personal)
+            for source in [personal, f.auth] {
+                try Data(#"{"refreshToken":"synthetic"}"#.utf8).write(to: f.auth)
+                let refused = try await run(source, toolPath: tool, repo: missing)
+                #expect(refused.status.isFailure)
+                #expect(!refused.stderr.contains("synthetic"))
+                #expect(!fm.fileExists(atPath: copied.path))
+            }
+        }
+
         @Test(arguments: [false, true])
         func `stock cache caller preserves scoped refusals and the broader profile contract`(
             separateShell: Bool
@@ -178,22 +289,10 @@
         {
             let f = try await CacheFixture(.swift)
             let files = FileManager.default
-            let scripts = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("Scripts")
-            let source = try String(
-                contentsOf: scripts.appendingPathComponent("E2ETest.sh"),
-                encoding: .utf8
-            )
-            let names = [
+            var functions = try Self.runnerFunctions([
                 "shell_quote", "run_cli_command", "linux_cache_tool_directory", "run_cache_command",
                 "preflight_cli_auth_fixture",
-            ]
-            var functions = try names.map { name in
-                let start = try #require(source.range(of: "\n\(name)() {")).lowerBound
-                let end = try #require(source[start...].range(of: "\n}\n")).upperBound
-                return String(source[start..<end])
-            }.joined(separator: "\n")
+            ])
             if separateShell {
                 // Exercise helper transfer into an empty CLI bin directory in CI.
                 functions += "\n" + #"run_cli_command() { /bin/bash -c "$1"; }"#
@@ -242,7 +341,7 @@
             #expect(try Data(contentsOf: f.seed) == seed)
             try f.expectRetired()
             try files.removeItem(at: f.snapshot)
-            let repo = scripts.deletingLastPathComponent().deletingLastPathComponent()
+            let repo = Self.scripts.deletingLastPathComponent().deletingLastPathComponent()
             try CacheFixture.write(
                 [
                     "auth": [[:], [:]],

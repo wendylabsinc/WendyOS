@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 /// Local static optimization checks use POSIX file modes and symlinks, with no
 /// image builds, daemon, device or saved sign-in. Fixtures require Python 3.
@@ -55,14 +56,16 @@ struct `'wendy project optimize'` {
             #expect(report.findings == OptimizeFixture.residualFindings)
             #expect(try await FirstAppFixture.snapshot(cli) == fixed)
             // A caller's customized ignore rules and mode also survive --fix.
-            try await LocalCLIAssertions.write(
+            try await FirstAppWorkspace.write(
                 cli,
                 path: ".dockerignore",
                 text: "# my rules\nprivate-data/\n"
             )
-            try await OptimizeFixture.python(
+            try await FirstAppWorkspace.change(
                 cli,
-                "from pathlib import Path; Path('.dockerignore').chmod(0o600)"
+                [.mode(".dockerignore", 0o600)],
+                legacy:
+                    "from pathlib import Path; Path('.dockerignore').chmod(0o600)"
             )
             let customized = try await FirstAppFixture.snapshot(cli)
             _ = try await OptimizeFixture.run(cli, ["--fix", "--json=false"], exit: 1)
@@ -80,19 +83,32 @@ struct `'wendy project optimize'` {
     func `selects service contexts and gates on severity and architecture`() async throws {
         try await scenario.run(authenticated: false) { cli, _ in
             try await OptimizeFixture.prepare(cli)
-            let setup = try await FirstAppFixture.python(
+            try await FirstAppWorkspace.change(
                 cli,
-                """
-                from pathlib import Path
-                Path('wendy.json').write_text('{"appId":"optimizer-spec","services":{"beta":{"context":"beta"},"alpha":{"context":"alpha"}}}\\n')
-                for name in ['alpha', 'beta']:
-                    Path(name).mkdir()
-                    Path(name, '.dockerignore').write_text('.git\\n')
-                Path('alpha/Dockerfile').write_text('FROM --platform=linux/amd64 alpine:3.20\\nCMD ["true"]\\n')
-                Path('beta/Containerfile').write_text('FROM alpine:3.20\\nCMD echo signals\\n')
-                """
+                [
+                    .text(
+                        "wendy.json",
+                        #"{"appId":"optimizer-spec","services":{"beta":{"context":"beta"},"alpha":{"context":"alpha"}}}"#
+                            + "\n"
+                    ),
+                    .directory("alpha"), .directory("beta"), .text("alpha/.dockerignore", ".git\n"),
+                    .text("beta/.dockerignore", ".git\n"),
+                    .text(
+                        "alpha/Dockerfile",
+                        "FROM --platform=linux/amd64 alpine:3.20\nCMD [\"true\"]\n"
+                    ),
+                    .text("beta/Containerfile", "FROM alpine:3.20\nCMD echo signals\n"),
+                ],
+                legacy: """
+                    from pathlib import Path
+                    Path('wendy.json').write_text('{"appId":"optimizer-spec","services":{"beta":{"context":"beta"},"alpha":{"context":"alpha"}}}\\n')
+                    for name in ['alpha', 'beta']:
+                        Path(name).mkdir()
+                        Path(name, '.dockerignore').write_text('.git\\n')
+                    Path('alpha/Dockerfile').write_text('FROM --platform=linux/amd64 alpine:3.20\\nCMD ["true"]\\n')
+                    Path('beta/Containerfile').write_text('FROM alpine:3.20\\nCMD echo signals\\n')
+                    """
             )
-            try setup.requireSuccess()
             let before = try await FirstAppFixture.snapshot(cli)
             let expected = [
                 OptimizeFixture.Finding(
@@ -152,24 +168,42 @@ struct `'wendy project optimize'` {
         try await scenario.run(authenticated: false) { cli, _ in
             try await OptimizeFixture.prepare(cli)
             let before = try await FirstAppFixture.snapshot(cli)
-            for (change, restore) in [
-                (
-                    "Path('.dockerignore').write_text('unexpected')",
-                    "Path('.dockerignore').unlink()"
-                ),
-                (
-                    "Path('notes.bin').write_bytes(b'changed')",
-                    "Path('notes.bin').write_bytes(bytes([0, 255, 10]))"
-                ),
-                ("Path('Dockerfile').chmod(0o600)", "Path('Dockerfile').chmod(0o640)"),
-                (
-                    "Path('notes-link').unlink(); Path('notes-link').symlink_to('Dockerfile')",
-                    "Path('notes-link').unlink(); Path('notes-link').symlink_to('notes.bin')"
-                ),
-            ] {
-                try await OptimizeFixture.python(cli, "from pathlib import Path\n" + change)
+            let probes: [([FirstAppWorkspace.Change], [FirstAppWorkspace.Change], String, String)] =
+                [
+                    (
+                        [.text(".dockerignore", "unexpected")], [.remove(".dockerignore")],
+                        "Path('.dockerignore').write_text('unexpected')",
+                        "Path('.dockerignore').unlink()"
+                    ),
+                    (
+                        [.bytes("notes.bin", Data("changed".utf8))],
+                        [.bytes("notes.bin", Data([0, 255, 10]))],
+                        "Path('notes.bin').write_bytes(b'changed')",
+                        "Path('notes.bin').write_bytes(bytes([0,255,10]))"
+                    ),
+                    (
+                        [.mode("Dockerfile", 0o600)], [.mode("Dockerfile", 0o640)],
+                        "Path('Dockerfile').chmod(0o600)", "Path('Dockerfile').chmod(0o640)"
+                    ),
+                    (
+                        [.remove("notes-link"), .link("notes-link", to: "Dockerfile")],
+                        [.remove("notes-link"), .link("notes-link", to: "notes.bin")],
+                        "Path('notes-link').unlink(); Path('notes-link').symlink_to('Dockerfile')",
+                        "Path('notes-link').unlink(); Path('notes-link').symlink_to('notes.bin')"
+                    ),
+                ]
+            for (change, undo, legacyChange, legacyUndo) in probes {
+                try await FirstAppWorkspace.change(
+                    cli,
+                    change,
+                    legacy: "from pathlib import Path\n" + legacyChange
+                )
                 #expect(try await FirstAppFixture.snapshot(cli) != before)
-                try await OptimizeFixture.python(cli, "from pathlib import Path\n" + restore)
+                try await FirstAppWorkspace.change(
+                    cli,
+                    undo,
+                    legacy: "from pathlib import Path\n" + legacyUndo
+                )
                 #expect(try await FirstAppFixture.snapshot(cli) == before)
             }
             let result = try await OptimizeFixture.run(cli, ["--json"], exit: 1)
@@ -323,32 +357,39 @@ enum OptimizeFixture {
             "Optimizer preservation fixtures require POSIX modes and symlinks"
         )
         try await LocalCLIAssertions.prepare(cli)
-        try await LocalCLIAssertions.write(
+        try await FirstAppWorkspace.write(
             cli,
             path: "wendy.json",
             text:
                 "{\"appId\":\"optimizer-spec\",\"entitlements\":[{\"type\":\"gpu\"}]}\n"
         )
-        try await LocalCLIAssertions.write(cli, path: "Dockerfile", text: dockerfile)
-        try await LocalCLIAssertions.write(
+        try await FirstAppWorkspace.write(cli, path: "Dockerfile", text: dockerfile)
+        try await FirstAppWorkspace.write(
             cli,
             path: "requirements.txt",
             text:
                 "# CPU-only wheel deliberately paired with GPU\ntorch==2.5.1+cpu\n"
         )
-        try await python(
+        try await FirstAppWorkspace.change(
             cli,
-            """
-            from pathlib import Path
-            Path('Dockerfile').chmod(0o640)
-            Path('wendy.json').chmod(0o600)
-            Path('requirements.txt').chmod(0o444)
-            Path('notes.bin').write_bytes(bytes([0, 255, 10]))
-            Path('notes.bin').chmod(0o751)
-            Path('notes-link').symlink_to('notes.bin')
-            Path('unrelated').mkdir()
-            Path('unrelated/.keep').write_text('leave hidden files alone\\n')
-            """
+            [
+                .mode("Dockerfile", 0o640), .mode("wendy.json", 0o600),
+                .mode("requirements.txt", 0o444),
+                .bytes("notes.bin", Data([0, 255, 10])), .mode("notes.bin", 0o751),
+                .link("notes-link", to: "notes.bin"), .directory("unrelated"),
+                .text("unrelated/.keep", "leave hidden files alone\n"),
+            ],
+            legacy: """
+                from pathlib import Path
+                Path('Dockerfile').chmod(0o640)
+                Path('wendy.json').chmod(0o600)
+                Path('requirements.txt').chmod(0o444)
+                Path('notes.bin').write_bytes(bytes([0, 255, 10]))
+                Path('notes.bin').chmod(0o751)
+                Path('notes-link').symlink_to('notes.bin')
+                Path('unrelated').mkdir()
+                Path('unrelated/.keep').write_text('leave hidden files alone\\n')
+                """
         )
     }
 
@@ -372,18 +413,23 @@ enum OptimizeFixture {
     }
 
     static func fixedFiles(_ cli: WendyE2ESession) async throws {
-        #expect(try await LocalCLIAssertions.read(cli, path: "Dockerfile") == fixedDockerfile)
-        #expect(try await LocalCLIAssertions.read(cli, path: ".dockerignore") == dockerignore)
-        try await python(
-            cli,
-            """
-            import pathlib, stat
-            for name, mode in [('Dockerfile', 0o640), ('.dockerignore', 0o644)]:
-                actual = pathlib.Path(name).lstat().st_mode
-                assert stat.S_ISREG(actual), name + ' must remain a regular file'
-                assert stat.S_IMODE(actual) == mode, name + ' mode changed'
-            """
-        )
+        #expect(try await FirstAppWorkspace.read(cli, path: "Dockerfile") == fixedDockerfile)
+        #expect(try await FirstAppWorkspace.read(cli, path: ".dockerignore") == dockerignore)
+        #if os(macOS) || os(Linux)
+            if FirstAppWorkspace.local(cli) {
+                #expect(try await FirstAppWorkspace.regularMode(cli, name: "Dockerfile") == 0o640)
+                #expect(
+                    try await FirstAppWorkspace.regularMode(cli, name: ".dockerignore") == 0o644
+                )
+                return
+            }
+        #endif
+        let entries = try await tree(cli)
+        for (name, mode) in [("Dockerfile", 0o640), (".dockerignore", 0o644)] {
+            let entry = try #require(entries[name] as? [Any])
+            #expect(entry.first as? Int == mode)
+            #expect((entry.last as? [String])?.first == "file")
+        }
     }
 
     static func run(
@@ -393,6 +439,33 @@ enum OptimizeFixture {
     ) async throws -> WendyE2EShellResult {
         let home = try #require(cli.env["HOME"])
         try #require(cli.workingDirectory == home + "/work", "Requires the per-test sandbox")
+        if FirstAppWorkspace.local(cli) {
+            let result = try await FirstAppFixture.run(
+                cli,
+                ["project", "optimize"] + flags,
+                succeeds: exit == 0,
+                optimizer: true
+            )
+            #expect(result.status.exitCode == exit)
+            return result
+        }
+        return try await runOnCLIHost(cli, flags, exit: exit, selectNative: true)
+    }
+
+    static func runUsingPython(
+        _ cli: WendyE2ESession,
+        _ flags: [String],
+        exit: Int
+    ) async throws -> WendyE2EShellResult {
+        try await runOnCLIHost(cli, flags, exit: exit, selectNative: false)
+    }
+
+    private static func runOnCLIHost(
+        _ cli: WendyE2ESession,
+        _ flags: [String],
+        exit: Int,
+        selectNative: Bool
+    ) async throws -> WendyE2EShellResult {
         // Record the exact exit outside the project snapshot. Timeout is never
         // accepted as an expected nonzero CLI result. No inherited routes/auth.
         let script = """
@@ -411,7 +484,12 @@ enum OptimizeFixture {
             sys.stderr.buffer.write(result.stderr)
             sys.exit(result.returncode)
             """
-        let result = try await FirstAppFixture.python(cli, script, arguments: flags)
+        let result = try await FirstAppFixture.authoringCommand(
+            cli,
+            fallback: script,
+            arguments: flags,
+            native: selectNative ? ["optimize"] + flags : nil
+        )
         let code = try await LocalCLIAssertions.read(cli, path: "../optimizer-exit")
         #expect(
             code == String(exit),
@@ -424,7 +502,13 @@ enum OptimizeFixture {
     }
 
     static func report(_ cli: WendyE2ESession, _ text: String) async throws -> Report {
-        let root = try await LocalCLIAssertions.read(cli, path: "../optimizer-directory")
+        let root: String
+        if FirstAppWorkspace.local(cli) {
+            let work = try #require(cli.workingDirectory)
+            root = URL(fileURLWithPath: work).resolvingSymlinksInPath().path
+        } else {
+            root = try await LocalCLIAssertions.read(cli, path: "../optimizer-directory")
+        }
         let object = try FirstAppFixture.object(text)
         let targetData = try JSONSerialization.data(withJSONObject: try #require(object["targets"]))
         let targets = try JSONDecoder().decode([Target].self, from: targetData)

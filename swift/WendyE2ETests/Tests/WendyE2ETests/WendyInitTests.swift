@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 @Suite
 struct `'wendy init'` {
@@ -250,13 +251,117 @@ struct `'wendy init'` {
     }
 
     /**
-     Without enough flags for non-interactive creation, prompts for missing
-     project choices, validates answers, and writes the same project shape
-     as the non-interactive path.
+     In a manual WendyOS project, the terminal wizard asks for the missing
+     language and capability choices. Selecting Python, no extra capabilities,
+     and no ROS 2 produces a consistent manifest, runnable Python source, and
+     container entry point without launching an assistant or contacting a device.
+     Requires a local POSIX CLI, per-test isolation, and Python 3.11+ for parsed
+     package metadata. Unsupported transport/isolation modes skip before setup.
      */
-    @Test(.disabled("INTERACTIVE: requires a PTY wizard harness for the project prompts."))
+    @Test(.enabled(if: ProjectAuthoringFixture.supported, ProjectAuthoringFixture.prerequisite))
     func `runs the interactive project wizard`() async throws {
-        // TODO: enable with a PTY-driven wizard harness.
+        let directory = AuthoringDirectory()
+        try await ProjectAuthoringFixture.scenario(kind: "init", directory: directory).run(
+            authenticated: false
+        ) {
+            cli,
+            _ in
+            let state = try await directory.state()
+            _ = try await ProjectAuthoringFixture.terminal(
+                cli,
+                root: state.root,
+                name: "init",
+                configDirectory: AuthoringDirectory.config(in: state.root),
+                arguments: [
+                    "init", "--here", "--app-id", state.appID, "--target", "wendyos", "--assistant",
+                    "skip", "--git-init", "no",
+                ],
+                steps: [
+                    .init("What language will you use?", send: "\r", also: ["Python", "Swift"]),
+                    .init("What does your app need access to?", send: "\r"),
+                    .init("Does your app use ROS 2", send: "n"),
+                ]
+            )
+            let observed = try await ProjectAuthoringFixture.observe(cli, root: state.root)
+            let expected: [String: Any] = [
+                "appId": state.appID, "version": "0.1.0", "platform": "linux", "language": "python",
+                "python": [:] as [String: String], "entitlements": [["type": "network"]],
+            ]
+            #expect(observed["manifest"] as? NSDictionary == expected as NSDictionary)
+            let package = state.appID.replacingOccurrences(of: "-", with: "_")
+            let files = try #require(observed["files"] as? [String: Any])
+            #expect(
+                Set(files.keys) == [
+                    "wendy.json", "pyproject.toml", "Dockerfile", "AGENTS.md", "CLAUDE.md",
+                    package, package + "/__init__.py",
+                ]
+            )
+            let source = try await LocalCLIAssertions.read(
+                cli,
+                path: state.root + "/project/\(package)/__init__.py"
+            )
+            #expect(source.contains("def main():"))
+            #expect(source.contains("Hello from \(state.appID)!"))
+            try await cli.sh(
+                "python3 -I \(LocalCLIAssertions.quote(state.root + "/project/\(package)/__init__.py"))"
+            ) { result in
+                #expect(result.status.isSuccess)
+                #expect(result.normalizedStdout == "Hello from \(state.appID)!\n")
+            }
+            // The generated Python package metadata is parsed by its own standard library.
+            let parsed = try await cli.run(
+                executable: "/usr/bin/env",
+                arguments: [
+                    "python3", "-I", "-c",
+                    "import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], 'rb'))))",
+                    state.root + "/project/pyproject.toml",
+                ],
+                timeoutSeconds: 5
+            )
+            try parsed.requireSuccess()
+            let metadata = try FirstAppFixture.object(parsed.stdout)
+            let project = try #require(metadata["project"] as? [String: Any])
+            #expect(project["name"] as? String == state.appID)
+            #expect(project["version"] as? String == "0.1.0")
+            #expect(project["requires-python"] as? String == ">=3.11")
+            #expect(project["dependencies"] as? [String] == [])
+            #expect(project["scripts"] as? NSDictionary == [package: package + ":main"])
+            let build = try #require(metadata["build-system"] as? [String: Any])
+            #expect(build["requires"] as? [String] == ["hatchling"])
+            #expect(build["build-backend"] as? String == "hatchling.build")
+            let contents = try String(
+                contentsOfFile: state.root + "/project/Dockerfile",
+                encoding: .utf8
+            )
+            var docker = [String: [String]]()
+            for line in contents.split(whereSeparator: \.isNewline) {
+                let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+                if fields.count == 2, fields[0].allSatisfy(\.isLetter) {
+                    docker[fields[0].uppercased(), default: []].append(String(fields[1]))
+                }
+            }
+            let commands = try #require(docker["CMD"])
+            #expect(commands.count == 1)
+            for command in commands {
+                let argv = try JSONSerialization.jsonObject(with: Data(command.utf8)) as? [String]
+                #expect(argv == ["uv", "run", "--no-sync", package])
+            }
+            #expect(docker["ENTRYPOINT"] == nil)
+            #expect(docker["FROM"] == ["ghcr.io/astral-sh/uv:python3.12-bookworm-slim"])
+            #expect(docker["WORKDIR"] == ["/app"])
+            #expect(docker["COPY"] == ["pyproject.toml uv.lock* ./", ". ."])
+            #expect(
+                docker["RUN"] == [
+                    "if [ -f uv.lock ]; then uv sync --frozen --no-install-project; else uv sync --no-install-project; fi",
+                    "if [ -f uv.lock ]; then uv sync --frozen; else uv sync; fi",
+                ]
+            )
+            try await ProjectAuthoringFixture.inspectInFreshProcesses(
+                cli,
+                root: state.root,
+                expected: expected
+            )
+        }
     }
 
     /**
@@ -356,7 +461,7 @@ extension `'wendy init'` {
             let entitlements = try #require(manifest["entitlements"] as? [[String: Any]])
             #expect(entitlements.count == 1)
             #expect(entitlements[0]["type"] as? String == "network")
-            let parsed = try await FirstAppFixture.python(
+            let parsed = try await FirstAppFixture.scaffoldPython(
                 cli,
                 """
                 import json, pathlib, tomllib
@@ -374,11 +479,11 @@ extension `'wendy init'` {
             let build = try #require(package["build-system"] as? [String: Any])
             #expect(build["requires"] as? [String] == ["hatchling"])
             #expect(build["build-backend"] as? String == "hatchling.build")
-            let dockerfile = try await LocalCLIAssertions.read(cli, path: "Dockerfile")
+            let dockerfile = try await FirstAppWorkspace.read(cli, path: "Dockerfile")
             #expect(dockerfile.contains("COPY . ."))
             #expect(dockerfile.contains("uv sync"))
             #expect(dockerfile.contains(#"CMD ["uv", "run", "--no-sync", "first_app"]"#))
-            let execution = try await FirstAppFixture.python(
+            let execution = try await FirstAppFixture.scaffoldPython(
                 cli,
                 """
                 import first_app
@@ -414,35 +519,68 @@ extension `'wendy init'` {
             try await FirstAppFixture.requirePythonScaffoldTools(cli)
             let wheelhouse = try #require(FirstAppFixture.pythonWheelhouse)
             _ = try await FirstAppFixture.run(cli, FirstAppFixture.manual)
-            let execution = try await FirstAppFixture.python(
+            #if os(macOS) || os(Linux)
+                if FirstAppWorkspace.local(cli) {
+                    let work = try #require(cli.workingDirectory)
+                    let temporary = try #require(cli.env["TMPDIR"])
+                    func run(
+                        _ arguments: [String],
+                        in path: String
+                    ) async throws -> WendyE2EShellResult {
+                        let result = try await cli.run(
+                            executable: "/bin/sh",
+                            arguments: [
+                                "-c",
+                                #"cd "$1" && shift && exec /usr/bin/env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" PIP_CONFIG_FILE=/dev/null PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 "$@""#,
+                                "package", path,
+                            ] + arguments,
+                            timeoutSeconds: 60,
+                            requireUTF8: true
+                        )
+                        try result.requireSuccess()
+                        return result
+                    }
+                    let result = try await FirstAppPythonPackage.install(
+                        wheelhouse: wheelhouse,
+                        work: work,
+                        temporary: temporary,
+                        run: run
+                    )
+                    #expect(result.stdout == "Hello from first-app!\n")
+                    #expect(result.stderr.isEmpty)
+                    return
+                }
+            #endif
+            let execution = try await FirstAppFixture.authoringCommand(
                 cli,
-                """
-                import json, os, pathlib, subprocess, sys
-                wheels = pathlib.Path(sys.argv[1]).resolve(strict=True)
-                assert wheels.is_dir(), 'wheelhouse must be a directory'
-                target = pathlib.Path(os.environ['TMPDIR']) / 'installed-first-app'
-                env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'PIP_'))}
-                env.update(PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1')
-                def run(args, cwd=None):
-                    result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                            capture_output=True, text=True, timeout=60)
-                    if result.returncode:
-                        sys.stdout.write(result.stdout)
-                        sys.stderr.write(result.stderr)
-                        raise RuntimeError('isolated package command failed: ' + str(args))
-                    return result
-                run([sys.executable, '-m', 'venv', str(target)])
-                scripts = target / ('Scripts' if os.name == 'nt' else 'bin')
-                python = scripts / ('python.exe' if os.name == 'nt' else 'python')
-                run([str(python), '-m', 'pip', 'install', '--no-index', '--no-cache-dir',
-                     '--find-links', str(wheels), '.'])
-                outside = target / 'outside-source'
-                outside.mkdir()
-                console = scripts / ('first_app.exe' if os.name == 'nt' else 'first_app')
-                result = run([str(console)], cwd=outside)
-                print(json.dumps({'stdout': result.stdout, 'stderr': result.stderr}))
-                """,
-                arguments: [wheelhouse]
+                fallback: """
+                    import json, os, pathlib, subprocess, sys
+                    wheels = pathlib.Path(sys.argv[1]).resolve(strict=True)
+                    assert wheels.is_dir(), 'wheelhouse must be a directory'
+                    target = pathlib.Path(os.environ['TMPDIR']) / 'installed-first-app'
+                    env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'PIP_'))}
+                    env.update(PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1')
+                    def run(args, cwd=None):
+                        result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                                capture_output=True, text=True, timeout=60)
+                        if result.returncode:
+                            sys.stdout.write(result.stdout)
+                            sys.stderr.write(result.stderr)
+                            raise RuntimeError('isolated package command failed: ' + str(args))
+                        return result
+                    run([sys.executable, '-m', 'venv', str(target)])
+                    scripts = target / ('Scripts' if os.name == 'nt' else 'bin')
+                    python = scripts / ('python.exe' if os.name == 'nt' else 'python')
+                    run([str(python), '-m', 'pip', 'install', '--no-index', '--no-cache-dir',
+                         '--find-links', str(wheels), '.'])
+                    outside = target / 'outside-source'
+                    outside.mkdir()
+                    console = scripts / ('first_app.exe' if os.name == 'nt' else 'first_app')
+                    result = run([str(console)], cwd=outside)
+                    print(json.dumps({'stdout': result.stdout, 'stderr': result.stderr}))
+                    """,
+                arguments: [wheelhouse],
+                native: ["package", wheelhouse]
             )
             try execution.requireSuccess()
             let output = try FirstAppFixture.object(execution.stdout)
@@ -471,11 +609,11 @@ extension `'wendy init'` {
             #expect(manifest["language"] as? String == "swift")
             #expect(manifest["python"] == nil)
             #expect(manifest["entitlements"] != nil)
-            let package = try await LocalCLIAssertions.read(cli, path: "Package.swift")
+            let package = try await FirstAppWorkspace.read(cli, path: "Package.swift")
             #expect(package.contains("name: \"first-app\""))
             #expect(package.contains(".executableTarget"))
             #expect(!package.contains("WendyLite"))
-            let source = try await LocalCLIAssertions.read(
+            let source = try await FirstAppWorkspace.read(
                 cli,
                 path: "Sources/first-app/main.swift"
             )
@@ -560,7 +698,7 @@ extension `'wendy init'` {
                 ),
                 (["--target", "wendy-lite", "--language", "python"], "wendy-lite requires swift"),
             ] {
-                try await LocalCLIAssertions.write(
+                try await FirstAppWorkspace.write(
                     cli,
                     path: "notes.txt",
                     text: "Keep my unrelated work.\n"
@@ -611,18 +749,24 @@ extension `'wendy init'` {
     @Test
     func `preserves partial Python projects and refuses repeated initialization`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            let setup = try await FirstAppFixture.python(
+            try await FirstAppWorkspace.change(
                 cli,
-                """
-                import pathlib
-                pathlib.Path('first_app').mkdir()
-                for name, text in {'first_app/__init__.py':'# valuable source\\n',
-                                   'Dockerfile':'# valuable recipe\\n', 'AGENTS.md':'Local instructions\\n',
-                                   'CLAUDE.md':'Local assistant instructions\\n', 'notes.txt':'Keep me\\n'}.items():
-                    pathlib.Path(name).write_text(text)
-                """
+                [
+                    .directory("first_app"), .text("first_app/__init__.py", "# valuable source\n"),
+                    .text("Dockerfile", "# valuable recipe\n"),
+                    .text("AGENTS.md", "Local instructions\n"),
+                    .text("CLAUDE.md", "Local assistant instructions\n"),
+                    .text("notes.txt", "Keep me\n"),
+                ],
+                legacy: """
+                    import pathlib
+                    pathlib.Path('first_app').mkdir()
+                    for name, text in {'first_app/__init__.py':'# valuable source\\n',
+                                       'Dockerfile':'# valuable recipe\\n', 'AGENTS.md':'Local instructions\\n',
+                                       'CLAUDE.md':'Local assistant instructions\\n', 'notes.txt':'Keep me\\n'}.items():
+                        pathlib.Path(name).write_text(text)
+                    """
             )
-            try setup.requireSuccess()
             let before = try FirstAppFixture.object(try await FirstAppFixture.snapshot(cli))
             _ = try await FirstAppFixture.run(cli, FirstAppFixture.manual)
             let after = try FirstAppFixture.object(try await FirstAppFixture.snapshot(cli))
@@ -663,20 +807,24 @@ extension `'wendy init'` {
     )
     func `preserves existing Swift sources when adding a package`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            let setup = try await FirstAppFixture.python(
+            try await FirstAppWorkspace.change(
                 cli,
-                """
-                from pathlib import Path
-                Path('Sources/first-app').mkdir(parents=True)
-                Path('Sources/first-app/main.swift').write_text('// valuable source\\n')
-                """
+                [
+                    .directory("Sources", allowExisting: true),
+                    .directory("Sources/first-app", allowExisting: true),
+                    .text("Sources/first-app/main.swift", "// valuable source\n"),
+                ],
+                legacy: """
+                    from pathlib import Path
+                    Path('Sources/first-app').mkdir(parents=True)
+                    Path('Sources/first-app/main.swift').write_text('// valuable source\\n')
+                    """
             )
-            try setup.requireSuccess()
             _ = try await FirstAppFixture.run(
                 cli,
                 FirstAppFixture.manual + ["--language", "swift"]
             )
-            let source = try await LocalCLIAssertions.read(
+            let source = try await FirstAppWorkspace.read(
                 cli,
                 path: "Sources/first-app/main.swift"
             )
@@ -708,22 +856,39 @@ extension `'wendy init'` {
                 import PackageDescription
                 let package = Package(name: "first-app", targets: [.executableTarget(name: "first-app")])
                 """
-            try await LocalCLIAssertions.write(cli, path: "Package.swift", text: package)
+            try await FirstAppWorkspace.write(cli, path: "Package.swift", text: package)
             _ = try await FirstAppFixture.run(
                 cli,
                 FirstAppFixture.manual + ["--language", "swift"]
             )
-            #expect(try await LocalCLIAssertions.read(cli, path: "Package.swift") == package)
-            let source = try await FirstAppFixture.python(
-                cli,
-                """
-                from pathlib import Path
-                p = Path('Sources/first-app/main.swift')
-                print(p.read_text() if p.is_file() else 'MISSING_SOURCE', end='')
-                """
-            )
-            try source.requireSuccess()
-            #expect(source.normalizedStdout == "print(\"Hello from first-app!\")\n")
+            #expect(try await FirstAppWorkspace.read(cli, path: "Package.swift") == package)
+            let path = "Sources/first-app/main.swift"
+            let source = try await cli.sh(
+                posix: """
+                    for parent in Sources Sources/first-app; do
+                      if [ -e "$parent" ] || [ -L "$parent" ]; then
+                        [ -d "$parent" ] && [ -x "$parent" ] || exit 1
+                      fi
+                    done
+                    if [ ! -e \(path) ] && [ ! -L \(path) ]; then exit 3; fi
+                    test -f \(path) && cat \(path)
+                    """,
+                power: """
+                    $current = $PWD.Path
+                    foreach ($component in '\(path)'.Split('/')) {
+                      $entries = [IO.Directory]::GetFileSystemEntries($current, $component)
+                      if ($entries.Length -eq 0) { exit 3 }
+                      $current = $entries[0]
+                    }
+                    [Console]::Write([IO.File]::ReadAllText($current))
+                    """
+            ) { $0 }
+            let missing = source.status.exitCode == 3
+            if !missing { try source.requireSuccess() }
+            #expect(!missing)
+            if !missing {
+                #expect(source.normalizedStdout == "print(\"Hello from first-app!\")\n")
+            }
         }
     }
 }

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -67,15 +68,158 @@ struct `'wendy device volumes remove'` {
     func `reports unreachable devices without partial success`() async throws {}
 
     /**
-     Removes the named volume only after confirmation or `--force`. Success
-     output identifies the removed volume.
+     Two apps mount the same named volume at different paths. Each writes a
+     record the other can read. After both consumers stop and are removed,
+     declining removal preserves both records. Confirming removes the volume.
+     Deploying again creates an empty volume, while the private peer continues
+     serving its original record from its original process.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: confirmation and successful removal need seeded managed-agent persistent-volume state."
+    @Test(.enabled(if: managedHTTPAppTestsEnabled))
+    func `removes a shared volume after confirmation and preserves private app data`() async throws
+    {
+        let privateCleanup = HTTPAppFixture.DeferredVolumeCleanup()
+        try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in
+            try await privateCleanup.run(cli)
+        }) { cli, _ in
+            try #require(cli.machine.os == .linux && !WendyE2EEnvironment.parallel)
+            try await HTTPAppFixture.withPersistedDeployment(cli, deferredCleanup: privateCleanup) {
+                peer in
+                let original = try await peer.response(cli)
+                let privateBytes = try await peer.writeFreshRecord(cli, process: original)
+                let baseline = try await peer.inventory(cli)
+
+                try await HTTPAppFixture.withPersistedDeployment(cli) { writer in
+                    let volume = try #require(writer.volume)
+                    let first = try await writer.response(cli)
+                    let message = try await writer.writeFreshRecord(cli, process: first)
+                    try #require(privateBytes != message)
+
+                    let reply = try await exchange(
+                        cli,
+                        writer: writer,
+                        first: first,
+                        message: message
+                    )
+                    try #require(reply != message && reply != privateBytes)
+                    try await peer.requireRecord(cli, process: original, bytes: privateBytes)
+                    try await peer.requireRecord(cli, process: original, bytes: nil, slot: .reply)
+                    try await writer.requireVolumeOwners(cli, owners: [writer.app])
+                    try await stopAndRemove(writer, cli)
+
+                    try await removeVolume(
+                        cli,
+                        writer: writer,
+                        volume: volume,
+                        baseline: baseline,
+                        confirm: false
+                    )
+                    try await writer.requireVolumeOwners(cli, owners: [])
+                    try await writer.deploy(cli)
+                    let recovered = try await writer.response(cli)
+                    try #require(recovered.instance != first.instance)
+                    try await writer.requireRecord(cli, process: recovered, bytes: message)
+                    try await writer.requireRecord(
+                        cli,
+                        process: recovered,
+                        bytes: reply,
+                        slot: .reply
+                    )
+                    try await writer.requireVolumeOwners(cli, owners: [writer.app])
+                    try await stopAndRemove(writer, cli)
+
+                    do {
+                        try await removeVolume(
+                            cli,
+                            writer: writer,
+                            volume: volume,
+                            baseline: baseline,
+                            confirm: true
+                        )
+                        let remaining = try await writer.volumes(cli)
+                        try #require(!remaining.contains { $0.name == volume.name })
+                    } catch {
+                        await volume.retain("Confirmed removal was not verified: \(error)")
+                        throw error
+                    }
+                    await volume.confirmedRemoval()
+                    try await writer.deploy(cli)
+                    let recreated = try await writer.response(cli)
+                    try #require(
+                        recreated.instance != recovered.instance
+                            && recreated.instance != first.instance
+                    )
+                    try await writer.requireRecord(cli, process: recreated, bytes: nil)
+                    try await writer.requireRecord(
+                        cli,
+                        process: recreated,
+                        bytes: nil,
+                        slot: .reply
+                    )
+                    try await writer.requireVolumeOwners(cli, owners: [writer.app])
+                    try await peer.requireRecord(cli, process: original, bytes: privateBytes)
+                    try await peer.requireVolumeOwners(cli, owners: [peer.app])
+                }
+            }
+        }
+    }
+
+    private func exchange(
+        _ cli: WendyE2ESession,
+        writer: HTTPAppFixture,
+        first: HTTPAppFixture.Response,
+        message: Data
+    ) async throws -> Data {
+        try await HTTPAppFixture.withProject(
+            cli: cli,
+            imageMayBeImported: false,
+            mode: .prebuiltCompose,
+            sharingWith: writer
+        ) { reader in
+            try await reader.deploy(cli)
+            let second = try await reader.response(cli)
+            try #require(second.instance != first.instance)
+            try await reader.requireVolumeOwners(cli, owners: [writer.app, reader.app])
+            try await reader.requireRecord(cli, process: second, bytes: message)
+            let reply = try await reader.writeFreshRecord(cli, process: second, slot: .reply)
+            try await writer.requireRecord(cli, process: first, bytes: reply, slot: .reply)
+            try await reader.requireVolumeOwners(cli, owners: [writer.app, reader.app])
+            try await reader.stop(cli, expectedVersion: nil)
+            return reply
+        }
+    }
+
+    private func stopAndRemove(_ app: HTTPAppFixture, _ cli: WendyE2ESession) async throws {
+        try await app.stop(cli, expectedVersion: nil)
+        try await cli.sh("\(app.command) device apps remove '\(app.app)' --force")
+    }
+
+    private func removeVolume(
+        _ cli: WendyE2ESession,
+        writer: HTTPAppFixture,
+        volume: HTTPAppFixture.VolumeCleanup,
+        baseline: [HTTPAppFixture.App],
+        confirm: Bool
+    ) async throws {
+        try await writer.requireRestoredApps(cli, baseline)
+        try await writer.requireVolumeOwners(cli, owners: [])
+        let root = try #require(cli.workingDirectory) + "/" + writer.app
+        let question = "Remove volume \"\(volume.name)\"? All data will be permanently deleted."
+        _ = try await ProjectAuthoringFixture.terminal(
+            cli,
+            root: root,
+            name: confirm ? "confirm" : "decline",
+            workingDirectory: root,
+            launcher: ["env", "WENDY_RUN_NO_CLOUD_FALLBACK=1"],
+            arguments: [
+                "--json=false", "--device", writer.device, "device", "volumes", "remove",
+                volume.name,
+            ],
+            steps: [
+                .init(question, send: confirm ? "y" : "n"),
+                .init(confirm ? "Volume \"\(volume.name)\" removed." : "Cancelled."),
+            ]
         )
-    )
-    func `removes a persistent volume after confirmation`() async throws {}
+    }
 
     /**
      Prompts for a volume when its name is omitted in an interactive session.

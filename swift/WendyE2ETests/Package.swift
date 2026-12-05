@@ -22,6 +22,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.6.0"),
         .package(url: "https://github.com/apple/swift-system", from: "1.6.0"),
         .package(url: "https://github.com/ajevans99/swift-json-schema.git", exact: "0.15.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.0.0"),
     ],
     targets: [
         .target(
@@ -35,6 +36,13 @@ let package = Package(
             swiftSettings: swiftSettings
         ),
         .target(name: "CWendyProcess"),
+        .target(
+            name: "WendyE2EWorkspace",
+            dependencies: [
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
+            ],
+            swiftSettings: swiftSettings
+        ),
         .executableTarget(
             name: "WendyE2EProcess",
             dependencies: [
@@ -46,6 +54,7 @@ let package = Package(
         .executableTarget(
             name: "SwiftE2ETestingCLI",
             dependencies: [
+                "WendyE2EWorkspace",
                 "WendyE2ETesting",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Subprocess", package: "swift-subprocess"),
@@ -73,7 +82,11 @@ let package = Package(
         ),
         .testTarget(
             name: "WendyE2ETests",
-            dependencies: ["WendyE2ETesting"],
+            dependencies: [
+                "WendyE2EWorkspace",
+                "WendyE2ETesting",
+                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
+            ],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings
         ),

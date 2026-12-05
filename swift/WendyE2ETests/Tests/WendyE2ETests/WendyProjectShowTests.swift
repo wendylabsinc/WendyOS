@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 @Suite
 struct `'wendy project show'` {
@@ -40,16 +41,26 @@ struct `'wendy project show'` {
         try await scenario.run(authenticated: false) { cli, _ in
             for path in ["selected app", "selected app/custom.json"] {
                 try await FirstAppFixture.prepareProject(cli)
-                let setup = try await FirstAppFixture.python(
+                try await FirstAppWorkspace.change(
                     cli,
-                    """
-                    from pathlib import Path
-                    Path('selected app').mkdir(exist_ok=True)
-                    Path('selected app/wendy.json').write_text('{"appId":"selected-app","version":"2.0.0"}')
-                    Path('selected app/custom.json').write_text('{"appId":"selected-file","version":"3.0.0"}')
-                    """
+                    [
+                        .directory("selected app", allowExisting: true),
+                        .text(
+                            "selected app/wendy.json",
+                            #"{"appId":"selected-app","version":"2.0.0"}"#
+                        ),
+                        .text(
+                            "selected app/custom.json",
+                            #"{"appId":"selected-file","version":"3.0.0"}"#
+                        ),
+                    ],
+                    legacy: """
+                        from pathlib import Path
+                        Path('selected app').mkdir(exist_ok=True)
+                        Path('selected app/wendy.json').write_text('{"appId":"selected-app","version":"2.0.0"}')
+                        Path('selected app/custom.json').write_text('{"appId":"selected-file","version":"3.0.0"}')
+                        """
                 )
-                try setup.requireSuccess()
                 let before = try await FirstAppFixture.snapshot(cli)
                 let result = try await FirstAppFixture.run(
                     cli,

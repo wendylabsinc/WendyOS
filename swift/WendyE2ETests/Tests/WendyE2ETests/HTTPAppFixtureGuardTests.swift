@@ -5,6 +5,23 @@ import WendyE2ETesting
 @Suite
 struct `HTTP app fixture guards` {
     @Test
+    func `separates the wrapper agent selector from the app HTTP host`() throws {
+        let app = try HTTPAppFixture(
+            device: "127.0.0.1:50051",
+            mode: .prebuiltCompose,
+            managedPort: 8080
+        )
+        #expect(app.device == "127.0.0.1:50051" && app.httpHost == "127.0.0.1" && app.port == 8080)
+        for target in [
+            "127.0.0.1", "localhost:50051", "127.0.0.1:50052", "192.0.2.5:50051", "vm:test",
+        ] {
+            #expect(throws: HTTPAppFixture.InvalidManagedTarget.self) {
+                try HTTPAppFixture(device: target, mode: .prebuiltCompose, managedPort: 8080)
+            }
+        }
+    }
+
+    @Test
     func `accepts only supported plain LAN hosts`() throws {
         for host in ["wendyos-kb-jetson-orin-nano-004.local", "127.0.0.1", "192.168.50.251"] {
             #expect(try HTTPAppFixture.requireLANDevice(host) == host)
@@ -40,4 +57,27 @@ struct `HTTP app fixture guards` {
             }
         }
     }
+    @Test
+    func `keyless inventory permits only its exact target warning`() throws {
+        let target = "dedicated-board.local"
+        let notice =
+            "\(target) is not enrolled: its identity was not verified against a saved device binding, and this connection is not encrypted.\n"
+        let ordinary = try HTTPAppFixture(device: target, mode: .prebuiltCompose)
+        let keyless = try HTTPAppFixture(
+            device: target,
+            mode: .prebuiltCompose,
+            allowKeylessInventoryWarning: true
+        )
+        #expect(ordinary.inventoryDiagnosticIsAllowed(""))
+        #expect(!ordinary.inventoryDiagnosticIsAllowed(notice))
+        #expect(keyless.inventoryDiagnosticIsAllowed(""))
+        #expect(keyless.inventoryDiagnosticIsAllowed(notice))
+        #expect(!keyless.inventoryDiagnosticIsAllowed(notice + "unexpected diagnostic\n"))
+        #expect(
+            !keyless.inventoryDiagnosticIsAllowed(
+                notice.replacingOccurrences(of: target, with: "other-board.local")
+            )
+        )
+    }
+
 }
