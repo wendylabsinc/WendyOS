@@ -32,22 +32,31 @@ extension SourceBuildFixture {
     private func prepareNativeLayers(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
         try await preparePrivateBuild(cli, agent: agent)
         let example = Self.repository.appendingPathComponent("Examples/StagefileGettingStarted")
-        let copy = try await FirstAppFixture.python(
-            cli,
-            """
-            import json, pathlib, shutil, sys
-            source, destination = map(pathlib.Path, sys.argv[1:])
-            for name in ('app.py', 'requirements.txt', 'build.stagefile.yaml', 'build.stagefile.lock.yaml'):
-                shutil.copy(source / name, destination / name)
-            manifest = json.loads((source / 'wendy.json').read_bytes())
-            assert manifest['appId'] == 'sh.wendy.examples.stagefile-getting-started'
-            manifest['appId'] = destination.name
-            (destination / 'wendy.json').write_text(json.dumps(manifest))
-            """,
-            arguments: [example.path, id]
+        let directory = try #require(cli.workingDirectory)
+        try Self.copyTutorial(
+            from: example,
+            to: URL(fileURLWithPath: directory).appendingPathComponent(id)
         )
-        try copy.requireSuccess()
         try await FirstAppFixture.validate(cli, path: id + "/wendy.json")
+    }
+
+    static func copyTutorial(from example: URL, to project: URL) throws {
+        let bytes = try Data(contentsOf: example.appendingPathComponent("wendy.json"))
+        guard FixtureJSONSyntax.problem(in: bytes) == nil,
+            var manifest = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+            manifest["appId"] as? String == "sh.wendy.examples.stagefile-getting-started"
+        else { throw AppTerminalError("Expected the StagefileGettingStarted example manifest") }
+        for name in [
+            "app.py", "requirements.txt", "build.stagefile.yaml", "build.stagefile.lock.yaml",
+        ] {
+            try StagefileBuildFixture.copyInput(name, from: example, to: project)
+        }
+        manifest["appId"] = project.lastPathComponent
+        try JSONSerialization.data(
+            withJSONObject: manifest,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        )
+        .write(to: project.appendingPathComponent("wendy.json"), options: .withoutOverwriting)
     }
 
     enum NativeLayerContract { case deployedRuntime, layerReuse }
@@ -154,23 +163,12 @@ extension SourceBuildFixture {
             return nil
         }
         do {
-            let result = try await FirstAppFixture.python(
-                cli,
-                """
-                import os, re, shutil, stat, sys
-                tmp = os.environ['TMPDIR']
-                parent, name = os.path.split(sys.argv[1])
-                if parent != tmp or os.path.realpath(tmp) != tmp or not re.fullmatch(r'wendy-build-image-[0-9]+[.]log', name):
-                    raise ValueError('expected an image build log in this CLI session temp directory')
-                directory = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-                with os.fdopen(fd, 'rb') as log:
-                    info = os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
-                        raise ValueError('expected an owned, single-link regular build log')
-                    shutil.copyfileobj(log, sys.stdout.buffer)
-                """,
-                arguments: [String(reference.dropFirst(prefix.count))]
+            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+            let result = try await cli.run(
+                executable: tool.path,
+                arguments: ["_build-failure-log", String(reference.dropFirst(prefix.count))],
+                timeoutSeconds: 30
             )
             try result.requireSuccess()
             return result.stdout
