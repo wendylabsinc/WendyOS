@@ -31,7 +31,7 @@ func TestBLEServerRevalidatesResumedClient(t *testing.T) {
 	if config.SessionTicketsDisabled || config.WrapSession == nil || config.UnwrapSession == nil {
 		t.Fatal("BLE server cannot resume scoped in-memory tickets")
 	}
-	state := tls.ConnectionState{DidResume: true, PeerCertificates: []*x509.Certificate{{Raw: []byte{0x60}}}}
+	state := tls.ConnectionState{CurveID: tls.X25519MLKEM768, DidResume: true, PeerCertificates: []*x509.Certificate{{Raw: []byte{0x60}}}}
 	if err := config.VerifyConnection(state); err != nil {
 		t.Fatalf("valid resumed device rejected: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestBLEDiscoveryAuthenticatesFullUUIDWithCollidingHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, resumed := range []bool{false, true} {
-		state := tls.ConnectionState{DidResume: resumed}
+		state := tls.ConnectionState{CurveID: tls.X25519MLKEM768, DidResume: resumed}
 		if err := config.VerifyConnection(state); err != nil || *authenticated != identity {
 			t.Fatalf("lower UUID with same hint: %v", err)
 		}

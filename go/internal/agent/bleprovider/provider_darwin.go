@@ -5,6 +5,7 @@ package bleprovider
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"sync"
@@ -139,13 +140,14 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 		Certificates: []tls.Certificate{cfg.Credentials.Certificate}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, NextProtos: []string{ALPN},
 		// Wendy's verifier checks issuer trust and tenant/principal instead of DNS.
 		InsecureSkipVerify: true,
-		CurvePreferences:   []tls.CurveID{tls.X25519},
+		CurvePreferences:   localmesh.BLEKeyExchangeGroups(),
 		VerifyConnection: func(state tls.ConnectionState) error {
 			chain := make([][]byte, len(state.PeerCertificates))
 			for i, c := range state.PeerCertificates {
 				chain[i] = c.Raw
 			}
-			identity, err := cfg.Credentials.Verify(chain, time.Now())
+			now := time.Now()
+			identity, err := cfg.Credentials.VerifyTLS(chain, now)
 			if err != nil {
 				return err
 			}
@@ -153,7 +155,7 @@ func dialDarwin(ctx context.Context, cfg Config, address string, adv Advertiseme
 			if peer == cfg.Credentials.Device || peer.Tenant() != cfg.Credentials.Device.Tenant() || deviceHint(peer.UUID()) != adv.DeviceHint || state.NegotiatedProtocol != ALPN {
 				return errors.New("BLE mesh peer mismatch")
 			}
-			return nil
+			return cfg.Credentials.CheckBLEKeyExchange(state, peer, now, x509.ExtKeyUsageClientAuth)
 		},
 	})
 	_, err = handshakeMeshOutbound(ctx, secure)
