@@ -54,40 +54,37 @@ struct `'wendy device top'` {
     @Test(
         .enabled(
             if: managedHTTPAppTestsEnabled
-                && ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"] != nil
+                && (ProcessInfo.processInfo.environment["WENDY_E2E_INTERACTIVE_TOP"] == "true"
+                    || ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"] != nil)
         )
     )
     func `diagnoses and restarts a service group in interactive top`() async throws {
-        let python = try #require(ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"])
-        try #require(python.hasPrefix("/") && !WendyE2EEnvironment.parallel)
-        try #require(WendyE2EMachine.cli.os == .linux && WendyE2EMachine.agent.os == .linux)
-        let quote = HTTPAppFixture.quote
-        let support = HTTPAppFixture.supportDirectory
+        #if os(Linux) || os(macOS)
+        try #require(!WendyE2EEnvironment.parallel && WendyE2EMachine.current.os == .linux)
+        try #require(WendyE2EMachine.cli.isLocal && WendyE2EMachine.agent.isLocal)
         try await HTTPAppFixture.runDirect { cli, _ in
-            let observer = quote(support.appendingPathComponent("interactive_top.py").path)
-            try await cli.sh("\(quote(python)) -I \(observer) --check")
-            let recording = try #require(cli.recorder?.testDirectoryPath)
-            try await HTTPAppFixture.withProject(
-                cli: cli,
-                imageMayBeImported: false,
-                mode: .prebuiltCompose
-            ) { app in
-                let setup = quote(support.appendingPathComponent("compose_pair.py").path)
+            try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false, mode: .prebuiltCompose) { app in
                 let sibling = try await HTTPAppFixture.allocateManagedPort(cli, excluding: app.port)
-                try await cli.sh("python3 -I \(setup) \(app.app) \(app.port) \(sibling)")
+                let work = try #require(cli.workingDirectory)
+                let compose = URL(fileURLWithPath: work).appendingPathComponent(app.app + "/compose.yml")
+                try ComposeWatch.requireAvailablePorts([app.port, sibling])
+                let pair = try ComposeWatch.pair(Data(contentsOf: compose), webPort: app.port, siblingPort: sibling, edited: false)
+                try pair.write(to: compose, options: .atomic)
                 try await app.deploy(cli)
-                _ = try await runningInstances(cli, app, "http://127.0.0.1:\(sibling)/ready")
+                let web = try await DashboardRuntime.request(app, using: cli, retry: true)
+                let other = try await DashboardRuntime.request(app, using: cli, port: sibling, version: "sibling-v1", retry: true)
+                try #require(web.instance != other.instance)
+                try await app.requireState(cli, "RUNNING", expectedVersion: nil)
                 try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
-                    _ = try await peer.response(cli)
-                    try await cli.sh(
-                        """
-                        \(quote(python)) -I \(observer) \(app.app) \(app.port) \(sibling) \
-                          \(peer.app) \(peer.port) \(quote(recording))
-                        """
-                    )
+                    let witness = try await DashboardRuntime.request(peer, using: cli, retry: true)
+                    let runtime = DashboardRuntime(cli: cli, app: app, peer: peer, instance: web.instance, peerInstance: witness.instance)
+                    try await runtime.interactiveTop(sibling: sibling)
                 }
             }
         }
+        #else
+        throw AppTerminalError("Local managed Linux fixture required")
+        #endif
     }
 
     private func runningInstances(

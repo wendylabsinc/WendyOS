@@ -61,9 +61,17 @@
             seconds: Int = 8,
             _ match: @Sendable ([String]) -> T?
         ) async throws -> T {
+            try await untilScreen(label, seconds: seconds) { match($0.display) }
+        }
+
+        func untilScreen<T: Sendable>(
+            _ label: String,
+            seconds: Int = 8,
+            _ match: @Sendable (WendyE2ETerminalScreen) throws -> T?
+        ) async throws -> T {
             let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
             while ContinuousClock.now < deadline {
-                if let value = match(screen.display) { return value }
+                if let value = try match(screen) { return value }
                 do {
                     guard let bytes = try await child.readStdout(deadline: deadline) else {
                         throw DashboardFailure("Dashboard exited waiting for \(label)")
@@ -126,19 +134,21 @@
             _ command: [String],
             config: URL,
             transcript: String,
+            colored: Bool = false,
             forbidden: [String] = [],
             check: @escaping @Sendable ([String]) throws -> Void,
             body: @escaping @Sendable (DashboardTerminal) async throws -> Void
         ) async throws {
             let directory = try #require(cli.recorder?.testDirectoryPath)
             let file = URL(fileURLWithPath: directory).appendingPathComponent(transcript)
-            let argv =
-                [
-                    "-u", "CI", "WENDY_CONFIG_DIR=\(config.path)", "WENDY_RUN_NO_CLOUD_FALLBACK=1",
-                    "NO_COLOR=1", "COLORFGBG=15;0", "WENDY_ANALYTICS=false",
-                    "WENDY_NO_UPDATE_CHECK=1",
-                    "wendy", "--device", "127.0.0.1:50051",
-                ] + command
+            var argv = ["-u", "CI"]
+            if colored { argv += ["-u", "NO_COLOR"] }
+            argv += colored ? ["TERM=xterm-256color", "COLORTERM=truecolor"] : ["NO_COLOR=1"]
+            argv += [
+                "WENDY_CONFIG_DIR=\(config.path)", "WENDY_RUN_NO_CLOUD_FALLBACK=1",
+                "COLORFGBG=15;0", "WENDY_ANALYTICS=false", "WENDY_NO_UPDATE_CHECK=1",
+                "wendy", "--device", "127.0.0.1:50051",
+            ] + command
             try await cli.withProcess(
                 executable: "/usr/bin/env",
                 arguments: argv,

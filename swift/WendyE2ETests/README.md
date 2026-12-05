@@ -805,10 +805,12 @@ checks the selected app and its peer through HTTP and private containerd tasks.
 It also accepts the existing dashboard Python opt-in for older launchers.
 
 For `diagnoses and restarts a service group in interactive top`, set
-`WENDY_E2E_DASHBOARD_PYTHON` to the guest Python executable with
-`pyte==0.8.2` and `wcwidth==0.2.13`, alongside the managed HTTP opt-in.
-It uses the prebuilt two-service project and a peer. The PTY transcript records
-the host refresh, selected ports and logs, and the service-row stop and restart.
+`WENDY_E2E_INTERACTIVE_TOP=true` alongside the managed HTTP opt-in on local Linux.
+The Swift scenario drives the production terminal in color. It checks the selected
+service row, listeners and fresh request logs, stops and restarts both services,
+and verifies through HTTP and containerd that the peer keeps its original instance
+and process. The recording includes the raw PTY transcript. Older launchers can
+continue to use the dashboard Python opt-in.
 
 ```bash
 WENDY_E2E_MANAGED_HTTP_APP=true bash Scripts/E2ETest.sh --managed-agent \

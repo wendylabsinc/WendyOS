@@ -522,22 +522,7 @@ extension `'wendy init'` {
             #if os(macOS) || os(Linux)
                 if FirstAppWorkspace.local(cli) {
                     let work = try #require(cli.workingDirectory)
-                    let wheels = URL(
-                        fileURLWithPath: wheelhouse,
-                        relativeTo: URL(fileURLWithPath: work, isDirectory: true)
-                    )
-                    .standardizedFileURL.resolvingSymlinksInPath()
-                    var directory: ObjCBool = false
-                    try #require(
-                        FileManager.default.fileExists(atPath: wheels.path, isDirectory: &directory)
-                            && directory.boolValue,
-                        "The offline wheelhouse must be a directory"
-                    )
                     let temporary = try #require(cli.env["TMPDIR"])
-                    let target = URL(fileURLWithPath: temporary).appendingPathComponent(
-                        "installed-first-app"
-                    )
-                    let scripts = target.appendingPathComponent("bin")
                     func run(
                         _ arguments: [String],
                         in path: String
@@ -555,57 +540,47 @@ extension `'wendy init'` {
                         try result.requireSuccess()
                         return result
                     }
-                    _ = try await run(["python3", "-m", "venv", target.path], in: work)
-                    _ = try await run(
-                        [
-                            scripts.appendingPathComponent("python").path, "-m", "pip", "install",
-                            "--no-index", "--no-cache-dir", "--find-links", wheels.path, ".",
-                        ],
-                        in: work
-                    )
-                    let outside = target.appendingPathComponent("outside-source")
-                    try FileManager.default.createDirectory(
-                        at: outside,
-                        withIntermediateDirectories: false
-                    )
-                    let result = try await run(
-                        [scripts.appendingPathComponent("first_app").path],
-                        in: outside.path
+                    let result = try await FirstAppPythonPackage.install(
+                        wheelhouse: wheelhouse,
+                        work: work,
+                        temporary: temporary,
+                        run: run
                     )
                     #expect(result.stdout == "Hello from first-app!\n")
                     #expect(result.stderr.isEmpty)
                     return
                 }
             #endif
-            let execution = try await FirstAppFixture.python(
+            let execution = try await FirstAppFixture.authoringCommand(
                 cli,
-                """
-                import json, os, pathlib, subprocess, sys
-                wheels = pathlib.Path(sys.argv[1]).resolve(strict=True)
-                assert wheels.is_dir(), 'wheelhouse must be a directory'
-                target = pathlib.Path(os.environ['TMPDIR']) / 'installed-first-app'
-                env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'PIP_'))}
-                env.update(PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1')
-                def run(args, cwd=None):
-                    result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                            capture_output=True, text=True, timeout=60)
-                    if result.returncode:
-                        sys.stdout.write(result.stdout)
-                        sys.stderr.write(result.stderr)
-                        raise RuntimeError('isolated package command failed: ' + str(args))
-                    return result
-                run([sys.executable, '-m', 'venv', str(target)])
-                scripts = target / ('Scripts' if os.name == 'nt' else 'bin')
-                python = scripts / ('python.exe' if os.name == 'nt' else 'python')
-                run([str(python), '-m', 'pip', 'install', '--no-index', '--no-cache-dir',
-                     '--find-links', str(wheels), '.'])
-                outside = target / 'outside-source'
-                outside.mkdir()
-                console = scripts / ('first_app.exe' if os.name == 'nt' else 'first_app')
-                result = run([str(console)], cwd=outside)
-                print(json.dumps({'stdout': result.stdout, 'stderr': result.stderr}))
-                """,
-                arguments: [wheelhouse]
+                fallback: """
+                    import json, os, pathlib, subprocess, sys
+                    wheels = pathlib.Path(sys.argv[1]).resolve(strict=True)
+                    assert wheels.is_dir(), 'wheelhouse must be a directory'
+                    target = pathlib.Path(os.environ['TMPDIR']) / 'installed-first-app'
+                    env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'PIP_'))}
+                    env.update(PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1')
+                    def run(args, cwd=None):
+                        result = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                                capture_output=True, text=True, timeout=60)
+                        if result.returncode:
+                            sys.stdout.write(result.stdout)
+                            sys.stderr.write(result.stderr)
+                            raise RuntimeError('isolated package command failed: ' + str(args))
+                        return result
+                    run([sys.executable, '-m', 'venv', str(target)])
+                    scripts = target / ('Scripts' if os.name == 'nt' else 'bin')
+                    python = scripts / ('python.exe' if os.name == 'nt' else 'python')
+                    run([str(python), '-m', 'pip', 'install', '--no-index', '--no-cache-dir',
+                         '--find-links', str(wheels), '.'])
+                    outside = target / 'outside-source'
+                    outside.mkdir()
+                    console = scripts / ('first_app.exe' if os.name == 'nt' else 'first_app')
+                    result = run([str(console)], cwd=outside)
+                    print(json.dumps({'stdout': result.stdout, 'stderr': result.stderr}))
+                    """,
+                arguments: [wheelhouse],
+                native: ["package", wheelhouse]
             )
             try execution.requireSuccess()
             let output = try FirstAppFixture.object(execution.stdout)
