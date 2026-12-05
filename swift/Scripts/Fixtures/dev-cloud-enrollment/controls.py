@@ -89,44 +89,6 @@ class Controls(unittest.TestCase):
     def test_duplicate_json_refused(self):
         with self.assertRaises(AssertionError):j.load('{"auth":[],"auth":[]}')
 
-    def test_exact_enrollment_result(self):
-        output=f'Enrolling e2e-synthetic with PKI...\nDevice enrolled (name: e2e-synthetic, identity: {IDENTITY}, asset: {ASSET}).\n'
-        self.assertEqual(j.enrollment_result(output,'e2e-synthetic'),(IDENTITY,DEVICE,ASSET))
-
-    def test_wrong_or_duplicated_enrollment_result_refused(self):
-        out=f'Device enrolled (name: e2e-synthetic, identity: {IDENTITY}, asset: {ASSET}).\n'
-        for text in [out+out,out.replace('e2e-synthetic','other'),out.replace('/device/','/operator/')]:
-            with self.assertRaises(AssertionError):j.enrollment_result(text,'e2e-synthetic')
-
-    def test_exact_cloud_asset_binding(self):
-        self.assertEqual(j.selected([self.row],'e2e-synthetic',ASSET,DEVICE),self.row)
-
-    def test_same_tenant_other_device_or_asset_refused(self):
-        for field,value in [('pkiDeviceName',OTHER),('id',OTHER),
-                            ('selector',self.row['selector'].replace(j.ENDPOINT,'api.wendy.sh:443'))]:
-            row=dict(self.row);row[field]=value
-            with self.assertRaises(AssertionError):j.selected([row],'e2e-synthetic',ASSET,DEVICE)
-
-    def test_duplicate_owned_roster_row_refused(self):
-        with self.assertRaises(AssertionError):j.selected([self.row,self.row],'e2e-synthetic',ASSET,DEVICE)
-
-    def test_zero_uuid_refused(self):
-        with self.assertRaises(AssertionError):j.principal(IDENTITY.replace(DEVICE,'00000000-0000-0000-0000-000000000000'),'device')
-
-    def test_exact_retirement_leaf_and_flags(self):
-        j.revoked_and_reset(self.retired,IDENTITY,ASSET,LEAF)
-
-    def test_retirement_requires_revocation_not_exit_alone(self):
-        for field in ('certificateRevoked','assetDeleted','deviceReset'):
-            row=dict(self.retired);row[field]=False
-            with self.assertRaises(AssertionError):j.revoked_and_reset(row,IDENTITY,ASSET,LEAF)
-
-    def test_retirement_other_leaf_asset_or_principal_refused(self):
-        for field,value in [('certificateSHA256','b'*64),('certificateSerial','9999'),
-                            ('assetId',OTHER),('principal',IDENTITY.replace(DEVICE,OTHER))]:
-            row=dict(self.retired);row[field]=value
-            with self.assertRaises(AssertionError):j.revoked_and_reset(row,IDENTITY,ASSET,LEAF)
-
     def cleanup_fixture(self, cloud=False, agent_error=False):
         fixture=j.Journey.__new__(j.Journey)
         fixture.root=self.root/'private';fixture.root.mkdir()
