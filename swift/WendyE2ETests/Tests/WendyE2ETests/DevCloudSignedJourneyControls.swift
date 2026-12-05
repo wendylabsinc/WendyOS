@@ -31,5 +31,62 @@
                 #expect(retained.calls.count == 2 && !retained.retired)
             }
         }
+
+        @Test func enrollmentDispatchCannotBeRepeatedAfterAnUnknownResult() throws {
+            var journal = DevCloudSignedJourney.Journal(
+                name: "owned",
+                privateState: "/stage/state",
+                privateProjection: "/stage/cli/config.json"
+            )
+            let index = try journal.reserve(
+                ["device", "enroll", "--name", "owned"],
+                direct: true
+            )
+            let encoded = try JSONEncoder().encode(journal)
+            var recovered = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: encoded
+            )
+
+            #expect(recovered.enrollmentDispatched)
+            #expect(recovered.calls[index].pid == nil)
+            #expect(recovered.calls[index].exit == nil)
+            #expect(throws: AppTerminalError.self) {
+                _ = try recovered.reserve(
+                    ["device", "enroll", "--name", "owned"],
+                    direct: true
+                )
+            }
+            #expect(recovered.calls.count == 1)
+        }
+
+        @Test func retirementCheckDoesNotConsumeTheSingleRetirementDispatch() throws {
+            var journal = DevCloudSignedJourney.Journal(
+                name: "owned",
+                privateState: "/stage/state",
+                privateProjection: "/stage/cli/config.json"
+            )
+            let preflight = try journal.reserve(
+                ["device", "unenroll", "--check", "--asset-id", "owned"],
+                direct: true
+            )
+            #expect(!journal.retirementDispatched)
+            let retirement = try journal.reserve(
+                ["device", "unenroll", "--asset-id", "owned", "--yes"],
+                direct: true
+            )
+
+            #expect(journal.retirementDispatched)
+            #expect(preflight == 0 && retirement == 1)
+            #expect(journal.calls[preflight].arguments.contains("--check"))
+            #expect(journal.calls[retirement].arguments.contains("--yes"))
+            #expect(throws: AppTerminalError.self) {
+                _ = try journal.reserve(
+                    ["device", "unenroll", "--asset-id", "owned", "--yes"],
+                    direct: true
+                )
+            }
+            #expect(journal.calls.count == 2)
+        }
     }
 #endif
