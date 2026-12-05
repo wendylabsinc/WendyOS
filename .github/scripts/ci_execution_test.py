@@ -102,7 +102,7 @@ if (group(p) === group(other)) throw Error('unrelated PRs share a group');
 
     def test_race_budget_remains_bounded_and_vet_is_separate(self):
         jobs = workflow("go-tests.yml")["jobs"]
-        self.assertEqual(jobs["unit-tests"]["runs-on"], "runs-on,runner=2cpu-linux-x64")
+        self.assertEqual(jobs["unit-tests"]["runs-on"], "runs-on,runner=4cpu-linux-x64")
         self.assertGreater(int(jobs["unit-tests"]["timeout-minutes"]), 0)
         self.assertLessEqual(int(jobs["unit-tests"]["timeout-minutes"]), 30)
         command = next(s["run"] for s in jobs["unit-tests"]["steps"] if s.get("name") == "Run tests")
