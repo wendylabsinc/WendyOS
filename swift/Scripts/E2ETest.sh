@@ -730,7 +730,14 @@ select_limited_auth_command() {
 tool=$(shell_quote "$tool")
 os=\$(uname -s)
 case \"\$os\" in
-  Darwin|Linux) if [[ -x \"\$tool\" && -x \"\${tool%/*}/wendy-e2e-process\" ]]; then printf native; exit 0; fi ;;
+  Darwin|Linux)
+    if [ -x \"\$tool\" ] && [ -x \"\${tool%/*}/wendy-e2e-process\" ] &&
+       help=\"\$(ulimit -c 0; \"\$tool\" _limited-auth --help 2>/dev/null)\" &&
+       printf '%s\n' \"\$help\" | grep -Fxq 'USAGE: swift-e2e-testing _limited-auth <source> [<destination>]' &&
+       (ulimit -c 0; \"\${tool%/*}/wendy-e2e-process\" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
+      printf native
+      exit 0
+    fi ;;
 esac
 printf python")" || return 1
   case "$available" in

@@ -239,7 +239,20 @@
             let copied = f.root.appendingPathComponent("copied")
             let missing = f.root.appendingPathComponent("unprovisioned")
             let actualRepo = Self.scripts.deletingLastPathComponent().deletingLastPathComponent()
-            for (candidate, repo) in [(tool, missing), (missing, actualRepo)] {
+            // Older parsers accept --help anywhere, even for an unknown subcommand.
+            let stale = bin.appendingPathComponent("swift-e2e-testing")
+            let helpOnly = """
+                #!/bin/sh
+                [ "$#" = 2 ] && [ "$1" = _limited-auth ] && [ "$2" = --help ] || exit 64
+                echo 'USAGE: swift-e2e-testing <subcommand>'
+                """
+            try helpOnly.write(to: stale, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stale.path)
+            try fm.createSymbolicLink(
+                atPath: bin.appendingPathComponent("wendy-e2e-process").path,
+                withDestinationPath: try WendyE2ESession.processRunnerPath()
+            )
+            for (candidate, repo) in [(tool, missing), (missing, actualRepo), (stale, actualRepo)] {
                 let positive = try await run(f.auth, toolPath: candidate, repo: repo)
                 try positive.requireSuccess()
                 try fm.removeItem(at: copied)
@@ -277,7 +290,8 @@
             let f = try await CacheFixture(.swift)
             let files = FileManager.default
             var functions = try Self.runnerFunctions([
-                "shell_quote", "run_cli_command", "linux_cache_tool_directory", "run_cache_command", "preflight_cli_auth_fixture",
+                "shell_quote", "run_cli_command", "linux_cache_tool_directory", "run_cache_command",
+                "preflight_cli_auth_fixture",
             ])
             if separateShell {
                 // Exercise helper transfer into an empty CLI bin directory in CI.
