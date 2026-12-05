@@ -935,6 +935,38 @@ throws after cleanup. Under the stock suite watchdog, each supervisor also
 registers before spawning so it can drain its group on the outer suite deadline.
 SSH and Windows sessions are rejected before launch.
 
+For live local children, `signal(_:deadline:)` targets the leader only.
+`interruptGroup(deadline:)` sends SIGINT to the original owned group while its
+leader remains unreaped. Neither operation establishes a natural foreground exit;
+group interruption also leaves the leader-only interrupt observation indeterminate.
+
+For CLI validation that must avoid network contact, local macOS and Linux
+sessions can use `runObservingConnections(executable:arguments:savedDefault:)`.
+It replaces the `127.0.0.1:1` argument sentinel with an owned loopback listener,
+proves a real handshake before launch, and writes the existing
+`network-observation.json` counts after exit. With `savedDefault: true`, it
+requires identical unauthenticated config/snapshot files and seeds a second,
+independent listener into both before launch. The child receives only the CLI
+fixture environment, including the resolved PATH and GOCOVERDIR, closed stdin,
+and the owned runner's split output and ten-second deadline. Deadline failures
+retain partial output and are explicitly rejected by `LocalCLIAssertions`.
+Remote/Windows validation retains the on-session backend pending qualification.
+
+Persistent saved-context checks can instead keep a
+`WendyE2ETCPConnectionObserver`, seed its `endpoint` before starting Wendy, and
+call `drain()` between commands. `positiveControl` records the successful initial
+handshake; each drain counts only subsequent queued connections and closes those
+peers. Close the observer in `defer`; separate instances have independent queues.
+
+For saved-context specs on a qualified SSH POSIX host, set
+`WENDY_E2E_CONTEXT_TOOLS_DIR` to its absolute directory containing the prebuilt
+`swift-e2e-testing` and `wendy-e2e-process` pair. No remote compiler is used.
+`WENDY_E2E_SSH_CONFIG` optionally selects a coordinator-side OpenSSH config;
+host-key verification stays enabled. The native backend requires an absolute,
+isolated CLI HOME/work directory and keeps one private listener/file owner across
+all calls. An explicitly configured helper failure fails the case. Without this
+qualified pair, and on Windows, the existing on-session backend remains active.
+
 Use `WendyE2ESession.with` for cleanup-safe lifetimes:
 
 ```swift

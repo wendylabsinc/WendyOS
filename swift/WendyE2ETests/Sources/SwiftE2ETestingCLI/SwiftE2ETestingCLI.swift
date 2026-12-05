@@ -12,6 +12,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             DeviceCacheCommand.self, LimitedAuthCommand.self,
             CaptureCommand.self, SourceCommand.self,
             SuiteWatchdogCommand.self,
+            ContextFixtureCommand.self,
             AggregateCommand.self,
             ReportCommand.self,
             ReviewCommand.self,

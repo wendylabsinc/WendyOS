@@ -13,10 +13,15 @@
         public private(set) var columns: Int
         public private(set) var x = 0
         public private(set) var y = 0
-        private var cells: [[String]]
-        private var savedCursor = (0, 0)
-        private var mainScreen: [[String]]?
-        private var mainCursor: (Int, Int)?
+        private struct Cell: Sendable {
+            var text: String
+            var explicitBackground = false
+        }
+        private var cells: [[Cell]]
+        private var backgroundIsExplicit = false
+        private var savedCursor = (0, 0, false)
+        private var mainScreen: [[Cell]]?
+        private var mainCursor: (Int, Int, Bool)?
         // A full last cell defers wrapping; x remains the actual visible column.
         private var pendingWrap = false
         private var region: (Int, Int)
@@ -26,15 +31,29 @@
         private var wrap = true
         private var replies: [[UInt8]] = []
 
-        public var display: [String] { cells.map { $0.joined() } }
+        public var display: [String] { cells.map { $0.map(\.text).joined() } }
 
         public var text: String { display.joined(separator: "\n") }
+
+        /// Zero-based cell rendition: an explicitly assigned SGR background,
+        /// including spaces and wide-character continuation cells. No palette
+        /// or foreground/inverse-style interpretation is exposed.
+        public func hasExplicitBackground(row: Int, column: Int) throws -> Bool {
+            try Self.require(
+                (0..<rows).contains(row) && (0..<columns).contains(column),
+                "Terminal cell outside display"
+            )
+            return cells[row][column].explicitBackground
+        }
 
         public init(rows: Int, columns: Int) throws {
             try Self.validate(rows: rows, columns: columns)
             self.rows = rows
             self.columns = columns
-            self.cells = Array(repeating: Array(repeating: " ", count: columns), count: rows)
+            self.cells = Array(
+                repeating: Array(repeating: Cell(text: " "), count: columns),
+                count: rows
+            )
             self.region = (0, rows - 1)
         }
 
@@ -43,17 +62,20 @@
         public mutating func resize(rows: Int, columns: Int) throws {
             try Self.validate(rows: rows, columns: columns)
             guard rows != self.rows || columns != self.columns else { return }
-            func resized(_ source: [[String]]) -> [[String]] {
-                var result = Array(repeating: Array(repeating: " ", count: columns), count: rows)
+            func resized(_ source: [[Cell]]) -> [[Cell]] {
+                var result = Array(
+                    repeating: Array(repeating: Cell(text: " "), count: columns),
+                    count: rows
+                )
                 for row in 0..<min(rows, self.rows) {
                     for column in 0..<min(columns, self.columns) {
                         result[row][column] = source[row][column]
                     }
                     // Clipping a wide character must not leave a half-glyph.
-                    if let scalar = result[row][columns - 1].unicodeScalars.first,
+                    if let scalar = result[row][columns - 1].text.unicodeScalars.first,
                         scalar.value >= 128 && wendy_terminal_cell_width(scalar.value) == 2
                     {
-                        result[row][columns - 1] = " "
+                        result[row][columns - 1].text = " "
                     }
                 }
                 return result
@@ -64,9 +86,11 @@
             self.columns = columns
             x = min(x, columns - 1)
             y = min(y, rows - 1)
-            savedCursor = (min(savedCursor.0, columns - 1), min(savedCursor.1, rows - 1))
+            savedCursor = (
+                min(savedCursor.0, columns - 1), min(savedCursor.1, rows - 1), savedCursor.2
+            )
             if let cursor = mainCursor {
-                mainCursor = (min(cursor.0, columns - 1), min(cursor.1, rows - 1))
+                mainCursor = (min(cursor.0, columns - 1), min(cursor.1, rows - 1), cursor.2)
             }
             pendingWrap = false
             region = (0, rows - 1)
@@ -108,9 +132,9 @@
                     } else {
                         try Self.require(escape.count == 2, "Invalid terminal escape")
                         switch byte {
-                        case 55: savedCursor = (x, y)
+                        case 55: savedCursor = (x, y, backgroundIsExplicit)
                         case 56:
-                            (x, y) = savedCursor
+                            (x, y, backgroundIsExplicit) = savedCursor
                             pendingWrap = false
                         case 68: newline()
                         case 69:
@@ -197,9 +221,9 @@
             )
             if width == 0 {
                 if pendingWrap {
-                    cells[y][x] += text
+                    cells[y][x].text += text
                 } else if x > 0 {
-                    cells[y][x - 1] += text
+                    cells[y][x - 1].text += text
                 }
                 return
             }
@@ -211,8 +235,10 @@
                     x = columns - width
                 }
             }
-            cells[y][x] = text
-            if width == 2 { cells[y][x + 1] = "" }
+            cells[y][x] = Cell(text: text, explicitBackground: backgroundIsExplicit)
+            if width == 2 {
+                cells[y][x + 1] = Cell(text: "", explicitBackground: backgroundIsExplicit)
+            }
             pendingWrap = x + width == columns
             x = min(columns - 1, x + width)
         }
@@ -221,7 +247,7 @@
             pendingWrap = false
             if y == region.1 {
                 cells.remove(at: region.0)
-                cells.insert(Array(repeating: " ", count: columns), at: region.1)
+                cells.insert(Array(repeating: blankCell, count: columns), at: region.1)
             } else {
                 y = min(rows - 1, y + 1)
             }
@@ -231,7 +257,7 @@
             pendingWrap = false
             if y == region.0 {
                 cells.remove(at: region.1)
-                cells.insert(Array(repeating: " ", count: columns), at: region.0)
+                cells.insert(Array(repeating: blankCell, count: columns), at: region.0)
             } else {
                 y = max(0, y - 1)
             }
@@ -299,17 +325,20 @@
                 try Self.require((0...3).contains(mode), "Invalid terminal erase mode")
                 // Mode 3 clears scrollback only; this observer stores no scrollback.
                 if mode == 2 {
-                    cells = Array(repeating: Array(repeating: " ", count: columns), count: rows)
+                    cells = Array(
+                        repeating: Array(repeating: blankCell, count: columns),
+                        count: rows
+                    )
                 } else if mode == 0 {
                     for row in y..<rows {
                         for column in (row == y ? min(x, columns) : 0)..<columns {
-                            cells[row][column] = " "
+                            cells[row][column] = blankCell
                         }
                     }
                 } else if mode == 1 {
                     for row in 0...y {
                         for column in 0..<(row == y ? min(x + 1, columns) : columns) {
-                            cells[row][column] = " "
+                            cells[row][column] = blankCell
                         }
                     }
                 }
@@ -321,11 +350,13 @@
                 )
                 let lower = mode == 0 ? min(x, columns) : 0
                 let upper = mode == 1 ? min(x + 1, columns) : columns
-                for column in lower..<upper { cells[y][column] = " " }
+                for column in lower..<upper { cells[y][column] = blankCell }
             case "X":
-                for column in min(x, columns)..<min(columns, x + value()) { cells[y][column] = " " }
-            case "s": savedCursor = (x, y)
-            case "u": (x, y) = savedCursor
+                for column in min(x, columns)..<min(columns, x + value()) {
+                    cells[y][column] = blankCell
+                }
+            case "s": savedCursor = (x, y, backgroundIsExplicit)
+            case "u": (x, y, backgroundIsExplicit) = savedCursor
             case "r":
                 let top = value() - 1
                 let bottom = value(1, default: rows) - 1
@@ -350,9 +381,9 @@
                         if enabled {
                             guard mainScreen == nil else { continue }
                             mainScreen = cells
-                            mainCursor = mode == 1049 ? (x, y) : nil
+                            mainCursor = mode == 1049 ? (x, y, backgroundIsExplicit) : nil
                             cells = Array(
-                                repeating: Array(repeating: " ", count: columns),
+                                repeating: Array(repeating: blankCell, count: columns),
                                 count: rows
                             )
                             x = 0
@@ -361,7 +392,12 @@
                         } else if let saved = mainScreen {
                             cells = saved
                             mainScreen = nil
-                            (x, y) = mode == 1049 ? (mainCursor ?? (0, 0)) : (0, 0)
+                            if mode == 1049 {
+                                (x, y, backgroundIsExplicit) =
+                                    mainCursor ?? (0, 0, backgroundIsExplicit)
+                            } else {
+                                (x, y) = (0, 0)
+                            }
                             mainCursor = nil
                             pendingWrap = false
                         }
@@ -380,9 +416,46 @@
                     replies.append(Array("\u{1b}[0n".utf8))
                 }
             case "c": replies.append(Array("\u{1b}[?1;2c".utf8))
-            case "m", "q": break  // Color/style cannot supply or alter observed answer text.
+            case "m": try sgr(values)
+            case "q": break
             default:
                 throw WendyE2ETerminalScreenError(description: "Unsupported terminal CSI \(final)")
+            }
+        }
+
+        private var blankCell: Cell { Cell(text: " ", explicitBackground: backgroundIsExplicit) }
+
+        private mutating func sgr(_ parameters: [Int]) throws {
+            let values = parameters.isEmpty ? [0] : parameters
+            var index = 0
+            while index < values.count {
+                switch values[index] {
+                case 0, 49: backgroundIsExplicit = false
+                case 40...47, 100...107: backgroundIsExplicit = true
+                case 38, 48, 58:
+                    // Consume foreground/underline color components too: an RGB
+                    // component of 48 or 49 must not change the background.
+                    let selector = values[index]
+                    try Self.require(index + 1 < values.count, "Incomplete terminal color")
+                    let mode = values[index + 1]
+                    try Self.require(mode == 5 || mode == 2, "Unsupported terminal color mode")
+                    let components = mode == 5 ? 1 : 3
+                    try Self.require(
+                        index + 1 + components < values.count,
+                        "Incomplete terminal color"
+                    )
+                    try Self.require(
+                        values[(index + 2)...(index + 1 + components)].allSatisfy {
+                            (0...255).contains($0)
+                        },
+                        "Invalid terminal color component"
+                    )
+                    if selector == 48 { backgroundIsExplicit = true }
+                    index += components + 2
+                    continue
+                default: break  // Other SGR styles do not assign a background.
+                }
+                index += 1
             }
         }
 

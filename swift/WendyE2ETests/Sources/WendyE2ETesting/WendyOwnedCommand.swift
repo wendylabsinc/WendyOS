@@ -39,4 +39,5 @@ package struct WendyOwnedExit: Codable {
 
 public enum WendyOwnedProcessError: Error {
     case unsupportedMachine, invalidArguments, runnerUnavailable, supervisionFailed
+    case invalidUTF8(stream: String, code: Int32, signal: Int32, timedOut: Bool)
 }
