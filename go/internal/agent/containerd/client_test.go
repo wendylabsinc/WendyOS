@@ -1424,7 +1424,7 @@ func TestBuildROS2Env_InvalidDomainID(t *testing.T) {
 	// Previously this returned an empty env, which meant the container started
 	// with no ROS_DOMAIN_ID at all and fell back to the global default domain 0 —
 	// i.e. a validation gap produced maximum exposure. It must fail instead.
-	got, err := buildROS2Env(cfg, "com.example.app", "")
+	got, err := buildROS2Env(cfg, "com.example.app", "", nil)
 	if err == nil {
 		t.Fatalf("expected an error for out-of-range domain ID, got env %v", got)
 	}

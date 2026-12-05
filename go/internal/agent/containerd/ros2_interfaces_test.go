@@ -64,7 +64,7 @@ func TestBuildROS2NetworkDoesNotSelectLoopbackTwice(t *testing.T) {
 		}
 	}
 	ros2HasExternalIPv4 = func() (bool, error) { return false, errors.New("unavailable") }
-	if _, err := buildROS2Env(cfg, "test.network", ""); err == nil {
+	if _, err := buildROS2Env(cfg, "test.network", "", nil); err == nil {
 		t.Fatal("interface observation error silently changed network selection")
 	}
 }
