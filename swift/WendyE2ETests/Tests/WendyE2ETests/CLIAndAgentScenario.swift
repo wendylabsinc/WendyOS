@@ -313,6 +313,30 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
         let workingDirectory: String?
     }
 
+    static func limitedAuthCopyCommand(
+        tool: String,
+        check: String,
+        source: String,
+        destination: String
+    ) -> String {
+        """
+        set -eu
+        set -- \(shellQuote(source)) \(shellQuote(destination))
+        tool=\(shellQuote(tool))
+        os=$(uname -s)
+        case "$os" in
+          Darwin|Linux)
+            if [ -x "$tool" ] && [ -x "${tool%/*}/wendy-e2e-process" ] &&
+               help="$(ulimit -c 0; "$tool" _limited-auth --help 2>/dev/null)" &&
+               printf '%s\\n' "$help" | grep -Fxq 'USAGE: swift-e2e-testing _limited-auth <source> [<destination>]' &&
+               (ulimit -c 0; "${tool%/*}/wendy-e2e-process" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
+              exec "$tool" _limited-auth "$@"
+            fi ;;
+        esac
+        exec python3 -I \(shellQuote(check)) "$@"
+        """
+    }
+
     private static func installCLIAuthFixture(into cli: WendyE2ESession, filename: String = "config.json") async throws {
         let source = WendyE2EEnvironment.cliAuthConfigPath ?? ""
         if Self.requiresLimitedAuth {
@@ -341,19 +365,12 @@ final class CLIAndAgentScenario: WendyE2EScenario, Sendable {
                     tool = bin + "/swift-e2e-testing"
                 }
                 try await caller.sh(
-                    posix: """
-                        set -eu
-                        set -- \(shellQuote(source)) \(shellQuote(destination))
-                        tool=\(shellQuote(tool ?? ""))
-                        os=$(uname -s)
-                        case "$os" in
-                          Darwin|Linux)
-                            if [ -x "$tool" ] && [ -x "${tool%/*}/wendy-e2e-process" ]; then
-                              exec "$tool" _limited-auth "$@"
-                            fi ;;
-                        esac
-                        exec python3 -I \(shellQuote(check)) "$@"
-                        """,
+                    posix: limitedAuthCopyCommand(
+                        tool: tool ?? "",
+                        check: check,
+                        source: source,
+                        destination: destination
+                    ),
                     power:
                         "python -I \(powerShellQuote(check)) \(powerShellQuote(source)) \(powerShellQuote(destination)); exit $LASTEXITCODE"
                 )
