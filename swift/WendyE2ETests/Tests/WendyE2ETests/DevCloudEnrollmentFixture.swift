@@ -95,6 +95,13 @@ enum DevCloudEnrollmentFixture {
                     configDirectory: try #require(cli.env["WENDY_CONFIG_DIR"]),
                     source: try #require(WendyE2EEnvironment.cliAuthConfigPath)
                 ) {
+                    #if os(Linux)
+                        if ProcessInfo.processInfo.environment["WENDY_E2E_NATIVE_DEV_ENROLLMENT"] == "true" {
+                            try await DevCloudSignedJourney.run(cli: cli, agentBin: URL(fileURLWithPath: directory),
+                                artifacts: URL(fileURLWithPath: artifacts))
+                            return
+                        }
+                    #endif
                     try await cli.sh(command) { result in
                         #expect(result.status.isSuccess)
                         #expect(result.stderr.isEmpty)

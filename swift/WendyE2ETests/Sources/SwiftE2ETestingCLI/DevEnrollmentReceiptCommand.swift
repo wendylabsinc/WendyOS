@@ -92,38 +92,16 @@ struct DevEnrollmentReceiptCommand: ParsableCommand {
                 return try issued.selected(in: rows)
             }
 
-            guard let row = input["response"] as? [String: Any],
-                row["principal"] as? String == identity
-            else { throw invalid }
-            func flag(_ key: String, is value: Bool) throws -> Bool {
-                guard let number = row[key] as? NSNumber,
-                    CFGetTypeID(number) == CFBooleanGetTypeID(),
-                    number.boolValue == value
-                else { throw invalid }
-                return value
-            }
-            if phase == .preflight {
-                return [
-                    "principal": identity,
-                    "cloudBindingVerified": try flag("cloudBindingVerified", is: true),
-                    "revocationAttempted": try flag("revocationAttempted", is: false),
-                    "assetDeleted": try flag("assetDeleted", is: false),
-                    "deviceReset": try flag("deviceReset", is: false),
-                ]
-            }
-            guard row["cloud"] as? String == endpoint, row["assetId"] as? String == asset,
-                let fingerprint = input["certificateSHA256"] as? String, !fingerprint.isEmpty,
-                let serial = input["certificateSerial"] as? String, !serial.isEmpty,
-                row["certificateSHA256"] as? String == fingerprint,
-                row["certificateSerial"] as? String == serial
-            else { throw invalid }
-            return [
-                "cloud": endpoint, "principal": identity, "assetId": asset,
-                "certificateSHA256": fingerprint, "certificateSerial": serial,
-                "certificateRevoked": try flag("certificateRevoked", is: true),
-                "assetDeleted": try flag("assetDeleted", is: true),
-                "deviceReset": try flag("deviceReset", is: true),
-            ]
+            guard let row = input["response"] as? [String: Any] else { throw invalid }
+            let issued = try DevEnrollmentAsset(
+                name: input["name"] as? String ?? "issued", assetID: asset,
+                principal: identity, tenant: tenant, endpoint: endpoint
+            )
+            return try issued.verifiedRetirementResponse(
+                row, endpoint: endpoint, preflight: phase == .preflight,
+                fingerprint: input["certificateSHA256"] as? String,
+                serial: input["certificateSerial"] as? String
+            )
         }
 
         /// Reconcile the command births with the journal only after the owner has finished cleanup.

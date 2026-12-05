@@ -450,6 +450,49 @@ class EnrollmentAgent:
                 'production Agent counters have no matching native metadata')
 
 
+def no_operator_secrets(root, auth):
+    # The public operator leaf necessarily participates in endpoint mTLS.
+    # Its secret access/proof material must never be installed in Agent state.
+    values = [auth['apiKey'].encode(), auth['dpopPrivateKey'].encode(),
+              auth['certificates'][0]['pemPrivateKey'].encode()]
+    for path in root.rglob('*'):
+        require(not path.is_symlink(), 'Agent state contains a redirected path')
+        if path.is_file():
+            raw = path.read_bytes()
+            require(not any(value in raw for value in values), 'Operator credential appeared in Agent state')
+
+
+def installed_leaf(config):
+    state = load((config/'provisioning.json').read_bytes())
+    require(state.get('enrolled') is True and state.get('cloudHost') == ENDPOINT
+            and not state.get('keyPem'), 'Expected actual Dev-issued enrollment with private key in its own file')
+    facts = certificate(state['certPem'])
+    require(facts['principal'] == state.get('principalURI'), 'Installed leaf and persisted principal differ')
+    principal(facts['principal'], 'device')
+    return facts
+
+
+def private_observation(mode, config, source, state):
+    # File custody only. The Swift scenario dispatches each public command itself.
+    require(mode in ('initial', 'profile', 'leaf', 'reset', 'state'), 'unknown private observation')
+    before = cli_config(source, initial=mode == 'initial')
+    current = cli_config(config, initial=mode == 'initial')
+    require(before['auth'] == current['auth'] and before['currentContext'] == current['currentContext'],
+            'scenario projection changed')
+    if mode == 'leaf':
+        facts = installed_leaf(state)
+        print(json.dumps({key: facts[key] for key in ('principal', 'fingerprint', 'serial')}))
+    if mode in ('reset', 'state'):
+        no_operator_secrets(state, current['auth'][0])
+    if mode == 'reset':
+        require(all(not (state/name).exists() and not (state/name).is_symlink() for name in ENROLLMENT_KEYS),
+                'reset retained enrollment files')
+        persisted = load((state/'provisioning.json').read_bytes())
+        require(persisted.get('enrolled') is False and not any(persisted.get(k) for k in
+                ('certPem', 'chainPem', 'keyPem', 'principalURI', 'acmeDirectoryURL', 'cloudHost')),
+                'reset retained issued identity')
+
+
 class Journey:
     def __init__(self, cli, agent_binary, artifacts):
         self.config = self.config_parent_identity = self.before = None
@@ -595,25 +638,10 @@ class Journey:
                 self.save()
 
     def no_operator_in_agent_state(self):
-        auth = self.before['auth'][0]
-        # The public operator leaf necessarily participates in endpoint mTLS.
-        # Its secret access/proof material must never be installed in Agent state.
-        values = [auth['apiKey'].encode(), auth['dpopPrivateKey'].encode(),
-                  auth['certificates'][0]['pemPrivateKey'].encode()]
-        for path in self.root.rglob('*'):
-            require(not path.is_symlink(), 'Agent state contains a redirected path')
-            if path.is_file():
-                raw = path.read_bytes()
-                require(not any(value in raw for value in values), 'Operator credential appeared in Agent state')
+        no_operator_secrets(self.root, self.before['auth'][0])
 
     def leaf(self):
-        state = load((self.agent.config/'provisioning.json').read_bytes())
-        require(state.get('enrolled') is True and state.get('cloudHost') == ENDPOINT
-                and not state.get('keyPem'), 'Expected actual Dev-issued enrollment with private key in its own file')
-        facts = certificate(state['certPem'])
-        require(facts['principal'] == state.get('principalURI'), 'Installed leaf and persisted principal differ')
-        principal(facts['principal'], 'device')
-        return facts
+        return installed_leaf(self.agent.config)
 
     def receipt(self, phase, response):
         state = self.state
@@ -813,7 +841,10 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        if sys.argv[1:2] == ['--observe-private'] and len(sys.argv) == 6:
+            private_observation(sys.argv[2], *map(Path, sys.argv[3:]))
+        else:
+            main()
     except BaseException:
         # Raw service errors may contain credential material. Public artifacts retain
         # stages/actual exits/owned identities; private logs await export privacy checks.

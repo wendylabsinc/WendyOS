@@ -30,8 +30,9 @@ actor AgentLifecycleFixture {
 
     struct OccupiedEndpoint: Error, Equatable { let port: Int }
 
-    func requireClosedEndpoints(_ cli: WendyE2ESession) async throws {
-        for port in [50051, 50052] {
+    func requireClosedEndpoints(_ cli: WendyE2ESession, port: Int = 50051) async throws {
+        try #require((1..<65535).contains(port))
+        for port in [port, port + 1] {
             let result = try await cli.run(
                 executable: "/usr/bin/env", arguments: ["ss", "-Hltnp", "sport = :\(port)"],
                 timeoutSeconds: 3

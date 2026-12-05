@@ -4,28 +4,6 @@
     import WendyE2ETesting
 
     struct DevCloudPrivateStoreControls {
-        /// ss reports the endpoints of each UNIX stream on separate rows.
-        static func connected(_ text: String, socket: String, daemon: Int32, agent: Int32) -> Bool {
-            var rows: [[Substring]] = []
-            for line in text.split(separator: "\n") {
-                let fields = line.split(whereSeparator: { $0.isWhitespace })
-                if fields.count >= 9, fields[0] == "u_str", fields[1] == "ESTAB" {
-                    rows.append(fields)
-                }
-            }
-            let serverPID = "pid=\(daemon),"
-            let clientPID = "pid=\(agent),"
-            for server in rows where server[4] == socket && server[8].contains(serverPID) {
-                guard let local = UInt64(server[5]), let peer = UInt64(server[7]), local > 0,
-                    peer > 0
-                else { continue }
-                for client in rows where client[5] == server[7] && client[7] == server[5] {
-                    if client[8].contains(clientPID) { return true }
-                }
-            }
-            return false
-        }
-
         @Test(arguments: ["containerd", "ctr"])
         func resolvesOnlyExecutableFilesInPathOrder(name: String) throws {
             let files = FileManager.default
@@ -102,7 +80,7 @@
                 #"u_str ESTAB 0 0 /tmp/owned/c.sock 101 * 201 users:(("containerd",pid=10,fd=7))"#
             let client = #"u_str ESTAB 0 0 * 201 * 101 users:(("wendy-agent",pid=20,fd=9))"#
             func match(_ output: String) -> Bool {
-                Self.connected(output, socket: "/tmp/owned/c.sock", daemon: 10, agent: 20)
+                DevEnrollmentAgent.connected(output, socket: "/tmp/owned/c.sock", daemon: 10, agent: 20)
             }
             let pair = listener + "\n" + client
             #expect(match(pair))
@@ -308,70 +286,11 @@
                 socket: URL,
                 daemon: Int32
             ) async throws -> Int32 {
-                try await AgentLifecycleFixture().requireClosedEndpoints(cli)
-                let native = state.appendingPathComponent("native-\(ordinal)")
-                try FileManager.default.createDirectory(
-                    at: native,
-                    withIntermediateDirectories: false,
-                    attributes: [.posixPermissions: 0o700]
-                )
-                let environment = [
-                    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": state.path,
-                    "GOCOVERDIR": native.path, "WENDY_CONTAINERD_ADDR": socket.path,
-                    "WENDY_CONFIG_PATH": state.path,
-                    "WENDY_AGENT_PORT": "50051", "WENDY_LOCAL_SOCKET": "off",
-                    "WENDY_REGISTRY_ADDR": "127.0.0.1:0",
-                    "WENDY_OTEL_PORT": "0", "WENDY_OTEL_HTTP_PORT": "0",
-                    "WENDY_COLLECT_DMESG": "false",
-                    "WENDY_DATA_DIR": state.appendingPathComponent("episodes").path,
-                    "WENDY_TELEMETRY_DIR": state.appendingPathComponent("telemetry").path,
-                ]
-                let binary = bins.appendingPathComponent("wendy-agent")
-                let pid = try await cli.withProcess(
-                    executable: binary.path,
-                    environment: environment,
-                    timeoutSeconds: 45,
-                    recording: .privateCommand
-                ) { process in
-                    let pid = await process.pid
-                    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-                    while true {
-                        let listeners = try await cli.run(
-                            executable: "/usr/bin/ss",
-                            arguments: ["-Hltnp", "sport = :50051"],
-                            timeoutSeconds: 3
-                        )
-                        try listeners.requireSuccess()
-                        let rows = listeners.stdout.split(separator: "\n")
-                        if !rows.isEmpty {
-                            var endpoints = Set<String>()
-                            for row in rows {
-                                let fields = row.split(whereSeparator: \.isWhitespace)
-                                try #require(fields.count >= 6 && fields[0] == "LISTEN")
-                                let endpoint = String(fields[3])
-                                try #require(
-                                    ["127.0.0.1:50051", "[::1]:50051"].contains(endpoint)
-                                        && fields[5].contains("pid=\(pid),")
-                                )
-                                try #require(endpoints.insert(endpoint).inserted)
-                            }
-                            try #require(endpoints.contains("127.0.0.1:50051"))
-                            break
-                        }
-                        try #require(
-                            ContinuousClock.now < deadline,
-                            "Disposable Agent did not listen"
-                        )
-                        try await Task.sleep(for: .milliseconds(50))
-                    }
-                    try #require(
-                        try FileManager.default.destinationOfSymbolicLink(
-                            atPath: "/proc/\(pid)/exe"
-                        ) == binary.path
-                    )
+                try await DevEnrollmentAgent.withAgent(
+                    ordinal, cli: cli, bins: bins, state: state, socket: socket, daemon: daemon, ready: {
                     let client = bins.appendingPathComponent("wendy")
                     let clientEnvironment = [
-                        "HOME": native.path, "PATH": "/usr/bin:/bin", "WENDY_ANALYTICS": "false",
+                        "HOME": state.appendingPathComponent("native-\(ordinal)").path, "PATH": "/usr/bin:/bin", "WENDY_ANALYTICS": "false",
                         "WENDY_RUN_NO_CLOUD_FALLBACK": "1", "WENDY_NO_UPDATE_CHECK": "1",
                     ]
                     for observation in [DevCloudEnrollmentFixture.DeviceObservation.accessOpen, .readOnlyInfo] {
@@ -393,39 +312,10 @@
                         try JSONSerialization.jsonObject(with: Data(apps.stdout.utf8)) as? [Any]
                     )
                     try #require(rows.isEmpty)
-                    let peers = try await cli.run(
-                        executable: "/usr/bin/ss",
-                        arguments: ["-Hxnp"],
-                        timeoutSeconds: 3,
-                        recording: .privateCommand
-                    )
-                    try peers.requireSuccess()
-                    try #require(
-                        Self.connected(
-                            peers.stdout,
-                            socket: socket.path,
-                            daemon: daemon,
-                            agent: pid
-                        ),
-                        "Agent has no connected UNIX stream to the owned containerd"
-                    )
+                    }
+                ) { process in
                     _ = try await DevCloudPrivateStore.stopDaemon(process)
-                    return pid
                 }
-                let entries = try FileManager.default.contentsOfDirectory(atPath: native.path)
-                let leaves = entries.filter {
-                    $0.hasPrefix("covcounters.")
-                        && $0.split(separator: ".").dropFirst(2).first == Substring(String(pid))
-                }
-                try #require(!leaves.isEmpty)
-                for leaf in leaves {
-                    try #require(entries.contains("covmeta." + leaf.split(separator: ".")[1]))
-                }
-                try await AgentLifecycleFixture().requireClosedEndpoints(cli)
-                print(
-                    "Agent \(ordinal) pid \(pid) used containerd pid \(daemon), listed zero apps and exited cleanly"
-                )
-                return pid
             }
         #endif
     }

@@ -1,8 +1,13 @@
 import Foundation
+#if os(Linux) || os(macOS)
+    import CoreFoundation
+#endif
 
 /// Public identity observed by the disposable Dev enrollment scenario.
 package struct DevEnrollmentAsset: Equatable, Sendable {
-    package struct Mismatch: Error {}
+    package struct Mismatch: Error {
+        package init() {}
+    }
 
     package let name, assetID, deviceID, principal, selector: String
 
@@ -79,6 +84,45 @@ package struct DevEnrollmentAsset: Equatable, Sendable {
             throw Mismatch()
         }
     }
+
+    #if os(Linux) || os(macOS)
+        package func verifiedRetirementResponse(
+            _ row: [String: Any], endpoint: String, preflight: Bool,
+            fingerprint: String?, serial: String?
+        ) throws -> [String: Any] {
+            guard row["principal"] as? String == principal
+            else { throw Mismatch() }
+            func flag(_ key: String, is value: Bool) throws -> Bool {
+                guard let number = row[key] as? NSNumber,
+                    CFGetTypeID(number) == CFBooleanGetTypeID(),
+                    number.boolValue == value
+                else { throw Mismatch() }
+                return value
+            }
+            if preflight {
+                return [
+                    "principal": principal,
+                    "cloudBindingVerified": try flag("cloudBindingVerified", is: true),
+                    "revocationAttempted": try flag("revocationAttempted", is: false),
+                    "assetDeleted": try flag("assetDeleted", is: false),
+                    "deviceReset": try flag("deviceReset", is: false),
+                ]
+            }
+            guard row["cloud"] as? String == endpoint, row["assetId"] as? String == assetID,
+                let fingerprint, !fingerprint.isEmpty,
+                let serial, !serial.isEmpty,
+                row["certificateSHA256"] as? String == fingerprint,
+                row["certificateSerial"] as? String == serial
+            else { throw Mismatch() }
+            return [
+                "cloud": endpoint, "principal": principal, "assetId": assetID,
+                "certificateSHA256": fingerprint, "certificateSerial": serial,
+                "certificateRevoked": try flag("certificateRevoked", is: true),
+                "assetDeleted": try flag("assetDeleted", is: true),
+                "deviceReset": try flag("deviceReset", is: true),
+            ]
+        }
+    #endif
 
     package static func deviceID(principal: String, tenant: String) throws -> String {
         let prefix = "spiffe://wendy.sh/tenant/\(tenant)/device/"
