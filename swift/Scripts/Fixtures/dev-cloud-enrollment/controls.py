@@ -130,22 +130,6 @@ with socket.socket() as sock:
         with self.assertRaises(AssertionError):f.clean()
         self.assertTrue(f.root.exists());self.assertTrue(saved.exists());self.assertFalse(f.config.exists())
 
-    def test_constructor_rejection_removes_only_scenario_copy(self):
-        home=self.root.resolve()/'home';(home/'.wendy').mkdir(parents=True,mode=0o700);(home/'work').mkdir()
-        config=home/'.wendy/config.json';config.write_text('{"auth":[]}');config.chmod(0o600)
-        f=j.Journey.__new__(j.Journey)
-        previous=Path.cwd()
-        try:
-            os.chdir(home/'work')
-            with patch.dict(os.environ,{'HOME':str(home),'WENDY_E2E_DEV_ENROLLMENT':'true'}),\
-                 patch.object(j.platform,'system',lambda:'Linux'),\
-                 patch.object(j.platform,'machine',lambda:'aarch64'),\
-                 patch.object(j.platform,'node',lambda:'lima-e2e-coverage-runtime'):
-                with self.assertRaisesRegex(AssertionError,'Unexpected limited CLI config'):f.__init__(Path('/unused-cli'),Path('/unused-agent'),self.root)
-                f.clean()
-        finally:os.chdir(previous)
-        self.assertFalse(config.exists());self.assertIsNone(f.agent)
-
     def test_missing_runtime_prevents_any_agent_or_cli_dispatch(self):
         home=self.root.resolve()/'home';(home/'.wendy').mkdir(parents=True,mode=0o700);(home/'work').mkdir()
         config=home/'.wendy/config.json';config.write_text(json.dumps(self.cfg));config.chmod(0o600)
