@@ -6,6 +6,10 @@
     import X509
     import WendyE2ETesting
 
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
+
     #if os(Linux)
         import Glibc
     #elseif os(macOS)
