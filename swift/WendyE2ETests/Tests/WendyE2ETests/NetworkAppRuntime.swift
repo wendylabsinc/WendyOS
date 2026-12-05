@@ -3,6 +3,7 @@ import WendyE2ETesting
 
 #if os(Linux)
     import Crypto
+    import CoreFoundation
     import Glibc
 #endif
 
@@ -357,7 +358,7 @@ enum NetworkAppRuntime {
 
     #if os(Linux)
         private static func pathExists(_ path: String) -> Bool {
-            var value = Glibc.stat()
+            var value = stat()
             return lstat(path, &value) == 0
         }
 
