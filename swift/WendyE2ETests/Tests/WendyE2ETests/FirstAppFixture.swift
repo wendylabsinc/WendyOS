@@ -151,10 +151,7 @@ enum FirstAppFixture {
         #if os(macOS) || os(Linux)
             if FirstAppWorkspace.local(cli) { return try await FirstAppWorkspace.snapshot(cli) }
         #endif
-        // The CLI machine owns the tree. Other transports still enumerate it in-session.
-        let result = try await python(
-            cli,
-            """
+        let legacy = """
             import hashlib, json, os, pathlib, stat
             tree = {}
             for root, dirs, files in os.walk('.', followlinks=False):
@@ -166,7 +163,25 @@ enum FirstAppFixture {
                     tree[p.as_posix()] = [stat.S_IMODE(mode), value]
             print(json.dumps(tree, sort_keys=True))
             """
-        )
+        let result: WendyE2EShellResult
+        if !cli.machine.isLocal, cli.machine.os == .linux || cli.machine.os == .macOS,
+            let bin = WendyE2EEnvironment.cliBinDirectory, !bin.isEmpty,
+            let home = cli.env["HOME"], cli.workingDirectory == home + "/work"
+        {
+            let tool = LocalCLIAssertions.quote(bin + "/swift-e2e-testing")
+            let runner = LocalCLIAssertions.quote(bin + "/wendy-e2e-process")
+            let command = """
+                if [ -x \(tool) ] && [ -x \(runner) ] &&
+                   capability=$(\(tool) _first-app-snapshot --capability 2>/dev/null) &&
+                   [ "$capability" = first-app-snapshot-v1 ]; then
+                    exec \(tool) _first-app-snapshot
+                fi
+                exec python3 -c \(LocalCLIAssertions.quote(legacy))
+                """
+            result = try await cli.sh(command) { $0 }
+        } else {
+            result = try await python(cli, legacy)
+        }
         try result.requireSuccess()
         return result.stdout
     }
