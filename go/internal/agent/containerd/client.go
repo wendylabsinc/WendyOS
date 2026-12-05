@@ -2464,7 +2464,10 @@ func (c *Client) StartSharedGroup(ctx context.Context, appID string, ids []strin
 		return true, fmt.Errorf("incomplete service labels for shared group %q", appID)
 	}
 
-	var primaryID string
+	if len(order) == 0 {
+		return true, nil
+	}
+	primaryID := ContainerName(appID, order[0])
 	for _, service := range order {
 		id := ContainerName(appID, service)
 		ch, err := c.startContainer(ctx, id, nil, "", restartPolicy, primaryID)
@@ -2472,9 +2475,6 @@ func (c *Client) StartSharedGroup(ctx context.Context, appID string, ids []strin
 			return true, fmt.Errorf("failed to start service %q: %w", id, err)
 		}
 		started(id, ch)
-		if primaryID == "" {
-			primaryID = id
-		}
 	}
 	return true, nil
 }
@@ -2488,6 +2488,8 @@ func (c *Client) StartContainer(ctx context.Context, appName, postStartAgentComm
 // lifecycle serialization here prevents AttachContainer from bypassing CNI
 // CHECK or racing an ordinary start while c.mu is released for external work.
 func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Reader, postStartAgentCommand string, restartPolicy *agentpb.RestartPolicy, primaryID string) (<-chan services.ContainerOutput, error) {
+	// A group start names its selected primary, including when starting the
+	// primary itself. Standalone starts leave primaryID empty.
 	startStarted := time.Now()
 	// Accept both "appID" and "appID_serviceName" forms. ParseContainerName
 	// validates both components so a crafted value cannot reach the label filter
@@ -2822,13 +2824,16 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		return nil, fmt.Errorf("cleaning stale task for %q: %w", appName, err)
 	}
 	staleTaskDuration = time.Since(phaseStarted)
+	joiningPrimary := primaryID != "" && primaryID != container.ID()
 	var primaryPID uint32
-	if primaryID != "" {
+	if joiningPrimary {
 		primaryPID, err = c.runningGroupPrimaryPID(ctx, primaryID)
 		if err != nil {
 			return nil, err
 		}
-		anchors, err := c.refreshSecondaryNamespaces(ctx, container, primaryPID, isolation)
+	}
+	if primaryID != "" {
+		anchors, err := c.refreshGroupNamespaces(ctx, container, primaryPID, isolation)
 		if err != nil {
 			return nil, fmt.Errorf("refreshing namespaces for %q: %w", appName, err)
 		}
@@ -3218,7 +3223,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	if err := ctx.Err(); err != nil {
 		return nil, failPreparedTask(fmt.Errorf("container %q start canceled before execution: %w", appName, err))
 	}
-	if primaryID != "" {
+	if joiningPrimary {
 		pid, err := c.runningGroupPrimaryPID(ctx, primaryID)
 		if err != nil {
 			return nil, failPreparedTask(err)
@@ -4333,7 +4338,7 @@ func (c *Client) RestartGroup(ctx context.Context, appID string) (map[string]<-c
 	if err := c.ensureGroupRestartAllowed(ctx, appID, order[0]); err != nil {
 		return nil, err
 	}
-	primaryCh, err := c.StartContainer(ctx, primaryName, "", nil)
+	primaryCh, err := c.startContainer(ctx, primaryName, nil, "", nil, primaryName)
 	if err != nil {
 		return nil, fmt.Errorf("RestartGroup: starting primary %q: %w", primaryName, err)
 	}
@@ -4412,9 +4417,10 @@ func (c *Client) runningGroupPrimaryPID(ctx context.Context, name string) (uint3
 	return task.Pid(), nil
 }
 
-// refreshSecondaryNamespaces patches only the namespace list of a stopped
-// container. The caller holds the anchors until the replacement task starts.
-func (c *Client) refreshSecondaryNamespaces(ctx context.Context, ctr containerd.Container, primaryPID uint32, isolation string) ([]*os.File, error) {
+// refreshGroupNamespaces patches only the namespace list of a stopped
+// container. A zero primaryPID clears inherited joins on the selected primary.
+// For a secondary, the caller holds the anchors until the replacement task starts.
+func (c *Client) refreshGroupNamespaces(ctx context.Context, ctr containerd.Container, primaryPID uint32, isolation string) ([]*os.File, error) {
 	info, err := ctr.Info(ctx)
 	if err != nil {
 		return nil, err
@@ -4439,9 +4445,16 @@ func (c *Client) refreshSecondaryNamespaces(ctx context.Context, ctr containerd.
 			return nil, err
 		}
 	}
-	anchors, err := localoci.JoinGroupNamespaces(&spec, primaryPID, isolation)
-	if err != nil {
-		return nil, err
+	var anchors []*os.File
+	if primaryPID == 0 {
+		if !localoci.ClearGroupNamespaceJoins(&spec, isolation) {
+			return nil, nil
+		}
+	} else {
+		anchors, err = localoci.JoinGroupNamespaces(&spec, primaryPID, isolation)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	linux["namespaces"], err = json.Marshal(spec.Linux.Namespaces)

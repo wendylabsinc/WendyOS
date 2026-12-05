@@ -17,6 +17,34 @@ var ociNSTypeToProcName = map[string]string{
 	"uts":     "uts",
 }
 
+// groupNamespaceTypes identifies the namespace entries managed by group joins.
+func groupNamespaceTypes(isolation string) map[string]bool {
+	switch isolation {
+	case "shared-ipc":
+		return map[string]bool{"ipc": true, "network": true, "uts": true}
+	case "shared-network":
+		return map[string]bool{"network": true, "uts": true}
+	default:
+		return nil
+	}
+}
+
+// ClearGroupNamespaceJoins makes existing group-managed entries private.
+func ClearGroupNamespaceJoins(spec *Spec, isolation string) bool {
+	if spec.Linux == nil {
+		return false
+	}
+	managed := groupNamespaceTypes(isolation)
+	changed := false
+	for i, ns := range spec.Linux.Namespaces {
+		if managed[ns.Type] && ns.Path != "" {
+			spec.Linux.Namespaces[i].Path = ""
+			changed = true
+		}
+	}
+	return changed
+}
+
 // JoinGroupNamespaces modifies spec so the container joins the Linux namespaces
 // owned by the primary container (identified by primaryPID).
 //
@@ -43,16 +71,8 @@ func JoinGroupNamespaces(spec *Spec, primaryPID uint32, isolation string) ([]*os
 		return nil, fmt.Errorf("JoinGroupNamespaces: primaryPID must be non-zero")
 	}
 
-	join := map[string]bool{}
-	switch isolation {
-	case "shared-ipc":
-		join["ipc"] = true
-		join["network"] = true
-		join["uts"] = true
-	case "shared-network":
-		join["network"] = true
-		join["uts"] = true
-	default:
+	join := groupNamespaceTypes(isolation)
+	if len(join) == 0 {
 		return nil, nil
 	}
 
