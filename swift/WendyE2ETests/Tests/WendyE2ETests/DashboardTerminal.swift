@@ -19,13 +19,15 @@
 
         init(
             _ child: WendyE2ELiveProcess,
+            rows: Int = 22,
+            columns: Int = 360,
             forbidden: [String],
             check: @escaping @Sendable ([String]) throws -> Void
         ) throws {
             self.child = child
             self.forbidden = forbidden.map { Data($0.utf8) }
             self.check = check
-            screen = try WendyE2ETerminalScreen(rows: 22, columns: 360)
+            screen = try WendyE2ETerminalScreen(rows: rows, columns: columns)
         }
 
         private func consume(_ bytes: [UInt8], reply: Bool = true) async throws {
