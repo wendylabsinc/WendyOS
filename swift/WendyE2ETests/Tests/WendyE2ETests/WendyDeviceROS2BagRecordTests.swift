@@ -48,7 +48,7 @@ struct `'wendy device ros2 bag record'` {
             try await fixture.deployApp(cli)
             try await cli.sh("\(helper) start-peer")
             #if os(Linux)
-                try await ROS2BagObserver(cli, app: app, helper: helper).record()
+                try await ROS2BagObserver(cli, app: app).record()
             #else
                 throw CocoaError(.featureUnsupported)
             #endif

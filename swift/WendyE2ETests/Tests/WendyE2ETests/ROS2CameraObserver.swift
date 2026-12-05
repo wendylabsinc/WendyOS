@@ -22,8 +22,7 @@ struct ROS2CameraObserver {
         try data.write(to: directory.appendingPathComponent(name), options: .withoutOverwriting)
     }
 
-    // Keep every public field when comparing unrelated cameras and the restored listing.
-    private func inventory(timeout: Int = 15) async throws -> Data {
+    func listCameras(timeout: Int) async throws -> Data {
         let listing = try await cli.run(
             executable: "/usr/bin/env",
             arguments: [
@@ -33,7 +32,13 @@ struct ROS2CameraObserver {
             requireUTF8: true
         )
         try listing.requireSuccess()
-        let rows = try Self.rows(Data(listing.stdout.utf8)).sorted {
+        return Data(listing.stdout.utf8)
+    }
+
+    // Keep every public field when comparing unrelated cameras and the restored listing.
+    private func inventory(timeout: Int = 15) async throws -> Data {
+        let bytes = try await listCameras(timeout: timeout)
+        let rows = try Self.rows(bytes).sorted {
             ($0["id"] as? Int ?? 0) < ($1["id"] as? Int ?? 0)
         }
         return try Self.encode(rows)
@@ -65,8 +70,8 @@ struct ROS2CameraObserver {
         }
     }
 
-    func watch(helper: String) async throws {
-        try await cli.sh("\(helper) find-camera")
+    func watch() async throws {
+        try await findCamera(within: .seconds(75))
         let camera = try JSONDecoder().decode(Camera.self, from: read("camera.json"))
         try #require(camera.topic == topic)
         let baseline = try read("initial-cameras.json")

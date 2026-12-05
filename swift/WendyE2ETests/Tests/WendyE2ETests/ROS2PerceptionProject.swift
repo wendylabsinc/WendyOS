@@ -8,11 +8,15 @@ import WendyE2ETesting
 #endif
 
 enum ROS2PerceptionProject {
-    static func prepare(_ cli: WendyE2ESession, app: String, recordingBag: Bool) async throws {
-        guard let work = cli.workingDirectory else { throw CocoaError(.fileNoSuchFile) }
+    static var sourceDirectory: URL {
         let repo = WendyE2EEnvironment.cliRepoDirectory.map { URL(fileURLWithPath: $0) }
             ?? CLIAndAgentScenario.repositoryRootDirectoryURL()
-        let source = repo.appendingPathComponent("swift/Scripts/ROS2Perception")
+        return repo.appendingPathComponent("swift/Scripts/ROS2Perception")
+    }
+
+    static func prepare(_ cli: WendyE2ESession, app: String, recordingBag: Bool) async throws {
+        guard let work = cli.workingDirectory else { throw CocoaError(.fileNoSuchFile) }
+        let source = sourceDirectory
         let project = URL(fileURLWithPath: work).appendingPathComponent(app)
         func run(_ arguments: [String]) async throws -> Data {
             let result = try await cli.run(

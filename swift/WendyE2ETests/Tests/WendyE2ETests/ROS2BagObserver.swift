@@ -11,15 +11,13 @@
     struct ROS2BagObserver {
         let cli: WendyE2ESession
         let app: String
-        let helper: String
         let directory: URL
         let camera: ROS2CameraObserver
         var topic: String { camera.topic }
 
-        init(_ cli: WendyE2ESession, app: String, helper: String) throws {
+        init(_ cli: WendyE2ESession, app: String) throws {
             self.cli = cli
             self.app = app
-            self.helper = helper
             camera = try ROS2CameraObserver(cli, app: app)
             directory = camera.directory
         }
@@ -34,7 +32,7 @@
                 timeoutSeconds: 30, requireUTF8: true
             )
             try refresh.requireSuccess()
-            try await cli.sh("\(helper) find-bag-camera")
+            try await camera.findCamera(within: .seconds(45))
             let args = [
                 "wendy", "--device", "127.0.0.1:50051", "device", "ros2", "bag", "record", topic,
                 "--domain", "42", "--output", app, "--json=false",

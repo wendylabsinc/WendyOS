@@ -124,7 +124,7 @@ struct `'wendy device camera view'` {
             try await cli.sh("\(helper) start-peer")
             let observer = try ROS2CameraObserver(cli, app: app)
             try await observer.observePeer(.present)
-            try await observer.watch(helper: helper)
+            try await observer.watch()
             try await fixture.remove(cli)
             try await observer.requireDeparture()
         }
