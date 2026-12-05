@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -120,13 +121,17 @@ struct `'wendy auth status'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    before = f.snapshot()
-                    for namespace in ('cloud', 'auth'):
-                        f.expect_status(f.run(namespace, 'status', '--json'))
-                        assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.statusJSON
+            ) { f in
+                var seeded = try f.original
+                seeded["future"] = ["unknown": ["keep": 42], "enabled": true] as [String: Any]
+                try await f.write(seeded)
+                let before = try await f.snapshot()
+                for namespace in ["cloud", "auth"] {
+                    try f.expectStatus(await f.run(namespace, "status", "--json"))
+                    #expect(try await f.snapshot() == before)
+                }
+            }
         }
     }
 
@@ -141,20 +146,30 @@ struct `'wendy auth status'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    before = f.snapshot()
-                    for namespace in ('cloud', 'auth'):
-                        result = f.run(namespace, 'status', '--json=false')
-                        expected = []
-                        for name, org, validity in (('alpha', 41, '✓   Certificate valid until 9999-01-01 00:00 UTC'), ('beta', 73, '✗   Certificate expired on 2001-01-01 00:00 UTC')):
-                            expected += ['Context: ' + name + (' (current)' if name == 'alpha' else ''),
-                                'Cloud:  ' + f.url, '  gRPC: ' + f.endpoint, '  Identity: fixture:' + name,
-                                '  User: ' + name + '-user', '  Org:  ' + str(org),
-                                '  Key:  ECDSA P-256 (OIDC login)', validity]
-                        assert result.stdout.splitlines() == expected, 'incorrect human status associations'
-                        assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.statusHuman
+            ) { f in
+                let before = try await f.snapshot()
+                for namespace in ["cloud", "auth"] {
+                    let result = try await f.run(namespace, "status", "--json=false")
+                    var expected: [String] = []
+                    for (name, org, validity) in [
+                        ("alpha", 41, "✓   Certificate valid until 9999-01-01 00:00 UTC"),
+                        ("beta", 73, "✗   Certificate expired on 2001-01-01 00:00 UTC"),
+                    ] {
+                        expected += [
+                            "Context: " + name + (name == "alpha" ? " (current)" : ""),
+                            "Cloud:  " + f.url, "  gRPC: " + f.endpoint,
+                            "  Identity: fixture:" + name,
+                            "  User: " + name + "-user", "  Org:  " + String(org),
+                            "  Key:  ECDSA P-256 (OIDC login)", validity,
+                        ]
+                    }
+                    var lines: [String] = []
+                    result.stdout.enumerateLines { line, _ in lines.append(line) }
+                    #expect(lines == expected, "incorrect human status associations")
+                    #expect(try await f.snapshot() == before)
+                }
+            }
         }
     }
 

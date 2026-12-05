@@ -14,22 +14,25 @@ struct `'wendy auth use'` {
     @Test
     func `persists a named selection between accounts at the same endpoint`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            try await ContextCLIAssertions.run(
-                cli,
-                body: #"""
-                    for name in ('beta', 'alpha', 'beta'):
-                        before = copy.deepcopy(f.original)
-                        before['currentContext'] = name
-                        result = f.run('auth', 'use', name, '--json=false')
-                        assert result.stdout == '✓ Switched to context "%s" (%s).\n' % (name, f.label(name))
-                        f.expect_config(before)
-                        saved = f.snapshot()
-                        f.expect_status(f.run('cloud', 'status', '--json'), current=name)
-                        result = f.run('auth', 'default', '--json=false')
-                        assert result.stdout == 'Current context: %s (%s)\n' % (name, f.label(name))
-                        assert f.snapshot() == saved, 'read-only follow-up mutated config'
-                    """#
-            )
+            try await ContextCLIAssertions.run(cli, legacyBody: LegacyContextCLIAssertions.select) {
+                f in
+                for name in ["beta", "alpha", "beta"] {
+                    var expected = try f.original
+                    expected["currentContext"] = name
+                    let result = try await f.run("auth", "use", name, "--json=false")
+                    #expect(
+                        result.stdout == "✓ Switched to context \"\(name)\" (\(f.label(name))).\n"
+                    )
+                    try await f.expectConfig(expected)
+                    let saved = try await f.snapshot()
+                    try f.expectStatus(await f.run("cloud", "status", "--json"), current: name)
+                    #expect(
+                        try await f.run("auth", "default", "--json=false").stdout
+                            == "Current context: \(name) (\(f.label(name)))\n"
+                    )
+                    #expect(try await f.snapshot() == saved, "read-only follow-up mutated config")
+                }
+            }
         }
     }
 
@@ -40,16 +43,25 @@ struct `'wendy auth use'` {
     @Test
     func `rejects an unknown selector without changing saved contexts`() async throws {
         try await self.scenario.run(authenticated: false) { cli, _ in
-            try await ContextCLIAssertions.run(
-                cli,
-                body: #"""
-                    before = f.snapshot()
-                    result = f.run('auth', 'use', 'missing-account', '--json=false', exit=1)
-                    for text in ('no auth session matches "missing-account"', 'Sessions stored here:', f.label('alpha'), f.label('beta'), 'wendy auth login', 'does not query the cloud'):
-                        assert text in result.stderr, 'missing actionable selector guidance'
-                    assert f.snapshot() == before
-                    """#
-            )
+            try await ContextCLIAssertions.run(cli, legacyBody: LegacyContextCLIAssertions.unknown)
+            { f in
+                let before = try await f.snapshot()
+                let result = try await f.run(
+                    "auth",
+                    "use",
+                    "missing-account",
+                    "--json=false",
+                    exit: 1
+                )
+                for text in [
+                    "no auth session matches \"missing-account\"", "Sessions stored here:",
+                    f.label("alpha"), f.label("beta"), "wendy auth login",
+                    "does not query the cloud",
+                ] {
+                    #expect(result.stderr.contains(text), "missing actionable selector guidance")
+                }
+                #expect(try await f.snapshot() == before)
+            }
         }
     }
 
@@ -62,14 +74,15 @@ struct `'wendy auth use'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    before = f.snapshot()
-                    result = f.run('auth', 'use', f.endpoint, '--json=false', exit=1)
-                    for text in ('matches multiple sessions', f.label('alpha'), f.label('beta')):
-                        assert text in result.stderr, 'missing ambiguity detail'
-                    assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.ambiguous
+            ) { f in
+                let before = try await f.snapshot()
+                let result = try await f.run("auth", "use", f.endpoint, "--json=false", exit: 1)
+                for text in ["matches multiple sessions", f.label("alpha"), f.label("beta")] {
+                    #expect(result.stderr.contains(text), "missing ambiguity detail")
+                }
+                #expect(try await f.snapshot() == before)
+            }
         }
     }
 
@@ -82,17 +95,19 @@ struct `'wendy auth use'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    incomplete = copy.deepcopy(f.original)
-                    incomplete['auth'][1].pop('certificates')
-                    f.write(incomplete)
-                    before = f.snapshot()
-                    result = f.run('auth', 'use', 'beta', '--json=false', exit=1)
-                    assert 'auth context "beta" has no certificates' in result.stderr
-                    assert 'wendy auth login' in result.stderr
-                    assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.incomplete
+            ) { f in
+                var incomplete = try f.original
+                var accounts = try #require(incomplete["auth"] as? [[String: Any]])
+                accounts[1].removeValue(forKey: "certificates")
+                incomplete["auth"] = accounts
+                try await f.write(incomplete)
+                let before = try await f.snapshot()
+                let result = try await f.run("auth", "use", "beta", "--json=false", exit: 1)
+                #expect(result.stderr.contains("auth context \"beta\" has no certificates"))
+                #expect(result.stderr.contains("wendy auth login"))
+                #expect(try await f.snapshot() == before)
+            }
         }
     }
 
@@ -105,13 +120,15 @@ struct `'wendy auth use'` {
         try await self.scenario.run(authenticated: false) { cli, _ in
             try await ContextCLIAssertions.run(
                 cli,
-                body: #"""
-                    before = f.snapshot()
-                    result = f.run('auth', 'use', '--json=false', exit=1)
-                    assert 'provide a context name when not running interactively' in result.stderr
-                    assert f.snapshot() == before
-                    """#
-            )
+                legacyBody: LegacyContextCLIAssertions.noninteractive
+            ) { f in
+                let before = try await f.snapshot()
+                let result = try await f.run("auth", "use", "--json=false", exit: 1)
+                #expect(
+                    result.stderr.contains("provide a context name when not running interactively")
+                )
+                #expect(try await f.snapshot() == before)
+            }
         }
     }
 }

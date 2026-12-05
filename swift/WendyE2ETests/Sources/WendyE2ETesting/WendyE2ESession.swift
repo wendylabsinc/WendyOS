@@ -67,6 +67,71 @@ public actor WendyE2ESession {
         // persistent transports, PTYs, temp state, or other session resources.
     }
 
+    #if os(macOS) || os(Linux)
+        // A private byte transport, not remote PID/group ownership. The caller's
+        // protocol must acknowledge remote cleanup before accepting success.
+        package func startSSHTransport(
+            executable: String,
+            arguments: [String] = [],
+            configurationFile: String? = nil,
+            timeoutSeconds: Double = 90
+        ) async throws -> WendyE2ELiveProcess {
+            guard !machine.isLocal, machine.os != .windows else {
+                throw WendyOwnedProcessError.unsupportedMachine
+            }
+            guard executable.hasPrefix("/"),
+                ([executable, machine.address, machine.user ?? ""] + arguments + [
+                    configurationFile ?? ""
+                ])
+                .allSatisfy({ !$0.utf8.contains(0) }),
+                !sshTarget(address: machine.address).hasPrefix("-"),
+                env.values.allSatisfy({ !$0.utf8.contains(0) }),
+                configurationFile.map({ $0.hasPrefix("/") }) ?? true
+            else { throw WendyOwnedProcessError.invalidArguments }
+            let prefix = harnessPrefix(resetDirectories: resetDirectoriesForNextCommand())
+            let command = wrapped(
+                "exec " + ([executable] + arguments).map(Self.shellQuote).joined(separator: " "),
+                harnessPrefix: prefix
+            )
+            var sshArguments = configurationFile.map { ["-F", $0] } ?? []
+            sshArguments += [
+                "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
+                "-o", "ControlMaster=no", "-o", "ControlPath=none",
+                "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=2",
+                "-o", "ServerAliveCountMax=2", "-T", sshTarget(address: machine.address),
+                "exec /bin/sh -c " + Self.shellQuote(command),
+            ]
+            let ambient = ProcessInfo.processInfo.environment
+            let transportEnvironment = ambient.filter {
+                ["PATH", "HOME", "TMPDIR", "SSH_AUTH_SOCK"].contains($0.key)
+            }
+            let local = try await Self.begin(for: .current)
+            let prepared = try await local.prepareOwnedCommand(
+                executable: Self.localSSHPath,
+                arguments: sshArguments,
+                environment: transportEnvironment,
+                recording: .privateCommand
+            )
+            let child = try WendyE2ELiveProcess(
+                session: self,
+                argv: prepared.argv,
+                command: "<private SSH transport>",
+                prefix: [],
+                environment: transportEnvironment,
+                mode: .pipes,
+                capture: .streaming,
+                timeoutSeconds: timeoutSeconds,
+                terminationGraceSeconds: 12,
+                transcriptLimit: 2 * 1024 * 1024,
+                recording: .privateCommand,
+                runnerURL: Self.ownedRunnerURL()
+            )
+            try await child.begin()
+            return child
+        }
+    #endif
+
     public static func with<Result>(
         _ machine: WendyE2EMachine,
         body: @Sendable (WendyE2ESession) async throws -> Result
@@ -291,6 +356,15 @@ public actor WendyE2ESession {
         self.resetDirectoriesOnFirstCommand = resetDirectoriesOnFirstCommand
         self.recorder = recorder
         self.verbose = verbose
+    }
+
+    // Apply the normal first-command directory setup before the observer edits
+    // a saved config. Otherwise that setup could delete the edited snapshot.
+    func prepareConnectionObservationWorkspace() async throws {
+        if !didRunCommand {
+            let result = try await run(executable: "/usr/bin/true", timeoutSeconds: 2)
+            try result.requireSuccess()
+        }
     }
 
     // MARK: - Private
