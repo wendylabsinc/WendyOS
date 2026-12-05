@@ -206,6 +206,27 @@ The replay expects the fresh INFO stdout marker in the default result and the
 matching ERROR stderr marker in the error-filtered result. A tool error fails
 the scenario on that call. [WDY-4443 — MCP log collection intermittently fails at its ten-second limit](https://linear.app/wendylabsinc/issue/WDY-4443/mcp-log-collection-intermittently-fails-at-its-ten-second-limit).
 
+### Private radio workflows
+
+These three opt-in tests require the isolated Linux hwsim fixture. It supplies
+the client and two access points, private NetworkManager and D-Bus, an unrelated
+saved profile, and the mounted association/profile verifier at
+`/run/wendy-e2e-wifi`. Run each case serially with a fresh fixture, a local
+managed Agent at `127.0.0.1:50051`, and per-test isolation.
+
+| Opt-in | SwiftPM filter |
+| --- | --- |
+| `WENDY_E2E_QUALIFIED_WIFI_TABLE=1` | `connects to secured and open networks from the management table` |
+| `WENDY_E2E_QUALIFIED_WIFI_TABLE=1` | `ranks and forgets saved networks from the management table` |
+| `WENDY_E2E_QUALIFIED_WIFI=1` | `wendy device wifi connect../.connects to a WiFi network` |
+
+The suite-qualified connect filter selects the device case even though the
+Cloud suite defines a method with the same name. The table workflows use the
+shared Swift PTY. Terminal bytes stay in memory for password-echo checks.
+The verifier checks association, DHCP and a fresh challenge at the selected AP.
+The saved-network case also checks cancellation, committed priorities and
+forgetting against the private profile store.
+
 ### Collect Go source coverage
 
 Local coverage is opt-in. CI collects Go coverage in direct nightly (03:17 UTC)
