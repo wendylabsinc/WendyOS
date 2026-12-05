@@ -712,11 +712,16 @@ The target-side `Scripts/ROS2Graph/observer.py` runs inside the pinned Humble
 container. It publishes monotonic graph samples atomically while the same DDS
 participant survives service removal. Swift verifies its container label, PID,
 process birth, fresh self-presence and three continuous seconds of departure.
-Humble's `ros2 node list --no-daemon --spin-time 0.5 --all` creates a new direct
-participant for each snapshot. Its default daemon route reads a separate cache.
+Humble's `ros2 node list --no-daemon --spin-time N --all` creates a new direct
+participant for each snapshot. With the observer's DDS variables supplied,
+half-second and two-second samples observed presence and later absence in the
+isolated fixture, while each call had a different participant lifetime. Its default daemon route reads a separate cache.
 Set `WENDY_E2E_ROS2_CLI_COMPARISON=true` and select
 `ROS2CLIObserverComparisonTests` in the same private runtime to record repeated
 CLI snapshots before and after removal alongside the continuing observer.
+The comparison copies the running observer's domain, RMW and CycloneDDS settings
+into each container exec call. It does not award continuous departure evidence
+to a snapshot that never observed the services.
 
 For the separate device-scoped bus journey, also set `WENDY_E2E_ROS2_DEVICE_BUS=true`
 and select `--filter 'follows host-network chatter'`. It uses a separate two-service
