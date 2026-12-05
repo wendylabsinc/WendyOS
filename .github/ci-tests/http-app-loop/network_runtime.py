@@ -1,5 +1,6 @@
 """Read-only observations of the private Ubuntu app-network runtime."""
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -119,6 +120,34 @@ def wait_for_offline_listener(row):
     raise RuntimeError(f"offline task {pid}/{ticks} in netns {row['netns']} did not own a listener on 8080")
 
 
+def service_network(app, service, *, bridge_internet=False):
+    row = task(app, service)
+    pid = row["process"][0]
+    ip = ("nsenter", "-t", str(pid), "-n", "ip", "-j")
+    iface, = json.loads(output(*ip, "-4", "address", "show", "dev", "eth0"))
+    addr, = iface["addr_info"]
+    if not bridge_internet:
+        require_no_default(ip)
+    address = ipaddress.IPv4Interface(f"{addr['local']}/{addr['prefixlen']}")
+    name = f"{app}_{service}"
+    lease = CNI / app / ("wendy-" + app) / str(address.ip)
+    require(lease.read_text().splitlines() == [name, "eth0"], f"wrong IPAM owner for {address}")
+    iflink = int(Path(f"/proc/{pid}/root/sys/class/net/eth0/iflink").read_text())
+    peer, = [link for link in json.loads(output("ip", "-j", "link")) if link["ifindex"] == iflink]
+    bridge, = json.loads(output("ip", "-j", "-4", "addr", "show", "dev", peer["master"]))
+    gateway, = [x["local"] for x in bridge["addr_info"] if ipaddress.IPv4Address(x["local"]) in address.network]
+    if bridge_internet:
+        default, = json.loads(output(*ip, "-4", "route", "show", "default"))
+        require((default.get("gateway"), default.get("dev")) == (gateway, "eth0"),
+                f"bridge default route does not use its owned gateway: {default}")
+    row.update(ip=str(address.ip), subnet=str(address.network), gateway=gateway, veth=peer["ifname"],
+               ifindex=peer["ifindex"], bridge=peer["master"])
+    require(row["netns"] != ns("self", "net") and address.network.prefixlen == 28
+            and address.ip in ipaddress.IPv4Network("10.0.0.0/8"),
+            f"unexpected namespace or subnet: {row}")
+    return row
+
+
 def retired(app, removed, services=("api", "worker")):
     tasks, containers = inventory()
     state = Path(app, "network.json")
@@ -191,6 +220,23 @@ def main(phase, *args):
         tasks, _ = inventory()
         require(tasks.get(args[0]) == (row["process"][0], "RUNNING"), "offline task replaced before attach")
         print(json.dumps(row))
+    elif phase == "services":
+        app, = args
+        rows = {s: service_network(app, s) for s in ("api", "worker")}
+        require(not output("ss", "-H", "-lnt", "sport = :8080"), "published host listener on API port")
+        a, w = rows.values()
+        require(all(a[k] != w[k] for k in ("process", "netns", "ip", "ifindex")) and
+                all(a[k] == w[k] for k in ("subnet", "bridge")), f"incorrect service isolation: {rows}")
+        require(a["bridge"] == "wendy-" + hashlib.sha256(app.encode()).hexdigest()[:8], "wrong app bridge")
+        hosts_path = Path(f"/proc/{w['process'][0]}/root/etc/hosts")
+        try:
+            hosts = hosts_path.read_text().splitlines()
+        except FileNotFoundError:
+            hosts = []  # Record the missing alias and still attempt the real HTTP request.
+        aliases = [line.partition("#")[0].split() for line in hosts]
+        w["apiAliases"] = [entry[0] for entry in aliases if "api" in entry[1:]]
+        Path(app, "network.json").write_text(json.dumps(rows))
+        print(json.dumps(rows))
     elif phase in ("stopped", "removed"):
         retired(args[0], phase == "removed")
     elif phase == "empty":

@@ -59,11 +59,7 @@ actor BridgeAppFixture {
     func deploy(_ cli: WendyE2ESession) async throws -> Network {
         try await cli.sh("\(Self.command) run --prefix \(app) --skip-cloud-registration --detach --no-restart </dev/null")
         try #require(try await NetworkAppFixture.inventory(cli) == [app])
-        let facts = try await BridgeAppState.collectFacts(
-            cli,
-            app: app,
-            mode: mode == .egress ? .egress : .avahi
-        )
+        let facts = try await observe(cli, ["app-facts", app, mode.rawValue])
         let state = try BridgeAppState.evaluate(
             facts, app: app, mode: mode == .egress ? .egress : .avahi
         )
