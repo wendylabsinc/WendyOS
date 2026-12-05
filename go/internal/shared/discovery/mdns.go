@@ -195,6 +195,46 @@ var browseSettle = 500 * time.Millisecond
 // other. Tests swap it for a scripted backend.
 var browseBackendFn = mdnsStreamBackend
 
+type mdnsReadyKey struct{}
+
+// WithMDNSBrowseReady observes successful backend startup, including on a quiet LAN.
+// The callback can be invoked concurrently by multiple interfaces.
+func WithMDNSBrowseReady(ctx context.Context, ready func()) context.Context {
+	return context.WithValue(ctx, mdnsReadyKey{}, ready)
+}
+
+func reportMDNSBrowseReady(ctx context.Context, iface *net.Interface) {
+	ready, ok := ctx.Value(mdnsReadyKey{}).(func())
+	if ok && ctx.Err() == nil && mdnsInterfaceAvailable(iface) {
+		ready()
+	}
+}
+
+// HasMDNSInterface reports whether any local interface can carry IPv4 multicast.
+func HasMDNSInterface() bool { return mdnsInterfaceAvailable(nil) }
+
+func mdnsInterfaceAvailable(iface *net.Interface) bool {
+	var interfaces []net.Interface
+	if iface != nil {
+		interfaces = []net.Interface{*iface}
+	} else {
+		interfaces, _ = net.Interfaces()
+	}
+	for _, it := range interfaces {
+		if it.Flags&(net.FlagUp|net.FlagMulticast|net.FlagLoopback) != net.FlagUp|net.FlagMulticast {
+			continue
+		}
+		addrs, _ := it.Addrs()
+		for _, addr := range addrs {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && ip.To4() != nil && ip.IsGlobalUnicast() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // BrowseMDNSServicesContinuous streams every service of serviceType the
 // platform mdns backend discovers to the returned channel until ctx is
 // cancelled, when the channel closes. It does not deduplicate: a

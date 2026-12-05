@@ -86,6 +86,25 @@ func (c Candidate) sameAdvertisement(d Candidate) bool {
 // must honor cancellation and bound the number of retained observations.
 type Source func(context.Context, func([]Candidate)) error
 
+type sourceReadyKey struct{}
+
+// ReportSourceReady records local setup by the source that owns this name.
+// A scan can start successfully before any device is advertising.
+func ReportSourceReady(ctx context.Context, name string, up bool) {
+	var available func() bool
+	if up {
+		available = func() bool { return true }
+	}
+	reportSourceAvailability(ctx, name, available)
+}
+
+// Polled sources can check that an observed interface still exists between scans.
+func reportSourceAvailability(ctx context.Context, name string, available func() bool) {
+	if report, ok := ctx.Value(sourceReadyKey{}).(func(string, func() bool)); ok {
+		report(name, available)
+	}
+}
+
 type Limits struct {
 	Candidates       int
 	Connections      int
@@ -112,6 +131,12 @@ type Config struct {
 	SupportedTransports []string
 	Limits              Limits
 	Status              func(error)
+	// SourceReady registers a current availability check. A nil check withdraws the source.
+	SourceReady func(name string, available func() bool)
+	// InitialScanComplete runs once after every source has reported local readiness,
+	// emitted its first candidate snapshot, or returned. Candidate-only sources
+	// still need an authenticated link to establish which carrier is usable.
+	InitialScanComplete func(hasPendingCandidates bool)
 	// now permits deterministic local scheduling tests; production uses time.Now.
 	now func() time.Time
 }

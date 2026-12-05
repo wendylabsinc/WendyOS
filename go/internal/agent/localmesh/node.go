@@ -363,6 +363,8 @@ func (n *Node) refresh() {
 		switch stream := p.link.(type) {
 		case *streamNodeLink:
 			link.queue = stream.ipPackets
+		case *operatorRouterNodeLink:
+			link.InterfaceCarrier = stream.interfaceCarrier
 		}
 		links = append(links, link)
 	}
