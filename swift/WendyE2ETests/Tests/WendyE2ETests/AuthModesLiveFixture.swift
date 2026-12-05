@@ -287,18 +287,8 @@ struct AuthModesLiveFixture: Sendable, Decodable {
                 let endpoint = try #require(cloudGRPC)
                 let tenantID = try #require(tenant)
                 try #require(disposableEnrollment && endpoint.hasSuffix(":443"))
-                let validate = """
-                    import json, os
-                    from pathlib import Path
-                    c=json.loads((Path(os.environ['WENDY_CONFIG_DIR'])/'config.json').read_text())
-                    assert len(c['auth'])==1
-                    a=c['auth'][0]
-                    assert a['cloudGRPC']==\(String(reflecting: endpoint))
-                    assert len(a['certificates'])==1
-                    assert a['certificates'][0]['principalUri'].startswith('spiffe://wendy.sh/tenant/'+\(String(reflecting: tenantID))+'/operator/')
-                    print('Dedicated Cloud endpoint and operator tenant verified; credentials omitted')
-                    """
-                try await cli.sh("python3 -c \(AuthModesFixture.quote(validate))")
+                try AuthModesInstalledConfig.validate(cli, endpoint: endpoint, tenant: tenantID)
+                print("Dedicated Cloud endpoint and operator tenant verified; credentials omitted")
             }
             // Reconcile a preceding interrupted booking before creating fresh keys.
             try await cleanup(cli)
