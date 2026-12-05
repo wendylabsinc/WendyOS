@@ -65,7 +65,7 @@ func runArmPair(ctx context.Context, client pb.WendyRobotArmServiceClient, bind,
 		result = resp
 		if !jsonOut {
 			if len(resp.Devices) == 0 {
-				_, err = fmt.Fprintln(out, "No USB serial endpoints or saved arm bindings found on target Agent.")
+				_, err = fmt.Fprintln(out, "No USB arm devices or saved arm bindings found on target Agent.")
 				return err
 			}
 			for _, d := range resp.Devices {
@@ -295,7 +295,7 @@ func (m armPairModel) View() string {
 	if m.scanning {
 		body += "Reading USB metadata...\n"
 	} else if len(m.devices) == 0 {
-		body += "No USB serial endpoints or saved arm bindings found.\n"
+		body += "No USB arm devices or saved arm bindings found.\n"
 	} else {
 		body += m.table.View() + "\n"
 	}

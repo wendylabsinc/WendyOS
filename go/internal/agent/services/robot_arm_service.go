@@ -28,7 +28,7 @@ func (s *RobotArmService) list(ctx context.Context) ([]*pb.RobotArm, error) {
 		return nil, status.Error(codes.Unimplemented, err.Error())
 	}
 	if err != nil {
-		return nil, status.Error(codes.Unavailable, "USB serial inventory unavailable on target Agent")
+		return nil, status.Error(codes.Unavailable, "USB arm inventory unavailable on target Agent")
 	}
 	saved, err := s.store.List()
 	if err != nil {
