@@ -71,6 +71,40 @@ import Testing
         }
     }
 
+    @Test func `cleanup targets every owned resource and preserves the foreign peer`() async throws {
+        let containers = ["owned-observer", ROS2HostRuntime.sidecar, "owned_listener", "owned_talker"]
+        let builders = ["owned", "owned-oci", "owned-mtls"]
+        let dockerContainers = builders.map { "buildx_buildkit_" + $0 + "0" }
+        var deleted: [String] = []
+        let failures = await ROS2ResourceCleanup.perform(app: "owned", command: { argv in
+            if argv.contains("delete") || argv.contains("rm") {
+                guard let name = argv.last else { throw CocoaError(.fileReadUnknown) }
+                deleted.append(name)
+                return ""
+            }
+            if argv.suffix(3) == ["containers", "ls", "-q"] { return (containers + ["foreign"]).joined(separator: "\n") }
+            if argv.contains("info"), let name = argv.last {
+                let labels: [String: String]
+                if name == "owned-observer" { labels = ["e2e.observer": "owned"] }
+                else if name == ROS2HostRuntime.sidecar { labels = ["sh.wendy/ros2.anchor.id": "owned_talker", "sh.wendy/ros2.sidecar": "humble"] }
+                else { labels = ["sh.wendy/app.id": "owned", "sh.wendy/service": String(name.dropFirst("owned_".count))] }
+                return String(decoding: try JSONSerialization.data(withJSONObject: ["Labels": labels]), as: UTF8.self)
+            }
+            if argv.suffix(2) == ["tasks", "ls"] { return "TASK PID STATUS\n" + containers.map { $0 + " 42 RUNNING" }.joined(separator: "\n") }
+            if argv.suffix(4) == ["buildx", "ls", "--format", "{{.Name}}"] { return (builders + ["foreign"]).joined(separator: "\n") }
+            if argv.contains("ps") { return (dockerContainers + ["foreign"]).joined(separator: "\n") }
+            if argv.contains("volume") { return (dockerContainers.map { $0 + "_state" } + ["foreign"]).joined(separator: "\n") }
+            if argv.contains("images") { return "localhost:5000/owned-talker:latest\nlocalhost:5000/owned-listener:latest\nforeign" }
+            if argv.contains("image") { return "owned-talker:latest\nowned-listener:latest\nforeign" }
+            throw CocoaError(.fileReadUnknown)
+        }, removeSharedMemory: {})
+        #expect(failures.isEmpty)
+        #expect(deleted.count == 21)
+        #expect(!deleted.contains("foreign"))
+        for name in containers { #expect(deleted.filter { $0 == name }.count == 2) }
+        for name in builders + dockerContainers + dockerContainers.map({ $0 + "_state" }) { #expect(deleted.contains(name)) }
+    }
+
     @Test func `cleanup refuses foreign resources and continues all remaining disposals`() async throws {
         var calls: [[String]] = []
         var removedSharedMemory = false
