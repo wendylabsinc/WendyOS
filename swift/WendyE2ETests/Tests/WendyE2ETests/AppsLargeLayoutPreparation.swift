@@ -21,7 +21,8 @@ struct AppsLargeLayoutPreparation {
         let output = try #require(env["WENDY_E2E_APPS_PREPARE_LARGE_OUTPUT"])
         let size = try #require(Int(env["WENDY_E2E_APPS_PREPARE_LARGE_PADDING_MIB"] ?? "48"))
         try await CLIAndAgentScenario().run(authenticated: false) { cli, _ in
-            try await cli.sh("true")
+            let ready = try await cli.run(executable: "/bin/pwd", timeoutSeconds: 5)
+            try ready.requireSuccess()
             let result = try await AppsLargeLayoutFixture.prepare(
                 cli,
                 base: base,
