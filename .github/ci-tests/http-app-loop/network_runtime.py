@@ -190,23 +190,6 @@ def main(phase, *args):
         print(json.dumps(row))
     elif phase in ("stopped", "removed"):
         retired(args[0], phase == "removed")
-    elif phase == "empty":
-        require(inventory() == ({}, set()), "residual tasks or containers")
-        for receipt in Path.cwd().glob("*.task.json"):
-            row = json.loads(receipt.read_text())
-            for key in ("process", "shim"):
-                pid, ticks = row[key]
-                for _ in range(20):
-                    try:
-                        if identity(pid) != [pid, ticks]:
-                            break
-                    except FileNotFoundError:
-                        break
-                    time.sleep(0.1)
-                else:
-                    raise RuntimeError(f"{receipt}: {key} {pid} survived removal")
-        for port in (18080, 8080):
-            require(not output("ss", "-H", "-lnt", f"sport = :{port}"), f"residual listener on {port}")
     else:
         raise ValueError(phase)
 

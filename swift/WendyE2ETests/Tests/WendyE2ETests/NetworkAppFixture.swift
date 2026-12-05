@@ -41,7 +41,9 @@ actor NetworkAppFixture {
         mode: String?,
         port: Int
     ) async throws {
-        let startServer = mode == "none" ? """
+        let startServer =
+            mode == "none"
+            ? """
             from socketserver import TCPServer
             class OfflineHTTPServer(HTTPServer):
                 def server_bind(self):
@@ -316,7 +318,7 @@ actor NetworkAppFixture {
                 Issue.record("Residual network state for \(app): \(error)")
             }
         }
-        _ = try await observe(cli, ["empty"])
+        try await NetworkAppRuntime.verifyEmpty(cli)
         try #require(try await Self.inventory(cli).isEmpty)
     }
 }

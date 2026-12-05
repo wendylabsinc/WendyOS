@@ -640,11 +640,11 @@ Compose files and checks the private runtime, endpoint process, interfaces,
 routes and pre-deployment listener state. Bridge transfer receipts and
 post-removal cleanup are also verified by the Swift fixture. The runner uses the Swift
 `managed-agent network-preflight` command before test
-setup. `network_runtime.py` remains for `before`, `host`, `offline`, `stopped`,
-`removed` and `empty`; its `preflight` and `services` phases are native Swift.
-HTTP/refusal probes and project/lifecycle orchestration remain in their current
-fixtures. `bridge_http.py` remains the deployed workload; no Cloud service is
-used.
+setup. `network_runtime.py` remains for `before`, `host`, `offline`, `stopped`
+and `removed`; its `preflight`, `services` and final cleanup phases are native
+Swift. HTTP/refusal probes and project/lifecycle orchestration remain in their
+current fixtures.
+`bridge_http.py` remains the deployed workload; no Cloud service is used.
 
 ### Redeploy the Stagefile tutorial after a source edit
 
