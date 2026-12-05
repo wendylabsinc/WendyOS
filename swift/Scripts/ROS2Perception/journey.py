@@ -75,11 +75,6 @@ class Recording:
         require(Path("/proc/self/ns/net").samefile(f"/proc/{pid}/ns/net"), "peer network changed")
         return [pid, birth]
 
-    def peer_tmp(self):
-        pid, birth = self.peer_id()
-        require([pid, birth] == json.loads((self.art / "peer-id.json").read_text()), "peer replaced")
-        return Path(f"/proc/{pid}/root/tmp")
-
     def camera(self, timeout=75):
         start = time.monotonic()
         polls = sightings = 0
@@ -110,11 +105,6 @@ class Recording:
             time.sleep(.4)
         raise RuntimeError(f"No usable public camera for {self.topic}: {polls} polls, "
                            f"{sightings} matching topic responses, {last_count} cameras in final list")
-
-    def set_phase(self, phase):
-        tmp = self.peer_tmp()
-        (tmp / "phase.new").write_text(str(phase))
-        os.replace(tmp / "phase.new", tmp / "request-phase")
 
     def restore(self):
         if not (self.art / "binding.json").exists():
@@ -167,10 +157,7 @@ if __name__ == "__main__":
     app, step = sys.argv[1:]
     require(re.fullmatch(r"e2e-ros-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", app), "invalid app")
     scenario = Recording(app)
-    if step in ("phase-1", "phase-2"):
-        scenario.set_phase(int(step[-1]))
-    else:
-        {"configure": scenario.configure, "start-peer": scenario.start_peer,
-         "restore": scenario.restore,
-         "configure-camera": scenario.configure_source, "find-camera": scenario.camera,
-         "find-bag-camera": lambda: scenario.camera(timeout=45)}[step]()
+    {"configure": scenario.configure, "start-peer": scenario.start_peer,
+     "restore": scenario.restore,
+     "configure-camera": scenario.configure_source, "find-camera": scenario.camera,
+     "find-bag-camera": lambda: scenario.camera(timeout=45)}[step]()
