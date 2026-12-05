@@ -16,13 +16,13 @@ struct `'wendy vm'` {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_SIMULATOR"] == "true"))
     func `restarts and removes a released generic simulator`() async throws {
         #if os(Linux)
-            try await withSimulator { cli, storage, ports in
+            try await withSimulator { cli, storage in
                 let original = try await storage.create(cli)
                 let release = try SimulatorStorage.prefixHash(storage.disk, bytes: 7_383_041_024)
                 try #require(
                     release == "317f917e3975216a5e0850d656061a5bb02b339da1557a0b8680363206a430ff"
                 )
-                try await storage.boots(cli, original: original, portCheck: ports)
+                try await storage.boots(cli, original: original)
                 try await storage.remove(cli, original: original)
             }
         #else
@@ -41,7 +41,7 @@ struct `'wendy vm'` {
             )
         )
         func `checks failed start ownership before simulator cleanup`() async throws {
-            try await withSimulator { cli, storage, _ in
+            try await withSimulator { cli, storage in
                 let work = try #require(cli.workingDirectory)
                 let image = try #require(
                     ProcessInfo.processInfo.environment["WENDY_E2E_SIMULATOR_IMAGE"]
@@ -66,23 +66,20 @@ struct `'wendy vm'` {
             function: String = #function,
             line: Int = #line,
             _ body:
-                @escaping @Sendable (WendyE2ESession, SimulatorStorage, String) async throws -> Void
+                @escaping @Sendable (WendyE2ESession, SimulatorStorage) async throws -> Void
         ) async throws {
             try #require(WendyE2EMachine.cli.isLocal && WendyE2EMachine.current.os == .linux)
             try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
             try #require(WendyE2EMachine.agent.isLocal)
-            let repo = try #require(WendyE2EEnvironment.cliRepoDirectory)
             let verifyAgent = try Self.managedAgentCheck()
-            let script = LocalCLIAssertions.quote(repo + "/swift/Scripts/E2ESimulator.py")
             let name = "e2e-" + UUID().uuidString.prefix(12).lowercased()
-            let fixture = "python3 -I -u " + script + " " + name
             let storage = try SimulatorStorage(name: name, parent: URL(fileURLWithPath: "/tmp"))
             let scenario = CLIAndAgentScenario(
                 before: { cli, _ in
                     if let verifyAgent {
                         try await HTTPAppFixture.verifyManagedAgent(cli, verifyAgent)
                     }
-                    try await cli.sh(fixture + " preflight")
+                    try storage.preflight()
                     let image = try #require(
                         ProcessInfo.processInfo.environment["WENDY_E2E_SIMULATOR_IMAGE"]
                     )
@@ -91,7 +88,7 @@ struct `'wendy vm'` {
                 after: { cli, _ in try storage.cleanup(work: #require(cli.workingDirectory)) }
             )
             try await scenario.run(authenticated: false, filePath: filePath, function: function, line: line) { cli, _ in
-                try await body(cli, storage, fixture + " ports")
+                try await body(cli, storage)
             }
         }
 

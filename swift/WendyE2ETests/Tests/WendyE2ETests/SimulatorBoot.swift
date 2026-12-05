@@ -63,7 +63,7 @@ import WendyE2ETesting
             ]
         }
 
-        func boots(_ cli: WendyE2ESession, original: Identity, portCheck: String) async throws {
+        func boots(_ cli: WendyE2ESession, original: Identity) async throws {
             let start = startArguments
             var previousProcess: SimulatorProcess.Birth?
             var previousGuest: Guest?
@@ -128,7 +128,7 @@ import WendyE2ETesting
                     )
                 }
                 try FileManager.default.removeItem(at: processReceipt)
-                try await cli.sh(portCheck)
+                try Self.requireForwards()
                 try await inventory(cli, .stopped)
                 if boot == 0 {
                     _ = try await run(cli, ["vm", "stop", name])

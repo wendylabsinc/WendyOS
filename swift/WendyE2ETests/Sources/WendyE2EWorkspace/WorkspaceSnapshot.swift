@@ -13,6 +13,12 @@ import Foundation
 package enum WorkspaceSnapshot {
     #if os(macOS) || os(Linux)
         package static func current() throws -> String {
+            try withCurrent { _, work in try read(directory: work) }
+        }
+
+        package static func withCurrent<Result>(
+            _ body: (Int32, Int32) throws -> Result
+        ) throws -> Result {
             guard let home = getenv("HOME") else { throw WorkspaceFileError.unsupportedSession }
             let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
             let parent = open(home, flags)
@@ -26,7 +32,7 @@ package enum WorkspaceSnapshot {
             guard fstat(work, &expected) == 0, stat(".", &actual) == 0,
                 actual.st_dev == expected.st_dev, actual.st_ino == expected.st_ino
             else { throw WorkspaceFileError.unsafePath }
-            return try read(directory: work)
+            return try body(parent, work)
         }
 
         private struct Entry {

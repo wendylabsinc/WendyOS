@@ -565,7 +565,8 @@ that pre-existing image tags still point to the original image IDs.
 On an exclusive ARM64 Ubuntu host, stage the released vm-arm64 0.21.0
 `.wic.zst` (SHA-256 `f4237e58fbded13f661d9c053680ef3622fc0525a7f9fb76df13bb9354e3d762`).
 The ordinary test user needs QEMU, 64 MiB AAVMF firmware, 6 GiB available RAM,
-10 GiB free under `/tmp`, and free non-ephemeral loopback ports 25151–25152.
+10 GiB free under `/tmp`, and free non-ephemeral IPv4 ports 25151–25152.
+The preflight holds both wildcard listeners at the same time.
 Image creation reads the public release manifests. QEMU uses user networking
 and may forward the registry on port 5000. The two boots and shutdowns can
 take several minutes each with software emulation.
@@ -582,6 +583,13 @@ Agent shipped in the image. With `--managed-agent --coverage`, the scenario
 also verifies the wrapper's local Agent process and listener before setup.
 Both device-info calls still select the named simulator. Only the outer CLI
 and the wrapper's private Agent contribute native counters.
+
+To exercise cleanup following an interrupted start, add
+`WENDY_E2E_SIMULATOR_CLEANUP_CONTROL=true` to the same environment and select
+`checks failed start ownership before simulator cleanup`. It starts two
+disposable QEMU processes. One uses the saved PID and birth receipt, and one
+uses the matching state PID and held run lock. The control checks that stale
+identities preserve the live process and that a surviving lock preserves the disk.
 
 ### Run the app network isolation specs
 
