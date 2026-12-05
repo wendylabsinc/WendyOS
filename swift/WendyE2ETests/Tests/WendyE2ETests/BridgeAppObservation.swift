@@ -109,7 +109,7 @@ extension BridgeAppState {
 
         private static func errnoName(_ value: Int32) -> String {
             switch value {
-            case 0: return "CONNECTED"
+            case 0: return BridgeAppState.connectResultLabel(value)
             case EINTR: return "EINTR"
             case EIO: return "EIO"
             case EACCES: return "EACCES"
@@ -135,7 +135,7 @@ extension BridgeAppState {
             case EINPROGRESS: return "EINPROGRESS"
             case EALREADY: return "EALREADY"
             case EAGAIN: return "EAGAIN"
-            default: return String(value)
+            default: return BridgeAppState.connectResultLabel(value)
             }
         }
 
@@ -165,7 +165,7 @@ extension BridgeAppState {
                     Glibc.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            if connected == 0 { return "CONNECTED" }
+            if connected == 0 { return BridgeAppState.connectResultLabel(connected) }
             let initial = errno
             guard initial == EINPROGRESS || initial == EALREADY else { return errnoName(initial) }
             var waiting = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
