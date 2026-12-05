@@ -1,4 +1,5 @@
 import Foundation
+import WendyE2ETesting
 
 /// The telemetry stream and the independent HTTP response describe the same request.
 enum TelemetryStreamSignals {
@@ -88,17 +89,24 @@ enum TelemetryStreamSignals {
         var lines = data.split(separator: 10, omittingEmptySubsequences: false)
         let tail = lines.popLast()
         guard !final || tail?.isEmpty != false else { throw Invalid("Incomplete final JSON line") }
+        for line in lines {
+            _ = try WendyFixtureJSON.object(line)
+        }
         return lines
     }
 
-    private static func checkUTC(_ timestamp: String?) throws {
-        guard let timestamp, ["Z", "+00:00", "-00:00"].contains(where: { timestamp.hasSuffix($0) })
-        else { throw Invalid("Missing UTC timestamp") }
-        let format = ISO8601DateFormatter()
-        if timestamp.contains(".") {
-            format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        }
-        guard format.date(from: timestamp) != nil else { throw Invalid("Invalid UTC timestamp") }
+    static func checkUTC(_ timestamp: String?) throws {
+        // The CLI emits UTC RFC 3339 with optional fractional seconds. A formatter
+        // can accept a valid prefix or normalize an impossible calendar date.
+        guard let timestamp, let date = timestamp.wholeMatch(
+            of: #/([0-9]{4})-([0-9]{2})-([0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:Z|[+-]00:00)/#
+        ), let year = Int(date.1), year > 0, let month = Int(date.2), (1...12).contains(month),
+            let day = Int(date.3)
+        else { throw Invalid("Invalid UTC timestamp") }
+
+        let leap = year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400))
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard (1...days[month - 1]).contains(day) else { throw Invalid("Invalid UTC calendar date") }
     }
 
     /// Return false until all four expected series arrive. Invalid complete rows fail immediately.

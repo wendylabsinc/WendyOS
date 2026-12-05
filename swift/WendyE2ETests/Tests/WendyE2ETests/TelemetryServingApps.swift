@@ -67,15 +67,10 @@ enum TelemetryServingApps {
             try #require(selected.app != peer.app && selected.port != peer.port && initial[0].instance != initial[1].instance)
             let before = try await identities(cli, apps: apps, receiver: port)
 
-            let driver = HTTPAppFixture.supportDirectory.appendingPathComponent("telemetry_stream.py").path
-            let capture = try await cli.run(
-                executable: "python3",
-                arguments: ["-I", driver, selected.app, String(selected.port), initial[0].instance,
-                            peer.app, String(peer.port), initial[1].instance, directory],
-                timeoutSeconds: 180, requireUTF8: true
+            let root = URL(fileURLWithPath: directory)
+            let capture = try await TelemetryLiveObserver.capture(
+                cli, selected: selected, peer: peer, initial: initial, directory: root
             )
-            try capture.requireSuccess()
-            let line = try #require(capture.stdout.split(separator: "\n").last)
             let after = try await identities(cli, apps: apps, receiver: port)
             try #require(after == before)
             let final = [
@@ -86,13 +81,15 @@ enum TelemetryServingApps {
                 try #require(last.instance == first.instance && last.requests > first.requests)
             }
 
-            var receipt = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            var receipt: [String: Any] = [
+                "responses": try capture.responses.map { try $0.map { try WendyFixtureJSON.object($0.body) } },
+                "observers": capture.observers.map { ["pid": $0.pid, "exit": $0.exit] },
+            ]
             receipt["apps"] = apps.map(\.app)
             receipt["initialTasks"] = before
             receipt["finalTasks"] = after
             receipt["initialHTTP"] = initial.map(readyFields)
             receipt["finalHTTP"] = final.map(readyFields)
-            let root = URL(fileURLWithPath: directory)
             let file = root.appendingPathComponent("telemetry-receipt.json")
             try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys]).write(to: file, options: .withoutOverwriting)
             try await cli.sh("printf 'Final telemetry receipt ' && cat " + HTTPAppFixture.quote(file.path) + " && echo")
