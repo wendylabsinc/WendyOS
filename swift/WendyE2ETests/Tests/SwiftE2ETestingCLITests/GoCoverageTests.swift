@@ -316,16 +316,27 @@ struct `native Go coverage` {
 @Suite
 struct `coverage fixture child environments` {
     enum Fixture: CaseIterable {
-        case context, firstApp, optimizer, local
+        case context, firstApp, optimizer, local, firstAppPython, optimizerPython
         #if os(macOS) || os(Linux)
-            case nativeContext
+            case nativeContext, firstAppTarget, optimizerTarget
         #endif
     }
 
-    @Test(arguments: Fixture.allCases)
+    @Test(arguments: Fixture.allCases.filter { $0 != .firstAppPython && $0 != .optimizerPython })
     func `actual four product fixture sanitizers retain coverage only when enabled`(
         fixture: Fixture
     ) async throws {
+        try await checkCoverage(fixture)
+    }
+
+    @Test(arguments: [Fixture.firstAppPython, .optimizerPython])
+    func `session-side Python authoring fallbacks retain coverage only when enabled`(
+        fixture: Fixture
+    ) async throws {
+        try await checkCoverage(fixture)
+    }
+
+    private func checkCoverage(_ fixture: Fixture) async throws {
         let f = try GoCoverageFixture()
         let normalBin = try f.native("binary-normal")
         let name = WendyE2EMachineOS.current == .windows ? "wendy.exe" : "wendy"
@@ -370,6 +381,17 @@ struct `coverage fixture child environments` {
                 )
                 stdout = try await LocalCLIAssertions.read(cli, path: "child-stdout")
             #if os(macOS) || os(Linux)
+                case .firstAppTarget, .optimizerTarget:
+                    let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                        .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+                    let mode = fixture == .optimizerTarget ? "optimize" : "run"
+                    stdout = try await checkedStdout(
+                        cli.run(
+                            executable: tool.path,
+                            arguments: ["_first-app-authoring", mode, "left"],
+                            timeoutSeconds: 30
+                        )
+                    )
                 case .nativeContext:
                     let prepared = try await cli.run(executable: "/usr/bin/true", timeoutSeconds: 2)
                     try prepared.requireSuccess()
@@ -381,12 +403,22 @@ struct `coverage fixture child environments` {
             case .firstApp: stdout = try await checkedStdout(FirstAppFixture.run(cli, ["left"]))
             case .optimizer:
                 stdout = try await checkedStdout(OptimizeFixture.run(cli, ["left"], exit: 0))
+            case .firstAppPython:
+                stdout = try await checkedStdout(FirstAppFixture.runUsingPython(cli, ["left"]))
+            case .optimizerPython:
+                stdout = try await checkedStdout(
+                    OptimizeFixture.runUsingPython(cli, ["left"], exit: 0)
+                )
             case .local:
                 stdout = try await checkedStdout(LocalCLIAssertions.run(cli, ["left"], exit: 0))
             }
             try await cli.end()
             // Optimizer prepends "project optimize", exercising the sample's other branch.
-            #expect(stdout.trimmingCharacters(in: .newlines) == (fixture == .optimizer ? "2" : "1"))
+            var usesOptimizer = fixture == .optimizer || fixture == .optimizerPython
+            #if os(macOS) || os(Linux)
+                if fixture == .optimizerTarget { usesOptimizer = true }
+            #endif
+            #expect(stdout.trimmingCharacters(in: .newlines) == (usesOptimizer ? "2" : "1"))
             #expect(try GoCoverage.checkCLICounters(native) == (enabled ? 1 : 0))
             if enabled {
                 let profile = try GoCoverage.profile([native], destination: home, source: f.source)

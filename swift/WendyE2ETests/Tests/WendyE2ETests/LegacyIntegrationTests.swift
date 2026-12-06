@@ -188,7 +188,9 @@ struct `legacy integration tests` {
      */
     @Test
     func `python-resources`() async throws {
-        try await self.runFixture("python-resources")
+        try await runResourceFixture("python-resources") { lines in
+            try #require(lines.contains("PASS: app-level resource limits enforced via cgroups"))
+        }
     }
 
     /**
@@ -199,7 +201,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `python-servicename`() async throws {
-        try await self.runFixture("python-servicename")
+        try await self.runFixture("python-servicename", mode: .namedService)
     }
 
     // MARK: - Multi-Service Fixtures
@@ -243,36 +245,21 @@ struct `legacy integration tests` {
     }
 
     /**
-     Deploys the legacy multi-service resource-limit fixture. The `db` service
-     inherits the app-level memory limit while `api` overrides it; each service
-     asserts its own cgroup limits and logs `<svc>: PASS`. The test reads the
-     device logs for both PASS lines, mirroring `go/scripts/test-ci.sh`, and
-     removes the app afterwards.
+     Runs two services with app-level defaults. The database inherits 256 MiB of
+     memory. The API overrides memory to 128 MiB and inherits the 256-PID limit.
+     Each service reads its effective limits from inside its own container.
      */
     @Test
     func `python-multiservice-resources`() async throws {
-        try await self.scenario.run(authenticated: false) { cli, agent in
-            let device = agent.machine.address
-            let fixture = try Self.fixturePath("python-multiservice-resources")
-            let appID = "sh.wendy.ci.python-multiservice-resources"
-
-            try await Self.assertWendyRunSucceeds(
-                on: cli,
-                device: device,
-                fixture: fixture,
-                extraArguments: ["--deploy"]
+        try await runResourceFixture("python-multiservice-resources") { lines in
+            try #require(
+                lines.contains("[db] db: PASS memory.max=268435456 (inherited app-level 256Mi)")
             )
-
-            let logs = try Self.deviceLogsCommand(device: device, appID: appID)
-            try await cli.sh(posix: logs.posix, power: logs.power) { result in
-                let output = result.normalizedStdout
-
-                #expect(!output.localizedCaseInsensitiveContains("FAIL"))
-                #expect(output.contains("db: PASS"))
-                #expect(output.contains("api: PASS"))
-            }
-
-            try await Self.removeApp(on: cli, device: device, appID: appID)
+            try #require(
+                lines.contains(
+                    "[api] api: PASS memory.max=134217728 (override 128Mi), pids.max=256 (inherited 256)"
+                )
+            )
         }
     }
 
@@ -284,7 +271,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `compose-hello`() async throws {
-        try await self.runFixture("compose-hello", extraArguments: ["--detach"])
+        try await self.runFixture("compose-hello", mode: .detached)
     }
 
     /**
@@ -293,7 +280,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `compose-images`() async throws {
-        try await self.runFixture("compose-images", extraArguments: ["--detach"])
+        try await self.runFixture("compose-images", mode: .detached)
     }
 
     /**
@@ -303,7 +290,7 @@ struct `legacy integration tests` {
      */
     @Test
     func `compose-companion`() async throws {
-        try await self.runFixture("compose-companion", extraArguments: ["--detach"])
+        try await self.runFixture("compose-companion", mode: .detached)
     }
 
     // MARK: - Device Monitoring
@@ -373,9 +360,47 @@ struct `legacy integration tests` {
 
     // MARK: - Private
 
+    private func runResourceFixture(
+        _ name: String,
+        filePath: String = #filePath,
+        function: String = #function,
+        line: Int = #line,
+        verdict: @Sendable ([String]) throws -> Void
+    ) async throws {
+        let root = try Self.validatedRepositoryRoot(Self.repositoryRootPathOnCLIMachine)
+        let fixture = LegacyResourceFixture(
+            name: name,
+            root: root, script: Self.path(root, "swift", "Scripts", "E2EResourceFixture.py")
+        )
+        let scenario = CLIAndAgentScenario(
+            before: { cli, agent in try await fixture.prepare(cli, agent: agent) },
+            after: { cli, agent in try await fixture.cleanUp(cli, agent: agent) }
+        )
+        try await scenario.run(
+            authenticated: false,
+            filePath: filePath,
+            function: function,
+            line: line
+        ) { cli, agent in
+            try await verdict(fixture.runAttached(cli, agent: agent))
+        }
+    }
+
+    private enum FixtureMode {
+        case finite, namedService, detached
+
+        var arguments: [String] {
+            switch self {
+            case .finite: ["--no-restart"]
+            case .namedService: []
+            case .detached: ["--detach"]
+            }
+        }
+    }
+
     private func runFixture(
         _ name: String,
-        extraArguments: [String] = [],
+        mode: FixtureMode = .finite,
         requiresGPU: Bool = false,
         filePath: String = #filePath,
         function: String = #function,
@@ -396,12 +421,71 @@ struct `legacy integration tests` {
                 }
             }
 
+            let fixture = try Self.fixturePath(name)
+            let appID =
+                mode == .finite ? try await Self.declaredAppID(on: cli, fixture: fixture) : nil
             try await Self.assertWendyRunSucceeds(
                 on: cli,
                 device: device,
-                fixture: Self.fixturePath(name),
-                extraArguments: extraArguments
+                fixture: fixture,
+                extraArguments: mode.arguments
             )
+            if let appID {
+                try await Self.requireFiniteExit(on: cli, device: device, appID: appID)
+            }
+        }
+    }
+
+    private static func declaredAppID(
+        on cli: WendyE2ESession,
+        fixture: String
+    ) async throws -> String {
+        struct Manifest: Decodable { let appId: String }
+        let manifest = Self.path(fixture, "wendy.json")
+        return try await cli.sh(
+            posix: "cat \(Self.shellQuote(manifest))",
+            power:
+                "$ErrorActionPreference = 'Stop'; [IO.File]::ReadAllText(\(Self.powerShellQuote(manifest)))"
+        ) { result in
+            try result.requireSuccess()
+            let declared = try JSONDecoder().decode(Manifest.self, from: Data(result.stdout.utf8))
+            try #require(!declared.appId.isEmpty, "Missing appId in \(manifest)")
+            return declared.appId
+        }
+    }
+
+    private static func requireFiniteExit(
+        on cli: WendyE2ESession,
+        device: String,
+        appID: String
+    ) async throws {
+        let command = try Self.wendyCommand([
+            "device", "apps", "list", "--device", Self.validatedHost(device), "--json",
+        ])
+        // The Agent can close the attached stream before publishing the init task's exit.
+        for attempt in 1...6 {
+            let entries = try await cli.sh(posix: command.posix, power: command.power) { result in
+                try result.requireSuccess()
+                return try JSONDecoder().decode(
+                    [LegacyResourceFixture.App].self,
+                    from: Data(result.stdout.utf8)
+                )
+            }
+            let matches = entries.filter { $0.name == appID }
+            try #require(matches.count <= 1, "Duplicate app inventory entries for \(appID)")
+            if let app = matches.first, let code = app.exitCode, app.runningState != "RUNNING" {
+                try #require(
+                    code == 0 && app.runningState == "STOPPED",
+                    "App \(appID) reported \(app.runningState) with exit \(code)"
+                )
+                return
+            }
+            if attempt == 6 {
+                throw FixtureError(
+                    "No terminal exit for \(appID) on \(device), last state \(matches.first?.runningState ?? "absent")"
+                )
+            }
+            try await Task.sleep(for: .seconds(1))
         }
     }
 
@@ -417,7 +501,7 @@ struct `legacy integration tests` {
             extraArguments: extraArguments
         )
         try await cli.sh(posix: command.posix, power: command.power) { result in
-            #expect(result.status.isSuccess)
+            try result.requireSuccess()
         }
     }
 
@@ -458,39 +542,6 @@ struct `legacy integration tests` {
 
             return json["hasGpu"] as? Bool ?? false
         }
-    }
-
-    /**
-     Reads recent device logs for an app with a bounded wall-clock wait,
-     because `wendy device logs` streams and never exits on its own. This
-     mirrors the background-reader pattern in `go/scripts/test-ci.sh`.
-     */
-    private static func deviceLogsCommand(device: String, appID: String) throws -> ShellCommand {
-        let logs = try Self.wendyCommand([
-            "device", "logs",
-            "--device", Self.validatedHost(device),
-            "--app", appID,
-            "--tail", "50",
-        ])
-        return ShellCommand(
-            posix: """
-                logfile=$(mktemp)
-                \(logs.posix) >"$logfile" 2>&1 &
-                logs_pid=$!
-                sleep 8
-                kill "$logs_pid" 2>/dev/null || true
-                wait "$logs_pid" 2>/dev/null || true
-                cat "$logfile"
-                rm -f "$logfile"
-                """,
-            power: """
-                $job = Start-Job -ScriptBlock { \(logs.power) 2>&1 | Out-String }
-                $null = Wait-Job -Job $job -Timeout 8
-                Stop-Job -Job $job
-                Receive-Job -Job $job
-                Remove-Job -Job $job -Force
-                """
-        )
     }
 
     private static func removeApp(
@@ -582,7 +633,7 @@ struct `legacy integration tests` {
                 + "0123456789.:%-[]"
         )
         guard !value.isEmpty, value.unicodeScalars.allSatisfy(allowed.contains) else {
-            throw ShellSafetyError("device address contains unsupported characters")
+            throw FixtureError("device address contains unsupported characters")
         }
         return value
     }
@@ -601,12 +652,12 @@ struct `legacy integration tests` {
             return afterDrive.hasPrefix(":\\") || afterDrive.hasPrefix(":/")
         }()
         guard isPosixAbsolute || isWindowsAbsolute else {
-            throw ShellSafetyError("repository root must be an absolute path")
+            throw FixtureError("repository root must be an absolute path")
         }
 
         let components = path.split(whereSeparator: { $0 == "/" || $0 == "\\" })
         guard !components.contains("..") else {
-            throw ShellSafetyError("repository root must not contain traversal components")
+            throw FixtureError("repository root must not contain traversal components")
         }
         return path
     }
@@ -619,7 +670,7 @@ struct `legacy integration tests` {
         "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
-    private struct ShellSafetyError: Error, CustomStringConvertible {
+    private struct FixtureError: Error, CustomStringConvertible {
         let description: String
 
         init(_ description: String) {
