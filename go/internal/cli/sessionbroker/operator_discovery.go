@@ -28,7 +28,14 @@ func EnableOperatorAutomatic(ctx context.Context, certificate config.Certificate
 	conn, err := prepareOperatorAutomatic(ctx, certificate, &attempt)
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		err = ErrCarrierStartupTimeout
+		// Keep the generation-scoped carrier diagnosis returned by connectBroker
+		// so cleanup does not discard its recovery classification.
+		var startup *operatorStartupFailure
+		if errors.As(err, &startup) {
+			err = errors.Join(ErrCarrierStartupTimeout, err)
+		} else {
+			err = ErrCarrierStartupTimeout
+		}
 	case errors.Is(ctx.Err(), context.Canceled) && attempt.spec.Operator != nil:
 		err = context.Canceled
 	case err != nil:

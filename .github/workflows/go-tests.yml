@@ -127,7 +127,8 @@ jobs:
     permissions:
       contents: read
     name: Race tests
-    runs-on: runs-on,runner=2cpu-linux-x64
+    # The whole race suite took 24-30 minutes on 2 CPUs.
+    runs-on: runs-on,runner=4cpu-linux-x64
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -1409,6 +1410,12 @@ jobs:
         run: |
           npm --prefix web-client ci --ignore-scripts --no-audit --no-fund
           node --test web-client/tests/*.test.mjs
+
+      - name: Check patched native header extraction
+        working-directory: web-client
+        run: |
+          npm run postinstall
+          npx --no-install node-gyp install --target=24.22.1 --devdir="$RUNNER_TEMP/web-client-node-headers"
 
       - name: Build the web client with its resolved tooling
         working-directory: web-client
