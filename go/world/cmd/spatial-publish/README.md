@@ -1,2 +1,3 @@
 Run `WENDY_WORLD_SOCKET=/absolute/commissioned/service.sock go run ./world/cmd/spatial-publish --config /absolute/capture.json` from `go/` for one bounded publication of fresh `/api/sensors` and `/api/map` responses from explicit loopback URLs.
 The JSON config contains `sensors_url`, `blueprint_url`, and `capture` matching `spatialcapture.Config`; use the original run/epoch/anchor, the verified blueprint ID as frame revision, and explicit positive uncertainty for the ground height/tilt and target height that the API omits.
+Add `--duration 30s --interval 500ms` to reacquire and publish for a bounded interval (maximum five minutes), keeping the same commissioned scope and stopping on scope changes or uncertain writes.

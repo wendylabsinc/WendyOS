@@ -12,9 +12,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 )
 
-// Remote typed results are the enrolled origin's attested inference. Inline
-// captures retain the same commissioned simulation source. Neither path claims
-// to fetch camera/audio media. Local publication keeps full input validation.
+// Remote results and spatial estimates are the enrolled origin's assertions.
+// Inline captures retain the commissioned simulation source. Schema admission
+// does not fetch media; local derived-result publication validates its inputs.
 func (m *Manager) admitReplicaSchema(ctx context.Context, v serviceorigin.VerifiedRecord) error {
 	if v.Record.Publication.ComponentType != spatialrecord.ComponentType && v.Record.Publication.ComponentType != resultrecord.ComponentType && v.Record.Publication.ComponentType != sensorrecord.ComponentType {
 		return m.admitSchema(ctx, v)

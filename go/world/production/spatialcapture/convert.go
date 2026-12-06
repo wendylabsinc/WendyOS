@@ -28,7 +28,40 @@ const (
 	MinTiltVarianceRad2 = .01
 )
 
-var ErrSource = errors.New("spatial capture source, acquisition clock or uncertainty refused")
+var (
+	ErrSource       = errors.New("spatial capture source, acquisition clock or uncertainty refused")
+	ErrScopeChanged = errors.New("spatial run, epoch, clock anchor or blueprint changed; recommission before continuing")
+)
+
+// SourceReady checks the immutable commissioned scope even on an unavailable
+// batch. A reset/startup response may omit its scope until the first capture;
+// a scope that is present must match. It never substitutes receipt timestamps.
+func SourceReady(sensorJSON, blueprintJSON []byte, cfg Config) (bool, error) {
+	if checkJSON(sensorJSON) != nil {
+		return false, ErrSource
+	}
+	id, err := BlueprintID(blueprintJSON)
+	if err != nil {
+		return false, err
+	}
+	if id != cfg.Frame.Revision {
+		return false, ErrScopeChanged
+	}
+	var header struct {
+		Ready  *bool   `json:"ready"`
+		Epoch  *uint64 `json:"epoch"`
+		RunID  *string `json:"run_id"`
+		Anchor *int64  `json:"simulation_anchor_unix_ns"`
+		Error  *string `json:"error"`
+	}
+	if json.Unmarshal(sensorJSON, &header) != nil || header.Ready == nil {
+		return false, ErrSource
+	}
+	if header.Epoch != nil && *header.Epoch != cfg.Epoch || header.RunID != nil && *header.RunID != cfg.RunID || header.Anchor != nil && *header.Anchor != cfg.SimulationAnchorUnixNS {
+		return false, ErrScopeChanged
+	}
+	return *header.Ready && header.Error == nil, nil
+}
 
 // Config is explicit commissioning metadata, not inferred from simulator truth.
 // The anchor stays fixed within an epoch; CapturedUnixNS always comes from the
