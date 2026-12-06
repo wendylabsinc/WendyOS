@@ -6,7 +6,7 @@ The preparation command uses ordinary Docker and unprivileged Go compilation;
 the three runtime cases require the disposable hosted Linux runner.
 
 ```sh
-python3 .github/scripts/ros_scope_runtime_test.py
+swift test --package-path swift/WendyE2ETests --filter ROSScopeRuntimeControlTests
 python3 .github/scripts/prepare-ros-scope-runtime.py --output "$RUNNER_TEMP/ros-scopes"
 runtime="$RUNNER_TEMP/wendy-runtime/current/root"
 common="$RUNNER_TEMP/wendy-runtime/common/root"

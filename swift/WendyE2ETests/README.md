@@ -206,6 +206,81 @@ The replay expects the fresh INFO stdout marker in the default result and the
 matching ERROR stderr marker in the error-filtered result. A tool error fails
 the scenario on that call. [WDY-4443 — MCP log collection intermittently fails at its ten-second limit](https://linear.app/wendylabsinc/issue/WDY-4443/mcp-log-collection-intermittently-fails-at-its-ten-second-limit).
 
+### Record and download device-local telemetry
+
+The `wendy data record` and `wendy data download` suites run automatically with
+a sequential, per-test local Linux CLI and a wrapper-managed Linux Agent at
+an explicit IPv4 loopback address. The wrapper gives the Agent a private
+episode store beneath the attempt directory. The tests require an empty
+inventory, record only the built-in telemetry source, and delete their own
+episode ID. The download spec checks the sealed manifest, payload sizes and
+SHA-256, preserves a completed copy and resumes a staged telemetry prefix.
+Use `--managed-agent --device-address 127.0.0.1:50051 --filter "a telemetry episode"`
+with `E2ETest.sh` to select both cases on the Ubuntu runner.
+
+The two `offline telemetry campaign` cases use the same managed store. They
+deploy a telemetry plan with manual upload and `--skip-cloud-registration`,
+disarm it, and redeploy an edited trigger. One verifies that the plan stays off.
+The other arms the revised plan, triggers it manually and waits for the Agent
+to seal its ten-second recording. It removes the plan, downloads the preserved
+episode, and checks the campaign revision, trigger, health samples and payload
+checksums. Campaign episodes also include the built-in application-record
+source. Select both cases with `--filter "offline telemetry campaign"`.
+
+### Record and reopen the virtual camera
+
+On the qualified Ubuntu media guest, select `records and reopens a camera with distinct verified episode frames`
+with `WENDY_E2E_CAMERA_EPISODES=1`, sequential per-test isolation, a managed Agent and
+`--device-address 127.0.0.1:50051`. The camera owner provisions and restores the
+loopback module. The scenario uses the pinned phase feeder, observes raw pixels
+between captures, then decodes both episode downloads. The attempt's
+`e2e-camera-<UUID>/` directory retains command exits, holder identities, raw
+frame hashes, downloads, verification results and the cleanup receipt.
+
+### Export durable records from an entitled app
+
+In the private Ubuntu container runtime described under the managed HTTP app
+specs, set `WENDY_E2E_APPLICATION_RECORDING=true` and select
+`--filter 'exports and reclaims a durable application recording'` with
+`--managed-agent --device-address 127.0.0.1:50051 --isolation per-test --no-parallel`.
+The guest needs Go, Docker Buildx and containerd. The fixture builds a small app
+from the checkout's generated recording types and the WendyRecording example's
+`samples` entitlement. The app sends synthetic temperature batches through its
+injected stream socket. The operator checks retained IDs, exact retry and
+conflicting-content acknowledgements, CRC32C frames, sample bytes and timing,
+and exports a later record after removing the app. The attempt keeps its
+operator files and sender receipts in `recording-exports/<app-id>/`.
+
+With the same runtime and opt-in, select
+`--filter 'correlates application records before the trigger and during the episode drain'`.
+The app sends a batch before a manual campaign trigger and a second after the
+episode reports `draining`. The operator downloads the sealed episode and checks
+both batches against their sender receipts, the application source count, and
+the manifest’s pre-trigger and post-capture timestamps. The attempt retains the
+download and the synthetic journal segments alongside the receipts.
+
+### Local virtual camera
+
+The camera-view stdout scenario uses the local managed Agent and an exclusively
+owned v4l2loopback 0.15.4 camera on the qualified Ubuntu ARM64 guest. Set
+`WENDY_E2E_V4L2_OWNER` to the absolute path of the fixture owner's mode-0600
+`camera-owner.json` inside its root-owned mode-0700 directory. The fixture
+provides the current boot ID, module digest, unique card label and device number
+for `/dev/video63`, plus GStreamer with OpenH264 and the H.264 parser. The
+scenario verifies the journal, feeds known YUYV frames and observes the same
+producer while raw viewers join, cancel and reopen alongside an encoded viewer.
+Run sequentially with per-test isolation. Without the owner setting the case
+is skipped.
+
+The IP-camera viewer scenario uses the same local, sequential, per-test managed
+Agent. Set `WENDY_E2E_IP_CAMERA=true` inside the private ONVIF/MediaMTX fixture.
+The owner supplies a root-only journal and ephemeral password in
+`/run/wendy-e2e-ip-camera`, a single veth-connected camera, and a known
+four-phase H.264 stream. The scenario checks anonymous RTSP rejection, pairs
+through the CLI, views by stable ID, and independently decodes advancing frames.
+Its teardown forgets only the login it attempted. The outer owner disposes of
+the private peer, credentials and Agent state when the namespace exits.
+
 ### Private radio workflows
 
 These three opt-in tests require the isolated Linux hwsim fixture. It supplies
@@ -614,6 +689,52 @@ disposable QEMU processes. One uses the saved PID and birth receipt, and one
 uses the matching state PID and held run lock. The control checks that stale
 identities preserve the live process and that a surviving lock preserves the disk.
 
+### Follow the ROS 2 talker/listener example
+
+In a private Ubuntu ARM64 guest with local Docker/Buildx and containerd, select
+the graph journey with the command below. It builds both locked Humble Stagefiles
+from `Examples/ROS2` and installs their ROS packages. Warm the private Docker
+cache with `moby/buildkit:buildx-stable-1` before the run. Use the private
+mount namespace and managed Agent configuration described below for HTTP apps.
+Allow at least 12 GiB free for the build and the coverage attempt.
+
+```bash
+WENDY_E2E_MANAGED_ROS2=true bash Scripts/E2ETest.sh --output-dir ../Build/e2e --managed-agent \
+  --device-address 127.0.0.1:50051 --isolation per-test --no-parallel --coverage \
+  --filter 'traces chatter from a talker'
+```
+
+The test follows `/chatter` across graph discovery, bounded echo and stored
+service logs. The standard cached ROS CLI daemon in the original domain observes
+both nodes before and after app removal.
+
+`ROS2Fixture` owns host preparation, private socket and namespace checks,
+project staging, resource snapshots, container commands and exact-owner cleanup.
+The Swift fixture starts one small, owned Humble container in the talker's
+network and IPC namespaces. Normal `ros2 node list --all` calls start and reuse
+the ROS CLI's own cached daemon there; Swift verifies the container label, task
+PID and process birth, then requires fresh samples from that same daemon. After
+app removal, the same daemon must report both nodes absent continuously for
+three seconds. Cleanup removes only the fixture's labeled container.
+Humble's `ros2 node list --no-daemon --spin-time N --all` remains a separate
+control: each call creates a new direct participant. The comparison test checks
+half-second and two-second snapshots before and after removal, confirms their
+direct participants differ, and records that each sees the same cached daemon.
+Set `WENDY_E2E_ROS2_CLI_COMPARISON=true` and select
+`ROS2CLIObserverComparisonTests` in the same private runtime to run these
+controls. The fixture copies the talker's domain, RMW and CycloneDDS settings
+into each container exec call. Direct snapshots do not substitute for the
+continuous departure window.
+
+For the separate device-scoped bus journey, also set `WENDY_E2E_ROS2_DEVICE_BUS=true`
+and select `--filter 'follows host-network chatter'`. It uses a separate two-service
+manifest with an explicit host entitlement and the example's locked Stagefiles.
+Run the test, managed Agent and private containerd in one new guest network
+namespace with only loopback up. Supply the build dependencies through the owned
+Docker builder. The scenario verifies that runtime boundary before deployment.
+It checks DDS domain isolation, the talker's clock parameter, actual listener
+receipt and both nodes' departure after removal.
+
 ### Run the app network isolation specs
 
 `WENDY_E2E_NETWORK_APP=true` enables two serial `wendy run` cases on a private
@@ -730,6 +851,16 @@ in the `wendy doctor` suite. It checks a prebuilt Compose project against the
 private Docker socket and the explicitly selected Agent. The case exercises
 manifest repair, a disconnected Docker socket, a held unreachable endpoint and
 a diagnostic deadline, then checks that the original app still serves.
+
+The managed Linux `wendy device telemetry-stream` case `streams telemetry as JSONL`
+also requires `WENDY_E2E_TELEMETRY_SDK_ARCHIVE`, the absolute path to the
+qualified private ARM64 SDK image archive (SHA-256
+`4e6c15ae013aff152ea9972f6b44ea1605a6b0364c33ef250cb0d2bb7be1daec`).
+It layers OpenTelemetry Python SDK and OTLP/gRPC exporters 1.45.2 on the
+existing pinned Python image. The launcher allocates an explicit loopback
+gRPC receiver port. Scenario hooks import and remove the private image.
+Each app serves real digest requests while a CLI observer verifies its logs,
+server spans and cumulative metrics. Both observers exit before app cleanup.
 
 For the local dashboard, also set `WENDY_E2E_DASHBOARD=true` and select
 `shows a live device dashboard`. The Swift scenario drives a real terminal and
@@ -869,6 +1000,57 @@ WENDY_E2E_CONTROL_CLI=/absolute/path/to/wendy swift test --package-path swift/We
 The controls use synthetic credentials, two reserved loopback Agent ports, and a
 separate Cloud listener. Each guarded command must produce zero contacts, and
 the unguarded run must produce one.
+
+### Chat with local Ollama
+
+The two headless `wendy chat` cases exercise separate real CPU generations. One compares
+streamed text and usage to the model's HTTP/SSE response. The other sends SIGINT
+to the running Wendy process after its first nonblank text and checks partial
+usage, connection closure and the terminal cancellation event.
+
+For a focused run in the isolated Ubuntu ARM64 coverage guest, set
+`WENDY_E2E_LOCAL_CHAT=true` and `WENDY_E2E_LOCAL_CHAT_PAYLOAD` to the absolute
+path of the reviewed CPU archive (SHA-256
+`b939da40455b5a12d33edb899fc964e287fe7bf655bd85867af7a16c192ea0f1`). It
+contains Ollama 0.40.13 and Qwen2.5:0.5b. The local root-operated test supervisor
+needs systemd, unshare, tcpdump with immediate delivery, iproute2, curl, zlib
+and the managed CLI on PATH. Run the two cases sequentially with per-test
+isolation. Each service has four CPUs, an 8 GiB memory cap and a 540-second
+lifetime. Each CLI turn has 180 seconds. The unprivileged model and CLI have
+separate PID/mount namespaces and chroots, and share only the private loopback
+network. The harness retains raw PCAP, NDJSON, process exits and signals in each
+case's recording directory. Coverage mode exports the CLI's actual native files
+into that case's standard collector interval.
+
+For the workspace-read qualification, set `WENDY_E2E_LOCAL_CHAT_READ_VALUES` to
+two different fresh lowercase UUIDs separated by a comma before dispatch. Select
+`--filter 'reads a fresh workspace value'`. Both serial cases use the developer
+profile and the same prompt, each with its own read-only `fixture.txt` and fresh
+conversation. The wire observer compares the structured call, CLI result and
+subsequent provider request with that case's file value. Retain both first
+outcomes and per-case CLI and MCP-child counters.
+
+The interactive case additionally requires `WENDY_E2E_LOCAL_CHAT_INTERACTIVE=true`.
+Swift drives the real session PTY and observes its fixed 48-by-128 terminal screen.
+The interactive client starts with `completionPromptDismissed: true` in its
+private `~/.wendy/config.json`, the saved state after declining the optional
+post-command shell-completion installer. The operator submits a prompt with Enter and compares a growing assistant reply and the
+completed reply with the real provider stream. After the UI returns to Ready,
+it types `/quit` and checks normal exit and termios restoration. The scenario
+PTY records the isolated terminal output. The observation directory retains
+the original terminal bytes, input timeline, three screen snapshots and PCAP.
+
+### Durable agent tasks with local Ollama
+
+Set the same local-chat opt-in and CPU archive, plus `WENDY_E2E_AGENT_SERVICE=true`.
+Select `retains a completed task and its request ID across a service restart`
+with the serial per-test runner and `--no-managed-agent`. The covered CLI hosts
+its own `wendy agent serve` on a kernel-assigned private loopback port. The case
+reuses that port and state directory after shutdown. It starts with a fresh
+token, no device, no memory and an empty mutation allowlist. Only model traffic
+is captured. The command receipts include real exits, task artifacts and the
+conflicting replay; the model reply is compared with the completed task output.
+The same model and service-unit bounds as local chat apply.
 
 ## Test environment
 
@@ -1579,3 +1761,16 @@ Prefer the wrapper for normal development; use this only when debugging the
 harness itself. Authenticated tests copy `CLI_AUTH_CONFIG_PATH` into sandbox
 directories, so keep the fixture out of version control and remove stale
 sandboxes when they are no longer needed.
+
+The CPU detection campaign uses `WENDY_E2E_INFERENCE_CAMPAIGN=1` in the
+reserved Linux camera fixture. Select `records detections and preserves peer capture
+across disarm and rearm` with a serial per-test
+managed Agent at `127.0.0.1:50051`. The private qualification packet provides
+the Agent's locked ARM64 dependencies, pinned DETR weights and two annotated
+COCO photographs. The scenario downloads the triggered episodes after removing
+the detector. It checks decoded pictures, person boxes, scored absence and
+cooldown, and records a separate camera episode while the detector is disarmed.
+
+The positive photograph is “Han” by Nick J Webb (COCO val2017 image 785,
+person annotation 442619). The fixture resizes the full photograph to 320×240
+and converts it to limited-range YUYV422. [Original photograph](https://www.flickr.com/photos/nickwebb/6795644157/) · [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/)

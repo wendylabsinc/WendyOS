@@ -2037,7 +2037,7 @@
             "go/internal/agent/containerd/ros2_scope_runtime_test.go",
             ".github/scripts/prepare-ros-scope-runtime.py",
             ".github/scripts/test-ros-scope-runtime.sh",
-            ".github/scripts/ros_scope_runtime_test.py",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopeRuntimeControlTests.swift",
             ".github/scripts/fixtures/ros-scope-runtime.md",
             ".github/scripts/fixtures/ros-scope-transport.py",
             ".github/scripts/fixtures/ros-scope-smoke.py"
@@ -2064,7 +2064,7 @@
             "go/internal/agent/containerd/ros2_scope_runtime_test.go",
             ".github/scripts/prepare-ros-scope-runtime.py",
             ".github/scripts/test-ros-scope-runtime.sh",
-            ".github/scripts/ros_scope_runtime_test.py",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopeRuntimeControlTests.swift",
             ".github/scripts/fixtures/ros-scope-runtime.md",
             ".github/scripts/fixtures/ros-scope-transport.py",
             ".github/scripts/fixtures/ros-scope-smoke.py"

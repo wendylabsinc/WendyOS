@@ -1,0 +1,15 @@
+version: 1
+stages:
+  - name: image-source
+    from: ros:humble
+    install:
+      apt:
+        packages: [ros-humble-rmw-cyclonedds-cpp]
+    copy:
+      - from: local
+        paths: [image_source.py, peer.py, identity]
+        dest: /perception/
+    entrypoint:
+      source: /opt/ros/humble/setup.bash
+      exec: [python3, /perception/image_source.py]
+    user: root

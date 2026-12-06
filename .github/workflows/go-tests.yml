@@ -391,10 +391,8 @@ jobs:
           path: ${{ runner.temp }}/watch-container/*.log
           if-no-files-found: ignore
           retention-days: 7
-      - name: Prepare real ROS scope image and regression controls
-        run: |
-          python3 .github/scripts/ros_scope_runtime_test.py
-          python3 .github/scripts/prepare-ros-scope-runtime.py --output "$RUNNER_TEMP/ros-scopes"
+      - name: Prepare real ROS scope image
+        run: python3 .github/scripts/prepare-ros-scope-runtime.py --output "$RUNNER_TEMP/ros-scopes"
       - name: Require actual DDS visibility for network and peripheral scopes
         run: |
           runtime="$RUNNER_TEMP/wendy-runtime/current/root"

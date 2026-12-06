@@ -5,6 +5,9 @@ import WendyE2ETesting
     import Crypto
     import CoreFoundation
     import Glibc
+    #if canImport(CDispatch)
+        import CDispatch
+    #endif
 #endif
 
 enum NetworkAppRuntime {
@@ -85,7 +88,15 @@ enum NetworkAppRuntime {
 
     static func savedServices(in text: String) throws -> [String: SavedService] {
         do {
-            return try JSONDecoder().decode([String: SavedService].self, from: Data(text.utf8))
+            let services = try JSONDecoder().decode(
+                [String: SavedService].self,
+                from: Data(text.utf8)
+            )
+            guard services.values.allSatisfy({ service in
+                service.process.count == 2 && service.process[0] > 1 && service.process[1] > 0
+                    && service.netns > 0 && !service.ip.isEmpty && service.ifindex > 0
+            }) else { throw fail("invalid saved service identity") }
+            return services
         } catch { throw fail("invalid saved network state: \(error)") }
     }
 
