@@ -16,6 +16,30 @@ func blueprintFixture() []byte {
 	raw := []byte(`{"schema":"wendy.courtyard.blueprint.v1","frame":"courtyard ENU floor origin","bounds":{"x":[-3.1,3.1],"y":[-2.25,2.25]},"objects":[{"center":[2.0,1.0],"half_size":[0.3,0.2]}]}`)
 	return append(append(bytes.Clone(raw[:len(raw)-1]), []byte(`,"id":"`+digest(raw)+`"`)...), '}')
 }
+
+func TestTwoGroundSourcesRequireExplicitPlanarCommissioning(t *testing.T) {
+	raw, bp, cfg := fixture(t)
+	raw = mutate(t, raw, func(v map[string]any) {
+		poses := object(t, v["poses"])
+		poses["scout"] = poses["inspector"]
+		object(t, object(t, v["observations"])["scout"])["accepted"] = false
+	})
+	captures, err := Convert(raw, bp, cfg)
+	if err != nil || len(captures) != 1 {
+		t.Fatal("uncommissioned planar scout published", err)
+	}
+	cfg.PlanarRobots = []string{"scout", "inspector"}
+	captures, err = Convert(raw, bp, cfg)
+	if err != nil || len(captures) != 2 || captures[1].Observation.RobotID != "scout" || captures[1].Observation.Covariance[14] != .04 {
+		t.Fatal("two planar sources not conservatively lifted", err)
+	}
+	for _, ids := range [][]string{{}, {"unknown"}, {"scout", "scout"}} {
+		cfg.PlanarRobots = ids
+		if _, err := Convert(raw, bp, cfg); err == nil {
+			t.Fatal("invalid commissioning accepted", ids)
+		}
+	}
+}
 func fixture(t *testing.T) ([]byte, []byte, Config) {
 	t.Helper()
 	blueprint := blueprintFixture()

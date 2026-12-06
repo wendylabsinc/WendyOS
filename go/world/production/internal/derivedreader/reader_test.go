@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/internal/world"
 	appv1 "github.com/wendylabsinc/wendy/go/world/production/api/world/app/v1"
 	"github.com/wendylabsinc/wendy/go/world/production/internal/testidentity"
+	"github.com/wendylabsinc/wendy/go/world/production/resultrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceorigin"
 	"google.golang.org/grpc"
 )
@@ -19,6 +20,29 @@ type budgetClient struct {
 	config   Config
 	physical time.Time
 	queries  int
+}
+
+func TestTypedContinuousComponentCannotChangeFromResponse(t *testing.T) {
+	f, original := continuousSetup(t)
+	f.raw = f.publish(t, "track", time.Second)
+	if original.componentType != resultrecord.ComponentType {
+		t.Fatal("existing readers changed schema")
+	}
+	decode := func(serviceorigin.PublishRequest) (Interpretation[string], error) {
+		t.Fatal("decoder saw an original from the wrong component scope")
+		return Interpretation[string]{}, ErrRefused
+	}
+	if _, err := NewContinuousForComponent(f.cfg, f, "*", decode); err == nil {
+		t.Fatal("wildcard schema accepted")
+	}
+	s, err := NewContinuousForComponent(f.cfg, f, "wendy.custom.v1", decode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Step(context.Background()); err == nil {
+		t.Fatal("response selected its own schema")
+	}
 }
 
 func (c *budgetClient) Clock(_ context.Context, q *appv1.ClockRequest, _ ...grpc.CallOption) (*appv1.ClockReply, error) {

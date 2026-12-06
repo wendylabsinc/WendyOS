@@ -178,6 +178,7 @@ type highwater struct {
 	verified      bool
 }
 type Session[T any] struct {
+	componentType   string
 	decode          Decoder[T]
 	mu              sync.Mutex
 	cfg             Config
@@ -213,18 +214,26 @@ func (e *startupFailure) Error() string { return "initial source Query not ready
 
 func hash(raw []byte) string { d := sha256.Sum256(raw); return hex.EncodeToString(d[:]) }
 func New[T any](config Config, api appv1.WorldAppServiceClient, decode Decoder[T]) (*Session[T], error) {
-	return newSession(config, api, decode, false)
+	return newSession(config, api, resultrecord.ComponentType, decode, false)
 }
 
 // NewContinuous keeps one pinned session across caller-owned requests. The
 // existing duration/tick settings still validate, but do not stop this session.
 func NewContinuous[T any](config Config, api appv1.WorldAppServiceClient, decode Decoder[T]) (*Session[T], error) {
-	return newSession(config, api, decode, true)
+	return newSession(config, api, resultrecord.ComponentType, decode, true)
 }
 
-func newSession[T any](config Config, api appv1.WorldAppServiceClient, decode Decoder[T], continuous bool) (*Session[T], error) {
+// NewContinuousForComponent lets a typed reader fix its own component schema.
+// The component is selected by the wrapper, not inferred from response payloads.
+func NewContinuousForComponent[T any](config Config, api appv1.WorldAppServiceClient, componentType string, decode Decoder[T]) (*Session[T], error) {
+	return newSession(config, api, componentType, decode, true)
+}
+
+func newSession[T any](config Config, api appv1.WorldAppServiceClient, componentType string, decode Decoder[T], continuous bool) (*Session[T], error) {
 	c, e := config.Normalized()
-	if e != nil || api == nil || decode == nil {
+	selector := c.Source.selector()
+	selector.ComponentType = componentType
+	if e != nil || api == nil || decode == nil || selector.Validate() != nil {
 		return nil, ErrRefused
 	}
 	var clockClient appclock.ClockClient = api
@@ -240,7 +249,7 @@ func newSession[T any](config Config, api appv1.WorldAppServiceClient, decode De
 		clock.Close()
 		return nil, e
 	}
-	s := &Session[T]{decode: decode, cfg: c, api: api, clock: clock, water: map[string]highwater{}, last: map[string]bool{}, continuous: continuous}
+	s := &Session[T]{componentType: componentType, decode: decode, cfg: c, api: api, clock: clock, water: map[string]highwater{}, last: map[string]bool{}, continuous: continuous}
 	var verificationClock trustedtime.Provider = clock
 	if continuous {
 		verificationClock = &operationClock[T]{session: s}
@@ -269,7 +278,7 @@ func (s *Session[T]) parse(raw []byte) (parsed[T], error) {
 	}
 	r := p.record
 	source := s.cfg.Source
-	if r.Scope.Tenant != s.cfg.Tenant || r.Scope.Site != s.cfg.Site || r.Scope.Device != source.Device || r.Scope.App != source.App || r.Scope.Service != source.Service || r.Scope.ExecutionDomain != "simulation" || len(r.Scope.Publish) != 1 || r.Scope.Publish[0] != (serviceorigin.PublishScope{ComponentType: resultrecord.ComponentType, Stream: source.Stream}) || r.Publication.Stream != source.Stream || r.DelegationSHA256 != hash(p.signed.Delegation.Claims) {
+	if r.Scope.Tenant != s.cfg.Tenant || r.Scope.Site != s.cfg.Site || r.Scope.Device != source.Device || r.Scope.App != source.App || r.Scope.Service != source.Service || r.Scope.ExecutionDomain != "simulation" || len(r.Scope.Publish) != 1 || r.Scope.Publish[0] != (serviceorigin.PublishScope{ComponentType: s.componentType, Stream: source.Stream}) || r.Publication.ComponentType != s.componentType || r.Publication.Stream != source.Stream || r.DelegationSHA256 != hash(p.signed.Delegation.Claims) {
 		return p, ErrRefused
 	}
 	var e error
@@ -293,7 +302,7 @@ func (s *Session[T]) query(ctx context.Context) ([]parsed[T], error) {
 	}
 	rpc, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	reply, e := s.api.Query(rpc, &appv1.QueryRequest{Sources: []*appv1.SourceSelector{{Device: source.Device, App: source.App, Service: source.Service, ComponentType: resultrecord.ComponentType, Stream: source.Stream}}, Limit: serviceaccess.MaxQueryRecords}, grpc.MaxCallRecvMsgSize(serviceaccess.MaxQueryBytes+1024), grpc.MaxRetryRPCBufferSize(0))
+	reply, e := s.api.Query(rpc, &appv1.QueryRequest{Sources: []*appv1.SourceSelector{{Device: source.Device, App: source.App, Service: source.Service, ComponentType: s.componentType, Stream: source.Stream}}, Limit: serviceaccess.MaxQueryRecords}, grpc.MaxCallRecvMsgSize(serviceaccess.MaxQueryBytes+1024), grpc.MaxRetryRPCBufferSize(0))
 	if s.continuous && e != nil {
 		if !s.querySeen && status.Code(e) == codes.PermissionDenied {
 			return nil, errors.Join(ErrUnavailable, e)

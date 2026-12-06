@@ -145,6 +145,12 @@ independent inspection, landing, target error, false verification, reported robo
 contacts and recording verification. A success percentage applies only to the
 recorded scene distribution and sensor model.
 
+## Ground peer awareness
+
+With a random `PEER_BRIDGE_TOKEN` of at least 32 characters set, run `uv run --python 3.11 --with-requirements requirements.txt python -m peer_awareness.server --port 8935 --frame-id courtyard-enu --record-dir /absolute/recordings` from this directory. The viewer shows two Go2s, LiDAR estimates and received peer poses; controls and approach tasks require the token and current Start generation. Go2s reject item transfer because they have no grippers.
+
+Use the [robot-position reader](../../go/world/cmd/robot-positions/README.md) to query and relay commissioned poses. The opt-in `TestLivePeerAwarenessOverAuthenticatedWendyNet` Go test accepts `WENDY_PEER_SIM_URL`, `PEER_BRIDGE_TOKEN`, and an absolute `WENDY_PEER_REPORT_DIR`; it resets this local simulator and runs a bounded peer approach over two signed WendyNet sources. Its macOS app-access and clock adapters are test fixtures; Linux process attribution is outside this check.
+
 ## Checks
 
 ```sh

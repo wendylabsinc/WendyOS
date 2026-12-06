@@ -68,6 +68,9 @@ func SourceReady(sensorJSON, blueprintJSON []byte, cfg Config) (bool, error) {
 // original camera acquisition stamp, never from HTTP receipt time. Height and
 // tilt variances describe the information missing from the planar ground pose.
 type Config struct {
+	// PlanarRobots fixes which commissioned sources use planar LiDAR poses.
+	// Omission preserves the air/ground fixture's inspector-only contract.
+	PlanarRobots             []string       `json:"planar_robots,omitempty"`
 	RunID                    string         `json:"run_id"`
 	ScenarioVersion          string         `json:"scenario_version"`
 	Epoch                    uint64         `json:"epoch"`
@@ -79,6 +82,35 @@ type Config struct {
 	GroundHeightVarianceM2   float64        `json:"ground_height_variance_m2"`
 	GroundTiltVarianceRad2   float64        `json:"ground_tilt_variance_rad2"`
 	SightingHeightVarianceM2 float64        `json:"sighting_height_variance_m2"`
+}
+
+func (c Config) planar(robot string) bool {
+	if c.PlanarRobots == nil {
+		return robot == "inspector"
+	}
+	for _, id := range c.PlanarRobots {
+		if id == robot {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Config) validPlanarRobots() bool {
+	if c.PlanarRobots == nil {
+		return true
+	}
+	if len(c.PlanarRobots) < 1 || len(c.PlanarRobots) > 2 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, id := range c.PlanarRobots {
+		if (id != "inspector" && id != "scout") || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }
 
 // Evidence contains exactly the API response bytes named by Observation.Evidence.
@@ -327,6 +359,9 @@ func requiredSourceFields(raw []byte) error {
 
 func source(sensorJSON, blueprintJSON []byte, cfg Config) (sensors, stamp, string, error) {
 	var s sensors
+	if !cfg.validPlanarRobots() {
+		return s, stamp{}, "", ErrSource
+	}
 	if !bounded(cfg.RunID, 128) || !bounded(cfg.ScenarioVersion, 128) || !bounded(cfg.Stream, 128) || cfg.Epoch == 0 || cfg.SimulationAnchorUnixNS <= 0 || cfg.ClockErrorBound <= 0 || cfg.ClockErrorBound > 250*time.Millisecond || cfg.Frame.Validate() != nil || !finite(cfg.GroundHeightM) || cfg.GroundHeightM < 0 || cfg.GroundHeightM > 10 || !positive(cfg.GroundHeightVarianceM2) || cfg.GroundHeightVarianceM2 < MinHeightVarianceM2 || !positive(cfg.GroundTiltVarianceRad2) || cfg.GroundTiltVarianceRad2 < MinTiltVarianceRad2 || !positive(cfg.SightingHeightVarianceM2) || cfg.SightingHeightVarianceM2 < MinHeightVarianceM2 || checkJSON(sensorJSON) != nil || requiredSourceFields(sensorJSON) != nil || json.Unmarshal(sensorJSON, &s) != nil {
 		return s, stamp{}, "", ErrSource
 	}
@@ -433,7 +468,7 @@ func Convert(sensorJSON, blueprintJSON []byte, cfg Config) ([]Capture, error) {
 			continue
 		}
 		var o spatialrecord.Observation
-		if robot == "inspector" {
+		if cfg.planar(robot) {
 			if !p.Trusted {
 				continue
 			}
@@ -486,7 +521,7 @@ func Convert(sensorJSON, blueprintJSON []byte, cfg Config) ([]Capture, error) {
 			continue
 		}
 		p, ok := s.Poses[robot]
-		if !ok || robot == "inspector" && !p.Trusted || robot == "scout" && !p.Valid {
+		if !ok || cfg.planar(robot) && !p.Trusted || !cfg.planar(robot) && !p.Valid {
 			return nil, ErrSource
 		}
 		cov, err := flatten(d.CovarianceXY, 2)
