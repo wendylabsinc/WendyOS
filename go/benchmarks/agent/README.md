@@ -4,23 +4,19 @@ Measure CPU, memory and disk I/O outside the agent, then compare repeated runs.
 The collector uses Python 3.10+ and the standard library. Collection requires
 Linux; report comparison also works on macOS and Windows.
 
-## Compare two revisions in CI
+## Compare two revisions
 
-Run **Agent performance comparison** in GitHub Actions. Choose `baseline_ref`
-and `candidate_ref`. It builds both with the same Go toolchain, alternates their
-order across three repetitions, and starts each run in a fresh Docker container.
-The job summary shows improvements, regressions and repetition ranges. Download
-the `agent-performance` artifact for JSON reports, raw samples, logs and HTML
-charts. This workflow is manual and does not modify a device or publish a PR comment.
+`pair.py` alternates two builds' order across repeated runs and starts each run
+in a fresh Docker container. The output directory holds `comparison.md` with
+improvements, regressions and repetition ranges, plus JSON reports, raw samples,
+logs and HTML charts.
 
-These CI measurements cover an unenrolled agent's idle and local telemetry paths
-without containerd or cloud access. They are informational because hosted runners
-vary. Agent data uses Docker's writable filesystem; agent stdout and benchmark
-artifacts use the host's tmpfs. These are not SD-card/NVMe or production-systemd
-baselines. PR CI runs a short real-agent smoke test to validate the tooling.
+These measurements cover an unenrolled agent's idle and local telemetry paths
+without containerd or cloud access. Agent data uses Docker's writable filesystem.
+These are not SD-card/NVMe or production-systemd baselines. PR CI runs a short
+real-agent smoke test to validate the tooling.
 
-The same comparison can run locally with Docker and two Linux binaries matching
-Docker's architecture:
+Run it with Docker and two Linux binaries matching Docker's architecture:
 
 ```sh
 python3 go/benchmarks/agent/pair.py \
