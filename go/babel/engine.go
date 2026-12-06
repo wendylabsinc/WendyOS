@@ -335,9 +335,9 @@ func (e *Engine) receive(l *linkState, m wireMessage) {
 			h.seq = m.Seqno
 			h.seen = true
 			if m.Interval > 0 {
-				// The initial IHU reported infinity before we heard the peer.
-				// Send its first finite receive cost as soon as we know it.
-				if l.hellos[0].expires == 0 && l.hellos[1].expires == 0 {
+				// Advertise the finite receive cost as soon as Hellos start
+				// or resume after both Hello histories expired.
+				if l.hellos[0].expires <= e.now && l.hellos[1].expires <= e.now {
 					l.nextIHU = e.now
 				}
 				h.expires = e.now + hold(time.Duration(m.Interval)*10*time.Millisecond)

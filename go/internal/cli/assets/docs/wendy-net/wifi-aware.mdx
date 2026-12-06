@@ -86,9 +86,9 @@ wendy net status --device <device>
 wendy net topology --device <device>
 ```
 
-After a failed connection attempt ends, the agent waits 10–60 seconds before it
-can try again. It may wait longer for the peer to be rediscovered or for an
-outgoing connection slot to free up.
+A recently authenticated neighbor gets up to two early retries after a failed
+connection attempt. Other retries wait 10–60 seconds. The agent may wait longer
+for fresh discovery or an outgoing connection slot.
 
 Saving the setting doesn't check the hardware. If the device has no Wi-Fi Aware
 radio, `wendy net status` shows the state as `failed`, or `degraded` when other
@@ -114,7 +114,9 @@ meantime.
   2.4 GHz channel 6 and 20 on 5 GHz channel 44. Use `wendy net configure`
   with `--nan-2ghz`, `--nan-5ghz`, and the matching `-channel` and `-slots`
   flags to adjust the schedule. Enabled bands can use up to 31 slots in total.
-  Check `wendy net status` for the schedule the radio accepted.
+  Check `wendy net status` for the schedule the radio accepted. If the saved
+  schedule is unreadable, the agent logs a warning and uses the fleet defaults.
+  Setting a band explicitly replaces the unreadable schedule.
 
 ### Alongside the device's Wi-Fi connection
 

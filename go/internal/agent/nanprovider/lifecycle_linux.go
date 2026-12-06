@@ -42,8 +42,15 @@ func (l *radioLink) expired(now time.Time) bool {
 func (l *radioLink) matchesDisconnect(v map[string]string) bool {
 	// A rejected replacement can reuse the old path's ID after a peer reboot.
 	// Setup failure is not evidence that the established path was removed.
-	if l.peer.NDI != "" && strings.TrimSuffix(v["failure"], ",") == "1" {
-		return false
+	if l.peer.NDI != "" {
+		if strings.TrimSuffix(v["failure"], ",") == "1" {
+			return false
+		}
+		// A delayed teardown may carry the old peer interface after the
+		// NDP ID was reused. Older firmware can omit the interface address.
+		if ndi := v["peer_ndi"]; validMAC(ndi) && !strings.EqualFold(ndi, l.peer.NDI) {
+			return false
+		}
 	}
 	return l.peer.ID == "" || l.peer.ID == v["ndp_id"]
 }

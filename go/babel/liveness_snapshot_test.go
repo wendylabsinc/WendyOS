@@ -45,6 +45,32 @@ func TestFirstScheduledHelloSendsOneFiniteIHU(t *testing.T) {
 	}
 }
 
+func TestHelloAfterExpiryRestoresFiniteIHUImmediately(t *testing.T) {
+	e := newTestEngine(t, 1)
+	link := testLink(1)
+	link.HelloInterval = DefaultHelloInterval
+	step(t, e, 0, AddLink{link})
+	hello := wire.Message{Type: wire.Hello, Seqno: 1, Interval: 100}
+	receiveMessages(t, e, time.Millisecond, link.ID, hello)
+	// After the old Hello expires, the periodic IHU advertises infinity.
+	step(t, e, 9*time.Second, Tick{})
+	hello.Seqno++
+	packet := wire.Pack([]wire.Message{hello}, 512)[0]
+	fx := step(t, e, 9*time.Second+time.Millisecond, Receive{ID: link.ID, Packet: packet})
+	for _, datagram := range fx.Datagrams {
+		messages, err := wire.Decode(datagram.Payload, link.Local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range messages {
+			if m.Type == wire.IHU && m.Metric == link.Cost {
+				return
+			}
+		}
+	}
+	t.Fatal("no finite IHU after Hellos resumed")
+}
+
 func TestNeighbourSnapshotDistinguishesExpiredHoldFromInfinityIHU(t *testing.T) {
 	for _, hello := range []time.Duration{time.Second, 4 * time.Second} {
 		t.Run(hello.String(), func(t *testing.T) {
