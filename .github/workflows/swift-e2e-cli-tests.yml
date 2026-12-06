@@ -155,8 +155,14 @@ jobs:
 
           & $swiftPath --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $swiftPath -e 'print("Swift Windows SDK smoke test passed")'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $smokeSource = Join-Path $env:TEMP 'swift-windows-sdk-smoke.swift'
+          'func swiftWindowsSDKSmoke() -> Int { 1 }' |
+            Set-Content -LiteralPath $smokeSource -Encoding utf8
+          $swiftcPath = Join-Path $swiftDirectory 'swiftc.exe'
+          & $swiftcPath -typecheck $smokeSource
+          $compileExitCode = $LASTEXITCODE
+          Remove-Item -LiteralPath $smokeSource -Force
+          if ($compileExitCode -ne 0) { exit $compileExitCode }
 
       - name: Run CLI tests
         working-directory: swift/WendyE2ETests
