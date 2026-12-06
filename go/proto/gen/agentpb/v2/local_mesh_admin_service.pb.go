@@ -21,8 +21,151 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Outgoing includes locally initiated setup and established connections.
+// Max includes reservations in both directions. An omitted field preserves
+// its saved value in a request. Status reports both effective limits.
+type LocalMeshLinkLimits struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Outgoing      *uint32                `protobuf:"varint,1,opt,name=outgoing,proto3,oneof" json:"outgoing,omitempty"`
+	Max           *uint32                `protobuf:"varint,2,opt,name=max,proto3,oneof" json:"max,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LocalMeshLinkLimits) Reset() {
+	*x = LocalMeshLinkLimits{}
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LocalMeshLinkLimits) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LocalMeshLinkLimits) ProtoMessage() {}
+
+func (x *LocalMeshLinkLimits) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LocalMeshLinkLimits.ProtoReflect.Descriptor instead.
+func (*LocalMeshLinkLimits) Descriptor() ([]byte, []int) {
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *LocalMeshLinkLimits) GetOutgoing() uint32 {
+	if x != nil && x.Outgoing != nil {
+		return *x.Outgoing
+	}
+	return 0
+}
+
+func (x *LocalMeshLinkLimits) GetMax() uint32 {
+	if x != nil && x.Max != nil {
+		return *x.Max
+	}
+	return 0
+}
+
+type LocalMeshCarrierLimits struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Wifi     *LocalMeshLinkLimits   `protobuf:"bytes,1,opt,name=wifi,proto3" json:"wifi,omitempty"`
+	Ethernet *LocalMeshLinkLimits   `protobuf:"bytes,2,opt,name=ethernet,proto3" json:"ethernet,omitempty"`
+	Ble      *LocalMeshLinkLimits   `protobuf:"bytes,3,opt,name=ble,proto3" json:"ble,omitempty"`
+	Nan      *LocalMeshLinkLimits   `protobuf:"bytes,4,opt,name=nan,proto3" json:"nan,omitempty"`
+	Tcp      *LocalMeshLinkLimits   `protobuf:"bytes,5,opt,name=tcp,proto3" json:"tcp,omitempty"`
+	// Reported by Lite devices with ESP-NOW support.
+	Espnow        *LocalMeshLinkLimits `protobuf:"bytes,6,opt,name=espnow,proto3" json:"espnow,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LocalMeshCarrierLimits) Reset() {
+	*x = LocalMeshCarrierLimits{}
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LocalMeshCarrierLimits) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LocalMeshCarrierLimits) ProtoMessage() {}
+
+func (x *LocalMeshCarrierLimits) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LocalMeshCarrierLimits.ProtoReflect.Descriptor instead.
+func (*LocalMeshCarrierLimits) Descriptor() ([]byte, []int) {
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *LocalMeshCarrierLimits) GetWifi() *LocalMeshLinkLimits {
+	if x != nil {
+		return x.Wifi
+	}
+	return nil
+}
+
+func (x *LocalMeshCarrierLimits) GetEthernet() *LocalMeshLinkLimits {
+	if x != nil {
+		return x.Ethernet
+	}
+	return nil
+}
+
+func (x *LocalMeshCarrierLimits) GetBle() *LocalMeshLinkLimits {
+	if x != nil {
+		return x.Ble
+	}
+	return nil
+}
+
+func (x *LocalMeshCarrierLimits) GetNan() *LocalMeshLinkLimits {
+	if x != nil {
+		return x.Nan
+	}
+	return nil
+}
+
+func (x *LocalMeshCarrierLimits) GetTcp() *LocalMeshLinkLimits {
+	if x != nil {
+		return x.Tcp
+	}
+	return nil
+}
+
+func (x *LocalMeshCarrierLimits) GetEspnow() *LocalMeshLinkLimits {
+	if x != nil {
+		return x.Espnow
+	}
+	return nil
+}
+
 type ConfigureLocalMeshRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
+	state  protoimpl.MessageState  `protogen:"open.v1"`
+	Limits *LocalMeshCarrierLimits `protobuf:"bytes,10,opt,name=limits,proto3" json:"limits,omitempty"`
+	// Discover Wendy Lite relays attached to the agent over USB.
+	LiteUsb *bool `protobuf:"varint,11,opt,name=lite_usb,json=liteUsb,proto3,oneof" json:"lite_usb,omitempty"`
 	// Presence means update; omitted fields preserve the saved value.
 	// Master switch for joining/relaying the mesh. Carrier choices are retained
 	// while disabled. Roaming and uplink sharing require participation.
@@ -42,7 +185,7 @@ type ConfigureLocalMeshRequest struct {
 
 func (x *ConfigureLocalMeshRequest) Reset() {
 	*x = ConfigureLocalMeshRequest{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[0]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54,7 +197,7 @@ func (x *ConfigureLocalMeshRequest) String() string {
 func (*ConfigureLocalMeshRequest) ProtoMessage() {}
 
 func (x *ConfigureLocalMeshRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[0]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -67,7 +210,21 @@ func (x *ConfigureLocalMeshRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigureLocalMeshRequest.ProtoReflect.Descriptor instead.
 func (*ConfigureLocalMeshRequest) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{0}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ConfigureLocalMeshRequest) GetLimits() *LocalMeshCarrierLimits {
+	if x != nil {
+		return x.Limits
+	}
+	return nil
+}
+
+func (x *ConfigureLocalMeshRequest) GetLiteUsb() bool {
+	if x != nil && x.LiteUsb != nil {
+		return *x.LiteUsb
+	}
+	return false
 }
 
 func (x *ConfigureLocalMeshRequest) GetParticipate() bool {
@@ -146,7 +303,7 @@ type WiFiAwareDataBand struct {
 
 func (x *WiFiAwareDataBand) Reset() {
 	*x = WiFiAwareDataBand{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[1]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -158,7 +315,7 @@ func (x *WiFiAwareDataBand) String() string {
 func (*WiFiAwareDataBand) ProtoMessage() {}
 
 func (x *WiFiAwareDataBand) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[1]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -171,7 +328,7 @@ func (x *WiFiAwareDataBand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WiFiAwareDataBand.ProtoReflect.Descriptor instead.
 func (*WiFiAwareDataBand) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{1}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *WiFiAwareDataBand) GetEnabled() bool {
@@ -203,7 +360,7 @@ type GetLocalMeshStatusRequest struct {
 
 func (x *GetLocalMeshStatusRequest) Reset() {
 	*x = GetLocalMeshStatusRequest{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[2]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -215,7 +372,7 @@ func (x *GetLocalMeshStatusRequest) String() string {
 func (*GetLocalMeshStatusRequest) ProtoMessage() {}
 
 func (x *GetLocalMeshStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[2]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -228,7 +385,7 @@ func (x *GetLocalMeshStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLocalMeshStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetLocalMeshStatusRequest) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{2}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{4}
 }
 
 type GetLocalMeshTopologyRequest struct {
@@ -242,7 +399,7 @@ type GetLocalMeshTopologyRequest struct {
 
 func (x *GetLocalMeshTopologyRequest) Reset() {
 	*x = GetLocalMeshTopologyRequest{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[3]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -254,7 +411,7 @@ func (x *GetLocalMeshTopologyRequest) String() string {
 func (*GetLocalMeshTopologyRequest) ProtoMessage() {}
 
 func (x *GetLocalMeshTopologyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[3]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -267,7 +424,7 @@ func (x *GetLocalMeshTopologyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetLocalMeshTopologyRequest.ProtoReflect.Descriptor instead.
 func (*GetLocalMeshTopologyRequest) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{3}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GetLocalMeshTopologyRequest) GetIncludeServices() bool {
@@ -302,7 +459,7 @@ type LocalMeshTopology struct {
 
 func (x *LocalMeshTopology) Reset() {
 	*x = LocalMeshTopology{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[4]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -314,7 +471,7 @@ func (x *LocalMeshTopology) String() string {
 func (*LocalMeshTopology) ProtoMessage() {}
 
 func (x *LocalMeshTopology) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[4]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -327,7 +484,7 @@ func (x *LocalMeshTopology) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalMeshTopology.ProtoReflect.Descriptor instead.
 func (*LocalMeshTopology) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{4}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *LocalMeshTopology) GetSelfPrincipal() string {
@@ -421,7 +578,7 @@ type LocalMeshPeerLink struct {
 	Principal   string `protobuf:"bytes,2,opt,name=principal,proto3" json:"principal,omitempty"`
 	DeviceId    string `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
 	MeshAddress string `protobuf:"bytes,4,opt,name=mesh_address,json=meshAddress,proto3" json:"mesh_address,omitempty"`
-	// ethernet, infrastructure-wifi, tcp, nan, ble, quic, or tls-stream.
+	// ethernet, infrastructure-wifi, tcp, nan, ble, espnow, quic, or tls-stream.
 	// The carrier reports this; a route metric is never used to infer transport.
 	Transport     string `protobuf:"bytes,5,opt,name=transport,proto3" json:"transport,omitempty"`
 	Cost          uint32 `protobuf:"varint,6,opt,name=cost,proto3" json:"cost,omitempty"`
@@ -431,7 +588,7 @@ type LocalMeshPeerLink struct {
 
 func (x *LocalMeshPeerLink) Reset() {
 	*x = LocalMeshPeerLink{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[5]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -443,7 +600,7 @@ func (x *LocalMeshPeerLink) String() string {
 func (*LocalMeshPeerLink) ProtoMessage() {}
 
 func (x *LocalMeshPeerLink) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[5]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -456,7 +613,7 @@ func (x *LocalMeshPeerLink) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalMeshPeerLink.ProtoReflect.Descriptor instead.
 func (*LocalMeshPeerLink) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{5}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *LocalMeshPeerLink) GetLinkId() uint64 {
@@ -524,7 +681,7 @@ type LocalMeshRoute struct {
 
 func (x *LocalMeshRoute) Reset() {
 	*x = LocalMeshRoute{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[6]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -536,7 +693,7 @@ func (x *LocalMeshRoute) String() string {
 func (*LocalMeshRoute) ProtoMessage() {}
 
 func (x *LocalMeshRoute) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[6]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -549,7 +706,7 @@ func (x *LocalMeshRoute) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalMeshRoute.ProtoReflect.Descriptor instead.
 func (*LocalMeshRoute) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{6}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *LocalMeshRoute) GetPrefix() string {
@@ -665,7 +822,7 @@ type LocalMeshAnnouncement struct {
 
 func (x *LocalMeshAnnouncement) Reset() {
 	*x = LocalMeshAnnouncement{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[7]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -677,7 +834,7 @@ func (x *LocalMeshAnnouncement) String() string {
 func (*LocalMeshAnnouncement) ProtoMessage() {}
 
 func (x *LocalMeshAnnouncement) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[7]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -690,7 +847,7 @@ func (x *LocalMeshAnnouncement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalMeshAnnouncement.ProtoReflect.Descriptor instead.
 func (*LocalMeshAnnouncement) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{7}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *LocalMeshAnnouncement) GetPrincipal() string {
@@ -813,7 +970,7 @@ type LocalMeshService struct {
 
 func (x *LocalMeshService) Reset() {
 	*x = LocalMeshService{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[8]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -825,7 +982,7 @@ func (x *LocalMeshService) String() string {
 func (*LocalMeshService) ProtoMessage() {}
 
 func (x *LocalMeshService) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[8]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -838,7 +995,7 @@ func (x *LocalMeshService) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalMeshService.ProtoReflect.Descriptor instead.
 func (*LocalMeshService) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{8}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *LocalMeshService) GetMesh() string {
@@ -891,16 +1048,19 @@ func (x *LocalMeshService) GetTxt() []string {
 }
 
 type LocalMeshConfiguration struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Participate        bool                   `protobuf:"varint,1,opt,name=participate,proto3" json:"participate,omitempty"`
-	Roam               bool                   `protobuf:"varint,2,opt,name=roam,proto3" json:"roam,omitempty"`
-	ShareUplink        bool                   `protobuf:"varint,3,opt,name=share_uplink,json=shareUplink,proto3" json:"share_uplink,omitempty"`
-	Nan                bool                   `protobuf:"varint,4,opt,name=nan,proto3" json:"nan,omitempty"`
-	Ble                bool                   `protobuf:"varint,5,opt,name=ble,proto3" json:"ble,omitempty"`
-	TcpListen          string                 `protobuf:"bytes,6,opt,name=tcp_listen,json=tcpListen,proto3" json:"tcp_listen,omitempty"`
-	ConfiguredTcpPeers uint32                 `protobuf:"varint,7,opt,name=configured_tcp_peers,json=configuredTcpPeers,proto3" json:"configured_tcp_peers,omitempty"`
-	Ethernet           bool                   `protobuf:"varint,8,opt,name=ethernet,proto3" json:"ethernet,omitempty"`
-	InfrastructureWifi bool                   `protobuf:"varint,9,opt,name=infrastructure_wifi,json=infrastructureWifi,proto3" json:"infrastructure_wifi,omitempty"`
+	state  protoimpl.MessageState  `protogen:"open.v1"`
+	Limits *LocalMeshCarrierLimits `protobuf:"bytes,12,opt,name=limits,proto3" json:"limits,omitempty"`
+	// Present on agents that support saving this setting. Defaults to enabled.
+	LiteUsb            *bool  `protobuf:"varint,13,opt,name=lite_usb,json=liteUsb,proto3,oneof" json:"lite_usb,omitempty"`
+	Participate        bool   `protobuf:"varint,1,opt,name=participate,proto3" json:"participate,omitempty"`
+	Roam               bool   `protobuf:"varint,2,opt,name=roam,proto3" json:"roam,omitempty"`
+	ShareUplink        bool   `protobuf:"varint,3,opt,name=share_uplink,json=shareUplink,proto3" json:"share_uplink,omitempty"`
+	Nan                bool   `protobuf:"varint,4,opt,name=nan,proto3" json:"nan,omitempty"`
+	Ble                bool   `protobuf:"varint,5,opt,name=ble,proto3" json:"ble,omitempty"`
+	TcpListen          string `protobuf:"bytes,6,opt,name=tcp_listen,json=tcpListen,proto3" json:"tcp_listen,omitempty"`
+	ConfiguredTcpPeers uint32 `protobuf:"varint,7,opt,name=configured_tcp_peers,json=configuredTcpPeers,proto3" json:"configured_tcp_peers,omitempty"`
+	Ethernet           bool   `protobuf:"varint,8,opt,name=ethernet,proto3" json:"ethernet,omitempty"`
+	InfrastructureWifi bool   `protobuf:"varint,9,opt,name=infrastructure_wifi,json=infrastructureWifi,proto3" json:"infrastructure_wifi,omitempty"`
 	// Presence indicates support for saving Wi-Fi Aware data band settings.
 	NanLowBand    *WiFiAwareDataBand `protobuf:"bytes,10,opt,name=nan_low_band,json=nanLowBand,proto3" json:"nan_low_band,omitempty"`
 	NanHighBand   *WiFiAwareDataBand `protobuf:"bytes,11,opt,name=nan_high_band,json=nanHighBand,proto3" json:"nan_high_band,omitempty"`
@@ -910,7 +1070,7 @@ type LocalMeshConfiguration struct {
 
 func (x *LocalMeshConfiguration) Reset() {
 	*x = LocalMeshConfiguration{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[9]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -922,7 +1082,7 @@ func (x *LocalMeshConfiguration) String() string {
 func (*LocalMeshConfiguration) ProtoMessage() {}
 
 func (x *LocalMeshConfiguration) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[9]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -935,7 +1095,21 @@ func (x *LocalMeshConfiguration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalMeshConfiguration.ProtoReflect.Descriptor instead.
 func (*LocalMeshConfiguration) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{9}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *LocalMeshConfiguration) GetLimits() *LocalMeshCarrierLimits {
+	if x != nil {
+		return x.Limits
+	}
+	return nil
+}
+
+func (x *LocalMeshConfiguration) GetLiteUsb() bool {
+	if x != nil && x.LiteUsb != nil {
+		return *x.LiteUsb
+	}
+	return false
 }
 
 func (x *LocalMeshConfiguration) GetParticipate() bool {
@@ -1030,7 +1204,7 @@ type LocalMeshStatus struct {
 
 func (x *LocalMeshStatus) Reset() {
 	*x = LocalMeshStatus{}
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[10]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1042,7 +1216,7 @@ func (x *LocalMeshStatus) String() string {
 func (*LocalMeshStatus) ProtoMessage() {}
 
 func (x *LocalMeshStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[10]
+	mi := &file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1055,7 +1229,7 @@ func (x *LocalMeshStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocalMeshStatus.ProtoReflect.Descriptor instead.
 func (*LocalMeshStatus) Descriptor() ([]byte, []int) {
-	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{10}
+	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *LocalMeshStatus) GetConfigured() *LocalMeshConfiguration {
@@ -1104,18 +1278,34 @@ var File_wendy_agent_services_v2_local_mesh_admin_service_proto protoreflect.Fil
 
 const file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDesc = "" +
 	"\n" +
-	"6wendy/agent/services/v2/local_mesh_admin_service.proto\x12\x17wendy.agent.services.v2\"\x85\x04\n" +
-	"\x19ConfigureLocalMeshRequest\x12%\n" +
-	"\vparticipate\x18\x01 \x01(\bH\x00R\vparticipate\x88\x01\x01\x12\x17\n" +
-	"\x04roam\x18\x02 \x01(\bH\x01R\x04roam\x88\x01\x01\x12&\n" +
-	"\fshare_uplink\x18\x03 \x01(\bH\x02R\vshareUplink\x88\x01\x01\x12\x15\n" +
-	"\x03nan\x18\x04 \x01(\bH\x03R\x03nan\x88\x01\x01\x12\x15\n" +
-	"\x03ble\x18\x05 \x01(\bH\x04R\x03ble\x88\x01\x01\x12\x1f\n" +
-	"\bethernet\x18\x06 \x01(\bH\x05R\bethernet\x88\x01\x01\x124\n" +
-	"\x13infrastructure_wifi\x18\a \x01(\bH\x06R\x12infrastructureWifi\x88\x01\x01\x12L\n" +
+	"6wendy/agent/services/v2/local_mesh_admin_service.proto\x12\x17wendy.agent.services.v2\"b\n" +
+	"\x13LocalMeshLinkLimits\x12\x1f\n" +
+	"\boutgoing\x18\x01 \x01(\rH\x00R\boutgoing\x88\x01\x01\x12\x15\n" +
+	"\x03max\x18\x02 \x01(\rH\x01R\x03max\x88\x01\x01B\v\n" +
+	"\t_outgoingB\x06\n" +
+	"\x04_max\"\xaa\x03\n" +
+	"\x16LocalMeshCarrierLimits\x12@\n" +
+	"\x04wifi\x18\x01 \x01(\v2,.wendy.agent.services.v2.LocalMeshLinkLimitsR\x04wifi\x12H\n" +
+	"\bethernet\x18\x02 \x01(\v2,.wendy.agent.services.v2.LocalMeshLinkLimitsR\bethernet\x12>\n" +
+	"\x03ble\x18\x03 \x01(\v2,.wendy.agent.services.v2.LocalMeshLinkLimitsR\x03ble\x12>\n" +
+	"\x03nan\x18\x04 \x01(\v2,.wendy.agent.services.v2.LocalMeshLinkLimitsR\x03nan\x12>\n" +
+	"\x03tcp\x18\x05 \x01(\v2,.wendy.agent.services.v2.LocalMeshLinkLimitsR\x03tcp\x12D\n" +
+	"\x06espnow\x18\x06 \x01(\v2,.wendy.agent.services.v2.LocalMeshLinkLimitsR\x06espnow\"\xfb\x04\n" +
+	"\x19ConfigureLocalMeshRequest\x12G\n" +
+	"\x06limits\x18\n" +
+	" \x01(\v2/.wendy.agent.services.v2.LocalMeshCarrierLimitsR\x06limits\x12\x1e\n" +
+	"\blite_usb\x18\v \x01(\bH\x00R\aliteUsb\x88\x01\x01\x12%\n" +
+	"\vparticipate\x18\x01 \x01(\bH\x01R\vparticipate\x88\x01\x01\x12\x17\n" +
+	"\x04roam\x18\x02 \x01(\bH\x02R\x04roam\x88\x01\x01\x12&\n" +
+	"\fshare_uplink\x18\x03 \x01(\bH\x03R\vshareUplink\x88\x01\x01\x12\x15\n" +
+	"\x03nan\x18\x04 \x01(\bH\x04R\x03nan\x88\x01\x01\x12\x15\n" +
+	"\x03ble\x18\x05 \x01(\bH\x05R\x03ble\x88\x01\x01\x12\x1f\n" +
+	"\bethernet\x18\x06 \x01(\bH\x06R\bethernet\x88\x01\x01\x124\n" +
+	"\x13infrastructure_wifi\x18\a \x01(\bH\aR\x12infrastructureWifi\x88\x01\x01\x12L\n" +
 	"\fnan_low_band\x18\b \x01(\v2*.wendy.agent.services.v2.WiFiAwareDataBandR\n" +
 	"nanLowBand\x12N\n" +
-	"\rnan_high_band\x18\t \x01(\v2*.wendy.agent.services.v2.WiFiAwareDataBandR\vnanHighBandB\x0e\n" +
+	"\rnan_high_band\x18\t \x01(\v2*.wendy.agent.services.v2.WiFiAwareDataBandR\vnanHighBandB\v\n" +
+	"\t_lite_usbB\x0e\n" +
 	"\f_participateB\a\n" +
 	"\x05_roamB\x0f\n" +
 	"\r_share_uplinkB\x06\n" +
@@ -1197,8 +1387,10 @@ const file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDesc = "" +
 	"\x04type\x18\x04 \x01(\tR\x04type\x12\x1a\n" +
 	"\binstance\x18\x05 \x01(\tR\binstance\x12\x12\n" +
 	"\x04port\x18\x06 \x01(\rR\x04port\x12\x10\n" +
-	"\x03txt\x18\a \x03(\tR\x03txt\"\xd1\x03\n" +
-	"\x16LocalMeshConfiguration\x12 \n" +
+	"\x03txt\x18\a \x03(\tR\x03txt\"\xc7\x04\n" +
+	"\x16LocalMeshConfiguration\x12G\n" +
+	"\x06limits\x18\f \x01(\v2/.wendy.agent.services.v2.LocalMeshCarrierLimitsR\x06limits\x12\x1e\n" +
+	"\blite_usb\x18\r \x01(\bH\x00R\aliteUsb\x88\x01\x01\x12 \n" +
 	"\vparticipate\x18\x01 \x01(\bR\vparticipate\x12\x12\n" +
 	"\x04roam\x18\x02 \x01(\bR\x04roam\x12!\n" +
 	"\fshare_uplink\x18\x03 \x01(\bR\vshareUplink\x12\x10\n" +
@@ -1212,7 +1404,8 @@ const file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDesc = "" +
 	"\fnan_low_band\x18\n" +
 	" \x01(\v2*.wendy.agent.services.v2.WiFiAwareDataBandR\n" +
 	"nanLowBand\x12N\n" +
-	"\rnan_high_band\x18\v \x01(\v2*.wendy.agent.services.v2.WiFiAwareDataBandR\vnanHighBand\"\x9b\x02\n" +
+	"\rnan_high_band\x18\v \x01(\v2*.wendy.agent.services.v2.WiFiAwareDataBandR\vnanHighBandB\v\n" +
+	"\t_lite_usb\"\x9b\x02\n" +
 	"\x0fLocalMeshStatus\x12O\n" +
 	"\n" +
 	"configured\x18\x01 \x01(\v2/.wendy.agent.services.v2.LocalMeshConfigurationR\n" +
@@ -1239,42 +1432,52 @@ func file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescGZIP() [
 	return file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDescData
 }
 
-var file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_wendy_agent_services_v2_local_mesh_admin_service_proto_goTypes = []any{
-	(*ConfigureLocalMeshRequest)(nil),   // 0: wendy.agent.services.v2.ConfigureLocalMeshRequest
-	(*WiFiAwareDataBand)(nil),           // 1: wendy.agent.services.v2.WiFiAwareDataBand
-	(*GetLocalMeshStatusRequest)(nil),   // 2: wendy.agent.services.v2.GetLocalMeshStatusRequest
-	(*GetLocalMeshTopologyRequest)(nil), // 3: wendy.agent.services.v2.GetLocalMeshTopologyRequest
-	(*LocalMeshTopology)(nil),           // 4: wendy.agent.services.v2.LocalMeshTopology
-	(*LocalMeshPeerLink)(nil),           // 5: wendy.agent.services.v2.LocalMeshPeerLink
-	(*LocalMeshRoute)(nil),              // 6: wendy.agent.services.v2.LocalMeshRoute
-	(*LocalMeshAnnouncement)(nil),       // 7: wendy.agent.services.v2.LocalMeshAnnouncement
-	(*LocalMeshService)(nil),            // 8: wendy.agent.services.v2.LocalMeshService
-	(*LocalMeshConfiguration)(nil),      // 9: wendy.agent.services.v2.LocalMeshConfiguration
-	(*LocalMeshStatus)(nil),             // 10: wendy.agent.services.v2.LocalMeshStatus
+	(*LocalMeshLinkLimits)(nil),         // 0: wendy.agent.services.v2.LocalMeshLinkLimits
+	(*LocalMeshCarrierLimits)(nil),      // 1: wendy.agent.services.v2.LocalMeshCarrierLimits
+	(*ConfigureLocalMeshRequest)(nil),   // 2: wendy.agent.services.v2.ConfigureLocalMeshRequest
+	(*WiFiAwareDataBand)(nil),           // 3: wendy.agent.services.v2.WiFiAwareDataBand
+	(*GetLocalMeshStatusRequest)(nil),   // 4: wendy.agent.services.v2.GetLocalMeshStatusRequest
+	(*GetLocalMeshTopologyRequest)(nil), // 5: wendy.agent.services.v2.GetLocalMeshTopologyRequest
+	(*LocalMeshTopology)(nil),           // 6: wendy.agent.services.v2.LocalMeshTopology
+	(*LocalMeshPeerLink)(nil),           // 7: wendy.agent.services.v2.LocalMeshPeerLink
+	(*LocalMeshRoute)(nil),              // 8: wendy.agent.services.v2.LocalMeshRoute
+	(*LocalMeshAnnouncement)(nil),       // 9: wendy.agent.services.v2.LocalMeshAnnouncement
+	(*LocalMeshService)(nil),            // 10: wendy.agent.services.v2.LocalMeshService
+	(*LocalMeshConfiguration)(nil),      // 11: wendy.agent.services.v2.LocalMeshConfiguration
+	(*LocalMeshStatus)(nil),             // 12: wendy.agent.services.v2.LocalMeshStatus
 }
 var file_wendy_agent_services_v2_local_mesh_admin_service_proto_depIdxs = []int32{
-	1,  // 0: wendy.agent.services.v2.ConfigureLocalMeshRequest.nan_low_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
-	1,  // 1: wendy.agent.services.v2.ConfigureLocalMeshRequest.nan_high_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
-	10, // 2: wendy.agent.services.v2.LocalMeshTopology.status:type_name -> wendy.agent.services.v2.LocalMeshStatus
-	5,  // 3: wendy.agent.services.v2.LocalMeshTopology.peers:type_name -> wendy.agent.services.v2.LocalMeshPeerLink
-	6,  // 4: wendy.agent.services.v2.LocalMeshTopology.routes:type_name -> wendy.agent.services.v2.LocalMeshRoute
-	7,  // 5: wendy.agent.services.v2.LocalMeshTopology.announcements:type_name -> wendy.agent.services.v2.LocalMeshAnnouncement
-	8,  // 6: wendy.agent.services.v2.LocalMeshAnnouncement.services:type_name -> wendy.agent.services.v2.LocalMeshService
-	1,  // 7: wendy.agent.services.v2.LocalMeshConfiguration.nan_low_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
-	1,  // 8: wendy.agent.services.v2.LocalMeshConfiguration.nan_high_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
-	9,  // 9: wendy.agent.services.v2.LocalMeshStatus.configured:type_name -> wendy.agent.services.v2.LocalMeshConfiguration
-	0,  // 10: wendy.agent.services.v2.WendyLocalMeshAdminService.ConfigureLocalMesh:input_type -> wendy.agent.services.v2.ConfigureLocalMeshRequest
-	2,  // 11: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshStatus:input_type -> wendy.agent.services.v2.GetLocalMeshStatusRequest
-	3,  // 12: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshTopology:input_type -> wendy.agent.services.v2.GetLocalMeshTopologyRequest
-	10, // 13: wendy.agent.services.v2.WendyLocalMeshAdminService.ConfigureLocalMesh:output_type -> wendy.agent.services.v2.LocalMeshStatus
-	10, // 14: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshStatus:output_type -> wendy.agent.services.v2.LocalMeshStatus
-	4,  // 15: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshTopology:output_type -> wendy.agent.services.v2.LocalMeshTopology
-	13, // [13:16] is the sub-list for method output_type
-	10, // [10:13] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	0,  // 0: wendy.agent.services.v2.LocalMeshCarrierLimits.wifi:type_name -> wendy.agent.services.v2.LocalMeshLinkLimits
+	0,  // 1: wendy.agent.services.v2.LocalMeshCarrierLimits.ethernet:type_name -> wendy.agent.services.v2.LocalMeshLinkLimits
+	0,  // 2: wendy.agent.services.v2.LocalMeshCarrierLimits.ble:type_name -> wendy.agent.services.v2.LocalMeshLinkLimits
+	0,  // 3: wendy.agent.services.v2.LocalMeshCarrierLimits.nan:type_name -> wendy.agent.services.v2.LocalMeshLinkLimits
+	0,  // 4: wendy.agent.services.v2.LocalMeshCarrierLimits.tcp:type_name -> wendy.agent.services.v2.LocalMeshLinkLimits
+	0,  // 5: wendy.agent.services.v2.LocalMeshCarrierLimits.espnow:type_name -> wendy.agent.services.v2.LocalMeshLinkLimits
+	1,  // 6: wendy.agent.services.v2.ConfigureLocalMeshRequest.limits:type_name -> wendy.agent.services.v2.LocalMeshCarrierLimits
+	3,  // 7: wendy.agent.services.v2.ConfigureLocalMeshRequest.nan_low_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
+	3,  // 8: wendy.agent.services.v2.ConfigureLocalMeshRequest.nan_high_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
+	12, // 9: wendy.agent.services.v2.LocalMeshTopology.status:type_name -> wendy.agent.services.v2.LocalMeshStatus
+	7,  // 10: wendy.agent.services.v2.LocalMeshTopology.peers:type_name -> wendy.agent.services.v2.LocalMeshPeerLink
+	8,  // 11: wendy.agent.services.v2.LocalMeshTopology.routes:type_name -> wendy.agent.services.v2.LocalMeshRoute
+	9,  // 12: wendy.agent.services.v2.LocalMeshTopology.announcements:type_name -> wendy.agent.services.v2.LocalMeshAnnouncement
+	10, // 13: wendy.agent.services.v2.LocalMeshAnnouncement.services:type_name -> wendy.agent.services.v2.LocalMeshService
+	1,  // 14: wendy.agent.services.v2.LocalMeshConfiguration.limits:type_name -> wendy.agent.services.v2.LocalMeshCarrierLimits
+	3,  // 15: wendy.agent.services.v2.LocalMeshConfiguration.nan_low_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
+	3,  // 16: wendy.agent.services.v2.LocalMeshConfiguration.nan_high_band:type_name -> wendy.agent.services.v2.WiFiAwareDataBand
+	11, // 17: wendy.agent.services.v2.LocalMeshStatus.configured:type_name -> wendy.agent.services.v2.LocalMeshConfiguration
+	2,  // 18: wendy.agent.services.v2.WendyLocalMeshAdminService.ConfigureLocalMesh:input_type -> wendy.agent.services.v2.ConfigureLocalMeshRequest
+	4,  // 19: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshStatus:input_type -> wendy.agent.services.v2.GetLocalMeshStatusRequest
+	5,  // 20: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshTopology:input_type -> wendy.agent.services.v2.GetLocalMeshTopologyRequest
+	12, // 21: wendy.agent.services.v2.WendyLocalMeshAdminService.ConfigureLocalMesh:output_type -> wendy.agent.services.v2.LocalMeshStatus
+	12, // 22: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshStatus:output_type -> wendy.agent.services.v2.LocalMeshStatus
+	6,  // 23: wendy.agent.services.v2.WendyLocalMeshAdminService.GetLocalMeshTopology:output_type -> wendy.agent.services.v2.LocalMeshTopology
+	21, // [21:24] is the sub-list for method output_type
+	18, // [18:21] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_wendy_agent_services_v2_local_mesh_admin_service_proto_init() }
@@ -1283,14 +1486,16 @@ func file_wendy_agent_services_v2_local_mesh_admin_service_proto_init() {
 		return
 	}
 	file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[0].OneofWrappers = []any{}
-	file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[1].OneofWrappers = []any{}
+	file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[2].OneofWrappers = []any{}
+	file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[3].OneofWrappers = []any{}
+	file_wendy_agent_services_v2_local_mesh_admin_service_proto_msgTypes[11].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDesc), len(file_wendy_agent_services_v2_local_mesh_admin_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

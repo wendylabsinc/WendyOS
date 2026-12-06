@@ -201,4 +201,4 @@ replace github.com/wendylabsinc/WendyOS/go/babel => ./go/babel
 
 // Wendy fork exposes bounded TLS-flight, RTT/window/packet-size configuration,
 // nonblocking DATAGRAM admission and conservative current DATAGRAM capacity.
-replace github.com/quic-go/quic-go => github.com/wendylabsinc/quic-go v0.0.0-20261203162725-5c0d5348f8b6
+replace github.com/quic-go/quic-go => github.com/wendylabsinc/quic-go v0.0.0-20261206225755-f0a63960648e
