@@ -62,7 +62,9 @@ enum ROS2PerceptionProject {
         manifest["services"] = services
         try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys]).write(to: config)
         let talker = project.appendingPathComponent("talker")
-        for file in ["image_source.py", "read_bag.py", "peer.py", "build.stagefile.yaml", "build.stagefile.lock.yaml"] {
+        for file in [
+            "image_source.py", "peer.py", "build.stagefile.yaml", "build.stagefile.lock.yaml",
+        ] {
             try Data(contentsOf: source.appendingPathComponent(file)).write(to: talker.appendingPathComponent(file))
         }
         try Data(("p" + project.lastPathComponent.suffix(12)).utf8).write(to: talker.appendingPathComponent("identity"))

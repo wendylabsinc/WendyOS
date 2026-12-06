@@ -7,7 +7,7 @@ stages:
         packages: [ros-humble-rmw-cyclonedds-cpp]
     copy:
       - from: local
-        paths: [image_source.py, peer.py, read_bag.py, identity]
+        paths: [image_source.py, peer.py, identity]
         dest: /perception/
     entrypoint:
       source: /opt/ros/humble/setup.bash

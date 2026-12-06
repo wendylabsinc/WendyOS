@@ -72,22 +72,14 @@ extension ROS2CameraObserver {
 
     func readDownloadedBag() async throws {
         #if os(Linux)
-            _ = try await peerIdentity()
-            let execID = "read-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-            let result = try await cli.run(
-                executable: "/usr/bin/env",
-                arguments: Self.containerd + [
-                    "tasks", "exec", "--exec-id", execID, app + "-observer", "/bin/bash", "-c",
-                    #"source /opt/ros/humble/setup.bash && exec python3 /perception/read_bag.py "$1""#,
-                    "_", "/download/" + app,
-                ],
-                timeoutSeconds: 90, requireUTF8: true, recording: .privateCommand
+            let peer = try await peerIdentity()
+            let bag = URL(
+                fileURLWithPath: "/proc/\(peer.pid)/root/download/\(app)"
             )
-            try result.requireSuccess()
-            // The Humble reader prints full image planes. Save them once, as in the original text receipt.
-            let output = result.normalizedStdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            try Data(output.utf8).write(
-                to: directory.appendingPathComponent("reader.stdout"), options: .withoutOverwriting
+            let output = try ROS2BagReader.output(from: bag)
+            try output.write(
+                to: directory.appendingPathComponent("reader.stdout"),
+                options: .withoutOverwriting
             )
         #else
             throw CocoaError(.featureUnsupported)

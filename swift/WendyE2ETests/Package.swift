@@ -101,6 +101,7 @@ let package = Package(
             name: "WendyE2ETests",
             dependencies: [
                 .target(name: "CLinuxProcess", condition: .when(platforms: [.linux])),
+                .target(name: "CSQLite", condition: .when(platforms: [.linux])),
                 "WendyE2EWorkspace",
                 "WendyE2ETesting",
                 .target(name: "CameraDevice", condition: .when(platforms: [.linux])),
@@ -111,6 +112,11 @@ let package = Package(
             ],
             path: "Tests/WendyE2ETests",
             swiftSettings: swiftSettings
+        ),
+        .systemLibrary(
+            name: "CSQLite",
+            pkgConfig: "sqlite3",
+            providers: [.apt(["libsqlite3-dev"])]
         ),
     ]
 )
