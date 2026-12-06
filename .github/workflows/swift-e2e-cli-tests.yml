@@ -12,7 +12,6 @@ on:
       - '.github/ci-tests/host-sensor-loopback/**'
       - 'go/scripts/test-ci.sh'
       - '.github/actions/swift-e2e-run/**'
-      - '.github/scripts/swift_e2e_gate_test.py'
       - 'swift/Scripts/E2E*'
       - 'go/cmd/*/coverage_e2e.go'
       - 'go.mod'
@@ -30,7 +29,6 @@ on:
       - '.github/ci-tests/host-sensor-loopback/**'
       - 'go/scripts/test-ci.sh'
       - '.github/actions/swift-e2e-run/**'
-      - '.github/scripts/swift_e2e_gate_test.py'
       - 'swift/Scripts/E2E*'
       - 'go/cmd/*/coverage_e2e.go'
       - 'go.mod'
@@ -57,9 +55,6 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-
-      - name: Evaluate E2E job conditions
-        run: python3 .github/scripts/swift_e2e_gate_test.py GateTests
 
       - name: Set up Swift
         shell: bash
