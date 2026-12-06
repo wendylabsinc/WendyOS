@@ -42,7 +42,8 @@ device deployment; it does not fan deployment out to every fleet member.
 - `buffer` accepts `0s` through `5m`. Application pre-roll has a device-wide
   five-minute/50 MiB ceiling. Continuous camera capture uses a standby
   encoded-frame ring; startup or unavailable cameras can shorten pre-roll.
-  Snapshot cameras, audio, and ROS 2 have no pre-roll.
+  SensorLink sensor topics keep pre-roll in memory. Snapshot cameras, audio,
+  and other ROS 2 topics have no pre-roll.
 - `after_trigger` must be positive and at most `24h`. `drain` accepts `0s`
   through `30s`, defaults to `2s`, and accepts late app results after sensor
   capture stops. It extends episode lifetime, not sensor recording duration.
