@@ -252,7 +252,7 @@ func (a *agentExecutor) ListTools(ctx context.Context) ([]Tool, error) {
 		return nil, e
 	}
 	if len(a.supervisor.options.Peers) > 0 {
-		list = append(list, a.supervisor.peerTool())
+		list = append(list, a.supervisor.peerTool(), peersTool)
 	}
 	return append(list, delegateTool), nil
 }
@@ -261,6 +261,10 @@ func (a *agentExecutor) Execute(ctx context.Context, c ToolCall) (string, error)
 	return r.Text, e
 }
 func (a *agentExecutor) ExecuteResult(ctx context.Context, c ToolCall) (ToolResult, error) {
+	if c.Name == peersTool.Name {
+		v, e := a.supervisor.discoverPeers(ctx, c)
+		return ToolResult{Text: v}, e
+	}
 	if c.Name == remoteTool.Name {
 		v, e := a.supervisor.remote(ctx, c)
 		return ToolResult{Text: v}, e
