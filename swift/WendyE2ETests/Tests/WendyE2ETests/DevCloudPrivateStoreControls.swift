@@ -67,6 +67,14 @@
             #expect(environment["GOCOVERDIR"] == nil)
         }
 
+        @Test func privateRuntimeSocketPathStaysBelowTheUnixLimit() throws {
+            let root = try DevCloudPrivateStore.makePrivateRuntimeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let socket = root.appendingPathComponent("c.sock")
+            #expect(socket.path.utf8.count < 100)
+            #expect(!socket.path.contains("synthetic"))
+        }
+
         @Test(arguments: ["containerd", "ctr"])
         func resolvesOnlyExecutableFilesInPathOrder(name: String) throws {
             let files = FileManager.default

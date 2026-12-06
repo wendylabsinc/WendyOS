@@ -128,6 +128,17 @@
             ["PATH": path, "HOME": home]
         }
 
+        static func makePrivateRuntimeRoot() throws -> URL {
+            var template = Array("/tmp/wdy-ctr-XXXXXX".utf8CString)
+            guard mkdtemp(&template) != nil else { throw POSIXError(.EIO) }
+            return URL(
+                fileURLWithPath: String(
+                    decoding: template.dropLast().map { UInt8(bitPattern: $0) },
+                    as: UTF8.self
+                )
+            ).resolvingSymlinksInPath()
+        }
+
         static func removeOwnedStore(
             at url: URL,
             expectedIdentity: Identity,
@@ -162,15 +173,7 @@
                 throw AppTerminalError("Private runtime needs " + facts.missingTools.joined(separator: ", "))
             }
             ctr = client
-            var template = Array("/tmp/wdy-ctr-XXXXXX".utf8CString)
-            guard mkdtemp(&template) != nil else { throw POSIXError(.EIO) }
-            let url = URL(
-                fileURLWithPath: String(
-                    decoding: template.dropLast().map { UInt8(bitPattern: $0) },
-                    as: UTF8.self
-                )
-            )
-            .resolvingSymlinksInPath()
+            let url = try Self.makePrivateRuntimeRoot()
             facts.privateState = url.path
             facts.directoryIdentity = try Identity(url)
             try save()

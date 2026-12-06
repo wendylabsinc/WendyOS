@@ -262,11 +262,6 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
         self.assertFalse(row['forcedCleanup']);self.assertFalse(row['nativeCapture'])
         self.runtime.remove();self.assertFalse(self.runtime.root.exists())
 
-    def test_long_scenario_home_does_not_become_unix_socket_path(self):
-        with patch.dict(os.environ,{'HOME':'/synthetic/'+'x'*300}):self.runtime.start()
-        self.assertLess(len(os.fsencode(self.runtime.socket)),100)
-        self.assertNotIn('synthetic',str(self.runtime.socket))
-
     def test_process_creation_failure_closes_private_logs(self):
         with patch.object(j.subprocess,'Popen',side_effect=OSError('synthetic local exec failure')):
             with self.assertRaises(OSError):self.runtime.start()
