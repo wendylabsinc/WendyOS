@@ -7,7 +7,7 @@ the three runtime cases require the disposable hosted Linux runner.
 
 ```sh
 swift test --package-path swift/WendyE2ETests --filter ROSScopeRuntimeControlTests
-python3 .github/scripts/prepare-ros-scope-runtime.py --output "$RUNNER_TEMP/ros-scopes"
+swift run --package-path swift/WendyE2ETests swift-e2e-testing ros-scope prepare --repository "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ros-scopes"
 runtime="$RUNNER_TEMP/wendy-runtime/current/root"
 common="$RUNNER_TEMP/wendy-runtime/common/root"
 runtime_path="$runtime/usr/bin:$runtime/usr/sbin:$runtime/bin:$runtime/sbin:$common/usr/bin:$common/usr/sbin:$common/bin:$common/sbin:$PATH"

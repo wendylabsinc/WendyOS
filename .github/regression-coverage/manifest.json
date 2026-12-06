@@ -2035,7 +2035,8 @@
         {
           "tests": [
             "go/internal/agent/containerd/ros2_scope_runtime_test.go",
-            ".github/scripts/prepare-ros-scope-runtime.py",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopePreparationCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopePreparationTests.swift",
             ".github/scripts/test-ros-scope-runtime.sh",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopeRuntimeControlTests.swift",
             ".github/scripts/fixtures/ros-scope-runtime.md",
@@ -2062,7 +2063,8 @@
         {
           "tests": [
             "go/internal/agent/containerd/ros2_scope_runtime_test.go",
-            ".github/scripts/prepare-ros-scope-runtime.py",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopePreparationCommand.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopePreparationTests.swift",
             ".github/scripts/test-ros-scope-runtime.sh",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopeRuntimeControlTests.swift",
             ".github/scripts/fixtures/ros-scope-runtime.md",
