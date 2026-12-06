@@ -253,8 +253,9 @@ class Handler(BaseHTTPRequestHandler):
                 _, _, _, robot, _, task_id = path.split("/")
                 return self.send(runtime.task(robot, task_id))
             else:
-                static = {"/": (ROOT/"static/index.html", "text/html"),
-                          "/viewer.js": (ROOT/"static/viewer.js", "text/javascript")}
+                static_root = getattr(self.server, "static_root", ROOT/"static")
+                static = {"/": (static_root/"index.html", "text/html"),
+                          "/viewer.js": (static_root/"viewer.js", "text/javascript")}
                 for name in ("three.module.js", "three.core.js", "addons/controls/OrbitControls.js"):
                     static["/three/"+name] = THREE/name, "text/javascript"
                 if path not in static:

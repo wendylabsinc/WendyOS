@@ -45,6 +45,32 @@ physics server retains at most 500 tasks and then requires a restart. Navigation
 keeps a clearance margin between robots, but this fixture is not a general
 multi-robot navigation or hardware-readiness benchmark.
 
+## Air Scout and ground Inspector
+
+To run the optional outdoor drone-to-Go2 mission, prepare the same pinned assets
+above, then start the air-ground server from this directory:
+
+```sh
+uv run --python 3.11 --with-requirements requirements.txt python -m air_ground.server
+```
+
+In another terminal at the repository root:
+
+```sh
+go run ./go/simulator/cooperation --config Examples/MultiRobotCooperation/air-ground.json
+```
+
+Open http://127.0.0.1:8916 and choose **Start cooperation**. Air Scout surveys the
+courtyard, sends a timestamped synthetic beacon sighting to the Go2 over A2A,
+and returns to its pad while the Go2 investigates. Completion requires both
+confirmed inspection and acknowledged landing. Drone control uses MAVLink 2 UDP
+on loopback port 14670; the simulation API uses 8915. Agent state is separate at
+`/tmp/wendy-air-ground-cooperation-state`, so the two-Go2 demo can remain running.
+**Stop** cancels the mission and ground motion while the drone performs landing
+cleanup; wait for landing and disarm before Start or Reset. Detection uses a
+synthetic downward camera cone and ray visibility, not learned image recognition.
+No physical drone or robot is connected.
+
 ## Checks
 
 ```sh

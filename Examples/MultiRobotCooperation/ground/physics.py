@@ -55,7 +55,8 @@ def _verify_assets(assets: Path):
             "lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest()}
 
 
-def _model(assets: Path):
+def _model_xml(assets: Path, *, starts=None, walls=True):
+    starts = STARTS if starts is None else starts
     source = ET.parse(assets / "robot/go2.xml").getroot()
     root = ET.Element("mujoco", model="two_go2_shared_world")
     ET.SubElement(root, "compiler", angle="radian",
@@ -69,17 +70,19 @@ def _model(assets: Path):
     ET.SubElement(world, "light", pos="0 0 5", directional="true")
     ET.SubElement(world, "geom", name="floor", type="plane", size="5 4 .05",
                   rgba=".13 .18 .23 1")
-    for name, pos, size in (
+    for name, pos, size in ((
             ("west", "-4.1 0 .25", ".1 3.1 .25"),
             ("east", "4.1 0 .25", ".1 3.1 .25"),
             ("south", "0 -3.1 .25", "4.1 .1 .25"),
-            ("north", "0 3.1 .25", "4.1 .1 .25")):
+            ("north", "0 3.1 .25", "4.1 .1 .25")) if walls else ()):
         ET.SubElement(world, "geom", name=f"wall_{name}", type="box", pos=pos,
                       size=size, rgba=".28 .33 .38 1")
     ET.SubElement(world, "geom", name=TARGET["name"], type="box",
                   pos="2 1 .25", size=".15 .15 .25", rgba=".85 .08 .06 1")
     actuators = ET.SubElement(root, "actuator")
     for robot_id, color in (("scout", ".12 .65 1 1"), ("inspector", "1 .65 .12 1")):
+        if robot_id not in starts:
+            continue
         body = copy.deepcopy(source.find("worldbody/body"))
         for element in body.iter():
             if "name" in element.attrib:
@@ -97,7 +100,11 @@ def _model(assets: Path):
             actuator.set("name", f"{robot_id}/{original.get('name')}")
             actuator.set("joint", f"{robot_id}/{original.get('joint')}")
             actuators.append(actuator)
-    return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+    return root
+
+
+def _model(assets: Path):
+    return mujoco.MjModel.from_xml_string(ET.tostring(_model_xml(assets), encoding="unicode"))
 
 
 @dataclass
@@ -121,28 +128,31 @@ class _Robot:
 class World:
     """Single-owner physics object; external task/transport code owns its lock."""
 
-    def __init__(self, asset_dir=None, *, monotonic=time.monotonic):
+    def __init__(self, asset_dir=None, *, monotonic=time.monotonic, model=None, starts=None):
         self.assets = Path(asset_dir) if asset_dir is not None else DEFAULT_ASSETS
         self.provenance = _verify_assets(self.assets)
-        self.model = _model(self.assets)
+        self.starts = copy.deepcopy(STARTS if starts is None else starts)
+        self.model = _model(self.assets) if model is None else model
         self.data = mujoco.MjData(self.model)
         self._view_data = mujoco.MjData(self.model)
         self._clock = monotonic
         with (self.assets / "policy/mujoco.yaml").open() as stream:
             self.joint_names = yaml.safe_load(stream)["model_joint_names"]
         self.robots = {}
-        for robot_id in STARTS:
+        for robot_id in self.starts:
             policy = WalkingPolicy(self.assets)
             joints = [self.model.joint(f"{robot_id}/{name}").id for name in self.joint_names]
             if not self.model.jnt_actfrclimited[joints].all():
                 raise ValueError("Go2 joints must retain actuator force limits")
-            actuator_joints = list(self.model.actuator_trnid[:, 0])
+            actuator_joints = {int(self.model.actuator_trnid[index, 0]): index
+                               for index in range(self.model.nu)
+                               if self.model.actuator_trntype[index] == mujoco.mjtTrn.mjTRN_JOINT}
             root = self.model.joint(f"{robot_id}/root").id
             self.robots[robot_id] = _Robot(
                 policy, self.model.body(f"{robot_id}/base").id,
                 int(self.model.jnt_qposadr[root]), int(self.model.jnt_dofadr[root]),
                 self.model.jnt_qposadr[joints].copy(), self.model.jnt_dofadr[joints].copy(),
-                np.array([actuator_joints.index(joint) for joint in joints]),
+                np.array([actuator_joints[joint] for joint in joints]),
                 self.model.jnt_actfrcrange[joints].copy(), np.zeros(3), np.zeros(3),
                 policy.default.copy())
         periods = {robot.policy.period for robot in self.robots.values()}
@@ -163,7 +173,7 @@ class World:
         self._last_clock = self._clock()
         mujoco.mj_resetData(self.model, self.data)
         for robot_id, robot in self.robots.items():
-            x, y, yaw = STARTS[robot_id]
+            x, y, yaw = self.starts[robot_id]
             q = robot.root_q
             self.data.qpos[q:q + 7] = [x, y, .34, math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
             self.data.qpos[robot.qaddr] = robot.policy.default
@@ -199,7 +209,8 @@ class World:
             robot.command[:] = 0
             robot.received_clock = robot.received_sim = None
 
-    def step(self):
+    def prepare_step(self):
+        """Apply this controller's torques; an enclosing shared world may integrate."""
         if not np.isfinite(self.data.qpos).all() or not np.isfinite(self.data.qvel).all():
             self.stop()
             self.mode = "fault"
@@ -234,6 +245,9 @@ class World:
             torque[limited] = np.clip(torque[limited], ranges[limited, 0], ranges[limited, 1])
             self.data.ctrl[robot.actuators] = torque
         self._last_clock = now
+
+    def step(self):
+        self.prepare_step()
         mujoco.mj_step(self.model, self.data)
         self._steps += 1
 
@@ -241,7 +255,7 @@ class World:
         if self._scene is None:
             result = export_scene(self.model)
             result["robot_bodies"] = {key: robot.body_id for key, robot in self.robots.items()}
-            result["robot_body"] = self.robots["scout"].body_id
+            result["robot_body"] = next(iter(self.robots.values())).body_id
             result["bounds"] = copy.deepcopy(BOUNDS)
             result["target"] = copy.deepcopy(TARGET)
             result.pop("id", None)

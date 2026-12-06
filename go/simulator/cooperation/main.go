@@ -44,6 +44,7 @@ type Bounds struct {
 	YMax float64 `json:"ymax"`
 }
 type Config struct {
+	MissionMode    string   `json:"mission_mode"`
 	Listen         string   `json:"listen"`
 	SimulatorURL   string   `json:"simulator_url"`
 	StateDir       string   `json:"state_dir"`
@@ -55,7 +56,7 @@ type Config struct {
 }
 
 func defaults() Config {
-	return Config{Listen: "127.0.0.1:8906", SimulatorURL: "http://127.0.0.1:8905", StateDir: "/tmp/wendy-go2-cooperation-state", Robots: []string{"scout", "inspector"}, Bounds: Bounds{-4, 4, -3, 3}, Clear: Point{-2, -1}, Standoff: .8, TimeoutSeconds: 180}
+	return Config{MissionMode: "two_go2", Listen: "127.0.0.1:8906", SimulatorURL: "http://127.0.0.1:8905", StateDir: "/tmp/wendy-go2-cooperation-state", Robots: []string{"scout", "inspector"}, Bounds: Bounds{-4, 4, -3, 3}, Clear: Point{-2, -1}, Standoff: .8, TimeoutSeconds: 180}
 }
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 func (b Bounds) contains(p Point) bool {
@@ -77,7 +78,29 @@ func loopbackURL(raw string) (*url.URL, error) {
 	}
 	return u, nil
 }
+func (c Config) mode() string {
+	if c.MissionMode == "air_ground" {
+		return "air_ground"
+	}
+	return "two_go2"
+}
+func (c Config) robotType(id string) string {
+	if c.mode() == "air_ground" && id == c.Robots[0] {
+		return "drone"
+	}
+	return "go2"
+}
+func (c Config) deviceID(id string) string {
+	scope := "wendy-local-simulator/"
+	if c.mode() == "air_ground" {
+		scope += "air_ground/"
+	}
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(scope+id)).String()
+}
 func (c Config) validate() error {
+	if c.MissionMode != "" && c.MissionMode != "two_go2" && c.MissionMode != "air_ground" {
+		return errors.New("mission_mode must be two_go2 or air_ground")
+	}
 	if _, err := loopbackURL(c.SimulatorURL); err != nil {
 		return err
 	}
@@ -117,6 +140,7 @@ type Event struct {
 	Data      any       `json:"data,omitempty"`
 }
 type Mission struct {
+	Mode       string     `json:"mission_mode"`
 	ID         string     `json:"id,omitempty"`
 	State      string     `json:"state"`
 	Phase      string     `json:"phase"`
@@ -187,7 +211,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	c := &Coordinator{cfg: cfg, simulator: base, http: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, mission: Mission{State: "idle", Phase: "awaiting explicit Start"}, agents: map[string]*robotAgent{}, peers: map[string]chat.PeerSpec{}, ctx: ctx, cancel: cancel}
+	c := &Coordinator{cfg: cfg, simulator: base, http: &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, mission: Mission{Mode: cfg.mode(), State: "idle", Phase: "awaiting explicit Start"}, agents: map[string]*robotAgent{}, peers: map[string]chat.PeerSpec{}, ctx: ctx, cancel: cancel}
 	c.proxy = httputil.NewSingleHostReverseProxy(base)
 	c.proxy.Transport = tr
 	c.proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, e error) {
@@ -199,7 +223,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 			c.Close()
 			return nil, err
 		}
-		service, err := agentservice.Open(agentservice.Config{Name: id, Profile: "device-control", Workspace: directory, Device: "simulated:" + id, Embodiment: &a2a.Embodiment{Kind: "simulated", RobotType: "go2", DeviceID: uuid.NewSHA1(uuid.NameSpaceURL, []byte("wendy-local-simulator/"+id)).String()}, TaskTimeoutSeconds: cfg.TimeoutSeconds, MaxTasks: 200}, directory, func(runCtx context.Context, prompt string) (string, error) { return c.runRobot(runCtx, id, prompt) })
+		service, err := agentservice.Open(agentservice.Config{Name: id, Profile: "device-control", Workspace: directory, Device: "simulated:" + id, Embodiment: &a2a.Embodiment{Kind: "simulated", RobotType: cfg.robotType(id), DeviceID: cfg.deviceID(id)}, TaskTimeoutSeconds: cfg.TimeoutSeconds, MaxTasks: 200}, directory, func(runCtx context.Context, prompt string) (string, error) { return c.runRobot(runCtx, id, prompt) })
 		if err != nil {
 			c.Close()
 			return nil, err
@@ -234,7 +258,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 			return nil, err
 		}
 		agent.tokenEnv = tokenEnv
-		c.peers[id] = chat.PeerSpec{URL: endpoint, TokenEnv: tokenEnv, Description: "Simulated Go2; deterministic bounded task runner, no language model"}
+		c.peers[id] = chat.PeerSpec{URL: endpoint, TokenEnv: tokenEnv, Description: "Simulated " + cfg.robotType(id) + "; deterministic bounded task runner, no language model"}
 		c.wg.Add(2)
 		go func() { defer c.wg.Done(); defer close(agent.done); _ = agent.service.Run(ctx) }()
 		go func() { defer c.wg.Done(); _ = agent.server.Serve(listener) }()
@@ -419,6 +443,35 @@ func (c *Coordinator) waitPeer(ctx context.Context, from, to string, task a2a.Ta
 		}
 	}
 }
+
+// Air/ground handoffs must carry acquisition evidence from the currently armed
+// simulation epoch. This is a synthetic sensor fixture, not image recognition.
+func (c *Coordinator) validateAirEvidence(ctx context.Context, cmd command, raw json.RawMessage) error {
+	var evidence struct {
+		Epoch        *int64 `json:"epoch"`
+		SimulationNS *int64 `json:"simulation_ns"`
+		Sensor       string `json:"sensor"`
+	}
+	if err := json.Unmarshal(raw, &evidence); err != nil || evidence.Epoch == nil || evidence.SimulationNS == nil || *evidence.Epoch < 0 || *evidence.SimulationNS < 0 || strings.TrimSpace(evidence.Sensor) == "" || len(evidence.Sensor) > 512 {
+		return errors.New("air-ground evidence requires bounded sensor identity, simulation epoch and acquisition timestamp")
+	}
+	var current struct {
+		Epoch      *int64   `json:"epoch"`
+		Time       *float64 `json:"time"`
+		Generation string   `json:"generation"`
+	}
+	if err := c.simCall(ctx, "GET", "/api/state", nil, &current); err != nil {
+		return err
+	}
+	if current.Epoch == nil || current.Time == nil || !finite(*current.Time) || *current.Time < 0 || *current.Time > 1e9 || current.Generation != cmd.Generation || *current.Epoch != *evidence.Epoch {
+		return errors.New("air-ground evidence does not belong to the current armed simulation epoch")
+	}
+	age := *current.Time - float64(*evidence.SimulationNS)/1e9
+	if age < -.1 || age > 5 {
+		return errors.New("air-ground evidence is stale or future-dated")
+	}
+	return nil
+}
 func (c *Coordinator) runRobot(ctx context.Context, robot, prompt string) (string, error) {
 	var cmd command
 	d := json.NewDecoder(strings.NewReader(prompt))
@@ -441,6 +494,11 @@ func (c *Coordinator) runRobot(ctx context.Context, robot, prompt string) (strin
 		if cmd.Target == nil || !c.cfg.Bounds.contains(*cmd.Target) || len(cmd.Evidence) == 0 {
 			return "", errors.New("inspection requires bounded target and scout evidence")
 		}
+		if c.cfg.mode() == "air_ground" {
+			if err := c.validateAirEvidence(runCtx, cmd, cmd.Evidence); err != nil {
+				return "", err
+			}
+		}
 		goal := Point{cmd.Target.X - c.cfg.Standoff, cmd.Target.Y}
 		if _, err = c.runSim(runCtx, robot, cmd, "goto", &goal); err != nil {
 			return "", err
@@ -449,13 +507,29 @@ func (c *Coordinator) runRobot(ctx context.Context, robot, prompt string) (strin
 		if err != nil {
 			return "", err
 		}
+		if c.cfg.mode() == "air_ground" {
+			var verification struct {
+				Target      *Point          `json:"target"`
+				Observation json.RawMessage `json:"observation"`
+			}
+			if err := json.Unmarshal(result.Result, &verification); err != nil || verification.Target == nil || !c.cfg.Bounds.contains(*verification.Target) || math.Hypot(verification.Target.X-cmd.Target.X, verification.Target.Y-cmd.Target.Y) > .3 {
+				return "", errors.New("ground inspection did not confirm the reported target")
+			}
+			if err := c.validateAirEvidence(runCtx, cmd, verification.Observation); err != nil {
+				return "", err
+			}
+		}
 		raw, _ := json.Marshal(result)
 		return string(raw), nil
 	}
 	if cmd.Action != "scout" || robot != c.cfg.Robots[0] {
 		return "", errors.New("action is not assigned to this simulated robot")
 	}
-	c.phase(cmd.MissionID, "Scout searching with simulated sensors")
+	if c.cfg.mode() == "air_ground" {
+		c.phase(cmd.MissionID, "Air Scout surveying with simulated sensors")
+	} else {
+		c.phase(cmd.MissionID, "Scout searching with simulated sensors")
+	}
 	scan, err := c.runSim(runCtx, robot, cmd, "search", nil)
 	if err != nil {
 		return "", err
@@ -467,6 +541,11 @@ func (c *Coordinator) runRobot(ctx context.Context, robot, prompt string) (strin
 	if err = json.Unmarshal(scan.Result, &found); err != nil || found.Target == nil || !c.cfg.Bounds.contains(*found.Target) || len(found.Observation) == 0 {
 		return "", errors.New("search produced no bounded measured target evidence")
 	}
+	if c.cfg.mode() == "air_ground" {
+		if err := c.validateAirEvidence(runCtx, cmd, found.Observation); err != nil {
+			return "", err
+		}
+	}
 	peers := chat.DiscoverPeers(runCtx, map[string]chat.PeerSpec{c.cfg.Robots[1]: c.peers[c.cfg.Robots[1]]})
 	if len(peers) != 1 || !peers[0].Reachable || peers[0].Embodiment.Kind != "simulated" || peers[0].Embodiment.RobotType != "go2" {
 		return "", errors.New("inspector discovery did not confirm simulated Go2 embodiment")
@@ -477,16 +556,34 @@ func (c *Coordinator) runRobot(ctx context.Context, robot, prompt string) (strin
 	if err != nil {
 		return "", err
 	}
-	c.phase(cmd.MissionID, "Inspector approaching reported target; Scout clearing aisle")
-	if _, err = c.runSim(runCtx, robot, cmd, "goto", &c.cfg.Clear); err != nil {
-		return "", err
+	var landing json.RawMessage
+	if c.cfg.mode() == "air_ground" {
+		c.phase(cmd.MissionID, "Go2 Inspector investigating; Air Scout returning to land")
+		landed, err := c.runSim(runCtx, robot, cmd, "land", nil)
+		if err != nil {
+			return "", err
+		}
+		var confirmation struct {
+			Landed       bool `json:"landed"`
+			Acknowledged bool `json:"acknowledged"`
+		}
+		if err := json.Unmarshal(landed.Result, &confirmation); err != nil || !confirmation.Landed || !confirmation.Acknowledged {
+			return "", errors.New("Air Scout landing was not confirmed and acknowledged")
+		}
+		landing = landed.Result
+		c.event("landing_confirmed", robot, c.cfg.Robots[1], cmd.MissionID, landed.TaskID, "Air Scout landed on its safe pad", landing)
+	} else {
+		c.phase(cmd.MissionID, "Inspector approaching reported target; Scout clearing aisle")
+		if _, err = c.runSim(runCtx, robot, cmd, "goto", &c.cfg.Clear); err != nil {
+			return "", err
+		}
+		c.event("aisle_clear", robot, c.cfg.Robots[1], cmd.MissionID, "", "Scout returned to its clear point", c.cfg.Clear)
 	}
-	c.event("aisle_clear", robot, c.cfg.Robots[1], cmd.MissionID, "", "Scout returned to its clear point", c.cfg.Clear)
 	inspected, err := c.waitPeer(runCtx, robot, c.cfg.Robots[1], remote, cmd.MissionID)
 	if err != nil {
 		return "", err
 	}
-	raw, _ := json.Marshal(map[string]any{"target": found.Target, "scout_evidence": found.Observation, "inspection_task": inspected.ID, "inspection": inspected.Artifacts})
+	raw, _ := json.Marshal(map[string]any{"target": found.Target, "scout_evidence": found.Observation, "inspection_task": inspected.ID, "inspection": inspected.Artifacts, "landing": landing})
 	return string(raw), nil
 }
 func (c *Coordinator) Start() (Mission, error) {
@@ -512,11 +609,11 @@ func (c *Coordinator) Start() (Mission, error) {
 	}
 	id := uuid.NewString()
 	c.mu.Lock()
-	c.mission = Mission{ID: id, State: "running", Phase: "delegating to Scout", StartedAt: time.Now().UTC(), Generation: armed.Generation}
+	c.mission = Mission{Mode: c.cfg.mode(), ID: id, State: "running", Phase: "delegating to Scout", StartedAt: time.Now().UTC(), Generation: armed.Generation}
 	c.missionCtx = ctx
 	c.missionCancel = cancel
 	c.mu.Unlock()
-	c.event("mission_start", "operator", "coordinator", id, "", "Explicit Start: deterministic two-robot mission; no LLM", nil)
+	c.event("mission_start", "operator", "coordinator", id, "", "Explicit Start: deterministic two-robot mission; no LLM", map[string]any{"mission_mode": c.cfg.mode()})
 	cmd := command{MissionID: id, RequestID: id + "/scout", Generation: armed.Generation, Action: "scout"}
 	task, err := c.submit(ctx, "coordinator", c.cfg.Robots[0], cmd)
 	if err != nil {
@@ -549,6 +646,9 @@ func (c *Coordinator) finishLocked(id string, err error) {
 	if err == nil {
 		c.mission.State = "completed"
 		c.mission.Phase = "Inspector confirmed target; Scout clear"
+		if c.cfg.mode() == "air_ground" {
+			c.mission.Phase = "Go2 confirmed target; Air Scout landing confirmed"
+		}
 	} else {
 		c.mission.State = "failed"
 		c.mission.Error = err.Error()
@@ -742,7 +842,7 @@ func main() {
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
-	log.Printf("simulated Go2 cooperation http://%s (deterministic planner; no physical devices)", cfg.Listen)
+	log.Printf("simulated %s cooperation http://%s (deterministic planner; no physical devices)", cfg.mode(), cfg.Listen)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Print(err)
 	}

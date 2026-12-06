@@ -16,18 +16,23 @@ import (
 )
 
 type fakeSimulator struct {
-	mu         sync.Mutex
-	generation string
-	tasks      map[string]simTask
-	requests   []simRequest
-	robots     []string
-	stopCount  int
-	block      bool
-	target     Point
+	mu              sync.Mutex
+	generation      string
+	tasks           map[string]simTask
+	requests        []simRequest
+	robots          []string
+	stopCount       int
+	block           bool
+	air             bool
+	blockAction     string
+	invalidEvidence bool
+	badLanding      bool
+	actions         map[string]string
+	target          Point
 }
 
 func newFake() *fakeSimulator {
-	return &fakeSimulator{tasks: map[string]simTask{}, target: Point{2, 1}}
+	return &fakeSimulator{tasks: map[string]simTask{}, actions: map[string]string{}, target: Point{2, 1}}
 }
 func (f *fakeSimulator) handler(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -52,7 +57,7 @@ func (f *fakeSimulator) handler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"reset": true})
 		return
 	case "/api/state":
-		writeJSON(w, 200, map[string]any{"generation": f.generation})
+		writeJSON(w, 200, map[string]any{"generation": f.generation, "epoch": 1, "time": 12.0})
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -69,7 +74,7 @@ func (f *fakeSimulator) handler(w http.ResponseWriter, r *http.Request) {
 			}
 			id := uuid.NewString()
 			task := simTask{TaskID: id, State: "succeeded"}
-			if f.block {
+			if f.block || req.Action == f.blockAction {
 				task.State = "running"
 			}
 			if req.Action == "search" {
@@ -77,6 +82,19 @@ func (f *fakeSimulator) handler(w http.ResponseWriter, r *http.Request) {
 			} else {
 				task.Result = json.RawMessage(`{"confirmed":true}`)
 			}
+			if f.air {
+				observation := map[string]any{"epoch": 1, "simulation_ns": int64(11_000_000_000), "sensor": "synthetic camera cone and ray fixture", "visible": true}
+				if f.invalidEvidence {
+					observation["epoch"] = 0
+				}
+				if req.Action == "search" || req.Action == "inspect" {
+					task.Result, _ = json.Marshal(map[string]any{"target": f.target, "observation": observation})
+				}
+				if req.Action == "land" {
+					task.Result, _ = json.Marshal(map[string]any{"landed": !f.badLanding, "acknowledged": true, "epoch": 1, "simulation_ns": int64(11_000_000_000), "transport": "MAVLink 2 UDP"})
+				}
+			}
+			f.actions[id] = req.Action
 			f.tasks[id] = task
 			f.requests = append(f.requests, req)
 			f.robots = append(f.robots, parts[2])
@@ -103,9 +121,13 @@ func tError(w http.ResponseWriter, status int, text string) {
 	writeJSON(w, status, map[string]any{"error": text})
 }
 func setup(t *testing.T, f *fakeSimulator, dir string) (*Coordinator, *httptest.Server) {
+	return setupMode(t, f, dir, "two_go2")
+}
+func setupMode(t *testing.T, f *fakeSimulator, dir, mode string) (*Coordinator, *httptest.Server) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(f.handler))
 	cfg := defaults()
+	cfg.MissionMode = mode
 	cfg.SimulatorURL = server.URL
 	cfg.StateDir = dir
 	cfg.TimeoutSeconds = 10
@@ -304,5 +326,195 @@ func TestValidationRejectsInvalidWorkspace(t *testing.T) {
 	cfg.Robots = []string{"scout", "scout"}
 	if err := cfg.validate(); err == nil {
 		t.Fatal("duplicate robots accepted")
+	}
+}
+
+func TestAirGroundRequiresSearchHandoffInspectionAndConfirmedLanding(t *testing.T) {
+	f := newFake()
+	f.air = true
+	f.blockAction = "land"
+	c, sim := setupMode(t, f, t.TempDir(), "air_ground")
+	defer sim.Close()
+	defer c.Close()
+	discovered := chat.DiscoverPeers(context.Background(), c.peers)
+	for _, peer := range discovered {
+		expected := "go2"
+		if peer.Peer == "scout" {
+			expected = "drone"
+		}
+		if !peer.Reachable || peer.Embodiment.Kind != "simulated" || peer.Embodiment.RobotType != expected {
+			t.Fatal(peer)
+		}
+	}
+	mission, err := c.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mission.Mode != "air_ground" {
+		t.Fatal(mission)
+	}
+	eventually(t, func() bool {
+		tasks := c.agents["inspector"].service.Tasks()
+		return len(tasks) == 1 && tasks[0].Status.State == a2a.Completed
+	})
+	if c.snapshot().State != "running" {
+		t.Fatalf("mission completed before landing: %+v", c.snapshot())
+	}
+	f.mu.Lock()
+	landedTask := ""
+	for id, action := range f.actions {
+		if action == "land" {
+			landedTask = id
+			task := f.tasks[id]
+			task.State = "succeeded"
+			f.tasks[id] = task
+		}
+	}
+	requests := append([]simRequest(nil), f.requests...)
+	robots := append([]string(nil), f.robots...)
+	f.mu.Unlock()
+	if landedTask == "" {
+		t.Fatal("Scout never requested landing")
+	}
+	for i, req := range requests {
+		if robots[i] == "scout" && req.Action != "search" && req.Action != "land" {
+			t.Fatalf("air scout received ground action: %+v", req)
+		}
+	}
+	eventually(t, func() bool { return c.snapshot().State == "completed" || c.snapshot().State == "failed" })
+	if final := c.snapshot(); final.State != "completed" {
+		t.Fatal(final)
+	}
+	c.mu.Lock()
+	events := append([]Event(nil), c.events...)
+	c.mu.Unlock()
+	var observed, delegated, landing uint64
+	for _, event := range events {
+		if event.Kind == "sim_result" && event.To == "scout" && event.Message == "search completed" {
+			observed = event.Sequence
+		}
+		if event.Kind == "a2a_send" && event.From == "scout" && event.To == "inspector" {
+			delegated = event.Sequence
+		}
+		if event.Kind == "landing_confirmed" {
+			landing = event.Sequence
+		}
+	}
+	if observed == 0 || delegated <= observed || landing <= delegated {
+		t.Fatalf("causal evidence/handoff/landing order: %d %d %d", observed, delegated, landing)
+	}
+}
+
+func TestAirGroundRejectsWrongEpochBeforeGroundDelegation(t *testing.T) {
+	f := newFake()
+	f.air = true
+	f.invalidEvidence = true
+	c, sim := setupMode(t, f, t.TempDir(), "air_ground")
+	defer sim.Close()
+	defer c.Close()
+	if _, err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return c.snapshot().State == "failed" })
+	if len(c.agents["inspector"].service.Tasks()) != 0 {
+		t.Fatal("ground task issued without valid air observation")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) != 1 || f.requests[0].Action != "search" {
+		t.Fatal(f.requests)
+	}
+}
+
+func TestAirGroundSuccessfulTaskWithoutLandingProofCannotCompleteMission(t *testing.T) {
+	f := newFake()
+	f.air = true
+	f.badLanding = true
+	c, sim := setupMode(t, f, t.TempDir(), "air_ground")
+	defer sim.Close()
+	defer c.Close()
+	if _, err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return c.snapshot().State == "failed" })
+	if !strings.Contains(c.snapshot().Error, "TASK_STATE_FAILED") {
+		t.Fatal(c.snapshot())
+	}
+	tasks := c.agents["scout"].service.Tasks()
+	if len(tasks) != 1 || tasks[0].Status.State != a2a.Failed {
+		t.Fatal(tasks)
+	}
+}
+
+func TestAirGroundStopRevokesLandingAndGroundInvestigation(t *testing.T) {
+	f := newFake()
+	f.air = true
+	f.blockAction = "land"
+	c, sim := setupMode(t, f, t.TempDir(), "air_ground")
+	defer sim.Close()
+	defer c.Close()
+	mission, err := c.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, r := range f.requests {
+			if r.Action == "land" {
+				return true
+			}
+		}
+		return false
+	})
+	c.Stop()
+	if c.snapshot().State != "stopped" {
+		t.Fatal(c.snapshot())
+	}
+	stale := command{MissionID: mission.ID, RequestID: mission.ID + "/late", Generation: mission.Generation, Action: "scout"}
+	raw, _ := json.Marshal(stale)
+	if _, err := c.runRobot(context.Background(), "scout", string(raw)); err == nil {
+		t.Fatal("revoked air task accepted")
+	}
+	eventually(t, func() bool { return c.agents["scout"].service.Tasks()[0].Status.State == a2a.Canceled })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.generation != "" {
+		t.Fatal("simulator generation survived Stop")
+	}
+	for _, task := range f.tasks {
+		if task.State == "running" {
+			t.Fatal("simulator task survived Stop", task)
+		}
+	}
+}
+
+func TestAirGroundEvidenceRejectsMissingStaleFutureAndWrongGeneration(t *testing.T) {
+	f := newFake()
+	f.air = true
+	c, sim := setupMode(t, f, t.TempDir(), "air_ground")
+	defer sim.Close()
+	defer c.Close()
+	f.mu.Lock()
+	f.generation = "test-generation"
+	f.mu.Unlock()
+	cmd := command{Generation: "test-generation"}
+	for _, evidence := range []string{`{}`, `{"epoch":1,"simulation_ns":-1,"sensor":"fixture"}`, `{"epoch":1,"simulation_ns":1000000000,"sensor":"fixture"}`, `{"epoch":1,"simulation_ns":13000000000,"sensor":"fixture"}`, `{"epoch":0,"simulation_ns":11000000000,"sensor":"fixture"}`} {
+		if err := c.validateAirEvidence(context.Background(), cmd, json.RawMessage(evidence)); err == nil {
+			t.Fatal("invalid evidence accepted", evidence)
+		}
+	}
+	valid := json.RawMessage(`{"epoch":1,"simulation_ns":11000000000,"sensor":"fixture"}`)
+	if err := c.validateAirEvidence(context.Background(), cmd, valid); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Generation = "old-generation"
+	if err := c.validateAirEvidence(context.Background(), cmd, valid); err == nil {
+		t.Fatal("old generation accepted")
+	}
+	cfg := defaults()
+	cfg.MissionMode = "physical"
+	if err := cfg.validate(); err == nil {
+		t.Fatal("unknown mode accepted")
 	}
 }
