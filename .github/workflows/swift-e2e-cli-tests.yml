@@ -79,3 +79,54 @@ jobs:
       - name: Run host-sensor-loopback controls
         working-directory: swift/WendyE2ETests
         run: swift test --filter HostSensorLoopbackControlTests
+
+  windows-cli-tests:
+    name: Windows CLI Tests
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Swift
+        shell: pwsh
+        run: |
+          New-Item `
+            -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' `
+            -Force | Out-Null
+          New-ItemProperty `
+            -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' `
+            -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
+          winget install --id Swift.Toolchain --exact --version 6.4.3 --source winget --silent `
+            --accept-source-agreements --accept-package-agreements
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $swiftPath = (Get-Command swift -ErrorAction SilentlyContinue).Source
+          if (-not $swiftPath) {
+            $swiftPath = (Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift" -Filter swift.exe -Recurse `
+              -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            ).FullName
+          }
+          if (-not $swiftPath) { throw 'Swift was not installed.' }
+          $swiftDirectory = Split-Path -Parent $swiftPath
+          $swiftDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $swiftPath --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run CLI tests
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter SwiftE2ETestingCLITests
+
+      - name: Run host-sensor-loopback controls
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter HostSensorLoopbackControlTests
+
+      - name: Run physical resource target controls
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter PhysicalResourceTargetWindowsTests
