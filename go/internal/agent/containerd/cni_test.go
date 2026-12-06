@@ -5,8 +5,12 @@ import (
 	"errors"
 
 	"encoding/json"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	localoci "github.com/wendylabsinc/wendy/go/internal/agent/oci"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"go.uber.org/zap"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -183,6 +187,204 @@ func TestWriteHostsFile(t *testing.T) {
 	if !strings.Contains(s, "127.0.0.1\tlocalhost") {
 		t.Errorf("hosts file missing localhost entry, got:\n%s", s)
 	}
+}
+
+// The hosts file is a container's /etc/hosts: a process that has given up root
+// inside the container must still be able to read it.
+func TestWriteHostsFileIsWorldReadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts")
+	if err := writeHostsFile(path, map[string]string{"api": "10.89.1.3"}); err != nil {
+		t.Fatalf("writeHostsFile error: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat hosts file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Errorf("hosts file mode = %o, want 644", got)
+	}
+}
+
+// withTempServiceHostsDir points serviceHostsDir at a directory that does not
+// exist yet, as after a boot, and returns it.
+func withTempServiceHostsDir(t *testing.T) string {
+	t.Helper()
+	orig := serviceHostsDir
+	serviceHostsDir = filepath.Join(t.TempDir(), "hosts")
+	t.Cleanup(func() { serviceHostsDir = orig })
+	return serviceHostsDir
+}
+
+// TestMountServiceHosts covers which containers get the app's hosts file as
+// /etc/hosts at create. The CLI sends each service its own config with a
+// service name and no services map, for Compose and wendy.json apps alike, so
+// the mount must not depend on that map (WDY-4452).
+func TestMountServiceHosts(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  appconfig.AppConfig
+		want bool
+	}{
+		{
+			name: "service of an isolated app, as the CLI sends it",
+			cfg:  appconfig.AppConfig{AppID: "shop", ServiceName: "worker", Isolation: "isolated"},
+			want: true,
+		},
+		{
+			name: "service of an isolated app with the services map",
+			cfg: appconfig.AppConfig{AppID: "shop", ServiceName: "worker", Isolation: "isolated",
+				Services: map[string]*appconfig.ServiceConfig{"api": {}, "worker": {}}},
+			want: true,
+		},
+		{
+			name: "isolated app without a service name",
+			cfg:  appconfig.AppConfig{AppID: "shop", Isolation: "isolated"},
+			want: false,
+		},
+		{
+			name: "service of an app without isolation",
+			cfg:  appconfig.AppConfig{AppID: "shop", ServiceName: "worker"},
+			want: false,
+		},
+		{
+			name: "service of a shared-network app",
+			cfg:  appconfig.AppConfig{AppID: "shop", ServiceName: "worker", Isolation: "shared-network"},
+			want: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := withTempServiceHostsDir(t)
+			// api already has its address when worker is created.
+			c := &Client{serviceIPs: map[string]map[string]string{"shop": {"api": "10.143.211.146"}}}
+			spec := localoci.DefaultSpec("rootfs", []string{"sleep", "infinity"})
+
+			if err := c.mountServiceHosts(spec, &tt.cfg, tt.cfg.AppID, tt.cfg.ServiceName); err != nil {
+				t.Fatalf("mountServiceHosts: %v", err)
+			}
+
+			var sources []string
+			for _, m := range spec.Mounts {
+				if m.Destination == "/etc/hosts" {
+					sources = append(sources, m.Source)
+				}
+			}
+			hostsPath := filepath.Join(dir, "shop")
+			if !tt.want {
+				if len(sources) != 0 {
+					t.Errorf("/etc/hosts mounted from %v, want the image's own file", sources)
+				}
+				if _, err := os.Stat(hostsPath); !os.IsNotExist(err) {
+					t.Errorf("hosts file written for a container that does not mount it; stat err = %v", err)
+				}
+				return
+			}
+			if len(sources) != 1 || sources[0] != hostsPath {
+				t.Fatalf("/etc/hosts mounted from %v, want exactly %s", sources, hostsPath)
+			}
+			content, err := os.ReadFile(hostsPath)
+			if err != nil {
+				t.Fatalf("reading the mounted hosts file: %v", err)
+			}
+			if got, want := string(content), "127.0.0.1\tlocalhost\n10.143.211.146\tapi\n"; got != want {
+				t.Errorf("hosts file = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestServiceHostsMountSource: only the mount mountServiceHosts adds is taken
+// for the agent's hosts file.
+func TestServiceHostsMountSource(t *testing.T) {
+	base := "/run/wendy/hosts"
+	tests := []struct {
+		name   string
+		mounts []specs.Mount
+		want   string
+	}{
+		{name: "no mounts"},
+		{
+			name:   "hosts file of an app",
+			mounts: []specs.Mount{{Destination: "/etc/resolv.conf", Source: "/run/wendy/mesh/shop/resolv.conf"}, {Destination: "/etc/hosts", Source: base + "/shop"}},
+			want:   base + "/shop",
+		},
+		{name: "hosts file from elsewhere", mounts: []specs.Mount{{Destination: "/etc/hosts", Source: "/etc/hosts"}}},
+		{name: "another file from the hosts directory", mounts: []specs.Mount{{Destination: "/etc/resolv.conf", Source: base + "/shop"}}},
+		{name: "below the hosts directory", mounts: []specs.Mount{{Destination: "/etc/hosts", Source: base + "/shop/hosts"}}},
+		{name: "directory with the same prefix", mounts: []specs.Mount{{Destination: "/etc/hosts", Source: base + "-evil/shop"}}},
+		{name: "path that leaves the hosts directory", mounts: []specs.Mount{{Destination: "/etc/hosts", Source: base + "/../shop"}}},
+		{name: "the hosts directory itself", mounts: []specs.Mount{{Destination: "/etc/hosts", Source: base}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := serviceHostsMountSource(tt.mounts, base)
+			if got != tt.want || ok != (tt.want != "") {
+				t.Errorf("serviceHostsMountSource = %q, %v; want %q", got, ok, tt.want)
+			}
+		})
+	}
+}
+
+// TestRecreateServiceHostsForStart: a reboot empties /run but containerd keeps
+// the container and its /etc/hosts mount, and the runtime will not create a
+// task whose mount source is missing. The file must be back before the start.
+func TestRecreateServiceHostsForStart(t *testing.T) {
+	newClient := func() *Client {
+		return &Client{logger: zap.NewNop(), serviceIPs: map[string]map[string]string{"shop": {"api": "10.143.211.146"}}}
+	}
+
+	t.Run("recreates a file lost to a reboot", func(t *testing.T) {
+		dir := withTempServiceHostsDir(t)
+		hostsPath := filepath.Join(dir, "shop")
+		newClient().recreateServiceHostsForStart([]specs.Mount{{Destination: "/etc/hosts", Source: hostsPath, Type: "bind"}})
+
+		content, err := os.ReadFile(hostsPath)
+		if err != nil {
+			t.Fatalf("hosts file was not recreated: %v", err)
+		}
+		// api was started earlier in this boot, so its address is known.
+		if got, want := string(content), "127.0.0.1\tlocalhost\n10.143.211.146\tapi\n"; got != want {
+			t.Errorf("hosts file = %q, want %q", got, want)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat hosts directory: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Errorf("hosts directory mode = %o, want 700", got)
+		}
+	})
+
+	t.Run("keeps a file that survived an agent restart", func(t *testing.T) {
+		dir := withTempServiceHostsDir(t)
+		hostsPath := filepath.Join(dir, "shop")
+		// Written by the previous agent process; db is still running, and this
+		// process has no address recorded for it.
+		previous := map[string]string{"api": "10.143.211.146", "db": "10.143.211.147"}
+		if err := ensureServiceHostsFile(hostsPath, previous); err != nil {
+			t.Fatalf("ensureServiceHostsFile: %v", err)
+		}
+		newClient().recreateServiceHostsForStart([]specs.Mount{{Destination: "/etc/hosts", Source: hostsPath, Type: "bind"}})
+
+		content, err := os.ReadFile(hostsPath)
+		if err != nil {
+			t.Fatalf("reading hosts file: %v", err)
+		}
+		if !strings.Contains(string(content), "10.143.211.147\tdb\n") {
+			t.Errorf("hosts file lost the address of a running service:\n%s", content)
+		}
+	})
+
+	t.Run("leaves a container without the mount alone", func(t *testing.T) {
+		dir := withTempServiceHostsDir(t)
+		newClient().recreateServiceHostsForStart([]specs.Mount{
+			{Destination: "/etc/hosts", Source: "/etc/hosts", Type: "bind"},
+			{Destination: "/etc/resolv.conf", Source: filepath.Join(dir, "shop"), Type: "bind"},
+		})
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("hosts directory created for a container that does not mount a hosts file; stat err = %v", err)
+		}
+	})
 }
 
 // TestCNIExecPATHIncludesSystemDirs guards against a real bug: the bridge
