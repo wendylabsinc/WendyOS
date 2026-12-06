@@ -245,11 +245,15 @@
             )
         }
 
-        @Test func failedRetirementReceiptCannotBeDispatchedAgain() throws {
+        @Test func diagnosticWriteFailureCannotRepeatRetirement() throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: root) }
             var journal = DevCloudSignedJourney.Journal(
                 name: "owned",
-                privateState: "/stage/state",
-                privateProjection: "/stage/cli/config.json"
+                privateState: root.appendingPathComponent("state").path,
+                privateProjection: root.appendingPathComponent("config.json").path
             )
             let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
             let index = try journal.reserve(arguments, direct: true)
@@ -257,10 +261,26 @@
             journal.calls[index].exit = 7
             journal.calls[index].reapedAtNs = journal.calls[index].dispatchedAtNs + 1
 
-            let encoded = try JSONEncoder().encode(journal)
+            let journalURL = root.appendingPathComponent("journal.json")
+            try JSONEncoder().encode(journal).write(to: journalURL, options: .withoutOverwriting)
+            let diagnostic = DevCloudCLIDiagnostics.record(
+                command: arguments,
+                exit: 7,
+                stdout: "{}\n",
+                stderr: "synthetic failure\n",
+                secrets: []
+            )
+            let missingParent = root.appendingPathComponent("missing")
+            #expect(throws: POSIXError.self) {
+                try DevCloudCLIDiagnostics.write(
+                    [diagnostic],
+                    to: missingParent.appendingPathComponent("diagnostics.json")
+                )
+            }
+
             var recovered = try JSONDecoder().decode(
                 DevCloudSignedJourney.Journal.self,
-                from: encoded
+                from: Data(contentsOf: journalURL)
             )
             #expect(recovered.calls.count == 1)
             #expect(recovered.calls[index].arguments == arguments)

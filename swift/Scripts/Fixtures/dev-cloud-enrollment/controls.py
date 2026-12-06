@@ -129,19 +129,6 @@ with socket.socket() as sock:
         f.env={'PATH':'/usr/bin:/bin'}
         return f
 
-    def test_diagnostic_write_failure_does_not_repeat_actual_retirement(self):
-        with patch.object(j,'certificate',lambda unused:self.leaf):
-            f,log=self.retirement_fixture(exit_status=7)
-            original=j.atomic
-            def refuse_diagnostic(path,value):
-                if path.name=='dev-cloud-cli-diagnostics.json':raise OSError('synthetic diagnostic write failure')
-                original(path,value)
-            with patch.object(j,'atomic',refuse_diagnostic), self.swift_retirement_receipts(f):
-                with self.assertRaises(OSError):f.retire()
-            with self.assertRaises(AssertionError):f.clean()
-        self.assertEqual(log.read_text().splitlines(),['retire'])
-        self.assertEqual(f.calls[0]['exit'],7);self.assertEqual(f.state['retirementInvocations'],1)
-
     def retirement_fixture(self, exit_status=0):
         self.config()
         f=self.command_fixture();f.config=self.path
