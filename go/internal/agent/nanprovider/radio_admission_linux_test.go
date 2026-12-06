@@ -71,25 +71,26 @@ func TestRadioAttemptHistoryIsBoundedAndExpires(t *testing.T) {
 	now := time.Unix(1000, 0)
 	attempts := map[string]time.Time{}
 	for i := 0; i < 128; i++ {
-		attempts[fmt.Sprintf("02:00:00:00:01:%02x", i)] = now
+		attempts[fmt.Sprintf("02:00:00:00:01:%02x", i)] = now.Add(time.Minute)
 	}
 	const nmi = "02:00:00:00:02:01"
 	if shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, attempts, now) {
 		t.Error("new NMI admitted while recent attempt history is full")
 	}
-	if !shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, attempts, now.Add(15*time.Second)) {
+	expireRadioBackoffs(attempts, now.Add(time.Minute))
+	if !shouldInitiate(testDevice(t, 1), testDevice(t, 2), nmi, nil, attempts, now.Add(time.Minute)) {
 		t.Error("expired attempt history blocks a new neighbour")
 	}
 	if len(attempts) != 0 {
 		t.Error("expired attempts remain retained")
 	}
 	for i := 0; i < 4096; i++ {
-		rememberRadioAttempt(attempts, fmt.Sprintf("02:00:00:01:%02x:%02x", i>>8, i&255), now)
+		backOffRadioAttempt(attempts, fmt.Sprintf("02:00:00:01:%02x:%02x", i>>8, i&255), now, 30*time.Second)
 	}
 	if len(attempts) > 128 {
 		t.Fatal("rapid peer churn grew the attempt history beyond its bound")
 	}
-	expireRadioAttempts(attempts, now.Add(15*time.Second))
+	expireRadioBackoffs(attempts, now.Add(time.Minute))
 	if len(attempts) != 0 {
 		t.Fatal("idle expired history remains retained")
 	}

@@ -4,6 +4,7 @@
 package meshsharing
 
 import (
+	"cmp"
 	"errors"
 	"net/netip"
 	"slices"
@@ -68,12 +69,13 @@ func (c Config) EligibleUplink(u Uplink) bool {
 // never a raw remote claim. Reachable is a separately debounced on-mesh
 // health probe of that ULA.
 type Gateway struct {
-	Device    meshid.Device
-	Address   netip.Addr
-	Expires   time.Time
-	Link      babel.LinkID
-	Verified  bool
-	Reachable bool
+	Device      meshid.Device
+	Address     netip.Addr
+	Expires     time.Time
+	Link        babel.LinkID
+	Verified    bool
+	Reachable   bool
+	routeMetric uint16
 }
 
 type Decision struct {
@@ -117,10 +119,9 @@ func Decide(c Config, self meshid.Device, uplinks []Uplink, gateway Gateway, now
 // SignedGateway binds a verified catalog capability and the donor's manifest
 // to a live Babel route to the donor's own ULA. Missing, stale or withdrawn
 // records, a foreign tenant scope, or a route that the mesh never installed
-// make a donor ineligible. Among eligible donors the latest combined expiry
-// wins, with the canonical device order breaking ties. The controller uses
-// this order for initial selection and failover, but keeps a healthy selected
-// donor sticky so lease refreshes do not churn established tunnel state.
+// make a donor ineligible. Prefer lower installed route metrics, then later
+// combined expiry and canonical device order. The controller uses this order
+// when choosing a new donor and retains a healthy existing tunnel.
 func SignedGateway(self meshid.Device, view localmesh.NodeSnapshot, offers []meshcatalog.Record, now time.Time) Gateway {
 	candidates := signedGateways(self, view, offers, now)
 	if len(candidates) == 0 {
@@ -164,6 +165,7 @@ func signedGateways(self meshid.Device, view localmesh.NodeSnapshot, offers []me
 		}
 		ula := netip.PrefixFrom(device.MeshAddress(), 128)
 		var link babel.LinkID
+		var routeMetric uint16
 		for _, route := range view.Routes {
 			if route.Prefix == ula && !route.Local && !route.Unreachable && route.Link != 0 {
 				if view.RouteProofs != nil {
@@ -177,6 +179,7 @@ func signedGateways(self meshid.Device, view localmesh.NodeSnapshot, offers []me
 					}
 				}
 				link = route.Link
+				routeMetric = route.Metric
 				break
 			}
 		}
@@ -186,7 +189,7 @@ func signedGateways(self meshid.Device, view localmesh.NodeSnapshot, offers []me
 		if manifestExpiry.Before(expires) {
 			expires = manifestExpiry
 		}
-		candidate := Gateway{Device: device, Address: device.MeshAddress(), Expires: expires, Link: link, Verified: true}
+		candidate := Gateway{Device: device, Address: device.MeshAddress(), Expires: expires, Link: link, Verified: true, routeMetric: routeMetric}
 		if previous, ok := byDevice[device]; !ok || candidate.Expires.After(previous.Expires) {
 			byDevice[device] = candidate
 		}
@@ -196,11 +199,11 @@ func signedGateways(self meshid.Device, view localmesh.NodeSnapshot, offers []me
 		candidates = append(candidates, candidate)
 	}
 	slices.SortFunc(candidates, func(a, b Gateway) int {
-		if a.Expires.After(b.Expires) {
-			return -1
+		if order := cmp.Compare(a.routeMetric, b.routeMetric); order != 0 {
+			return order
 		}
-		if a.Expires.Before(b.Expires) {
-			return 1
+		if order := b.Expires.Compare(a.Expires); order != 0 {
+			return order
 		}
 		return meshid.Compare(a.Device, b.Device)
 	})
