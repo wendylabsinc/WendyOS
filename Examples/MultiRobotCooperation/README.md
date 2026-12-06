@@ -147,9 +147,20 @@ recorded scene distribution and sensor model.
 
 ## Ground peer awareness
 
-With a random `PEER_BRIDGE_TOKEN` of at least 32 characters set, run `uv run --python 3.11 --with-requirements requirements.txt python -m peer_awareness.server --port 8935 --frame-id courtyard-enu --record-dir /absolute/recordings` from this directory. The viewer shows two Go2s, LiDAR estimates and received peer poses; controls and approach tasks require the token and current Start generation. Go2s reject item transfer because they have no grippers.
+Build the recording helper from the repository root with `go build -o /tmp/wendy-cooperation-record ./go/simulator/cooperation-record`. With a random `PEER_BRIDGE_TOKEN` of at least 32 characters set, run `uv run --python 3.11 --with-requirements requirements.txt python -m peer_awareness.server --port 8935 --frame-id courtyard-enu --record-dir /absolute/recordings` from this directory. The viewer shows two Go2s, LiDAR estimates and received peer poses. Controls require the token; approach tasks additionally require the current Start generation. Go2s reject item transfer because they have no grippers.
 
 Use the [robot-position reader](../../go/world/cmd/robot-positions/README.md) to query and relay commissioned poses. The opt-in `TestLivePeerAwarenessOverAuthenticatedWendyNet` Go test accepts `WENDY_PEER_SIM_URL`, `PEER_BRIDGE_TOKEN`, and an absolute `WENDY_PEER_REPORT_DIR`; it resets this local simulator and runs a bounded peer approach over two signed WendyNet sources. Its macOS app-access and clock adapters are test fixtures; Linux process attribution is outside this check.
+
+With the same token exported in the test terminal, run from the repository root:
+
+```sh
+WENDY_PEER_SIM_URL=http://127.0.0.1:8935 \
+WENDY_PEER_REPORT_DIR="$HOME/Downloads/wendy-peer-check" \
+go test ./go/world/production/agentmodule \
+  -run '^TestLivePeerAwarenessOverAuthenticatedWendyNet$' -count=1 -v -timeout=4m
+```
+
+The December 6, 2026 macOS end-to-end passes used temporary RAM-backed World journals, selected through `TMPDIR`; Wendy Data recordings remained on disk. Normal-disk World journals on that host exceeded the unchanged 900 ms pose freshness limit, so the helper held and stopped. The RAM runs establish functional mesh exchange and estimated-pose rendezvous, not normal-disk performance or physical readiness. The test stops the robots when it finishes. Arrival does not establish completed help or transferred custody.
 
 ## Checks
 
