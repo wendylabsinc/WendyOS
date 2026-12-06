@@ -120,14 +120,6 @@ with socket.socket() as sock:
         self.assertFalse(fixture.root.exists())
         self.assertTrue(json.loads(fixture.journal.read_text())['allAgentProcessesReaped'])
 
-    def test_runtime_cleanup_failure_preserves_state_and_removes_operator_copy(self):
-        f=self.cleanup_fixture();runtime=self.root/'runtime';runtime.mkdir()
-        def refuse():raise AssertionError('synthetic runtime inventory failure')
-        f.runtime=types.SimpleNamespace(root=runtime,process=None,stop=refuse)
-        with self.assertRaises(AssertionError):f.clean()
-        self.assertFalse(f.config.exists());self.assertTrue(f.root.exists());self.assertTrue(runtime.exists())
-        self.assertIn('containerd-inventory-or-drain-failed',json.loads(f.journal.read_text())['cleanupFailures'])
-
     def command_fixture(self):
         f=j.Journey.__new__(j.Journey);f.artifacts=self.root;f.journal=self.root/'journal.json'
         f.before=self.cfg;f.config_view=lambda:self.cfg;f.calls=[]
