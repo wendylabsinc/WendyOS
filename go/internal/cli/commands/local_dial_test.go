@@ -32,6 +32,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -536,5 +537,106 @@ func TestLadderRefusesInvalidLocalPinStore(t *testing.T) {
 	}
 	if !errors.Is(err, errDeviceIdentityRefused) {
 		t.Fatalf("expected a pin store refusal, got %v", err)
+	}
+}
+
+func TestLadderUsesSavedLocalKeyBeforeUnboundCloudIdentity(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	forbidPlaintext(t)
+	owner := useLocalKey(t)
+	addr := startLocalOnlyAgent(t, owner)
+	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+
+	stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+		t.Error("attempted an unbound cloud connection to a locally pinned name")
+		return nil, nil
+	})
+	credentials := []config.CertificateInfo{selfSignedCLICert(t, 7)}
+	conn, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if !conn.IsLocalOperator {
+		t.Fatal("saved device key was not used")
+	}
+
+	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", startEnrolledAgent(t)), credentials)
+	if !errors.Is(err, errDeviceIdentityRefused) {
+		t.Fatalf("expected refusal for different enrolled device, got %v", err)
+	}
+}
+
+func TestCloudRosterCannotReplaceClosedKeyBeforeEnrollment(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	forbidPlaintext(t)
+	addr := startLocalOnlyAgent(t, useLocalKey(t))
+	prior, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prior.Close()
+	prior.DevicePinKey = "box"
+	alias, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("old-name", addr), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.Close()
+
+	if err := seedPinsFromCloudAssets([]*cloudpb.Asset{{Name: "box", Id: 42}}, 7, "cloud.test:443"); err != nil {
+		t.Fatal(err)
+	}
+	target := newDialTarget("box", startEnrolledAgent(t))
+	if target.Expected == nil || target.Expected.EntityID != "42" {
+		t.Fatalf("roster did not seed expected identity: %+v", target.Expected)
+	}
+	credentials := []config.CertificateInfo{selfSignedCLICert(t, 7)}
+	t.Run("roster alone", func(t *testing.T) {
+		stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+			t.Error("attempted cloud authentication for a locally pinned name")
+			return nil, nil
+		})
+		if _, _, err := dialAgentLadderWithCerts(ladderCtx(t), target, credentials); !errors.Is(err, errDeviceIdentityRefused) {
+			t.Fatalf("expected a changed-identity refusal, got %v", err)
+		}
+	})
+
+	if conn, matched, err := connectKnownCloudName(ladderCtx(t), "box", resolveConfig{}); conn != nil || matched || err != nil {
+		t.Fatalf("cloud shortcut must defer to the pinned local device: conn=%v matched=%v err=%v", conn, matched, err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connectToPinnedCloudName(ladderCtx(t), cfg, "box"); !errors.Is(err, errNoAuthenticatedEndpoint) {
+		t.Fatalf("cloud tunnel fallback ignored the saved local key: %v", err)
+	}
+
+	if err := saveEnrollmentBinding(prior, &config.AuthConfig{CloudGRPC: "cloud.test:443"}, target.Expected, "box"); err != nil {
+		t.Fatal(err)
+	}
+	pins, err := openLocalPinStoreFn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pins.Has(devicepin.LocalPinKey("box")) || !pins.Has(devicepin.LocalPinKey("old-name")) {
+		t.Fatal("enrollment should retire only the name now bound to the cloud identity")
+	}
+	target = newDialTarget("box", target.Addr)
+	stubMTLSCandidate(t, func(_ context.Context, walk *mtlsWalk, _ string, _ bool) (*grpcclient.AgentConnection, error) {
+		if walk.target.Expected == nil || walk.target.Expected.EntityID != "42" {
+			t.Errorf("cloud connection lost its asset binding: %+v", walk.target.Expected)
+		}
+		return &grpcclient.AgentConnection{IsMTLS: true}, nil
+	})
+	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), target, credentials)
+	if err != nil || conn == nil || !conn.IsMTLS {
+		t.Fatalf("cloud dial after verified enrollment: conn=%v err=%v", conn, err)
 	}
 }
