@@ -67,7 +67,7 @@ func TestADeviceSensorIsPublishedAtTheSizeItsSourceStates(t *testing.T) {
 	if len(topics) != 1 || topics[0].Name != topic || topics[0].Type != "sensor_msgs/msg/Image" {
 		t.Fatalf("topics = %+v", topics)
 	}
-	if g := topics[0].Grid; g == nil || g.Width != 256 || g.Height != 192 || g.PerDegreeCelsius != 50 || !g.HasNoReading || g.NoReading != -32768 {
+	if g := topics[0].Grid; g == nil || g != ch.Grid() || g.Width != 256 || g.Height != 192 || g.PerDegreeCelsius != 50 || !g.HasNoReading || g.NoReading != -32768 {
 		t.Fatalf("grid = %+v, want 256x192 values of degrees Celsius times 50 with -32768 for no reading", g)
 	}
 	b.reconcile(context.Background())

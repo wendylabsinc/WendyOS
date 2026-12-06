@@ -269,6 +269,10 @@ type Channel struct {
 // Topic is the ROS 2 topic the channel is published on.
 func (c *Channel) Topic() string { return c.topic }
 
+// Grid is how each reading of the channel lays out as a grid of values, nil
+// for a channel whose readings are not one.
+func (c *Channel) Grid() *Grid { return c.enc.grid }
+
 // OpenChannel starts publishing a generic sensor channel of a paired source.
 // sourceKey identifies the source; sourceName is the name it was paired under
 // and may be empty. Audio and video channels are refused: they are delivered
