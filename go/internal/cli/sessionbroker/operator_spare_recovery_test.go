@@ -128,6 +128,15 @@ func (f *operatorSpareFixture) run(t *testing.T, ctx context.Context, certificat
 	if !errors.As(err, &failure) || failure.failure.Kind != "connection_closed" || failure.failure.Transport != carriers.TCP || f.failed.Load() == 0 || admitted.Load() != 0 || service.calls.Load() != 0 {
 		t.Fatalf("cold real TLS failure lost bounded broker diagnostic: %v attempts=%d admissions=%d", err, f.failed.Load(), admitted.Load())
 	}
+	if !errors.Is(err, ErrCarrierStartupTimeout) {
+		t.Fatalf("cold failure lost its startup timeout: %v", err)
+	}
+	if passive, err := PrepareOperatorAutomatic(ctx, certificate); !errors.Is(err, errOperatorDisconnected) {
+		if passive != nil {
+			passive.Close()
+		}
+		t.Fatalf("cold timeout did not persist stopped intent: %v", err)
+	}
 	var spec Spec
 	select {
 	case spec = <-f.specs:

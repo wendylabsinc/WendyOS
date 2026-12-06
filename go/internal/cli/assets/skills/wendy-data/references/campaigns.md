@@ -109,8 +109,8 @@ device deployment; it does not fan deployment out to every fleet member.
 - A preset is not applied where no encoder takes it: the device encodes with
   a hardware encoder or another element without presets, the camera produces
   H.264 itself (a network camera, a webcam with H.264 output), or the camera's
-  pipeline always runs at the default (a Jetson CSI sensor).
-  `wendy data campaign deploy` warns of each such camera with the
+  pipeline always runs at the default (a SensorLink camera, a Jetson CSI
+  sensor). `wendy data campaign deploy` warns of each such camera with the
   reason, and the episode manifest gives the same reason. `preset` is rejected
   on a source that is not a camera, with `store: frames` and with
   `mode: snapshot`, and an agent from before it rejects the campaign as it
