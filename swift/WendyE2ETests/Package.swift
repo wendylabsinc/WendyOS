@@ -93,7 +93,7 @@ let package = Package(
                 .target(name: "CLinuxProcess", condition: .when(platforms: [.linux])),
                 "WendyE2EWorkspace",
                 "WendyE2ETesting",
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS, .windows])),
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.linux, .macOS])),
                 .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.linux, .macOS])),
             ],
