@@ -549,10 +549,15 @@ jobs:
     name: Linux network regressions
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3
+        with:
+          swift-version: "6.4.3"
       - uses: ./.github/actions/setup-go-ci
         with:
           cache-name: network-regressions
@@ -689,16 +694,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Require wired-only automatic ROS discovery
-        run: bash .github/scripts/test-ros-discovery-policy.sh "$RUNNER_TEMP/ros-discovery-policy"
+        run: swift run --package-path swift/WendyE2ETests swift-e2e-testing ros-discovery-policy --repository "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ros-discovery-policy"
       - name: Require TLS UDP admission and recovery under a stalled stream
         run: bash .github/scripts/test-tls-udp-admission.sh "$RUNNER_TEMP/tls-udp-admission"
       - name: Require duplicate rejection with an incumbent forwarding route
-        shell: bash
-        run: |
-          set -o pipefail
-          sudo .github/scripts/test-packet-backends.sh "$RUNNER_TEMP/operator-current.test" TestDuplicateCarrierPreservesLiveRoute | tee "$RUNNER_TEMP/duplicate-route.log"
-          if grep -q -- '--- SKIP:' "$RUNNER_TEMP/duplicate-route.log"; then exit 1; fi
-          grep -q '^--- PASS: TestDuplicateCarrierPreservesLiveRoute ' "$RUNNER_TEMP/duplicate-route.log"
+        run: swift run --package-path swift/WendyE2ETests swift-e2e-testing packet-backends --binary "$RUNNER_TEMP/operator-current.test" --test-name TestDuplicateCarrierPreservesLiveRoute --log "$RUNNER_TEMP/duplicate-route.log"
       - name: Prove rejection happens before routing publication
         shell: bash
         run: |
@@ -717,20 +717,11 @@ jobs:
           (root / 'duplicate-late-admission.json').write_text(json.dumps({'Replace': {str(source): str(mutated)}}))
           PYCODE
           go test -overlay="$RUNNER_TEMP/duplicate-late-admission.json" -c -o "$RUNNER_TEMP/duplicate-late-admission.test" ./go/internal/agent/localmesh
-          if sudo .github/scripts/test-packet-backends.sh "$RUNNER_TEMP/duplicate-late-admission.test" TestDuplicateCarrierPreservesLiveRoute 2>&1 | tee "$RUNNER_TEMP/duplicate-late-admission.log"; then
-            echo 'Late duplicate arbitration unexpectedly passed' >&2
-            exit 1
-          fi
-          grep -q 'rejected duplicate published a routing link' "$RUNNER_TEMP/duplicate-late-admission.log"
-          grep -q '^--- FAIL: TestDuplicateCarrierPreservesLiveRoute ' "$RUNNER_TEMP/duplicate-late-admission.log"
+          swift run --package-path swift/WendyE2ETests swift-e2e-testing packet-backends --binary "$RUNNER_TEMP/duplicate-late-admission.test" --test-name TestDuplicateCarrierPreservesLiveRoute --failure-contains 'rejected duplicate published a routing link' --log "$RUNNER_TEMP/duplicate-late-admission.log"
       - name: Require real native TLS listener drain and Lite carrier attachment
-        shell: bash
         run: |
-          set -o pipefail
           for name in TestNormalNativeTLSListenerAttachmentAndDrain TestNormalNativeTLSLANDialsLitePeer; do
-            sudo .github/scripts/test-packet-backends.sh "$RUNNER_TEMP/operator-current.test" "$name" | tee "$RUNNER_TEMP/$name.log"
-            if grep -q -- '--- SKIP:' "$RUNNER_TEMP/$name.log"; then exit 1; fi
-            grep -q "^--- PASS: $name " "$RUNNER_TEMP/$name.log"
+            swift run --package-path swift/WendyE2ETests swift-e2e-testing packet-backends --binary "$RUNNER_TEMP/operator-current.test" --test-name "$name" --log "$RUNNER_TEMP/$name.log"
           done
       - name: Retain native carrier attachment evidence
         if: always()
@@ -748,8 +739,13 @@ jobs:
     name: Kernel and userspace packet contracts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3
+        with:
+          swift-version: "6.4.3"
       - uses: ./.github/actions/setup-go-ci
         with:
           cache-name: packet-backends
@@ -760,14 +756,7 @@ jobs:
       - name: Compile both packet backends with the race detector
         run: go test -race -c -o "$RUNNER_TEMP/packet-backends.test" ./go/internal/cli/netmesh
       - name: Require identical tenant and route behavior
-        shell: bash
-        run: |
-          set -o pipefail
-          sudo .github/scripts/test-packet-backends.sh "$RUNNER_TEMP/packet-backends.test" | tee "$RUNNER_TEMP/packet-backends.log"
-          if grep -q -- '--- SKIP:' "$RUNNER_TEMP/packet-backends.log"; then exit 1; fi
-          for backend in userspace kernel; do
-            grep -q -- "--- PASS: TestPacketBackendContract/$backend " "$RUNNER_TEMP/packet-backends.log"
-          done
+        run: swift run --package-path swift/WendyE2ETests swift-e2e-testing packet-backends --binary "$RUNNER_TEMP/packet-backends.test" --log "$RUNNER_TEMP/packet-backends.log"
       - name: Prove tenant admission and route withdrawal assertions
         shell: bash
         run: |
@@ -793,13 +782,12 @@ jobs:
           PY
           for mutation in tenant withdrawal; do
             go test -race -overlay="$RUNNER_TEMP/$mutation-overlay.json" -c -o "$RUNNER_TEMP/$mutation.test" ./go/internal/cli/netmesh
-            if sudo .github/scripts/test-packet-backends.sh "$RUNNER_TEMP/$mutation.test" 2>&1 | tee "$RUNNER_TEMP/$mutation.log"; then
-              echo "$mutation mutation unexpectedly passed" >&2
-              exit 1
-            fi
+            case "$mutation" in
+              tenant) diagnostic='foreign tenant acquired a packet port' ;;
+              withdrawal) diagnostic='unrouted packet reached carrier: withdrawn' ;;
+            esac
+            swift run --package-path swift/WendyE2ETests swift-e2e-testing packet-backends --binary "$RUNNER_TEMP/$mutation.test" --failure-contains "$diagnostic" --log "$RUNNER_TEMP/$mutation.log"
           done
-          grep -q 'foreign tenant acquired a packet port' "$RUNNER_TEMP/tenant.log"
-          grep -q 'unrouted packet reached carrier: withdrawn' "$RUNNER_TEMP/withdrawal.log"
 
   multicast-interfaces:
     if: ${{ !inputs.media_only }}
