@@ -1005,13 +1005,17 @@ func applyNetwork(spec *Spec, ent appconfig.Entitlement, hostResolvConfPath stri
 		// When using host networking, sysfs cannot be mounted as a new
 		// filesystem because the host network namespace already has it
 		// mounted. Replace the sysfs mount with a bind mount from the host.
+		//
+		// "bind", not "rbind": a recursive bind brings the host's debugfs,
+		// tracefs and configfs along, and "ro" covers only the top mount, so
+		// the container could write to all three.
 		for i, m := range spec.Mounts {
 			if m.Destination == "/sys" && m.Type == "sysfs" {
 				spec.Mounts[i] = Mount{
 					Destination: "/sys",
 					Type:        "bind",
 					Source:      "/sys",
-					Options:     []string{"rbind", "nosuid", "noexec", "nodev", "ro"},
+					Options:     []string{"bind", "nosuid", "noexec", "nodev", "ro"},
 				}
 				break
 			}
@@ -1351,11 +1355,16 @@ func applyCamera(spec *Spec) {
 	// /dev/media* etc. unusable as a device. Access is still gated by the
 	// per-major cgroup allow rules above (deny-all baseline), so this does not
 	// expose arbitrary host devices. Do not add nodev to this mount.
+	//
+	// "ro": this is the host's own device tree, and the container runs as
+	// root. A read-only mount still opens device nodes for reading and
+	// writing, but stops the container renaming, removing or replacing the
+	// nodes the host and the agent resolve by path.
 	replaceMount(spec, Mount{
 		Destination: "/dev",
 		Source:      "/dev",
 		Type:        "bind",
-		Options:     []string{"rbind", "rw", "nosuid", "noexec"},
+		Options:     []string{"rbind", "ro", "nosuid", "noexec"},
 	})
 
 	// libcamera and the V4L2 media subsystem rely on additional character
@@ -2034,10 +2043,11 @@ func relaxCgroupsForBuild(spec *Spec) {
 }
 
 // relaxSeccompForBuild removes only the seccomp deny rules that block the
-// namespace syscalls a nested builder needs: it drops "unshare" from any deny
-// rule (the default profile denies ["ptrace","unshare"] together, so ptrace stays
-// denied) and removes the dedicated clone(CLONE_NEWUSER) deny rule. Every other
-// rule — notably the kernel-module and kexec denials — is left untouched.
+// namespace syscalls a nested builder needs: it drops "unshare" and "clone3"
+// from any deny rule (the default profile denies ["ptrace","unshare"] together,
+// so ptrace stays denied) and removes the dedicated clone(CLONE_NEWUSER) deny
+// rule. Every other rule — notably the kernel-module and kexec denials — is
+// left untouched.
 func relaxSeccompForBuild(spec *Spec) {
 	if spec.Linux == nil || spec.Linux.Seccomp == nil {
 		return
@@ -2058,17 +2068,18 @@ func relaxSeccompForBuild(spec *Spec) {
 				continue
 			}
 		}
-		// Remove "unshare" from this rule's names, keeping the rest (e.g. ptrace).
+		// Remove the namespace calls from this rule's names, keeping the rest
+		// (e.g. ptrace).
 		names := make([]string, 0, len(rule.Names))
 		for _, n := range rule.Names {
-			if n == "unshare" {
+			if n == "unshare" || n == "clone3" {
 				continue
 			}
 			names = append(names, n)
 		}
 		rule.Names = names
 		if len(rule.Names) == 0 {
-			continue // the rule only covered unshare
+			continue // the rule only covered namespace calls
 		}
 		kept = append(kept, rule)
 	}
