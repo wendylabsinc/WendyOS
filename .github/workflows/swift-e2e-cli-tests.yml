@@ -82,7 +82,10 @@ jobs:
 
   windows-cli-tests:
     name: Windows CLI Tests
-    runs-on: windows-2025
+    # Swift 6.4.3's Windows toolchain requires the VS 2022 C++ tools and a
+    # Windows SDK. The windows-2022 image provides both; windows-2025 now
+    # carries Visual Studio 2026.
+    runs-on: windows-2022
     timeout-minutes: 45
     permissions:
       contents: read
@@ -113,7 +116,27 @@ jobs:
           if (-not $swiftPath) { throw 'Swift was not installed.' }
           $swiftDirectory = Split-Path -Parent $swiftPath
           $swiftDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          # The Swift installer writes SDKROOT to the user environment. GitHub
+          # Actions steps do not inherit environment changes made by installers,
+          # so carry the installed SDK path into every later step explicitly.
+          $sdkRoot = $env:SDKROOT
+          if (-not $sdkRoot) {
+            $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', 'User')
+          }
+          if (-not $sdkRoot) {
+            $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', 'Machine')
+          }
+          if (-not $sdkRoot -or -not (Test-Path -LiteralPath $sdkRoot -PathType Container)) {
+            throw "Swift Windows SDKROOT is missing or does not exist: '$sdkRoot'"
+          }
+          $sdkRoot = (Resolve-Path -LiteralPath $sdkRoot).Path
+          $env:SDKROOT = $sdkRoot
+          "SDKROOT=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
           & $swiftPath --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $swiftPath -e 'print("Swift Windows SDK smoke test passed")'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run CLI tests
