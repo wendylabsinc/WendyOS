@@ -31,6 +31,22 @@
             #expect(await stopCounter.count() == 1)
         }
 
+        @Test func runtimeEnvironmentContainsOnlyItsPathAndPrivateHome() {
+            let environment = DevCloudPrivateStore.processEnvironment(
+                path: "/fixture/bin",
+                home: "/fixture/private/home"
+            )
+
+            #expect(
+                environment == [
+                    "PATH": "/fixture/bin",
+                    "HOME": "/fixture/private/home",
+                ]
+            )
+            #expect(environment["WENDY_CONFIG_DIR"] == nil)
+            #expect(environment["GOCOVERDIR"] == nil)
+        }
+
         @Test(arguments: ["containerd", "ctr"])
         func resolvesOnlyExecutableFilesInPathOrder(name: String) throws {
             let files = FileManager.default

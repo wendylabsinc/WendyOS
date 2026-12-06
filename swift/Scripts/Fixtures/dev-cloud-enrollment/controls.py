@@ -304,11 +304,6 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
         self.assertLess(len(os.fsencode(self.runtime.socket)),100)
         self.assertNotIn('synthetic',str(self.runtime.socket))
 
-    def test_runtime_environment_contains_no_cli_auth_or_native_capture(self):
-        with patch.dict(os.environ,{'WENDY_CONFIG_DIR':'/synthetic/operator','GOCOVERDIR':'/synthetic/native'}):self.runtime.start()
-        self.assertEqual(set(self.runtime.env),{'PATH','HOME'})
-        self.assertEqual(self.runtime.env['HOME'],str(self.runtime.root/'home'))
-
     def test_nonempty_inventory_refuses_and_still_stops_daemon(self):
         self.images.touch()
         with self.assertRaisesRegex(AssertionError,'no apps, images'):self.runtime.start()
