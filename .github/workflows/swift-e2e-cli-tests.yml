@@ -197,3 +197,8 @@ jobs:
         working-directory: swift/WendyE2ETests
         shell: pwsh
         run: swift test --filter LimitedAuthWindowsTests
+
+      - name: Run resource fixture project controls
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter ResourceFixtureProjectTests
