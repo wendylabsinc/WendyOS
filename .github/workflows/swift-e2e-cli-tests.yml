@@ -103,9 +103,18 @@ jobs:
           New-ItemProperty `
             -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' `
             -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
-          winget install --id Swift.Toolchain --exact --version 6.4.3 --source winget --silent `
-            --accept-source-agreements --accept-package-agreements
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = Join-Path $env:TEMP 'swift-6.4.3-RELEASE-windows10.exe'
+          $installerURL = 'https://download.swift.org/swift-6.4.3-release/windows10/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-windows10.exe'
+          $expectedSHA256 = 'A4F1369833F77DE28DBAC998C8DEBE1C1D6044410DC6380238AE61A0D7CE5F77'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri $installerURL -OutFile $installer -UseBasicParsing
+          $actualSHA256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          if ($actualSHA256 -ne $expectedSHA256) {
+            throw "Swift installer SHA-256 mismatch: $actualSHA256"
+          }
+          $install = Start-Process -FilePath $installer -ArgumentList @('/quiet', '/norestart') -Wait -PassThru
+          Remove-Item -LiteralPath $installer -Force
+          if ($install.ExitCode -ne 0) { exit $install.ExitCode }
           $swiftPath = (Get-Command swift -ErrorAction SilentlyContinue).Source
           if (-not $swiftPath) {
             $swiftPath = (Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift" -Filter swift.exe -Recurse `
@@ -126,6 +135,16 @@ jobs:
           }
           if (-not $sdkRoot) {
             $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', 'Machine')
+          }
+          if (-not $sdkRoot) {
+            $platforms = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Platforms'
+            $sdkRoot = Get-ChildItem -LiteralPath $platforms -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending |
+              ForEach-Object {
+                Join-Path $_.FullName 'Windows.platform\Developer\SDKs\Windows.sdk'
+              } |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+              Select-Object -First 1
           }
           if (-not $sdkRoot -or -not (Test-Path -LiteralPath $sdkRoot -PathType Container)) {
             throw "Swift Windows SDKROOT is missing or does not exist: '$sdkRoot'"
