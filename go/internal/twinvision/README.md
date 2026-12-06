@@ -29,8 +29,8 @@ fit, a matching stored estimate, and a focal-length search, in that order.
 Estimated results remain assumed through verification and persistence.
 
 `solver.go` owns validation and native transport. `native/SiteLocalization.cpp`
-is the only solver source. Apple source files forward to it for scan-map capture,
-onboard-camera matching, and screen-based lens calibration. The worker and Apple
+is the only solver source. Apple source files forward to it for scan-map capture
+and screen-based lens calibration. The worker and Apple
 builds consume `native/opencv.lock`. The shared native tests run during Linux
 worker builds and through `macos/Scripts/test-localization.sh` on Apple. The
 `Digital twin parity` workflow checks both Linux architectures, Apple, and the
@@ -42,11 +42,16 @@ as base64, `frame`, a nine-element `lens`, and numeric `provenance`. Set
 `WENDY_TWIN_VISION_WORKER` to the packaged worker, then run `TestNativeReplay`.
 The replay does not connect to a camera or robot or modify metadata.
 
-This extraction covers fixed-camera alignment. USD geometry interpretation and
-Go2 onboard-camera visual hints still originate in clients. LiDAR registration,
-reference persistence, bounded turning and motion guards already run in the
-Linux service. Those remaining client inputs need a separate migration before
-all robot-localization behavior can be called identical.
+Chat's `localize_active` also uses the Linux worker before the shared LiDAR
+search. Its receipt can contain `localization_camera` with a `view_id`, state,
+and message. MCP responds to each opaque demand with one fresh native Go2 JPEG
+at `POST /v1/robot/localize-view`, preserving the original command identity.
+The service verifies two frames, their odometry and controller ownership, and
+the room revision before passing a body-pose hint to LiDAR fusion. A camera
+failure leaves the bounded LiDAR search available and remains in its diagnostic
+receipt. Camera evidence alone never confirms alignment.
+
+Apple viewers use `match-room` for stationary localization and `search-room` for discovery on `POST /v1/robot`. They contribute geometry when requested and answer a `search-poll` camera demand with `room-camera-frame` and the matching local lens measurement, when available. Chat uses the native Go2 preset.
 
 Robot diagnostics should call `POST /v1/robot` with
 `{"Operation":"observe","Serial":"..."}`. This reads the existing observation

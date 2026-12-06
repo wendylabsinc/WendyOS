@@ -1,0 +1,5 @@
+{
+  "go2": "wendy-agent",
+  "ip-camera": "wendy-agent",
+  "esp32-sensorlink": "wendy-lite"
+}

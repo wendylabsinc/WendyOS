@@ -213,6 +213,8 @@ device, and starts it. It selects the right ESP-IDF toolchain version for you,
 so you do not have to pin one yourself. The application is pushed over USB, over
 the local network, or (soon) through the cloud.
 
+For an emulated UART, run `wendy run --device sim-uart:127.0.0.1:PORT --detach` using the port printed by the simulator. The CLI configures UART0 for that target in `.wendy-build/sim-uart` when the project uses a different console.
+
 To rebuild the project entirely from scratch, delete `build`, `sdkconfig`,
 and `managed_components`, then run `wendy run` again. Also delete
 `dependencies.lock` if you want to move to more recent versions of your

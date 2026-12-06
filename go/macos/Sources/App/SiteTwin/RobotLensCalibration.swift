@@ -6,12 +6,16 @@ struct RobotCameraMode: Codable, Equatable, Sendable {
     var width, height: Int
     var codec: String
 
-    init(_ frame: CameraCalibrationFrame) {
-        width = frame.width; height = frame.height; codec = frame.codec
-    }
+    static let go2Front = RobotCameraMode(width: 1280, height: 720, codec: "H.264")
     var label: String { "\(codec) \(width)x\(height)" }
     func matches(_ lens: SiteCameraLens) -> Bool {
         lens.width == width && lens.height == height && lens.captureMode == label
+    }
+}
+
+extension RobotCameraMode {
+    init(_ frame: CameraCalibrationFrame) {
+        self.init(width: frame.width, height: frame.height, codec: frame.codec)
     }
 }
 
@@ -71,7 +75,7 @@ enum Go2CameraProfile {
     static let identifier = "go2-front-720p-v1"
 
     static func lens(for mode: RobotCameraMode) -> SiteCameraLens? {
-        guard mode.width == 1280, mode.height == 720, mode.codec == "H.264" else { return nil }
+        guard mode == .go2Front else { return nil }
         return SiteCameraLens(width: 1280, height: 720,
             fx: 864.39938, fy: 863.73849, cx: 639.19798, cy: 373.28118,
             distortionModel: "brown_conrady", distortion: [-0.354630, 0.102054, -0.001614, -0.001249, 0],

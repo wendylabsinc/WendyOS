@@ -1,0 +1,8 @@
+{
+  "appId": "dev.wendy.go2-perception",
+  "version": "0.1.0",
+  "platform": "linux",
+  "entitlements": [
+    { "type": "persist", "name": "dev.wendy.go2-perception", "path": "/perception" }
+  ]
+}

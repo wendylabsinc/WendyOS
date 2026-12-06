@@ -125,7 +125,7 @@ func (p *ProjectToolchain) restoreOutputOwnership(ctx context.Context) error {
 	// Restrict cleanup to IDF outputs, including the manifest add-dependency
 	// writes. Do not recursively chown the shared workspace or follow symlinks.
 	var paths []string
-	for _, path := range []string{"build", "managed_components", "sdkconfig", "sdkconfig.old", "dependencies.lock", "main/idf_component.yml"} {
+	for _, path := range []string{"build", ".wendy-build/sim-uart", "managed_components", "sdkconfig", "sdkconfig.old", "dependencies.lock", "main/idf_component.yml"} {
 		if _, err := os.Lstat(filepath.Join(p.root, p.relative, path)); err == nil {
 			paths = append(paths, "./"+path)
 		} else if !os.IsNotExist(err) {

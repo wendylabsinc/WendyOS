@@ -1,8 +1,31 @@
 import Foundation
 import SwiftUI
 
+struct Go2LocalMap: Sendable {
+    let epoch: UInt64
+    let navigable: Bool
+    let position, origin: CGPoint
+    let yaw, resolution: Double
+    let width: Int
+    let cells: [UInt8]
+    let route: [SitePoint]
+    var viewpointRoute: [SitePoint] = []
+    var height: Int { width > 0 ? cells.count / width : 0 }
+
+    enum Cell: UInt8 { case unknown, floor, obstacle, drop }
+
+    func cell(at point: CGPoint) -> Cell? {
+        guard resolution > 0, point.x.isFinite, point.y.isFinite else { return nil }
+        let x = floor((point.x - origin.x) / resolution)
+        let y = floor((point.y - origin.y) / resolution)
+        guard x >= 0, x < Double(width), y >= 0, y < Double(height) else { return .unknown }
+        return Cell(rawValue: cells[Int(y) * width + Int(x)])
+    }
+}
+
 struct SiteRobotReading: Sendable {
     var message: String
+    var roomFrame: String = ""
     var controlWarning: String = ""
     var disconnected = false
     var pose, ready, aligned, moving: Bool
@@ -17,6 +40,7 @@ struct SiteRobotReading: Sendable {
     var joints: [Double]
     var hazards: [SiteRobotHazard] = []
     var hazardsReady = false
+    var localMap: Go2LocalMap?
 
     // Joint and pose samples animate the scene without rebuilding its controls.
     func hasSameControls(as other: Self) -> Bool {
@@ -32,8 +56,28 @@ struct SiteRobotCandidate: Sendable {
     var yaw, rms, coverage: Double
 
 }
+/// Progress of a Linux "find this object" mission, as the twin reports it.
+struct RobotFindStatus: Decodable, Sendable, Equatable {
+    var State = ""
+    var Phase = ""
+    var Message = ""
+    var Query = ""
+    var WantsView: UInt64 = 0
+    var Viewpoints = 0
+    var Views = 0
+    var Remembered = false
+    var Seen = false
+    var Located = false
+    var X = 0.0
+    var Z = 0.0
+    var Box: [Double] = []
+    var BoxView: UInt64 = 0
+    var Barked = false
+    var BarkFailure = ""
+    var searching: Bool { State == "searching" }
+}
 protocol SiteRobotObserving: Sendable {
-    func open(session: UInt64, serial: String) async throws -> UInt64
+    func open(session: UInt64, serial: String, frame: String) async throws -> UInt64
     func poll(_ handle: UInt64) async throws -> SiteRobotReading
     func close(_ handle: UInt64) async
 }
@@ -46,9 +90,9 @@ protocol SiteRobotTurning: Sendable {
 protocol SiteRobotSearching: Sendable {
     func confirmLocalization(_ handle: UInt64, sequence: UInt64, matchSequence: UInt64, frame: String, candidate: Int) async throws
     func resetLocalization(_ handle: UInt64, sequence: UInt64, frame: String) async throws
-    func fuse(_ handle: UInt64, sequence: UInt64, request: RobotFusionRequest) async throws -> RobotFusionReport
-    func search(_ handle: UInt64, sequence: UInt64, request: RobotFusionRequest) async throws
-    func searchStatus(_ handle: UInt64) async throws -> SiteRobotClient.RemoteReply
+    func startLocalization(_ handle: UInt64, request: RobotRoomLocalization) async throws -> SiteRobotClient.RemoteReply
+    func searchStatus(_ handle: UInt64, sequence: UInt64) async throws -> SiteRobotClient.RemoteReply
+    func supplyCamera(_ handle: UInt64, sequence: UInt64, demand: UInt64, requestedAt: Date, frame: CameraCalibrationFrame?, lens: SiteCameraLens?) async throws
 }
 
 final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSearching {
@@ -64,36 +108,68 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
         var SearchMoves: Int?
         var SearchPhase: String?
         var Fusion: RobotFusionReport?
+        var GatewayDiscovery: Bool?
+        var NeedsGeometry: Bool?
+        var CameraDemand: UInt64?
+        var CameraMessage: String?
     }
     func resetLocalization(_ handle: UInt64, sequence: UInt64, frame: String) async throws {
         struct Command: Encodable { var Operation = "reset-localization"; var Sequence: UInt64; var Frame: String }
-        _ = try await remoteRequest(handle, data: JSONEncoder().encode(Command(Sequence: sequence, Frame: frame)))
+        let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(Command(Sequence: sequence, Frame: frame)))
     }
-    func search(_ handle: UInt64, sequence: UInt64, request: RobotFusionRequest) async throws {
-        struct Command: Encodable { var Operation = "search"; var Sequence: UInt64; var Fusion: RobotFusionRequest }
-        _ = try await remoteRequest(handle, data: JSONEncoder().encode(Command(Sequence: sequence, Fusion: request)))
+    func startLocalization(_ handle: UInt64, request: RobotRoomLocalization) async throws -> RemoteReply {
+        try await remoteRequest(handle, data: JSONEncoder().encode(request))
     }
-    func searchStatus(_ handle: UInt64) async throws -> RemoteReply {
-        try await remoteRequest(handle, data: Data(#"{"Operation":"search-poll"}"#.utf8))
+
+    func searchStatus(_ handle: UInt64, sequence: UInt64) async throws -> RemoteReply {
+        struct Poll: Encodable { var Operation = "search-poll"; var MatchSequence: UInt64 }
+        return try await remoteRequest(handle, data: JSONEncoder().encode(Poll(MatchSequence: sequence)))
     }
-    private func remoteRequest(_ handle: UInt64, data: Data) async throws -> RemoteReply {
+
+    func supplyCamera(_ handle: UInt64, sequence: UInt64, demand: UInt64, requestedAt: Date, frame: CameraCalibrationFrame?, lens: SiteCameraLens?) async throws {
+        struct Sample: Encodable { var AfterDemandMS: Double; var Frame: SiteCameraAlignment.Frame; var MeasuredLens: [Double]? }
+        struct Command: Encodable { var Operation = "room-camera-frame"; var MatchSequence, View: UInt64; var CameraSample: Sample? }
+        let values = lens?.localizationIntrinsics
+        let sample = frame.map { Sample(AfterDemandMS: $0.received.timeIntervalSince(requestedAt) * 1000, Frame: SiteCameraAlignment.Frame($0), MeasuredLens: values) }
+        let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(Command(MatchSequence: sequence, View: demand, CameraSample: sample)))
+    }
+
+    private func remoteRequest<Reply: Decodable & Sendable>(_ handle: UInt64, data: Data) async throws -> Reply {
         let json = String(decoding: data, as: UTF8.self)
         return try await perform {
             try GoClient.withCString(json) {
                 guard let p = WDSiteRobotRequest(handle, $0) else { throw WendyError(message: "Missing Linux twin response.") }
                 defer { WDSiteRobotFusionFree(p) }
                 try GoClient.check(p.pointee.status)
-                return try JSONDecoder().decode(RemoteReply.self, from: Data(GoClient.string(p.pointee.json).utf8))
+                return try JSONDecoder().decode(Reply.self, from: Data(GoClient.string(p.pointee.json).utf8))
             }
         }
     }
-    func open(session: UInt64, serial: String) async throws -> UInt64 {
+    private struct FindReply: Decodable, Sendable { var Find: RobotFindStatus }
+    /// Starts a Linux find mission. Linux plans, looks and moves; this client
+    /// renders progress and supplies the camera frames Linux asks for.
+    func find(_ handle: UInt64, sequence: UInt64, frame: String, query: String, bark: Bool, model: String, port: UInt32) async throws {
+        struct Command: Encodable { var Operation = "find"; var Sequence: UInt64; var Frame, Query: String; var Bark: Bool; var Model: String; var ModelPort: UInt32 }
+        let _: FindReply = try await remoteRequest(handle, data: JSONEncoder().encode(
+            Command(Sequence: sequence, Frame: frame, Query: query, Bark: bark, Model: model, ModelPort: port)))
+    }
+    func findStatus(_ handle: UInt64) async throws -> RobotFindStatus {
+        let reply: FindReply = try await remoteRequest(handle, data: Data(#"{"Operation":"find-poll"}"#.utf8))
+        return reply.Find
+    }
+    func findView(_ handle: UInt64, view: UInt64, jpeg: Data) async throws {
+        struct Command: Encodable { var Operation = "find-view"; var View: UInt64; var Image: Data }
+        let _: FindReply = try await remoteRequest(handle, data: JSONEncoder().encode(Command(View: view, Image: jpeg)))
+    }
+    func open(session: UInt64, serial: String, frame: String) async throws -> UInt64 {
         try await perform {
             try GoClient.withCString(serial) { serial in
-                guard let p = WDSiteRobotOpen(session, serial) else { throw WendyError(message: "Missing robot connection.") }
-                defer { WDUnitreeConnectionFree(p) }
-                try GoClient.check(p.pointee.status)
-                return p.pointee.handle
+                try GoClient.withCString(frame) { frame in
+                    guard let p = WDSiteRobotOpen(session, serial, frame) else { throw WendyError(message: "Missing robot connection.") }
+                    defer { WDUnitreeConnectionFree(p) }
+                    try GoClient.check(p.pointee.status)
+                    return p.pointee.handle
+                }
             }
         }
     }
@@ -103,18 +179,30 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
             defer { WDSiteRobotStateFree(p) }
             try GoClient.check(p.pointee.status)
             let s = p.pointee
-            return SiteRobotReading(message: GoClient.string(s.message), controlWarning: GoClient.string(s.control_warning), disconnected: s.disconnected != 0, pose: s.pose != 0, ready: s.ready != 0,
+            let route = UnsafeBufferPointer(start: s.route, count: s.route_count).map { SitePoint(x: $0.x, y: $0.y, z: $0.z) }
+            return SiteRobotReading(message: GoClient.string(s.message), roomFrame: GoClient.string(s.room_frame), controlWarning: GoClient.string(s.control_warning), disconnected: s.disconnected != 0, pose: s.pose != 0, ready: s.ready != 0,
                 aligned: s.aligned != 0, moving: s.moving != 0,
                 arrivalTiming: s.arrival_timing != 0, usingArrivalTiming: s.using_arrival_timing != 0,
                 timingUnavailable: s.timing_unavailable != 0, scanReady: s.scan_ready != 0, measurementsReady: s.measurements_ready != 0,
                 underBodyAllowance: s.under_body_allowance != 0, allowUnobservedFloor: s.allow_unobserved_floor != 0, x: s.x, z: s.z, yaw: s.yaw, floorY: s.floor_y, observationRevision: s.observation_revision, lookState: Int(s.look_state), lookDirection: s.look_direction,
-                route: UnsafeBufferPointer(start: s.route, count: s.route_count).map { SitePoint(x: $0.x, y: s.floor_y, z: $0.z) },
+                route: s.local_map_supported == 0 ? route : [],
                 joints: Array(UnsafeBufferPointer(start: s.joints, count: s.joint_count)),
                 hazards: UnsafeBufferPointer(start: s.hazards, count: s.hazard_count).map {
                     SiteRobotHazard(position: SitePoint(x: $0.x, y: s.floor_y, z: $0.z), size: $0.size, yaw: $0.yaw, drop: $0.drop != 0)
-                }, hazardsReady: s.hazards_ready != 0)
+                }, hazardsReady: s.hazards_ready != 0,
+                localMap: s.local_map_supported == 0 ? nil : Go2LocalMap(epoch: s.local_epoch, navigable: s.local_navigable != 0,
+                    position: CGPoint(x: s.local_x, y: s.local_y), origin: CGPoint(x: s.local_origin_x, y: s.local_origin_y),
+                    yaw: s.local_yaw, resolution: s.local_resolution, width: s.local_width,
+                    cells: Array(UnsafeBufferPointer(start: s.local_cells, count: s.local_count)),
+                    route: s.local_viewpoint_route == 0 ? route : [], viewpointRoute: s.local_viewpoint_route == 0 ? [] : route))
         }
     }
+    func localDestination(_ handle: UInt64, sequence: UInt64, mapEpoch: UInt64, point: CGPoint, move: Bool) async throws {
+        struct Command: Encodable { var Operation = "local-destination"; var Sequence, MapEpoch: UInt64; var X, Z: Double; var Enabled: Bool }
+        let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(
+            Command(Sequence: sequence, MapEpoch: mapEpoch, X: point.x, Z: -point.y, Enabled: move)))
+    }
+
     func nextVideo(_ handle: UInt64) async throws -> Data {
         try await perform {
             guard let p = WDSiteRobotVideoNext(handle) else { throw WendyError(message: "Missing Go2 camera frame.") }
@@ -134,46 +222,27 @@ final class SiteRobotClient: SiteRobotObserving, SiteRobotTurning, SiteRobotSear
                 var Fusion: RobotFusionRequest
             }
             let command = Command(Sequence: sequence, Frame: frame, X: position.x, Z: position.z, Floor: position.y, Yaw: yaw,
-                Fusion: RobotFusionRequest(frame: frame, architecture: geometry.architecture, furniture: geometry.furniture, visual: nil, reference: []))
-            _ = try await remoteRequest(handle, data: JSONEncoder().encode(command))
+                Fusion: RobotFusionRequest(frame: frame, architecture: geometry.architecture, furniture: geometry.furniture, chairs: geometry.chairs))
+            let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(command))
             return
         }
         try await perform { try GoClient.withCString(frame) { try GoClient.finish(WDSiteRobotAlign(handle, sequence, $0, position.x, position.z, position.y, yaw)) } }
     }
     func destination(_ handle: UInt64, sequence: UInt64, frame: String, point: SitePoint, move: Bool) async throws {
-        try await perform { try GoClient.withCString(frame) { try GoClient.finish(WDSiteRobotDestination(handle, sequence, $0, point.x, point.z, move ? 1 : 0)) } }
+        struct Command: Encodable {
+            var Operation = "surface-destination"
+            var Sequence: UInt64
+            var Frame: String
+            var X, Z, Floor: Double
+            var Enabled: Bool
+        }
+        let command = Command(Sequence: sequence, Frame: frame, X: point.x, Z: point.z, Floor: point.y, Enabled: move)
+        let _: RemoteReply = try await remoteRequest(handle, data: JSONEncoder().encode(command))
     }
     func look(_ handle: UInt64, sequence: UInt64, direction: Int32) async throws {
         try await perform { try GoClient.finish(WDSiteRobotLook(handle, sequence, direction)) }
     }
     func stop(_ handle: UInt64, sequence: UInt64) async { try? await perform { WDSiteRobotStop(handle, sequence) } }
-    func localize(_ handle: UInt64, sequence: UInt64, frame: String, vertices: [Double]) async throws -> [SiteRobotCandidate] {
-        try await perform {
-            try GoClient.withCString(frame) { frame in
-                var mesh = vertices
-                return try mesh.withUnsafeMutableBufferPointer { values in
-                    guard let p = WDSiteRobotLocalize(handle, sequence, frame, values.baseAddress, values.count/3) else { throw WendyError(message: "No localization response.") }
-                    defer { WDSiteRobotCandidatesFree(p) }
-                    try GoClient.check(p.pointee.status)
-                    return UnsafeBufferPointer(start: p.pointee.items, count: p.pointee.count).map {
-                        SiteRobotCandidate(position: SitePoint(x: $0.x, y: $0.floor_y, z: $0.z), yaw: $0.yaw, rms: $0.rms, coverage: $0.coverage)
-                    }
-                }
-            }
-        }
-    }
-    func fuse(_ handle: UInt64, sequence: UInt64, request: RobotFusionRequest) async throws -> RobotFusionReport {
-        let bytes = try JSONEncoder().encode(request)
-        guard let json = String(data: bytes, encoding: .utf8) else { throw SiteLocalizationError.invalidMap }
-        return try await perform {
-            try GoClient.withCString(json) { request in
-                guard let p = WDSiteRobotFuse(handle, sequence, request) else { throw WendyError(message: "Missing localization report.") }
-                defer { WDSiteRobotFusionFree(p) }
-                try GoClient.check(p.pointee.status)
-                return try JSONDecoder().decode(RobotFusionReport.self, from: Data(GoClient.string(p.pointee.json).utf8))
-            }
-        }
-    }
     func confirmLocalization(_ handle: UInt64, sequence: UInt64, matchSequence: UInt64, frame: String, candidate: Int) async throws {
         try await perform { try GoClient.withCString(frame) { try GoClient.finish(WDSiteRobotConfirmLocalization(handle, sequence, matchSequence, $0, Int32(candidate))) } }
     }
@@ -226,8 +295,8 @@ struct SiteRobotCameraView: View {
             decoder.reset(); lastFrame = nil; error = nil
             guard handle != 0 else { return }
             onDecoder(decoder)
-            decoder.calibrationFrames.setEnabled(true)
-            defer { decoder.calibrationFrames.setEnabled(false) }
+            decoder.calibrationFrames.setBuffering(true)
+            defer { decoder.calibrationFrames.setBuffering(false) }
             do {
                 while !Task.isCancelled {
                     let bytes = try await SiteRobotClient.shared.nextVideo(handle)

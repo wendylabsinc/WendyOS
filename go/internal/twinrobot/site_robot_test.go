@@ -9,6 +9,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 	"math"
 	"testing"
 	"time"
@@ -214,6 +215,11 @@ func TestSiteRobotLocalizationConfirmationIsBoundToPoseAndRequest(t *testing.T) 
 				r.commandSequence = 6
 			case "stale-scan":
 				r.observed.CloudAt = time.Now().Add(-time.Second)
+			}
+			snapshot := r.Status()
+			wantHint := fault != "expired" && fault != "moved" && fault != "superseded"
+			if snapshot.Aligned || (snapshot.SuggestedFrame == "site/revision") != wantHint {
+				t.Fatalf("unexpected room hint %q for %s", snapshot.SuggestedFrame, fault)
 			}
 			err := r.ConfirmLocalization(7, 5, frame, 0)
 			if fault == "valid" {
@@ -779,5 +785,47 @@ func TestFailedPreparationStopBlocksMotion(t *testing.T) {
 	commands.stopError = nil
 	if err := r.stopLocked(); err != nil || r.Snapshot().ControlWarning != "" {
 		t.Fatal("confirmed stop did not clear warning", err)
+	}
+}
+
+type forwardLeaseClient struct{ *robotCommands }
+
+func (f forwardLeaseClient) Command(ctx context.Context, req *pb.UnitreeCommandRequest, opts ...grpc.CallOption) (*pb.UnitreeCommandResponse, error) {
+	if req.Command == pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		for _, opt := range opts {
+			if h, ok := opt.(grpc.HeaderCallOption); ok {
+				*h.HeaderAddr = metadata.Pairs(unitree.ShortForwardCapability, "1")
+			}
+		}
+	}
+	return f.robotCommands.Command(ctx, req, opts...)
+}
+
+func TestNegotiatedForwardLeaseMatchesSentCommand(t *testing.T) {
+	for _, supported := range []bool{false, true} {
+		r, client := readySiteRobot()
+		if supported {
+			r.client = forwardLeaseClient{client}
+		}
+		r.prepareDirectMovement(t.Context())
+		r.observed.ClearCloud("awaiting new scan")
+		for _, axes := range [][3]float64{{.65, 0, 0}, {-.65, 0, 0}, {0, .4, 0}, {0, 0, .5}} {
+			if err := r.commandAxes(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, axes[0], axes[1], axes[2]); err != nil {
+				t.Fatal(err)
+			}
+			want := pb.UnitreeCommand_UNITREE_COMMAND_MOVE
+			lease := .5
+			if supported && axes[0] > 0 {
+				want = pb.UnitreeCommand(unitree.CommandShortForward)
+				lease = .25
+			}
+			if got := client.commands[len(client.commands)-1].Command; got != want {
+				t.Fatalf("support %v axes %v: got %v want %v", supported, axes, got, want)
+			}
+			speed := math.Hypot(axes[0], axes[1])
+			if got := r.observed.Grid.StoppingDistance(axes[0], axes[1]); math.Abs(got-(speed*lease+speed*speed+.05)) > 1e-10 {
+				t.Fatalf("support %v axes %v: horizon %v", supported, axes, got)
+			}
+		}
 	}
 }

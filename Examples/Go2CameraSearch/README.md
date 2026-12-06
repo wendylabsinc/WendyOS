@@ -11,6 +11,10 @@ rotation search, route planning and walking use its existing Linux digital-twin
 controller. The PR's LiDAR-to-room registration investigation still applies.
 The VLM never generates motor commands.
 
+## Ask the Go2 a camera question
+
+On a computer with Wendy, FFmpeg and Ollama serving `qwen3-vl:4b-instruct`, run `python3 tools/ask_camera.py --device GATEWAY:50052 --camera unitree:SERIAL:front` from this directory. Each question captures a fresh onboard image and answers locally while the Go2 stays stationary.
+
 ## Open the demo
 
 The development deployment is on the AGX Orin at

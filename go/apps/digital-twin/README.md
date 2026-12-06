@@ -13,11 +13,14 @@ The `admin` entitlement gives this trusted app access to the agent's local gRPC
 socket through `WENDY_AGENT_SOCKET`. The `persist` entitlement mounts the named
 `dev.wendy.digital-twin` volume at `/data`. Executables stay in the image.
 
+While observing a Go2, the twin records odometry, joints, LiDAR, camera frames, commands and navigation decisions in rolling MCAP files under `/data/robot-captures`. Segments close after 30 seconds or 16 MiB of input. The gateway keeps up to 512 MiB across all robots. List completed files with `GET /v1/robot/captures` and download one with `GET /v1/robot/captures/{name}` through the authenticated twin connection.
+
 ## Deploy
 
 Opening Digital Twin in the macOS or iOS app automatically installs the bundled
 Linux service on the selected device, starts it when stopped, and waits for its
-health endpoint. App updates replace the service version while preserving its
+health endpoint. When the installed version differs, macOS asks whether to
+update or keep the installed version for this connection. Updates preserve the
 named room-data volume. ARM64 and x86-64 bundles ship with the Apple app; no
 separate CLI or registry download is required.
 
@@ -41,6 +44,8 @@ for previously migrated rooms, only when the frame and model digest match and
 Linux has no references for that robot. Already present captures are not overwritten. Removed
 captures stay removed. The client keeps only disposable render assets and node
 calibration locally. A service outage is shown as an error, not a new empty room.
+
+For Grounding DINO object checks, run `go/apps/go2-perception/prepare.sh /tmp/go2-perception`, then `wendy run --prefix /tmp/go2-perception --device DEVICE --detach`. The service uses SAM 3 when available and falls back to SAM 2.1 Hiera Tiny. To include SAM 3, sign in with `hf auth login` using an account approved for [Meta's checkpoint](https://huggingface.co/facebook/sam3). Install a local Ollama vision model to verify sightings.
 
 ## Start with a robot
 
@@ -106,15 +111,53 @@ are never restored as live readings after a restart.
 
 Linux retains observations after a UI disconnect, but background mapping and
 search status reads cannot renew the operator's motion lease. The existing
-600 ms operator watchdog and agent movement expiry remain in force. Restarting
-the service restores room geometry, not live robot handles, alignment or motion.
-Reconnect contributors explicitly. Search jobs are bounded to six 60-degree turns and
-five minutes and still use live obstacle and sensor checks.
+600 ms operator watchdog and agent movement expiry remain in force. After a restart,
+retrying a saved chat command ID returns its recorded outcome, or `unknown` if
+the outcome was never recorded. Reconnect contributors and re-establish alignment. Localization reports turn attempts separately from new viewpoints measured by odometry. With viewpoint moves enabled, Go2 searches for up to five minutes and can sidestep along a wall, back away from it, or turn at an intermediate waypoint. When only one wall direction supports a match, exploration seeks another wall within the same movement budget. Five consecutive turns without a new viewpoint end the sweep. Chat compares the live scan against eligible saved rooms. To select one capture, give its full room ID or its unique first eight characters.
+When several positions fit the same room, Go2 can turn toward a wall or piece of furniture whose shape would distinguish them. Position and object searches request 10° to 60° turns at 1.0 rad/s. When a continuous turn lacks clearance, localization can request one 20° turn if a single movement command has room to brake. At a reached viewpoint, object search can turn over a small, enclosed gap beside a foot when both floor allowances are on and all four feet are planted.
 
-Historical points and supported horizontal tiles are for rendering and selecting
-a destination. They never become navigation free space. Route clearance uses the
-robot's current floor and obstacle measurements. USDZ export remains available
-for captured rooms; point-only robot rooms do not masquerade as USDZ archives.
+Stationary chat localization uses LiDAR to match walls and visible table or countertop surfaces to the saved room. For the latest movement-assisted chat search, including its last saved checkpoint after restart, read `GET /v1/robot/localization-diagnostics?serial=SERIAL` through the authenticated twin connection to inspect the requested and measured turns, LiDAR fits, camera matches and viewpoint decisions.
+
+Position search can cross unmeasured floor when the unobserved-floor setting is on. Object search uses its one-metre starting allowance when both floor settings are on. Go2 ignores raised returns already beneath its center at startup while they remain under its center. Other obstacles and drops still block movement. If neither walking nor turning is possible, its failure reports both reasons.
+
+## Find an object
+
+`POST /v1/robot` with `{"Operation":"find","Frame":…,"Query":"toolbox","Bark":true}`
+starts a mission on an aligned, ready Go2. Linux does the looking and walking:
+
+1. If this room remembers the object, Go2 first walks back to where it was last seen.
+2. At each place it checks a camera view, then turns 60 degrees, up to a full circle.
+3. With nothing found, it walks to measured clear floor farthest from the places
+   already searched, at most 4 m away, and repeats. It stops after six places.
+4. When the object is seen, its place in the room is the nearer of the first LiDAR
+   obstacle along that bearing and the point where the box's lower edge meets the
+   floor. Go2 walks to 0.8 m short of it, or 1.3 m when that is blocked.
+5. The location is saved with the room, and Go2 barks if asked.
+
+Every walk and turn is the operator's own `destination` or `look` order, with the
+same route checks, 30-second movement limit and 600 ms operator lease. The mission
+never renews that lease, so Go2 stops when no client is rendering it. Any other
+order, including `stop`, ends the mission. A mission lasts ten minutes at most.
+
+The service cannot decode Go2's H.264 video. `find-poll` returns `Find.WantsView`
+when Go2 is standing still and a view is needed; the client answers with
+`find-view` carrying that number and one JPEG decoded after the request. Late and
+duplicate frames are refused. The vision model runs in the gateway's own Ollama on
+loopback (`ModelPort`, default 11434). The service uses `Model` when it reports
+the `vision` capability, otherwise the first installed model that does, and fails
+with a download hint when there is none. The model only returns a box in the image;
+it never produces motion.
+
+`Find.State` ends as `found`, `not-found`, `stopped` or `failed`. `found` means the
+camera model reported the object once; it is not re-checked after the walk. A
+remembered location is a hint for the next search, never proof the object is still
+there. Camera intrinsics are the built-in Go2 720p preset without distortion, and
+the camera height is a constant, so floor-based distances are approximate.
+
+Historical points and supported horizontal tiles let you select a destination.
+Go2 can cross measured changes in floor height up to 5 cm, including at ramp landings. Ramp routes require measured ground across its footprint. When a hazard blocks movement, Go2 reports its measured height above or depth below the floor when available.
+USDZ export remains available for captured rooms; point-only robot rooms do not
+masquerade as USDZ archives.
 
 ## Verification
 
@@ -128,3 +171,32 @@ Also build both Xcode schemes, `WendyDesktop` and `WendyMobile`. Hardware accept
 must check a G1 cloud contribution, a Go2-created room, another client's live
 rendering, service restart persistence, a bounded Go2 destination, and Stop on
 operator or sensor loss. Local tests do not establish physical robot readiness.
+
+## Natural-language Go2 control
+
+Terminal `wendy chat` exposes `unitree_pairings`, `robot_status`, and
+`robot_command` through the robotics MCP group. The CLI and this Linux service
+both need the chat-control update. The CLI uses the authenticated container
+stream to reach `POST /v1/robot/command`; no new public port is needed.
+
+Try "connect to my Go2", "turn left 90 degrees", "turn around", or "stop".
+Connect starts observations using the same preparation as the robot map. Turning
+needs current robot measurements but does not require a map alignment. Turns
+are limited to 180 degrees and use the existing controller in steps of at most
+60 degrees, with an acknowledged stop between steps.
+
+Localize Go2 before navigation. If asked to reposition it, choose clear floor
+facing a mapped corner or doorway, then retry. Say "remember this spot as the
+kitchen", then "go to the kitchen" to return. Named positions belong to the map
+revision and are stored separately from object sightings. Chat does not infer
+traversable coordinates from a name or image. The planner checks live route
+and destination clearance. Unknown names and missing localization return a reason.
+
+A motion call waits at most 30 seconds and reports completion, cancellation,
+failure, or replacement by a newer operator command. Interrupting the call stops
+its motion; a manual map command takes precedence. Request IDs prevent retried
+turns or navigation goals from executing twice during the observer session.
+Stop is always executed, even when the command history is full. Reopen the robot
+session after 256 retained non-stop command receipts. Restarting the service
+ends active goals and clears receipts; never replay an uncertain old motion
+across a service restart.

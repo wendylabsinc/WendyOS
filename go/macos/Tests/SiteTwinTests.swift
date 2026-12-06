@@ -264,11 +264,22 @@ private func visualMapFixture(site: Site, model: Data) -> SiteVisualMap {
     let map = visualMapFixture(site: site, model: model)
     let store = SiteStore(directory: directory)
     let saved = try await store.importArchive(SiteArchive(site: site, model: model, visualMap: map))
+    let url = try #require(saved.visualMapURL)
+    let binary = try Data(contentsOf: url)
+    #expect(url.lastPathComponent == "visual-map.bin")
+    #expect(binary.starts(with: Data("WENDYVM1".utf8)))
+    #expect(binary.count < map.landmarks.count + 512)
+    #expect(binary.suffix(map.landmarks.count) == map.landmarks)
+    #expect(throws: (any Error).self) { try SiteVisualMap.decodeFile(Data(binary.dropLast(524))) }
     let first = try await store.shareArchive(id: saved.id)
     defer { try? FileManager.default.removeItem(at: first.deletingLastPathComponent()) }
+    // Reopen a pre-binary site and export the same references.
+    try JSONEncoder().encode(map).write(to: url.deletingLastPathComponent().appendingPathComponent("visual-map.json"))
+    try FileManager.default.removeItem(at: url)
     let second = try await store.shareArchive(id: saved.id)
     defer { try? FileManager.default.removeItem(at: second.deletingLastPathComponent()) }
     #expect(first != second)
+    #expect(try SiteArchive(data: Data(contentsOf: second)).visualMap?.landmarks == map.landmarks)
     #expect(first.lastPathComponent == "Office - upstairs.wendysite")
     let shared = try SiteArchive(data: Data(contentsOf: first))
     #expect(shared.site == saved.site)
@@ -352,13 +363,17 @@ private func visualMapFixture(site: Site, model: Data) -> SiteVisualMap {
     let decoder = H264AnnexBDecoder()
     let layer = AVSampleBufferDisplayLayer()
     decoder.attach(layer: layer)
-    decoder.calibrationFrames.setEnabled(true)
+    decoder.calibrationFrames.setBuffering(true)
     let start = Date()
     decoder.feed(encoded + Data([0,0,0,1,9,16,0,0,0,1,9,16]))
+    let buffered = try #require(decoder.calibrationFrames.bufferedSequence)
+    #expect(decoder.calibrationFrames.latest == nil)
+    let lease = decoder.calibrationFrames.acquire()
     let deadline = ContinuousClock.now.advanced(by: .seconds(8))
     while decoder.calibrationFrames.latest == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
     let frame = try #require(decoder.calibrationFrames.latest)
     #expect(frame.width == 64 && frame.height == 48 && frame.codec == "H.264")
+    #expect(frame.sequence == buffered)
     #expect(frame.received >= start)
     #expect(abs(Int(frame.gray[8*64+32])-40) <= 4)
     #expect(abs(Int(frame.gray[40*64+32])-210) <= 4)
@@ -368,7 +383,8 @@ private func visualMapFixture(site: Site, model: Data) -> SiteVisualMap {
     decoder.reset()
     #expect(decoder.calibrationFrames.latest == nil)
     decoder.feed(encoded + Data([0,0,0,1,9,16,0,0,0,1,9,16]))
-    decoder.calibrationFrames.setEnabled(false)
+    decoder.calibrationFrames.release(lease)
+    decoder.calibrationFrames.setBuffering(false)
     try await Task.sleep(for: .milliseconds(200))
     #expect(decoder.calibrationFrames.latest == nil)
     decoder.detach(layer: layer)
@@ -434,6 +450,7 @@ private actor CachedRoomServer {
     struct Room: Encodable {
         var hasModel = true
         var hasVisualMap = true
+        var sources: [String: UInt64]?
         var site: Site
         var revision: UInt64 = 1
         var model: Data?
@@ -443,15 +460,29 @@ private actor CachedRoomServer {
     }
     private var room: Room
     private var paths: [String] = []
-    init(site: Site) {
+    init(site: Site, sources: [String: UInt64]? = nil) {
         let bytes = Data([0x50, 0x4b, 0x03, 0x04, 1])
-        room = Room(site: site, model: bytes, visualMap: SiteVisualMap(
+        room = Room(sources: sources, site: site, model: bytes, visualMap: SiteVisualMap(
             modelRevision: site.modelRevision, modelSHA256: SiteVisualMap.digest(bytes), capturedAt: Date(),
             frameCount: 1, landmarks: Data(count: 120 * 131 * 4)))
     }
     func fetch(_ request: URLRequest) throws -> (Data, URLResponse) {
         let url = request.url!
         paths.append(url.path)
+        if request.httpMethod == "PUT" {
+            struct Update: Decodable { var site: Site; var revision: UInt64; var removed: Bool }
+            let data = try #require(request.httpBody)
+            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(Set(fields.keys) == ["site", "revision", "removed"])
+            let update = try JSONDecoder().decode(Update.self, from: data)
+            #expect(url.lastPathComponent == room.site.id.uuidString.lowercased())
+            guard update.revision == room.revision else {
+                return (Data(), HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+            }
+            room.site = update.site
+            room.removed = update.removed
+            room.revision += 1
+        }
         var response = room
         if url.path.hasSuffix("/state") { response.model = nil; response.visualMap = nil }
         return (try JSONEncoder().encode(response), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -465,6 +496,41 @@ private actor CachedRoomServer {
         room.revision += 1
     }
 }
+
+#if os(macOS)
+@Test func robotRoomFollowsConfirmedFrame() async throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let office = Site(name: "Office"), hall = Site(name: "Hall")
+    let officeServer = CachedRoomServer(site: office, sources: ["go2:dog": 90, "go2:other": 999])
+    let hallServer = CachedRoomServer(site: hall, sources: ["go2:dog": 100])
+    let endpoint = URL(string: "http://127.0.0.1/")!
+    let frame = "\(office.id)/\(office.modelRevision)".lowercased()
+    for (snapshot, expected) in [
+        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(frame)"}"#, Optional(office.id)),
+        (#"{"Aligned":false,"Disconnected":false,"Frame":"","SuggestedFrame":"\#(frame)"}"#, nil),
+        (#"{"Aligned":true,"Disconnected":true,"Frame":"\#(frame)"}"#, nil),
+        (#"{"Aligned":true,"Disconnected":false,"Frame":"\#(office.id)/\#(UUID())"}"#, nil),
+        ("", nil)
+    ] {
+        let store = SiteStore(directory: base, endpoint: endpoint) { request in
+            let url = try #require(request.url)
+            if url.path == "/v1/robot" {
+                let body = try JSONDecoder().decode([String: String].self, from: try #require(request.httpBody))
+                #expect(body == ["Operation": "observe", "Serial": "dog"])
+                let reply = snapshot.isEmpty ? "robot observation is not available\n" : "{\"Snapshot\":\(snapshot)}"
+                return (Data(reply.utf8), HTTPURLResponse(url: url, statusCode: snapshot.isEmpty ? 400 : 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let server = url.path.contains(office.id.uuidString.lowercased()) ? officeServer : hallServer
+            return try await server.fetch(request)
+        }
+        let rooms = try await [store.load(id: office.id), store.load(id: hall.id)]
+        let preference = try await store.robotRoom(serial: "dog", among: rooms)
+        #expect(preference?.id == expected)
+    }
+}
+
+#endif
 
 @Test func remoteRoomAssetsSurviveReopenButNeverReplaceCurrentState() async throws {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -493,7 +559,7 @@ private actor CachedRoomServer {
     // A corrupt model or map, missing file, or an incomplete manifest must
     // download the immutable assets again; the repaired cache must work later.
     let folder = first.modelURL.deletingLastPathComponent()
-    for (name, remove) in [("model.usdz", false), ("visual-map.json", false), ("visual-map.json", true), ("assets.json", true)] {
+    for (name, remove) in [("model.usdz", false), (SiteVisualMap.filename, false), (SiteVisualMap.filename, true), ("assets.json", true)] {
         let file = folder.appendingPathComponent(name)
         if remove { try FileManager.default.removeItem(at: file) }
         else { try Data("corrupt".utf8).write(to: file, options: .atomic) }
@@ -513,4 +579,29 @@ private actor CachedRoomServer {
     #expect(changed.modelURL != first.modelURL)
     #expect(changed.site.modelRevision != site.modelRevision)
     _ = try SiteVisualMap.read(changed.visualMapURL!, revision: changed.site.modelRevision, model: Data(contentsOf: changed.modelURL))
+}
+
+@Test func renameRoomPreservesScanAndConcurrentEdits() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var site = Site(name: "Scan", cameras: [SiteCamera(gatewayID: "gateway", sourceID: "door", name: "Door")])
+    let server = CachedRoomServer(site: site)
+    let store = SiteStore(directory: directory, endpoint: URL(string: "http://localhost")!,
+                          fetch: { try await server.fetch($0) })
+    let original = try await store.load(id: site.id)
+    for name in ["   ", String(repeating: "a", count: 201)] {
+        await #expect(throws: SiteError.self) { try await store.renameRoom(id: site.id, to: name) }
+    }
+    await server.updateObservations()
+    await #expect(throws: WendyError.self) { try await store.renameRoom(id: site.id, to: "Stale edit") }
+    let refreshed = try await store.load(id: site.id)
+    #expect(refreshed.site.name == "Scan")
+    let renamed = try await store.renameRoom(id: site.id, to: "  Workshop  ")
+    site.name = "Workshop"
+    #expect(renamed.site == site)
+    #expect(renamed.points == refreshed.points)
+    #expect(renamed.revision == refreshed.revision + 1)
+    #expect(renamed.modelURL == original.modelURL)
+    #expect(renamed.visualMapURL == original.visualMapURL)
+    #expect(try await store.load(id: site.id).site == site)
 }

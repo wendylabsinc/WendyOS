@@ -191,7 +191,7 @@ struct DataVisualizerView: View {
             }
             if track?.kind == "lidar" {
                 if let sample {
-                    DataVisualPointCloud(sample: sample, recording: index.id)
+                    DataVisualPointCloud(points: sample.points, sampleID: sample.id, recording: index.id)
                     Text("Sensor frame · meters · drag to orbit, scroll to zoom").font(.caption2).foregroundStyle(.secondary).padding(6)
                     Text("Frame at \(timeLabel(sample.seconds)) · \(sample.points.count) preview points").font(.caption2).foregroundStyle(.secondary).padding(.bottom, 6)
                 } else { ContentUnavailableView("No LiDAR frame at this time", systemImage: "cube.transparent").frame(maxHeight: .infinity) }
@@ -625,13 +625,32 @@ private struct DataVisualTrackMarks: View, Equatable {
 }
 
 
-private struct DataVisualPointCloud: NSViewRepresentable {
-    let sample: DataVisualSample
+private final class PointCloudSceneView: SCNView {
+    var firstLayout: ((SCNView) -> Void)?
+    override func layout() {
+        super.layout()
+        if bounds.width > 0, bounds.height > 0, let firstLayout {
+            self.firstLayout = nil
+            firstLayout(self)
+        }
+    }
+}
+
+struct DataVisualPointCloud: NSViewRepresentable {
+    let points: [SIMD3<Float>]
+    let sampleID: Int
     let recording: UUID
-    @MainActor final class Coordinator { var sampleID = -1; var recording: UUID?; var framedRecording: UUID? }
+    var voxelDisplay: VoxelMapDisplay?
+    @MainActor final class Coordinator {
+        var sampleID = -1
+        var recording: UUID?
+        var framedRecording: UUID?
+        var display: VoxelMapDisplay?
+        var sources: [SCNGeometrySource] = []
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> SCNView {
-        let view = SCNView()
+        let view = PointCloudSceneView()
         view.scene = SCNScene(); view.backgroundColor = .black
         view.allowsCameraControl = true; view.autoenablesDefaultLighting = false
         let camera = SCNNode(); camera.camera = SCNCamera(); camera.camera?.zFar = 10000
@@ -648,20 +667,90 @@ private struct DataVisualPointCloud: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: SCNView, context: Context) {
-        guard context.coordinator.sampleID != sample.id || context.coordinator.recording != recording else { return }
-        context.coordinator.sampleID = sample.id; context.coordinator.recording = recording
-        let source = SCNGeometrySource(vertices: sample.points.map { SCNVector3($0.x, $0.y, $0.z) })
-        let element = SCNGeometryElement(indices: sample.points.indices.map { Int32($0) }, primitiveType: .point)
-        element.pointSize = 3; element.minimumPointScreenSpaceRadius = 1; element.maximumPointScreenSpaceRadius = 4
-        let geometry = SCNGeometry(sources: [source], elements: [element])
-        let material = SCNMaterial(); material.diffuse.contents = NSColor.systemCyan; material.lightingModel = .constant; geometry.materials = [material]
-        view.scene?.rootNode.childNode(withName: "points", recursively: false)?.geometry = geometry
-        if context.coordinator.framedRecording != recording, !sample.points.isEmpty {
-            let radius = min(1000, max(1, sample.points.reduce(Float(0)) { max($0, simd_length($1)) }))
+        let state = context.coordinator
+        let changed = state.sampleID != sampleID || state.recording != recording
+        let previous = state.display
+        if changed {
+            state.sampleID = sampleID
+            state.recording = recording
+            state.sources = [SCNGeometrySource(vertices: points.map { SCNVector3($0.x, $0.y, $0.z) })]
+            if let display = voxelDisplay {
+                let colors = points.map { display.color(at: $0.z) }
+                let data = colors.withUnsafeBytes { Data($0) }
+                state.sources.append(SCNGeometrySource(data: data, semantic: .color, vectorCount: colors.count,
+                    usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: 4,
+                    dataOffset: 0, dataStride: MemoryLayout<SIMD4<Float>>.stride))
+            }
+        }
+        if changed || previous?.visibleHeights != voxelDisplay?.visibleHeights {
+            let indices: [Int32]
+            if let display = voxelDisplay, display.visibleHeights != display.heights {
+                indices = points.indices.compactMap { display.visibleHeights.contains(points[$0].z) ? Int32($0) : nil }
+            } else {
+                indices = points.indices.map(Int32.init)
+            }
+            let element = SCNGeometryElement(indices: indices, primitiveType: .point)
+            element.pointSize = voxelDisplay.map { CGFloat($0.resolution * 0.75) } ?? 3
+            element.minimumPointScreenSpaceRadius = voxelDisplay == nil ? 1 : 0.9
+            element.maximumPointScreenSpaceRadius = voxelDisplay == nil ? 4 : 2.5
+            let geometry = SCNGeometry(sources: state.sources, elements: [element])
+            let material = SCNMaterial()
+            material.diffuse.contents = voxelDisplay == nil ? NSColor.systemCyan : NSColor.white
+            material.lightingModel = .constant
+            geometry.materials = [material]
+            view.scene?.rootNode.childNode(withName: "points", recursively: false)?.geometry = geometry
+        }
+        guard !points.isEmpty else { return }
+        if let display = voxelDisplay {
+            if state.framedRecording != recording || previous?.angle != display.angle || previous?.fit != display.fit {
+                guard view.bounds.width > 0, view.bounds.height > 0 else {
+                    // SwiftUI can update the representable before its first layout.
+                    (view as? PointCloudSceneView)?.firstLayout = { [points] view in
+                        Self.fit(points, angle: display.angle, in: view)
+                        state.framedRecording = recording
+                    }
+                    state.display = display
+                    return
+                }
+                Self.fit(points, angle: display.angle, in: view)
+                state.framedRecording = recording
+            }
+        } else if state.framedRecording != recording {
+            let radius = min(1000, max(1, points.reduce(Float(0)) { max($0, simd_length($1)) }))
             view.pointOfView?.position = SCNVector3(0, -radius * 2, radius * 1.5)
             view.pointOfView?.look(at: SCNVector3Zero, up: SCNVector3(0, 0, 1), localFront: SCNVector3(0, 0, -1))
-            context.coordinator.framedRecording = recording
+            state.framedRecording = recording
         }
+        state.display = voxelDisplay
+    }
+
+    // Fit actual projected points, including scans whose odometry origin lies outside the room.
+    private static func fit(_ points: [SIMD3<Float>], angle: VoxelMapAngle, in view: SCNView) {
+        guard let node = view.pointOfView, let camera = node.camera else { return }
+        let back = angle == .top ? SIMD3<Float>(0, 0, 1) : simd_normalize(SIMD3<Float>(0.8, -1, 1.05))
+        let right = angle == .top ? SIMD3<Float>(1, 0, 0) : simd_normalize(simd_cross(SIMD3<Float>(0, 0, 1), back))
+        let up = simd_cross(back, right)
+        let basis = simd_float3x3(columns: (right, up, back))
+        let inverse = basis.transpose
+        var low = inverse * points[0], high = low
+        for point in points {
+            let p = inverse * point
+            low = simd_min(low, p)
+            high = simd_max(high, p)
+        }
+        let center = basis * ((low + high) / 2)
+        let extent = high - low
+        let aspect = Float(view.bounds.width / view.bounds.height)
+        let span = max(0.5, extent.y, extent.x / aspect)
+        camera.usesOrthographicProjection = true
+        camera.projectionDirection = .vertical
+        camera.orthographicScale = Double(span * 0.57)
+        camera.zNear = 0.01
+        let target = SCNVector3(center.x, center.y, center.z)
+        node.simdPosition = center + back * (simd_length(extent) + 2)
+        node.look(at: target, up: SCNVector3(up.x, up.y, up.z), localFront: SCNVector3(0, 0, -1))
+        view.defaultCameraController.worldUp = SCNVector3(0, 0, 1)
+        view.defaultCameraController.target = target
     }
 }
 

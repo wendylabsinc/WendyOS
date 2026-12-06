@@ -5,8 +5,7 @@
     import ARKit
     import Synchronization
 
-    /// RoomPlan supplies metric room geometry. It is not a photorealistic scan;
-    /// users can import a textured USDZ when appearance matters.
+    /// Capture the RoomPlan mesh and color observations in one AR coordinate frame.
     @MainActor
     public struct SiteRoomCapture: View {
         public static var isSupported: Bool { RoomCaptureSession.isSupported }
@@ -44,7 +43,11 @@
                 }
                 .safeAreaInset(edge: .bottom) {
                     VStack(spacing: 6) {
-                        Text("Walk around the area visible to your fixed camera. Include textured furniture and surfaces at different depths.")
+                        if requiresVisualReferences {
+                            Text("Walk around the area visible to your fixed camera. Include textured furniture and surfaces at different depths.")
+                        } else {
+                            Text("Include fixed features at different depths. For Go2, lower the camera to robot height at its usual starting spots and capture several headings.")
+                        }
                         Text(controller.references.message).font(.caption)
                     }
                     .font(.callout).padding().background(.regularMaterial)
@@ -65,7 +68,7 @@
                 }
                 .overlay {
                     if controller.finishing {
-                        ProgressView("Building Room…").padding().background(.regularMaterial)
+                        ProgressView(controller.fittingColor ? "Fitting captured color…" : "Building Room…").padding().background(.regularMaterial)
                     }
                 }
             }
@@ -84,16 +87,33 @@
                     do {
                         let url = folder.appendingPathComponent("Room.usdz")
                         try room.export(to: url, exportOptions: .mesh)
-                        let model = try Data(contentsOf: url)
+                        var model = try Data(contentsOf: url)
                         let site = Site(name: "Room")
                         var visualMap: SiteVisualMap?
-                        if controller.references.landmarkCount >= 120 {
+                        let references = controller.references
+                        if let error = references.captureError { throw error }
+                        let hasLandmarks = references.landmarkCount >= 120
+                        if requiresVisualReferences && !hasLandmarks { throw SiteLocalizationError.insufficientMap }
+                        if hasLandmarks || references.hasColorFrames {
                             var transforms = Dictionary(uniqueKeysWithValues: room.walls.map { ($0.identifier, $0.transform) })
                             for surface in room.floors + room.doors + room.windows + room.openings { transforms[surface.identifier] = surface.transform }
                             for object in room.objects { transforms[object.identifier] = object.transform }
-                            try SiteScanCoordinates.verify(model: url, transforms: transforms)
-                            visualMap = try await controller.references.snapshot(model: model, revision: site.modelRevision)
-                        } else if requiresVisualReferences { throw SiteLocalizationError.insufficientMap }
+                            var aligned = true
+                            do { try SiteScanCoordinates.verify(model: url, transforms: transforms) }
+                            catch {
+                                if hasLandmarks { throw error }
+                                // A small, textureless scan may lack enough identified meshes
+                                // to verify its AR frame. Its RoomPlan mesh is still usable.
+                                aligned = false
+                            }
+                            if aligned && references.hasColorFrames {
+                                controller.fittingColor = true
+                                model = try await SiteGaussianLayer.fit(frames: references.colors.frames, in: model)
+                            }
+                            if hasLandmarks {
+                                visualMap = try await references.snapshot(model: model, revision: site.modelRevision)
+                            }
+                        }
                         let archive = try SiteArchive(site: site, model: model, visualMap: visualMap)
                         let archiveURL = folder.appendingPathComponent("Room.wendysite")
                         try archive.data().write(to: archiveURL, options: .atomic)
@@ -126,6 +146,7 @@
         let session = ARSession()
         let references = SiteReferenceCapture()
         @Published private(set) var finishing = false
+        @Published var fittingColor = false
         @Published private(set) var scanning = true
         nonisolated let result = AsyncCallback<CapturedRoom>()
         private var captureSession: (any SiteRoomCaptureSession)?

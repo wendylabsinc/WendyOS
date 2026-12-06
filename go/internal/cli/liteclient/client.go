@@ -250,14 +250,20 @@ func (c *WendyLiteClient) ConnectToSerialContext(ctx context.Context, device str
 		lock.Release()
 		return fmt.Errorf("%w: open serial: %w", ErrSerialPortUnavailable, err)
 	}
-	link := newSerialLink(port)
-	c.link = link
 	c.serialLock = lock
-	if err := c.handshakeSerialContext(ctx, link); err != nil {
-		link.close() // also stops the keep-alive loop linkHandshake may have started
+	if err := c.connectSerialLink(ctx, newSerialLink(port)); err != nil {
 		lock.Release()
-		c.link = nil
 		c.serialLock = nil
+		return err
+	}
+	return nil
+}
+
+func (c *WendyLiteClient) connectSerialLink(ctx context.Context, link *directLink) error {
+	c.link = link
+	if err := c.handshakeSerialContext(ctx, link); err != nil {
+		link.close()
+		c.link = nil
 		return fmt.Errorf("handshake: %w", err)
 	}
 	c.startReadLoop()

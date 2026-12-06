@@ -125,6 +125,8 @@ Long lists and robot details scroll inside the popover. Go2's Stop button remain
 available on the bottom bar when a robot is paired; closing its controls retains
 the existing stop behavior.
 
+Before room alignment, the macOS twin maps the floor and obstacles Go2 measures with LiDAR. During localization, a dashed purple line leads to Go2's next viewpoint. Previously measured floor stays available until an obstacle or drop blocks it. Click to preview a route, then choose **Move here**, or right-click to move directly. Supervised navigation also accepts destinations on unobserved floor. Go2 pairing offers the raw voxel snapshot and **Export PLY**.
+
 ### Automatic camera alignment
 
 Digital Twin aligns cameras automatically. While the view is
@@ -147,6 +149,9 @@ an iPhone room scan. This runs in the app, not as an unattended gateway service.
 Room capture exports RoomPlan's detected geometry without extending furniture
 bounds. Glass can be missing from that capture. Automatic camera alignment does
 not reconstruct missing cabinet surfaces or infer obstacle-free space there.
+
+New iPhone scans save captured color as Gaussian splats alongside the room mesh.
+Choose **Show room mesh** or **Show captured color** in the native twin to switch views.
 
 ### Camera color
 
@@ -210,7 +215,9 @@ The renderer tests use a synthetic room and issue no robot commands. They write
 
 ### Importing and viewing sites
 
-Connect to a gateway, then open **Site Model** in its device tabs. **Pair Cameras**
+Connect to a gateway, then open **Site Model** in its device tabs. To rename the
+selected room for everyone on the gateway, choose **Rename Room…** from the folder menu.
+**Pair Cameras**
 opens the existing SensorLink and IP camera setup. **Refresh** reloads the gateway's
 camera inventory. Cameras with stable identities can be previewed before a model
 is available.
@@ -376,17 +383,17 @@ Open `WendyDesktop.xcodeproj`, select **WendyMobile**, and choose an iPhone or i
 simulator. To build from the repository root:
 
 ```sh
-xcodebuild -project go/macos/WendyDesktop.xcodeproj \
-  -scheme WendyMobile -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath go/macos/Build/iOSDerivedData \
-  CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES build
+make -C go build-ios
 ```
 
-For a physical device, select your Apple development team for `WendyMobile` in
-Xcode and use an iPhone or iPad run destination. The bundle ID is `dev.wendy.WendyCompanion`,
+The simulator app is at `go/macos/Build/iOSDerivedData/Build/Products/Debug-iphonesimulator/WendyMobile.app`.
+
+For a paired iPhone or iPad, enable Developer Mode and sign in to the app's development team in Xcode.
+Find the device UDID with `xcrun xctrace list devices`, then build and install from the repository root with `make -C go install-ios DEVICE=<UDID>`.
+The bundle ID is `dev.wendy.WendyCompanion`,
 so distribution builds update the existing Wendy Companion App Store app. Its VPN
 extension uses `dev.wendy.WendyCompanion.NetProxy`.
-The device build can also be compile-checked with
+The device build can also be compile-checked with `xcodebuild` using
 `-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO`; that unsigned
 output cannot be installed on a phone.
 
@@ -997,13 +1004,10 @@ still requires hardware verification.
 
 On macOS or iOS, connect to the Go2's gateway, open **Site Model**, and use the **Go2
 Command** panel. The gateway must have a connected Go2 pairing owned by the
-current account. The panel includes the original Unitree Go2 meshes, also used
-by the warehouse demo, with the license and upstream revision in `Resources/Go2`.
+current account.
+The panel includes the original Unitree Go2 meshes, also used by the warehouse demo, with the license and upstream revision in `Resources/Go2`.
 
-Once a fresh scan arrives, the app searches the room mesh for matching position
-and heading candidates. It previews a suggestion only when the best fit is
-separated from competing positions and headings. A translucent Go2 and orange
-ring preview the suggestion; use **Confirm position** after checking it.
+Start discovery to check the gateway’s saved room maps. When the Digital Twin confirms Go2’s position and heading, Site Model opens that room.
 The displayed percentage is weighted surface agreement, not probability of correctness.
 A fit that loses independent wall directions when one plane is removed needs a
 verified camera match or corroboration from another viewpoint. Corroboration
@@ -1011,10 +1015,7 @@ requires new architectural samples in two directions; replayed accumulated scans
 and new samples from only one plane do not count. Saved visual and LiDAR
 references in possible door swing regions are excluded from localization because
 the scanned door position can change. Live door obstacles still block navigation.
-Weak fits are labeled and still require operator verification. Suggestions expire
-after 30 seconds or robot motion; confirmation cannot command movement. Passive
-matching continues while the view is open. **Place Manually** remains available for unsupported geometry
-or a poor scan. Select the robot and click a floor destination
+If several positions still fit when discovery ends, choose **Try again** or **Place Manually**. Select the robot and click a floor destination
 to preview the route; **Move here** or a right-click sends the order. **Escape**
 or **Stop** cancels it. A green selection ring, destination rings and route show
 the current order. Live joint telemetry articulates the model. The separate
@@ -1048,7 +1049,7 @@ alternative rejects the suggestion; the cost separation must exceed the larger
 of 0.003 and 18% of the best cost. These are conservative matching heuristics,
 not calibrated probabilities.
 
-Go2's front camera can match the site's visual reference map. Camera calibration
+Go2 matches LiDAR first. If the room position is ambiguous, it checks fresh front-camera frames against the site's visual references. Camera calibration
 and pose must pass the existing reprojection, spatial-spread and lens checks,
 then agree on two distinct fresh frames. The image arrival is paired with recent
 odometry within 150 ms and compensated for intervening motion. The camera is a
@@ -1100,8 +1101,8 @@ robot map is bound to the robot, model revision and exact model digest, capped a
 3,000 cells and expires after seven days. Only observations matched to
 architecture become stable anchors. Furniture references remain weaker evidence.
 Saved maps are localization targets and never navigation free space.
-RoomPlan chair boxes are excluded from localization geometry because they can
-represent only the seat and omit the backrest. Visual and saved robot references
+Localization rejects poses where the Go2 torso overlaps a mapped RoomPlan chair box.
+Chair shapes are excluded from scan matching because they can omit the backrest. Visual and saved robot references
 within each chair's horizontal footprint, expanded by 15 cm, are excluded at all
 heights when loading localization evidence. This leaves the displayed model and
 live LiDAR obstacle grid unchanged. A furniture-only explanation that fits as
@@ -1158,12 +1159,12 @@ enough. Irregular lower occupancy remains unknown, including under the robot.
 It never creates navigable floor and only the explicit fixed departure allowance
 can tolerate it.
 
-**Allow hidden floor beneath Go2** is off by default on every connection. An
-operator may enable it after checking that Go2 stands on a clear, level floor.
-It permits missing floor only in 10 cm grid cells touched by the 70 by 31 cm body envelope
-rectangle at the departure pose. That footprint stays fixed for the route; it
-does not follow the robot or fill unknown floor ahead. Obstacles and measured
-drops remain blocked, and destinations require fully observed clearance.
+Use **Allow hidden floor beneath Go2** on level ground you have checked.
+It covers the starting body and enclosed blind cells under loaded feet.
+With at least three feet planted, it can also admit a cell beside a foot
+when LiDAR sees floor around the blind patch. A small hole inside the patch
+can remain hidden. The allowance stays fixed at departure. Obstacles and
+measured drops still block movement, and destinations require observed clearance.
 Changing this option stops active motion and discards the route and candidates.
 
 The client measures the authenticated gateway clock when connecting, using
@@ -1206,30 +1207,27 @@ clear floor, and Unitree's accumulated map can retain old obstacles.
 Attachments beyond the
 standard body dimensions require a larger envelope. The planner
 retains arrival heading at each search node and checks the actual odometry
-heading during movement. Translation and rotation are separate, walking is
-commanded at 0.55 m/s without tapering below the physical walking minimum. The forward stopping check
-covers the command lease, a 0.5 m/s² braking assumption and 5 cm tracking tolerance.
-These assumptions still need physical verification. Destinations are limited to 8 m, routes to
+heading during movement. Go2 walks forward at 0.65 m/s. The stopping check reserves
+64 cm on gateways supporting the 250 ms forward command timeout and 80 cm on older gateways.
+Both estimates assume 0.5 m/s² braking and include 5 cm tracking tolerance. Actual stopping distances need physical verification. Destinations are limited to 8 m, routes to
 12 m, and each order to 30 seconds. A robot must already be upright; this UI
 does not change its posture or motion mode.
 
 This is supervised waypoint movement. Unitree's voxel map accumulates observations
 and is not a safety-rated live obstacle sensor. Keep the route clear and remain
 with the robot. When an obstacle blocks the route or its stopping area, the
-controller confirms Stop, then searches for a replacement route to the same
-destination in both navigation modes. Detours reserve space for heading
-corrections, the command lease and braking, including beyond bends. A replacement
-can therefore require more room than a footprint-only route. Movement resumes
+controller confirms Stop and searches for another route to the same destination.
+Map routes on level floor can use sidesteps to get around a wall. Detours
+reserve room for turns and braking. Movement resumes
 on a later control tick only after telemetry and UI freshness pass again. The
-original 30-second deadline and floor policy remain in effect. If planning fails,
-the robot stays stopped and reports that no alternative route was found.
+original 30-second deadline and floor policy remain in effect. If a passage
+closes, Go2 can wait for one fresh scan and retry before ending the map order.
 The controller also stops on stale observations, lost UI activity and failed
-commands. The agent separately expires MOVE after
-500 ms. Tests cover synthetic closed-loop arrival, obstacle/unknown-floor
+commands. Tests cover synthetic closed-loop arrival, obstacle/unknown-floor
 rejection, source timestamps, command ordering, failed Stop, and lost leases;
 they do not establish physical navigation performance.
 
-Passive localization starts when the map opens. If matching produces no reliable
+Opening the map uses Go2's live position when the gateway already has an alignment for this room revision. If matching produces no reliable
 candidate, a popup offers **Start rotation**. It also appears after five seconds
 with a live pose but insufficient scan structure. **Not now** keeps passive
 matching active and suppresses further popups for that observation session.
@@ -1238,11 +1236,13 @@ There is no **Locate Go2** button. Accepting the popup starts a bounded search:
 check clearance, turn, stop, wait for a fresh view, then match and turn again if
 ambiguous. A missing camera frame or lens calibration does not block LiDAR-based
 search. A calibrated camera adds visual evidence when available; **Calibrate
-camera** remains available separately. The panel shows sensor waits, clearance
-checks, turn progress and matching without opening Details. A rejected turn
+camera** remains available separately. The panel shows when Go2 is waiting for
+telemetry, gathering LiDAR data, checking clearance, turning, or matching. A rejected turn
 shows its reason with **Try rotation again** and **Place manually** actions;
 retrying requires accepting the rotation popup again. **Cancel search** stops
-pending and active searches. The search stops
+pending and active searches. If Go2 does not acknowledge Stop, the search retries Stop automatically and
+continues matching fresh observations for manual confirmation with motion disabled.
+The search stops
 when a suggestion is available, when its viewpoint or turn budget is exhausted, after five
 minutes excluding calibration, or on Stop/fault. It never confirms a pose.
 If the search budget produces no match, the panel keeps a
@@ -1257,11 +1257,9 @@ room geometry and observed surfaces, stays on the Mac, and updates at most once
 every five seconds. It enables offline replay without commanding the robot.
 
 Turns use the live odometry frame before site alignment. The controller chooses
-a clear left or right turn at the navigation turning rate of 0.8 rad/s,
-without tapering below that rate. Each turn has an eight-second limit, a
+a clear left or right turn at 1.0 rad/s. Each turn has an eight-second limit, a
 two-second progress watchdog, and an 8 cm drift limit. Clearance covers the whole
-body and the angular command lease/braking margin. The hidden-floor
-allowance stays fixed to the original footprint. Obstacles, drops, missing floor,
+body and the angular command lease/braking margin. Obstacles, drops, missing floor,
 telemetry faults, lost UI heartbeat, Stop, or disconnect abort the search. New
 geometry is still required to count another view as independent. Hardware motion
 has not been verified by the build/tests.
@@ -1307,6 +1305,35 @@ do not feed robot navigation or collision avoidance.
 Tracking uses the twin's calibrated RGB cameras and needs no additional model
 download or hardware. For the underlying detector, see Apple's
 [Detecting human body poses in images](https://developer.apple.com/documentation/vision/detecting-human-body-poses-in-images).
+
+### Asking chat to find something with Go2
+
+In a device's Chat, ask for example "Have the robot dog find the toolbox. I'm not
+sure what room it's in. Have it bark when it finds it." Chat proposes
+`find_with_robot` with the object and the bark choice. Go2 walks, so nothing
+happens until you approve that call.
+
+The reply then contains a live third-person view. It opens the device's first site
+model (choose another in the view before the search starts), connects to Go2 and
+waits for its position in that site to be confirmed, as the Site Model view does.
+The camera then trails Go2 through the room model, with the room's LiDAR points,
+Go2's joints, its route, an orange marker where the object was placed, and Go2's
+front camera in the corner. When the object is seen, the corner shows that camera
+frame with the detection outlined.
+
+The search itself runs on the gateway; see
+[Find an object](../apps/digital-twin/README.md#find-an-object) for what Go2 does
+and its limits. The view supplies the camera frames and keeps Go2's movement lease
+alive. **Stop Go2**, scrolling the view out of the conversation, switching devices
+or leaving the app stops Go2 and ends the search. A search is sent once per
+approved request and is not restarted when the view reappears.
+
+It needs a paired, connected Go2, a site model, and a vision-capable model in the
+device's Ollama, such as `qwen3-vl:4b`. With on-device chat the selected model is
+used when it can see images. Chat's own answer only says the search has started;
+the view reports whether the object was found, where the search gave up, and
+whether Go2 barked. An agent that predates the bark command reports that instead
+of barking. This flow has unit tests only; it has not run on a robot.
 
 ### Asking chat about recorded activity
 
@@ -1354,7 +1381,7 @@ Apple clients supply two fresh luminance frames and display the result. The
 service selects the lens, validates pose agreement and saves metadata with a
 revision check. The web example uses the same API and worker. See
 [the alignment contract](../internal/twinvision/README.md) for provenance,
-expiry, replay testing and the remaining robot-localization migration.
+expiry and replay testing.
 
 ## Go2 camera preset
 
@@ -1379,10 +1406,7 @@ to report the body origin instead of the camera origin. The translation is
 into the room, including pitch and roll. The robot's firmware already transforms
 its voxel map, so this does not apply another LiDAR mount transform.
 
-The Apple client supplies a verified camera hint to the Linux search's initial
-match when fresh video and room references are available. Linux checks its age
-and paired odometry, then discards it before any search turn. Camera failures
-fall back to LiDAR-only search. This does not add a factory-calibration API.
+When LiDAR leaves the position unresolved, the gateway can request two fresh Go2 camera frames from the open Apple app. It verifies the match against the room references and odometry. Missing video leaves LiDAR search available.
 Physical lens accuracy and mounting tolerances still need validation on a Go2. The bundled BSD-2-Clause notice is in `Resources/Notices/go2-camera-LICENSE.txt`.
 
 ## Go2 discovery viewpoints
@@ -1394,29 +1418,22 @@ at the current heading and up to 90 degrees to either side. It turns toward a
 reachable viewpoint before advancing, instead of requiring a fixed forward move.
 It matches again after each move and stops as
 soon as a candidate is available. It stops moving after three attempted viewpoints
-if matching is still inconclusive. When a move is blocked, it turns 60 degrees
-to check another heading, considering at most six distinct headings without
-repeating the initial orientation. Discovery is also limited to five minutes.
-Turn the option off for rotation-only discovery, which uses six 60-degree
-turns for a full rotation. Each turn pairs two former 30-degree steps, halving
-the stop-and-match cycles. Stop cancels the search and any active movement.
+if matching is still inconclusive. When a move is blocked, Go2 can turn up to 60 degrees to check another heading. Discovery is also limited to five minutes.
+Turn the option off for rotation-only discovery, which allows up to six turn attempts. Stop cancels the search and any active movement.
 
 Each move uses the live odometry frame, since the room transform is not yet
 confirmed. The body sweep uses a 10 cm drift margin. Before every command,
-the target segment and stopping horizon from the current pose must fit on
-observed clear floor. The check does not add a second stopping distance beyond
+the target segment and stopping horizon from the current pose must clear
+measured obstacles and drops. The check does not add a second stopping distance beyond
 the viewpoint. Turning includes its own stopping sweep. Each viewpoint attempt
-is limited to twelve seconds and stops after two seconds without progress. The hidden-floor allowance can cover the
-fixed departure footprint only. The supervised option that permits unobserved
-floor during ordinary navigation does not apply to discovery moves. Blocked
+is limited to twelve seconds and stops after two seconds without progress. Discovery uses the [position search floor allowances](../apps/digital-twin/README.md#state-and-control-rules). Blocked
 viewpoints report why they were skipped. Temporary sensor or clearance loss
 stops motion and waits for a newly accepted scan before checking again, at most
 once every two seconds. The original five-minute session and movement budgets
 remain in force. Once the turn or movement budget is exhausted, discovery
 continues checking observations without starting another rotation. A blocked
 forward move can be retried at the current heading if movement budget remains.
-An expired operator lease, unexpected drift, a rejected movement command, or an
-unacknowledged Stop ends motion recovery.
+If the live map briefly disconnects, Go2 stops moving and discovery waits for the map to reconnect and deliver a fresh scan. Unexpected drift, a rejected movement command or an unacknowledged Stop ends motion recovery.
 
 The controller avoids recently visited endpoints and stops before rematching.
 New scans must contain new geometry to count as independent evidence. Merely
@@ -1438,7 +1455,7 @@ not increase confidence. Recovery also runs after telemetry reconnects or an
 established alignment is lost. It never restarts movement. A stale confirmation
 returns to passive matching rather than starting discovery again.
 Stop cancels pending matches and automatic position application. An explicit new
-search replaces passive recovery. The collapsed Go2 controls show position status.
+search replaces passive recovery. Open the Go2 controls to see why discovery stopped and choose **Try again**.
 
 **Restart discovery** is also available after choosing a position. It stops Go2,
 discards the current alignment and that robot's saved localization references
@@ -1485,8 +1502,5 @@ navigation evidence. Refitting never renews the operator lease, extends travel o
 time limits, clears a motion fault, or starts movement. A reset, newer command,
 changed model, pose epoch or alignment invalidates an in-flight fit.
 
-For imported rooms, each Go2 accumulated scan replaces that robot's previous
-rendering contribution so old alignments do not leave ghost walls. Source layers
-preserve other contributors. Old single-source rooms migrate automatically;
-legacy mixed-source points remain because their original ownership is unknown.
-Robot-created rooms without imported geometry retain their accumulated history.
+Go2 adds each scan to the room map. In imported rooms, alignment corrections also
+reposition points measured during the same odometry session.

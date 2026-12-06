@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -190,6 +191,7 @@ func (m *campaignInferenceManager) snapshot(name, revision string) *data.Inferen
 	job.mu.Lock()
 	defer job.mu.Unlock()
 	snapshot := job.status
+	snapshot.LatestLabels = maps.Clone(job.status.LatestLabels)
 	snapshot.Sources = map[string]string{}
 	for source, state := range job.status.Sources {
 		snapshot.Sources[source] = state
@@ -411,10 +413,18 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 				attributes["detections"] = classes
 				attributes["task"] = "image-classification"
 			} else {
-				addPicture(attributes, detections, result.Width, result.Height)
+				picture := addPicture(attributes, detections, result.Width, result.Height)
+				if j.campaign.Inference.Task == data.GroundedSegmentation {
+					j.updateCameraLabels(result, picture, attributes)
+				}
 			}
 			j.predictionProvenance(attributes, result)
 			record := data.ApplicationRecord{Version: 1, Type: "prediction", Model: j.campaign.Inference.Model, Attributes: attributes}
+			if j.campaign.Inference.Task == data.GroundedSegmentation && result.SampleID != 0 && result.SampleBootNanos > 0 {
+				attributes["input_reference_status"] = "matched_access_unit"
+				attributes["sample_boottime_ns"] = result.SampleBootNanos
+				record.Inputs = []data.SampleRef{{SourceID: result.SourceID, SampleID: result.SampleID}}
+			}
 			if _, err := j.owner.service.manager.RecordCampaignApplication(data.CampaignAppID(j.campaign.Name), record); err != nil {
 				j.owner.service.manager.Warnf("recording campaign prediction: %v", err)
 			}
@@ -423,6 +433,11 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 				continue
 			}
 			record.Type, record.Name = "event", j.campaign.Inference.Event
+			if j.campaign.Inference.Task == data.GroundedSegmentation {
+				// The device event inbox is size-limited. Keep masks in predictions.
+				record.Attributes = maps.Clone(attributes)
+				record.Attributes["detections"] = notificationDetections(detections)
+			}
 			accepted, triggerErr := j.owner.service.triggerInference(ctx, j.campaign, record)
 			if !accepted {
 				continue
@@ -435,6 +450,29 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 				j.enqueueNotification(request)
 			}
 		}
+	}
+}
+
+// updateCameraLabels publishes the frame only while its subscription is current.
+func (j *campaignInferenceJob) updateCameraLabels(result inference.Result, picture []data.PictureDetection, attributes map[string]any) {
+	attributes["task"] = data.GroundedSegmentation
+	attributes["segmenter"] = "facebook/sam2.1-hiera-tiny"
+	attributes["segmenter_revision"] = result.SegmenterRevision
+	if result.DecodedBootNanos > 0 {
+		attributes["frame_decoded_boottime_ns"] = result.DecodedBootNanos
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if generation, active := j.generations[result.SourceID]; !active || generation != result.Generation {
+		return
+	}
+	if j.status.LatestLabels == nil {
+		j.status.LatestLabels = make(map[string]data.CameraLabels)
+	}
+	j.status.LatestLabels[result.SourceID] = data.CameraLabels{
+		ReceivedAt: time.Now().UTC(), DecodedBootNanos: result.DecodedBootNanos,
+		SampleID: result.SampleID, SampleBootNanos: result.SampleBootNanos,
+		Width: result.Width, Height: result.Height, Detections: picture,
 	}
 }
 
@@ -460,7 +498,11 @@ func (j *campaignInferenceJob) stream(ctx context.Context, session inference.Ses
 					err = errors.New("camera sample exceeds inference limit of 8MiB")
 					break
 				}
-				err = session.Send(inference.Input{SourceID: sourceID, Generation: generation, Encoding: sample.Encoding, Payload: sample.Payload, Initialization: sample.DecoderInit, DroppedBefore: sample.DroppedBefore})
+				input := inference.Input{SourceID: sourceID, Generation: generation, Encoding: sample.Encoding, Payload: sample.Payload, Initialization: sample.DecoderInit, DroppedBefore: sample.DroppedBefore}
+				if j.campaign.Inference.Task == data.GroundedSegmentation && sample.SelfContained && sample.Encoding == "h264" {
+					input.SampleID, input.SampleBootNanos = sample.SampleID, sample.BootNanos
+				}
+				err = session.Send(input)
 				if err != nil {
 					break
 				}
@@ -471,6 +513,7 @@ func (j *campaignInferenceJob) stream(ctx context.Context, session inference.Ses
 			subscription.Close()
 			j.mu.Lock()
 			delete(j.generations, sourceID)
+			delete(j.status.LatestLabels, sourceID)
 			j.mu.Unlock()
 			// An end marker tears down the decoder and its queued frames before reuse.
 			_ = session.Send(inference.Input{SourceID: sourceID, Generation: generation, End: true})
@@ -488,7 +531,7 @@ func (j *campaignInferenceJob) stream(ctx context.Context, session inference.Ses
 }
 
 func validateDetections(config *data.CampaignInference, values []inference.Detection) ([]inference.Detection, error) {
-	if len(values) > 100 {
+	if len(values) > 100 || config.Task == data.GroundedSegmentation && len(values) > 8 {
 		return nil, errors.New("model returned too many detections")
 	}
 	labels := map[string]bool{}
@@ -499,6 +542,9 @@ func validateDetections(config *data.CampaignInference, values []inference.Detec
 	for _, detection := range values {
 		if math.IsNaN(detection.Score) || math.IsInf(detection.Score, 0) || detection.Score < 0 || detection.Score > 1 {
 			return nil, errors.New("invalid model detection score")
+		}
+		if config.Task == data.GroundedSegmentation && len(detection.Mask64) != 64*64/8 {
+			return nil, errors.New("model returned an invalid 64x64 segmentation mask")
 		}
 		for _, coordinate := range detection.Box {
 			if math.IsNaN(coordinate) || math.IsInf(coordinate, 0) {

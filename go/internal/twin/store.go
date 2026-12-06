@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	"math"
 	"os"
 	"path/filepath"
@@ -16,6 +15,8 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/chairsurvey"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 )
 
 type Point struct {
@@ -32,6 +33,9 @@ type Site struct {
 	Cameras            []json.RawMessage `json:"cameras"`
 }
 type Room struct {
+	HasLocalizationGeometry bool                      `json:"hasLocalizationGeometry"`
+	LocalizationGeometry    *RoomLocalizationGeometry `json:"localizationGeometry,omitempty"`
+
 	HasModel     bool                         `json:"hasModel"`
 	HasVisualMap bool                         `json:"hasVisualMap"`
 	FloorTiles   []Point                      `json:"floorTiles,omitempty"`
@@ -45,10 +49,58 @@ type Room struct {
 	LegacyPoints []Point                      `json:"legacyPoints,omitempty"`
 	Removed      bool                         `json:"removed"`
 	Sources      map[string]uint64            `json:"sources,omitempty"`
+	// Where a robot last saw a named object. A hint for the next search, never
+	// proof that the object is still there.
+	Objects map[string]RoomObject `json:"objects,omitempty"`
+	// Latest completed chair survey per query in this room revision.
+	Surveys map[string]chairsurvey.Result `json:"surveys,omitempty"`
+	// Operator-named destinations are separate from transient object sightings.
+	Waypoints map[string]RoomObject `json:"waypoints,omitempty"`
+	// Each recognized place is anchored to a localized camera viewpoint.
+	RecognizedPlaces map[string][]RoomObject `json:"recognizedPlaces,omitempty"`
 }
+type RoomObject struct {
+	X         float64 `json:"x"`
+	Z         float64 `json:"z"`
+	SeenUnix  int64   `json:"seenUnix"`
+	SeenNanos int     `json:"seenNanos,omitempty"`
+}
+
+func (a RoomObject) olderThan(b RoomObject) bool {
+	return a.SeenUnix < b.SeenUnix || (a.SeenUnix == b.SeenUnix && a.SeenNanos < b.SeenNanos)
+}
+
+// SaveObject records a sighting. It keeps at most 64 objects, dropping the oldest.
+func (s *Store) SaveObject(frame, name string, object RoomObject) error {
+	return s.withRoomFrame(frame, func(entry *cachedRoom) error {
+		if previous, ok := entry.room.Objects[name]; ok && !previous.olderThan(object) {
+			return nil
+		}
+		r := cloneRoom(entry.room)
+		if r.Objects == nil {
+			r.Objects = map[string]RoomObject{}
+		}
+		r.Objects[name] = object
+		for len(r.Objects) > 64 {
+			oldest := name
+			for key, v := range r.Objects {
+				if v.olderThan(r.Objects[oldest]) {
+					oldest = key
+				}
+			}
+			delete(r.Objects, oldest)
+		}
+		r.Revision++
+		return s.write(r)
+	})
+}
+
 type Store struct {
 	mu        sync.Mutex
 	directory string
+	rooms     map[string]*cachedRoom
+	roomBytes int64
+	roomTick  uint64
 }
 
 func NewStore(directory string) (*Store, error) {
@@ -73,26 +125,23 @@ func (s *Store) path(id, suffix string) (string, error) {
 	return filepath.Join(s.directory, name), nil
 }
 func (s *Store) read(id string) (Room, error) {
-	var r Room
-	path, e := s.path(id, ".json")
-	if e != nil {
-		return r, e
+	entry, err := s.roomSnapshot(id)
+	if err != nil {
+		return Room{}, err
 	}
-	b, e := os.ReadFile(path)
-	if e != nil {
-		return r, e
-	}
-	e = json.Unmarshal(b, &r)
-	return r, e
+	return cloneRoom(entry.room), nil
 }
 func (s *Store) State(id string) (Room, error) {
 	s.mu.Lock()
-	r, e := s.read(id)
-	s.mu.Unlock()
-	if e == nil {
-		r.FloorTiles = FloorTiles(r.Points)
+	defer s.mu.Unlock()
+	entry, err := s.roomSnapshot(id)
+	if err != nil {
+		return Room{}, err
 	}
-	return r, e
+	floor := s.roomFloor(id, entry)
+	room := cloneRoom(entry.room)
+	room.FloorTiles = append([]Point{}, floor...)
+	return room, nil
 }
 func (s *Store) assets(r Room) (Room, error) {
 	if !validID(r.Site.ID) {
@@ -168,18 +217,11 @@ func (s *Store) List() ([]Room, error) {
 		if !validID(id) {
 			continue
 		}
-		r, e := s.read(id)
+		entry, e := s.roomSnapshot(id)
 		if e != nil {
 			return nil, e
 		}
-		r.Model = nil
-		r.VisualMap = nil
-		r.Points = nil
-		r.PointLayers = nil
-		r.LegacyPoints = nil
-		r.References = nil
-		r.Sources = nil
-		result = append(result, r)
+		result = append(result, roomListItem(entry.room))
 	}
 	return result, nil
 }
@@ -216,6 +258,7 @@ func (s *Store) write(r Room) error {
 	if e = os.Rename(f.Name(), path); e != nil {
 		return e
 	}
+	s.forgetRoom(r.Site.ID)
 	d, e := os.Open(s.directory)
 	if e != nil {
 		return e
@@ -257,14 +300,22 @@ func (s *Store) Put(r Room) (Room, error) {
 		if !bytes.Equal(r.Model, old.Model) || !bytes.Equal(r.VisualMap, old.VisualMap) || r.Site.MetresPerModelUnit != old.Site.MetresPerModelUnit {
 			return r, errors.New("room geometry and scale are immutable; contribute registered observations or create a new room")
 		}
+		r.LocalizationGeometry = old.LocalizationGeometry
+		r.HasLocalizationGeometry = old.HasLocalizationGeometry
 		r.HasModel = old.HasModel
 		r.HasVisualMap = old.HasVisualMap
 		r.References = old.References
+		r.Objects = old.Objects
+		r.Surveys = old.Surveys
+		r.Waypoints = old.Waypoints
+		r.RecognizedPlaces = old.RecognizedPlaces
 		r.Points = old.Points
 		r.PointLayers = old.PointLayers
 		r.LegacyPoints = old.LegacyPoints
 		r.Sources = old.Sources
 	} else {
+		r.LocalizationGeometry = nil
+		r.HasLocalizationGeometry = false
 		r.HasModel = len(r.Model) > 0
 		r.HasVisualMap = len(r.VisualMap) > 0
 		if r.HasModel {
@@ -273,7 +324,7 @@ func (s *Store) Put(r Room) (Room, error) {
 			}
 		}
 		if r.HasVisualMap {
-			if !r.HasModel || len(r.VisualMap) > 16<<20 {
+			if !r.HasModel || len(r.VisualMap) > 64<<20 {
 				return r, errors.New("invalid visual map")
 			}
 			if e = s.writeAsset(r.Site.ID, ".visual-map", r.VisualMap); e != nil {
@@ -284,6 +335,10 @@ func (s *Store) Put(r Room) (Room, error) {
 		r.PointLayers = nil
 		r.LegacyPoints = nil
 		r.References = nil
+		r.Objects = nil
+		r.Surveys = nil
+		r.Waypoints = nil
+		r.RecognizedPlaces = nil
 		r.Sources = nil
 	}
 	r.Revision++
@@ -302,6 +357,10 @@ type Contribution struct {
 }
 
 func (s *Store) Contribute(id string, c Contribution) error {
+	return s.contribute(id, c, nil)
+}
+
+func (s *Store) contribute(id string, c Contribution, updateLayer func([]Point) []Point) error {
 	if len(c.Transform) != 0 && len(c.Transform) != 4 {
 		return errors.New("invalid scan registration")
 	}
@@ -317,15 +376,8 @@ func (s *Store) Contribute(id string, c Contribution) error {
 			c.Points[i] = Point{cs*p.X + sn*p.Z + t[0], p.Y + t[1], -sn*p.X + cs*p.Z + t[2]}
 		}
 	}
-	if len(c.Source) == 0 || len(c.Source) > 200 || c.Sequence == 0 || len(c.Points) == 0 || len(c.Points) > 50000 {
-		return errors.New("invalid contribution")
-	}
-	for _, p := range c.Points {
-		for _, v := range []float64{p.X, p.Y, p.Z} {
-			if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 10000 {
-				return errors.New("invalid point")
-			}
-		}
+	if err := validateScanPoints(c); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -348,7 +400,11 @@ func (s *Store) Contribute(id string, c Contribution) error {
 	r.initializePointLayers()
 	points := c.Points
 	if !c.Replace {
-		points = append(r.PointLayers[c.Source], points...)
+		layer := r.PointLayers[c.Source]
+		if updateLayer != nil {
+			layer = updateLayer(layer)
+		}
+		points = append(layer, points...)
 	}
 	r.PointLayers[c.Source] = voxelPoints(points)
 	count := len(r.LegacyPoints)
@@ -384,10 +440,14 @@ func (r *Room) initializePointLayers() {
 	}
 }
 
+func voxelKey(p Point) [3]int {
+	return [3]int{int(math.Floor(p.X * 10)), int(math.Floor(p.Y * 10)), int(math.Floor(p.Z * 10))}
+}
+
 func voxelPoints(points []Point) []Point {
 	voxels := map[[3]int]Point{}
 	for _, p := range points {
-		voxels[[3]int{int(math.Floor(p.X * 10)), int(math.Floor(p.Y * 10)), int(math.Floor(p.Z * 10))}] = p
+		voxels[voxelKey(p)] = p
 	}
 	out := make([]Point, 0, len(voxels))
 	for _, p := range voxels {
@@ -405,6 +465,8 @@ func (r *Room) rebuildPoints() {
 	r.FloorTiles = FloorTiles(r.Points)
 }
 
+var errRoomFrameChanged = errors.New("room frame changed")
+
 func (s *Store) Frame(frame string) (Room, error) {
 	parts := strings.Split(frame, "/")
 	if len(parts) != 2 {
@@ -417,22 +479,25 @@ func (s *Store) Frame(frame string) (Room, error) {
 		return r, e
 	}
 	if r.Removed || !strings.EqualFold(r.Site.ModelRevision, parts[1]) {
-		return r, errors.New("room frame changed")
+		return r, errRoomFrameChanged
 	}
 	return r, nil
 }
 
 // Confirmed references are room state, shared between operators and persisted.
 func (s *Store) SaveReferences(frame, serial string, points []sitenav.Surface) error {
-	r, e := s.Frame(frame)
-	if e != nil {
-		return e
+	parts := strings.Split(frame, "/")
+	if len(parts) != 2 {
+		return errors.New("invalid room frame")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, e = s.read(r.Site.ID)
-	if e != nil {
-		return e
+	r, err := s.read(parts[0])
+	if err != nil {
+		return err
+	}
+	if r.Removed || !strings.EqualFold(r.Site.ModelRevision, parts[1]) {
+		return errRoomFrameChanged
 	}
 	if r.References == nil {
 		r.References = map[string][]sitenav.Surface{}
@@ -474,18 +539,56 @@ func (s *Store) SaveReferences(frame, serial string, points []sitenav.Surface) e
 // withFrame prevents a room being removed between validation and committing an
 // alignment for it. Camera metadata has its own independent CAS revision.
 func (s *Store) withFrame(frame string, commit func() error) error {
+	return s.withRoomFrame(frame, func(*cachedRoom) error { return commit() })
+}
+
+// The callback runs under Store.mu. Clone the cached room before changing it.
+func (s *Store) withRoomFrame(frame string, use func(*cachedRoom) error) error {
 	parts := strings.Split(frame, "/")
 	if len(parts) != 2 {
 		return errors.New("invalid room frame")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, err := s.read(parts[0])
+	entry, err := s.roomSnapshot(parts[0])
 	if err != nil {
 		return err
 	}
-	if r.Removed || !strings.EqualFold(r.Site.ModelRevision, parts[1]) {
+	if entry.room.Removed || !strings.EqualFold(entry.room.Site.ModelRevision, parts[1]) {
 		return errors.New("room frame changed")
 	}
-	return commit()
+	return use(entry)
+}
+
+// SaveWaypoint stores a user-named map destination without evicting other places.
+func (s *Store) SaveWaypoint(frame, name string, waypoint RoomObject) error {
+	return s.withFrame(frame, func() error {
+		r, err := s.read(strings.Split(frame, "/")[0])
+		if err != nil {
+			return err
+		}
+		if r.Waypoints == nil {
+			r.Waypoints = map[string]RoomObject{}
+		}
+		if _, exists := r.Waypoints[name]; !exists && len(r.Waypoints) >= 64 {
+			return errors.New("this map already has 64 named destinations")
+		}
+		r.Waypoints[name] = waypoint
+		r.Revision++
+		return s.write(r)
+	})
+}
+
+func validateScanPoints(c Contribution) error {
+	if len(c.Source) == 0 || len(c.Source) > 200 || c.Sequence == 0 || len(c.Points) == 0 || len(c.Points) > 50000 {
+		return errors.New("invalid contribution")
+	}
+	for _, p := range c.Points {
+		for _, v := range []float64{p.X, p.Y, p.Z} {
+			if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 10000 {
+				return errors.New("invalid point")
+			}
+		}
+	}
+	return nil
 }

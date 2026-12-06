@@ -612,7 +612,12 @@ func (s *DataService) Campaigns(context.Context, *agentpbv2.DataCampaignsRequest
 	}
 	response := &agentpbv2.DataCampaignsResponse{}
 	for _, campaign := range campaigns {
-		message, err := s.campaignMessage(campaign)
+		campaign = s.withInferenceStatus(campaign)
+		if campaign.InferenceStatus != nil {
+			// Masks are fetched when inspecting a single campaign.
+			campaign.InferenceStatus.LatestLabels = nil
+		}
+		message, err := campaignMessage(campaign)
 		if err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
 		}

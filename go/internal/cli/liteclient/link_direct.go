@@ -122,7 +122,7 @@ func (l *directLink) linkHandshake() error {
 	if !l.isSerial {
 		return nil
 	}
-	if err := serialHandshake(serialHandshakeLink{serialHandshakePort: l.conn.(serial.Port), link: l}); err != nil {
+	if err := serialHandshake(serialHandshakeLink{serialHandshakePort: l.conn.(serialHandshakePort), link: l}); err != nil {
 		return err
 	}
 	return l.startKeepAlive()
@@ -580,7 +580,7 @@ func (l *directLink) readFull(buf []byte, timeout time.Duration) error {
 		_, err := io.ReadFull(l.conn, buf)
 		return err
 	}
-	sp := serialHandshakeLink{serialHandshakePort: l.conn.(serial.Port), link: l}
+	sp := serialHandshakeLink{serialHandshakePort: l.conn.(serialHandshakePort), link: l}
 	defer sp.SetReadTimeout(serial.NoTimeout) //nolint:errcheck
 	for len(buf) > 0 {
 		perRead := serial.NoTimeout

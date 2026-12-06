@@ -5,28 +5,48 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/twincapture"
 	"github.com/wendylabsinc/wendy/go/internal/twinrobot"
+	"github.com/wendylabsinc/wendy/go/internal/twinrobot/sitenav"
 	"github.com/wendylabsinc/wendy/go/internal/twinvision"
 	"google.golang.org/grpc"
 )
 
 var ErrRobotBusy = errors.New("robot is controlled by another session; close it or wait 15 seconds after it disconnects")
 
+const desktopSequenceStride = uint64(1_000_000)
+
 type robotSession struct {
+	// Drain requests from an old handle before handing its live observer to a new operator.
+	operatorMu                 sync.RWMutex
+	sequenceBase, lastReserved uint64                   // protected by Server.mu
+	diagnostics                *localizationDiagnostics // protected by searchMu
+	localizationCamera         *localizationCameraJob   // protected by searchMu
+	activeObjectMu             sync.Mutex
+	activeObject               *activeObjectJob
+	objectMu                   sync.Mutex
+	objectEvidence             map[string]objectEvidence
+	commandMu                  sync.Mutex
+	commandReceipts            map[string]robotCommandReceipt
+	commandRetired             bool // protected by commandMu; forbids dispatch through a replaced observer
 	robot                      robotControl
 	serial                     string
 	lastActivity               time.Time
 	pendingMu                  sync.Mutex
+	mappingFrame               twinrobot.MappingFrame // protected by pendingMu
+	mappingPoints              map[[3]int]Point
 	pending                    twinrobot.SiteFusionReport
 	pendingFrame               string
 	pendingSequence            uint64
 	pendingRoot                uint64
+	roomCamera                 *roomCameraAttempt // protected by searchMu
 	searchMu                   sync.Mutex
 	searchCancel               context.CancelFunc
 	searchRoot                 uint64
@@ -34,8 +54,37 @@ type robotSession struct {
 	searchTurns, searchMoves   int
 	searchPhase                string
 	searchReport               json.RawMessage
+	findMu                     sync.Mutex
+	findCancel                 context.CancelFunc
+	findRoot                   uint64
+	find                       twinrobot.FindStatus
+	findViews                  chan findView
 }
+
+func (session *robotSession) cancelFind() {
+	session.findMu.Lock()
+	defer session.findMu.Unlock()
+	if session.findCancel != nil {
+		session.findCancel()
+	}
+}
+
+// Called with s.mu held. A fresh operator's polls and Stop must keep flowing
+// even if a second viewer tries to open while a long request is in flight.
+func (s *Server) hasLiveOperator(serial string) bool {
+	for _, owner := range s.robots {
+		if owner.serial == serial && (owner.lastActivity.IsZero() || time.Since(owner.lastActivity) < 15*time.Second) {
+			return true
+		}
+	}
+	return false
+}
+
 type Server struct {
+	capture        *twincapture.Recorder
+	visionPriority visionPriority
+	commandSetups  map[string]map[*commandSetup]struct{}
+
 	Store        *Store
 	Conn         grpc.ClientConnInterface
 	Context      context.Context
@@ -56,7 +105,13 @@ func (s *Server) Handler() http.Handler {
 	s.cameras = map[string]*cameraAlignment{}
 	s.cameraWorker = make(chan struct{}, 1)
 	mux := http.NewServeMux()
+	if s.capture != nil {
+		s.capture.Register(mux)
+	}
 	mux.HandleFunc("POST /v1/camera-alignment", s.cameraRequest)
+	mux.HandleFunc("GET /v1/robot/localization-diagnostics", s.localizationDiagnostics)
+	mux.HandleFunc("POST /v1/robot/localize-view", s.localizationCameraView)
+	mux.HandleFunc("PUT /v1/rooms/{id}/localization-geometry", s.localizationGeometry)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /v1/rooms", func(w http.ResponseWriter, r *http.Request) { v, e := s.Store.List(); respondRoom(w, r, v, e) })
 	mux.HandleFunc("GET /v1/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -64,8 +119,7 @@ func (s *Server) Handler() http.Handler {
 		respondRoom(w, r, v, e)
 	})
 	mux.HandleFunc("GET /v1/rooms/{id}/state", func(w http.ResponseWriter, r *http.Request) {
-		v, e := s.Store.State(r.PathValue("id"))
-		respondRoom(w, r, v, e)
+		s.Store.respondState(w, r, r.PathValue("id"))
 	})
 	mux.HandleFunc("PUT /v1/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var v Room
@@ -110,6 +164,10 @@ func (s *Server) Handler() http.Handler {
 		respond(w, result, e)
 	})
 	mux.HandleFunc("POST /v1/robot", s.robotRequest)
+	mux.HandleFunc("POST /v1/robot/command", s.robotCommand)
+	mux.HandleFunc("POST /v1/robot/find-object", s.robotFindObject)
+	mux.HandleFunc("POST /v1/robot/snapshot-place", s.robotSnapshotPlace)
+	mux.HandleFunc("POST /v1/robot/find-view", s.activeObjectView)
 	return mux
 }
 func decode(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
@@ -143,6 +201,14 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &q, 16<<20) {
 		return
 	}
+	q.ConfirmedFrameAvailable = r.Header.Get("Wendy-Localization-Result") == "confirmed-frame"
+	if lens := r.Header.Get("Wendy-Go2-Native-Lens"); q.ConfirmedFrameAvailable && lens != "" {
+		if err := json.Unmarshal([]byte(lens), &q.NativeLens); err != nil {
+			respond(w, nil, err)
+			return
+		}
+	}
+	q.ChairGeometryAvailable = q.ChairGeometryAvailable || r.Header.Get("Wendy-Room-Geometry") == "chairs"
 	var out twinrobot.Response
 	var err error
 	// Observers read the existing stream without acquiring or replacing control.
@@ -162,11 +228,80 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		s.openMu.Lock()
 		defer s.openMu.Unlock()
 		s.mu.Lock()
+		if s.hasLiveOperator(q.Serial) {
+			s.mu.Unlock()
+			respond(w, nil, ErrRobotBusy)
+			return
+		}
 		previous := s.observers[q.Serial]
-		for _, v := range s.robots {
-			if v.serial == q.Serial && (v.lastActivity.IsZero() || time.Since(v.lastActivity) < 15*time.Second) {
+		s.mu.Unlock()
+		if previous != nil {
+			previous.operatorMu.Lock()
+			defer previous.operatorMu.Unlock()
+		}
+		s.mu.Lock()
+		if previous != nil {
+			if controller, ok := previous.robot.(robotCommander); ok && controller.CommandActive() {
 				s.mu.Unlock()
 				respond(w, nil, ErrRobotBusy)
+				return
+			}
+		}
+		if s.hasLiveOperator(q.Serial) {
+			s.mu.Unlock()
+			respond(w, nil, ErrRobotBusy)
+			return
+		}
+		if previous != nil && q.Frame != "" {
+			state := previous.robot.Status()
+			sameFrame := strings.EqualFold(state.Frame, q.Frame)
+			if state.Aligned && !state.Disconnected && !sameFrame && r.Header.Get("Wendy-Preserve-Room-Alignment") == "true" {
+				// Localization can finish between observe and open. Keep the live
+				// observer unless its room revision is obsolete. The open and
+				// operator locks protect this handoff during the catalog read.
+				s.mu.Unlock()
+				_, err := s.Store.Frame(state.Frame)
+				if err == nil {
+					respond(w, nil, errors.New("Go2's tracked room changed. Reconnect to open its current room."))
+					return
+				}
+				if !errors.Is(err, errRoomFrameChanged) && !errors.Is(err, fs.ErrNotExist) {
+					respond(w, nil, err)
+					return
+				}
+				s.mu.Lock()
+			}
+			if state.Aligned && !state.Disconnected && sameFrame {
+				// The gateway still tracks this exact room revision. Keep its live
+				// odometry transform and give the new handle its own order numbers.
+				previous.searchMu.Lock()
+				searching := previous.searchState == "searching"
+				previous.searchMu.Unlock()
+				previous.findMu.Lock()
+				finding := previous.find.State == "searching"
+				previous.findMu.Unlock()
+				if searching || finding {
+					s.mu.Unlock()
+					respond(w, nil, ErrRobotBusy)
+					return
+				}
+				base, e := previous.robot.ResumeOperator(q.Frame, previous.lastReserved)
+				if e != nil {
+					s.mu.Unlock()
+					respond(w, nil, e)
+					return
+				}
+				for handle, owner := range s.robots {
+					if owner == previous {
+						delete(s.robots, handle)
+					}
+				}
+				previous.sequenceBase, previous.lastReserved = base, base
+				previous.lastActivity = time.Now()
+				out.Handle = uuid.NewString()
+				s.robots[out.Handle] = previous
+				s.mu.Unlock()
+				respond(w, out, nil)
 				return
 			}
 		}
@@ -183,6 +318,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 				previous.searchCancel()
 			}
 			previous.searchMu.Unlock()
+			previous.cancelFind()
 			// Drain any mapping sample captured by the old operator before a new
 			// session can reset that robot's persisted localization history.
 			previous.pendingMu.Lock()
@@ -191,7 +327,7 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var robot *twinrobot.SiteRobot
-		robot, err = twinrobot.Open(s.Context, s.Conn, q.Serial)
+		robot, err = twinrobot.Open(s.Context, s.Conn, q.Serial, s.capture)
 		if err == nil {
 			out.Handle = uuid.NewString()
 			s.mu.Lock()
@@ -204,40 +340,114 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	session, ok := s.robots[q.Handle]
-	if ok {
-		session.lastActivity = time.Now()
-	}
+	session := s.robots[q.Handle]
 	s.mu.Unlock()
-	if !ok {
+	if session == nil {
 		respond(w, nil, errors.New("robot session expired"))
 		return
 	}
+	session.operatorMu.RLock()
+	defer session.operatorMu.RUnlock()
+	s.mu.Lock()
+	if s.robots[q.Handle] != session {
+		s.mu.Unlock()
+		respond(w, nil, errors.New("robot session expired"))
+		return
+	}
+	session.lastActivity = time.Now()
+	// Each order reserves a range for its asynchronous search steps and final Stop.
+	remaining := (^uint64(0) - session.sequenceBase) / desktopSequenceStride
+	if (q.Sequence != 0 && q.Sequence >= remaining) || q.MatchSequence > remaining {
+		s.mu.Unlock()
+		respond(w, nil, errors.New("sequence overflow"))
+		return
+	}
+	if q.Sequence != 0 {
+		q.Sequence = session.sequenceBase + q.Sequence*desktopSequenceStride
+		if q.Operation != "local-destination" {
+			session.lastReserved = max(session.lastReserved, q.Sequence+desktopSequenceStride-1)
+		} else if q.Sequence <= session.lastReserved {
+			s.mu.Unlock()
+			respond(w, nil, twinrobot.ErrLocalMapChanged)
+			return
+		}
+	}
+	if q.MatchSequence != 0 {
+		q.MatchSequence = session.sequenceBase + q.MatchSequence*desktopSequenceStride
+	}
+	if q.Operation == "close" {
+		// Revoke immediately so a long request cannot delay the operator's Stop.
+		// A new owner waits for all prior requests (including this release).
+		delete(s.robots, q.Handle)
+	}
+	s.mu.Unlock()
 	robot := session.robot
 
 	switch q.Operation {
-	case "align", "destination", "localize", "confirm", "reset-localization":
+	case "align", "destination", "surface-destination", "localize", "confirm", "reset-localization":
 		if _, e := s.Store.Frame(q.Frame); e != nil {
 			respond(w, nil, e)
 			return
 		}
 	}
 
-	const stride = uint64(1_000_000)
-	if q.Sequence > (^uint64(0))/stride || q.MatchSequence > (^uint64(0))/stride {
-		respond(w, nil, errors.New("sequence overflow"))
+	// Frame delivery and geometry negotiation never interrupt an order or renew motion.
+	switch q.Operation {
+	case "local-destination":
+		if q.MapEpoch == nil {
+			respond(w, nil, errors.New("Missing Go2 map epoch."))
+			return
+		}
+		err = robot.LocalDestination(q.Sequence, *q.MapEpoch, sitenav.Point{X: q.X, Y: -q.Z}, q.Enabled)
+		// A click from an obsolete floor map has no authority over a running job.
+		if !errors.Is(err, twinrobot.ErrLocalMapChanged) {
+			s.mu.Lock()
+			session.lastReserved = max(session.lastReserved, q.Sequence+desktopSequenceStride-1)
+			s.mu.Unlock()
+			session.searchMu.Lock()
+			if session.searchCancel != nil && session.searchRoot < q.Sequence {
+				session.searchCancel()
+			}
+			session.searchMu.Unlock()
+			session.findMu.Lock()
+			if session.findCancel != nil && session.findRoot < q.Sequence {
+				session.findCancel()
+			}
+			session.findMu.Unlock()
+		}
+		respond(w, out, err)
+		return
+	case "room-camera-frame":
+		err = session.deliverRoomCamera(q)
+		respond(w, out, err)
+		return
+	case "match-room", "search-room":
+		out.GatewayDiscovery = q.ConfirmedFrameAvailable
+		out.NeedsGeometry, err = s.startRoomLocalization(session, q)
+		respond(w, out, err)
 		return
 	}
-	q.Sequence *= stride
-	q.MatchSequence *= stride
-	if q.Operation != "poll" && q.Operation != "video" && q.Operation != "search-poll" && q.Operation != "reset-localization" {
+	finding := q.Operation == "find-poll" || q.Operation == "find-view"
+	if q.Operation != "poll" && q.Operation != "video" && q.Operation != "search-poll" && q.Operation != "reset-localization" && !finding {
 		session.searchMu.Lock()
 		if session.searchCancel != nil {
 			session.searchCancel()
 		}
 		session.searchMu.Unlock()
 	}
+	// Any other order, including Stop and a manual destination, ends a find.
+	if q.Operation != "poll" && q.Operation != "video" && q.Operation != "search-poll" && !finding {
+		session.cancelFind()
+	}
 	switch q.Operation {
+	case "find":
+		err = s.startFind(session, q)
+	case "find-poll":
+		session.findMu.Lock()
+		out.Find = session.find
+		session.findMu.Unlock()
+	case "find-view":
+		err = session.acceptFindView(q.View, q.Image)
 	case "search":
 		err = s.startSearch(session, q)
 	case "search-poll":
@@ -248,16 +458,32 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		out.SearchMoves = session.searchMoves
 		out.SearchPhase = session.searchPhase
 		out.Fusion = session.searchReport
+		if camera := session.roomCamera; camera != nil && camera.root == session.searchRoot {
+			out.CameraMessage = camera.message
+			out.CameraDemand = camera.demand
+			if camera.demand != 0 && camera.requestedAt.IsZero() {
+				camera.requestedAt = time.Now()
+			}
+		}
+		if job := session.localizationCamera; job != nil && job.request.RequestID == "" {
+			job.mu.Lock()
+			out.CameraMessage = job.progress.Message
+			job.mu.Unlock()
+		}
+		if q.MatchSequence != 0 && q.MatchSequence != session.searchRoot {
+			err = errors.New("position request superseded")
+		}
 		session.searchMu.Unlock()
 	case "poll":
-		out.Snapshot = robot.Snapshot()
+		if q.Enabled {
+			out.Snapshot = robot.LocalMapSnapshot()
+		} else {
+			out.Snapshot = robot.Snapshot()
+		}
 	case "video":
 		out.Video, err = robot.NextVideo()
 	case "close":
 		robot.ReleaseOperator()
-		s.mu.Lock()
-		delete(s.robots, q.Handle)
-		s.mu.Unlock()
 	case "stop":
 		robot.Stop(q.Sequence)
 	case "reset-localization":
@@ -279,10 +505,19 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 			var geometry twinrobot.SiteFusionRequest
 			if err = json.Unmarshal(q.Fusion, &geometry); err == nil {
 				if _, err = s.Store.Frame(q.Frame); err == nil {
-					err = robot.AlignWithGeometry(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Yaw, geometry)
+					if geometry.Frame != q.Frame {
+						err = errors.New("room geometry frame mismatch")
+					} else {
+						err = s.Store.SaveLocalizationGeometry(geometry)
+					}
+					if err == nil {
+						err = robot.AlignWithGeometry(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Yaw, geometry)
+					}
 				}
 			}
 		}
+	case "surface-destination":
+		err = robot.SurfaceDestination(q.Sequence, q.Frame, q.X, q.Z, q.Floor, q.Enabled)
 	case "destination":
 		err = robot.Destination(q.Sequence, q.Frame, q.X, q.Z, q.Enabled)
 	case "look":
@@ -312,6 +547,9 @@ func (s *Server) robotRequest(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			var room Room
 			room, err = s.Store.Frame(input.Frame)
+			if err == nil {
+				err = s.Store.SaveLocalizationGeometry(input)
+			}
 			if err == nil {
 				input.Reference = room.References[session.serial]
 				var report twinrobot.SiteFusionReport
@@ -378,13 +616,47 @@ func (s *Server) contributeMapping(session *robotSession, rooms []Room) {
 		return
 	}
 	for _, room := range rooms {
-		if !strings.EqualFold(frame, room.Site.ID+"/"+room.Site.ModelRevision) {
+		if !strings.EqualFold(frame.Name, room.Site.ID+"/"+room.Site.ModelRevision) {
 			continue
 		}
 		points := make([]Point, len(vertices))
 		for i, p := range vertices {
 			points[i] = Point{p.X, p.Y, p.Z}
 		}
-		_ = s.Store.Contribute(room.Site.ID, Contribution{Replace: room.HasModel, Source: "go2:" + session.serial, Sequence: seq, ModelRevision: room.Site.ModelRevision, Points: points})
+		c := Contribution{Source: "go2:" + session.serial, Sequence: seq, ModelRevision: room.Site.ModelRevision, Points: points}
+		if !room.HasModel {
+			_ = s.Store.Contribute(room.Site.ID, c)
+			return
+		}
+		tracked := session.mappingPoints
+		previous := session.mappingFrame
+		var correct func([]Point) []Point
+		if tracked == nil || previous.Name != frame.Name || previous.Epoch != frame.Epoch {
+			tracked = make(map[[3]int]Point)
+		} else if previous != frame {
+			// Only re-register voxels contributed in this odometry frame.
+			// A saved survey or an earlier session has a different origin.
+			tracked = make(map[[3]int]Point, len(session.mappingPoints))
+			correct = func(layer []Point) []Point {
+				for i, p := range layer {
+					if old, ok := session.mappingPoints[voxelKey(p)]; !ok || old != p {
+						continue
+					}
+					local := previous.Alignment.ToRobot(sitenav.Point{X: p.X, Y: -p.Z})
+					at := frame.Alignment.ToSite(local)
+					p = Point{at.X, p.Y + frame.HeightOffset - previous.HeightOffset, -at.Y}
+					layer[i] = p
+					tracked[voxelKey(p)] = p
+				}
+				return layer
+			}
+		}
+		if err := s.Store.contribute(room.Site.ID, c, correct); err == nil {
+			for _, p := range points {
+				tracked[voxelKey(p)] = p
+			}
+			session.mappingFrame, session.mappingPoints = frame, tracked
+		}
+		return
 	}
 }
