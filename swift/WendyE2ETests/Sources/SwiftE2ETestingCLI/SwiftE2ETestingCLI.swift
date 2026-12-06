@@ -11,6 +11,7 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             ReferenceCommand.self,
             HostSensorLoopbackCommand.self,
             ROS2InteropCommand.self,
+            Go2BridgeDeadlinesCommand.self,
             PacketBackendCommand.self,
             ROSDiscoveryPolicyCommand.self,
             ROSScopePreparationCommand.self,

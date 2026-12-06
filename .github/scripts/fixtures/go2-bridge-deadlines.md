@@ -1,15 +1,15 @@
 # Go2 ROS bridge command deadlines
 
-`python3 .github/scripts/test-go2-bridge-deadlines.py --output "$RUNNER_TEMP/go2-bridge-deadlines"`
+`swift run --package-path swift/WendyE2ETests swift-e2e-testing go2-bridge-deadlines --repository "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/go2-bridge-deadlines"`
 
 Run this in the existing `simulator-python310` **go2 row only**, after its Python
-requirements check and conditional `./.github/actions/setup-go-ci`. No new job,
-runner, Docker builder, device, privileged container, or external robot is
-needed. The existing Docker context must have a `docker` buildx driver. Upload
-`go2-bridge-deadlines/*.json` and `*.log` with `if: always()`; the script removes
+requirements check and conditional Go and Swift setup. No new job, runner,
+Docker builder, device, privileged container, or external robot is needed. The
+existing Docker context must have a `docker` buildx driver. Upload
+`go2-bridge-deadlines/*.json` and `*.log` with `if: always()`; the command removes
 its compiled test binaries, containers, internal network and unique image tag.
 
-The script builds the shipped bridge Dockerfile with its official ROS Humble
+The Swift command builds the shipped bridge Dockerfile with its official ROS Humble
 base pinned to the recorded multiarchitecture index. The existing pinned
 Unitree message source and Python requirements remain unchanged. It builds one
 normal services test executable and one Go overlay control. Native amd64 and

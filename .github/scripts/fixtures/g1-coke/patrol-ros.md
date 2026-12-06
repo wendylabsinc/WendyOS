@@ -12,14 +12,15 @@ The five normal journeys require:
 - Both flags complete the real finite waypoint controller route. A small kinematic peer integrates received 0.55 m/s requests into published odometry; the application must reach completion and keep sending zero velocity afterward.
 - Both flags still reject zero timestamps, then admit fresh valid data. The test does not rewrite or bypass the production cloud parser or exposure gate.
 
-`test-patrol-ros-runtime.py` adds these checks to the existing Go2 bridge deadline image and private internal network, after the existing Agent/Pion checks. No additional image build or runner is added. Every application child has bounded SIGINT/wait cleanup; the existing outer container owner removes only nonce-labelled resources if a process cannot drain. Container mounts are readonly except its own evidence directory; it has no devices or capabilities. The normal journey has a 140-second outer bound; each of three controls has 35 seconds.
+The hidden Swift E2E command `go2-bridge-deadlines` adds these checks to the existing Go2 bridge deadline image and private internal network, after the Agent/Pion checks. It builds no additional image or runner. The existing Python ROS application remains the workload. Every application child has bounded SIGINT/wait cleanup; Swift removes only nonce-labelled resources if a process cannot drain. Container mounts are read-only except its own evidence directory; it has no devices or capabilities. The normal journey has a 140-second outer bound; each of three controls has 35 seconds.
 
 Two controls drop one forwarded CLI flag. A third deliberately admits malformed timestamps in arrival-time mode and must deliver actual nonzero DDS velocity before its named refusal assertion fails. Control acceptance requires the exact assertion, live sensor subscriptions, exit 1 and failed result evidence. Setup, timeout, import and child-cleanup failures cannot satisfy a control.
 
-Run the existing gate unchanged:
+Run the existing gate:
 
 ```sh
-python3 .github/scripts/test-go2-bridge-deadlines.py --output /absolute/new/evidence
+swift run --package-path swift/WendyE2ETests swift-e2e-testing go2-bridge-deadlines \
+  --repository "$PWD" --output /absolute/new/evidence
 ```
 
-Portable control-admission checks use `python3 .github/scripts/patrol_ros_runtime_test.py`. They do not establish ROS execution. The real container journey remains pending hosted execution until its normal and three controls pass. The kinematic peer proves transport and controller behavior, not MuJoCo locomotion, a deployed robot's physical velocity, perception accuracy or motor safety. Existing hardware acceptance remains separate.
+Portable control-admission checks use `swift test --package-path swift/WendyE2ETests --filter Go2BridgeDeadlineCommandTests`. They do not establish ROS execution. The kinematic peer proves transport and controller behavior, not MuJoCo locomotion, a deployed robot's physical velocity, perception accuracy or motor safety. Existing hardware acceptance remains separate.

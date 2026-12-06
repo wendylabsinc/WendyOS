@@ -4245,12 +4245,14 @@
       "evidence": [
         {
           "tests": [
-            ".github/scripts/test-go2-bridge-deadlines.py",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2BridgeDeadlinesCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2BridgeDeadlineContract.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2BridgeDeadlineCommandTests.swift",
             ".github/scripts/fixtures/go2-bridge-deadlines.md",
             "go/internal/agent/services/unitree_ros_runtime_test.go",
             "go/ros2/go2-bridge/tests/command_deadlines_test.py"
           ],
-          "result": "Source-hashed ordinary native Linux container evidence passed the unchanged ROS Humble bridge through real Unix gRPC, production UnitreeRobotService and unitree.Connect to a Pion protocol robot. A 1.2-second posture acknowledgement left ROS callbacks, fresh odometry and Stop responsive; Stop completed in0.083s, actual wire move expiry in0.501s and unacknowledged Stop returned failure in0.207s. A late Stop acknowledgement could not complete another pending posture command. Synchronous-posture and disabled-lease controls failed their exact assertions. Owned container/network/image cleanup reported no errors. Root verified evidence source hashes against the integrated files. Registered in the existing go2 matrix row with no new runner; hosted execution pending. No MuJoCo or physical motion claim."
+          "result": "Historical Python-wrapper run: source-hashed ordinary native Linux container evidence passed the unchanged ROS Humble bridge through real Unix gRPC, production UnitreeRobotService and unitree.Connect to a Pion protocol robot. A 1.2-second posture acknowledgement left ROS callbacks, fresh odometry and Stop responsive; Stop completed in0.083s, actual wire move expiry in0.501s and unacknowledged Stop returned failure in0.207s. A late Stop acknowledgement could not complete another pending posture command. Synchronous-posture and disabled-lease controls failed their exact assertions. Owned container/network/image cleanup reported no errors. Root verified evidence source hashes against the integrated files. The Go2 ROS/Agent/robot workload and Patrol DDS workload remain unchanged. Swift now owns source mutation, image/network/container setup, bounded execution, result admission and labeled cleanup. Validation of the Swift command is pending this branch's normal CI; no new run is credited. No MuJoCo or physical motion claim."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43351475672/job/131643325675",

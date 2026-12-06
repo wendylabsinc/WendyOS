@@ -1689,9 +1689,14 @@ jobs:
         uses: ./.github/actions/setup-go-ci
         with:
           cache-name: go2-bridge-deadlines
+      - name: Set up Swift for the Go2 bridge deadline fixture
+        if: matrix.robot == 'go2'
+        uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3
+        with:
+          swift-version: "6.4.3"
       - name: Require ROS callbacks, Patrol flags and robot transport deadlines
         if: matrix.robot == 'go2'
-        run: python3 .github/scripts/test-go2-bridge-deadlines.py --output "$RUNNER_TEMP/go2-bridge-deadlines"
+        run: swift run --package-path "$GITHUB_WORKSPACE/swift/WendyE2ETests" swift-e2e-testing go2-bridge-deadlines --repository "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/go2-bridge-deadlines"
       - name: Preserve Go2 bridge deadline evidence
         if: always() && matrix.robot == 'go2'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
