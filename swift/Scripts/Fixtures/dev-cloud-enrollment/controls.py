@@ -7,17 +7,11 @@ from pathlib import Path
 import tempfile
 import types
 import unittest
-import subprocess
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('dev_enrollment', Path(__file__).with_name('journey.py'))
 j = importlib.util.module_from_spec(spec); spec.loader.exec_module(j)
-DEVICE = '11111111-1111-4111-8111-111111111111'
-ASSET = '22222222-2222-4222-8222-222222222222'
-OTHER = '33333333-3333-4333-8333-333333333333'
-IDENTITY = f'spiffe://wendy.sh/tenant/{j.TENANT}/device/{DEVICE}'
 OPERATOR = f'spiffe://wendy.sh/tenant/{j.TENANT}/operator/synthetic'
-LEAF = dict(principal=IDENTITY, fingerprint='a'*64, serial='1234')
 
 
 class Controls(unittest.TestCase):
@@ -32,20 +26,8 @@ class Controls(unittest.TestCase):
                     pemCertificateChain='synthetic-public-chain',pemPrivateKey=key)])],
                     currentContext='synthetic',completionPromptDismissed=True,
                     analytics=dict(enabled=False),devicePins={})
-        self.path=self.root/'config.json'
-        self.leaf=dict(principal=OPERATOR,expires=dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=1))
-        self.row=dict(id=ASSET,name='e2e-synthetic',pkiDeviceName=DEVICE,
-                      selector=f'cloud://{j.ENDPOINT}/tenant/{j.TENANT}/asset/{ASSET}')
-        self.retired=dict(cloud=j.ENDPOINT,principal=IDENTITY,assetId=ASSET,
-                          certificateSHA256=LEAF['fingerprint'],certificateSerial=LEAF['serial'],
-                          certificateRevoked=True,assetDeleted=True,deviceReset=True)
 
     def tearDown(self): self.tmp.cleanup()
-
-    def config(self, initial=True):
-        self.path.write_text(json.dumps(self.cfg));self.path.chmod(0o600)
-        with patch.object(j,'certificate',lambda unused:self.leaf):
-            return j.cli_config(self.path,initial=initial)
 
     def cleanup_fixture(self, cloud=False, agent_error=False):
         fixture=j.Journey.__new__(j.Journey)
@@ -128,71 +110,6 @@ with socket.socket() as sock:
         f.cli=self.root/'synthetic-program';f.cli.write_text('#!/usr/bin/env python3\nimport sys\nprint("{}")\nsys.exit(7)\n');f.cli.chmod(0o700)
         f.env={'PATH':'/usr/bin:/bin'}
         return f
-
-    def retirement_fixture(self, exit_status=0):
-        self.config()
-        f=self.command_fixture();f.config=self.path
-        parent=self.path.parent.stat();f.config_parent_identity=(parent.st_dev,parent.st_ino)
-        f.config_view=lambda:j.cli_config(self.path)
-        f.root=self.root/'private-agent';f.root.mkdir()
-        f.root_identity=(f.root.stat().st_dev,f.root.stat().st_ino)
-        config=f.root/'config';config.mkdir();(config/'provisioning.json').write_text('{"enrolled":false}')
-        f.agent.config=config;f.agent.process=types.SimpleNamespace(wait=lambda timeout:0)
-        f.state.update(assetId=ASSET,principal=IDENTITY,leaf=LEAF,cloudMayExist=True,
-                       verifiedRetired=False,privateStateRemoved=False)
-        f.roster=lambda:[]
-        f.reap_agent=lambda restarting=False:setattr(f.agent,'process',None)
-        f.spawn=lambda:None
-        log=self.root/'actual-dispatches'
-        f.cli.write_text('#!/usr/bin/env python3\nimport sys,json,pathlib\n'
-            'retirement="unenroll" in sys.argv\n'
-            'with pathlib.Path('+repr(str(log))+').open("a") as s:s.write("retire\\n" if retirement else "observe\\n")\n'
-            'print(json.dumps('+repr(self.retired)+' if retirement else {"shape":"open"}))\n'
-            'sys.exit('+repr(exit_status)+' if retirement else 0)\n')
-        return f,log
-
-    def swift_retirement_receipts(self, fixture):
-        """Keep orchestration controls offline while the real receipt rules live in Swift tests."""
-        fixture.receipt_tool = Path('/synthetic/swift-e2e-testing')
-        def invoke(argv, *, input, text, capture_output, env, timeout):
-            request = json.loads(input)
-            phase = argv[-1]
-            if phase == 'prepare-retirement':
-                response = request['response']
-                attempts = response['retirementAttempts']
-                if (response['retirementInvocations'] != 0 or not 0 <= attempts < 2
-                        or response['leafPrincipal'] != fixture.state['principal']):
-                    return subprocess.CompletedProcess(argv, 1, '', 'invalid synthetic receipt')
-                output = dict(retirementAttempts=attempts + 1, command=[
-                    'device', 'unenroll', '--asset-id', request['assetId'],
-                    '--cloud-grpc', request['endpoint'], '--yes',
-                ])
-            elif phase == 'retired':
-                output = request['response']
-            else:
-                return subprocess.CompletedProcess(argv, 1, '', 'unexpected synthetic receipt phase')
-            return subprocess.CompletedProcess(argv, 0, json.dumps(output), '')
-        return patch.object(j.subprocess, 'run', side_effect=invoke)
-
-    def test_local_refusal_keeps_one_actual_cleanup_dispatch_available(self):
-        with patch.object(j,'certificate',lambda unused:self.leaf):
-            f,log=self.retirement_fixture(exit_status=7)
-            original=f.config_view;calls=0
-            def transient_local_refusal():
-                nonlocal calls
-                calls+=1
-                if calls==1:raise AssertionError('synthetic pre-dispatch local refusal')
-                return original()
-            f.config_view=transient_local_refusal
-            with self.swift_retirement_receipts(f):
-                with self.assertRaises(AssertionError):f.retire()
-                self.assertEqual(f.state['retirementInvocations'],0);self.assertFalse(log.exists())
-                with self.assertRaises(AssertionError):f.clean()
-        self.assertEqual(f.state['retirementAttempts'],2)
-        self.assertEqual(f.state['retirementInvocations'],1)
-        self.assertEqual(log.read_text().splitlines(),['retire'])
-        self.assertEqual(f.calls[0]['exit'],7)
-        self.assertFalse(f.config.exists())
 
 class RuntimeControls(unittest.TestCase):
     """Controlled local processes/socket only, never the real container runtime."""

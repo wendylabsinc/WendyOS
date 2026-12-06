@@ -326,5 +326,71 @@
                 }.isEmpty
             )
         }
+
+        @Test func localObservationFailureLeavesOneCleanupDispatchAvailable() async throws {
+            let fixture = try DevCloudPrivateObservationControls.Fixture()
+            defer { fixture.cleanup() }
+            let files = FileManager.default
+            let artifacts = fixture.root.appendingPathComponent("artifacts")
+            try files.createDirectory(at: artifacts, withIntermediateDirectories: false)
+            let binary = URL(fileURLWithPath: "/usr/bin/false")
+            let session = try await WendyE2ESession.begin(
+                for: .current,
+                workingDirectory: fixture.root.path
+            )
+            let journey = try DevCloudSignedJourney(
+                cli: session,
+                binary: binary,
+                state: fixture.state,
+                artifacts: artifacts,
+                source: fixture.source,
+                config: fixture.config,
+                environment: ["PATH": "/usr/bin:/bin"]
+            )
+            let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
+            let parkedConfig = fixture.root.appendingPathComponent("config.parked")
+            try files.moveItem(at: fixture.config, to: parkedConfig)
+
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.call(arguments)
+            }
+            var journal = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: Data(
+                    contentsOf: artifacts.appendingPathComponent("dev-cloud-signed-journal.json")
+                )
+            )
+            #expect(journal.calls.isEmpty)
+            #expect(!journal.retirementDispatched)
+
+            try files.moveItem(at: parkedConfig, to: fixture.config)
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.call(arguments)
+            }
+            journal = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: Data(
+                    contentsOf: artifacts.appendingPathComponent("dev-cloud-signed-journal.json")
+                )
+            )
+            #expect(journal.calls.count == 1)
+            #expect(journal.retirementDispatched)
+            #expect(journal.calls[0].pid != nil)
+            #expect(journal.calls[0].exit == 1)
+            #expect(journal.calls[0].reapedAtNs != nil)
+            let firstDispatchPID = try #require(journal.calls[0].pid)
+
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.call(arguments)
+            }
+            journal = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: Data(
+                    contentsOf: artifacts.appendingPathComponent("dev-cloud-signed-journal.json")
+                )
+            )
+            #expect(journal.calls.count == 1)
+            #expect(journal.calls[0].pid == firstDispatchPID)
+        }
     }
 #endif

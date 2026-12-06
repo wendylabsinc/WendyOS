@@ -229,7 +229,7 @@
             }
         }
 
-        private func call(_ arguments: [String], direct: Bool = true) async throws -> String {
+        func call(_ arguments: [String], direct: Bool = true) async throws -> String {
             try await privateObservation("profile")
             let index = try reserveCall(arguments, direct: direct)
             let target = direct ? ["--device", "127.0.0.1:\(Self.port)"] : []
