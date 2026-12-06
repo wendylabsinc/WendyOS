@@ -7,13 +7,9 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import time
-import importlib.util
-_spec = importlib.util.spec_from_file_location("go2_replay_admission", Path(__file__).with_name("go2_replay_admission.py"))
-_admission = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_admission)
-admit = _admission.admit
 
 
 def cleanup(label, dev=Path('/dev'), sysfs=Path('/sys')):
@@ -53,8 +49,18 @@ def main():
     parser.add_argument('--label', required=True)
     args = parser.parse_args()
     try:
-        admit()
-    except (ValueError, OSError, RuntimeError) as error:
+        executable = os.environ.get('WENDY_SWIFT_E2E_TESTING_BIN', '')
+        if not Path(executable).is_absolute() or not os.access(executable, os.X_OK):
+            raise ValueError('WENDY_SWIFT_E2E_TESTING_BIN must name the built Swift E2E CLI')
+        runner = Path(executable).with_name('wendy-e2e-process')
+        if not runner.is_file() or not os.access(runner, os.X_OK):
+            raise ValueError('the Swift E2E CLI requires its sibling wendy-e2e-process')
+        result = subprocess.run(
+            [executable, 'go2-replay-admission'], capture_output=True, text=True, timeout=20
+        )
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or 'Swift VM admission check failed')
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     cleanup(args.label)
 

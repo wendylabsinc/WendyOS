@@ -30,13 +30,17 @@ def module(name, path):
 GUARDIAN = module('recorded_guardian', SCRIPTS / 'run-owned-media-test.py')
 SWIFT_CLI = None
 
-def swift_cli_path():
+def swift_cli_path(require_process_runner=False):
     global SWIFT_CLI
     configured = os.environ.get('WENDY_SWIFT_E2E_TESTING_BIN')
     if configured:
         candidate = Path(configured).resolve(strict=True)
         if not candidate.is_file() or not os.access(candidate, os.X_OK):
             raise ValueError('WENDY_SWIFT_E2E_TESTING_BIN must name an executable')
+        if require_process_runner:
+            runner = candidate.with_name('wendy-e2e-process')
+            if not runner.is_file() or not os.access(runner, os.X_OK):
+                raise ValueError('WENDY_SWIFT_E2E_TESTING_BIN requires its sibling wendy-e2e-process')
         return candidate
     if SWIFT_CLI is None:
         package = ROOT / 'swift/WendyE2ETests'
@@ -45,6 +49,14 @@ def swift_cli_path():
         result = subprocess.run(['swift', 'build', '--package-path', str(package), '--show-bin-path'],
                                 cwd=ROOT, check=True, capture_output=True, text=True, timeout=30)
         SWIFT_CLI = Path(result.stdout.strip()) / 'swift-e2e-testing'
+    if require_process_runner:
+        package = ROOT / 'swift/WendyE2ETests'
+        runner = SWIFT_CLI.with_name('wendy-e2e-process')
+        if not runner.is_file() or not os.access(runner, os.X_OK):
+            subprocess.run(['swift', 'build', '--package-path', str(package), '--product', 'wendy-e2e-process'],
+                           cwd=ROOT, check=True, timeout=900)
+        if not runner.is_file() or not os.access(runner, os.X_OK):
+            raise ValueError('Swift package did not produce its sibling wendy-e2e-process')
     return SWIFT_CLI
 
 def swift_archive(arguments, timeout=120):
@@ -116,11 +128,13 @@ def execute(args):
         with log.open('x') as stream:code=GUARDIAN.run(argv,timeout,cwd=ROOT,env=env,stdout=stream)
         if check and code:raise ValueError(f'command failed({code}): {log}')
         return code,log
-    admission_env=['env','PATH='+os.environ['PATH']]
+    admission_cli = swift_cli_path(require_process_runner=True)
+    admission_env=['env','PATH='+os.environ['PATH'],
+                   'WENDY_SWIFT_E2E_TESTING_BIN='+str(admission_cli)]
     for key in ('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','WENDY_GO2_VM_BOOT_ID','WENDY_GO2_VM_PRODUCT_UUID','WENDY_GO2_RECORDING'):
         admission_env.append(key+'='+env.get(key,''))
     try:
-        _,log=command(['sudo','-n',*admission_env,'python3',str(SCRIPTS/'go2_replay_admission.py')])
+        _,log=command(['sudo','-n',*admission_env,str(admission_cli),'go2-replay-admission'])
         evidence['admission']=json.loads(log.read_text())
         if Path('/dev/video128').exists() or Path('/dev/video128').is_symlink():raise ValueError('reserved video128 is already occupied')
         if not stat.S_ISCHR(Path('/dev/v4l2loopback').lstat().st_mode):raise ValueError('loopback control is not an existing character device')
@@ -151,7 +165,7 @@ def execute(args):
             overlay=output/(name+'.json');overlay.write_text(json.dumps({'Replace':replacements}))
             command(['env','CGO_ENABLED=0','go','test','-tags','regression_go2_h264','-overlay',str(overlay),'-c','./go/internal/agent/containerd','-o',str(output/(name+'.test'))],600)
         evidence['binary_sha256']={path.name:sha(path.read_bytes()) for path in output.glob('*.test')}
-        source_files=['.github/scripts/test-go2-recorded-replay.py','.github/scripts/go2_replay_admission.py','.github/scripts/run-go2-recorded-kernel.sh','.github/scripts/run-owned-media-test.py','.github/scripts/cleanup-owned-go2-camera.py','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift','go/internal/testfixture/go2video/admission.go','go/internal/testfixture/go2video/recorded.go','go/internal/agent/containerd/go2_h264_loopback_linux_test.go','go/internal/agent/services/go2_h264_capture_linux_test.go','go/internal/agent/containerd/helpers.go',*(row[1] for row in mutations)]
+        source_files=['.github/scripts/test-go2-recorded-replay.py','.github/scripts/run-go2-recorded-kernel.sh','.github/scripts/run-owned-media-test.py','.github/scripts/cleanup-owned-go2-camera.py','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmission.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmissionCommand.swift','swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift','go/internal/testfixture/go2video/admission.go','go/internal/testfixture/go2video/recorded.go','go/internal/agent/containerd/go2_h264_loopback_linux_test.go','go/internal/agent/services/go2_h264_capture_linux_test.go','go/internal/agent/containerd/helpers.go',*(row[1] for row in mutations)]
         evidence['source_hashes']={path:sha((ROOT/path).read_bytes()) for path in source_files}
         host_pid_namespace=os.readlink('/proc/self/ns/pid')
         for name,expected in [('normal',None),*((row[0],row[4]) for row in mutations)]:

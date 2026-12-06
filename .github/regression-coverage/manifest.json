@@ -2916,9 +2916,9 @@
             ".github/regression-coverage/manual/go2-recorded-replay.txt",
             ".github/scripts/test-go2-recorded-replay.py",
             "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2RecordingArchiveContractTests.swift",
-            ".github/scripts/go2_replay_admission_test.py"
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift"
           ],
-          "result": "Swift owns sealed archive validation and prepare/revalidate, including duplicate-key rejection and exact source-byte identity. Its portable contract controls run in the Swift CLI test target. The remaining replay coordinator, VM admission and privileged kernel/OCI execution path still uses Python and shell pending the next port slice. Actual archived firmware, VM kernel replay and physical acceptance remain not_run. Generated replay mechanics reuse existing normal/control CI invocations with no new jobs."
+          "result": "Swift owns sealed archive validation and preparation, VM admission, explicit boot/product identity checks, hosted-runner admission, and bounded virtualization probes. The replay coordinator and privileged kernel/OCI execution still use Python and shell. Admission controls run in the Swift CLI test target. Actual archived firmware, VM kernel replay and physical acceptance remain not_run. Generated replay mechanics reuse existing normal/control CI invocations with no new jobs."
         }
       ]
     },
