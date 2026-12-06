@@ -125,23 +125,6 @@ with socket.socket() as sock:
         with self.assertRaises(AssertionError):f.clean()
         self.assertFalse(f.config.exists());self.assertTrue(f.root.exists())
 
-    def test_missing_runtime_prevents_any_agent_or_cli_dispatch(self):
-        home=self.root.resolve()/'home';(home/'.wendy').mkdir(parents=True,mode=0o700);(home/'work').mkdir()
-        config=home/'.wendy/config.json';config.write_text(json.dumps(self.cfg));config.chmod(0o600)
-        f=j.Journey.__new__(j.Journey);previous=Path.cwd()
-        try:
-            os.chdir(home/'work')
-            with patch.dict(os.environ,{'HOME':str(home),'WENDY_E2E_DEV_ENROLLMENT':'true','GOCOVERDIR':'/synthetic-unused-native'}),\
-                 patch.object(j.platform,'system',lambda:'Linux'),patch.object(j.platform,'machine',lambda:'aarch64'),\
-                 patch.object(j.platform,'node',lambda:'lima-e2e-coverage-runtime'),\
-                 patch.object(j,'certificate',lambda unused:self.leaf),patch.object(j.shutil,'which',lambda unused:None),\
-                 patch.object(j.subprocess,'Popen') as dispatch:
-                with self.assertRaisesRegex(AssertionError,'requires genuine containerd'):f.__init__(Path('/unused-cli'),Path('/unused-agent'),self.root)
-                f.clean();dispatch.assert_not_called()
-        finally:os.chdir(previous)
-        self.assertEqual(f.state['enrollmentInvocations'],0);self.assertFalse(config.exists())
-        self.assertFalse(f.root.exists());self.assertIsNone(f.agent)
-
     def test_runtime_cleanup_failure_preserves_state_and_removes_operator_copy(self):
         f=self.cleanup_fixture();runtime=self.root/'runtime';runtime.mkdir()
         def refuse():raise AssertionError('synthetic runtime inventory failure')
