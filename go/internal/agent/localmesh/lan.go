@@ -136,6 +136,8 @@ func runLANWithScan(ctx context.Context, cfg LANConfig, scan func() (lanScan, er
 		policy.SetSnapshot(cfg.Node.Snapshot)
 		claims[carrier] = &lanClaims{policy: policy}
 	}
+	// The USB gadget link is part of the Ethernet carrier and shares its limits.
+	claims["usb"] = claims[CarrierEthernet]
 	health := &lanCarrierHealth{report: cfg.Status, reportTransport: cfg.TransportStatus}
 	if cfg.Ethernet {
 		health.transports = append(health.transports, CarrierEthernet)
