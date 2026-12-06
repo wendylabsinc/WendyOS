@@ -262,4 +262,9 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
         self.assertFalse(row['forcedCleanup']);self.assertFalse(row['nativeCapture'])
         self.runtime.remove();self.assertFalse(self.runtime.root.exists())
 
+    def test_process_creation_failure_closes_private_logs(self):
+        with patch.object(j.subprocess,'Popen',side_effect=OSError('synthetic local exec failure')):
+            with self.assertRaises(OSError):self.runtime.start()
+        self.runtime.stop();self.assertTrue(all(stream.closed for stream in self.runtime.streams))
+
 if __name__ == '__main__': unittest.main(verbosity=2)
