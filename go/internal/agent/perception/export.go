@@ -64,6 +64,7 @@ func (s *Store) prepareExport(now time.Time) (*TimelineEntry, error) {
 			return meta.Delete([]byte("export_scan_after"))
 		}
 		for scanned := 0; key != nil && scanned < 256; scanned++ {
+			var entry TimelineEntry
 			if err := json.Unmarshal(raw, &entry); err != nil {
 				return err
 			}

@@ -84,3 +84,39 @@ func TestTimelineExportLossIsReportedUnderQuota(t *testing.T) {
 		t.Fatalf("lost unexported history hidden: %+v %v", status, err)
 	}
 }
+
+func TestTimelineExportKeepsChannelsSeparateWhileSkippingAcknowledgedEntries(t *testing.T) {
+	s := openTest(t, DefaultLimits())
+	numeric := observation("sensor", "temperature", 0, Number(20))
+	numeric.Unit = "Cel"
+	numeric.Uncertain = true
+	ingest(t, s, numeric)
+	ingest(t, s, observation("sensor", "running", 0, Boolean(true)))
+	ingest(t, s, observation("microphone", "transcript", 0, Text("first")))
+	recorder := &captureTimeline{}
+	for i := 0; i < 3; i++ {
+		if wrote, err := s.ExportTimeline(context.Background(), recorder, start); err != nil || !wrote {
+			t.Fatal(wrote, err)
+		}
+	}
+	if wrote, err := s.ExportTimeline(context.Background(), recorder, start); err != nil || wrote {
+		t.Fatal("scan did not wrap", wrote, err)
+	}
+	ingest(t, s, observation("microphone", "transcript", 1, Text("second")))
+	want, err := s.TimelineEntry(recorder.entries[2].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := s.ExportTimeline(context.Background(), recorder, start.Add(time.Minute)); err != nil || !wrote {
+		t.Fatal(wrote, err)
+	}
+	got := recorder.entries[3]
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("export mixed fields from other channels: got %+v; want %+v", got, want)
+	}
+	for _, o := range append([]Observation{got.First, got.Last}, got.Examples...) {
+		if err := o.Validate(); err != nil {
+			t.Fatal("exported invalid observation", err)
+		}
+	}
+}
