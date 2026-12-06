@@ -126,7 +126,8 @@ function Test-CLIAuthFixture {
         New-Item -ItemType Directory -Force -Path $wendyDirectory | Out-Null
         $destination = Join-Path $wendyDirectory 'config.json'
         if ($script:LimitedAuth) {
-            & python -I $script:LimitedAuthScript $script:CLIAuthConfigPath $destination
+            $limitedAuthTool = Join-Path $script:CLITestToolDir 'swift-e2e-testing.exe'
+            & $limitedAuthTool _limited-auth $script:CLIAuthConfigPath $destination
             if ($LASTEXITCODE -ne 0) { throw 'Invalid limited device auth fixture.' }
         } else {
             Copy-Item -LiteralPath $script:CLIAuthConfigPath -Destination $destination -Force
@@ -192,6 +193,24 @@ function Build-CLI {
     }
 
     Write-Output "    Version: $script:WendyCLIVersion"
+}
+
+function Ensure-CLITestTool {
+    if (-not $script:CLITestToolDir) {
+        Write-Output '==> Building Swift E2E fixture tool'
+        Push-Location $PackageDir
+        try {
+            & swift build --product swift-e2e-testing
+            if ($LASTEXITCODE -ne 0) { throw "ERROR: Swift E2E tool build failed with exit status $LASTEXITCODE." }
+            $script:CLITestToolDir = ((& swift build --show-bin-path) | Select-Object -Last 1).Trim()
+        } finally {
+            Pop-Location
+        }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $script:CLITestToolDir 'swift-e2e-testing.exe') -PathType Leaf)) {
+        throw 'ERROR: Swift E2E fixture tool was not produced.'
+    }
+    $env:WENDY_E2E_CLI_TEST_TOOL_DIR = $script:CLITestToolDir
 }
 
 function Write-AttemptInfo([int]$Status) {
@@ -364,11 +383,6 @@ if ($script:LimitedAuth -and -not $script:CLIAuthConfigPath) {
     [Console]::Error.WriteLine('Hardware specs require an explicit limited --cli-auth-config fixture.')
     exit 64
 }
-if ($script:LimitedAuth -and -not $script:CLIAddress) {
-    $script:LimitedAuthScript = Join-Path $script:CLIRepoDir 'swift/Scripts/E2EReadOnlyAuth.py'
-    & python -I $script:LimitedAuthScript $script:CLIAuthConfigPath
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
 $script:CLIOS = $CLIOS
 $script:AgentUser = $AgentUser
 $script:AgentAddress = $AgentAddress
@@ -411,6 +425,10 @@ trap {
 }
 Write-Output "==> Capturing Swift E2E attempt log: $script:AttemptLogPath"
 
+$CLITestToolDir = $env:WENDY_E2E_CLI_TEST_TOOL_DIR
+$script:CLITestToolDir = $CLITestToolDir
+if ($script:LimitedAuth -or $env:WENDY_E2E_LEGACY_INTEGRATION -eq 'true') { Ensure-CLITestTool }
+
 $script:CLIAuthConfigPath = Resolve-CLIAuthConfigPath
 
 Build-CLI
@@ -430,6 +448,7 @@ $env:WENDY_E2E_RUN_DIR = $script:RunDir
 $env:WENDY_E2E_CLI_RUN_DIR = $script:CLIRunDir
 $env:WENDY_E2E_CLI_REPO_DIR = if ($script:CLIRepoDir) { $script:CLIRepoDir } else { '' }
 $env:WENDY_E2E_CLI_BIN_DIR = if ($script:CLIBinDir) { $script:CLIBinDir } else { '' }
+$env:WENDY_E2E_CLI_TEST_TOOL_DIR = if ($script:CLITestToolDir) { $script:CLITestToolDir } else { '' }
 $env:WENDY_E2E_CLI_AUTH_CONFIG_PATH = if ($script:CLIAuthConfigPath) { $script:CLIAuthConfigPath } else { '' }
 $env:WENDY_E2E_CLI_USER = if ($CLIUser) { $CLIUser } else { '' }
 $env:WENDY_E2E_CLI_ADDRESS = if ($CLIAddress) { $CLIAddress } else { '' }

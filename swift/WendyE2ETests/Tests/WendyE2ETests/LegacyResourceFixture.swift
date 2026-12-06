@@ -13,7 +13,7 @@ actor LegacyResourceFixture {
     private var selectedAddresses: String?
     private var incompleteRemoteAction: String?
     private var attachedRecovery: (command: String, marker: String, nonce: String)?
-    private let script: String
+    private let tool: String
     private let app = "e2e-res-" + UUID().uuidString.lowercased()
 
     struct App: Decodable {
@@ -36,10 +36,10 @@ actor LegacyResourceFixture {
     private var deploymentAttempted = false
     private var initialInventory: [String]?
 
-    init(name: String, root: String, script: String) {
+    init(name: String, root: String, tool: String) {
         self.name = name
         self.root = root
-        self.script = script
+        self.tool = tool
     }
 
     func prepare(_ cli: WendyE2ESession, agent: WendyE2ESession) async throws {
@@ -346,7 +346,10 @@ actor LegacyResourceFixture {
         guard !managedHTTPAppTestsEnabled else {
             throw AppTerminalError("Expected the native managed resource workflow")
         }
-        let args = [script, action, name, app, agent.machine.address, "--owner", owner]
+        let args = [
+            "_resource-fixture", action, name, app, agent.machine.address,
+            "--owner", owner, "--repository", root,
+        ]
         if let remote {
             guard incompleteRemoteAction == nil else {
                 throw AppTerminalError(
@@ -369,7 +372,9 @@ actor LegacyResourceFixture {
             let isLiveAction = action == "run" || action == "remove"
             let command: String
             if isLiveAction && !nativeRemove {
-                command = "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " ")
+                command =
+                    LocalCLIAssertions.quote(tool) + " "
+                    + args.map(LocalCLIAssertions.quote).joined(separator: " ")
             } else {
                 var inputs = [action, name, app, agent.machine.address, owner, root]
                 if action != "target" {
@@ -426,8 +431,10 @@ actor LegacyResourceFixture {
             return result
         }
         return try await cli.sh(
-            posix: "python3 -I " + args.map(LocalCLIAssertions.quote).joined(separator: " "),
-            power: "python -I " + args.map(LocalCLIAssertions.powerQuote).joined(separator: " ")
+            posix: LocalCLIAssertions.quote(tool) + " "
+                + args.map(LocalCLIAssertions.quote).joined(separator: " "),
+            power: "& " + LocalCLIAssertions.powerQuote(tool) + " "
+                + args.map(LocalCLIAssertions.powerQuote).joined(separator: " ")
                 + "; exit $LASTEXITCODE"
         ) { result in
             try result.requireSuccess()

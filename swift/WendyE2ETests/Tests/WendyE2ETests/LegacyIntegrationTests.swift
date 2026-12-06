@@ -368,9 +368,18 @@ struct `legacy integration tests` {
         verdict: @Sendable ([String]) throws -> Void
     ) async throws {
         let root = try Self.validatedRepositoryRoot(Self.repositoryRootPathOnCLIMachine)
+        let toolDirectory = try #require(
+            WendyE2EEnvironment.cliTestingToolDirectory,
+            "Build swift-e2e-testing and set WENDY_E2E_CLI_TEST_TOOL_DIR."
+        )
+        let toolName =
+            (WendyE2EEnvironment.cliOS ?? .current) == .windows
+            ? "swift-e2e-testing.exe" : "swift-e2e-testing"
         let fixture = LegacyResourceFixture(
             name: name,
-            root: root, script: Self.path(root, "swift", "Scripts", "E2EResourceFixture.py")
+            root: root,
+            tool: URL(fileURLWithPath: toolDirectory, isDirectory: true)
+                .appendingPathComponent(toolName).path
         )
         let scenario = CLIAndAgentScenario(
             before: { cli, agent in try await fixture.prepare(cli, agent: agent) },

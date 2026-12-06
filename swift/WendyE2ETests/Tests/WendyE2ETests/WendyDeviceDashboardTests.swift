@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -69,16 +70,64 @@ struct `'wendy device dashboard'` {
     func `reports unreachable devices without partial success`() async throws {}
 
     /**
-     Displays live metrics and logs for the selected device, optionally
-     filtered to an application. The dashboard is informational and does not
-     mutate device state.
+     The live dashboard filters request logs to the selected app and shows its
+     container CPU and memory. Scrolling, resizing and quitting leave both HTTP
+     apps serving from their original processes. The interactive app list then
+     stops and starts only the selected app while its peer keeps serving.
      */
     @Test(
-        .disabled(
-            "WDY-1952: live dashboard rendering needs seeded metrics/log streams and scripted terminal control."
+        .enabled(
+            if: managedHTTPAppTestsEnabled
+                && ProcessInfo.processInfo.environment["WENDY_E2E_SOURCE_BUILD"] == "true"
+                && (ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD"] == "true"
+                    || ProcessInfo.processInfo.environment["WENDY_E2E_DASHBOARD_PYTHON"] != nil)
         )
     )
-    func `shows a live device dashboard`() async throws {}
+    func `shows a live device dashboard`() async throws {
+        #if os(Linux) || os(macOS)
+            let resources = HTTPBuildResources()
+            try await HTTPAppFixture.runDirect(managedAfter: { cli, _ in
+                try await resources.clean(cli)
+            }) { cli, _ in
+                try #require(!WendyE2EEnvironment.parallel)
+                for key in [
+                    "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG", "BUILDX_CONFIG",
+                    "BUILDKIT_HOST", "WENDY_BUILDKIT_HOST",
+                ] {
+                    try #require((ProcessInfo.processInfo.environment[key] ?? "").isEmpty)
+                }
+                try await HTTPAppFixture.withProject(cli: cli, imageMayBeImported: false) { app in
+                    try await resources.claim(cli, app: app)
+                    // A single-container task has the app ID used by the Agent's metric sampler.
+                    try await cli.sh(
+                        """
+                        set -eu
+                        sed -i '1c FROM \(HTTPAppFixture.prebuiltImage)' \(app.app)/Dockerfile
+                        env WENDY_BUILDX_BUILDER=\(app.app) DOCKER_HOST=unix:///run/docker.sock \\
+                          XDG_CACHE_HOME="$HOME/cache-\(app.app)" \(app.command) run --prefix \(app.app) \\
+                          --builder docker --skip-cloud-registration --detach --no-restart --wait-ready
+                        """
+                    )
+                    let first = try await DashboardRuntime.request(app, using: cli)
+                    try await HTTPAppFixture.withComposeApp(cli: cli) { peer in
+                        let other = try await DashboardRuntime.request(peer, using: cli)
+                        try #require(first.instance != other.instance)
+                        _ = try await peer.requireReplay(cli, containing: other)
+                        let runtime = DashboardRuntime(
+                            cli: cli,
+                            app: app,
+                            peer: peer,
+                            instance: first.instance,
+                            peerInstance: other.instance
+                        )
+                        try await runtime.exercise()
+                    }
+                }
+            }
+        #else
+            Issue.record("The managed dashboard requires a POSIX terminal.")
+        #endif
+    }
 
     /**
      Without an interactive terminal, reports that the live dashboard requires

@@ -5,6 +5,27 @@ import WendyE2ETesting
 @Suite
 struct `HTTP app fixture guards` {
     @Test
+    func `broker reads require a successful command and only the selected tunnel notice`() {
+        let name = "test-device"
+        let tunnel = "Connecting to test-device via cloud tunnel...\n"
+        let lan = "Connected to test-device via LAN (192.0.2.1:50052).\n"
+        for (success, stderr, accepted) in [
+            (true, tunnel, true), (true, "", false), (true, lan, false),
+            (true, tunnel + lan, false),
+            (true, "Connecting to another-device via cloud tunnel...\n", false),
+            (false, "sandbox-exec: failed to initialize sandbox\n", false), (false, tunnel, false),
+        ] {
+            #expect(
+                CloudReferenceFixture.brokerReadSucceeded(
+                    success: success,
+                    stderr: stderr,
+                    deviceName: name
+                ) == accepted
+            )
+        }
+    }
+
+    @Test
     func `separates the wrapper agent selector from the app HTTP host`() throws {
         let app = try HTTPAppFixture(
             device: "127.0.0.1:50051",
@@ -18,6 +39,62 @@ struct `HTTP app fixture guards` {
             #expect(throws: HTTPAppFixture.InvalidManagedTarget.self) {
                 try HTTPAppFixture(device: target, mode: .prebuiltCompose, managedPort: 8080)
             }
+        }
+    }
+
+    @Test
+    func `selects the principal advertisement and verifies both direct Agent ports`() throws {
+        let target = CloudReferenceFixture.Target(
+            endpoint: "api.wendy.dev:443",
+            tenant: "11111111-1111-4111-8111-111111111111",
+            asset: "22222222-2222-4222-8222-222222222222",
+            name: "Kitchen Pi",
+            pkiName: "pki-kitchen",
+            deviceType: "Raspberry Pi 5",
+            os: "WendyOS",
+            architecture: "aarch64"
+        )
+        let service = "pki-kitchen._wendyos._udp.local."
+        let snapshot = """
+            \(service) SRV 0 0 50051 pki-kitchen.local. ; target host
+            \(service) TXT "principal=\(target.principal)" "id=\(target.asset)" "displayname=Kitchen Pi"
+            other._wendyos._udp.local. SRV 0 0 50051 unrelated.local.
+            other._wendyos._udp.local. TXT "principal=spiffe://wendy.sh/tenant/other/device/other" "id=\(target.asset)"
+            """
+        try CloudReferenceFixture.requireBonjourSnapshot(
+            snapshot,
+            target: target,
+            allowedPorts: Set([50051, 50052, 50053])
+        )
+    }
+
+    @Test
+    func `rejects missing principal data and unsupported resolver ports`() throws {
+        let target = CloudReferenceFixture.Target(
+            endpoint: "api.wendy.dev:443",
+            tenant: "11111111-1111-4111-8111-111111111111",
+            asset: "22222222-2222-4222-8222-222222222222",
+            name: "Kitchen Pi",
+            pkiName: "pki-kitchen",
+            deviceType: "Raspberry Pi 5",
+            os: "WendyOS",
+            architecture: "aarch64"
+        )
+        let service = "pki-kitchen._wendyos._udp.local."
+        let validIdentity = "\(service) TXT \"principal=\(target.principal)\""
+        #expect(throws: (any Error).self) {
+            try CloudReferenceFixture.requireBonjourSnapshot(
+                validIdentity,
+                target: target,
+                allowedPorts: Set([50051, 50052, 50053])
+            )
+        }
+        #expect(throws: (any Error).self) {
+            try CloudReferenceFixture.requireBonjourSnapshot(
+                "\(service) SRV 0 0 50053 pki-kitchen.local.\n\(validIdentity)",
+                target: target,
+                allowedPorts: Set([50051, 50052, 50053])
+            )
         }
     }
 

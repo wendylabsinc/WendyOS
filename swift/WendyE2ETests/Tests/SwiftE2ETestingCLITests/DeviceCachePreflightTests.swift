@@ -172,7 +172,8 @@
             let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
                 .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
             let functions = try Self.runnerFunctions([
-                "shell_quote", "run_cli_command", "select_limited_auth_command",
+                "shell_quote", "run_cli_command", "prepare_limited_auth_tool",
+                "select_limited_auth_command",
                 "admit_limited_cli_auth_fixture", "preflight_cli_auth_fixture",
             ])
             let command = functions + "\nadmit_limited_cli_auth_fixture\n"
@@ -202,7 +203,7 @@
                     "CLI_BIN_DIR": bin.path, "CLI_REPO_DIR": repo.path, "CLI_ADDRESS": "",
                     "CLI_DEVICE_CACHE_FIXTURE": "", "CLI_AUTH_CONFIG_PATH": source.path,
                     "AGENT_ADDRESS": "fixture.local", "LIMITED_AUTH": "true",
-                    "SUITE_TOOL": toolPath.path,
+                    "SUITE_TOOL": toolPath.path, "CLI_TEST_TOOL_DIR": "",
                 ]) { _, fixture in fixture }
                 return try await f.session.run(
                     executable: "/bin/bash",
@@ -218,7 +219,6 @@
             try good.write(to: f.auth)
             let copied = f.root.appendingPathComponent("copied")
             let missing = f.root.appendingPathComponent("unprovisioned")
-            let actualRepo = Self.scripts.deletingLastPathComponent().deletingLastPathComponent()
             // Older parsers accept --help anywhere, even for an unknown subcommand.
             let stale = bin.appendingPathComponent("swift-e2e-testing")
             let helpOnly = """
@@ -228,14 +228,20 @@
                 """
             try helpOnly.write(to: stale, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stale.path)
-            try fm.createSymbolicLink(
-                atPath: bin.appendingPathComponent("wendy-e2e-process").path,
-                withDestinationPath: try WendyE2ESession.processRunnerPath()
-            )
-            for (candidate, repo) in [(tool, missing), (missing, actualRepo), (stale, actualRepo)] {
-                let positive = try await run(f.auth, toolPath: candidate, repo: repo)
-                try positive.requireSuccess()
-                try fm.removeItem(at: copied)
+            let positive = try await run(f.auth, toolPath: tool, repo: missing)
+            #expect(positive.status.isSuccess, "stderr: \(positive.stderr)")
+            try fm.removeItem(at: copied)
+            for candidate in [missing, stale] {
+                let unavailable = try await run(f.auth, toolPath: candidate, repo: missing)
+                #expect(
+                    unavailable.status.isFailure,
+                    "stdout: \(unavailable.stdout); stderr: \(unavailable.stderr)"
+                )
+                #expect(
+                    unavailable.stderr
+                        == "ERROR: the Swift limited-auth fixture tool is unavailable on the CLI host.\n"
+                )
+                #expect(!fm.fileExists(atPath: copied.path))
             }
             let changed = try await run(
                 f.auth,

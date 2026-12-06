@@ -9,6 +9,8 @@ on:
       - '.github/workflows/swift-e2e-cli-tests.yml'
       - '.github/workflows/swift-e2e-tests.yml'
       - '.github/workflows/build.yml'
+      - '.github/ci-tests/host-sensor-loopback/**'
+      - 'go/scripts/test-ci.sh'
       - '.github/actions/swift-e2e-run/**'
       - '.github/scripts/swift_e2e_gate_test.py'
       - 'swift/Scripts/E2E*'
@@ -25,6 +27,8 @@ on:
       - '.github/workflows/swift-e2e-cli-tests.yml'
       - '.github/workflows/swift-e2e-tests.yml'
       - '.github/workflows/build.yml'
+      - '.github/ci-tests/host-sensor-loopback/**'
+      - 'go/scripts/test-ci.sh'
       - '.github/actions/swift-e2e-run/**'
       - '.github/scripts/swift_e2e_gate_test.py'
       - 'swift/Scripts/E2E*'
@@ -71,3 +75,7 @@ jobs:
       - name: Run CLI tests
         working-directory: swift/WendyE2ETests
         run: swift test --filter SwiftE2ETestingCLITests
+
+      - name: Run host-sensor-loopback controls
+        working-directory: swift/WendyE2ETests
+        run: swift test --filter HostSensorLoopbackControlTests

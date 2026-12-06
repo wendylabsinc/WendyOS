@@ -48,6 +48,7 @@ OUTPUT_DIR="${WENDY_E2E_OUTPUT_DIR:-}"
 CLI_ROOT_DIR="${WENDY_E2E_CLI_ROOT_DIR:-}"
 CLI_REPO_DIR="${WENDY_E2E_CLI_REPO_DIR:-}"
 CLI_BIN_DIR="${WENDY_E2E_CLI_BIN_DIR:-}"
+CLI_TEST_TOOL_DIR="${WENDY_E2E_CLI_TEST_TOOL_DIR:-}"
 CLI_AUTH_CONFIG_EXPLICIT="${WENDY_E2E_CLI_AUTH_CONFIG_PATH:-}"
 CLI_AUTH_CONFIG_PATH="$CLI_AUTH_CONFIG_EXPLICIT"
 CLI_DEVICE_CACHE_FIXTURE="${WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE:-}"
@@ -450,6 +451,13 @@ if [[ "$SCENARIO_AGENT" == true ]]; then
   fi
 fi
 
+build_suite_tool() {
+  echo "==> Building Swift E2E tools"
+  swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+  SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
+}
+SUITE_TOOL=""
+
 if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
   if [[ "$(uname -s)" != Linux || "$MANAGED_AGENT" != true || "$DEVICE_ADDRESS" != 127.0.0.1:50051 ||
         -n "$CLI_ADDRESS$AGENT_ADDRESS$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE${WENDY_AGENT_SOCKET:-}" ||
@@ -457,9 +465,22 @@ if [[ "${WENDY_E2E_MANAGED_HTTP_APP:-}" == true ]]; then
     echo "ERROR: managed container apps require a local Linux --managed-agent at 127.0.0.1:50051, serial per-test isolation, and no supplied credentials, socket override or LAN/Cloud opt-ins." >&2
     exit 64
   fi
-  python3 -I "$SWIFT_DIR/../.github/ci-tests/http-app-loop/verify_managed_agent.py" --preflight
+  build_suite_tool
+  "$SUITE_TOOL" managed-agent preflight
 fi
 
+if [[ "${WENDY_E2E_NETWORK_APP:-}" == "true" ]]; then
+  if [[ "$MANAGED_AGENT" != true || "$ISOLATION" != per-test || "$PARALLEL" != false ||
+        "$DEVICE_ADDRESS" != 127.0.0.1:50051 || -n "$CLI_ADDRESS$AGENT_ADDRESS${WENDY_AGENT_SOCKET:-}" ||
+        -n "$CLI_AUTH_CONFIG_EXPLICIT$CLI_DEVICE_CACHE_FIXTURE" || "$LIMITED_AUTH" == true ]]; then
+    echo "ERROR: app network specs require a local, private managed runtime on 127.0.0.1:50051." >&2
+    exit 64
+  fi
+  if [[ -z "$SUITE_TOOL" ]]; then
+    build_suite_tool
+  fi
+  "$SUITE_TOOL" managed-agent network-preflight
+fi
 if [[ "$COVERAGE" == "true" ]]; then
   if [[ "$PARALLEL" == "true" ]]; then
     echo "ERROR: --coverage requires sequential execution without --parallel." >&2
@@ -676,6 +697,18 @@ run_cli_command() {
   fi
 }
 
+expand_cli_remote_path() {
+  local path="$1"
+  run_cli_command "set -eu
+path=$(shell_quote "$path")
+case \"\$path\" in
+  '~'|'\\$HOME') printf '%s' \"\${HOME:?}\" ;;
+  '~/'*) printf '%s/%s' \"\${HOME:?}\" \"\${path#~/}\" ;;
+  '\\$HOME/'*) printf '%s/%s' \"\${HOME:?}\" \"\${path#\\$HOME/}\" ;;
+  *) printf '%s' \"\$path\" ;;
+esac"
+}
+
 resolve_cli_auth_config_path() {
   if [[ -n "$CLI_AUTH_CONFIG_PATH" ]]; then
     printf "%s" "$CLI_AUTH_CONFIG_PATH"
@@ -693,33 +726,43 @@ resolve_cli_auth_config_path() {
   fi
 }
 
-# Choose on the CLI machine, before changing HOME. A native validation failure
-# is final; only an unprovisioned or unsupported host takes the Python route.
+# Prepare the Swift validator on the CLI machine before changing HOME.
+prepare_limited_auth_tool() {
+  if [[ -n "$CLI_ADDRESS" ]]; then
+    if [[ -z "$CLI_TEST_TOOL_DIR" ]]; then
+      local remote_repo
+      remote_repo="$(expand_cli_remote_path "$CLI_REPO_DIR")" || return 1
+      CLI_TEST_TOOL_DIR="$(run_cli_command "set -eu; cd $(shell_quote "$remote_repo/swift/WendyE2ETests"); swift build --product swift-e2e-testing >/dev/null; swift build --show-bin-path")" || return 1
+    fi
+  elif [[ -z "$CLI_TEST_TOOL_DIR" ]]; then
+    CLI_TEST_TOOL_DIR="${SUITE_TOOL%/*}"
+  fi
+}
+
 select_limited_auth_command() {
-  local tool="$SUITE_TOOL" available
-  if [[ -n "$CLI_ADDRESS" ]]; then tool="$CLI_BIN_DIR/swift-e2e-testing"; fi
+  local tool="$CLI_TEST_TOOL_DIR/swift-e2e-testing" available
   available="$(run_cli_command "set -eu
-tool=$(shell_quote "$tool")
-os=\$(uname -s)
-case \"\$os\" in
-  Darwin|Linux)
-    if [ -x \"\$tool\" ] && [ -x \"\${tool%/*}/wendy-e2e-process\" ] &&
-       help=\"\$(ulimit -c 0; \"\$tool\" _limited-auth --help 2>/dev/null)\" &&
-       printf '%s\n' \"\$help\" | grep -Fxq 'USAGE: swift-e2e-testing _limited-auth <source> [<destination>]' &&
-       (ulimit -c 0; \"\${tool%/*}/wendy-e2e-process\" --exec-environment 0 /bin/sh -c 'exit 0') >/dev/null 2>&1; then
-      printf native
-      exit 0
-    fi ;;
-esac
-printf python")" || return 1
+    tool=$(shell_quote "$tool")
+    os=\$(uname -s)
+    case \"\$os\" in
+      Darwin|Linux)
+        if [ -x \"\$tool\" ] &&
+           help=\"\$(ulimit -c 0; \"\$tool\" _limited-auth --help 2>/dev/null)\" &&
+           printf '%s\n' \"\$help\" | grep -Fxq 'USAGE: swift-e2e-testing _limited-auth <source> [<destination>]'; then
+          printf native
+          exit 0
+        fi ;;
+    esac
+    echo 'ERROR: the Swift limited-auth fixture tool is unavailable on the CLI host.' >&2
+    exit 69")" || return $?
   case "$available" in
     native) printf '%s _limited-auth' "$(shell_quote "$tool")" ;;
-    python) printf 'python3 -I %s' "$(shell_quote "$CLI_REPO_DIR/swift/Scripts/E2EReadOnlyAuth.py")" ;;
     *) return 1 ;;
   esac
 }
 
 admit_limited_cli_auth_fixture() {
+  prepare_limited_auth_tool || return 1
   LIMITED_AUTH_COMMAND="$(select_limited_auth_command)" || return 1
   run_cli_command "$LIMITED_AUTH_COMMAND $(shell_quote "$CLI_AUTH_CONFIG_PATH")"
 }
@@ -1406,12 +1449,10 @@ fi
 
 # The watchdog must exist before it can supervise the SwiftPM test/build process.
 # Coverage already uses this same tool; ordinary runs need the bootstrap too.
-echo "==> Building Swift E2E tools"
-swift build --package-path "$PACKAGE_DIR" --product swift-e2e-testing
+if [[ -z "$SUITE_TOOL" ]]; then build_suite_tool; fi
 if [[ -n "$CLI_DEVICE_CACHE_FIXTURE" || ( -z "$CLI_ADDRESS" && "$LIMITED_AUTH" == true ) ]]; then
   swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
 fi
-SUITE_TOOL="$(swift build --package-path "$PACKAGE_DIR" --show-bin-path)/swift-e2e-testing"
 if [[ "$LIMITED_AUTH" == true ]]; then
   admit_limited_cli_auth_fixture
 fi
@@ -1425,6 +1466,19 @@ if [[ "$COVERAGE" == "true" ]]; then
   mkdir -p "$GOCOVERDIR"
 fi
 build_cli
+if [[ "${WENDY_E2E_LEGACY_INTEGRATION:-}" == true ]]; then
+  if [[ -z "$CLI_TEST_TOOL_DIR" ]]; then
+    if [[ -z "$CLI_ADDRESS" ]]; then
+      CLI_TEST_TOOL_DIR="${SUITE_TOOL%/*}"
+    else
+      remote_repo="$(expand_cli_remote_path "$CLI_REPO_DIR")"
+      CLI_TEST_TOOL_DIR="$(run_cli_command "set -eu; cd $(shell_quote "$remote_repo/swift/WendyE2ETests"); swift build --product swift-e2e-testing >/dev/null; swift build --product wendy-e2e-process >/dev/null; swift build --show-bin-path")"
+    fi
+  fi
+  if [[ -z "$CLI_ADDRESS" ]]; then
+    swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
+  fi
+fi
 if [[ "$MANAGED_AGENT" == "true" ]]; then
   build_managed_agent
   if [[ "$SCENARIO_AGENT" != true ]]; then start_managed_agent; fi
@@ -1434,11 +1488,13 @@ fi
 preflight_cli_auth_fixture
 
 SWIFT_TEST_ENV=(
+  "WENDY_E2E_MANAGED_DATA_PID=$MANAGED_AGENT_PID"
   "WENDY_E2E_RUN_ID=$RUN_ID"
   "WENDY_E2E_RUN_DIR=$RUN_DIR"
   "WENDY_E2E_CLI_RUN_DIR=$CLI_RUN_DIR"
   "WENDY_E2E_CLI_REPO_DIR=$CLI_REPO_DIR"
   "WENDY_E2E_CLI_BIN_DIR=$CLI_BIN_DIR"
+  "WENDY_E2E_CLI_TEST_TOOL_DIR=$CLI_TEST_TOOL_DIR"
   "WENDY_E2E_CLI_AUTH_CONFIG_PATH=$CLI_AUTH_CONFIG_PATH"
   "WENDY_E2E_CLI_DEVICE_CACHE_PATH=$CLI_DEVICE_CACHE_PATH"
   "WENDY_E2E_CLI_USER=$CLI_USER"
