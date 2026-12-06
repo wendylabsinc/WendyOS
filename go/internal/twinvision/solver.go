@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const PolicyVersion = 1
+const PolicyVersion = 2
 
 type Frame struct {
 	Width    int     `json:"width"`
@@ -77,6 +77,61 @@ func Landmarks(raw json.RawMessage, model []byte, revision string) ([]byte, erro
 	return m.Landmarks, nil
 }
 
+// References adds optional per-view SIFT/ORB data for fixed-camera alignment.
+// Robot landmark exclusion continues to use Landmarks, which returns only the
+// original records and cannot accidentally restore an excluded landmark.
+func References(raw json.RawMessage, model []byte, revision string) ([]byte, error) {
+	if len(raw) > 64<<20 {
+		return nil, errors.New("visual reference map is too large")
+	}
+	landmarks, err := Landmarks(raw, model, revision)
+	if err != nil {
+		return nil, err
+	}
+	var m struct{ ReferenceAtlas []byte }
+	if err = json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	if len(m.ReferenceAtlas) == 0 {
+		return landmarks, nil
+	}
+	if err = validateReferenceAtlas(m.ReferenceAtlas); err != nil {
+		return nil, err
+	}
+	result := append([]byte{}, referenceEnvelopeMagic...)
+	result = binary.LittleEndian.AppendUint32(result, uint32(len(landmarks)))
+	result = append(result, landmarks...)
+	return append(result, m.ReferenceAtlas...), nil
+}
+
+// The first float is NaN, so this envelope cannot collide with a valid legacy
+// landmark record. The full atlas parser lives in the isolated native worker.
+var referenceEnvelopeMagic = []byte{0, 0, 0xc0, 0x7f, 'W', 'R', 'A', '2'}
+
+func validateReferenceAtlas(atlas []byte) error {
+	if len(atlas) < 8 || len(atlas) > 32<<20 || string(atlas[:4]) != "WRA1" || binary.LittleEndian.Uint32(atlas[4:8]) < 1 || binary.LittleEndian.Uint32(atlas[4:8]) > 512 {
+		return errors.New("invalid reference atlas")
+	}
+	return nil
+}
+func splitReferences(data []byte) ([]byte, []byte, error) {
+	if !bytes.HasPrefix(data, referenceEnvelopeMagic) {
+		return data, nil, nil
+	}
+	if len(data) < 12 {
+		return nil, nil, errors.New("truncated reference map")
+	}
+	size := uint64(binary.LittleEndian.Uint32(data[8:12]))
+	if size < 120*131*4 || size > 12000*131*4 || size%(131*4) != 0 || size > uint64(len(data)-12) {
+		return nil, nil, errors.New("invalid reference map length")
+	}
+	atlas := data[12+int(size):]
+	if err := validateReferenceAtlas(atlas); err != nil {
+		return nil, nil, err
+	}
+	return data[12 : 12+int(size)], atlas, nil
+}
+
 // Solve runs the same bounded worker and OpenCV build for all clients. Native
 // crashes and cancellation cannot kill or indefinitely block the twin service.
 func Solve(ctx context.Context, landmarks []byte, f Frame, lens [9]float64, provenance int32, verification bool) (Result, error) {
@@ -84,16 +139,31 @@ func Solve(ctx context.Context, landmarks []byte, f Frame, lens [9]float64, prov
 	if e := f.Validate(); e != nil {
 		return result, e
 	}
+	flat, atlas, err := splitReferences(landmarks)
+	if err != nil {
+		return result, err
+	}
+	if len(flat) < 120*131*4 || len(flat) > 12000*131*4 || len(flat)%(131*4) != 0 {
+		return result, errors.New("invalid landmark count")
+	}
+	version := int32(1)
+	if len(atlas) > 0 {
+		version = 2
+	}
 	var b bytes.Buffer
 	mode := int32(0)
 	if verification {
 		mode = 1
 	}
-	for _, v := range []int32{1, int32(f.Width), int32(f.Height), int32(len(landmarks) / (131 * 4)), mode, provenance} {
+	for _, v := range []int32{version, int32(f.Width), int32(f.Height), int32(len(flat) / (131 * 4)), mode, provenance} {
 		binary.Write(&b, binary.LittleEndian, v)
 	}
 	binary.Write(&b, binary.LittleEndian, lens)
-	b.Write(landmarks)
+	if version == 2 {
+		binary.Write(&b, binary.LittleEndian, int32(len(atlas)))
+	}
+	b.Write(flat)
+	b.Write(atlas)
 	b.Write(f.Gray)
 	executable := os.Getenv("WENDY_TWIN_VISION_WORKER")
 	if executable == "" {

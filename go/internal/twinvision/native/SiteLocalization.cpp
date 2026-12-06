@@ -8,14 +8,22 @@
 #include <set>
 #include <tuple>
 #include <algorithm>
+#include <array>
+#include <cstring>
 
 namespace {
+struct ReferenceView {
+ std::array<double,4> k;std::array<double,16> transform;
+ std::vector<cv::Point3f> siftPoints,orbPoints;cv::Mat sift,orb;
+};
 struct Map {
+ std::vector<ReferenceView> views;size_t referenceBytes=0;
  std::vector<cv::Point3f> points;
  cv::Mat descriptors;
  cv::Ptr<cv::SIFT> sift=cv::SIFT::create(800);
  uint64_t observations=0;
 };
+void captureReference(Map&,const uint8_t*,int,int,const float*,const uint8_t*,int,int,const double*,const double*);
 // A bounded reservoir keeps sampling after the map fills. Otherwise the first
 // part of a room scan consumes every slot and later viewpoints are discarded.
 uint64_t reservoirIndex(uint64_t count){
@@ -46,6 +54,43 @@ double reprojection(const std::vector<cv::Point3f>&xyz,const std::vector<cv::Poi
  for(size_t i=0;i<uv.size();++i){double e=cv::norm(projected[i]-uv[i]);if(!std::isfinite(e)||e>maximumError)return 1e9;sum+=e*e;}
  return std::sqrt(sum/uv.size());
 }
+// Linearized pose sensitivity, conditional on correct metric landmarks. This
+// does not certify map accuracy. Unknown focal length remains a nuisance even
+// when an approximate candidate was fitted with a fixed focal seed.
+bool constrainedPose(const std::vector<cv::Point3f>&points,const cv::Mat&K,const cv::Mat&D,
+                     const cv::Mat&r,const cv::Mat&t,double sigma,bool unknownFocal,bool jointLens){
+ std::vector<cv::Point2f> projected;cv::Mat jac;
+ cv::projectPoints(points,r,t,K,D,projected,jac);
+ int columns=6+(unknownFocal?1:0)+(jointLens?4:0);
+ if(jac.rows<columns)return false;
+ cv::Mat J(jac.rows,columns,CV_64F);jac.colRange(0,6).copyTo(J.colRange(0,6));
+ if(unknownFocal){cv::Mat focal=jac.col(6)*K.at<double>(0,0)+jac.col(7)*K.at<double>(1,1);focal.copyTo(J.col(6));}
+ if(jointLens)for(int c=0;c<4;++c)jac.col(8+c).copyTo(J.col(7+c));
+ cv::SVD svd(J);
+ double largest=svd.w.at<double>(0),smallest=svd.w.at<double>(columns-1);
+ if(!std::isfinite(largest)||smallest<largest*1e-8||smallest<=0)return false;
+ cv::Mat inverse=cv::Mat::zeros(columns,columns,CV_64F);
+ for(int c=0;c<columns;++c)inverse.at<double>(c,c)=std::pow(sigma/svd.w.at<double>(c),2);
+ cv::Mat covariance=svd.vt.t()*inverse*svd.vt;
+ cv::Mat R;cv::Rodrigues(r,R);cv::Mat center=-R.t()*t;
+ cv::Mat transform=cv::Mat::zeros(6,columns,CV_64F);
+ constexpr double step=1e-5;
+ for(int c=0;c<6;++c){
+  cv::Mat rr=r.clone(),tt=t.clone();(c<3?rr:tt).at<double>(c%3)+=step;
+  cv::Mat nextR;cv::Rodrigues(rr,nextR);cv::Mat nextCenter=-nextR.t()*tt;
+  for(int row=0;row<3;++row)transform.at<double>(row,c)=(nextCenter.at<double>(row)-center.at<double>(row))/step;
+  cv::Mat delta=nextR.t()*R;
+  transform.at<double>(3,c)=(delta.at<double>(2,1)-delta.at<double>(1,2))/(2*step);
+  transform.at<double>(4,c)=(delta.at<double>(0,2)-delta.at<double>(2,0))/(2*step);
+  transform.at<double>(5,c)=(delta.at<double>(1,0)-delta.at<double>(0,1))/(2*step);
+ }
+ cv::Mat pose=transform*covariance*transform.t(),values;
+ if(!cv::checkRange(pose))return false;
+ cv::eigen(pose(cv::Rect(0,0,3,3)),values);double position=std::sqrt(7.815*std::max(0.,values.at<double>(0)));
+ cv::eigen(pose(cv::Rect(3,3,3,3)),values);double angle=std::sqrt(7.815*std::max(0.,values.at<double>(0)))*180/CV_PI;
+ return position<=.15&&angle<=3.;
+}
+
 bool validLens(const cv::Mat&K,const cv::Mat&D,int w,int h){
  double fx=K.at<double>(0,0),fy=K.at<double>(1,1),cx=K.at<double>(0,2),cy=K.at<double>(1,2);
  if(!cv::checkRange(K)||!cv::checkRange(D)||fx<.3*w||fx>5*w||fy<.3*h||fy>5*w||cx<.15*w||cx>.85*w||cy<.15*h||cy>.85*h)return false;
@@ -64,6 +109,7 @@ extern "C" int32_t WSMapAdd(void*p,const uint8_t*gray,int32_t w,int32_t h,const 
  if(!p||!gray||!depth||!confidence||!imageSize(w,h)||dw<8||dh<8||dw>1024||dh>1024||!finiteValues(k,4)||!finiteValues(T,16)||k[0]<=0||k[1]<=0)return -1;
  try{
   auto&m=*static_cast<Map*>(p);
+  captureReference(m,gray,w,h,depth,confidence,dw,dh,k,T);
   std::vector<cv::KeyPoint> keys;cv::Mat desc;m.sift->detectAndCompute(cv::Mat(h,w,CV_8U,const_cast<uint8_t*>(gray)),cv::noArray(),keys,desc);
   std::multiset<std::tuple<int,int,int>> seen;for(auto&v:m.points)seen.insert(voxel(v));
   for(size_t i=0;i<keys.size();++i){
@@ -98,6 +144,8 @@ extern "C" int32_t WSMapImport(void*p,const float*data,int32_t count){
   next.points.emplace_back(row[0],row[1],row[2]);next.descriptors.push_back(cv::Mat(1,128,CV_32F,const_cast<float*>(row+3)).clone());
  }next.observations=uint64_t(count);*static_cast<Map*>(p)=std::move(next);return count;}catch(...){return -1;}
 }
+#include "ReferenceAtlas.inc"
+
 static WSLocalization solveCameraFit(const double*xyz,const double*uv,int32_t n,int32_t w,int32_t h,const double*known,bool estimated,bool refineFocal=false){
  WSLocalization out={};out.reason=1;out.matches=n;
  const double pixelScale=double(std::max(w,h))/WS_ALIGNMENT_REFERENCE_SIZE;
@@ -133,7 +181,7 @@ static WSLocalization solveCameraFit(const double*xyz,const double*uv,int32_t n,
   // Small sets must survive four independent train/validation splits. Every
   // correspondence is withheld once; neither duplicated observations nor a
   // low training residual can stand in for geometric evidence.
-  const int folds=best<60?4:1;
+  const int folds=(estimated||best<60)?4:1;
   for(int fold=0;fold<folds;++fold){
    std::vector<cv::Point3f> train,hold;std::vector<cv::Point2f> trainUV,holdUV;
    for(int i=0;i<best;++i){if(i%4==fold){hold.push_back(consensus[i]);holdUV.push_back(allUV[i]);}else{train.push_back(consensus[i]);trainUV.push_back(allUV[i]);}}
@@ -159,8 +207,8 @@ static WSLocalization solveCameraFit(const double*xyz,const double*uv,int32_t n,
     cv::Mat delta=nextR*firstR.t();double cosine=(cv::trace(delta)[0]-1)*.5;
     double angle=std::acos(std::clamp(cosine,-1.,1.));
     cv::Mat firstPosition=-firstR.t()*t,nextPosition=-nextR.t()*fitT;
-    if(angle>(estimated?10:3)*CV_PI/180||cv::norm(firstPosition-nextPosition)>(estimated?.30:.08)||
-       std::abs(fitK.at<double>(0,0)/K.at<double>(0,0)-1)>(estimated?.20:.05)||
+    if(angle>3*CV_PI/180||cv::norm(firstPosition-nextPosition)>(estimated?.15:.08)||
+       std::abs(fitK.at<double>(0,0)/K.at<double>(0,0)-1)>(estimated?.08:.05)||
        std::abs(fitK.at<double>(0,2)-K.at<double>(0,2))>.03*w||
        std::abs(fitK.at<double>(1,2)-K.at<double>(1,2))>.03*h)return out;
     std::vector<cv::Point2f> edge{{0,0},{float(w)/2,0},{float(w),0},{float(w),float(h)/2},{float(w),float(h)},{float(w)/2,float(h)},{0,float(h)},{0,float(h)/2}},firstRays,nextRays;
@@ -172,6 +220,8 @@ static WSLocalization solveCameraFit(const double*xyz,const double*uv,int32_t n,
    }
   }
   out.rms=std::sqrt(validationSum/validationCount);
+  out.reason=9;
+  if(!constrainedPose(consensus,K,D,r,t,std::max(2.*pixelScale,out.rms),estimated||!known,!known&&!estimated))return out;
   out.fitted_lens=known?0:(estimated?2:1);
   cv::Mat R;cv::Rodrigues(r,R);cv::Mat worldR=R.t(),position=-worldR*t;
   for(auto&p:consensus){cv::Mat v=(cv::Mat_<double>(3,1)<<p.x,p.y,p.z);cv::Mat q=R*v+t;if(q.at<double>(2)<=.1)return out;}
@@ -185,20 +235,18 @@ static WSLocalization solveCameraFit(const double*xyz,const double*uv,int32_t n,
 static WSLocalization solveCamera(const double*xyz,const double*uv,int32_t n,int32_t w,int32_t h,const double*known,bool estimated){
  if(!estimated||known)return solveCameraFit(xyz,uv,n,w,h,known,estimated);
  try{
- // Validate every assumed focal length independently. Choosing a RANSAC
- // winner first can discard a valid solution, or hide focal/depth ambiguity.
+ // Refine each focal seed independently. A discrete guess is initialization,
+ // not an estimated lens, even when its fixed-lens reprojection error is low.
  WSLocalization best={};best.reason=1;best.matches=n;
  std::vector<WSLocalization> candidates;
  for(double factor:{.35,.45,.6,.8,1.0,1.4,2.0}){
   double lens[]={factor*w,factor*w,w/2.,h/2.,0,0,0,0,0};
-  auto fit=solveCameraFit(xyz,uv,n,w,h,lens,true);
-  if(fit.success)candidates.push_back(fit);
-  else if(fit.inliers>best.inliers||(fit.inliers==best.inliers&&fit.reason>best.reason))best=fit;
   // With real depth variation, solve the focal length continuously rather
   // than quantizing distance to the seed grid. This remains an estimated
   // pinhole lens, with principal point and distortion explicitly assumed.
   auto refined=solveCameraFit(xyz,uv,n,w,h,lens,true,true);
   if(refined.success)candidates.push_back(refined);
+  else if(refined.inliers>best.inliers||(refined.inliers==best.inliers&&refined.reason>best.reason))best=refined;
  }
  if(candidates.empty())return best;
  best=candidates.front();
@@ -211,13 +259,13 @@ static WSLocalization solveCamera(const double*xyz,const double*uv,int32_t n,int
    for(int col=0;col<3;++col)trace+=fit.world_from_camera[col*4+row]*best.world_from_camera[col*4+row];
   }
   double angle=std::acos(std::clamp((trace-1)*.5,-1.,1.));
-  if(std::sqrt(distance)>.30||angle>10*CV_PI/180){best.success=0;best.reason=8;best.fitted_lens=2;return best;}
+  if(std::sqrt(distance)>.20||angle>5*CV_PI/180){best.success=0;best.reason=8;best.fitted_lens=2;return best;}
  }
  best.fitted_lens=2;
  return best;
  }catch(...){WSLocalization failure={};failure.reason=6;failure.matches=n;return failure;}
 }
-static WSLocalization localize(void*p,const uint8_t*gray,int32_t w,int32_t h,const double*known,bool estimated){
+static WSLocalization legacyLocalize(void*p,const uint8_t*gray,int32_t w,int32_t h,const double*known,bool estimated){
  WSLocalization out={};out.reason=1;if(!p||!gray||!imageSize(w,h))return out;
  try{
   auto&m=*static_cast<Map*>(p);if(m.points.size()<120)return out;
@@ -276,6 +324,8 @@ static WSLocalization localize(void*p,const uint8_t*gray,int32_t w,int32_t h,con
 
 extern "C" WSLocalization WSSolveCamera(const double*xyz,const double*uv,int32_t n,int32_t w,int32_t h,const double*known){return solveCamera(xyz,uv,n,w,h,known,false);}
 extern "C" WSLocalization WSSolveCameraEstimated(const double*xyz,const double*uv,int32_t n,int32_t w,int32_t h){return solveCamera(xyz,uv,n,w,h,nullptr,true);}
+#include "ReferenceMatching.inc"
+
 extern "C" WSLocalization WSLocalize(void*p,const uint8_t*gray,int32_t w,int32_t h,const double*known){return localize(p,gray,w,h,known,false);}
 extern "C" WSLocalization WSLocalizeWithAssumedLens(void*p,const uint8_t*gray,int32_t w,int32_t h,const double*known){return localize(p,gray,w,h,known,true);}
 extern "C" WSLocalization WSLocalizeEstimated(void*p,const uint8_t*gray,int32_t w,int32_t h){return localize(p,gray,w,h,nullptr,true);}

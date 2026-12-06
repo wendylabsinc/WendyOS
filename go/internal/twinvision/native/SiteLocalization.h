@@ -21,6 +21,10 @@ int32_t WSMapAdd(void *map, const uint8_t *gray, int32_t width, int32_t height,
     const double *intrinsics4, const double *optical_to_world16);
 int32_t WSMapExport(void *map, float *landmarks, int32_t capacity);
 int32_t WSMapImport(void *map, const float *landmarks, int32_t count);
+// Optional bounded WRA1 reference atlas, separate from legacy SIFT records.
+int32_t WSMapReferenceAtlasSize(void *map);
+int32_t WSMapExportReferenceAtlas(void *map, uint8_t *bytes, int32_t capacity);
+int32_t WSMapImportReferenceAtlas(void *map, const uint8_t *bytes, int32_t size);
 typedef struct {
     int32_t success, reason, matches, inliers, fitted_lens;
     double fx, fy, cx, cy, distortion[5], rms, world_from_camera[16];

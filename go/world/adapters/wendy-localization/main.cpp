@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
         std::map<std::string, std::string> args;
         for (int i = 1; i < argc; i += 2) {
             std::string key = argv[i];
-            if (i+1 >= argc || (key != "--landmarks" && key != "--image" && key != "--mode" && key != "--lens") ||
+            if (i+1 >= argc || (key != "--landmarks" && key != "--image" && key != "--mode" && key != "--lens" && key != "--reference-atlas") ||
                 !args.emplace(key, argv[i+1]).second) throw std::runtime_error("invalid arguments");
         }
         if (!args.count("--landmarks") || !args.count("--image") || !args.count("--mode"))
@@ -121,6 +121,11 @@ int main(int argc, char** argv) {
         std::unique_ptr<void, decltype(&WSMapDestroy)> map(WSMapCreate(), WSMapDestroy);
         const int count = int(landmarks.size() / WS_LANDMARK_FLOATS);
         if (!map || WSMapImport(map.get(), landmarks.data(), count) != count) throw std::runtime_error("invalid landmarks");
+        if (args.count("--reference-atlas")) {
+            auto atlas = readFile(args.at("--reference-atlas"), 32 * 1024 * 1024);
+            if (WSMapImportReferenceAtlas(map.get(), atlas.data(), int32_t(atlas.size())) < 1)
+                throw std::runtime_error("invalid reference atlas");
+        }
         WSLocalization result{};
         if (mode == "estimated") result = WSLocalizeEstimated(map.get(), image.pixels.data(), image.width, image.height);
         else if (mode == "assumed") result = WSLocalizeWithAssumedLens(map.get(), image.pixels.data(), image.width, image.height, lens.data());

@@ -29,6 +29,9 @@ approximate-lens search. The parent chooses any fallback and verifies independen
 frames. A numeric lens supplied as `measured` must have prior calibration evidence;
 the command cannot establish that provenance itself.
 
+Add `--reference-atlas map.wra` to include per-view SIFT/ORB references in WRA1
+format alongside the landmark file. The atlas must be at most 32 MiB.
+
 The landmark file is little-endian IEEE float32, 120–12,000 records. Each record
 contains metric scan-world x/y/z followed by 128 SIFT descriptor floats. The image
 is bounded binary PGM with exactly three newline-terminated header lines: `P5`,

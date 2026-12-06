@@ -324,7 +324,7 @@ func (s *Store) Put(r Room) (Room, error) {
 			}
 		}
 		if r.HasVisualMap {
-			if !r.HasModel || len(r.VisualMap) > 16<<20 {
+			if !r.HasModel || len(r.VisualMap) > 64<<20 {
 				return r, errors.New("invalid visual map")
 			}
 			if e = s.writeAsset(r.Site.ID, ".visual-map", r.VisualMap); e != nil {
