@@ -399,7 +399,8 @@ final class AppModel: ObservableObject {
             let raw = error.localizedDescription
             let denied = (error as? WendyError)?.code == .networkUnavailable ? await LocalNetworkAccess.denied(selector: device.selector) : false
             guard connectionAttempt == attempt, !Task.isCancelled else { return }
-            detailError = denied ? WendyError(message: raw, code: .localNetworkDenied, remedy: .openNetworkSettings) : WendyError(error)
+            detailError = denied ? WendyError(message: raw, code: .localNetworkDenied, remedy: .openNetworkSettings)
+                : ConnectionRecovery.activeAttemptFailure(WendyError(error))
         }
     }
 
@@ -429,7 +430,7 @@ final class AppModel: ObservableObject {
         } catch {
             guard connectionAttempt == previous, !Task.isCancelled else { return }
             connectingDevice = nil
-            detailError = WendyError(error)
+            detailError = ConnectionRecovery.activeAttemptFailure(WendyError(error))
         }
     }
 

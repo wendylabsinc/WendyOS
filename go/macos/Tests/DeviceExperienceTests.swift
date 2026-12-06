@@ -2,6 +2,39 @@ import XCTest
 @testable import WendyDesktop
 
 final class DeviceExperienceTests: XCTestCase {
+    @MainActor
+    func testCurrentBackendCancellationRecoversWithoutBlamingTheUser() async throws {
+        let failure = WendyError(message: "renewing device connection credentials: context canceled",
+                                 code: .cancelled, remedy: .none)
+        let model = AppModel { _, _, _ in throw failure }
+        await model.connect(Device(id: "test", name: "Test", selector: "cloud://test", transport: .cloud, address: ""))
+        let error = try XCTUnwrap(model.detailError)
+        XCTAssertEqual(error.code, .cancelled)
+        XCTAssertTrue(ConnectionRecovery.canRetry(error))
+        XCTAssertEqual(PresentedFailure(error).title, "Connection interrupted")
+        XCTAssertEqual(PresentedFailure(error).message, "Wendy will retry the connection automatically.")
+        XCTAssertEqual(error.message, failure.message)
+        // Other cancelled operations retain their original explicit semantics.
+        XCTAssertFalse(ConnectionRecovery.canRetry(failure))
+    }
+
+    @MainActor
+    func testCancelledConnectionTaskDoesNotScheduleRecovery() async {
+        let model = AppModel { _, _, _ in
+            try await Task.sleep(for: .seconds(60))
+            throw WendyError(message: "cancelled", code: .cancelled)
+        }
+        let device = Device(id: "test", name: "Test", selector: "cloud://test", transport: .cloud, address: "")
+        await withTaskGroup(of: Void.self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                await model.connect(device)
+            }
+        }
+        XCTAssertNil(model.detailError)
+        XCTAssertNil(model.connectingDevice)
+    }
+
     func testTypedRecoveryDoesNotDependOnDiagnosticWording() {
         let expired = WendyError(message: "arbitrary wording", code: .credentialsExpired, remedy: .signIn)
         XCTAssertTrue(PresentedFailure(expired).offersDeviceSignIn)

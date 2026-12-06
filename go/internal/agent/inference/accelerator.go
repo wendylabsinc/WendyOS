@@ -287,6 +287,19 @@ func planAccelerator(config data.CampaignInference, hardware Hardware, library s
 	return plan, nil
 }
 
+// PrepareAccelerator exposes the same pinned runtime to first-party workers
+// that already have their own Python environment. It never starts inference.
+func (f *ManagedFactory) PrepareAccelerator(ctx context.Context, config data.CampaignInference) (AcceleratorPlan, error) {
+	if config.Backend != "yolo_onnx" || (config.EffectiveAccelerator() != data.AcceleratorCPU && config.EffectiveAccelerator() != data.AcceleratorAuto && config.EffectiveAccelerator() != data.AcceleratorTensorRT) {
+		return AcceleratorPlan{}, errors.New("unsupported accelerator configuration")
+	}
+	root, err := filepath.Abs(f.Root)
+	if err != nil {
+		return AcceleratorPlan{}, err
+	}
+	return f.acceleratorPlan(ctx, root, config)
+}
+
 // acceleratorPlan probes the hardware, plans, and finds or fetches the
 // TensorRT bindings. It fails only for a tensorrt campaign that cannot have
 // TensorRT; an auto campaign falls back to the CPU and says why.

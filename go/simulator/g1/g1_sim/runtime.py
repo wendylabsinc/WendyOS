@@ -79,6 +79,18 @@ class Runtime:
         self.command_latency_ms = deque(maxlen=30000)
         self.pending_command = None
         self.threads = []
+        self.data_capture = None
+        capture_path = os.environ.get("G1_DATA_CAPTURE_DIR")
+        if capture_path:
+            from .data_capture import RuntimeCapture
+            self.data_capture = RuntimeCapture(self, capture_path)
+        self.background_mapping = None
+        mapping_path = os.environ.get("G1_BACKGROUND_MAP_DIR")
+        if mapping_path is None and os.environ.get("WENDY_DATA_STREAM_DIR"):
+            mapping_path = "/var/lib/g1-mapping"
+        if mapping_path:
+            from .mapping_runtime import RuntimeMapping
+            self.background_mapping = RuntimeMapping(self, mapping_path)
         self.ros_commands = self.ros_bridge = None
         if ros:
             from .commands import ROSCommands
@@ -180,6 +192,10 @@ class Runtime:
         targets = [self._physics]
         if self.render:
             targets.append(self._render)
+        if self.data_capture:
+            targets.append(self.data_capture.run)
+        if self.background_mapping:
+            targets.append(self.background_mapping.run)
         for target in targets:
             thread = threading.Thread(target=target, daemon=True)
             self.threads.append(thread)
@@ -356,6 +372,8 @@ class Runtime:
             result = self.sim.snapshot()
             result["project"] = self.project_status.copy()
             result["sensor_settings"] = self.sensor_settings.copy()
+            result["data_capture"] = self.data_capture.result.copy() if self.data_capture else None
+            result["background_mapping"] = self.background_mapping.result.copy() if self.background_mapping else None
             result["sensor_generation"] = self.sensor_generation
             inference = list(self.sim.policy.inference_ms)
             policy_updates = self.sim.policy.updates

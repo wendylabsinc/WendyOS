@@ -1,0 +1,10 @@
+numpy==2.2.6
+opencv-python-headless==4.11.0.86
+av==16.1.0
+onnxruntime==1.23.2
+onnx==1.19.1
+transformers==4.57.3
+torch==2.9.1
+torchvision==0.24.1
+faster-whisper==1.2.1
+sounddevice==0.5.3

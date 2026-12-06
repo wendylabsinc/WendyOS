@@ -53,6 +53,15 @@ struct DeviceIdentityRow: View {
 
 enum ConnectionRecovery {
     static func canRetry(_ error: WendyError) -> Bool { error.remedy == .retry }
+    // Call only after checking that the task and selected connection attempt
+    // are still current. A backend cancellation is then an interrupted dial,
+    // not evidence that the person cancelled their request.
+    static func activeAttemptFailure(_ error: WendyError) -> WendyError {
+        guard error.code == .cancelled, error.remedy == .none else { return error }
+        var interrupted = error
+        interrupted.remedy = .retry
+        return interrupted
+    }
     // Legacy setup flows have not yet adopted the bridge failure model.
     static func canRetry(_ message: String) -> Bool {
         if PresentedFailure(message).offersDeviceSignIn { return false }
@@ -96,8 +105,10 @@ struct DeviceConnectionView: View {
                     Button("Try again") { actions.submit { await model.retryConnection(device) } }
                 }
             } else {
-                ProgressView("Connecting…")
-                Text("We’ll reconnect as soon as your device is available.")
+                ProgressView(model.detailError == nil ? "Connecting…" : "Reconnecting…")
+                Text(model.detailError == nil
+                     ? "Opening a connection to your device."
+                     : "The connection was interrupted. Wendy will try again automatically.")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             if let error = model.detailError {
