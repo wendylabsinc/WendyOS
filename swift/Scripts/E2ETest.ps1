@@ -198,6 +198,7 @@ function Write-AttemptInfo([int]$Status) {
         attemptID = $script:RunID
         createdAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
         exitStatus = $Status
+        nativeIssuesRequested = $true
         git = [ordered]@{
             commit = if ($gitCommit) { $gitCommit } else { $null }
             branch = if ($gitBranch) { $gitBranch } else { $null }
@@ -443,9 +444,13 @@ Write-Output "    Transport: $(if ($Transport) { $Transport } else { '<none>' })
 
 Push-Location $PackageDir
 try {
-    & swift @swiftArgs
+    $issueStream = [System.IO.Path]::GetTempFileName()
+    & swift @swiftArgs --event-stream-version=0 --event-stream-output-path $issueStream
     $testStatus = $LASTEXITCODE
+    & swift run --skip-build swift-e2e-testing _issues $issueStream $script:RunDir
+    if ($testStatus -eq 0) { $testStatus = $LASTEXITCODE }
 } finally {
+    if ($issueStream) { Remove-Item -LiteralPath $issueStream -Force }
     Pop-Location
 }
 

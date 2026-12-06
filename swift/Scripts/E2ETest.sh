@@ -1173,6 +1173,7 @@ write_attempt_info() {
     printf '  "attemptID": '; json_string "$RUN_ID"; echo ","
     printf '  "createdAt": '; json_string "$created_at"; echo ","
     printf '  "exitStatus": %s,\n' "$status"
+    printf '  "nativeIssuesRequested": true,\n'
     printf '  "coverageRequested": '; json_bool "$COVERAGE"; echo ","
     echo '  "git": {'
     printf '    "commit": '; json_string_or_null "$git_commit"; echo ","
@@ -1242,6 +1243,7 @@ finalize_attempt() {
   local status=$?
   trap - EXIT
   set +e
+  if [[ -n "${ISSUE_STREAM:-}" ]]; then rm -f "$ISSUE_STREAM"; fi
   if [[ "$ATTEMPT_INFO_WRITTEN" != "true" ]]; then
     write_attempt_info "$status"
   fi
@@ -1266,6 +1268,7 @@ finalize_attempt() {
 # can diagnose setup, preflight, and test-launch failures that happen before
 # Swift Testing writes per-test recordings.
 exec > >(tee "$ATTEMPT_LOG_PATH") 2>&1
+ISSUE_STREAM=""
 trap finalize_attempt EXIT
 
 echo "==> Capturing Swift E2E attempt log: $ATTEMPT_LOG_PATH"
@@ -1359,6 +1362,7 @@ echo "    Agent OS: ${AGENT_OS:-<current>}"
 echo "    Transport: ${TRANSPORT:-<none>}"
 echo "    Managed agent: $MANAGED_AGENT"
 
+ISSUE_STREAM="$(mktemp)"
 set +e
 (
   cd "$PACKAGE_DIR"
@@ -1371,7 +1375,7 @@ set +e
     "$COVERAGE_TOOL" _capture --phase start --repo "$CLI_REPO_DIR" --run-dir "$RUN_DIR" ${capture_start_args[@]+"${capture_start_args[@]}"} || exit $?
     export WENDY_E2E_COVERAGE_CONTROL="$COVERAGE_CONTROL"
   fi
-  test_command=(swift "${SWIFT_TEST_ARGS[@]}" --xunit-output "$TEST_RESULTS_OUTPUT_PATH")
+  test_command=(swift "${SWIFT_TEST_ARGS[@]}" --xunit-output "$TEST_RESULTS_OUTPUT_PATH" --event-stream-version=0 --event-stream-output-path "$ISSUE_STREAM")
   run_swift_test_with_timeout \
     "$TEST_TIMEOUT_SECONDS" \
     "$RUN_DIR/timeout.json" \
@@ -1380,6 +1384,12 @@ set +e
 TEST_STATUS=$?
 set -e
 
+if swift run --package-path "$PACKAGE_DIR" --skip-build swift-e2e-testing _issues "$ISSUE_STREAM" "$RUN_DIR"; then
+  rm -f "$ISSUE_STREAM"
+else
+  issue_status=$?
+  if [[ "$TEST_STATUS" == 0 ]]; then TEST_STATUS=$issue_status; fi
+fi
 normalize_xunit_output
 bash "$SCRIPT_DIR/E2ESanitizeXUnit.sh" --run-dir "$RUN_DIR"
 

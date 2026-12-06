@@ -305,6 +305,13 @@ struct GoCoverage {
                     )
                 }
                 let cases = try XMLDocument(data: data).nodes(forXPath: "//testcase")
+                let info = try CoverageIO.read(run.appendingPathComponent("attempt.json"))
+                let issueFile = run.appendingPathComponent(NativeIssues.filename)
+                let capturedIssues = CoverageIO.exists(issueFile)
+                guard capturedIssues || info["nativeIssuesRequested"] as? Bool != true else {
+                    throw ValidationError("Native issue capture is incomplete")
+                }
+                let issues = try NativeIssues.load(at: run)
                 var seen = Set<Int>()
                 for item in cases {
                     guard let test = item as? XMLElement,
@@ -315,17 +322,29 @@ struct GoCoverage {
                         normalizedClassname(classname) + "/" + normalizedTestName(name) + "()"
                     let skipped = try !test.nodes(forXPath: "skipped").isEmpty
                     let failed = try !test.nodes(forXPath: "failure|error").isEmpty
-                    if let i = records.firstIndex(where: { $0["test"] as? String == identity }) {
-                        seen.insert(i)
-                        records[i]["testExitStatus"] = failed ? 1 : 0
+                    let i: Int
+                    if let existing = records.firstIndex(where: {
+                        $0["test"] as? String == identity
+                    }) {
+                        i = existing
                     } else {
+                        i = records.count
                         records.append([
                             "test": identity, "sourceID": source["sourceID"]!,
                             "status": skipped ? "skipped" : "no-data",
                             "cli": "not invoked through the scenario harness",
-                            "testExitStatus": failed ? 1 : 0,
                         ])
-                        seen.insert(records.count - 1)
+                    }
+                    seen.insert(i)
+                    records[i]["testExitStatus"] = failed ? 1 : 0
+                    if capturedIssues {
+                        let rows = issues.cases(
+                            suite: normalizedClassname(classname),
+                            test: normalizedTestName(name)
+                        )
+                        records[i]["knownAssertions"] = rows.reduce(0) { $0 + $1.knownAssertions }
+                        records[i]["unexpectedAssertions"] = rows.reduce(0) { $0 + $1.unexpectedAssertions }
+                        records[i]["passingOnlyEligible"] = !failed && !skipped && rows.isEmpty
                     }
                 }
                 guard records.indices.allSatisfy({ seen.contains($0) }) else {
@@ -333,7 +352,6 @@ struct GoCoverage {
                         "Scenario capture missing from suite xUnit; suite may have been interrupted"
                     )
                 }
-                let info = try CoverageIO.read(run.appendingPathComponent("attempt.json"))
                 let failures = try cases.reduce(0) {
                     try $0 + ($1.nodes(forXPath: "failure|error").isEmpty ? 0 : 1)
                 }
