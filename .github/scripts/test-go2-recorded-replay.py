@@ -165,7 +165,7 @@ def execute(args):
             overlay=output/(name+'.json');overlay.write_text(json.dumps({'Replace':replacements}))
             command(['env','CGO_ENABLED=0','go','test','-tags','regression_go2_h264','-overlay',str(overlay),'-c','./go/internal/agent/containerd','-o',str(output/(name+'.test'))],600)
         evidence['binary_sha256']={path.name:sha(path.read_bytes()) for path in output.glob('*.test')}
-        source_files=['.github/scripts/test-go2-recorded-replay.py','.github/scripts/run-go2-recorded-kernel.sh','.github/scripts/run-owned-media-test.py','.github/scripts/cleanup-owned-go2-camera.py','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmission.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmissionCommand.swift','swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift','go/internal/testfixture/go2video/admission.go','go/internal/testfixture/go2video/recorded.go','go/internal/agent/containerd/go2_h264_loopback_linux_test.go','go/internal/agent/services/go2_h264_capture_linux_test.go','go/internal/agent/containerd/helpers.go',*(row[1] for row in mutations)]
+        source_files=['.github/scripts/test-go2-recorded-replay.py','.github/scripts/test-go2-h264-loopback.sh','.github/scripts/go2_camera_rehearsal_test.py','.github/scripts/run-go2-recorded-kernel.sh','.github/scripts/run-owned-media-test.py','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmission.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayAdmissionCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2ReplayCameraCleanup.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2CameraCleanupCommand.swift','swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2ReplayAdmissionTests.swift','swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/Go2CameraCleanupTests.swift','go/internal/testfixture/go2video/admission.go','go/internal/testfixture/go2video/recorded.go','go/internal/agent/containerd/go2_h264_loopback_linux_test.go','go/internal/agent/services/go2_h264_capture_linux_test.go','go/internal/agent/containerd/helpers.go',*(row[1] for row in mutations)]
         evidence['source_hashes']={path:sha((ROOT/path).read_bytes()) for path in source_files}
         host_pid_namespace=os.readlink('/proc/self/ns/pid')
         for name,expected in [('normal',None),*((row[0],row[4]) for row in mutations)]:
@@ -183,7 +183,7 @@ def execute(args):
                 evidence['cleanup']='uncertain namespace drain; retained owned node '+label
                 raise ValueError(evidence['cleanup'])
             namespace_drained=True
-            command(['sudo','-n',*admission_env,'python3',str(SCRIPTS/'cleanup-owned-go2-camera.py'),'--label',label])
+            command(['sudo','-n',*admission_env,str(admission_cli),'go2-camera-cleanup','--label',label])
             owned_label=None
             evidence['cleanup']='owned namespace drained and exact-label node removed'
             verify_prepared()
@@ -206,7 +206,7 @@ def execute(args):
                 evidence['replay_passed']=False
                 if namespace_drained:
                     try:
-                        command(['sudo','-n',*admission_env,'python3',str(SCRIPTS/'cleanup-owned-go2-camera.py'),'--label',owned_label])
+                        command(['sudo','-n',*admission_env,str(admission_cli),'go2-camera-cleanup','--label',owned_label])
                         owned_label=None
                         evidence['cleanup']='owned namespace drained and exact-label node removed after failure'
                     except BaseException as error:

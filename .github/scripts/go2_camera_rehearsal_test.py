@@ -2,11 +2,8 @@
 """Offline provenance and bounded recording checks; no ROS/hardware calls."""
 import importlib.util
 import json
-import os
 from pathlib import Path
 import struct
-import stat
-from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest import mock
@@ -16,8 +13,6 @@ def load(name):
     spec=importlib.util.spec_from_file_location(name,ROOT/'.github/regression-coverage/manual'/f'{name}.py')
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 plan=load('go2-camera-rehearsal');record=load('go2-record-cdr')
-spec=importlib.util.spec_from_file_location('owned_go2_cleanup',Path(__file__).with_name('cleanup-owned-go2-camera.py'))
-cleanup=importlib.util.module_from_spec(spec);spec.loader.exec_module(cleanup)
 
 class Go2PhysicalProcedure(unittest.TestCase):
     def inventory(self,root):
@@ -89,29 +84,5 @@ class Go2PhysicalProcedure(unittest.TestCase):
             with self.assertRaises(ValueError):record.append_sample(out,self.payload(),[{'bytes':1}]*1800,1)
             with self.assertRaises(ValueError):record.append_sample(out,self.payload(),[{'bytes':64*1024*1024}],1)
             self.assertEqual(list(out.iterdir()),[])
-
-class OwnedGo2NodeCleanup(unittest.TestCase):
-    def test_no_node_and_foreign_label_never_open_control(self):
-        with tempfile.TemporaryDirectory() as temp, mock.patch.object(cleanup.os,'open') as opened:
-            cleanup.cleanup('ci-go2-'+'a'*12,Path(temp),Path(temp))
-            with self.assertRaises(ValueError):cleanup.cleanup('another-camera',Path(temp),Path(temp))
-            opened.assert_not_called()
-
-    def test_cleanup_uses_exact_label_and_node128(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);dev=root/'dev';sysfs=root/'sys';dev.mkdir()
-            node=dev/'video128';node.write_text('inert stand-in')
-            version=sysfs/'module/v4l2loopback/version';version.parent.mkdir(parents=True);version.write_text('0.15.4')
-            name=sysfs/'class/video4linux/video128/name';name.parent.mkdir(parents=True);name.write_text('ci-go2-'+'a'*12)
-            metadata=SimpleNamespace(st_mode=stat.S_IFCHR,st_ino=123,st_rdev=456)
-            with mock.patch.object(Path,'lstat',return_value=metadata), mock.patch.object(cleanup.os,'open',return_value=42) as opened, mock.patch.object(cleanup.os,'close') as closed, mock.patch.object(cleanup.fcntl,'ioctl',side_effect=lambda *args:node.unlink()) as ioctl:
-                cleanup.cleanup('ci-go2-'+'a'*12,dev,sysfs)
-                ioctl.assert_called_once_with(42,0x40047E02,128)
-                self.assertEqual(opened.call_args.args[0],dev/'v4l2loopback')
-                closed.assert_called_once_with(42)
-            node.write_text('inert stand-in');name.write_text('other-owned-camera')
-            with mock.patch.object(Path,'lstat',return_value=metadata), mock.patch.object(cleanup.os,'open') as opened:
-                with self.assertRaisesRegex(RuntimeError,'another camera'):cleanup.cleanup('ci-go2-'+'a'*12,dev,sysfs)
-                opened.assert_not_called()
 
 if __name__=='__main__':unittest.main()

@@ -16,6 +16,16 @@ struct Go2ReplayAdmissionCommand: AsyncParsableCommand {
     )
 
     mutating func run() async throws {
+        let result = try await Self.admitCurrentHost()
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var data = try encoder.encode(result)
+        data.append(0x0a)
+        FileHandle.standardOutput.write(data)
+    }
+
+    static func admitCurrentHost() async throws -> Go2ReplayAdmission.Result {
         #if os(Linux)
             let platform = "linux"
             let effectiveUID = Int(Glibc.geteuid())
@@ -28,7 +38,7 @@ struct Go2ReplayAdmissionCommand: AsyncParsableCommand {
         #endif
 
         let environment = ProcessInfo.processInfo.environment
-        let result = try await Go2ReplayAdmission.admit(
+        return try await Go2ReplayAdmission.admit(
             platform: platform,
             effectiveUID: effectiveUID,
             environment: environment,
@@ -48,11 +58,5 @@ struct Go2ReplayAdmissionCommand: AsyncParsableCommand {
                 )
             }
         )
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        var data = try encoder.encode(result)
-        data.append(0x0a)
-        FileHandle.standardOutput.write(data)
     }
 }

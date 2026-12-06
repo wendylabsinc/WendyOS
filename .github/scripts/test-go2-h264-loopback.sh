@@ -23,8 +23,13 @@ fi
 [[ $# == 0 ]]
 [[ -c /dev/v4l2loopback && $(cat /sys/module/v4l2loopback/version) == 0.15.4 ]]
 [[ ! -e /dev/video128 && ! -L /dev/video128 ]]
-for command in go python3 sudo unshare timeout containerd ctr runc busybox ldd gst-launch-1.0; do command -v "$command" >/dev/null; done
+for command in go python3 sudo unshare timeout containerd ctr runc busybox ldd gst-launch-1.0 swift; do command -v "$command" >/dev/null; done
 for element in videotestsrc x264enc h264parse avdec_h264 videoconvert fdsrc fdsink; do gst-inspect-1.0 "$element" >/dev/null; done
+swift build --package-path swift/WendyE2ETests --product swift-e2e-testing
+swift build --package-path swift/WendyE2ETests --product wendy-e2e-process
+swift_bin_path=$(swift build --package-path swift/WendyE2ETests --show-bin-path)
+swift_cli="$swift_bin_path/swift-e2e-testing"
+[[ -x $swift_cli && -x "$swift_bin_path/wendy-e2e-process" ]]
 output=$(mktemp -d "${RUNNER_TEMP:?}/wendy-go2-h264.XXXXXX")
 trap 'rm -f "$output/"*.test; echo "Go2 H264 logs: $output"' EXIT
 export WENDY_GO2_DECODE_FIXTURE=1 WENDY_GO2_RECORDED_DECODE_FIXTURE=1
@@ -83,7 +88,7 @@ run_kernel() {
   # racing uncertain pending users of its device descriptor.
   if (( result >= 124 )); then echo 'Go2 namespace drain uncertain; refusing node cleanup.' >&2; return "$result"; fi
   sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
-    python3 .github/scripts/cleanup-owned-go2-camera.py --label "$label" || return 125
+    "$swift_cli" go2-camera-cleanup --label "$label" || return 125
   return "$result"
 }
 run_kernel "$output/normal.test" 2>&1 | tee "$output/normal.log"
