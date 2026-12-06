@@ -646,9 +646,11 @@ jobs:
           # directories. Normalize the single-artifact case so aggregation always sees:
           #   <raw_dir>/<attempt-id>/attempt.json
           if [[ -f "${raw_dir}/attempt.json" ]]; then
-            attempt_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["attemptID"])' "${raw_dir}/attempt.json")"
-            if [[ ! "${attempt_id}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$ ]]; then
-              echo "ERROR: invalid Swift E2E attempt ID: ${attempt_id}" >&2
+            if ! attempt_id="$(jq -ers '
+              select(length == 1) | .[0].attemptID | strings |
+              select(test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}\\z"))
+            ' "${raw_dir}/attempt.json")"; then
+              echo "ERROR: expected a valid Swift E2E attempt ID in attempt.json." >&2
               exit 1
             fi
 

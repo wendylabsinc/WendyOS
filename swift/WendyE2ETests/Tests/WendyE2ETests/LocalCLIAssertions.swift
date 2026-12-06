@@ -117,7 +117,7 @@ enum LocalCLIAssertions {
                 """,
             power: """
                 Get-ChildItem Env:WENDY* | Remove-Item
-                $env:WENDY_CONFIG_DIR = (Resolve-Path '../.wendy').Path
+                $env:WENDY_CONFIG_DIR = Join-Path $env:HOME '.wendy'
                 $env:WENDY_ANALYTICS = 'false'; $env:WENDY_NO_UPDATE_CHECK = '1'; $env:WENDY_SECRET_STORE = 'file'
                 $env:CI = '1'; $env:NO_COLOR = '1'
                 & \(powerCommand) @(\(powerArgs))
@@ -227,7 +227,8 @@ enum LocalCLIAssertions {
         code: String,
         exit: Int,
         message: String,
-        precedingLines: [String]? = nil
+        precedingLines: [String]? = nil,
+        nextStepContaining: String? = nil
     ) throws {
         #expect(result.stdout == "")
         // global-flags.md: only the final stderr line is the JSON error record.
@@ -251,7 +252,11 @@ enum LocalCLIAssertions {
         #expect(error["retryable"] as? Bool == false)
         #expect((error["message"] as? String)?.contains(message) == true)
         let steps = try #require(error["next_steps"] as? [String])
-        #expect(code == "cli_usage" ? steps.count == 1 : steps.isEmpty)
+        if let nextStepContaining {
+            #expect(steps.contains { $0.contains(nextStepContaining) })
+        } else {
+            #expect(code == "cli_usage" ? steps.count == 1 : steps.isEmpty)
+        }
         #expect(!result.stderr.contains("\u{1B}"))
     }
 
