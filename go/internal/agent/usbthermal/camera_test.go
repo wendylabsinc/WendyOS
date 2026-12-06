@@ -86,6 +86,9 @@ func TestCameraServesRawFramesAndPictures(t *testing.T) {
 	if !bytes.Equal(p.Data, block[:98304]) || p.Timestamp.IsZero() {
 		t.Fatal("picture is not the block's picture rows")
 	}
+	if p.Sequence < fixtureCounter {
+		t.Fatalf("picture sequence %d; want the camera's frame counter, from %d", p.Sequence, fixtureCounter)
+	}
 	if cap(p.Data) != len(p.Data) || cap(f.Data) != len(f.Data) {
 		t.Fatal("frames must not expose the bytes past their end to append")
 	}

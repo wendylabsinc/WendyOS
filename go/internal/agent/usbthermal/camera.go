@@ -329,6 +329,7 @@ func (c *Camera) deliver(block []byte, at time.Time) error {
 		Width:     l.Width,
 		Height:    l.Height,
 		Format:    FormatYUY2,
+		Sequence:  raw.Sequence,
 		Timestamp: at,
 	}
 	rawErr := raw.CheckTemperatures()

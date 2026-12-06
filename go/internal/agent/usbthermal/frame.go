@@ -16,10 +16,12 @@ import (
 // arrive in, so they are passed on untouched; a consumer that wants GRAY8 takes
 // every even byte.
 type Frame struct {
-	Data      []byte    // one whole frame, tightly packed, no row padding
-	Width     int       // pixels
-	Height    int       // rows
-	Format    string    // GStreamer raw format name: "GRAY8", "YUY2" or "GRAY16_LE"
+	Data   []byte // one whole frame, tightly packed, no row padding
+	Width  int    // pixels
+	Height int    // rows
+	Format string // GStreamer raw format name: "GRAY8", "YUY2" or "GRAY16_LE"
+	// Sequence is the camera's own frame counter, as RawFrame.Sequence.
+	Sequence  uint16
 	Timestamp time.Time // capture time (wall clock)
 }
 
