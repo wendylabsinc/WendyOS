@@ -60,6 +60,25 @@
 
         struct Leaf: Codable, Equatable { let principal, fingerprint, serial: String }
 
+        /// A missing local CLI is known before dispatch; failures after this check
+        /// still consume the one-shot intent because the child may have started.
+        static func reserveIfExecutable(
+            _ binary: URL,
+            journal: inout Journal,
+            arguments: [String],
+            direct: Bool
+        ) throws -> Int {
+            let files = FileManager.default
+            guard
+                let attributes = try? files.attributesOfItem(atPath: binary.path),
+                attributes[.type] as? FileAttributeType == .typeRegular,
+                files.isExecutableFile(atPath: binary.path)
+            else {
+                throw AppTerminalError("CLI executable is unavailable before dispatch")
+            }
+            return try journal.reserve(arguments, direct: direct)
+        }
+
         static func requirePrivateStateRemoval(
             at state: URL,
             expectedIdentity: DevCloudPrivateStore.Identity,
@@ -150,7 +169,12 @@
 
         private func call(_ arguments: [String], direct: Bool = true) async throws -> String {
             try await privateObservation("profile")
-            let index = try journal.reserve(arguments, direct: direct)
+            let index = try Self.reserveIfExecutable(
+                binary,
+                journal: &journal,
+                arguments: arguments,
+                direct: direct
+            )
             try save()
             let target = direct ? ["--device", "127.0.0.1:\(Self.port)"] : []
             let result = try await cli.run(

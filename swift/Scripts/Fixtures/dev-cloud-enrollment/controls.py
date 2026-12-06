@@ -207,18 +207,6 @@ with socket.socket() as sock:
         self.assertEqual(f.calls[0]['exit'],7)
         self.assertFalse(f.config.exists())
 
-    def test_popen_local_failure_leaves_cleanup_dispatch_available(self):
-        with patch.object(j,'certificate',lambda unused:self.leaf):
-            f,log=self.retirement_fixture(exit_status=7)
-            executable=f.cli;f.cli=self.root/'missing-local-program'
-            with self.swift_retirement_receipts(f):
-                with self.assertRaises(FileNotFoundError):f.retire()
-                self.assertEqual(f.state['retirementInvocations'],0)
-                f.cli=executable
-                with self.assertRaises(AssertionError):f.clean()
-        self.assertEqual(f.state['retirementInvocations'],1)
-        self.assertEqual(log.read_text().splitlines(),['retire'])
-
 class RuntimeControls(unittest.TestCase):
     """Controlled local processes/socket only, never the real container runtime."""
     def setUp(self):

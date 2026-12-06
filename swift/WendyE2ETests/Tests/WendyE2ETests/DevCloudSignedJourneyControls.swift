@@ -89,6 +89,53 @@
             #expect(journal.calls.count == 2)
         }
 
+        @Test func missingLocalCliLeavesRetirementDispatchAvailable() throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: root) }
+            let binary = root.appendingPathComponent("wendy")
+            let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
+            var journal = DevCloudSignedJourney.Journal(
+                name: "owned",
+                privateState: root.appendingPathComponent("state").path,
+                privateProjection: root.appendingPathComponent("config.json").path
+            )
+
+            #expect(throws: AppTerminalError.self) {
+                _ = try DevCloudSignedJourney.reserveIfExecutable(
+                    binary,
+                    journal: &journal,
+                    arguments: arguments,
+                    direct: true
+                )
+            }
+            #expect(!journal.retirementDispatched && journal.calls.isEmpty)
+
+            try Data("synthetic executable".utf8).write(to: binary)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: binary.path)
+            #expect(throws: AppTerminalError.self) {
+                _ = try DevCloudSignedJourney.reserveIfExecutable(
+                    binary,
+                    journal: &journal,
+                    arguments: arguments,
+                    direct: true
+                )
+            }
+            #expect(!journal.retirementDispatched && journal.calls.isEmpty)
+
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            let index = try DevCloudSignedJourney.reserveIfExecutable(
+                binary,
+                journal: &journal,
+                arguments: arguments,
+                direct: true
+            )
+            #expect(index == 0)
+            #expect(journal.retirementDispatched && journal.calls.count == 1)
+            #expect(journal.calls[index].arguments == arguments)
+        }
+
         @Test func stateRemovalWaitsForVerifiedOpenRestartAfterEnrollment() throws {
             var journal = DevCloudSignedJourney.Journal(
                 name: "owned",
