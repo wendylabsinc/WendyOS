@@ -2,12 +2,12 @@ import Foundation
 import Testing
 import WendyE2ETesting
 
-/// Installed CLI snapshots are compared with the continuing independent participant.
+/// Direct CLI participants are compared with the standard cached ROS CLI daemon.
 @Suite struct ROS2CLIObserverComparisonTests {
     @Test(
         .enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_CLI_COMPARISON"] == "true")
     )
-    func `compares bounded CLI snapshots with the surviving graph observer`() async throws {
+    func `compares direct CLI snapshots with the cached graph daemon`() async throws {
         let fixture = ROS2Fixture(deviceBus: true)
         let app = fixture.app
         let scenario = CLIAndAgentScenario(
@@ -17,7 +17,7 @@ import WendyE2ETesting
         try await scenario.run(authenticated: false) { cli, _ in
             try await fixture.deploy(cli)
             try await fixture.requireNodes(cli)
-            try await fixture.observeGraph(cli, departed: false)
+            let initialGraph = try await fixture.observeGraph(cli, departed: false)
             let inspection = ROS2ServiceInspection(cli: cli, app: app, deviceBus: true)
             #if os(Linux)
                 let peer = app + "-observer"
@@ -35,10 +35,8 @@ import WendyE2ETesting
                 let variables = keys.compactMap { key in environment[key].map { key + "=" + $0 } }
                 var observations: [[String: Any]] = []
                 func cliNodes(
-                    noDaemon: Bool,
-                    spinTime: String = ""
+                    spinTime: String
                 ) async throws -> (nodes: [String], duration: String) {
-                    let options = noDaemon ? ["--no-daemon", "--spin-time", spinTime] : []
                     let result = try await cli.run(
                         executable: "/usr/bin/env",
                         arguments: ROS2ServiceInspection.ctr + [
@@ -48,7 +46,7 @@ import WendyE2ETesting
                         ] + variables + [
                             "/bin/bash", "-c",
                             "source /opt/ros/humble/setup.bash && exec ros2 node list "
-                                + options.joined(separator: " ") + " --all",
+                                + "--no-daemon --spin-time \(spinTime) --all",
                         ],
                         timeoutSeconds: 10,
                         requireUTF8: true
@@ -60,13 +58,17 @@ import WendyE2ETesting
                     )
                 }
                 func snapshot(_ phase: String, spinTime: String) async throws {
-                    let (nodes, duration) = try await cliNodes(noDaemon: true, spinTime: spinTime)
+                    let (nodes, duration) = try await cliNodes(spinTime: spinTime)
                     let direct = nodes.filter {
                         $0.hasPrefix("/_ros2cli_") && !$0.contains("daemon")
                     }
                     try #require(
                         direct.count == 1,
                         "Direct CLI must identify its short-lived participant"
+                    )
+                    try #require(
+                        nodes.contains(initialGraph.daemon),
+                        "Direct invocation must leave the same cached daemon visible"
                     )
                     let after = try await inspection.command(
                         ROS2ServiceInspection.ctr + ["tasks", "ls"]
@@ -76,71 +78,22 @@ import WendyE2ETesting
                     observations.append([
                         "phase": phase, "spinTime": spinTime, "nodes": nodes, "direct": direct,
                         "ddsEnvironment": environment.filter { keys.contains($0.key) },
-                        "seesPersistentObserver": nodes.contains(
-                            "/" + peer.replacingOccurrences(of: "-", with: "_")
-                        ),
+                        "seesCachedDaemon": nodes.contains(initialGraph.daemon),
                         "seesTalker": nodes.contains("/talker"),
                         "seesListener": nodes.contains("/listener"),
-                        "observerPID": pid, "observerBirth": original.birth,
+                        "daemonPID": pid, "daemonBirth": original.birth,
                         "commandDuration": duration,
                     ])
                 }
                 try await snapshot("present-0.5", spinTime: "0.5")
                 try await snapshot("present-2", spinTime: "2")
 
-                func waitForDaemonGraph(
-                    departed: Bool,
-                    expected: String? = nil
-                ) async throws -> String {
-                    let start = ProcessInfo.processInfo.systemUptime
-                    var daemon = expected
-                    var window = expected.map {
-                        ROS2GraphWindow(observer: $0, departed: departed, start: start)
-                    }
-                    while ProcessInfo.processInfo.systemUptime - start < 35 {
-                        let (nodes, duration) = try await cliNodes(noDaemon: false)
-                        let graph = try ROS2DaemonGraph.parse(nodes.joined(separator: "\n"))
-                        if let daemon {
-                            try #require(
-                                graph.daemon == daemon,
-                                "The cached ROS daemon was replaced"
-                            )
-                        } else {
-                            daemon = graph.daemon
-                            window = ROS2GraphWindow(
-                                observer: graph.daemon,
-                                departed: departed,
-                                start: start
-                            )
-                        }
-                        let sample = ROS2GraphSample(
-                            stamp: ProcessInfo.processInfo.systemUptime,
-                            nodes: graph.nodes
-                        )
-                        guard var current = window else {
-                            throw ROS2ServiceProcesses.Invalid("Missing ROS daemon graph window")
-                        }
-                        let now = ProcessInfo.processInfo.systemUptime
-                        let accepted = current.accepts(sample, at: now)
-                        window = current
-                        observations.append([
-                            "phase": departed ? "daemon-departed" : "daemon-present",
-                            "daemon": graph.daemon, "nodes": graph.nodes, "accepted": accepted,
-                            "commandDuration": duration,
-                        ])
-                        if accepted { return try #require(daemon) }
-                        try await Task.sleep(for: .milliseconds(200))
-                    }
-                    throw ROS2ServiceProcesses.Invalid(
-                        departed
-                            ? "ROS CLI daemon did not observe continuous departure"
-                            : "ROS CLI daemon did not observe both live peers"
-                    )
-                }
-                let daemon = try await waitForDaemonGraph(departed: false)
+                let daemon = initialGraph.daemon
                 try await fixture.remove(cli)
-                _ = try await waitForDaemonGraph(departed: true, expected: daemon)
-                try await fixture.observeGraph(cli, departed: true)
+                let departedGraph = try await fixture.observeGraph(cli, departed: true)
+                try #require(departedGraph.daemon == daemon)
+                try #require(!departedGraph.nodes.contains("/talker"))
+                try #require(!departedGraph.nodes.contains("/listener"))
                 try await snapshot("departed-0.5", spinTime: "0.5")
                 try await snapshot("departed-2", spinTime: "2")
                 let direct = observations.compactMap { ($0["direct"] as? [String])?.first }

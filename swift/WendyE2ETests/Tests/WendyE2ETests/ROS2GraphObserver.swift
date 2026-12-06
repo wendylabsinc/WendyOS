@@ -8,7 +8,7 @@ import Foundation
     import Glibc
 #endif
 
-/// The independent Humble participant atomically publishes [CLOCK_MONOTONIC seconds, node names].
+/// A point-in-time node list returned by the normal cached Humble ROS CLI daemon.
 struct ROS2GraphSample: Decodable {
     let stamp: Double
     let nodes: [String]
@@ -18,7 +18,7 @@ struct ROS2GraphSample: Decodable {
         self.nodes = nodes
     }
 
-    init(from decoder: Decoder) throws {
+    init(from decoder: any Decoder) throws {
         var row = try decoder.unkeyedContainer()
         stamp = try row.decode(Double.self)
         nodes = try row.decode([String].self)
@@ -53,21 +53,21 @@ struct ROS2DaemonGraph {
 }
 
 struct ROS2GraphWindow {
-    let observer: String
+    let daemon: String
     let departed: Bool
     let start: Double
     private var since: Double?
     private var previous: Double?
 
-    init(observer: String, departed: Bool, start: Double) {
-        self.observer = observer
+    init(daemon: String, departed: Bool, start: Double) {
+        self.daemon = daemon
         self.departed = departed
         self.start = start
     }
 
     mutating func accepts(_ sample: ROS2GraphSample?, at now: Double) -> Bool {
         guard let sample, sample.stamp >= start, sample.stamp <= now, now - sample.stamp < 1,
-            sample.nodes.contains(observer)
+            sample.nodes.contains(daemon)
         else {
             since = nil
             return false
@@ -87,56 +87,9 @@ struct ROS2GraphWindow {
     }
 }
 
-#if os(Linux)
-    struct ROS2GraphObserver: Decodable {
-        let pid: Int
-        let startTicks: UInt64
-
-        func wait(for name: String, departed: Bool, recorder: String?) async throws {
-            func now() throws -> Double {
-                var value = timespec()
-                guard clock_gettime(CLOCK_MONOTONIC, &value) == 0 else {
-                    throw POSIXError(.init(rawValue: errno) ?? .EIO)
-                }
-                return Double(value.tv_sec) + Double(value.tv_nsec) / 1e9
-            }
-            let start = try now()
-            var window = ROS2GraphWindow(observer: name, departed: departed, start: start)
-            let graph = URL(fileURLWithPath: "/proc/\(pid)/root/tmp/graph.json")
-            while try now() - start < 35 {
-                guard pid > 1, try HTTPAppFixture.taskStartTicks(pid) == startTicks else {
-                    throw CocoaError(
-                        .fileReadUnknown,
-                        userInfo: [NSLocalizedDescriptionKey: "ROS observer process changed"]
-                    )
-                }
-                var data: Data?
-                do { data = try Data(contentsOf: graph) } catch let e as CocoaError
-                    where e.code == .fileReadNoSuchFile
-                {}
-                let sample = try data.map {
-                    try JSONDecoder().decode(ROS2GraphSample.self, from: $0)
-                }
-                if window.accepts(sample, at: try now()), let data, let sample {
-                    if let recorder {
-                        let file = departed ? "departed-graph.json" : "present-graph.json"
-                        try data.write(
-                            to: URL(fileURLWithPath: recorder).appendingPathComponent(file),
-                            options: .withoutOverwriting
-                        )
-                    }
-                    print("observer pid \(pid), sample \(sample.stamp), nodes \(sample.nodes)")
-                    return
-                }
-                try await Task.sleep(for: .milliseconds(200))
-            }
-            throw CocoaError(
-                .fileReadUnknown,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Timed out waiting for the ROS graph at \(graph.path)"
-                ]
-            )
-        }
-    }
-#endif
+struct ROS2CLIObserverState {
+    let pid: Int32
+    let birth: UInt64
+    let environment: [String: String]
+    let daemon: String?
+}

@@ -705,25 +705,26 @@ WENDY_E2E_MANAGED_ROS2=true bash Scripts/E2ETest.sh --output-dir ../Build/e2e --
 ```
 
 The test follows `/chatter` across graph discovery, bounded echo and stored
-service logs. A passive participant in the original domain observes both nodes
-before and after app removal.
+service logs. The standard cached ROS CLI daemon in the original domain observes
+both nodes before and after app removal.
 
 `ROS2Fixture` owns host preparation, private socket and namespace checks,
 project staging, resource snapshots, container commands and exact-owner cleanup.
-The target-side `Scripts/ROS2Graph/observer.py` runs inside the pinned Humble
-container. It publishes monotonic graph samples atomically while the same DDS
-participant survives service removal. Swift verifies its container label, PID,
-process birth, fresh self-presence and three continuous seconds of departure.
-Humble's `ros2 node list --no-daemon --spin-time N --all` creates a new direct
-participant for each snapshot. With the observer's DDS variables supplied,
-half-second and two-second samples observed presence and later absence in the
-isolated fixture, while each call had a different participant lifetime. Its default daemon route reads a separate cache.
+The Swift fixture starts one small, owned Humble container in the talker's
+network and IPC namespaces. Normal `ros2 node list --all` calls start and reuse
+the ROS CLI's own cached daemon there; Swift verifies the container label, task
+PID and process birth, then requires fresh samples from that same daemon. After
+app removal, the same daemon must report both nodes absent continuously for
+three seconds. Cleanup removes only the fixture's labeled container.
+Humble's `ros2 node list --no-daemon --spin-time N --all` remains a separate
+control: each call creates a new direct participant. The comparison test checks
+half-second and two-second snapshots before and after removal, confirms their
+direct participants differ, and records that each sees the same cached daemon.
 Set `WENDY_E2E_ROS2_CLI_COMPARISON=true` and select
-`ROS2CLIObserverComparisonTests` in the same private runtime to record repeated
-CLI snapshots before and after removal alongside the continuing observer.
-The comparison copies the running observer's domain, RMW and CycloneDDS settings
-into each container exec call. It does not award continuous departure evidence
-to a snapshot that never observed the services.
+`ROS2CLIObserverComparisonTests` in the same private runtime to run these
+controls. The fixture copies the talker's domain, RMW and CycloneDDS settings
+into each container exec call. Direct snapshots do not substitute for the
+continuous departure window.
 
 For the separate device-scoped bus journey, also set `WENDY_E2E_ROS2_DEVICE_BUS=true`
 and select `--filter 'follows host-network chatter'`. It uses a separate two-service

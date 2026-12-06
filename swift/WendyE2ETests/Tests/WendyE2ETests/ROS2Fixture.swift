@@ -14,6 +14,9 @@ actor ROS2Fixture {
     }
 
     private var initial: [HTTPAppFixture.App]?
+    #if os(Linux)
+        private var graphObserverState: ROS2CLIObserverState?
+    #endif
     nonisolated var command: String {
         "env WENDY_RUN_NO_CLOUD_FALLBACK=1 WENDY_BUILDX_BUILDER=\(app) "
             + "DOCKER_HOST=unix:///run/docker.sock wendy --device 127.0.0.1:50051"
@@ -152,13 +155,16 @@ actor ROS2Fixture {
         try #require(errors.isEmpty, "\(errors)")
     }
 
-    func observeGraph(_ cli: WendyE2ESession, departed: Bool) async throws {
+    @discardableResult
+    func observeGraph(_ cli: WendyE2ESession, departed: Bool) async throws -> ROS2DaemonGraph {
         #if os(Linux)
-            let observer = try await hostRuntime(cli).graphObserver(departed: departed)
-            try await observer.wait(
-                for: "/" + (app + "-observer").replacingOccurrences(of: "-", with: "_"),
-                departed: departed, recorder: cli.recorder?.testDirectoryPath
+            let result = try await hostRuntime(cli).observeGraph(
+                departed: departed,
+                state: graphObserverState,
+                recorder: cli.recorder?.testDirectoryPath
             )
+            graphObserverState = result.state
+            return result.graph
         #else
             throw CocoaError(.featureUnsupported)
         #endif
@@ -168,7 +174,8 @@ actor ROS2Fixture {
         let work = try #require(cli.workingDirectory)
         return ROS2HostRuntime(
             inspection: ROS2ServiceInspection(cli: cli, app: app, deviceBus: deviceBus),
-            work: URL(fileURLWithPath: work), repo: Self.repo
+            work: URL(fileURLWithPath: work),
+            repo: Self.repo
         )
     }
 
