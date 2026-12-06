@@ -115,6 +115,8 @@ func operatorFailureKind(err error) string {
 	var invalid x509.CertificateInvalidError
 	var network net.Error
 	switch {
+	case errors.Is(err, ErrCarrierStartupTimeout):
+		return "no_local_carrier"
 	case errors.As(err, &issuer):
 		return "issuer_chain"
 	case errors.As(err, &pin):
@@ -132,10 +134,12 @@ func operatorFailureKind(err error) string {
 
 func (f operatorFailure) message() string {
 	switch f.Kind {
+	case "no_local_carrier":
+		return ErrCarrierStartupTimeout.Error()
 	case "issuer_chain":
-		return "the router certificate issuer chain could not be verified"
+		return "Wendy couldn’t verify who issued the router’s certificate"
 	case "device_pin":
-		return "the peer does not match the saved device identity"
+		return "the device’s identity has changed since you last connected"
 	case "certificate":
 		return "the router certificate is not valid for this connection"
 	case "timeout":
@@ -156,11 +160,17 @@ type operatorStartupFailure struct {
 }
 
 func (e *operatorStartupFailure) Error() string {
-	phase := "connection"
-	if e.failure.Transport != "" {
-		phase = e.failure.Transport
+	if e.failure.Kind == "no_local_carrier" {
+		return e.failure.message()
 	}
-	return fmt.Sprintf("could not join Wendy Net from this computer; last %s connection attempt: %s: %v", phase, e.failure.message(), e.cause)
+	connection := "connect"
+	switch e.failure.Transport {
+	case carriers.BLE:
+		connection = "connect over Bluetooth"
+	case carriers.TCP, carriers.QUIC:
+		connection = "connect over the network"
+	}
+	return fmt.Sprintf("Wendy Net couldn’t %s because %s.", connection, e.failure.message())
 }
 func (e *operatorStartupFailure) Unwrap() error { return e.cause }
 

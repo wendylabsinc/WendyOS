@@ -11,11 +11,29 @@
 @implementation FixturePeripheral
 @end
 
+@interface FixtureCentral : NSObject
+@property(nonatomic) CBManagerState state;
+@property(nonatomic, getter=isScanning) BOOL scanning;
+@end
+@implementation FixtureCentral
+- (void)scanForPeripheralsWithServices:(NSArray *)services options:(NSDictionary *)options {
+    self.scanning = YES;
+}
+- (void)stopScan { self.scanning = NO; }
+@end
+
 int main(void) {
  @autoreleasepool {
   // Bypass init: the production initializer starts a CoreBluetooth manager.
   WendyBLEScanSession *session=[WendyBLEScanSession alloc];
   session.discovered=[NSMutableDictionary new];session.discoveredLock=[NSLock new];
+  FixtureCentral *central = [FixtureCentral new];
+  session.bleQueue = dispatch_queue_create("test.ble", DISPATCH_QUEUE_SERIAL);
+  session.centralManager = (CBCentralManager *)(id)central;
+  central.state = CBManagerStatePoweredOff;
+  assert(![session startScanning]);
+  central.state = CBManagerStatePoweredOn;
+  assert([session startScanning]);
   FixturePeripheral *peer=[FixturePeripheral new];
   peer.identifier=[[NSUUID alloc]initWithUUIDString:@"11111111-1111-4111-8111-111111111111"];
   peer.name=@"cached display name";
@@ -43,6 +61,10 @@ int main(void) {
    [session centralManager:nil didDiscoverPeripheral:(CBPeripheral *)(id)peer advertisementData:@{} RSSI:@-60];
   }
   assert(session.discovered.count==1024);
+  [session stopScanning];
+  WendyBLEScanSnapshot stopped = [session buildSnapshot];
+  assert(stopped.error && stopped.count == 0);
+  wendy_blescan_free_snapshot(stopped);
  }
  return 0;
 }

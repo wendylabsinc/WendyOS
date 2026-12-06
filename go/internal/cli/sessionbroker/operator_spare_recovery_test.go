@@ -119,7 +119,7 @@ func spareWait(t *testing.T, ctx context.Context, label string, check func() boo
 func (f *operatorSpareFixture) run(t *testing.T, ctx context.Context, certificate config.CertificateInfo, network *netmesh.Network, service *operatorBrokerAgent, admitted, withdrawn *atomic.Int32) {
 	t.Helper()
 	cold, cancel := context.WithTimeout(ctx, 4*time.Second)
-	ready, err := EnableOperatorAutomatic(cold, certificate)
+	ready, err := EnableOperatorAutomatic(cold, certificate, nil)
 	cancel()
 	if ready != nil {
 		_ = ready.Close()
@@ -171,7 +171,7 @@ func (f *operatorSpareFixture) run(t *testing.T, ctx context.Context, certificat
 		t.Fatal(ctx.Err())
 	}
 	f.phase.Store(1)
-	ready, err = EnableOperatorAutomatic(ctx, certificate)
+	ready, err = EnableOperatorAutomatic(ctx, certificate, nil)
 	if err != nil {
 		t.Fatal("healthy carrier did not recover cold broker", err)
 	}

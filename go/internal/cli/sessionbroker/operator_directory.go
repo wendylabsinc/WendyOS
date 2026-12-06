@@ -273,9 +273,7 @@ func (r *operatorTargets) localDirectory(stream grpc.ServerStream, a *activity) 
 	}
 }
 
-// connectedOperatorControl never starts a Session, helper or first attachment.
-// Nearby can use a currently connected selected profile without making a
-// physical/cloud discovery command implicitly join or contact Cloud.
+// A read can upgrade a running router. A stopped profile stays stopped.
 func connectedOperatorControl(ctx context.Context) (*grpcclient.AgentConnection, error) {
 	certificate, operator, err := configuredOperator()
 	if err != nil {
@@ -293,7 +291,7 @@ func connectedOperatorControl(ctx context.Context) (*grpcclient.AgentConnection,
 	if err != nil {
 		return nil, err
 	}
-	return connectOperatorProxy(ctx, spec, &certificate)
+	return connectOperatorBroker(ctx, spec, &certificate, false)
 }
 func ReadOperatorDirectory(ctx context.Context) (OperatorDirectory, error) {
 	client, err := connectedOperatorControl(ctx)

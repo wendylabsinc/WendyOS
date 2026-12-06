@@ -44,6 +44,7 @@ var outcomeCases = []struct {
 	{"app_crashed", 7, false},
 
 	{"readiness_timeout", 8, true},
+	{"no_ready_carrier", 8, true},
 
 	{"device_identity_mismatch", 10, false},
 	{"device_org_mismatch", 10, false},

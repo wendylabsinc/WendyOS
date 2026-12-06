@@ -103,7 +103,9 @@ type AgentConnection struct {
 	// hop and Cloud's reconnect marker. AppDialer reuses its authenticated agent
 	// stream and running-app admission, rather than dialing a reported LAN IP.
 	OperatorMeshTarget meshid.Device
-	AppDialer          func(context.Context, uint16) (net.Conn, error)
+	// OperatorCarriers is the local broker's carrier snapshot at connection time.
+	OperatorCarriers []string
+	AppDialer        func(context.Context, uint16) (net.Conn, error)
 
 	ExtraClosers []io.Closer
 	extraMu      sync.Mutex

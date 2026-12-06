@@ -26,14 +26,33 @@ func hardwarePorts(output string) map[string]bool {
 	}
 	return ports
 }
-func scanLANInterfaces(ethernet, wifi bool) (lanScan, error) {
+func readHardwarePorts() (map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/sbin/networksetup", "-listallhardwareports").Output()
 	if err != nil {
+		return nil, err
+	}
+	return hardwarePorts(string(out)), nil
+}
+
+func tcpLANCarrier(name string) string {
+	ports, _ := readHardwarePorts()
+	wifi, known := ports[name]
+	if !known {
+		return "tcp"
+	}
+	if wifi {
+		return CarrierInfrastructureWiFi
+	}
+	return CarrierEthernet
+}
+
+func scanLANInterfaces(ethernet, wifi bool) (lanScan, error) {
+	ports, err := readHardwarePorts()
+	if err != nil {
 		return lanScan{}, err
 	}
-	ports := hardwarePorts(string(out))
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return lanScan{}, err
