@@ -24,7 +24,7 @@ struct ROSScopeRuntimeCommand: AsyncParsableCommand {
 
     mutating func run() async throws {
         #if os(Linux)
-            let runner = try ROSScopeRuntimeRunner(
+            let runner = try await ROSScopeRuntimeRunner(
                 repository: URL(fileURLWithPath: repository, isDirectory: true),
                 prepared: URL(fileURLWithPath: prepared, isDirectory: true),
                 integrationBinary: URL(fileURLWithPath: integrationBinary)
