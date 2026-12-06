@@ -141,6 +141,68 @@
             )
         }
 
+        func reserveCall(_ arguments: [String], direct: Bool) throws -> Int {
+            let index = try Self.reserveIfExecutable(
+                binary,
+                journal: &journal,
+                arguments: arguments,
+                direct: direct
+            )
+            try save()
+            return index
+        }
+
+        func recordCallResult(
+            _ index: Int,
+            arguments: [String],
+            processID: String?,
+            exitCode: Int?,
+            terminationSignal: Int32?,
+            failed: Bool,
+            timedOut: Bool,
+            stdout: String,
+            stderr: String,
+            diagnosticSecrets: () throws -> [String]
+        ) throws {
+            journal.calls[index].pid = processID
+            journal.calls[index].exit = exitCode
+            journal.calls[index].reapedAtNs = Int64(
+                Date().timeIntervalSince1970 * 1_000_000_000
+            )
+            try save()
+            if arguments.starts(with: ["device", "enroll"]) {
+                let pattern =
+                    "cloud://" + NSRegularExpression.escapedPattern(for: Self.endpoint)
+                    + "/tenant/" + Self.tenant + "/asset/([0-9a-f-]{36})"
+                let matches = try NSRegularExpression(pattern: pattern)
+                    .matches(
+                        in: stderr,
+                        range: NSRange(stderr.startIndex..., in: stderr)
+                    )
+                let ids = Set(
+                    matches.compactMap { match in
+                        Range(match.range(at: 1), in: stderr).map { String(stderr[$0]) }
+                    }.filter(DevEnrollmentAsset.validID)
+                )
+                if ids.count == 1 { journal.recoveryAssetID = ids.first }
+            }
+            try save()
+            if failed || timedOut || terminationSignal != nil {
+                let diagnostic = DevCloudCLIDiagnostics.record(
+                    command: arguments,
+                    exit: exitCode ?? terminationSignal.map { -Int($0) } ?? -1,
+                    stdout: stdout,
+                    stderr: stderr,
+                    secrets: try diagnosticSecrets()
+                )
+                diagnostics.append(diagnostic)
+                try DevCloudCLIDiagnostics.write(
+                    diagnostics,
+                    to: artifacts.appendingPathComponent("dev-cloud-cli-diagnostics.json")
+                )
+            }
+        }
+
         private func publicReceipt(_ name: String, _ fields: [String: Any]) throws {
             try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]).write(
                 to: artifacts.appendingPathComponent(name + ".json"),
@@ -169,13 +231,7 @@
 
         private func call(_ arguments: [String], direct: Bool = true) async throws -> String {
             try await privateObservation("profile")
-            let index = try Self.reserveIfExecutable(
-                binary,
-                journal: &journal,
-                arguments: arguments,
-                direct: direct
-            )
-            try save()
+            let index = try reserveCall(arguments, direct: direct)
             let target = direct ? ["--device", "127.0.0.1:\(Self.port)"] : []
             let result = try await cli.run(
                 executable: binary.path,
@@ -185,47 +241,20 @@
                 requireUTF8: true,
                 recording: .privateCommand
             )
-            journal.calls[index].pid = result.processID
-            journal.calls[index].exit = result.status.exitCode
-            journal.calls[index].reapedAtNs = Int64(
-                Date().timeIntervalSince1970 * 1_000_000_000
+            try recordCallResult(
+                index,
+                arguments: arguments,
+                processID: result.processID,
+                exitCode: result.status.exitCode,
+                terminationSignal: result.status.terminationSignal,
+                failed: result.status.isFailure,
+                timedOut: result.timedOut,
+                stdout: result.stdout,
+                stderr: result.stderr,
+                diagnosticSecrets: {
+                    try DevCloudPrivateObservation.diagnosticSecrets(config: config)
+                }
             )
-            try save()
-            if arguments.starts(with: ["device", "enroll"]) {
-                let pattern =
-                    "cloud://" + NSRegularExpression.escapedPattern(for: Self.endpoint)
-                    + "/tenant/" + Self.tenant + "/asset/([0-9a-f-]{36})"
-                let matches = try NSRegularExpression(pattern: pattern)
-                    .matches(
-                        in: result.stderr,
-                        range: NSRange(result.stderr.startIndex..., in: result.stderr)
-                    )
-                let ids = Set(
-                    matches.compactMap { match in
-                        Range(match.range(at: 1), in: result.stderr).map {
-                            String(result.stderr[$0])
-                        }
-                    }.filter(DevEnrollmentAsset.validID)
-                )
-                if ids.count == 1 { journal.recoveryAssetID = ids.first }
-            }
-            try save()
-            if result.status.isFailure || result.timedOut || result.status.terminationSignal != nil
-            {
-                let diagnostic = DevCloudCLIDiagnostics.record(
-                    command: arguments,
-                    exit: result.status.exitCode
-                        ?? result.status.terminationSignal.map { -Int($0) } ?? -1,
-                    stdout: result.stdout,
-                    stderr: result.stderr,
-                    secrets: try DevCloudPrivateObservation.diagnosticSecrets(config: config)
-                )
-                diagnostics.append(diagnostic)
-                try DevCloudCLIDiagnostics.write(
-                    diagnostics,
-                    to: artifacts.appendingPathComponent("dev-cloud-cli-diagnostics.json")
-                )
-            }
             guard result.status.isSuccess && !result.timedOut,
                 result.descendantCleanupRequired != true,
                 !result.stdout.contains("PRIVATE KEY"), !result.stderr.contains("PRIVATE KEY"),

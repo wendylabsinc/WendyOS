@@ -245,46 +245,68 @@
             )
         }
 
-        @Test func diagnosticWriteFailureCannotRepeatRetirement() throws {
+        @Test func diagnosticWriteFailureCannotRepeatRetirement() async throws {
             let files = FileManager.default
             let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try files.createDirectory(at: root, withIntermediateDirectories: false)
             defer { try? files.removeItem(at: root) }
-            var journal = DevCloudSignedJourney.Journal(
-                name: "owned",
-                privateState: root.appendingPathComponent("state").path,
-                privateProjection: root.appendingPathComponent("config.json").path
+            let session = try await WendyE2ESession.begin(
+                for: .current,
+                workingDirectory: root.path
             )
             let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
-            let index = try journal.reserve(arguments, direct: true)
-            journal.calls[index].pid = "812"
-            journal.calls[index].exit = 7
-            journal.calls[index].reapedAtNs = journal.calls[index].dispatchedAtNs + 1
-
-            let journalURL = root.appendingPathComponent("journal.json")
-            try JSONEncoder().encode(journal).write(to: journalURL, options: .withoutOverwriting)
-            let diagnostic = DevCloudCLIDiagnostics.record(
-                command: arguments,
-                exit: 7,
-                stdout: "{}\n",
-                stderr: "synthetic failure\n",
-                secrets: []
+            let journalURL = root.appendingPathComponent("dev-cloud-signed-journal.json")
+            let journey = try DevCloudSignedJourney(
+                cli: session,
+                binary: URL(fileURLWithPath: "/bin/sh"),
+                state: root.appendingPathComponent("state"),
+                artifacts: root,
+                source: root.appendingPathComponent("owner.json"),
+                config: root.appendingPathComponent("config.json"),
+                environment: ["PATH": "/usr/bin:/bin"]
             )
-            let missingParent = root.appendingPathComponent("missing")
-            #expect(throws: POSIXError.self) {
-                try DevCloudCLIDiagnostics.write(
-                    [diagnostic],
-                    to: missingParent.appendingPathComponent("diagnostics.json")
+            let index = try await journey.reserveCall(arguments, direct: true)
+            let retirementLog = root.appendingPathComponent("retirement.log")
+            let result = try await session.run(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c", "printf retire >> \"$1\"; printf '{}\\n'; exit 7", "sh",
+                    retirementLog.path,
+                ],
+                environment: ["PATH": "/usr/bin:/bin"],
+                timeoutSeconds: 5,
+                requireUTF8: true,
+                recording: .privateCommand
+            )
+            #expect(result.status.exitCode == 7)
+            #expect(result.status.terminationSignal == nil)
+            #expect(!result.timedOut)
+            #expect(result.status.isFailure)
+
+            let diagnosticsURL = root.appendingPathComponent("dev-cloud-cli-diagnostics.json")
+            try files.createDirectory(at: diagnosticsURL, withIntermediateDirectories: false)
+            await #expect(throws: POSIXError.self) {
+                try await journey.recordCallResult(
+                    index,
+                    arguments: arguments,
+                    processID: result.processID,
+                    exitCode: result.status.exitCode,
+                    terminationSignal: result.status.terminationSignal,
+                    failed: result.status.isFailure,
+                    timedOut: result.timedOut,
+                    stdout: result.stdout,
+                    stderr: "synthetic failure\n",
+                    diagnosticSecrets: { [] }
                 )
             }
 
-            var recovered = try JSONDecoder().decode(
+            let recovered = try JSONDecoder().decode(
                 DevCloudSignedJourney.Journal.self,
                 from: Data(contentsOf: journalURL)
             )
             #expect(recovered.calls.count == 1)
             #expect(recovered.calls[index].arguments == arguments)
-            #expect(recovered.calls[index].pid == "812")
+            #expect(recovered.calls[index].pid == result.processID)
             #expect(try #require(Int(recovered.calls[index].pid ?? "")) > 1)
             #expect(recovered.calls[index].exit == 7)
             #expect(recovered.calls[index].dispatchedAtNs > 0)
@@ -293,10 +315,16 @@
                     >= recovered.calls[index].dispatchedAtNs
             )
             #expect(recovered.retirementDispatched && !recovered.retired)
-            #expect(throws: AppTerminalError.self) {
-                _ = try recovered.reserve(arguments, direct: true)
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.reserveCall(arguments, direct: true)
             }
             #expect(recovered.calls.count == 1)
+            #expect(try String(contentsOf: retirementLog, encoding: .utf8) == "retire")
+            #expect(
+                (try files.contentsOfDirectory(atPath: root.path)).filter {
+                    $0.hasPrefix(".dev-cloud-cli-diagnostics.json.")
+                }.isEmpty
+            )
         }
     }
 #endif
