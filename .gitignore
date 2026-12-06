@@ -69,6 +69,7 @@ go/internal/cli/assets/docs/superpowers
 Dockerfile.generated
 Dockerfile.generated.*
 web-client/public/wendy.wasm.gz
+web-client/public/wendy-flash.wasm.gz
 web-client/.vite
 web-client/.openai
 scripts/deploy-bench/results/
