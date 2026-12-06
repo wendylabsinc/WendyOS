@@ -1609,13 +1609,14 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if entCfg.HasEntitlement(appconfig.EntitlementNAN) {
 		nanLease.attempted = true
 		c.mu.Unlock()
-		ndi, nanErr := prepareNANEntitlement(ctx, appID)
+		ndi, nanErr := prepareNANEntitlement(ctx, c.logger, appID)
 		c.mu.Lock()
 		if nanErr != nil {
 			return fmt.Errorf("preparing nan entitlement: %w", nanErr)
 		}
 		opts.NANDataInterface = ndi
 		opts.NANClientDirectory = nanAppClientDir(appID)
+		opts.NANSocketDirectory = nanAppSocketDir(appID)
 	}
 
 	// Pre-create v4l2loopback camera nodes before ApplyEntitlements runs, for
@@ -2309,9 +2310,14 @@ func (c *Client) applyNvidiaCDISpec(spec *localoci.Spec, cdiSpec *cdi.CDISpecifi
 var addMissingAcceleratorAccess = localoci.AddMissingAcceleratorAccess
 
 // refreshAcceleratorAccessForStart re-resolves every host device number pinned
-// in a GPU- or NPU-entitled container's stored spec, adds the accelerator access
-// the host grants now and the spec lacks, persists the spec when either changed
-// it, and refuses the start when a pinned device is gone.
+// in a GPU-, NPU- or camera-entitled container's stored spec, adds the
+// accelerator access the host grants now and the spec lacks, persists the spec
+// when either changed it, and refuses the start when a pinned device is gone.
+//
+// A camera app pins the misc-major nodes its stack uses (/dev/nvmap on a
+// Jetson), whose minors are assigned at boot. One made before those were pinned
+// holds the whole misc major instead, and trades it here for the nodes
+// themselves.
 //
 // Metadata-only annotation upgrades and added access are best-effort: a failed
 // write starts the app with the stored spec. Once the stored bindings are known
@@ -2324,7 +2330,8 @@ var addMissingAcceleratorAccess = localoci.AddMissingAcceleratorAccess
 func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container containerd.Container, appName string, labels map[string]string) error {
 	appCfg := &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(labels)}
 	gpu, npu := appCfg.HasEntitlement(appconfig.EntitlementGPU), appCfg.HasEntitlement(appconfig.EntitlementNPU)
-	if !gpu && !npu {
+	camera := appCfg.HasEntitlement(appconfig.EntitlementCamera) || appCfg.HasEntitlement(appconfig.EntitlementVideo)
+	if !gpu && !npu && !camera {
 		return nil
 	}
 
@@ -2369,8 +2376,11 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 		runtimeMounts = c.applyQualcommNPURuntime(&spec, false)
 	}
 	addedAccess := len(granted) > 0 || runtimeMounts > 0
+	// After the pins above were re-resolved: this records new ones, for the
+	// next start to check.
+	narrowed := camera && localoci.NarrowMiscMajorGrant(&spec)
 
-	if !refresh.SpecModified() && !addedAccess {
+	if !refresh.SpecModified() && !addedAccess && !narrowed {
 		return nil
 	}
 	if perr := c.persistRefreshedSpec(ctx, container, info, &spec, appName, addedAccess); perr != nil {
@@ -2391,7 +2401,11 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 			zap.String("app_name", appName), zap.Strings("devices", granted),
 			zap.Int("runtime_mounts", runtimeMounts))
 	}
-	if !refresh.Changed() && !addedAccess {
+	if narrowed {
+		c.logger.Info("Replaced a camera app's grant of the whole misc device major with its camera nodes",
+			zap.String("app_name", appName))
+	}
+	if !refresh.Changed() && !addedAccess && !narrowed {
 		// One-time upgrade for a container created before pins were
 		// recorded: its device entries now have explicit provenance.
 		// Legacy cgroup-only bindings cannot be inferred from that list.
@@ -2644,7 +2658,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
 		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-		if refreshIsolationPolicy(storedSpec) {
+		if refreshIsolationPolicy(storedSpec, appID) {
 			policyChanged = true
 		}
 		if changed || policyChanged {
@@ -2707,7 +2721,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		if nanErr := c.releaseNANIfIdleLocked(ctx, appID); nanErr != nil {
 			return nil, fmt.Errorf("cleaning stale nan entitlement before start: %w", nanErr)
 		}
-		if _, nanErr := prepareNANEntitlement(ctx, appID); nanErr != nil {
+		if _, nanErr := prepareNANEntitlement(ctx, c.logger, appID); nanErr != nil {
 			return nil, fmt.Errorf("preparing nan entitlement before start: %w", nanErr)
 		}
 	}
