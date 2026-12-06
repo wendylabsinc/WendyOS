@@ -130,7 +130,7 @@
             let handle = url.path.withCString(encodedAs: UTF16.self) { path in
                 CreateFileW(
                     path,
-                    DWORD(GENERIC_READ | FILE_READ_ATTRIBUTES),
+                    DWORD(GENERIC_READ) | DWORD(FILE_READ_ATTRIBUTES),
                     DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
                     nil,
                     DWORD(OPEN_EXISTING),
