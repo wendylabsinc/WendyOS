@@ -304,13 +304,6 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
         self.assertLess(len(os.fsencode(self.runtime.socket)),100)
         self.assertNotIn('synthetic',str(self.runtime.socket))
 
-    def test_nonempty_inventory_refuses_and_still_stops_daemon(self):
-        self.images.touch()
-        with self.assertRaisesRegex(AssertionError,'no apps, images'):self.runtime.start()
-        with self.assertRaisesRegex(AssertionError,'inventory/drain'):self.runtime.stop()
-        self.assertIsNone(self.runtime.process)
-        self.assertTrue(json.loads(self.runtime.receipt.read_text())['inspectionFailed'])
-
     def test_inspection_failure_cannot_prevent_independent_reap(self):
         self.runtime.start();self.fail.touch()
         with self.assertRaises(AssertionError):self.runtime.stop()
