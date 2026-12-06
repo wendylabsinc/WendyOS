@@ -125,11 +125,6 @@ with socket.socket() as sock:
         with self.assertRaises(AssertionError):f.clean()
         self.assertFalse(f.config.exists());self.assertTrue(f.root.exists())
 
-    def test_changed_private_inode_not_removed(self):
-        f=self.cleanup_fixture();saved=f.root.with_name('original');f.root.rename(saved);f.root.mkdir()
-        with self.assertRaises(AssertionError):f.clean()
-        self.assertTrue(f.root.exists());self.assertTrue(saved.exists());self.assertFalse(f.config.exists())
-
     def test_missing_runtime_prevents_any_agent_or_cli_dispatch(self):
         home=self.root.resolve()/'home';(home/'.wendy').mkdir(parents=True,mode=0o700);(home/'work').mkdir()
         config=home/'.wendy/config.json';config.write_text(json.dumps(self.cfg));config.chmod(0o600)

@@ -60,6 +60,16 @@
 
         struct Leaf: Codable, Equatable { let principal, fingerprint, serial: String }
 
+        static func requirePrivateStateRemoval(
+            at state: URL,
+            expectedIdentity: DevCloudPrivateStore.Identity,
+            allowed: Bool
+        ) throws {
+            guard allowed, try DevCloudPrivateStore.Identity(state) == expectedIdentity else {
+                throw AppTerminalError("Private Agent state removal was not verified")
+            }
+        }
+
         let cli: WendyE2ESession
         let binary, state, artifacts, source, config: URL
         let environment: [String: String]
@@ -476,8 +486,10 @@
                 throw error
             }
             try await store.stop()
-            try #require(
-                await journey.mayRemoveState && (try DevCloudPrivateStore.Identity(state)) == owned
+            try DevCloudSignedJourney.requirePrivateStateRemoval(
+                at: state,
+                expectedIdentity: owned,
+                allowed: await journey.mayRemoveState
             )
             try await store.remove()
             try files.removeItem(at: state)
