@@ -7,6 +7,8 @@ if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hoste
   exit 2
 fi
 cd "$(git rev-parse --show-toplevel)"
+: "${WENDY_SWIFT_E2E_TESTING_BIN:?Set up Swift E2E CLI before the camera fixture}"
+test -x "$WENDY_SWIFT_E2E_TESTING_BIN"
 if [[ ! -d /sys/module/snd_aloop || ! -c /dev/v4l2loopback ]]; then
   echo 'Source restart fixture requires both owned media modules already loaded.' >&2
   exit 2
@@ -30,7 +32,7 @@ cleanup() {
   set +e
   # The guardian has drained the owned process group before this cleanup.
   sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
-    python3 .github/scripts/cleanup-owned-lite-camera.py --label "$camera_label:camera" || result=1
+    "$WENDY_SWIFT_E2E_TESTING_BIN" lite-camera-cleanup --label "$camera_label:camera" || result=1
   rm -f "$output/"*.test
   echo "Source restart fixture logs: $output"
   exit "$result"

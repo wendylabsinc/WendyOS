@@ -7,6 +7,8 @@ if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hoste
   exit 2
 fi
 cd "$(git rev-parse --show-toplevel)"
+: "${WENDY_SWIFT_E2E_TESTING_BIN:?Set up Swift E2E CLI before the camera fixture}"
+test -x "$WENDY_SWIFT_E2E_TESTING_BIN"
 if [[ ! -c /dev/v4l2loopback ]]; then
   echo 'Expected the owned v4l2loopback control device at /dev/v4l2loopback; the media module setup did not complete.' >&2
   exit 2
@@ -36,7 +38,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
-    python3 .github/scripts/cleanup-owned-lite-camera.py --label "$camera_label:camera" || result=1
+    "$WENDY_SWIFT_E2E_TESTING_BIN" lite-camera-cleanup --label "$camera_label:camera" || result=1
   rm -f "$output/"*.test
   exit "$result"
 }

@@ -1069,6 +1069,17 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+      - uses: swift-actions/setup-swift@364295d9c23900ce04d4e5cc708387921b4e50f9 # v3
+        with:
+          swift-version: "6.4.3"
+      - name: Build Swift E2E CLI for owned camera cleanup
+        run: |
+          set -euo pipefail
+          package="$GITHUB_WORKSPACE/swift/WendyE2ETests"
+          swift build --package-path "$package" --product swift-e2e-testing
+          bin_path="$(swift build --package-path "$package" --show-bin-path)"
+          test -x "$bin_path/swift-e2e-testing"
+          echo "WENDY_SWIFT_E2E_TESTING_BIN=$bin_path/swift-e2e-testing" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-go-ci
         with:
           cache-name: media-regressions

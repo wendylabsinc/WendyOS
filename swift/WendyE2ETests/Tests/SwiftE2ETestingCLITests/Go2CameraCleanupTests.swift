@@ -52,7 +52,11 @@ struct Go2CameraCleanupTests {
     @Test
     func `rejects invalid labels and unexpected node or ABI before ioctl`() throws {
         let invalidLabel = FakeOperations()
-        #expect(throws: Go2ReplayCameraCleanup.Failure.invalidLabel) {
+        #expect(
+            throws: Go2ReplayCameraCleanup.Failure.invalidLabel(
+                "expected this invocation's unique Go2 camera label"
+            )
+        ) {
             try Go2ReplayCameraCleanup.cleanup(
                 label: "other",
                 operations: invalidLabel.operations()

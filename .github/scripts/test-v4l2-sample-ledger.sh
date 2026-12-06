@@ -6,6 +6,8 @@ if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hoste
   exit 2
 fi
 cd "$(git rev-parse --show-toplevel)"
+: "${WENDY_SWIFT_E2E_TESTING_BIN:?Set up Swift E2E CLI before the camera fixture}"
+test -x "$WENDY_SWIFT_E2E_TESTING_BIN"
 if [[ ! -c /dev/v4l2loopback || "$(cat /sys/module/v4l2loopback/version)" != 0.15.4 || -e /dev/video96 || -L /dev/video96 ]]; then
   echo 'Require job-owned v4l2loopback 0.15.4 and absent video96.' >&2
   exit 2
@@ -19,7 +21,7 @@ cleanup() {
   set +e
   if (( drained )); then
     sudo env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
-      python3 .github/scripts/cleanup-owned-lite-camera.py --label "$label" || result=1
+      "$WENDY_SWIFT_E2E_TESTING_BIN" lite-camera-cleanup --label "$label" || result=1
     rm -f "$output/"*.test
   else
     echo "Kernel test drain uncertain; retaining $output and owned node for disposable-job teardown." >&2

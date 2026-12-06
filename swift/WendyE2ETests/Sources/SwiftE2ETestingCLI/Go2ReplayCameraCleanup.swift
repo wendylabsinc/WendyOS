@@ -4,7 +4,7 @@ import Foundation
     import Glibc
 #endif
 
-struct Go2ReplayCameraCleanup {
+struct LoopbackCameraCleanup {
     struct Node: Equatable {
         let isCharacterDevice: Bool
         let inode: UInt64
@@ -22,8 +22,18 @@ struct Go2ReplayCameraCleanup {
         let sleep: (TimeInterval) -> Void
     }
 
+    struct Policy {
+        let nodePath: String
+        let controlPath: String
+        let versionPath: String
+        let namePath: String
+        let nodeNumber: UInt32
+        let labelPattern: String
+        let invalidLabelMessage: String
+    }
+
     enum Failure: Error, LocalizedError, Equatable {
-        case invalidLabel
+        case invalidLabel(String)
         case unexpectedNode
         case unexpectedABI
         case unexpectedLabel
@@ -33,8 +43,8 @@ struct Go2ReplayCameraCleanup {
 
         var errorDescription: String? {
             switch self {
-            case .invalidLabel:
-                "expected this invocation's unique Go2 camera label"
+            case .invalidLabel(let message):
+                message
             case .unexpectedNode:
                 "refusing a non-character or symlink camera node"
             case .unexpectedABI:
@@ -46,57 +56,82 @@ struct Go2ReplayCameraCleanup {
             case .nodeRemained:
                 "owned camera node remained after removal"
             case .unsupportedPlatform:
-                "Go2 camera cleanup is supported only on Linux"
+                "loopback camera cleanup is supported only on Linux"
             }
         }
     }
 
-    static let nodePath = "/dev/video128"
-    static let controlPath = "/dev/v4l2loopback"
-    static let versionPath = "/sys/module/v4l2loopback/version"
-    static let namePath = "/sys/class/video4linux/video128/name"
-    static let nodeNumber: UInt32 = 128
+    static let go2 = Policy(
+        nodePath: "/dev/video128",
+        controlPath: "/dev/v4l2loopback",
+        versionPath: "/sys/module/v4l2loopback/version",
+        namePath: "/sys/class/video4linux/video128/name",
+        nodeNumber: 128,
+        labelPattern: "^ci-go2-[0-9a-f]{12}$",
+        invalidLabelMessage: "expected this invocation's unique Go2 camera label"
+    )
+    static let lite = Policy(
+        nodePath: "/dev/video96",
+        controlPath: "/dev/v4l2loopback",
+        versionPath: "/sys/module/v4l2loopback/version",
+        namePath: "/sys/class/video4linux/video96/name",
+        nodeNumber: 96,
+        labelPattern: "^ci-lite-[0-9a-f]{12}:camera$",
+        invalidLabelMessage: "expected this invocation's unique Lite camera label"
+    )
+    static let nodePath = go2.nodePath
+    static let controlPath = go2.controlPath
+    static let versionPath = go2.versionPath
+    static let namePath = go2.namePath
+    static let nodeNumber = go2.nodeNumber
     static let timeout: TimeInterval = 2
     static let pollInterval: TimeInterval = 0.02
 
     static func cleanup(label: String, operations: Operations) throws {
+        try cleanup(label: label, policy: go2, operations: operations)
+    }
+
+    static func cleanup(label: String, policy: Policy, operations: Operations) throws {
         guard
-            label.range(
-                of: "^ci-go2-[0-9a-f]{12}$",
+            let labelMatch = label.range(
+                of: policy.labelPattern,
                 options: .regularExpression
-            ) != nil
+            ),
+            labelMatch == label.startIndex..<label.endIndex
         else {
-            throw Failure.invalidLabel
+            throw Failure.invalidLabel(policy.invalidLabelMessage)
         }
 
-        guard let before = try operations.inspect(nodePath) else { return }
+        guard let before = try operations.inspect(policy.nodePath) else { return }
         guard before.isCharacterDevice else { throw Failure.unexpectedNode }
         guard
-            try operations.readText(versionPath).trimmingCharacters(in: .whitespacesAndNewlines)
+            try operations.readText(policy.versionPath).trimmingCharacters(
+                in: .whitespacesAndNewlines
+            )
                 == "0.15.4"
         else {
             throw Failure.unexpectedABI
         }
         guard
-            try operations.readText(namePath).trimmingCharacters(in: .whitespacesAndNewlines)
+            try operations.readText(policy.namePath).trimmingCharacters(in: .whitespacesAndNewlines)
                 == label
         else {
             throw Failure.unexpectedLabel
         }
 
-        let descriptor = try operations.openControl(controlPath)
+        let descriptor = try operations.openControl(policy.controlPath)
         defer { operations.closeControl(descriptor) }
 
-        guard let current = try operations.inspect(nodePath), current == before,
-            try operations.readText(namePath).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let current = try operations.inspect(policy.nodePath), current == before,
+            try operations.readText(policy.namePath).trimmingCharacters(in: .whitespacesAndNewlines)
                 == label
         else {
             throw Failure.changedNode
         }
 
-        try operations.removeNode(descriptor, nodeNumber)
+        try operations.removeNode(descriptor, policy.nodeNumber)
         let deadline = operations.uptime() + timeout
-        while operations.nodeExists(nodePath) {
+        while operations.nodeExists(policy.nodePath) {
             guard operations.uptime() < deadline else { throw Failure.nodeRemained }
             operations.sleep(pollInterval)
         }
@@ -142,3 +177,5 @@ struct Go2ReplayCameraCleanup {
         #endif
     }
 }
+
+typealias Go2ReplayCameraCleanup = LoopbackCameraCleanup
