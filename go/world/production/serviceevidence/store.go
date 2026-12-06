@@ -8,6 +8,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/world/internal/evidence"
 	"github.com/wendylabsinc/wendy/go/world/production/rpctrace"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/trustedtime"
 	"golang.org/x/sys/unix"
 )
@@ -101,7 +102,12 @@ func validDigest(s string) bool {
 	b, e := hex.DecodeString(s)
 	return e == nil && len(b) == 32 && strings.ToLower(s) == s
 }
-func validType(s string) bool { return s == "image/png" || s == "image/jpeg" || s == "audio/wav" }
+func validType(component, mime string) bool {
+	if component == spatialrecord.ComponentType {
+		return mime == "application/json"
+	}
+	return mime == "image/png" || mime == "image/jpeg" || mime == "audio/wav"
+}
 func reference(o Owner, sha string, size int64, mime string, until int64) Reference {
 	h, _ := o.SHA256()
 	return Reference{Owner: o, OwnerSHA256: h, SHA256: sha, Size: size, ContentType: mime, RetainUntilUnixMS: until}
@@ -116,7 +122,7 @@ func (s *Store) Put(ctx context.Context, o Owner, r PutRequest) (PutResponse, er
 	if err != nil {
 		return PutResponse{}, err
 	}
-	if !validDigest(r.SHA256) || r.Size < 1 || r.Size > s.cfg.MaxBlobBytes || r.Offset < 0 || r.Offset > r.Size || len(r.Data) > MaxChunk || int64(len(r.Data)) > r.Size-r.Offset || !validType(r.ContentType) || r.RetainUntilUnixMS < 0 {
+	if !validDigest(r.SHA256) || r.Size < 1 || r.Size > s.cfg.MaxBlobBytes || r.Offset < 0 || r.Offset > r.Size || len(r.Data) > MaxChunk || int64(len(r.Data)) > r.Size-r.Offset || !validType(o.Component, r.ContentType) || r.RetainUntilUnixMS < 0 {
 		return PutResponse{}, ErrDenied
 	}
 	if _, err = s.begin(ctx); err != nil {
@@ -164,6 +170,9 @@ func (s *Store) Get(ctx context.Context, o Owner, r GetRequest) (GetResponse, er
 	if operationErr != nil {
 		return GetResponse{}, operationErr
 	}
+	if !validType(o.Component, got.ContentType) {
+		return GetResponse{}, ErrDenied
+	}
 	if got.RetainUntilUnixMS <= after.Latest.UnixMilli() {
 		return GetResponse{}, ErrUnavailable
 	}
@@ -191,7 +200,7 @@ func (s *Store) readCompleteLocked(ctx context.Context, o Owner, sha string, siz
 	if err != nil {
 		return Reference{}, nil, err
 	}
-	if !validDigest(sha) || size < 1 || size > s.cfg.MaxBlobBytes || !validType(contentType) {
+	if !validDigest(sha) || size < 1 || size > s.cfg.MaxBlobBytes || !validType(o.Component, contentType) {
 		return Reference{}, nil, ErrDenied
 	}
 	if _, err = s.begin(ctx); err != nil {

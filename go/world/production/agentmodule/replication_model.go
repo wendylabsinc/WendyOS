@@ -17,6 +17,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/production/serviceaccess"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceevidence"
 	"github.com/wendylabsinc/wendy/go/world/production/sourceauthority"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 )
 
 // ReplicaConfig is immutable administrator commissioning, separate from an
@@ -89,7 +90,7 @@ func (m *Manager) ReplicaSyncInterval() time.Duration {
 		for _, peer := range m.cfg.Replication.Peers {
 			for _, sources := range [][]proofref.Source{peer.Import, peer.Export} {
 				for _, source := range sources {
-					if source.Component == sensorrecord.ComponentType || source.Component == resultrecord.ComponentType {
+					if source.Component == spatialrecord.ComponentType || source.Component == sensorrecord.ComponentType || source.Component == resultrecord.ComponentType {
 						return 250 * time.Millisecond
 					}
 				}

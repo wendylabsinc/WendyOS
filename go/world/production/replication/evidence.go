@@ -9,6 +9,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/production/proofref"
 	"github.com/wendylabsinc/wendy/go/world/production/sensorrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceevidence"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -27,7 +28,7 @@ func evidenceOwner(source proofref.Source) serviceevidence.Owner {
 }
 
 func evidenceSourceValid(source proofref.Source, endpoint Endpoint, device string) bool {
-	return source.Validate() == nil && source.Tenant == endpoint.Tenant && source.Site == endpoint.Site && source.Device == device && source.Component == sensorrecord.ComponentType
+	return source.Validate() == nil && source.Tenant == endpoint.Tenant && source.Site == endpoint.Site && source.Device == device && (source.Component == sensorrecord.ComponentType || source.Component == spatialrecord.ComponentType)
 }
 
 func evidenceAllowed(source proofref.Source, sources []proofref.Source) bool {
@@ -63,10 +64,11 @@ func evidenceResponseValid(source proofref.Source, request serviceevidence.GetRe
 	owner := evidenceOwner(source)
 	hash, err := owner.SHA256()
 	until := time.UnixMilli(response.RetainUntilUnixMS)
+	mimeValid := source.Component == spatialrecord.ComponentType && response.ContentType == "application/json" || source.Component == sensorrecord.ComponentType && (response.ContentType == "image/png" || response.ContentType == "image/jpeg" || response.ContentType == "audio/wav")
 	return err == nil && response.Owner == owner && response.OwnerSHA256 == hash && response.SHA256 == request.SHA256 &&
 		response.Size > 0 && response.Size <= MaxEvidenceBytes && response.Offset == request.Offset && response.Offset < response.Size &&
 		int64(len(response.Data)) == min(int64(request.Length), response.Size-response.Offset) &&
-		(response.ContentType == "image/png" || response.ContentType == "image/jpeg" || response.ContentType == "audio/wav") &&
+		mimeValid &&
 		response.RetainUntilUnixMS > 0 && until.UnixMilli() == response.RetainUntilUnixMS && until.Year() <= 9999
 }
 

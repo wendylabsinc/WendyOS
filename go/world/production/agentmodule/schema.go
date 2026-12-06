@@ -11,11 +11,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/production/sensorrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceaccess"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceorigin"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 )
 
 func knownSchema(name string) bool {
 	switch name {
-	case "wendy.sensor.scalar.v1", "wendy.sensor.image.v1", "wendy.sensor.audio.v1", "wendy.inference.claim.v1", sensorrecord.ComponentType, resultrecord.ComponentType:
+	case spatialrecord.ComponentType, "wendy.sensor.scalar.v1", "wendy.sensor.image.v1", "wendy.sensor.audio.v1", "wendy.inference.claim.v1", sensorrecord.ComponentType, resultrecord.ComponentType:
 		return true
 	}
 	return false
@@ -40,7 +41,24 @@ func (m *Manager) admitSchema(ctx context.Context, v serviceorigin.VerifiedRecor
 	if !frame {
 		return ErrDenied
 	}
+	if c.Key.Type == spatialrecord.ComponentType && m.cfg.Policy.ExecutionDomain != "simulation" {
+		return ErrDenied
+	}
 	if c.Tombstone {
+		return nil
+	}
+	if c.Key.Type == spatialrecord.ComponentType {
+		if m.cfg.Policy.ExecutionDomain != "simulation" {
+			return ErrDenied
+		}
+		observation, until, e := spatialrecord.ValidatePublication(v.Record.Publication)
+		if e != nil {
+			return ErrDenied
+		}
+		window, e := m.physicalNow()
+		if e != nil || spatialrecord.PhysicalCurrent(observation, window) != nil || !window.Latest.Before(until) {
+			return ErrDenied
+		}
 		return nil
 	}
 	if c.Key.Type == resultrecord.ComponentType {

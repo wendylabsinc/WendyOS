@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/production/sensorrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceaccess"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceorigin"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/trustedtime"
 	"google.golang.org/protobuf/proto"
 	"time"
@@ -43,6 +44,12 @@ func (m *Manager) prepareLocalRead(ctx context.Context, proofs []serviceorigin.S
 		item := localReadCandidate{proof: proof, record: r, sampleUntil: sampleUntil, physicalUntil: time.UnixMilli(r.ExpiresAtUnixMS)}
 		if !r.Publication.Tombstone {
 			switch r.Publication.ComponentType {
+			case spatialrecord.ComponentType:
+				_, physical, e := spatialrecord.ValidatePublication(r.Publication)
+				if e != nil {
+					continue
+				}
+				item.physicalUntil = earlier(item.physicalUntil, physical)
 			case sensorrecord.ComponentType:
 				var physical time.Time
 				item.sampleUntil, physical, e = sensorrecord.LiveDeadlines(v.Component())

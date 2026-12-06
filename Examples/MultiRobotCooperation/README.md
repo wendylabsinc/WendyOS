@@ -104,6 +104,11 @@ unambiguous LiDAR match. Stop revokes both agents; the scout may only finish its
 landing cleanup. Repeated missions require a new Start. Read-only `/api/tools`
 provides camera frame/calibration URLs, `/api/pose`, `/api/map`, and `/api/sensors`.
 Camera responses retain acquisition epoch and simulation timestamps.
+`/api/sensors` also exposes its original acquisition stamp, run ID and epoch clock
+anchor. The [spatial publisher](../../go/world/cmd/spatial-publish/README.md)
+publishes these observations through a commissioned World app socket; the
+[Wendy Net check](../../go/world/production/meshtransport/README.md) tests live
+snapshot transfer between local simulated peers.
 
 The local Wendy Data store durably acknowledges every record, stores actual RGB
 and depth bytes, and keeps evaluation truth in a separate stream. On server

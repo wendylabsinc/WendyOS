@@ -8,6 +8,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/production/resultrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/sensorrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceorigin"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/trackcapture"
 )
 
@@ -16,7 +17,7 @@ import (
 // fusion-hazard schemas. Typed capture envelopes may reference camera/audio
 // media; the media bytes are never transferred through this record path.
 func SupportedComponent(component string) bool {
-	return component == ScalarComponent || component == resultrecord.ComponentType || component == sensorrecord.ComponentType
+	return component == spatialrecord.ComponentType || component == ScalarComponent || component == resultrecord.ComponentType || component == sensorrecord.ComponentType
 }
 
 // RecordInterpretationUntil validates the closed remote payload vocabulary.
@@ -29,11 +30,21 @@ func RecordInterpretationUntil(record serviceorigin.Record) (time.Time, error) {
 	if !SupportedComponent(p.ComponentType) {
 		return time.Time{}, ErrProtocol
 	}
+	if p.ComponentType == spatialrecord.ComponentType && record.Scope.ExecutionDomain != "simulation" {
+		return time.Time{}, ErrProtocol
+	}
 	if p.Tombstone {
 		if len(p.Payload) != 0 {
 			return time.Time{}, ErrProtocol
 		}
 		return time.Time{}, nil
+	}
+	if p.ComponentType == spatialrecord.ComponentType {
+		if record.Scope.ExecutionDomain != "simulation" {
+			return time.Time{}, ErrProtocol
+		}
+		_, until, e := spatialrecord.ValidatePublication(p)
+		return until, e
 	}
 	if p.ComponentType == ScalarComponent {
 		return time.Time{}, nil // Scalar schema admission stays in the host store.

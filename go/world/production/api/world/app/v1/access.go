@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceaccess"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceevidence"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 )
 
 func source(p *SourceSelector) (serviceaccess.Source, error) {
@@ -43,6 +44,13 @@ func DecodePutEvidence(p *PutEvidenceRequest) (serviceevidence.PutRequest, error
 	}
 	switch p.ContentType {
 	case "image/png", "image/jpeg", "audio/wav":
+		if p.ComponentType == spatialrecord.ComponentType {
+			return serviceevidence.PutRequest{}, errPublication
+		}
+	case "application/json":
+		if p.ComponentType != spatialrecord.ComponentType {
+			return serviceevidence.PutRequest{}, errPublication
+		}
 	default:
 		return serviceevidence.PutRequest{}, errPublication
 	}

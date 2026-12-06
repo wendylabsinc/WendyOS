@@ -2,19 +2,21 @@ package agentmodule
 
 import (
 	"context"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/world/production/replication"
 	"github.com/wendylabsinc/wendy/go/world/production/resultrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/rpctrace"
 	"github.com/wendylabsinc/wendy/go/world/production/sensorrecord"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceorigin"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 )
 
 // Remote typed results are the enrolled origin's attested inference. Inline
 // captures retain the same commissioned simulation source. Neither path claims
 // to fetch camera/audio media. Local publication keeps full input validation.
 func (m *Manager) admitReplicaSchema(ctx context.Context, v serviceorigin.VerifiedRecord) error {
-	if v.Record.Publication.ComponentType != resultrecord.ComponentType && v.Record.Publication.ComponentType != sensorrecord.ComponentType {
+	if v.Record.Publication.ComponentType != spatialrecord.ComponentType && v.Record.Publication.ComponentType != resultrecord.ComponentType && v.Record.Publication.ComponentType != sensorrecord.ComponentType {
 		return m.admitSchema(ctx, v)
 	}
 	defer rpctrace.Start(ctx, rpctrace.StageSchema)()
@@ -37,6 +39,15 @@ func (m *Manager) admitReplicaSchema(ctx context.Context, v serviceorigin.Verifi
 	}
 	if _, e := replication.RecordInterpretationUntil(v.Record); e != nil {
 		return ErrDenied
+	}
+	if p.ComponentType == spatialrecord.ComponentType && !p.Tombstone {
+		observation, _, err := spatialrecord.ValidatePublication(p)
+		window, clockErr := m.physicalNow()
+		if err != nil || clockErr != nil || time.Unix(0, observation.CapturedUnixNS).After(window.Latest) {
+			return ErrDenied
+		}
+		// An expired original may advance durable version floors. A capture
+		// in the future cannot establish an extended interpretation deadline.
 	}
 	if p.ComponentType == sensorrecord.ComponentType && !p.Tombstone {
 		capture, e := sensorrecord.FromComponent(v.Component())

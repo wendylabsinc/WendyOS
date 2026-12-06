@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/world/production/serviceaccess"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceevidence"
 	"github.com/wendylabsinc/wendy/go/world/production/serviceorigin"
+	"github.com/wendylabsinc/wendy/go/world/production/spatialrecord"
 )
 
 // Caches retain the original owner. They contain media, never a delegated
@@ -24,7 +25,7 @@ func (m *Manager) evidenceStore(owner serviceevidence.Owner) *serviceevidence.St
 	if owner.Device == m.cfg.Policy.Device {
 		return m.evidence
 	}
-	if m.replica == nil || owner.Component != sensorrecord.ComponentType {
+	if m.replica == nil || owner.Component != sensorrecord.ComponentType && owner.Component != spatialrecord.ComponentType {
 		return nil
 	}
 	source := serviceaccess.Source{Device: owner.Device, App: owner.App, Service: owner.Service, ComponentType: owner.Component, Stream: owner.Stream}
@@ -45,7 +46,7 @@ func evidenceSource(owner serviceevidence.Owner) proofref.Source {
 // This callback only exports local original bytes. No cache or third-origin
 // forwarding is reachable through the native evidence RPC.
 func (m *Manager) readReplicaEvidence(ctx context.Context, peer replication.Identity, generation uint64, source proofref.Source, request serviceevidence.GetRequest) (out serviceevidence.GetResponse, err error) {
-	if m.evidence == nil || source.Device != m.cfg.Policy.Device || source.Tenant != m.cfg.Policy.Tenant || source.Site != m.cfg.Policy.Site || source.Component != sensorrecord.ComponentType {
+	if m.evidence == nil || source.Device != m.cfg.Policy.Device || source.Tenant != m.cfg.Policy.Tenant || source.Site != m.cfg.Policy.Site || source.Component != sensorrecord.ComponentType && source.Component != spatialrecord.ComponentType {
 		return out, ErrDenied
 	}
 	err = m.withReplica(ctx, func(ctx context.Context) error {
