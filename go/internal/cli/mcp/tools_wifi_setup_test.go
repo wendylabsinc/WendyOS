@@ -104,6 +104,27 @@ func TestWiFiToolsDeviceArgument(t *testing.T) {
 	}
 }
 
+// The session connection is held to the same rule: a signed-out device_connect
+// to an unenrolled device leaves it unverified, and the refusal says how to
+// claim the device first.
+func TestWiFiConnectAsksToClaimOverUnverifiedSession(t *testing.T) {
+	fake := &countingWiFiServer{}
+	conn := startCountingWiFiServer(t, fake)
+	conn.Host, conn.NoSavedIdentity = "wendyos-robot.local", true
+	srv := New(&config.Config{}, nil)
+	srv.SetConn(conn)
+	result, err := srv.callTool(context.Background(), "wifi_connect", map[string]any{"ssid": "Home", "password": "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := result.Content[0].(mcpgo.TextContent)
+	if resultErrorCode(result) != string(errCodeConfirmationRequired) || fake.connects != 0 ||
+		!strings.Contains(text.Text, "wendyos-robot.local answered as an unenrolled device") ||
+		!strings.Contains(text.Text, "claim it first with 'wendy device enroll' or 'wendy device access close'") {
+		t.Fatalf("ConnectToWiFi calls = %d, result: %v", fake.connects, result.Content)
+	}
+}
+
 func TestWiFiToolsDeviceArgumentReadTools(t *testing.T) {
 	for _, tool := range []string{"wifi_list", "wifi_status", "wifi_known_networks", "wifi_disconnect"} {
 		t.Run(tool, func(t *testing.T) {
