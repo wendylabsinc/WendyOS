@@ -103,6 +103,19 @@ enum ROS2InteropScope: String, ExpressibleByArgument, CaseIterable {
     }
 }
 
+enum ROS2InteropCommandEnvironment {
+    static func goCrossCompile(
+        host: [String: String],
+        architecture: String
+    ) -> [String: String] {
+        var environment = host
+        environment["CGO_ENABLED"] = "0"
+        environment["GOOS"] = "linux"
+        environment["GOARCH"] = architecture
+        return environment
+    }
+}
+
 struct ROS2InteropTestResult {
     let succeeds: Bool
     let exitCode: Int?
@@ -235,11 +248,10 @@ struct ROS2InteropTestResult {
             default: throw ValidationError("Unsupported Docker architecture: \(architecture)")
             }
 
-            let buildEnvironment = [
-                "CGO_ENABLED": "0",
-                "GOOS": "linux",
-                "GOARCH": goArchitecture,
-            ]
+            let buildEnvironment = ROS2InteropCommandEnvironment.goCrossCompile(
+                host: ProcessInfo.processInfo.environment,
+                architecture: goArchitecture
+            )
             for (executable, package) in Self.packageExecutables {
                 try await run(
                     [

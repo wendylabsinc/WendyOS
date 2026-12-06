@@ -5,6 +5,20 @@ import Testing
 @Suite
 struct ROS2InteropCommandTests {
     @Test
+    func `preserves the host environment for Go cross-compilation`() {
+        let environment = ROS2InteropCommandEnvironment.goCrossCompile(
+            host: ["PATH": "/toolchain/bin", "HOME": "/runner/home", "GOARCH": "wrong"],
+            architecture: "arm64"
+        )
+
+        #expect(environment["PATH"] == "/toolchain/bin")
+        #expect(environment["HOME"] == "/runner/home")
+        #expect(environment["CGO_ENABLED"] == "0")
+        #expect(environment["GOOS"] == "linux")
+        #expect(environment["GOARCH"] == "arm64")
+    }
+
+    @Test
     func `keeps the three ROS networking scopes distinct`() {
         #expect(
             ROS2InteropScope.allCases.map(\.rawValue) == [
