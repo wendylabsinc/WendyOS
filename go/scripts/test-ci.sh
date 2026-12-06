@@ -496,7 +496,19 @@ for test_name in "${TESTS[@]}"; do
             run_test "$test_name" unknown_loopback_os
             continue
         fi
-        run_test "$test_name" python3 "$test_dir/run_host_check.py" "$WENDY" "$HOSTNAME" "$loopback_scope"
+        if ! command -v swift >/dev/null 2>&1 || ! swift --version >/dev/null 2>&1; then
+            require_host_loopback_swift() {
+                echo "Swift is required for host loopback verification" >&2
+                return 1
+            }
+            run_test "$test_name" require_host_loopback_swift
+            continue
+        fi
+        run_test "$test_name" swift run --quiet \
+            --package-path "$REPO_ROOT/swift/WendyE2ETests" \
+            swift-e2e-testing _host-sensor-loopback \
+            --wendy "$WENDY" --device "$HOSTNAME" \
+            --scope "$loopback_scope" --script "$test_dir/check.sh"
         continue
     fi
 
