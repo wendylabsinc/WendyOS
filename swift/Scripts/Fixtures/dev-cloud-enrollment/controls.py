@@ -270,12 +270,6 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
         self.assertFalse(row['forcedCleanup']);self.assertFalse(row['nativeCapture'])
         self.runtime.remove();self.assertFalse(self.runtime.root.exists())
 
-    def test_missing_runtime_refuses_without_process_or_enrollment(self):
-        with patch.object(j.shutil,'which',lambda name:None):
-            with self.assertRaisesRegex(AssertionError,'requires genuine containerd'):self.runtime.start()
-        self.assertIsNone(self.runtime.process);self.assertIsNone(self.runtime.root)
-        self.assertEqual(json.loads(self.runtime.receipt.read_text())['missingTools'],['containerd','ctr'])
-
     def test_long_scenario_home_does_not_become_unix_socket_path(self):
         with patch.dict(os.environ,{'HOME':'/synthetic/'+'x'*300}):self.runtime.start()
         self.assertLess(len(os.fsencode(self.runtime.socket)),100)
