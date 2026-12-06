@@ -53,9 +53,17 @@
 // cannot be a measurement (RawFrame.CheckTemperatures).
 //
 // The first 384 rows are exactly the 256x384 stacked layout of the original
-// TC001's UVC mode (picture on top, 1/64 K temperatures below), so the raw tap
-// serves them unchanged and existing TC001 consumers decode them as they are.
-// The picture half is also offered on its own as a Frame, for an encoder.
+// TC001's UVC mode (picture on top, 1/64 K temperatures below), and are handed
+// on whole as a RawFrame. The picture half is also offered on its own as a
+// Frame.
+//
+// # In the agent
+//
+// The agent treats the two halves as two things (services/video_usbthermal.go
+// and usbthermal_sensor.go): the picture is a camera, handed to a camera hub
+// as JPEG frames, and the temperatures are a sensor, published on the sensor
+// bridge as a grid of degrees Celsius times 50. Neither is served as raw
+// video.
 //
 // # Credits
 //
