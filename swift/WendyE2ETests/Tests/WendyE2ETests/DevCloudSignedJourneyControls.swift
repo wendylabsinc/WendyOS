@@ -198,24 +198,25 @@
             )
         }
 
-        @Test func journalRetainsReturnedCommandPIDAndExit() throws {
+        @Test func failedRetirementReceiptCannotBeDispatchedAgain() throws {
             var journal = DevCloudSignedJourney.Journal(
                 name: "owned",
                 privateState: "/stage/state",
                 privateProjection: "/stage/cli/config.json"
             )
-            let index = try journal.reserve(["device", "unenroll", "--check"], direct: true)
+            let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
+            let index = try journal.reserve(arguments, direct: true)
             journal.calls[index].pid = "812"
             journal.calls[index].exit = 7
             journal.calls[index].reapedAtNs = journal.calls[index].dispatchedAtNs + 1
 
             let encoded = try JSONEncoder().encode(journal)
-            let recovered = try JSONDecoder().decode(
+            var recovered = try JSONDecoder().decode(
                 DevCloudSignedJourney.Journal.self,
                 from: encoded
             )
             #expect(recovered.calls.count == 1)
-            #expect(recovered.calls[index].arguments == ["device", "unenroll", "--check"])
+            #expect(recovered.calls[index].arguments == arguments)
             #expect(recovered.calls[index].pid == "812")
             #expect(try #require(Int(recovered.calls[index].pid ?? "")) > 1)
             #expect(recovered.calls[index].exit == 7)
@@ -224,6 +225,11 @@
                 try #require(recovered.calls[index].reapedAtNs)
                     >= recovered.calls[index].dispatchedAtNs
             )
+            #expect(recovered.retirementDispatched && !recovered.retired)
+            #expect(throws: AppTerminalError.self) {
+                _ = try recovered.reserve(arguments, direct: true)
+            }
+            #expect(recovered.calls.count == 1)
         }
     }
 #endif
