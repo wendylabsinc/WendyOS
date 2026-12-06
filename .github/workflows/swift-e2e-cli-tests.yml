@@ -192,3 +192,8 @@ jobs:
         working-directory: swift/WendyE2ETests
         shell: pwsh
         run: swift test --filter PhysicalResourceTargetWindowsTests
+
+      - name: Run limited-auth file controls
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter LimitedAuthWindowsTests
