@@ -49,8 +49,9 @@ negative control, portable procedure checks, shell checking and Linux cross
 compilation. Kernel and OCI normal/control execution remains pending hosted CI.
 
 No full Go2 firmware recording exists in the repository; the historical document
-contains only a short payload prefix. The exact-target physical companion is
-`.github/regression-coverage/manual/go2-camera-rehearsal.py`. Its raw subscriber
-records bounded original CDR bytes without publishing any robot command. Every
-physical case starts `not_run`. Archived-corpus replay through the kernel service
-is explicitly still pending; synthetic pixels cannot close that acceptance.
+contains only a short payload prefix. Generate the exact-target physical plan
+with `swift-e2e-testing go2-camera-plan`. Its included raw subscriber,
+`.github/regression-coverage/manual/go2-record-cdr.py`, records bounded original
+CDR bytes without publishing any robot command. Every physical case starts
+`not_run`. Archived-corpus replay through the kernel service is explicitly still
+pending; synthetic pixels cannot close that acceptance.

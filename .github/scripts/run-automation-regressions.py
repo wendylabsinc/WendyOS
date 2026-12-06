@@ -41,7 +41,7 @@ SUITES = (
     "runner_cleanup_test.py",
     "gpu_fixture_selection_test.py",
     "gpu_hardware_test.py",
-    "go2_camera_rehearsal_test.py",
+    "go2_record_cdr_test.py",
     "watch_container_admission_test.py",
     "driver_lifecycle_vm_test.py",
     "driver_vm_preflight_test.py",

@@ -6,6 +6,13 @@ locomotion, actuator, posture, power/reset, firmware update or bond commands.
 Keep the robot physically stationary according to its owner's safe setup.
 Do not treat the generated H264 test as a real firmware recording.
 
+Generate the sealed plan from the WendyOS repository root with the built Swift
+test CLI:
+  swift-e2e-testing go2-camera-plan --repository "$PWD" \
+    --inventory /path/to/reviewed-inventory.json --output /path/to/new-plan
+This is a local filesystem operation. It does not contact a device, start a
+capture, deploy the consumer or mark any case as passed.
+
 Inventory JSON must contain cli_binary, agent_binary, source_commit, and
 consumer_image as a reviewed immutable OCI digest with Python3 and GStreamer
 (v4l2src,h264parse,avdec_h264,videoconvert,fdsink). target contains selector,
