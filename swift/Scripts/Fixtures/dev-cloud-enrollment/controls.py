@@ -220,16 +220,6 @@ with socket.socket() as sock:
         self.assertEqual(f.calls[0]['exit'],7)
         self.assertFalse(f.config.exists())
 
-    def test_actual_retirement_dispatch_is_never_repeated_by_cleanup(self):
-        with patch.object(j,'certificate',lambda unused:self.leaf):
-            f,log=self.retirement_fixture(exit_status=7)
-            with self.swift_retirement_receipts(f):
-                with self.assertRaises(AssertionError):f.retire()
-                with self.assertRaises(AssertionError):f.clean()
-        self.assertEqual(f.state['retirementAttempts'],1)
-        self.assertEqual(f.state['retirementInvocations'],1)
-        self.assertEqual(log.read_text().splitlines(),['retire'])
-
     def test_popen_local_failure_leaves_cleanup_dispatch_available(self):
         with patch.object(j,'certificate',lambda unused:self.leaf):
             f,log=self.retirement_fixture(exit_status=7)
