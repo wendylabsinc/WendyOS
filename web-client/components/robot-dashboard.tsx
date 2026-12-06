@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { Button } from "@/components/ui/button";
 import { WendyClient } from "@/lib/client";
 import G1Controls from "@/components/g1-controls";
@@ -77,7 +78,10 @@ export default function RobotDashboard({ client }: { client: WendyClient }) {
       client
         .call<{
           configured: boolean;
-        }>("robot-twin", { path: "/v1/g1-task", body: { operation: "inspect" } })
+        }>("robot-twin", {
+          path: "/v1/g1-task",
+          body: { operation: "inspect" },
+        })
         .catch(() => ({ configured: false })),
     ])
       .then(([r, maps, g1]) => {
@@ -325,6 +329,7 @@ export default function RobotDashboard({ client }: { client: WendyClient }) {
                 void act(async () => {
                   const result = await twin<Reply>("/v1/robot", {
                     Operation: "match-room",
+                    ConfirmedFrameAvailable: true,
                     Handle: handle,
                     Frame: frame,
                     Sequence: ++sequence.current,
@@ -558,7 +563,8 @@ export default function RobotDashboard({ client }: { client: WendyClient }) {
                     });
                   }}
                 >
-                  <img
+                  <Image
+                    unoptimized
                     src={`data:image/jpeg;base64,${view.jpeg}`}
                     width={view.width}
                     height={view.height}

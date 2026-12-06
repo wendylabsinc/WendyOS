@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -13,12 +14,15 @@ import (
 )
 
 type taskRobot struct {
+	barks int
 	robotControl
 	mu       sync.Mutex
 	state    twinrobot.SiteRobotSnapshot
 	commands []twinrobot.Command
 	execute  func(context.Context, twinrobot.Command) twinrobot.CommandResult
 }
+
+func (r *taskRobot) Bark() error { r.barks++; return nil }
 
 func (r *taskRobot) Status() twinrobot.SiteRobotSnapshot {
 	r.mu.Lock()
@@ -97,6 +101,57 @@ func TestTaskSequenceReturnAndReplay(t *testing.T) {
 	}
 	if len(robot.commands) != 2 {
 		t.Fatal("retry moved twice")
+	}
+}
+
+func TestTaskDoorwayRechecksTargetAfterLineUp(t *testing.T) {
+	s, robot, call := taskFixture(t)
+	session := s.robots["operator"]
+	frame := robot.state.Frame
+	session.cameraTargets = map[string]cameraFloorTarget{
+		"line": {view: cameraTargetView{frame: frame}, point: RoomObject{X: 1, Z: 2}, expires: time.Now().Add(time.Minute)},
+		"far":  {view: cameraTargetView{frame: frame}, point: RoomObject{X: 2.5, Z: 2}, expires: time.Now().Add(time.Minute)},
+	}
+	robot.execute = func(_ context.Context, _ twinrobot.Command) twinrobot.CommandResult {
+		session.cameraTargetMu.Lock()
+		target := session.cameraTargets["far"]
+		target.expires = time.Now().Add(-time.Second)
+		session.cameraTargets["far"] = target
+		session.cameraTargetMu.Unlock()
+		return twinrobot.CommandResult{State: "completed", Snapshot: robot.Status()}
+	}
+	q := robotTaskRequest{Operation: "start", ID: "doorway-one", AreaClear: true, Tasks: []robotTask{{Doorway: &robotTaskDoorway{LineUp: "line", Through: "far"}}}}
+	if w := call(q); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	waitTask(t, session.tasks)
+	if session.tasks.snapshot().State != "failed" || len(robot.commands) != 1 {
+		t.Fatal(session.tasks.snapshot(), robot.commands)
+	}
+}
+func TestTaskArrivalBarksRequireCompletedMotion(t *testing.T) {
+	for _, success := range []bool{false, true} {
+		t.Run(fmt.Sprint(success), func(t *testing.T) {
+			s, robot, call := taskFixture(t)
+			robot.execute = func(_ context.Context, _ twinrobot.Command) twinrobot.CommandResult {
+				state := "failed"
+				if success {
+					state = "completed"
+				}
+				return twinrobot.CommandResult{State: state, Snapshot: robot.Status()}
+			}
+			if w := call(robotTaskRequest{Operation: "start", ID: "arrival-one", AreaClear: true, Tasks: []robotTask{{Destination: "Kitchen", Barks: 2}}}); w.Code != 200 {
+				t.Fatal(w.Body.String())
+			}
+			waitTask(t, s.robots["operator"].tasks)
+			want := 0
+			if success {
+				want = 2
+			}
+			if robot.barks != want {
+				t.Fatal(robot.barks)
+			}
+		})
 	}
 }
 func TestTaskCancellationPreventsContinuation(t *testing.T) {

@@ -338,6 +338,14 @@ func (s *Server) executeTasks(ctx context.Context, session *robotSession, contro
 				return
 			}
 			for step, command := range []twinrobot.Command{line, through} {
+				if step == 1 {
+					var err error
+					command, err = s.cameraTargetCommand(ctx, session, start.Frame, task.Doorway.Through)
+					if err != nil {
+						result = twinrobot.CommandResult{State: "rejected", Message: err.Error(), Snapshot: session.robot.Status()}
+						break
+					}
+				}
 				command.ExpectedCommandSequence = &start.CommandSequence
 				command.ExpectedOdometryEpoch = &start.OdometryEpoch
 				command.Doorway = step == 1

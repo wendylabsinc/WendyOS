@@ -6,6 +6,8 @@ on:
       - 'go/world/**'
       - 'Examples/MuJoCoSceneApps/**'
       - 'go/simulator/go2/**'
+      - 'go/simulator/g1/**'
+      - 'go/simulator/tasks/**'
       - 'go/cmd/wendy-agent/**'
       - 'go/internal/agent/ipcam/**'
       - 'go/internal/agent/sensorlink/**'
@@ -20,6 +22,8 @@ on:
       - 'go/world/**'
       - 'Examples/MuJoCoSceneApps/**'
       - 'go/simulator/go2/**'
+      - 'go/simulator/g1/**'
+      - 'go/simulator/tasks/**'
       - 'go/cmd/wendy-agent/**'
       - 'go/internal/agent/ipcam/**'
       - 'go/internal/agent/sensorlink/**'
@@ -34,6 +38,32 @@ permissions:
   contents: read
 
 jobs:
+  robot-tasks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MUJOCO_GL: osmesa
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install task simulator dependencies and pinned Go2 assets
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libosmesa6 libegl1 libgl1
+          python -m pip install -r go/simulator/tasks/requirements-dev.txt
+          python go/simulator/go2/tools/fetch_assets.py --output-dir "$RUNNER_TEMP/go2-assets"
+      - name: Check task contracts and doorway scoring
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/go/simulator/tasks:$GITHUB_WORKSPACE/go/simulator/g1:$GITHUB_WORKSPACE/go/simulator/go2"
+          export GO2_SIM_ROOT="$GITHUB_WORKSPACE/go/simulator/go2"
+          export GO2_TEST_ASSETS="$RUNNER_TEMP/go2-assets"
+          cd "$RUNNER_TEMP"
+          python -m pytest -q "$GITHUB_WORKSPACE/go/simulator/tasks" "$GITHUB_WORKSPACE/go/simulator/g1/tools/test_imported_scene.py"
+
   contracts:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

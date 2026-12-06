@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { Button } from "@/components/ui/button";
 import { WendyClient } from "@/lib/client";
 import {
@@ -167,9 +168,17 @@ export default function G1Controls({
           onClick={() => {
             supervisor.current?.stop();
             setClear(false);
+            void act(async () =>
+              setRun(
+                await send<TaskRun>({
+                  operation: "stop",
+                  id: run?.id === "pending" ? "" : run?.id || "",
+                }),
+              ),
+            );
           }}
         >
-          Stop task
+          Stop navigation
         </Button>
         <Button
           variant="outline"
@@ -271,6 +280,13 @@ export default function G1Controls({
         Position recovery compares LiDAR and configured room cameras while the
         G1 remains stationary.
       </p>
+      {kind === "fetch" && (
+        <p className="subtle">
+          Fetch approaches the destination and starts the installed pickup
+          skill. After handoff, use the pickup controller to monitor or stop the
+          arm.
+        </p>
+      )}
       <div className="flex flex-wrap gap-3">
         <label>
           Task{" "}
@@ -392,7 +408,8 @@ export default function G1Controls({
                 });
               }}
             >
-              <img
+              <Image
+                unoptimized
                 src={`data:image/jpeg;base64,${view.jpeg}`}
                 width={view.width}
                 height={view.height}

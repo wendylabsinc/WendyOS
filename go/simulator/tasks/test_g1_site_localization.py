@@ -315,6 +315,34 @@ def _dummy_jpeg_data_url():
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def test_camera_observation_file_requires_fresh_matching_room_frames(tmp_path):
+    from g1_site_localization import camera_observations, CAMERA_TIEBREAK_FRAME_MAX_AGE_S
+    pose = _sample_camera_pose()
+    identity = {key: getattr(pose, key) for key in ("site_id", "model_revision", "model_sha256")}
+    calibration = {"schema": "wendy.site-camera-pose.v1", **identity,
+                   "camera_id": pose.camera_id, "image_size": [640, 480],
+                   "position_usd_m": [0., 2.2, 0.], "floor_y_m": 0.,
+                   "yaw_deg": 0., "pitch_deg": -20., "roll_deg": 0.,
+                   "focal_px": 500., "reprojection_rms_px": 2.}
+    fresh = {"calibration": calibration, "frame_id": "frame-1", "source_received_at": 100.,
+             "raw_data_url": _dummy_jpeg_data_url()}
+    rows = [fresh,
+            {**fresh, "source_received_at": 100. - CAMERA_TIEBREAK_FRAME_MAX_AGE_S - 1},
+            {**fresh, "source_received_at": 101.},
+            {**fresh, "source_received_at": float("nan")},
+            {**fresh, "frame_id": ""},
+            {**fresh, "raw_data_url": "https://example.test/untrusted.jpg"},
+            {**fresh, "calibration": {**calibration, "model_sha256": "b" * 64}}]
+    path = tmp_path / "cameras.json"
+    path.write_text(json.dumps(rows))
+    accepted = camera_observations(path, identity, now=100.)
+    assert len(accepted) == 1 and accepted[0]["frame_id"] == "frame-1"
+    assert accepted[0]["pose"].model_sha256 == identity["model_sha256"]
+    path.write_text(json.dumps([fresh] * 17))
+    with pytest.raises(ValueError, match="at most 16"):
+        camera_observations(path, identity, now=100.)
+
+
 def test_project_g1_box_handles_visible_behind_camera_and_behind_wall():
     from g1_site_localization import project_g1_box
     pose = _sample_camera_pose()

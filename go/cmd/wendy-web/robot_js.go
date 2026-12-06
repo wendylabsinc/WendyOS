@@ -35,25 +35,9 @@ func robotPairings(ctx context.Context, conn *grpcclient.AgentConnection) (any, 
 // The worker reaches only the installed twin on the selected authenticated
 // device. No page-supplied host, executable, application ID or port is accepted.
 func robotTwin(ctx context.Context, conn *grpcclient.AgentConnection, data json.RawMessage) (any, error) {
-	var q struct {
-		Path string          `json:"path"`
-		Body json.RawMessage `json:"body"`
-	}
-	if len(data) > 2<<20 {
-		return nil, errors.New("Robot request is too large")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&q); err != nil {
+	q, method, err := parseRobotRequest(data)
+	if err != nil {
 		return nil, err
-	}
-	method := http.MethodPost
-	switch q.Path {
-	case "/v1/rooms":
-		method = http.MethodGet
-	case "/v1/robot", "/v1/robot/tasks", "/v1/robot/command", "/v1/robot/camera-target", "/v1/g1-task":
-	default:
-		return nil, errors.New("Unsupported robot endpoint")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

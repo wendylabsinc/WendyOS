@@ -179,10 +179,14 @@ func (r *SiteRobot) receiveCloudLocked(points []sitenav.Vertex, captured, receiv
 }
 
 func (r *SiteRobot) walkingSpeed() float64 {
+	speed := discoverySpeed
 	if r.observationProfile != nil {
-		return r.observationProfile.WalkSpeed
+		speed = r.observationProfile.WalkSpeed
 	}
-	return discoverySpeed
+	if r.doorwayCorridor != nil && r.doorwaySequence == r.commandSequence && r.intentActive {
+		speed = min(speed, .12)
+	}
+	return speed
 }
 func (r *SiteRobot) turningSpeed() float64 {
 	if r.observationProfile != nil {

@@ -29,6 +29,7 @@ type g1Pose struct {
 	Revision  string `json:"model_revision"`
 	SHA       string `json:"model_sha256"`
 	Placement string `json:"placement"`
+	Held      bool   `json:"pose_held"`
 	Pose      *struct {
 		X, Y float64
 		Yaw  float64 `json:"yaw_rad"`
@@ -181,7 +182,7 @@ func g1Readiness(p g1Pose, m g1MapperState, id, revision, sha string, idle bool)
 	if p.SiteID != id || p.Revision != revision || p.SHA != sha {
 		return errors.New("G1 room revision differs from this map")
 	}
-	if !p.Connected || p.Placement != "placed" || p.Pose == nil || !p.WalkAlignment || p.Epoch == "" || p.Epoch != m.Epoch {
+	if !p.Connected || p.Held || p.Placement != "placed" || p.Pose == nil || !p.WalkAlignment || p.Epoch == "" || p.Epoch != m.Epoch {
 		return errors.New("G1 needs a live, verified pose in the current odometry epoch")
 	}
 	for _, v := range []float64{p.Pose.X, p.Pose.Y, p.Pose.Yaw, m.X, m.Y, m.Yaw, p.Confidence.Best, p.Confidence.RunnerUp} {
@@ -269,6 +270,12 @@ func (c *G1Controller) operation(id, op string) (robotTaskStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	run := c.runs[id]
+	if op == "stop" && id == "" {
+		run = c.active
+		if run == nil {
+			return robotTaskStatus{State: "idle"}, nil
+		}
+	}
 	if run == nil {
 		return robotTaskStatus{}, errors.New("Unknown G1 task run")
 	}
@@ -538,6 +545,14 @@ func (c *G1Controller) execute(ctx context.Context, run *g1Run, sha, kind, drink
 			} else {
 				if m.Mode == "idle" {
 					if kind == "fetch" && index == len(legs)-1 {
+						if m.HaltReason == "pickup_started" {
+							// The mapper has ended navigation and transferred control
+							// to its installed pickup skill. Do not claim a grasp or
+							// send a late navigation Stop across that handoff.
+							started = false
+							c.event(run, "handed_off", "Pickup started. Watch the robot; pickup completion has not been verified.")
+							return
+						}
 						if m.HaltReason != "fetch_complete" && m.HaltReason != "picked_up" {
 							fail(fmt.Errorf("Fetch ended without pickup confirmation: %s", m.HaltReason))
 							return

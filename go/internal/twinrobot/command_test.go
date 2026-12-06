@@ -16,6 +16,42 @@ import (
 
 // Exercise the actual controller with measured pose updates and intercepted
 // Unitree commands. No motor API is reachable from these tests.
+func TestTaskCommandRejectsChangedOwnershipBeforeDispatch(t *testing.T) {
+	for _, field := range []string{"sequence", "epoch"} {
+		t.Run(field, func(t *testing.T) {
+			r, commands := readySiteRobot()
+			sequence, epoch := r.commandSequence, r.poseEpoch
+			if field == "sequence" {
+				r.commandSequence++
+			} else {
+				r.poseEpoch++
+			}
+			result := r.ExecuteCommand(context.Background(), Command{Action: "turn", Degrees: 60, ExpectedCommandSequence: &sequence, ExpectedOdometryEpoch: &epoch})
+			if result.State != "superseded" || len(commands.commands) != 0 {
+				t.Fatal(result, commands.commands)
+			}
+		})
+	}
+}
+func TestDoorwaySpeedRespectsSlowerProfiles(t *testing.T) {
+	r, _ := readySiteRobot()
+	r.intentActive = true
+	r.doorwaySequence = r.commandSequence
+	r.doorwayCorridor = &sitenav.Corridor{}
+	if r.walkingSpeed() > .12 {
+		t.Fatal("doorway speed exceeds cap")
+	}
+	r.observationProfile = &ObservationRobotProfile{WalkSpeed: .05}
+	if r.walkingSpeed() != .05 {
+		t.Fatal("doorway speed raised profile limit")
+	}
+	r.commandSequence++
+	r.observationProfile = nil
+	if r.walkingSpeed() != discoverySpeed {
+		t.Fatal("old doorway constrained new owner")
+	}
+}
+
 func TestCommandTurnCompletionAndCancellation(t *testing.T) {
 	for _, degrees := range []int{-180, -90, 1, 90, 180} {
 		t.Run(fmt.Sprint(degrees), func(t *testing.T) {

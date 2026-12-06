@@ -2,7 +2,7 @@
 
 This first-party Wendy app owns the room database, scan merging, people tracks,
 Go2 localization, rotation searches, route planning, movement loop and watchdogs.
-macOS and iOS connect through the selected gateway's authenticated app transport.
+macOS, iOS and the web client's Robots tab connect through the selected gateway's authenticated app transport.
 They render snapshots, contribute scans and camera observations, and send user
 intent. There is no fallback to a locally running robot engine.
 
@@ -96,9 +96,8 @@ shared room. Zero is valid only when the scan already shares that coordinate
 frame. The client converts its USDZ capture to measured geometry; Linux applies
 the registration and merges it with other nodes' points.
 
-This PR requires explicit registration between independent scans. It does not
-claim automatic cross-device SLAM. G1 contributes geometry through ROS; Go2 has
-the existing supervised movement controls. It does not add G1 locomotion control.
+Independent scans require explicit registration. G1 contributes geometry through
+ROS and can use an installed mapper for attended movement through the web controls.
 
 ## State and control rules
 
@@ -139,10 +138,10 @@ same route checks, 30-second movement limit and 600 ms operator lease. The missi
 never renews that lease, so Go2 stops when no client is rendering it. Any other
 order, including `stop`, ends the mission. A mission lasts ten minutes at most.
 
-The service cannot decode Go2's H.264 video. `find-poll` returns `Find.WantsView`
+For client-fed searches, `find-poll` returns `Find.WantsView`
 when Go2 is standing still and a view is needed; the client answers with
 `find-view` carrying that number and one JPEG decoded after the request. Late and
-duplicate frames are refused. The vision model runs in the gateway's own Ollama on
+duplicate frames are refused. Web task queues decode stationary Go2 frames on the gateway. The vision model runs in the gateway's own Ollama on
 loopback (`ModelPort`, default 11434). The service uses `Model` when it reports
 the `vision` capability, otherwise the first installed model that does, and fails
 with a download hint when there is none. The model only returns a box in the image;
@@ -200,3 +199,7 @@ Stop is always executed, even when the command history is full. Reopen the robot
 session after 256 retained non-stop command receipts. Restarting the service
 ends active goals and clears receipts; never replay an uncertain old motion
 across a service restart.
+
+In the web client's device dashboard, open **Robots** to queue up to five Go2 destinations or object searches, add arrival barks, return to the start, and inspect task results. Camera floor clicks preview destinations; doorway crossings use a line-up point and a far-side point. Starting requires attendance and a clear route; closing or hiding the tab ends renewal, and tasks stop after three seconds without renewal.
+
+For an installed G1 mapper, set `WENDY_G1_POSE_URL` and `WENDY_G1_MAPPER_URL` in the twin's environment. The G1 controls offer stationary position recovery, floor exclusions, camera destinations and attended fetching; after pickup handoff, monitor and stop the arm through the installed pickup controller. Optional `WENDY_G1_POSE_TOKEN_FILE` supplies its localizer token. Doorway crossings additionally require `WENDY_G1_DOORWAY_URL`, `WENDY_G1_DOORWAY_CA` and `WENDY_G1_DOORWAY_TOKEN_FILE`; the URL must use HTTPS and the CA file must trust the mapper's certificate.

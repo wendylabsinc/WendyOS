@@ -377,6 +377,10 @@
     "site_find.py": {
       "source": "demo/ey-room-perception/site_find.py",
       "sha256": "f5641ecf299b7701da6f3a1c764389756335df8761f1df82fe63f822e539c008"
+    },
+    "robot_skills.py": {
+      "source": "demo/scripts/robot-skills.py",
+      "sha256": "a1821cd80fb9cd388368c3ab97627978cf274e751d33788401fb615b4a67f4ef"
     }
   }
 }

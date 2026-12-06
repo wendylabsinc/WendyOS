@@ -26,10 +26,12 @@ func TestG1ReadinessAndFrameConversion(t *testing.T) {
 	if math.Hypot(target[0]-1, target[1]-3) > 1e-8 {
 		t.Fatal(target)
 	}
-	for _, fault := range []string{"epoch", "weak", "ambiguous", "stale", "busy", "saved", "uncalibrated", "identity"} {
+	for _, fault := range []string{"epoch", "weak", "ambiguous", "stale", "held", "busy", "saved", "uncalibrated", "identity"} {
 		t.Run(fault, func(t *testing.T) {
 			p, m := g1StateFixture()
 			switch fault {
+			case "held":
+				p.Held = true
 			case "epoch":
 				m.Epoch = "new"
 			case "weak":
@@ -144,5 +146,81 @@ func TestG1RejectsInsecureDoorwayAndRedirects(t *testing.T) {
 	c, _ := NewG1Controller(G1Config{PoseURL: source.URL, MapperURL: source.URL})
 	if err := c.call(context.Background(), "pose", "", nil, nil); err == nil || redirected {
 		t.Fatal("followed redirect", err)
+	}
+}
+
+func TestG1FetchHandoffDoesNotClaimCompletionOrStopPickup(t *testing.T) {
+	for _, outcome := range []struct {
+		reason, state string
+		stops         int
+	}{
+		{"pickup_started", "handed_off", 0},
+		{"picked_up", "completed", 1},
+		{"arrived", "failed", 1},
+	} {
+		t.Run(outcome.reason, func(t *testing.T) {
+			p, m := g1StateFixture()
+			var mu sync.Mutex
+			fetches, stops, beats := 0, 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/pose":
+					json.NewEncoder(w).Encode(p)
+				case "/state":
+					json.NewEncoder(w).Encode(m)
+				case "/doors":
+					w.Write([]byte(`{"doors":[]}`))
+				case "/fetch":
+					fetches++
+					m.HaltReason = outcome.reason
+					w.Write([]byte(`{"accepted":true}`))
+				case "/stop":
+					stops++
+					w.Write([]byte(`{}`))
+				case "/heartbeat":
+					beats++
+					w.Write([]byte(`{}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			c, err := NewG1Controller(G1Config{PoseURL: server.URL + "/pose", MapperURL: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := robotTask{Destination: "Kitchen"}
+			start := func() (robotTaskStatus, error) {
+				return c.start(context.Background(), "fetch-once", "site/rev", "sha", "fetch", "current", "left", [2]float64{4, 2}, task)
+			}
+			if _, err = start(); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			run := c.active
+			c.mu.Unlock()
+			select {
+			case <-run.done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("fetch did not end")
+			}
+			for _, op := range []string{"status", "renew", "stop"} {
+				status, err := c.operation("fetch-once", op)
+				if err != nil || status.State != outcome.state {
+					t.Fatal(op, status, err)
+				}
+			}
+			if status, err := start(); err != nil || status.State != outcome.state {
+				t.Fatal("replay changed result", status, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if fetches != 1 || stops != outcome.stops || beats != 0 {
+				t.Fatal("unexpected commands after fetch", fetches, stops, beats)
+			}
+		})
 	}
 }

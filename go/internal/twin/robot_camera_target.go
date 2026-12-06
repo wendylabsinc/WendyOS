@@ -208,6 +208,15 @@ func (s *Server) cameraTargetCommand(ctx context.Context, session *robotSession,
 	if record.Revision != target.view.record.Revision {
 		return twinrobot.Command{}, errors.New("Camera calibration changed. Choose the destination again.")
 	}
+	room, err := s.Store.Frame(frame)
+	if err != nil {
+		return twinrobot.Command{}, err
+	}
+	view := target.view
+	view.record = record
+	if _, _, err = cameraFloorRay(view, float64(view.width)/2, float64(view.height)/2, room.Site.ModelRevision); err != nil {
+		return twinrobot.Command{}, err
+	}
 	return twinrobot.Command{Action: "navigate", Frame: frame, X: target.point.X, Z: target.point.Z, MeasuredFloor: true}, nil
 }
 
