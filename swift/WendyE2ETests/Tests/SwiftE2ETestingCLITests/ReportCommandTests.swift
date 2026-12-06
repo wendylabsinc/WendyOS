@@ -4,6 +4,14 @@ import Testing
 
 @testable import SwiftE2ETestingCLI
 
+#if os(Windows)
+    import WinSDK
+#elseif canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+
 @Suite
 struct `report command` {
     @Test
@@ -427,12 +435,8 @@ struct `report review outcome` {
             to: supportURL.appendingPathComponent("e2e-report.template.html")
         )
 
-        if let outcome {
-            setenv("WENDY_E2E_REVIEW_OUTCOME", outcome, 1)
-        } else {
-            unsetenv("WENDY_E2E_REVIEW_OUTCOME")
-        }
-        defer { unsetenv("WENDY_E2E_REVIEW_OUTCOME") }
+        try setReviewOutcome(outcome)
+        defer { try? setReviewOutcome(nil) }
 
         var command = try ReportCommand.parse([
             "--package-dir", packageURL.path,
@@ -447,6 +451,30 @@ struct `report review outcome` {
         #expect(review.contains("AI review did not complete") == incomplete)
         #expect(review.contains("No Swift E2E review issues were generated") == !incomplete)
     }
+}
+
+private func setReviewOutcome(_ outcome: String?) throws {
+    let name = "WENDY_E2E_REVIEW_OUTCOME"
+    #if os(Windows)
+        let changed = name.withCString(encodedAs: UTF16.self) { name in
+            if let outcome {
+                outcome.withCString(encodedAs: UTF16.self) { value in
+                    SetEnvironmentVariableW(name, value)
+                }
+            } else {
+                SetEnvironmentVariableW(name, nil)
+            }
+        }
+        guard changed != 0 else { throw NSError(domain: "SetEnvironmentVariableW", code: 1) }
+    #else
+        let changed: Int32
+        if let outcome {
+            changed = setenv(name, outcome, 1)
+        } else {
+            changed = unsetenv(name)
+        }
+        guard changed == 0 else { throw NSError(domain: "setenv", code: Int(changed)) }
+    #endif
 }
 
 private func productionReportTemplateURL() -> URL {
