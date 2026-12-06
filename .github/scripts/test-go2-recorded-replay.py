@@ -4,6 +4,7 @@
 No VM creation, module installation/loading, host service changes or robot access.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import time
 import uuid
@@ -25,43 +27,74 @@ def module(name, path):
     spec.loader.exec_module(value)
     return value
 
-ARCHIVE = module('recorded_archive', SCRIPTS / 'go2_recording_archive.py')
 GUARDIAN = module('recorded_guardian', SCRIPTS / 'run-owned-media-test.py')
+SWIFT_CLI = None
+
+def swift_cli_path():
+    global SWIFT_CLI
+    configured = os.environ.get('WENDY_SWIFT_E2E_TESTING_BIN')
+    if configured:
+        candidate = Path(configured).resolve(strict=True)
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise ValueError('WENDY_SWIFT_E2E_TESTING_BIN must name an executable')
+        return candidate
+    if SWIFT_CLI is None:
+        package = ROOT / 'swift/WendyE2ETests'
+        subprocess.run(['swift', 'build', '--package-path', str(package), '--product', 'swift-e2e-testing'],
+                       cwd=ROOT, check=True, timeout=900)
+        result = subprocess.run(['swift', 'build', '--package-path', str(package), '--show-bin-path'],
+                                cwd=ROOT, check=True, capture_output=True, text=True, timeout=30)
+        SWIFT_CLI = Path(result.stdout.strip()) / 'swift-e2e-testing'
+    return SWIFT_CLI
+
+def swift_archive(arguments, timeout=120):
+    result = subprocess.run([str(swift_cli_path()), 'go2-recording-archive', *map(str, arguments)],
+                            cwd=ROOT, check=False, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError('Swift archive validation failed: '+result.stderr.strip())
+    return result.stdout
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+def regular(path, maximum):
+    path = Path(path)
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= maximum:
+        raise ValueError('need bounded regular non-symlink file: '+str(path))
+    return path.read_bytes()
 
 
 def prepare(args):
-    manifest = ARCHIVE.validate(args.archive, args.plan, args.provenance, args.confirm_robot_serial)
-    output = args.output.resolve()
-    output.mkdir(mode=0o700, parents=False, exist_ok=False)
-    corpus = output / 'corpus'; corpus.mkdir()
-    provenance = output / 'provenance'; provenance.mkdir()
-    shutil.copyfile(args.plan, output / 'plan.json')
-    for name in ['recording.json', *(row['file'] for row in manifest['samples'])]:
-        shutil.copyfile(args.archive / name, corpus / name)
-    for name in manifest['provenance_sha256']:
-        shutil.copyfile(args.provenance / name, provenance / name)
-    # Verify the bytes actually copied, not only the original path observations.
-    copied = ARCHIVE.validate(corpus, output / 'plan.json', provenance, args.confirm_robot_serial)
-    if copied != manifest:
-        raise ValueError('archive changed during preparation')
-    (output / 'replay.json').write_text(json.dumps(manifest, indent=2)+'\n')
-    print('Prepared exact archived bytes; physical acceptance remains not_run: '+str(output))
+    result = swift_archive([
+        'prepare', '--archive', args.archive.resolve(), '--plan', args.plan.resolve(),
+        '--provenance', args.provenance.resolve(), '--output', args.output.resolve(),
+        '--confirm-robot-serial', args.confirm_robot_serial,
+    ], timeout=900)
+    print(result, end='')
 
 
 def execute(args):
     prepared = args.prepared.resolve(strict=True)
-    manifest = ARCHIVE.validate(prepared / 'corpus', prepared / 'plan.json', prepared / 'provenance', args.confirm_robot_serial)
-    if ARCHIVE.document(prepared / 'replay.json')[1] != manifest:
+    validation = swift_archive([
+        'validate', '--archive', prepared / 'corpus', '--plan', prepared / 'plan.json',
+        '--provenance', prepared / 'provenance', '--confirm-robot-serial', args.confirm_robot_serial,
+    ])
+    manifest = json.loads(validation)
+    recorded_manifest = json.loads(swift_archive(['manifest', '--path', prepared / 'replay.json']))
+    if recorded_manifest != manifest:
         raise ValueError('prepared replay manifest changed')
     if os.geteuid() == 0:
         raise ValueError('run coordinator as the ordinary VM user; only private kernel execution uses sudo')
     for tool in ['sudo','go','python3','unshare','containerd','ctr','runc','busybox','ldd','gst-launch-1.0','gst-inspect-1.0']:
         if not shutil.which(tool):raise ValueError('missing prerequisite: '+tool)
-    expected_manifest_hash=ARCHIVE.sha((prepared/'replay.json').read_bytes())
+    expected_manifest_hash=sha((prepared/'replay.json').read_bytes())
     def verify_prepared():
-        if ARCHIVE.sha(ARCHIVE.regular(prepared/'replay.json',2*1024*1024))!=expected_manifest_hash:
+        if sha(regular(prepared/'replay.json',2*1024*1024))!=expected_manifest_hash:
             raise ValueError('replay manifest changed after admission')
-        observed=ARCHIVE.validate(prepared/'corpus',prepared/'plan.json',prepared/'provenance',args.confirm_robot_serial)
+        observed=json.loads(swift_archive([
+            'validate', '--archive', prepared/'corpus', '--plan', prepared/'plan.json',
+            '--provenance', prepared/'provenance', '--confirm-robot-serial', args.confirm_robot_serial,
+        ]))
         if observed!=manifest:
             raise ValueError('prepared archive/provenance changed after admission')
     output = prepared / ('run-'+uuid.uuid4().hex)
@@ -117,9 +150,9 @@ def execute(args):
                 replacements[str(helper)]=str(changed)
             overlay=output/(name+'.json');overlay.write_text(json.dumps({'Replace':replacements}))
             command(['env','CGO_ENABLED=0','go','test','-tags','regression_go2_h264','-overlay',str(overlay),'-c','./go/internal/agent/containerd','-o',str(output/(name+'.test'))],600)
-        evidence['binary_sha256']={path.name:ARCHIVE.sha(path.read_bytes()) for path in output.glob('*.test')}
-        source_files=['.github/scripts/test-go2-recorded-replay.py','.github/scripts/go2_recording_archive.py','.github/scripts/go2_replay_admission.py','.github/scripts/run-go2-recorded-kernel.sh','.github/scripts/run-owned-media-test.py','.github/scripts/cleanup-owned-go2-camera.py','go/internal/testfixture/go2video/admission.go','go/internal/testfixture/go2video/recorded.go','go/internal/agent/containerd/go2_h264_loopback_linux_test.go','go/internal/agent/services/go2_h264_capture_linux_test.go','go/internal/agent/containerd/helpers.go',*(row[1] for row in mutations)]
-        evidence['source_hashes']={path:ARCHIVE.sha((ROOT/path).read_bytes()) for path in source_files}
+        evidence['binary_sha256']={path.name:sha(path.read_bytes()) for path in output.glob('*.test')}
+        source_files=['.github/scripts/test-go2-recorded-replay.py','.github/scripts/go2_replay_admission.py','.github/scripts/run-go2-recorded-kernel.sh','.github/scripts/run-owned-media-test.py','.github/scripts/cleanup-owned-go2-camera.py','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveCommand.swift','swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/Go2RecordingArchiveContract.swift','go/internal/testfixture/go2video/admission.go','go/internal/testfixture/go2video/recorded.go','go/internal/agent/containerd/go2_h264_loopback_linux_test.go','go/internal/agent/services/go2_h264_capture_linux_test.go','go/internal/agent/containerd/helpers.go',*(row[1] for row in mutations)]
+        evidence['source_hashes']={path:sha((ROOT/path).read_bytes()) for path in source_files}
         host_pid_namespace=os.readlink('/proc/self/ns/pid')
         for name,expected in [('normal',None),*((row[0],row[4]) for row in mutations)]:
             label='ci-go2-'+uuid.uuid4().hex[:12]
