@@ -3,11 +3,11 @@
     import Testing
 
     struct DevCloudEnrollmentProjectionControls {
-        private enum Failure: Error { case beforeLaunch }
+        private enum Failure: Error { case beforeLaunch, agentCleanup }
 
         @Test(arguments: [
             "success", "already-removed", "launch-failure", "replaced-parent", "same-source",
-            "redirected-leaf", "hardlinked-leaf",
+            "redirected-leaf", "hardlinked-leaf", "agent-cleanup-failure",
         ])
         func removesOnlyTheOwnedCopy(_ operation: String) async throws {
             let files = FileManager.default
@@ -15,6 +15,7 @@
             let parent = home.appendingPathComponent(".wendy")
             let copy = parent.appendingPathComponent("config.json")
             let source = home.appendingPathComponent("owner.json")
+            let privateState = home.appendingPathComponent("agent-state")
             let saved = home.appendingPathComponent("saved")
             let marker = Data("synthetic projection".utf8)
             try files.createDirectory(
@@ -25,6 +26,9 @@
             defer { try? files.removeItem(at: home) }
             try marker.write(to: source)
             try marker.write(to: copy)
+            try files.createDirectory(at: privateState, withIntermediateDirectories: false)
+            let privateMarker = privateState.appendingPathComponent("state")
+            try Data("private Agent state".utf8).write(to: privateMarker)
             try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
             var ran = false
             var failure: (any Error)?
@@ -55,6 +59,7 @@
                         )
                         try marker.write(to: copy)
                         throw Failure.beforeLaunch
+                    case "agent-cleanup-failure": throw Failure.agentCleanup
                     default: break
                     }
                 }
@@ -71,6 +76,10 @@
             case "same-source", "redirected-leaf", "hardlinked-leaf":
                 #expect(failure is AppTerminalError)
                 #expect(try Data(contentsOf: copy) == marker)
+            case "agent-cleanup-failure":
+                #expect(failure is Failure)
+                #expect(!files.fileExists(atPath: copy.path))
+                #expect(try Data(contentsOf: privateMarker) == Data("private Agent state".utf8))
             default:
                 if operation == "launch-failure" {
                     #expect(failure is Failure)

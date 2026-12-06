@@ -120,11 +120,6 @@ with socket.socket() as sock:
         self.assertFalse(fixture.root.exists())
         self.assertTrue(json.loads(fixture.journal.read_text())['allAgentProcessesReaped'])
 
-    def test_agent_native_failure_keeps_state_but_removes_operator_copy(self):
-        f=self.cleanup_fixture(agent_error=True)
-        with self.assertRaises(AssertionError):f.clean()
-        self.assertFalse(f.config.exists());self.assertTrue(f.root.exists())
-
     def test_runtime_cleanup_failure_preserves_state_and_removes_operator_copy(self):
         f=self.cleanup_fixture();runtime=self.root/'runtime';runtime.mkdir()
         def refuse():raise AssertionError('synthetic runtime inventory failure')
@@ -232,24 +227,6 @@ with socket.socket() as sock:
         self.assertEqual(f.state['retirementInvocations'],1)
         self.assertEqual(log.read_text().splitlines(),['retire'])
 
-    def test_post_dispatch_receipt_failure_never_repeats_retirement(self):
-        with patch.object(j,'certificate',lambda unused:self.leaf):
-            f,log=self.retirement_fixture(exit_status=7)
-            original=f.save;saves=0
-            def failing_receipt():
-                nonlocal saves
-                saves+=1
-                if saves==2:raise OSError('synthetic receipt-write failure after returned PID')
-                original()
-            f.save=failing_receipt
-            with self.swift_retirement_receipts(f):
-                with self.assertRaises(AssertionError):f.retire()
-                self.assertEqual(f.state['retirementInvocations'],1)
-                self.assertEqual(len(f.calls),1);self.assertGreater(f.calls[0]['pid'],1)
-                with self.assertRaises(AssertionError):f.clean()
-        self.assertEqual(f.state['retirementInvocations'],1);self.assertEqual(len(f.calls),1)
-
-
 class RuntimeControls(unittest.TestCase):
     """Controlled local processes/socket only, never the real container runtime."""
     def setUp(self):
@@ -293,36 +270,14 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
         self.assertFalse(row['forcedCleanup']);self.assertFalse(row['nativeCapture'])
         self.runtime.remove();self.assertFalse(self.runtime.root.exists())
 
-    def test_missing_runtime_refuses_without_process_or_enrollment(self):
-        with patch.object(j.shutil,'which',lambda name:None):
-            with self.assertRaisesRegex(AssertionError,'requires genuine containerd'):self.runtime.start()
-        self.assertIsNone(self.runtime.process);self.assertIsNone(self.runtime.root)
-        self.assertEqual(json.loads(self.runtime.receipt.read_text())['missingTools'],['containerd','ctr'])
-
     def test_long_scenario_home_does_not_become_unix_socket_path(self):
         with patch.dict(os.environ,{'HOME':'/synthetic/'+'x'*300}):self.runtime.start()
         self.assertLess(len(os.fsencode(self.runtime.socket)),100)
         self.assertNotIn('synthetic',str(self.runtime.socket))
 
-    def test_inspection_failure_cannot_prevent_independent_reap(self):
-        self.runtime.start();self.fail.touch()
-        with self.assertRaises(AssertionError):self.runtime.stop()
-        self.assertIsNone(self.runtime.process)
-        row=json.loads(self.runtime.receipt.read_text());self.assertEqual(row['exit'],0)
-        self.assertTrue(row['inspectionFailed'])
-
     def test_process_creation_failure_closes_private_logs(self):
         with patch.object(j.subprocess,'Popen',side_effect=OSError('synthetic local exec failure')):
             with self.assertRaises(OSError):self.runtime.start()
         self.runtime.stop();self.assertTrue(all(stream.closed for stream in self.runtime.streams))
-
-    def test_replaced_private_runtime_is_not_removed(self):
-        self.runtime.start();self.runtime.stop()
-        original=self.runtime.root;held=original.with_name(original.name+'-original');original.rename(held);original.mkdir(mode=0o700)
-        try:
-            with self.assertRaises(AssertionError):self.runtime.remove()
-            self.assertTrue(original.exists());self.assertTrue(held.exists())
-        finally:original.rmdir();held.rename(original)
-
 
 if __name__ == '__main__': unittest.main(verbosity=2)

@@ -3,6 +3,12 @@
     import Testing
     import WendyE2ETesting
 
+    #if os(Linux)
+        import Glibc
+    #else
+        import Darwin
+    #endif
+
     struct DevCloudPrivateStoreControls {
         private enum InspectionFailure: Error, Sendable {
             case inventoryWasNotEmpty
@@ -17,18 +23,32 @@
 
         @Test func inventoryRefusalStillStopsTheOwnedRuntime() async throws {
             let stopCounter = StopCounter()
-            let outcome = try await DevCloudPrivateStore.inspectThenStop(
-                inspect: { throw InspectionFailure.inventoryWasNotEmpty },
-                stop: {
-                    await stopCounter.increment()
-                    return 0
-                }
-            )
+            let session = try await WendyE2ESession.begin(for: .current)
+            let exit = try await session.withProcess(
+                executable: "/bin/sleep",
+                arguments: ["30"],
+                timeoutSeconds: 5
+            ) { process in
+                let pid = await process.pid
+                let outcome = try await DevCloudPrivateStore.inspectThenStop(
+                    inspect: { throw InspectionFailure.inventoryWasNotEmpty },
+                    stop: {
+                        await stopCounter.increment()
+                        try await process.cleanup()
+                        return 0
+                    }
+                )
+                #expect(outcome.inventory == nil)
+                #expect(outcome.inspectionError is InspectionFailure)
+                #expect(outcome.exit == 0)
+                try await process.cleanup()
+                #expect(kill(pid, 0) == -1 && errno == ESRCH)
+                return outcome.exit
+            }
 
-            #expect(outcome.inventory == nil)
-            #expect(outcome.inspectionError is InspectionFailure)
-            #expect(outcome.exit == 0)
+            #expect(exit == 0)
             #expect(await stopCounter.count() == 1)
+            try await session.end()
         }
 
         @Test func runtimeEnvironmentContainsOnlyItsPathAndPrivateHome() {
@@ -190,6 +210,43 @@
                 attributes: [.posixPermissions: 0o700]
             )
             #expect(try DevCloudPrivateStore.Identity(owned) != expected)
+        }
+
+        @Test func replacedPrivateRuntimeIsNotRemoved() throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let runtime = root.appendingPathComponent("runtime")
+            let original = root.appendingPathComponent("runtime-original")
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            try files.createDirectory(
+                at: runtime,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer { try? files.removeItem(at: root) }
+            let originalMarker = runtime.appendingPathComponent("owned")
+            try Data("original runtime".utf8).write(to: originalMarker)
+            let expected = try DevCloudPrivateStore.Identity(runtime)
+
+            try files.moveItem(at: runtime, to: original)
+            let retainedMarker = original.appendingPathComponent("owned")
+            try files.createDirectory(
+                at: runtime,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let replacementMarker = runtime.appendingPathComponent("replacement")
+            try Data("replacement runtime".utf8).write(to: replacementMarker)
+
+            #expect(throws: AppTerminalError.self) {
+                try DevCloudPrivateStore.removeOwnedStore(
+                    at: runtime,
+                    expectedIdentity: expected,
+                    mountInfo: ""
+                )
+            }
+            #expect(try Data(contentsOf: retainedMarker) == Data("original runtime".utf8))
+            #expect(try Data(contentsOf: replacementMarker) == Data("replacement runtime".utf8))
         }
 
         #if os(Linux)
