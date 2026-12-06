@@ -27,7 +27,7 @@ Run local regressions without a device or module loads:
 swift test --package-path swift/WendyE2ETests --filter HostSensorLoopbackCommandTests
 ```
 
-The hardware integration workflow runs the registered test by default. Its
-host-side command and board-selection controls run in the Swift E2E CLI test
-job. The target-side `check.sh` remains shell because it inspects the device's
-kernel modules and character devices.
+The hardware integration workflow runs the registered test by default. Swift
+E2E CLI tests exercise its host-side command and board-selection behavior. The
+target-side `check.sh` remains shell because it inspects the device's kernel
+modules and character devices.
