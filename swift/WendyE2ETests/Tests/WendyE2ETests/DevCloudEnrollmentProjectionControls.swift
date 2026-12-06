@@ -3,11 +3,14 @@
     import Testing
 
     struct DevCloudEnrollmentProjectionControls {
-        private enum Failure: Error { case beforeLaunch, agentCleanup }
+        private enum Failure: Error, Equatable, Sendable {
+            case beforeLaunch, agentCleanup, runtimeInventory, runtimeCleanup
+        }
 
         @Test(arguments: [
             "success", "already-removed", "launch-failure", "replaced-parent", "same-source",
             "redirected-leaf", "hardlinked-leaf", "agent-cleanup-failure",
+            "runtime-cleanup-failure",
         ])
         func removesOnlyTheOwnedCopy(_ operation: String) async throws {
             let files = FileManager.default
@@ -16,6 +19,7 @@
             let copy = parent.appendingPathComponent("config.json")
             let source = home.appendingPathComponent("owner.json")
             let privateState = home.appendingPathComponent("agent-state")
+            let runtimeRoot = home.appendingPathComponent("runtime")
             let saved = home.appendingPathComponent("saved")
             let marker = Data("synthetic projection".utf8)
             try files.createDirectory(
@@ -27,8 +31,11 @@
             try marker.write(to: source)
             try marker.write(to: copy)
             try files.createDirectory(at: privateState, withIntermediateDirectories: false)
+            try files.createDirectory(at: runtimeRoot, withIntermediateDirectories: false)
             let privateMarker = privateState.appendingPathComponent("state")
             try Data("private Agent state".utf8).write(to: privateMarker)
+            let runtimeMarker = runtimeRoot.appendingPathComponent("runtime state")
+            try Data("private runtime state".utf8).write(to: runtimeMarker)
             try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
             var ran = false
             var failure: (any Error)?
@@ -60,6 +67,11 @@
                         try marker.write(to: copy)
                         throw Failure.beforeLaunch
                     case "agent-cleanup-failure": throw Failure.agentCleanup
+                    case "runtime-cleanup-failure":
+                        _ = try await DevCloudPrivateStore.inspectThenStop(
+                            inspect: { throw Failure.runtimeInventory },
+                            stop: { throw Failure.runtimeCleanup }
+                        )
                     default: break
                     }
                 }
@@ -80,6 +92,11 @@
                 #expect(failure is Failure)
                 #expect(!files.fileExists(atPath: copy.path))
                 #expect(try Data(contentsOf: privateMarker) == Data("private Agent state".utf8))
+            case "runtime-cleanup-failure":
+                #expect(failure as? Failure == .runtimeCleanup)
+                #expect(!files.fileExists(atPath: copy.path))
+                #expect(try Data(contentsOf: privateMarker) == Data("private Agent state".utf8))
+                #expect(try Data(contentsOf: runtimeMarker) == Data("private runtime state".utf8))
             default:
                 if operation == "launch-failure" {
                     #expect(failure is Failure)
