@@ -24,8 +24,10 @@ go/scripts/test-ci.sh -h DEVICE -t host-sensor-loopback
 Run local regressions without a device or module loads:
 
 ```sh
-python3 .github/ci-tests/host-sensor-loopback/check_test.py
+swift test --package-path swift/WendyE2ETests --filter HostSensorLoopbackCommandTests
 ```
 
-The hardware integration workflow runs the registered test by default.
-The Go tests workflow runs the local shell and harness regressions.
+The hardware integration workflow runs the registered test by default. Its
+host-side command and board-selection controls run in the Swift E2E CLI test
+job. The target-side `check.sh` remains shell because it inspects the device's
+kernel modules and character devices.
