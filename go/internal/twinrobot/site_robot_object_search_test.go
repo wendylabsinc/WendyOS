@@ -203,7 +203,7 @@ func TestObjectSearchUsesPartialTurnOnMeasuredFloor(t *testing.T) {
 	r.underBodyAllowance = true
 	delete(r.observed.Grid.Floor, sitenav.Cell{X: 1, Y: 3})
 	p := r.observed.Pose
-	if !backtrackTurnRoom(r.observed.Grid, p.Position, p.Yaw) {
+	if !backtrackTurnRoom(r.observed.Grid, p.Position, p.Yaw, searchTurnSpeed) {
 		t.Fatal("retreat planner missed a pocket with room for a partial turn")
 	}
 	owner, err := r.BeginLocalizationSearch(context.Background())

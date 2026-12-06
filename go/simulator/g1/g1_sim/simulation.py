@@ -77,6 +77,7 @@ class Simulation:
         self.epoch += 1
         self.owner = None
         self._last_received = None
+        self._velocity_deadline = None
         self._last_clock = self._clock()
         self.command = np.zeros(3)
         self.applied_command = np.zeros(3)
@@ -115,10 +116,18 @@ class Simulation:
         return self.owner
 
     def _require_owner(self, token):
+        self._expire_velocity_command(self._clock())
         if self.owner is None or not isinstance(token, str) or not secrets.compare_digest(token, self.owner):
             raise PermissionError("command ownership expired; acquire a new control grant")
 
-    def command_velocity(self, vx, vy, wz, token=None):
+    def _expire_velocity_command(self, now):
+        deadline = getattr(self, "_velocity_deadline", None)
+        if deadline is not None and (now >= deadline or now < self._last_clock):
+            self.command[:] = 0
+            self.owner = None
+            self._velocity_deadline = None
+
+    def command_velocity(self, vx, vy, wz, token=None, *, expires_at=None):
         self._require_owner(token)
         self._require_sport()
         if self.mode not in {"standing", "moving"}:
@@ -128,14 +137,25 @@ class Simulation:
         command = np.asarray([vx, vy, wz], dtype=np.float64)
         if not np.isfinite(command).all() or (np.any(command < VELOCITY_MIN) or np.any(command > VELOCITY_LIMITS)):
             raise ValueError(f"velocity requires {VELOCITY_MIN.tolist()} <= [vx, vy, wz] <= {VELOCITY_LIMITS.tolist()}")
+        self._set_velocity_command(command, expires_at)
+
+    def _set_velocity_command(self, command, expires_at=None):
+        """Store a validated command without extending its original expiry."""
+        now = self._clock()
+        if expires_at is not None and (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or not math.isfinite(expires_at) or expires_at <= now):
+            raise ValueError("velocity command deadline must be finite and in the future")
         self.command[:] = command
-        self._last_received = self._clock()
+        self._last_received = now
+        # A delayed delivery must not restart its sender's lease. Physics
+        # enforces this deadline even when the owner thread is stalled.
+        self._velocity_deadline = min(expires_at, now + COMMAND_TIMEOUT) if expires_at is not None else None
 
     def stop(self, token=None):
         self._require_owner(token)
         self._require_sport()
         self.command[:] = 0
         self._last_received = None
+        self._velocity_deadline = None
 
     def release(self, token=None):
         self._require_owner(token)
@@ -217,6 +237,7 @@ class Simulation:
 
     def pause(self):
         self.owner = None
+        self._velocity_deadline = None
         self.command[:] = 0
         self.applied_command[:] = 0
         self._last_received = None
@@ -238,6 +259,7 @@ class Simulation:
 
     def _safe_mode(self, mode):
         self.owner = None
+        self._velocity_deadline = None
         self.command[:] = 0
         self.applied_command[:] = 0
         self._last_received = None
@@ -262,6 +284,7 @@ class Simulation:
         now = self._clock()
         if self.mode == "lowlevel" and self._low_level_expired(now):
             self._safe_mode("damping")
+        self._expire_velocity_command(now)
         if now < self._last_clock or self._last_received is None or now - self._last_received >= COMMAND_TIMEOUT:
             self.command[:] = 0
         self._last_clock = now
@@ -272,7 +295,7 @@ class Simulation:
         low_gait = self.mode in {"standing", "moving"} and self.data.qpos[2] < 0.45
         if self.mode not in {"fallen", "damping", "fault", "zero_torque"} and self.data.time > 0.5 and (low_gait or upright < 0.35):
             self._safe_mode("fallen")
-        delta = np.array([1.0, 1.0, 2.0]) * TIMESTEP
+        delta = np.array([1.0, 1.0, 2.0]) * self.model.opt.timestep
         self.applied_command += np.clip(self.command - self.applied_command, -delta, delta)
         q, dq = self.data.qpos[self.qaddr], self.data.qvel[self.vaddr]
         if self.mode == "zero_torque":

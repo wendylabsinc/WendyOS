@@ -410,7 +410,7 @@ func FuzzLocalizationTurnClearance(f *testing.F) {
 			g.Obstacles[cell] = true
 		}
 		direction := int(preference % 2)
-		side, angle := fitSearchLook(g, p, direction)
+		side, angle := fitSearchLook(g, p, direction, searchTurnSpeed)
 		degreesSelected := angle * 180 / math.Pi
 		braking := turnClearanceAngle(searchTurnSpeed)
 		if side != 0 && ((side != 1 && side != -1) || (direction != 0 && side != direction) || degreesSelected < minSearchLookDegrees-1e-9 || degreesSelected > 60+1e-9 ||

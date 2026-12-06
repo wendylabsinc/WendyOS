@@ -24,6 +24,8 @@ type siteLookTurn struct {
 	startFloor                     *sitenav.StanceFloor
 	singleLease                    bool
 	acknowledgedAt                 time.Time
+	epoch                          uint64
+	driftStop                      bool // translation drift only; never permits more motion
 }
 
 // LocalizationTurnCount is the number of nominal 60-degree steps in a full rotation.
@@ -83,11 +85,11 @@ func clearLookDirection(grid sitenav.Grid, pose sitenav.Pose, direction int, ang
 
 // The grid samples each sweep at different headings. A shorter sweep can
 // touch a conservatively padded cell that a longer sweep clears.
-func fitSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, float64) {
+func fitSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int, speed float64) (int, float64) {
 	const degree = math.Pi / 180
 	for degrees := int(math.Round(lookAngle / degree)); degrees >= minSearchLookDegrees; degrees-- {
 		angle := float64(degrees) * degree
-		if side := clearLookDirection(grid, pose, direction, angle, searchTurnSpeed); side != 0 {
+		if side := clearLookDirection(grid, pose, direction, angle, speed); side != 0 {
 			return side, angle
 		}
 	}
@@ -96,9 +98,18 @@ func fitSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, fl
 
 // Use the same rate and stopping sweep when evaluating a retreat endpoint
 // and when starting the turn from the resulting camera viewpoint.
-func planSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int) (int, float64, float64) {
-	side, angle := fitSearchLook(grid, pose, direction)
-	return side, angle, searchTurnSpeed
+func planSearchLook(grid sitenav.Grid, pose sitenav.Pose, direction int, speed float64) (int, float64, float64) {
+	side, angle := fitSearchLook(grid, pose, direction, speed)
+	return side, angle, speed
+}
+
+// Select the dispatched rate before checking any proposed turn footprint.
+// Legacy hardware keeps its existing requested rates.
+func (r *SiteRobot) effectiveLookSpeed(requested float64) float64 {
+	if r.observationProfile != nil {
+		return math.Min(requested, r.turningSpeed())
+	}
+	return requested
 }
 
 func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search *localizationMotion, allowSingleLease bool) error {
@@ -123,6 +134,7 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search 
 		departure.SearchStart = search.startFloor
 	}
 	grid := r.lookGridLocked(departure, search)
+	speed = r.effectiveLookSpeed(speed)
 	var side int
 	singleLease := false
 	var startFloor *sitenav.StanceFloor
@@ -131,15 +143,15 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search 
 		// lost clearance here. Both sides still pass the full live sweep.
 		if direction == 0 {
 			if retry := search.retryLookSide(p); retry != 0 {
-				side, angle, speed = planSearchLook(grid, p, retry)
+				side, angle, speed = planSearchLook(grid, p, retry, speed)
 			}
 		}
 		if side == 0 {
-			side, angle, speed = planSearchLook(grid, p, direction)
+			side, angle, speed = planSearchLook(grid, p, direction, speed)
 		}
 		floor := search.stationaryTurnFloor(departure)
 		if side == 0 && floor != nil {
-			side, angle, speed = planSearchLook(r.observed.Grid.WithStanceFloor(floor), p, direction)
+			side, angle, speed = planSearchLook(r.observed.Grid.WithStanceFloor(floor), p, direction, speed)
 			if side != 0 {
 				startFloor = floor
 			}
@@ -148,14 +160,14 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search 
 			// A renewable turn must reserve braking room after its target.
 			// A single MOVE can use only one lease, including when the twin
 			// disappears. Check that entire sweep before choosing this mode.
-			side = clearLookDirection(grid, p, direction, 0, searchTurnSpeed)
+			side = clearLookDirection(grid, p, direction, 0, speed)
 			if side == 0 && floor != nil {
-				side = clearLookDirection(r.observed.Grid.WithStanceFloor(floor), p, direction, 0, searchTurnSpeed)
+				side = clearLookDirection(r.observed.Grid.WithStanceFloor(floor), p, direction, 0, speed)
 				startFloor = floor
 			}
 			if side != 0 {
 				singleLease = true
-				angle, speed = 20*math.Pi/180, searchTurnSpeed
+				angle = 20 * math.Pi / 180
 			}
 		}
 	} else {
@@ -172,10 +184,7 @@ func (r *SiteRobot) startLookLocked(direction int, angle, speed float64, search 
 	r.clearMotionFailureLocked()
 	r.lookState = 1
 	r.lookDirection = direction
-	if r.observationProfile != nil {
-		speed = math.Min(speed, r.turningSpeed())
-	}
-	r.lookTurn = &siteLookTurn{search: search, origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor, singleLease: singleLease}
+	r.lookTurn = &siteLookTurn{search: search, origin: p.Position, startYaw: p.Yaw, targetYaw: target, direction: float64(direction), speed: speed, progressYaw: p.Yaw, progressAt: now, startFloor: startFloor, singleLease: singleLease, epoch: r.poseEpoch}
 	if search != nil {
 		r.lookTurn.measurement = search.beginTurn("look", p, target, float64(side)*speed)
 	}
@@ -194,6 +203,8 @@ func (r *SiteRobot) stepLookLocked(now time.Time) {
 	p := r.observed.Pose
 	progress := math.Remainder(p.Yaw-turn.startYaw, 2*math.Pi) * turn.direction
 	if p.Position.Distance(turn.origin) > .08 || progress < -.08 || progress > math.Abs(turn.targetYaw-turn.startYaw)+lookStopMargin {
+		turn.driftStop = p.Position.Distance(turn.origin) > .08 && turn.epoch == r.poseEpoch &&
+			progress >= 0 && progress <= math.Abs(turn.targetYaw-turn.startYaw)
 		r.message = "Look turn stopped: unexpected drift or rotation."
 		r.stopLocked()
 		return

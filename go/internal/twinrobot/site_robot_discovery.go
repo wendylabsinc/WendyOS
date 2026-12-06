@@ -31,6 +31,7 @@ var ErrDiscoveryBlocked = errors.New("no clear path to a new viewpoint")
 var errSettledClearance = errors.New("Discovery stopped after turning")
 
 type discoveryMove struct {
+	tracking                    g1DiscoveryTracking
 	escape                      *sitenav.TranslationDeparture
 	sidestep                    int                 // +1 body left, -1 body right; yaw remains fixed.
 	nextView                    *sitenav.Point      // final viewpoint after an intermediate stop
@@ -55,6 +56,7 @@ type discoveryMove struct {
 	turnSampleYaw               float64
 	turnSamplePosition          sitenav.Point
 	turnDrift                   float64 // peak displacement after aborting a viewpoint turn
+	driftStop                   bool    // numeric drift guard only; never permits more motion
 }
 
 type discoveryHistory struct {
@@ -162,6 +164,9 @@ func (r *SiteRobot) discoveryStepLocked(root uint64, turnSpeed float64, sighting
 	}
 	if move == nil {
 		return fmt.Errorf("%w: %v", ErrDiscoveryBlocked, err)
+	}
+	if err := r.preflightG1DiscoveryLocked(move); err != nil {
+		return err
 	}
 	r.clearMotionFailureLocked()
 	history.starts++
@@ -402,6 +407,7 @@ func discoveryLegClearance(grid sitenav.Grid, pose sitenav.Pose, target sitenav.
 }
 
 func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
+	r.captureDiscoveryDiagnosticsLocked(now, "")
 	move := r.discoveryMove
 	p := r.observed.Pose
 	operation := move.operation()
@@ -451,6 +457,8 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		}
 	}
 	if lateral > .06 || headingError > discoveryHeadingTolerance || progress < -discoveryReverseTolerance || progress > distance+overshootLimit || settleSide {
+		move.driftStop = (lateral > .06 || headingError > discoveryHeadingTolerance) &&
+			progress >= -discoveryReverseTolerance && progress <= distance+overshootLimit
 		// Retain the measured cause before stopLocked discards the move. A
 		// later fresh pose cannot reconstruct which guard ended this attempt.
 		var faults []string
@@ -516,7 +524,7 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 		move.turnSampleAt = time.Time{}
 		return
 	}
-	if arrived || move.backtrack && progress >= .05 && backtrackTurnRoom(grid, p.Position, p.Yaw) {
+	if arrived || move.backtrack && progress >= .05 && backtrackTurnRoom(grid, p.Position, p.Yaw, r.effectiveLookSpeed(searchTurnSpeed)) {
 		r.finishDiscoveryLocked()
 		return
 	}
@@ -524,8 +532,22 @@ func (r *SiteRobot) stepDiscoveryLocked(now time.Time) {
 	if move.sidestep != 0 {
 		forward, lateralSpeed = 0, float64(move.sidestep)*speed
 	}
-	if err := r.commandAxes(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, forward, lateralSpeed, 0); err != nil {
-		r.message = siteCommandFailure(operation, err)
+	turn := 0.
+	if r.g1Tracking() && move.escape == nil && !move.backtrack && speed > 0 {
+		var err error
+		forward, lateralSpeed, turn, err = r.g1DiscoveryCommandLocked(now, p, move, speed)
+		if err != nil {
+			r.message = operation + " stopped: " + err.Error()
+			r.stopLocked()
+			return
+		}
+	}
+	commandErr := r.commandAxes(pb.UnitreeCommand_UNITREE_COMMAND_MOVE, forward, lateralSpeed, turn)
+	if commandErr == nil {
+		move.tracking.acceptVelocity(time.Now())
+	}
+	if commandErr != nil {
+		r.message = siteCommandFailure(operation, commandErr)
 		r.stopLocked()
 	} else if move.sidestep != 0 {
 		if move.firstLateralAt.IsZero() {
@@ -633,6 +655,7 @@ func (r *SiteRobot) stepDiscoveryTurnLocked(now time.Time) {
 		r.message = "Discovery turn drifted. Waiting for stationary odometry before replanning."
 	}
 	if drift > discoveryMargin || (move.turnDrift > 0 && progress < .025) || progress < -.08 || progress > angle+lookStopMargin {
+		move.driftStop = drift > discoveryMargin && move.epoch == r.poseEpoch && progress >= 0 && progress <= angle
 		var faults []string
 		if move.turnDrift > 0 {
 			faults = append(faults, fmt.Sprintf("turn position drift %.3f m exceeds 0.060 m", move.turnDrift))

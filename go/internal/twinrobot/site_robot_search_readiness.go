@@ -11,17 +11,20 @@ import (
 // future controller performance. Reading it never matches the room, renews an
 // operator lease, changes a motion order, or sends a command.
 type SearchReadiness struct {
-	MeasurementsReady     bool    `json:"measurements_ready"`
-	Turn                  bool    `json:"turn"`
-	FullScan              bool    `json:"full_scan"`
-	TurnDirection         int     `json:"turn_direction"`
-	Discovery             bool    `json:"discovery"`
-	DiscoveryTurnRequired bool    `json:"discovery_turn_required"`
-	DiscoveryDistance     float64 `json:"discovery_distance"`
-	Reason                string  `json:"reason"`
-	TurnReason            string  `json:"turn_reason"`
-	DiscoveryReason       string  `json:"discovery_reason"`
-	PoseCapturedUnixNanos int64   `json:"pose_captured_unix_nanos"`
+	MatchingReady          bool    `json:"matching_ready"`
+	MatchingReason         string  `json:"matching_reason"`
+	MeasurementsReady      bool    `json:"measurements_ready"`
+	Turn                   bool    `json:"turn"`
+	FullScan               bool    `json:"full_scan"`
+	TurnDirection          int     `json:"turn_direction"`
+	Discovery              bool    `json:"discovery"`
+	DiscoveryTurnRequired  bool    `json:"discovery_turn_required"`
+	DiscoveryDistance      float64 `json:"discovery_distance"`
+	Reason                 string  `json:"reason"`
+	TurnReason             string  `json:"turn_reason"`
+	DiscoveryReason        string  `json:"discovery_reason"`
+	PoseCapturedUnixNanos  int64   `json:"pose_captured_unix_nanos"`
+	CloudCapturedUnixNanos int64   `json:"cloud_captured_unix_nanos"`
 }
 
 func (r *SiteRobot) SearchReadiness() SearchReadiness {
@@ -37,6 +40,18 @@ func (r *SiteRobot) SearchReadiness() SearchReadiness {
 		return result
 	}
 	now := time.Now()
+	if !r.observed.CloudAt.IsZero() {
+		result.CloudCapturedUnixNanos = r.observed.CloudAt.UnixNano()
+	}
+	// Matching may use measured structural surfaces even when surrounding
+	// floor does not permit motion. Keep the existing navigation checks below
+	// independent; this flag neither clears a path nor acquires authority.
+	if err := r.observed.SurfaceReady(now); err != nil {
+		result.MatchingReason = err.Error()
+	} else {
+		result.MatchingReady = true
+		result.PoseCapturedUnixNanos = r.observed.Pose.Captured.UnixNano()
+	}
 	if err := r.observed.Ready(now); err != nil {
 		result.Reason = err.Error()
 		return result
@@ -52,17 +67,21 @@ func (r *SiteRobot) SearchReadiness() SearchReadiness {
 	// additionally requires every subsequent standard 60-degree step to fit
 	// in the currently observed grid, without assuming later floor returns.
 	turnGrid := r.navigationGridLocked(departure)
+	stopAngle := lookStopMargin
+	if r.observationProfile != nil {
+		stopAngle = turnClearanceAngle(r.effectiveLookSpeed(searchTurnSpeed))
+	}
 	direction := 1
-	if !turnGrid.Turn(pose.Position, pose.Yaw, pose.Yaw+lookAngle+lookStopMargin) {
+	if !turnGrid.Turn(pose.Position, pose.Yaw, pose.Yaw+lookAngle+stopAngle) {
 		direction = -1
 	}
-	result.Turn = turnGrid.Turn(pose.Position, pose.Yaw, pose.Yaw+float64(direction)*(lookAngle+lookStopMargin))
+	result.Turn = turnGrid.Turn(pose.Position, pose.Yaw, pose.Yaw+float64(direction)*(lookAngle+stopAngle))
 	if result.Turn {
 		result.TurnDirection = direction
 		result.FullScan = true
 		for i := 1; i < LocalizationTurnCount; i++ {
 			yaw := pose.Yaw + float64(direction*i)*lookAngle
-			if !turnGrid.Turn(pose.Position, yaw, yaw+float64(direction)*(lookAngle+lookStopMargin)) {
+			if !turnGrid.Turn(pose.Position, yaw, yaw+float64(direction)*(lookAngle+stopAngle)) {
 				result.FullScan = false
 				break
 			}

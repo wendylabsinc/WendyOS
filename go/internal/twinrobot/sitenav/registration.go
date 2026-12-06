@@ -28,6 +28,8 @@ type RegistrationInput struct {
 type RegistrationFit struct {
 	WallDirections     int `json:"wallDirections,omitempty"` // Independent directions supported by architectural planes alone.
 	wallDirection      Point
+	structuralCost     float64 // Cost before whole-tabletop patch preferences.
+	tabletopAnchored   bool
 	NeedsCorroboration bool          `json:"needsCorroboration"`
 	Pose               PoseCandidate `json:"pose"`
 	Architecture       int           `json:"architecture"`
@@ -335,6 +337,7 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 			visualAgrees = distance < .6 && angle < .3
 		}
 		structuralCost := cost
+		out.structuralCost = structuralCost
 		first, second := model.patchAgreement(patches, c.Position, cs, sn)
 		if len(patches) > 0 {
 			// Rank complete patches independently of point density. The penalty
@@ -444,7 +447,12 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 				}
 				robust = robust && independentDirections
 			}
-			out.NeedsCorroboration = !robust && !visualAgrees && !topConstrainsPosition
+			// A tabletop can rank positions along one wall, but noisy patch
+			// boundaries are not independent architectural evidence. Keep that
+			// single-wall explanation provisional until another view or a
+			// verified camera resolves it. Corners retain the tabletop support.
+			out.NeedsCorroboration = !robust && !visualAgrees && (!topConstrainsPosition || out.WallDirections < 2)
+			out.tabletopAnchored = topConstrainsPosition
 			switch {
 			case out.Directions == 0:
 				out.Rejection = "Matched surface points do not span a reliable wall direction."
@@ -506,6 +514,19 @@ func registerSurfaces(ctx context.Context, model LayeredRoom, input Registration
 		}
 		if v := input.Visual; v != nil && fit.Pose.Position.Distance(v.Position) < .6 && math.Abs(math.Remainder(input.Pose.Yaw+fit.Pose.Rotation-v.Yaw, 2*math.Pi)) < .3 {
 			continue
+		}
+		// A table patch can rank positions along one wall, but a strong patch
+		// score must not hide another architectural explanation of the same
+		// scan. Compare the fits before that preference. If geometry alone
+		// still competes, retain the hypothesis and seek an independent view.
+		if fit.WallDirections == 1 && fit.tabletopAnchored {
+			for _, other := range results {
+				if other.Plausible && other.WallDirections > 0 && !compatiblePose(fit.Pose, other.Pose) &&
+					CompetingFit(fit.structuralCost, other.structuralCost) {
+					fit.NeedsCorroboration = true
+					break
+				}
+			}
 		}
 		for _, other := range results {
 			if other.Furniture == 0 || other.Architecture >= 12 || other.Pose.Coverage < math.Max(.8, fit.Pose.Coverage-.05) || other.Pose.RMS > fit.Pose.RMS+.03 {

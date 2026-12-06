@@ -252,7 +252,7 @@ func (s *Server) runSearch(ctx context.Context, cancel context.CancelFunc, sessi
 	}
 	heading := 0
 	var viewpoints searchViewpoints
-	var landmarkAttempts []sitenav.Point
+	var preferredLookAttempts []sitenav.Point
 	var landmarkTarget *sitenav.Pose
 	observedTurns, observedMoves := -1, -1
 	var epoch uint64
@@ -610,13 +610,18 @@ searchLoop:
 			fail(blockedFailure())
 			return
 		}
-		// Try one informative look from each measured position before walking.
+		// Try one informative or corroborating look from each measured position
+		// before walking.
 		// Consume the choice on dispatch, including a clearance rejection, so
 		// repeated scans or a partial turn cannot starve the ordinary search.
 		lookPreference := 0
-		if input.Explore && err == nil && !finalHeading && blocked.deadline.IsZero() &&
-			!slices.ContainsFunc(landmarkAttempts, func(p sitenav.Point) bool { return settledPose.Position.Distance(p) < .20 }) {
+		corroborationSide, preferCorroboration := 0, false
+		if input.Explore && err == nil && !finalHeading && blocked.deadline.IsZero() && finalView.deadline.IsZero() &&
+			!slices.ContainsFunc(preferredLookAttempts, func(p sitenav.Point) bool { return settledPose.Position.Distance(p) < .20 }) {
 			lookPreference = viewpoints.landmarkLook(settledPose, report.LookScores)
+			if lookPreference == 0 {
+				corroborationSide, preferCorroboration = viewpoints.corroborationLook(settledPose, report)
+			}
 		}
 		// Translation and turn budgets are independent. Started translations
 		// count even when aborted, because they may already have moved the robot.
@@ -628,7 +633,7 @@ searchLoop:
 			abortedMoveAt = nil
 		}
 		var moveRejection error
-		ordinaryStep := lookPreference == 0 && !attempted[turn] && abortedMoveAt == nil
+		ordinaryStep := lookPreference == 0 && !preferCorroboration && !attempted[turn] && abortedMoveAt == nil
 		if input.Explore && moves < 3 && (trySidestep || ordinaryStep) {
 			attempted[turn] = true
 			if ctx.Err() != nil {
@@ -716,6 +721,23 @@ searchLoop:
 							awaitObservations(turn, message, false)
 							continue searchLoop
 						}
+						if stoppedDriftViewEligible(state, settledPose, epoch, input) {
+							lastReason = message // retain the guard even if cancellation wins the wait
+							phase("observingStoppedView")
+							sequence++
+							final, err := matchStoppedDriftView(ctx, session, root, sequence, input, state, settledPose)
+							if err == nil {
+								lastReport = &final
+								if final.HasUniqueFit() {
+									finish("complete", final.Message, &final)
+									return
+								}
+								message = final.Message
+							} else {
+								message += " Final stationary observation: " + err.Error()
+								lastReport = &twinrobot.SiteFusionReport{Message: message}
+							}
+						}
 						fail(message)
 						return
 					}
@@ -754,7 +776,11 @@ searchLoop:
 		landmarkTarget = nil
 		if lookPreference != 0 {
 			side = lookPreference
-			landmarkAttempts = append(landmarkAttempts, settledPose.Position)
+		} else if preferCorroboration {
+			side = corroborationSide
+		}
+		if lookPreference != 0 || preferCorroboration {
+			preferredLookAttempts = append(preferredLookAttempts, settledPose.Position)
 		}
 		sequence++
 		err = motion.Look(sequence, side)
@@ -804,6 +830,8 @@ searchLoop:
 				session.searchMessage = "Turning for a view of another mapped wall"
 			} else if lookPreference != 0 {
 				session.searchMessage = "Turning to compare mapped surfaces that distinguish the possible positions"
+			} else if preferCorroboration {
+				session.searchMessage = "Turning to gather independent localization evidence"
 			}
 		}
 		session.searchMu.Unlock()
@@ -842,6 +870,23 @@ searchLoop:
 					viewStarted = time.Now()
 					awaitObservations(turn, message, true)
 					continue searchLoop
+				}
+				if stoppedDriftViewEligible(state, settledPose, epoch, input) {
+					lastReason = message
+					phase("observingStoppedView")
+					sequence++
+					final, err := matchStoppedDriftView(ctx, session, root, sequence, input, state, settledPose)
+					if err == nil {
+						lastReport = &final
+						if final.HasUniqueFit() {
+							finish("complete", final.Message, &final)
+							return
+						}
+						message = final.Message
+					} else {
+						message += " Final stationary observation: " + err.Error()
+						lastReport = &twinrobot.SiteFusionReport{Message: message}
+					}
 				}
 				fail(message)
 				return

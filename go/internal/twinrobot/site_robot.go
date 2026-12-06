@@ -32,6 +32,7 @@ const stopUnconfirmedMessage = "Stop was not acknowledged. Use the Go2 controlle
 type SiteRobotSnapshot struct {
 	OperatorLeaseExpired bool                `json:"-"`
 	StopUnconfirmed      bool                `json:"-"`
+	CommandSequence      uint64              `json:"-"`
 	LocalMap             *LocalNavigationMap `json:",omitempty"`
 	// Search compares settled observations in odometry space before it has a room alignment.
 	Odometry       sitenav.Pose `json:"-"`
@@ -65,8 +66,11 @@ type SiteRobotSnapshot struct {
 	ObservationRevision                                    uint64
 	ScanReceivedUnixNanos                                  int64
 	MotionRecoveryAllowed                                  bool
-	Route                                                  []sitenav.Point // site X, -Z
-	RouteHeights                                           []float64       `json:",omitempty"` // room Y for measured ramp waypoints
+	DiscoveryDiagnostics                                   *DiscoveryDiagnostics
+	LookDiagnostics                                        *LookDiagnostics
+	G1TrackingDiagnostics                                  *G1TrackingDiagnostics `json:",omitempty"`
+	Route                                                  []sitenav.Point        // site X, -Z
+	RouteHeights                                           []float64              `json:",omitempty"` // room Y for measured ramp waypoints
 	Joints                                                 []float64
 	Hazards                                                []SiteRobotHazard
 	HazardsReady                                           bool
@@ -95,7 +99,7 @@ type SiteRobot struct {
 	cancel                          context.CancelFunc
 	done                            chan struct{}
 	client                          pb.WendyUnitreeRobotServiceClient
-	commandTransport                func(context.Context, pb.UnitreeCommand, float64, float64) error
+	commandTransport                func(context.Context, pb.UnitreeCommand, float64, float64, float64) error
 	observationProfile              *ObservationRobotProfile
 	serial                          string
 	videoFrames                     chan []byte
@@ -118,7 +122,10 @@ type SiteRobot struct {
 	goal                            sitenav.Point
 	moving                          bool
 	lookTurn                        *siteLookTurn
+	lookDiagnostics                 *LookDiagnostics
+	g1TrackingDiagnostics           *G1TrackingDiagnostics
 	discoveryMove                   *discoveryMove
+	discoveryDiagnostics            *DiscoveryDiagnostics
 	discoveryState                  int
 	discoveryHistory                discoveryHistory
 	approachTrail                   approachTrail
@@ -135,6 +142,7 @@ type SiteRobot struct {
 	streamDisconnected              bool
 	lastPosePacket                  time.Time
 	lastCloudProcessingMS           float64
+	typedCloudSequence              uint64
 	lastObservationLockWaitMS       float64
 	lastObservationTopic            string
 	coalescedCloudObservations      uint64
@@ -505,7 +513,7 @@ func (r *SiteRobot) NextVideo() ([]byte, error) {
 
 func (r *SiteRobot) run() {
 	defer close(r.done)
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(r.controlInterval())
 	defer ticker.Stop()
 	for {
 		select {
@@ -574,11 +582,7 @@ func (r *SiteRobot) commandAxes(command pb.UnitreeCommand, forward, lateral, tur
 	}
 	var err error
 	if r.commandTransport != nil {
-		if lateral != 0 {
-			err = errors.New("Lateral movement unsupported by observation transport.")
-		} else {
-			err = r.commandTransport(ctx, command, forward, turn)
-		}
+		err = r.commandTransport(ctx, command, forward, lateral, turn)
 	} else {
 		_, err = r.recordedCommand(ctx, &pb.UnitreeCommandRequest{Serial: r.serial, Command: wireCommand, Forward: forward, Lateral: lateral, Yaw: turn})
 	}
@@ -597,6 +601,7 @@ func (r *SiteRobot) commandAxes(command pb.UnitreeCommand, forward, lateral, tur
 // A new accepted operation acknowledges the previous terminal motion result.
 // Telemetry alone must never acknowledge a failure that the search has not read.
 func (r *SiteRobot) clearMotionFailureLocked() {
+	r.g1TrackingDiagnostics = nil
 	r.motionRecoveryAllowed = false
 	if r.motionFailure == "" {
 		return
@@ -627,6 +632,8 @@ func (r *SiteRobot) stopForReplanLocked() {
 }
 
 func (r *SiteRobot) stopLocked() error {
+	r.captureDiscoveryDiagnosticsLocked(time.Now(), r.message)
+	r.captureLookDiagnosticsLocked(time.Now(), r.message)
 	if m := r.turnMeasurement(); m != nil {
 		m.observe(r)
 		defer func() { m.StopReason = r.message }()
@@ -1092,6 +1099,7 @@ func (r *SiteRobot) SetArrivalTiming(sequence uint64, enabled bool) error {
 	r.preview = nil
 	r.route = nil
 	r.localizations = nil
+	r.typedCloudSequence++
 	r.observed.SetArrivalTiming(enabled)
 	r.fusionTracker = sitenav.PoseTracker{}
 	r.message = "Timing mode changed. Waiting for a new scan."
@@ -1116,6 +1124,7 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	s := SiteRobotSnapshot{Frame: r.frame, Message: r.message, LastMotionFailure: r.motionFailure, Pose: sitenav.Fresh(r.observed.Pose.Received, now) && !r.closed, Aligned: r.frame != "", Moving: r.moving, FloorY: r.roomHeight(r.observed.FloorHeight)}
 	s.OperatorLeaseExpired = now.Sub(r.heartbeat) > 600*time.Millisecond
 	s.StopUnconfirmed = r.stopUnconfirmed
+	s.CommandSequence = r.commandSequence
 	s.Odometry, s.OdometryEpoch = r.observed.Pose, r.poseEpoch
 	s.PoseReceivedAgeMS = observationAgeMS(r.observed.Pose.Received, now)
 	s.PoseCaptureAgeMS = observationAgeMS(r.observed.Pose.Captured, now)
@@ -1156,6 +1165,32 @@ func (r *SiteRobot) snapshot(renew, includeMap bool) SiteRobotSnapshot {
 	}
 	s.LookState = r.lookState
 	s.DiscoveryState = r.discoveryState
+	if r.discoveryDiagnostics != nil {
+		diagnostic := *r.discoveryDiagnostics
+		s.DiscoveryDiagnostics = &diagnostic
+	}
+	if r.lookDiagnostics != nil {
+		diagnostic := *r.lookDiagnostics
+		s.LookDiagnostics = &diagnostic
+	}
+	if r.g1TrackingDiagnostics != nil {
+		diagnostic := *r.g1TrackingDiagnostics
+		diagnostic.Grid.Rows = append([]string(nil), diagnostic.Grid.Rows...)
+		diagnostic.Grid.Voxels = append([]sitenav.HazardFootprint(nil), diagnostic.Grid.Voxels...)
+		diagnostic.Candidates = append([]G1VelocityCandidate(nil), diagnostic.Candidates...)
+		for i := range diagnostic.Candidates {
+			cells := &diagnostic.Candidates[i].Blocker
+			if cells.Occupied != nil {
+				cell := *cells.Occupied
+				cells.Occupied = &cell
+			}
+			if cells.MissingFloor != nil {
+				cell := *cells.MissingFloor
+				cells.MissingFloor = &cell
+			}
+		}
+		s.G1TrackingDiagnostics = &diagnostic
+	}
 	s.LookDirection = r.lookDirection
 	s.ObservationRevision = r.observed.LocalizationRevision()
 	if !r.observed.Pose.Captured.IsZero() {

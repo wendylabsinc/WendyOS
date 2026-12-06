@@ -11,14 +11,19 @@ import (
 )
 
 // ObservationRobotProfile adapts the standard site controller to a typed robot
-// transport. Physical Go2 sessions retain their existing defaults. Lower
-// command rates do not reduce the standard stopping and clearance envelopes.
+// transport. Physical Go2 sessions retain their existing defaults. Lower command
+// rates preserve body dimensions and fixed clearance margins. Turn stopping
+// sweeps use the dispatched rate with the standard lease and braking allowance.
 type ObservationRobotProfile struct {
 	sitenav.BodyEnvelope
 	WalkSpeed float64 `json:"walk_speed"`
 	TurnSpeed float64 `json:"turn_speed"`
 	MinHeight float64 `json:"min_height"`
 	MaxHeight float64 `json:"max_height"`
+	// G1Tracking requires timestamped 50 Hz odometry and a transport that
+	// implements body-frame lateral velocity with the same bounded lease.
+	G1Tracking   bool    `json:"g1_tracking"`
+	LateralSpeed float64 `json:"lateral_speed"`
 }
 
 func (p ObservationRobotProfile) validate() error {
@@ -28,14 +33,19 @@ func (p ObservationRobotProfile) validate() error {
 		!finite(p.MinHeight) || !finite(p.MaxHeight) || p.MinHeight <= 0 || p.MaxHeight <= p.MinHeight || p.MaxHeight > p.Height {
 		return errors.New("Invalid robot observation or motion profile.")
 	}
+	if !finite(p.LateralSpeed) || (p.G1Tracking && (p.LateralSpeed <= 0 || p.LateralSpeed > .3)) || (!p.G1Tracking && p.LateralSpeed != 0) {
+		return errors.New("G1 tracking requires an explicit lateral speed at most 0.3 m/s.")
+	}
 	return nil
 }
 
 type ObservationMotionCommand struct {
 	Kind              string  `json:"kind"`
 	Forward           float64 `json:"forward"`
+	Lateral           float64 `json:"lateral"`
 	Yaw               float64 `json:"yaw"`
 	LeaseMilliseconds int     `json:"lease_ms"`
+	ExpiresUnixNanos  int64   `json:"expires_unix_nanos,omitempty"`
 }
 
 // ObservationCommandTransport must acknowledge STOP and enforce MOVE expiry
@@ -59,8 +69,15 @@ func NewObservationRobot(parent context.Context, profile ObservationRobotProfile
 	r.observed.SetArrivalTiming(false)
 	// This transport supports autonomous exploration only on observed floor.
 	r.allowUnobservedFloor = false
-	r.commandTransport = func(ctx context.Context, kind pb.UnitreeCommand, forward, yaw float64) error {
-		c := ObservationMotionCommand{Forward: forward, Yaw: yaw, LeaseMilliseconds: 500}
+	r.commandTransport = func(ctx context.Context, kind pb.UnitreeCommand, forward, lateral, yaw float64) error {
+		if lateral != 0 && (!profile.G1Tracking || math.Abs(lateral) > profile.LateralSpeed) {
+			return errors.New("Lateral movement unsupported by observation transport profile.")
+		}
+		lease := 500
+		if profile.G1Tracking {
+			lease = int(g1TrackingMoveLease / time.Millisecond)
+		}
+		c := ObservationMotionCommand{Forward: forward, Lateral: lateral, Yaw: yaw, LeaseMilliseconds: lease}
 		switch kind {
 		case pb.UnitreeCommand_UNITREE_COMMAND_MOVE:
 			c.Kind = "move"
@@ -68,6 +85,9 @@ func NewObservationRobot(parent context.Context, profile ObservationRobotProfile
 			c.Kind = "stop"
 		default:
 			return errors.New("Command unsupported by observation transport.")
+		}
+		if profile.G1Tracking && kind == pb.UnitreeCommand_UNITREE_COMMAND_MOVE {
+			c.ExpiresUnixNanos = time.Now().Add(g1TrackingMoveLease).UnixNano()
 		}
 		return command(ctx, c)
 	}
@@ -78,8 +98,30 @@ func NewObservationRobot(parent context.Context, profile ObservationRobotProfile
 // ReceiveObservation never renews operator authority. Invalid posture or a
 // continuity break invalidates localization and stops the standard controller.
 func (r *SiteRobot) ReceiveObservation(pose sitenav.Pose, up float64, points []sitenav.Vertex) error {
+	waiting := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lastObservationLockWaitMS = time.Since(waiting).Seconds() * 1000
+	if err := r.receiveOdometryLocked(pose, up); err != nil {
+		return err
+	}
+	return r.receiveCloudLocked(points, pose.Captured, pose.Received)
+}
+
+// ReceiveOdometry accepts independently timestamped G1 odometry. It never
+// renews authority or cloud freshness, and cannot restore a stopped operation.
+func (r *SiteRobot) ReceiveOdometry(pose sitenav.Pose, up float64) error {
+	waiting := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lastObservationLockWaitMS = time.Since(waiting).Seconds() * 1000
+	if !r.g1Tracking() {
+		return errors.New("Independent odometry requires the G1 tracking profile.")
+	}
+	return r.receiveOdometryLocked(pose, up)
+}
+
+func (r *SiteRobot) receiveOdometryLocked(pose sitenav.Pose, up float64) error {
 	if r.observationProfile == nil || r.closed || r.ctx.Err() != nil {
 		return errors.New("Observation transport is closed.")
 	}
@@ -109,9 +151,19 @@ func (r *SiteRobot) ReceiveObservation(pose sitenav.Pose, up float64, points []s
 	if len(r.poseHistory) > 128 {
 		r.poseHistory = r.poseHistory[len(r.poseHistory)-128:]
 	}
-	err := r.observed.ReceiveCloud(points, pose.Captured, pose.Received, now, .05)
+	return nil
+}
+
+func (r *SiteRobot) receiveCloudLocked(points []sitenav.Vertex, captured, received time.Time) error {
+	if r.observationProfile == nil || r.closed || r.ctx.Err() != nil {
+		return errors.New("Observation transport is closed.")
+	}
+	r.typedCloudSequence++
+	started := time.Now()
+	defer func() { r.lastCloudProcessingMS = time.Since(started).Seconds() * 1000 }()
+	err := r.observed.ReceiveCloud(points, captured, received, started, .05)
 	if err == nil {
-		err = r.observed.Ready(now)
+		err = r.observed.Ready(time.Now())
 	}
 	if err != nil {
 		r.message = err.Error()

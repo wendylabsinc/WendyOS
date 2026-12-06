@@ -90,8 +90,8 @@ func (a *approachSegment) enters(start, target sitenav.Point) bool {
 	return false
 }
 
-func backtrackTurnRoom(grid sitenav.Grid, pos sitenav.Point, yaw float64) bool {
-	side, _, _ := planSearchLook(grid, sitenav.Pose{Position: pos, Yaw: yaw}, 0)
+func backtrackTurnRoom(grid sitenav.Grid, pos sitenav.Point, yaw, speed float64) bool {
+	side, _, _ := planSearchLook(grid, sitenav.Pose{Position: pos, Yaw: yaw}, 0, speed)
 	return side != 0
 }
 
@@ -180,7 +180,7 @@ func (o *LocalizationSearchOwner) ObjectSearchBacktrack(logical uint64) error {
 		if target.Distance(h.visited[0]) > 1.3 {
 			return errors.New("Backtrack would exceed the discovery radius.")
 		}
-		if leg == distance || backtrackTurnRoom(grid, target, p.Yaw) {
+		if leg == distance || backtrackTurnRoom(grid, target, p.Yaw, r.effectiveLookSpeed(searchTurnSpeed)) {
 			break
 		}
 	}

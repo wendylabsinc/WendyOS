@@ -39,3 +39,22 @@ func TestSearchReadinessKeepsUnknownFloorAndStaleSensorsBlocked(t *testing.T) {
 		t.Fatal("blocked check issued a command")
 	}
 }
+
+func TestSearchReadinessSeparatesMatchingFromBlockedMotion(t *testing.T) {
+	r, commands := readySiteRobot()
+	r.observed.Surfaces.Surfaces = make([]sitenav.Surface, 24)
+	r.observed.Grid = sitenav.Grid{}
+	r.observed.FloorFault = "surrounding floor is occluded"
+	result := r.SearchReadiness()
+	if !result.MatchingReady || result.PoseCapturedUnixNanos == 0 || result.MeasurementsReady || result.Turn || result.FullScan || result.Discovery {
+		t.Fatalf("matching and motion readiness were conflated: %+v", result)
+	}
+	if len(commands.commands) != 0 || r.moving || r.commandSequence != 0 {
+		t.Fatal("matching readiness issued a command or changed authority")
+	}
+	r.observed.Pose.Captured = time.Now().Add(-time.Second)
+	result = r.SearchReadiness()
+	if result.MatchingReady || result.MatchingReason == "" {
+		t.Fatalf("stale geometry admitted for matching: %+v", result)
+	}
+}
