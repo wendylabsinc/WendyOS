@@ -575,9 +575,11 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
     --filter "legacy integration tests"
 ```
 
-The two Python resource cases also run on the private managed Linux fixture
-described below. The CLI host needs Python 3. Both cases run attached with restart
-disabled and use the verdicts printed by the copied CI programs. A physical
+The two Python resource apps also run on the private managed Linux fixture
+described below. Their host-side fixture setup and process supervision run through
+`swift-e2e-testing`; the app workloads themselves remain Python. Both cases run
+attached with restart disabled and use the verdicts printed by the copied CI
+programs. A physical
 device selector must resolve on the CLI host to external addresses. The single
 app must also report exit code zero and termination reason `exited`. On the
 managed route, both service containers must carry their own clean exit labels.
@@ -1096,12 +1098,13 @@ sandbox. Prefer a dedicated E2E fixture config instead of your live
 credential-related values directly in shell history. If the variable is not set,
 the runner uses the current CLI user's `~/.wendy/config.json` where possible.
 
-On a POSIX CLI host, the harness tool accepts `_limited-auth SOURCE` for
-validation alone and `_limited-auth SOURCE DESTINATION` for a private copy.
-Run it as the original CLI user before changing `HOME`. Both paths belong to
-that machine. Validation is silent on success, and the copy contains exactly
-the bytes checked. The limited-mode cache preflight uses the same validation and
-also requires the Wendy CLI's UTF-8 config and saved target principal.
+The harness tool accepts `_limited-auth SOURCE` for validation alone and
+`_limited-auth SOURCE DESTINATION` for a private copy on POSIX and Windows CLI
+hosts. Run it as the original CLI user before changing `HOME`. Both paths
+belong to that machine. Validation is silent on success, and the copy contains
+exactly the bytes checked. The limited-mode cache preflight uses the same
+validation and also requires the Wendy CLI's UTF-8 config and saved target
+principal.
 
 For the enrolled-device discovery specs, supply the owned target through
 `WENDY_E2E_CLOUD_ENDPOINT`, `WENDY_E2E_CLOUD_TENANT_UUID`, `WENDY_E2E_CLOUD_ASSET_ID`,
