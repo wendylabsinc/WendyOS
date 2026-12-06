@@ -10,7 +10,9 @@ struct RemoteResourceFiles {
 
     static func provisioned(_ cli: WendyE2ESession) async throws -> Self? {
         guard !cli.machine.isLocal, cli.machine.os == .macOS || cli.machine.os == .linux,
-            let bin = WendyE2EEnvironment.cliBinDirectory, bin.hasPrefix("/"),
+            let bin = WendyE2EEnvironment.cliTestingToolDirectory
+                ?? WendyE2EEnvironment.cliBinDirectory,
+            bin.hasPrefix("/"),
             let home = cli.env["HOME"], cli.workingDirectory == home + "/work"
         else { return nil }
         let tool = LocalCLIAssertions.quote(bin + "/swift-e2e-testing")

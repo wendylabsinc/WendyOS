@@ -500,9 +500,11 @@ WENDY_E2E_LEGACY_INTEGRATION=true \
     --filter "legacy integration tests"
 ```
 
-The two Python resource cases also run on the private managed Linux fixture
-described below. The CLI host needs Python 3. Both cases run attached with restart
-disabled and use the verdicts printed by the copied CI programs. A physical
+The two Python resource apps also run on the private managed Linux fixture
+described below. Their host-side fixture setup and process supervision run through
+`swift-e2e-testing`; the app workloads themselves remain Python. Both cases run
+attached with restart disabled and use the verdicts printed by the copied CI
+programs. A physical
 device selector must resolve on the CLI host to external addresses. The single
 app must also report exit code zero and termination reason `exited`. On the
 managed route, both service containers must carry their own clean exit labels.

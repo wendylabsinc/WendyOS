@@ -60,6 +60,10 @@ public enum WendyE2EEnvironment {
         value("WENDY_E2E_CLI_BIN_DIR")
     }
 
+    public static var cliTestingToolDirectory: String? {
+        value("WENDY_E2E_CLI_TEST_TOOL_DIR")
+    }
+
     public static var cliAuthConfigPath: String? {
         value("WENDY_E2E_CLI_AUTH_CONFIG_PATH")
     }

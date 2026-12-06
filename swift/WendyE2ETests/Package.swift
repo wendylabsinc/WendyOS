@@ -48,7 +48,8 @@ let package = Package(
             dependencies: [
                 .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
             ],
-            swiftSettings: swiftSettings
+            swiftSettings: swiftSettings,
+            linkerSettings: [.linkedLibrary("Ws2_32", .when(platforms: [.windows]))]
         ),
         .executableTarget(
             name: "WendyE2EProcess",
@@ -82,6 +83,7 @@ let package = Package(
             dependencies: [
                 "SwiftE2ETestingCLI",
                 "WendyE2ETests",
+                "WendyE2EWorkspace",
                 .product(name: "JSONSchema", package: "swift-json-schema"),
             ],
             path: "Tests/SwiftE2ETestingCLITests",

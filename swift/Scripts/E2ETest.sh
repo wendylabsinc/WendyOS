@@ -48,6 +48,7 @@ OUTPUT_DIR="${WENDY_E2E_OUTPUT_DIR:-}"
 CLI_ROOT_DIR="${WENDY_E2E_CLI_ROOT_DIR:-}"
 CLI_REPO_DIR="${WENDY_E2E_CLI_REPO_DIR:-}"
 CLI_BIN_DIR="${WENDY_E2E_CLI_BIN_DIR:-}"
+CLI_TEST_TOOL_DIR="${WENDY_E2E_CLI_TEST_TOOL_DIR:-}"
 CLI_AUTH_CONFIG_EXPLICIT="${WENDY_E2E_CLI_AUTH_CONFIG_PATH:-}"
 CLI_AUTH_CONFIG_PATH="$CLI_AUTH_CONFIG_EXPLICIT"
 CLI_DEVICE_CACHE_FIXTURE="${WENDY_E2E_CLI_DEVICE_CACHE_FIXTURE:-}"
@@ -694,6 +695,18 @@ run_cli_command() {
     # Keep the toolchain PATH selected by the caller.
     bash -c "$command"
   fi
+}
+
+expand_cli_remote_path() {
+  local path="$1"
+  run_cli_command "set -eu
+path=$(shell_quote "$path")
+case \"\$path\" in
+  '~'|'\\$HOME') printf '%s' \"\${HOME:?}\" ;;
+  '~/'*) printf '%s/%s' \"\${HOME:?}\" \"\${path#~/}\" ;;
+  '\\$HOME/'*) printf '%s/%s' \"\${HOME:?}\" \"\${path#\\$HOME/}\" ;;
+  *) printf '%s' \"\$path\" ;;
+esac"
 }
 
 resolve_cli_auth_config_path() {
@@ -1443,6 +1456,19 @@ if [[ "$COVERAGE" == "true" ]]; then
   mkdir -p "$GOCOVERDIR"
 fi
 build_cli
+if [[ "${WENDY_E2E_LEGACY_INTEGRATION:-}" == true ]]; then
+  if [[ -z "$CLI_TEST_TOOL_DIR" ]]; then
+    if [[ -z "$CLI_ADDRESS" ]]; then
+      CLI_TEST_TOOL_DIR="${SUITE_TOOL%/*}"
+    else
+      remote_repo="$(expand_cli_remote_path "$CLI_REPO_DIR")"
+      CLI_TEST_TOOL_DIR="$(run_cli_command "set -eu; cd $(shell_quote "$remote_repo/swift/WendyE2ETests"); swift build --product swift-e2e-testing >/dev/null; swift build --product wendy-e2e-process >/dev/null; swift build --show-bin-path")"
+    fi
+  fi
+  if [[ -z "$CLI_ADDRESS" ]]; then
+    swift build --package-path "$PACKAGE_DIR" --product wendy-e2e-process
+  fi
+fi
 if [[ "$MANAGED_AGENT" == "true" ]]; then
   build_managed_agent
   if [[ "$SCENARIO_AGENT" != true ]]; then start_managed_agent; fi
@@ -1458,6 +1484,7 @@ SWIFT_TEST_ENV=(
   "WENDY_E2E_CLI_RUN_DIR=$CLI_RUN_DIR"
   "WENDY_E2E_CLI_REPO_DIR=$CLI_REPO_DIR"
   "WENDY_E2E_CLI_BIN_DIR=$CLI_BIN_DIR"
+  "WENDY_E2E_CLI_TEST_TOOL_DIR=$CLI_TEST_TOOL_DIR"
   "WENDY_E2E_CLI_AUTH_CONFIG_PATH=$CLI_AUTH_CONFIG_PATH"
   "WENDY_E2E_CLI_DEVICE_CACHE_PATH=$CLI_DEVICE_CACHE_PATH"
   "WENDY_E2E_CLI_USER=$CLI_USER"
