@@ -31,7 +31,7 @@ Use the device camera commands to see which cameras WendyOS can see:
 wendy device camera list
 ```
 
-The output includes a device ID, transport type (`usb`, `csi`, `ip`, or `ros2`), name, and — for local cameras — a path such as `/dev/video0`. Network cameras show their address, while ROS 2 cameras show their topic. Network cameras without a stored login are hidden, and the table ends with how many it hid; `--all` shows them with a Status of `needs login`. See [IP Cameras](#ip-cameras) to pair one. Use the ID with view commands:
+The output includes a device ID, transport type (`usb`, `csi`, `ip`, or `ros2`), name, and — for local cameras — a path such as `/dev/video0`. A [USB thermal camera the agent drives itself](#usb-thermal-cameras-without-a-kernel-driver) shows the path its device ID names, where no device node exists. Network cameras show their address, while ROS 2 cameras show their topic. Network cameras without a stored login are hidden, and the table ends with how many it hid; `--all` shows them with a Status of `needs login`. See [IP Cameras](#ip-cameras) to pair one. Use the ID with view commands:
 
 ```bash
 wendy device camera view --id 0
@@ -132,6 +132,8 @@ These keep today's behavior and are not shared: CSI cameras, depth,
 infrared and thermal streams, metadata nodes, ROS 2 and network
 cameras. A device without a compatible
 `v4l2loopback` module also gives the app the real camera.
+A [USB thermal camera the agent drives itself](#usb-thermal-cameras-without-a-kernel-driver)
+has no device node, so an app gets no node for its picture.
 
 ### What an app gets
 
@@ -646,6 +648,25 @@ wendy run
 
 <CliShot flow="run" step="deploy" alt="The Wendy CLI deploying a camera app to a WendyOS device" />
 
+## USB thermal cameras without a kernel driver
+
+The TOPDON TC001 Max (USB `3474:4962`) is not a UVC camera and never gets a
+`/dev/videoN` node. The agent drives it over USB itself and treats it as two
+things. The grey picture it draws of the scene is a camera: `wendy device camera
+list` shows it as `TC001 Max (thermal)` with transport `usb`, a device ID from
+88 to 95 and the stable ID `by-path:usb-<port>-thermal`, and `wendy device
+camera view` and Wendy Data campaigns read it like any camera, at its one size
+of 256x192 and its own frame rate. The temperatures it measures are a sensor,
+published as the ROS 2 topic `/wendy_device/tc001_max/temperature`; see
+[Sensors attached to the device](/docs/integrations/ros2#sensors-attached-to-the-device).
+It has no raw frames: a request for them is refused.
+
+The agent opens the camera only while something reads it, a viewer or
+recording for the picture, a subscriber or campaign for the temperatures, and
+starting it takes about four seconds. Because it has no device node, an app with
+the `camera` entitlement gets no node for its picture, and it has no V4L2
+controls.
+
 ## Camera identities in site models
 
 Persist `stable_id` from the camera inventory when associating a camera with a
@@ -654,7 +675,8 @@ site marker. Pass that exact value to `StreamVideoRequest.stable_id` or
 stream opens and rejects a missing identity instead of falling back to a reused
 `/dev/videoN` number.
 
-USB cameras use the existing `by-id:` or `by-path:` names. Paired SensorLink
+USB cameras use the existing `by-id:` or `by-path:` names, and a USB thermal
+camera the agent drives itself uses `by-path:usb-<port>-thermal`. Paired SensorLink
 cameras use `sensorlink:<pairing-key>:<channel-id>` and registered IP cameras use
 `ip-mac:<mac>`. ROS cameras use `ros2:<key>`, scoped to their graph, domain and
 topic so identical topic names in isolated apps stay distinct. A blank stable ID means the source cannot yet be saved safely as

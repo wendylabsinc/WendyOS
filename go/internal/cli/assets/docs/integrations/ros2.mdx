@@ -358,6 +358,25 @@ A reading is stamped with the time the source took it, moved to the device's
 clock. A second topic, `/sensorlink/<source>/<channel>/timing`, says how that
 time is known.
 
+## Sensors attached to the device
+
+A sensor attached to the device itself, with nothing paired, is published the
+same way and under the same `sensor-read` rule, on
+`/wendy_device/<device>/<channel>`. `<device>` is the model's name in lower
+case with characters other than letters and digits as `_`; a second device of
+the same model gets `_2` after its channel, in the order they were attached
+since the agent started.
+
+The temperatures of a TOPDON TC001 Max thermal camera are
+`/wendy_device/tc001_max/temperature`: one `sensor_msgs/msg/Image` per thermal
+frame, 256x192, encoding `16SC1`, little-endian. A pixel divided by 50 is
+degrees Celsius, from -273.15 to 655.34, and -32768 is a pixel with no reading.
+The camera counts in 1/64 K, so a value is within 0.01 °C of what it measured.
+The header stamp, and the `/timing` topic beside it, carry the time the agent
+received the frame from the camera. The agent runs the camera only while an
+app subscribes to the topic, or a campaign that names a sensor topic is armed
+or recording.
+
 ## Related
 
 - [Multi-app deployments](/docs/guides/multi-app-deployments): deploy a ROS 2
