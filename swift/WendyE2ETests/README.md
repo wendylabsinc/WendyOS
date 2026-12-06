@@ -917,12 +917,13 @@ sandbox. Prefer a dedicated E2E fixture config instead of your live
 credential-related values directly in shell history. If the variable is not set,
 the runner uses the current CLI user's `~/.wendy/config.json` where possible.
 
-On a POSIX CLI host, the harness tool accepts `_limited-auth SOURCE` for
-validation alone and `_limited-auth SOURCE DESTINATION` for a private copy.
-Run it as the original CLI user before changing `HOME`. Both paths belong to
-that machine. Validation is silent on success, and the copy contains exactly
-the bytes checked. The limited-mode cache preflight uses the same validation and
-also requires the Wendy CLI's UTF-8 config and saved target principal.
+The harness tool accepts `_limited-auth SOURCE` for validation alone and
+`_limited-auth SOURCE DESTINATION` for a private copy on POSIX and Windows CLI
+hosts. Run it as the original CLI user before changing `HOME`. Both paths
+belong to that machine. Validation is silent on success, and the copy contains
+exactly the bytes checked. The limited-mode cache preflight uses the same
+validation and also requires the Wendy CLI's UTF-8 config and saved target
+principal.
 
 For the enrolled-device discovery specs, supply the owned target through
 `WENDY_E2E_CLOUD_ENDPOINT`, `WENDY_E2E_CLOUD_TENANT_UUID`, `WENDY_E2E_CLOUD_ASSET_ID`,
