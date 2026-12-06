@@ -24,6 +24,7 @@ type API struct {
 	started         time.Time
 	accepted        atomic.Uint64
 	recordingErrors atomic.Uint64
+	archiveErrors   atomic.Uint64
 }
 
 func (a *API) Handler() http.Handler {
@@ -36,11 +37,21 @@ func (a *API) Handler() http.Handler {
 		respond(w, http.StatusOK, map[string]any{"service": "wendy-perception", "schema": ObservationSchema, "uptime_seconds": a.Now().Sub(a.started).Seconds(), "accepted": a.accepted.Load(), "recording_errors": a.recordingErrors.Load(), "recording_configured": a.Recorder != nil})
 	})
 	mux.HandleFunc("POST /v1/observations", a.ingest)
+	mux.HandleFunc("POST /v1/query", a.readQuery)
+	mux.HandleFunc("GET /v1/memory", func(w http.ResponseWriter, r *http.Request) {
+		export, err := a.Store.ExportStatus()
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+		respond(w, http.StatusOK, map[string]any{"configuration": a.Store.memory, "export": export, "archive_errors": a.archiveErrors.Load()})
+	})
 	mux.HandleFunc("GET /v1/learning/baseline", a.baseline)
 	mux.HandleFunc("POST /v1/learning", a.learn)
 	mux.HandleFunc("GET /v1/media", a.mediaHealth)
 	mux.HandleFunc("POST /v1/media", a.mediaHealth)
 	mux.HandleFunc("POST /v1/evidence/{kind}", a.evidence)
+	mux.HandleFunc("GET /v1/evidence/{kind}/{digest}", a.readEvidence)
 	mux.HandleFunc("GET /v1/sources", func(w http.ResponseWriter, r *http.Request) {
 		var sources any = []any{}
 		if a.Sources != nil {

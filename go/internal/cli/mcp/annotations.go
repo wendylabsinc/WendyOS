@@ -66,6 +66,7 @@ func localOnly() []mcpgo.ToolOption {
 // toolTitles are the human-readable names MCP clients and app directories show
 // for each tool. Every registered tool needs one (TestEveryToolHasTitleAndHints).
 var toolTitles = map[string]string{
+	"perception_read":       "Read Perception and Evidence",
 	"unitree_pairings":      "List Paired Go2 Robots",
 	"robot_status":          "Read Go2 Map and Status",
 	"robot_command":         "Control Go2",

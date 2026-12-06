@@ -45,6 +45,8 @@ and reuse the session's single device connection.
 `delete_image` and `delete_volumes`. `container_exec(app_name=..., command=[...])`
 runs a bounded command in a running app, without shell expansion, TTY or stdin.
 
+`perception_read` reads the connected perception app’s current state, timeline, alerts and retained image/audio evidence. Use `mode:"timeline"` with an entity and time range, then `mode:"episode"` or `mode:"evidence"` with a returned entry ID; replayed and simulated inputs require an explicit `origin`.
+
 ## Sign-in
 
 On `AUTH_REQUIRED`, or a device error that names `wendy auth login`, call

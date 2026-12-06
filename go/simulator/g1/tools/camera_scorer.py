@@ -164,10 +164,16 @@ def inputs(data, variant):
     raise ValueError("variant must be lidar or fusion")
 
 
-def make_model(dimension):
+def make_model(dimension, hidden=(64, 32)):
     import torch
-    return torch.nn.Sequential(torch.nn.Linear(dimension, 64), torch.nn.ReLU(),
-                               torch.nn.Linear(64, 32), torch.nn.ReLU(), torch.nn.Linear(32, 1))
+    if not 1 <= len(hidden) <= 5 or any(type(width) is not int or not 1 <= width <= 2048 for width in hidden):
+        raise ValueError("hidden layers require one to five widths between 1 and 2048")
+    layers = []
+    for width in hidden:
+        layers.extend((torch.nn.Linear(dimension, width), torch.nn.ReLU()))
+        dimension = width
+    layers.append(torch.nn.Linear(dimension, 1))
+    return torch.nn.Sequential(*layers)
 
 
 def _logits(model, values, mean, std):
@@ -178,6 +184,17 @@ def _logits(model, values, mean, std):
 
 def selected_success(scores, labels):
     return labels[np.arange(len(scores)), scores.argmax(axis=1)]
+
+
+def save_training_state(path, model, optimizer, rng, epoch, best_state, best_score, best_epoch):
+    """Retain the last optimizer and RNG state separately from selected inference weights."""
+    import torch
+    path = Path(path)
+    temporary = path.with_suffix(".tmp")
+    torch.save({"epoch": epoch, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                "numpy_rng": rng.bit_generator.state, "torch_rng": torch.get_rng_state(),
+                "best_state": best_state, "best_validation_success": best_score, "best_epoch": best_epoch}, temporary)
+    temporary.replace(path)
 
 
 def _fit_calibration(top_scores, correct):
@@ -200,6 +217,9 @@ def train(args):
     import torch
     if args.epochs < 1:
         raise ValueError("epochs must be positive")
+    hidden = getattr(args, "hidden", (64, 32))
+    # Validate architecture before allocating an output directory.
+    make_model(1, hidden)
     torch.set_num_threads(2)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
@@ -219,7 +239,7 @@ def train(args):
         positive = float(y.sum())
         if not 0 < positive < len(y):
             raise ValueError("training requires both matching and nonmatching candidates")
-        model = make_model(len(mean))
+        model = make_model(len(mean), hidden)
         optimizer = torch.optim.AdamW(model.parameters(), lr=.001, weight_decay=.001)
         loss_fn = torch.nn.BCEWithLogitsLoss(pos_weight=torch.tensor([(len(y)-positive)/positive]))
         best_state, best_success, best_epoch = None, -1., None
@@ -240,18 +260,24 @@ def train(args):
             model.train(False)
             scores = _logits(model, val_inputs, mean, std)
             success = float(selected_success(scores, splits["validation"]["labels"]).mean())
-            row = {"variant": variant, "epoch": epoch+1, "loss": total/len(x), "validation_success": success}
+            row = {"variant": variant, "epoch": epoch+1, "loss": total/len(x), "validation_success": success,
+                   "elapsed_seconds": time.perf_counter()-started}
             history.append(row)
             print(json.dumps(row), flush=True)
+            with (folder/"metrics.jsonl").open("a") as stream:
+                stream.write(json.dumps(row)+"\n")
             if success > best_success:
                 best_state, best_success, best_epoch = copy.deepcopy(model.state_dict()), success, epoch+1
+            if (epoch+1) % 25 == 0 or epoch+1 == args.epochs:
+                save_training_state(folder/"last.pt", model, optimizer, rng, epoch+1,
+                                    best_state, best_success, best_epoch)
         model.load_state_dict(best_state)
         model.train(False)
         scores = _logits(model, inputs(splits["calibration"], variant), mean, std)
         calibration = _fit_calibration(scores.max(axis=1), selected_success(scores, splits["calibration"]["labels"]))
         torch.save(best_state, folder / "weights.pt")
         np.savez(folder / "normalization.npz", mean=mean, std=std)
-        info = {"schema": VERSION, "variant": variant, "dimension": len(mean),
+        info = {"schema": VERSION, "variant": variant, "dimension": len(mean), "hidden": list(hidden),
                 "parameters": sum(p.numel() for p in model.parameters()), "seed": args.seed,
                 "epochs": args.epochs, "best_epoch": best_epoch, "validation_success": best_success,
                 "calibration": calibration, "dataset_manifest_sha256": sha(Path(args.dataset)/"manifest.json"),
@@ -282,7 +308,7 @@ def load_model(path):
     info = json.loads((path/"model.json").read_text())
     if info["schema"] != VERSION or sha(path/"weights.pt") != info["weights_sha256"] or sha(path/"normalization.npz") != info["normalization_sha256"]:
         raise ValueError("model checksum/schema mismatch")
-    model = make_model(info["dimension"])
+    model = make_model(info["dimension"], info.get("hidden", (64, 32)))
     model.load_state_dict(torch.load(path/"weights.pt", map_location="cpu", weights_only=True))
     model.train(False)
     with np.load(path/"normalization.npz", allow_pickle=False) as normalization:
@@ -431,6 +457,7 @@ def main():
     training.add_argument("--dataset", required=True)
     training.add_argument("--output", required=True)
     training.add_argument("--epochs", type=int, default=30)
+    training.add_argument("--hidden", type=int, nargs="+", default=[64, 32], help="Hidden layer widths")
     training.add_argument("--seed", type=int, default=7)
     training.set_defaults(run=train)
     evaluation = sub.add_parser("evaluate")

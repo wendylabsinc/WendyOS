@@ -113,7 +113,7 @@ func TestTrainingProfileBoundsCatalogWithoutChangingDefaultOrAuthority(t *testin
 	if err = s.SetToolProfile(""); err != nil {
 		t.Fatal(err)
 	}
-	if len(protocolTools(t, srv)) != 16 {
+	if len(protocolTools(t, srv)) != 17 {
 		t.Fatal("profile changed default discovery")
 	}
 	if readOnlyTool(srv.GetTool("job_inspect").Tool) {

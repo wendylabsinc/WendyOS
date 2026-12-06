@@ -153,8 +153,12 @@ for the same Wendy Data `capture-ingest` workflow.
 `tools/camera_scorer_benchmark.py --dataset /tmp/camera-data --model /tmp/camera-model --output /tmp/camera-timing.json`
 measures CPU time and elapsed latency including candidate search and image comparisons.
 
-For imported room evaluation, add `usd-core==26.11` and use the sibling bridge
-checkout's site importer, or pass its `site_project.py` path with `--importer`:
+For camera-only localization, run `tools/camera_only_scorer.py train --dataset /tmp/camera-data --output /tmp/camera-only-model`, then `tools/camera_only_scorer.py evaluate --dataset /tmp/camera-data --model /tmp/camera-only-model --output /tmp/camera-only-report.json` with Python. Both candidate search and scoring use images from a known room with reference appearance; this gateway experiment is not ESP32 firmware.
+
+Both camera trainers accept `--hidden 256 128 64` and `--epochs 300` to choose model size and training duration. The selected model remains separate from `last.pt`, which retains the last optimizer and random-generator state.
+
+For imported room evaluation, add `usd-core==26.11`; the importer in
+`go/simulator/tasks` is used by default:
 
 ```sh
 python3 tools/camera_external_dataset.py --site /path/room.wendysite --output /tmp/external-data

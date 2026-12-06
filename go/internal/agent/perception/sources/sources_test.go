@@ -22,6 +22,16 @@ func mapping() Mapping {
 	return Mapping{Remote: "sensor.temperature", Channel: perception.Channel{Source: "ha/temperature", Entity: "room", Property: "temperature", Origin: "simulated"}, Type: "number", Unit: "Cel", ValidForMS: 2000, ClockErrorMS: &errorMS}
 }
 
+func TestMemoryOverridesKeepDefaultsAndRejectUnknownFields(t *testing.T) {
+	c, err := Parse(strings.NewReader(`{"version":1,"memory":{"retention_days":7}}`))
+	if err != nil || c.Memory == nil || c.Memory.RetentionDays != 7 || c.Memory.MaxEntries != perception.DefaultMemoryConfig().MaxEntries {
+		t.Fatalf("partial memory settings lost defaults: %+v %v", c, err)
+	}
+	if _, err := Parse(strings.NewReader(`{"version":1,"memory":{"unknown":7}}`)); err == nil {
+		t.Fatal("unknown memory field accepted")
+	}
+}
+
 func TestHomeAssistantPreservesReportedTimeAndUnavailable(t *testing.T) {
 	m := mapping()
 	at := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)

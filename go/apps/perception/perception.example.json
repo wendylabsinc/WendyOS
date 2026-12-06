@@ -1,5 +1,11 @@
 {
   "version": 1,
+  "memory": {"retention_days":30},
+  "notifications": [{
+    "id":"cooling-not-working", "title":"Cooling response missing",
+    "condition":"expectation_overdue", "expectation_id":"cooling-response",
+    "dwell_ms":60000, "recovery_ms":30000, "cooldown_ms":1800000
+  }],
   "home_assistant": [{
     "id": "home",
     "url": "http://homeassistant.local:8123",

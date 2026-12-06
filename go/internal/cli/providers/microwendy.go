@@ -24,8 +24,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -1133,12 +1131,16 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 			return nil, fmt.Errorf("wendy-lite provider: Wendy Cloud connections are not available")
 		}
 		connect := func(renew bool) (err error) {
+			// Clients and grants belong to one session; never reuse either after
+			// a failed setup, even when the previous connection reached WendyCom.
+			client = liteclient.NewWendyLiteClient()
 			cc, ctx, options, err := CloudRelayDialer(ctx, device, renew)
 			if err != nil {
 				return err
 			}
 			defer func() {
 				if err != nil {
+					client.Close()
 					cc.Close()
 				}
 			}()
@@ -1175,12 +1177,7 @@ func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.Ex
 			}
 			return client.ConnectViaRelay(ctx, cc, assetID, cert, options.DeviceTrustChainPEM, device.ConnectionInfo["deviceId"], options)
 		}
-		err := connect(false)
-		// Cloud refuses a Lite leaf it no longer accepts (revoked, or not
-		// pki-core's Lite profile) before attestation: request a fresh one once.
-		if s := status.Convert(err); s.Code() == codes.PermissionDenied && s.Message() == "invalid Lite principal request" {
-			err = connect(true)
-		}
+		err := connectLiteCloudWithRetry(ctx, connect, []time.Duration{2 * time.Second, 5 * time.Second})
 		if err != nil {
 			return nil, fmt.Errorf("connect to device via Wendy Cloud: %w", err)
 		}

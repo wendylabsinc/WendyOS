@@ -52,12 +52,13 @@ type findView struct {
 }
 
 type findJob struct {
-	root         uint64
-	frame, query string
-	bark         bool
-	views        chan findView
-	known        *RoomObject
-	save         func(RoomObject) error
+	requireApproach bool
+	root            uint64
+	frame, query    string
+	bark            bool
+	views           chan findView
+	known           *RoomObject
+	save            func(RoomObject) error
 }
 
 // Stop this far short of the object; retry farther back when that is blocked.
@@ -376,6 +377,10 @@ func (s *Server) find(ctx context.Context, cancel context.CancelFunc, session *r
 				}
 				note = " Go2 could not walk closer: " + reason
 			}
+		}
+		if job.requireApproach && note != "" {
+			fail(strings.TrimSpace(note))
+			return
 		}
 		if job.bark {
 			update(func(f *twinrobot.FindStatus) { f.Phase = "barking" })

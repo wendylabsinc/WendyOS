@@ -12,12 +12,17 @@ import (
 // Command is a finite operator goal, never a velocity or an LLM control loop.
 // Turning reuses the measured 60-degree controller, with a stop between steps.
 type Command struct {
-	Action         string  `json:"action"`
-	DistanceMeters float64 `json:"distance_meters,omitempty"`
-	Degrees        int     `json:"degrees,omitempty"`
-	Frame          string  `json:"frame,omitempty"`
-	X              float64 `json:"x,omitempty"`
-	Z              float64 `json:"z,omitempty"`
+	Doorway bool `json:"-"`
+	// Attended task queues bind every step to the original owner and odometry.
+	// These are in-process preconditions, never client-supplied authority.
+	ExpectedCommandSequence *uint64 `json:"-"`
+	ExpectedOdometryEpoch   *uint64 `json:"-"`
+	Action                  string  `json:"action"`
+	DistanceMeters          float64 `json:"distance_meters,omitempty"`
+	Degrees                 int     `json:"degrees,omitempty"`
+	Frame                   string  `json:"frame,omitempty"`
+	X                       float64 `json:"x,omitempty"`
+	Z                       float64 `json:"z,omitempty"`
 	// Object evidence is server-owned and cannot be injected through JSON.
 	ObjectView         *ObjectView `json:"-"`
 	ObjectBox          [4]float64  `json:"-"`
@@ -102,6 +107,11 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 		}
 		return result("completed", "Stop acknowledged.")
 	}
+	if (q.ExpectedCommandSequence != nil && *q.ExpectedCommandSequence != r.commandSequence) ||
+		(q.ExpectedOdometryEpoch != nil && *q.ExpectedOdometryEpoch != r.poseEpoch) {
+		r.mu.Unlock()
+		return result("superseded", "Robot ownership or odometry changed before this task could start.")
+	}
 	if ctx.Err() != nil || r.intentActive || r.moving || r.stopUnconfirmed || r.closed || r.ctx.Err() != nil {
 		r.mu.Unlock()
 		return result("rejected", "Robot is busy, stopped without acknowledgement, disconnected, or the request was canceled.")
@@ -119,6 +129,18 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 	r.intentGeneration++
 	generation, sequence := r.intentGeneration, r.commandSequence
 	r.intentActive = true
+	if q.Doorway {
+		goal := r.alignment.ToRobot(sitenav.Point{X: q.X, Y: -q.Z})
+		if q.Action != "navigate" || q.Frame != r.frame || math.Hypot(goal.X-r.observed.Pose.Position.X, goal.Y-r.observed.Pose.Position.Y) < .8 || math.Hypot(goal.X-r.observed.Pose.Position.X, goal.Y-r.observed.Pose.Position.Y) > 2.4 {
+			r.intentActive = false
+			r.mu.Unlock()
+			return result("rejected", "A doorway crossing must span 0.8 to 2.4 metres from its line-up point.")
+		}
+		r.doorwayCorridor = &sitenav.Corridor{From: r.observed.Pose.Position, To: goal, HalfWidth: .45}
+		r.doorwaySequence = sequence
+	} else {
+		r.doorwayCorridor = nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	defer func() {
@@ -126,6 +148,7 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 		defer r.mu.Unlock()
 		if r.intentGeneration == generation {
 			r.intentActive = false
+			r.doorwayCorridor = nil
 		}
 	}()
 

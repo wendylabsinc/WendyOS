@@ -152,6 +152,8 @@ type SiteRobot struct {
 	stopUnconfirmed                 bool
 	underBodyAllowance              bool
 	strictMeasuredFloor             bool
+	doorwayCorridor                 *sitenav.Corridor
+	doorwaySequence                 uint64
 	allowUnobservedFloor            bool
 	departure                       *sitenav.Departure
 	localizations                   []siteRobotLocalization
@@ -1063,13 +1065,18 @@ func (r *SiteRobot) departureLocked(now time.Time) *sitenav.Departure {
 }
 
 // Never use this planning-only grid as measured evidence for localization.
-func (r *SiteRobot) navigationGridLocked(departure *sitenav.Departure) sitenav.Grid {
+func (r *SiteRobot) navigationGridLocked(departure *sitenav.Departure) (grid sitenav.Grid) {
+	defer func() {
+		if r.doorwayCorridor != nil && r.doorwaySequence == r.commandSequence && r.intentActive {
+			grid = grid.WithCorridor(*r.doorwayCorridor)
+		}
+	}()
 	// Camera-derived destinations require measured floor throughout execution,
 	// including replans; operator allowances apply only to manual navigation.
 	if r.strictMeasuredFloor {
 		return r.observed.Grid
 	}
-	grid := r.observed.ManualNavigationGrid()
+	grid = r.observed.ManualNavigationGrid()
 	if r.allowUnobservedFloor {
 		return grid.WithUnobservedFloor(r.observed.Pose.Position)
 	}

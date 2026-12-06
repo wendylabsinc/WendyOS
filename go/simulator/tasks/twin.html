@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Robot task simulator · Digital Twin</title>
+<style>
+[hidden]{display:none!important}
+*{box-sizing:border-box}body{margin:0;background:#edece7;color:#23312f;font:15px/1.45 Inter,system-ui,sans-serif}
+header{height:64px;display:flex;align-items:center;gap:16px;padding:0 24px;border-bottom:1px solid #c9cfc8}h1{font-size:21px;letter-spacing:-.04em;margin:0}header span{font-size:13px;color:#51645e}
+main{display:grid;grid-template-columns:minmax(0,1fr) 310px;height:calc(100dvh - 64px)}
+#view{position:relative;min-height:320px;background:#1a2224}canvas{width:100%;height:100%;display:block;touch-action:none}
+#sceneStatus{position:absolute;left:15px;bottom:15px;background:#142421de;color:#e3f0e9;padding:5px 10px;border-radius:4px;font:12px monospace;pointer-events:none}
+aside{padding:18px;overflow:auto;background:#fafaf6;border-left:1px solid #d5dad3}section{border-bottom:1px solid #d9ddd7;padding:0 0 15px;margin-bottom:15px}
+h2{font-size:15px;margin:0 0 8px}p{margin:5px 0 10px;font-size:13px;color:#52605b}
+button,select,input{font:inherit;font-size:13px;max-width:100%;padding:7px 10px;border:1px solid #b6c0b9;border-radius:5px;background:white;color:#24322e}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:hover:enabled{background:#e7efe8}.primary{background:#245d4a;color:white;border-color:#245d4a}.primary:hover:enabled{background:#184434}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.row input{flex:1;min-width:120px}#msg{min-height:1.5em;color:#364f44}
+#menu{position:fixed;z-index:5;background:white;padding:10px;box-shadow:0 4px 18px #0004;border-radius:7px}#menu strong{display:block;font-size:13px;margin:0 0 6px}
+#cameraPip{position:absolute;right:16px;bottom:16px;width:clamp(180px,26vw,340px);z-index:3;background:#152522ed;color:#eef6f1;border:1px solid #71867d;border-radius:10px;overflow:hidden;box-shadow:0 6px 24px #0005}
+#cameraPip .pipBar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;font-size:12px}
+#cameraPip button{padding:3px 8px;color:#eef6f1;background:transparent;border-color:#72867d}
+#camera{width:100%;display:block;background:#263331;aspect-ratio:16/9;object-fit:contain}
+#camera[hidden]{display:none}
+#cameraPip.collapsed{width:auto}a{color:#245d4a;font-size:13px}
+label{display:block;font-size:13px;margin:7px 0 2px}small{font-size:12px;color:#52605b}#items button{text-align:left;display:block;width:100%;margin:4px 0}
+#locResult{display:block;font:13px/1.5 ui-monospace,monospace;white-space:pre-line} #heading,#seed{width:7em} #locScores{border-collapse:collapse;font:12px/1.5 ui-monospace,monospace;width:100%;margin-top:7px} #locScores td,#locScores th{border-bottom:1px solid #d5dad3;text-align:left;padding:3px 1px} #upload{max-width:100%}#result{font:13px/1.45 ui-monospace,monospace;white-space:pre-wrap}summary{cursor:pointer}
+@media(max-width:720px){main{grid-template-columns:1fr;height:auto}#view{height:55vh}aside{border-left:0}header{padding:0 14px}}
+</style></head>
+<body><header><h1>Digital Twin</h1><span id="site">Robot task simulator</span></header>
+<main><div id="view"><canvas aria-label="Interactive robot simulation"></canvas><span id="sceneStatus">Loading room</span>
+<div id="cameraPip" role="region" aria-label="Sensor camera picture in picture"><div class="pipBar"><span>Sensor camera</span><button id="cameraToggle" type="button" aria-expanded="true" aria-controls="camera">Collapse</button></div><img id="camera" alt="Simulated robot front camera"></div></div>
+<aside>
+<section><h2>Place a loose object</h2><p>Choose Coke can, then click a desk or cabinet top. Right-click a placed can for its manipulation skills.</p>
+<button id="place" class="primary">Place Coke can</button>
+
+<div id="items"></div></section>
+<section><h2>Robot task</h2><label for="command">Task or named area</label><div class="row"><input id="command" list="commands" value="walk to practice area"><datalist id="commands"></datalist><button id="run">Run</button></div>
+<div class="row"><button id="stop">Stop</button><button id="reset">Reset episode</button></div>
+<div id="msg" role="status"></div><div id="result"></div></section>
+<section id="doorwaySection" hidden><h2>Go2 doorway benchmark</h2>
+<p>Reset into a synthetic two-room fixture based on the office handoff. The unchanged Bridge planner drives bounded MuJoCo steps. This uses a declared occupancy fixture, not the Hesai mapper.</p>
+<label for="doorwayScenario">Scenario</label><select id="doorwayScenario">
+<option value="open-080">Open 0.80 m gap</option><option value="leaf-obstruction">Door2 leaf obstruction</option><option value="width-flicker">Width changes near the jambs</option><option value="closed">Closed door</option><option value="unknown">Unknown door state</option><option value="too-narrow">Narrow 0.65 m gap</option><option value="unseen-jambs">Unknown near-body jamb cells</option>
+</select><label for="doorwayMotion">Simulation motion</label><select id="doorwayMotion"><option value="smooth">Smooth · 0.3 m/s</option><option value="handoff">Handoff baseline · 0.2 m/s</option></select><p class="hint">Smooth joins compatible straight steps. Both profiles retain clearance checks and the 0.4 rad/s turn limit.</p><div class="row"><button id="doorwayRun">Run doorway episode</button></div></section>
+<section><h2>Localization benchmark</h2>
+<p>Place the robot at a hidden pose and score the standard localizer. The full WendyOS cycle observes, turns and seeks new viewpoints until it finds a confident pose or reaches a limit.</p>
+<label for="locBackend">Implementation</label><select id="locBackend"><option value="demo">Bridge demo G1 localizer</option><option value="native" selected>WendyOS twin</option></select>
+<label for="locNoise">Sensor noise</label><select id="locNoise"><option value="baseline">Baseline</option><option value="mild" selected>Mild</option><option value="moderate">Moderate</option></select><p>Added LiDAR error and dropout, odometry drift, and camera noise. Each seed repeats the same disturbances.</p>
+<p id="locNoiseValues" aria-live="polite">Actual sampled noise values appear when an episode starts.</p>
+<label for="locObservation">Localization mode</label><select id="locObservation"><option value="explore" selected>Full cycle · turn and explore</option><option value="scan">Full rotation scan</option><option value="stationary">Observe in place</option><option value="viewpoints">Move forward 40 cm</option></select><p id="locModeHelp">The standard WendyOS search chooses turns and short moves using observed clear floor. Stop ends the cycle immediately.</p>
+<label for="spawn">Starting position</label><div class="row"><select id="spawn"><option value="auto" selected>Automatic clear start</option><option value="seed">Seeded random pose</option><option value="manual">Choose on floor</option></select><button id="markSpawn" hidden>Click floor</button></div>
+<p id="spawnHelp">Automatically chooses an open pose and checks live LiDAR before starting the timer.</p>
+<div class="row"><label id="seedLabel">Seed <input type="number" id="seed" value="1" min="0" max="2147483647"></label><label id="headingLabel" hidden>Heading (degrees) <input type="number" id="heading" value="0" min="-180" max="180"></label></div>
+<div class="row"><button id="localize" class="primary">Start localization episode</button></div><output id="locResult" aria-live="polite"></output>
+<details id="scoreHistory" hidden><summary>Recent localization scores</summary><table id="locScores"><thead><tr><th>Run</th><th>Seed</th><th>Result</th><th>Time</th><th>XY</th><th>Yaw</th></tr></thead><tbody></tbody></table></details>
+</section>
+
+<section><h2>Training and benchmarking</h2><p>The G1 must lift the selected can 5 cm and hold it with its fingers for five continuous seconds.</p>
+<label for="controller">Dex3 controller</label><select id="controller"><option value="expert">Recorded expert</option><option value="ros">External ROS 2 joint targets</option></select>
+<div class="row"><button id="record">Record all ROS 2 topics</button></div><div id="bag"></div>
+<a href="/api/episodes" download="episodes.jsonl">Download episode results</a><p>Foxglove WebSocket <code id="stream"></code></p></section>
+<section><h2>Import a Wendy site</h2><input type="file" id="upload" accept=".wendysite"><p id="importStatus"></p></section>
+</aside></main><div id="menu" hidden></div>
+<script type="importmap">{"imports":{"three":"/vendor/three.module.js"}}</script><script type="module" src="/twin.js"></script></body></html>
