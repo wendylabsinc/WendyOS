@@ -1,0 +1,382 @@
+{
+  "repository": "wendylabsinc/bridge",
+  "revision": "30eac8f6c10827e2c511ff24b70ca08d6e7ca063",
+  "files": {
+    "test_diagnostic_export.py": {
+      "source": "demo/g1-task-sim/test_diagnostic_export.py",
+      "sha256": "4a9a66e06813ae0fcb8389761d76cb02bc06cd7b774b3772c662e595690fcee9"
+    },
+    "reliability-matrix.json": {
+      "source": "demo/g1-task-sim/reliability-matrix.json",
+      "sha256": "9096d0720f5bed687d8d53a73232461641fcd905f6739c958ec25e37715bc871"
+    },
+    "test_camera_multiview.py": {
+      "source": "demo/g1-task-sim/test_camera_multiview.py",
+      "sha256": "ee807873cdc571eeb5bd37abdd37cf4a0237e43502cc1a562079b0eaedf95f05"
+    },
+    "dex3_worker.py": {
+      "source": "demo/g1-task-sim/dex3_worker.py",
+      "sha256": "1849a4613280c6dcd67c8a4165c2d2bf39ffc9a2e52e0fa6b30546b30de2cf0f"
+    },
+    "test_camera_comparison.py": {
+      "source": "demo/g1-task-sim/test_camera_comparison.py",
+      "sha256": "288938a387ee2b5484d3ee28dc1315d0c78ff06db6eeea5b626b0aa26a222463"
+    },
+    "fixed_camera_benchmark.py": {
+      "source": "demo/g1-task-sim/fixed_camera_benchmark.py",
+      "sha256": "7ea71b0c4d7e0d43551ab371654222a1c0983e0e91c8475fd85fd6b2fe843803"
+    },
+    "test_camera_localization.py": {
+      "source": "demo/g1-task-sim/test_camera_localization.py",
+      "sha256": "23b3ca4abcff005b5ba7f39576746bf1465ebfa1be21278ef1cf63b328de36f1"
+    },
+    "camera-reliability-matrix.json": {
+      "source": "demo/g1-task-sim/camera-reliability-matrix.json",
+      "sha256": "078716807dd346ba205b0e0be40911c0abc1cbf7b776459eb4b63d14e6047169"
+    },
+    "test_manual_preparation.py": {
+      "source": "demo/g1-task-sim/test_manual_preparation.py",
+      "sha256": "68aa0b112c2ad07b046b483a4d829c089654cae1838d6fc1c979d6e852cbed13"
+    },
+    "stage_go2.py": {
+      "source": "demo/g1-task-sim/stage_go2.py",
+      "sha256": "a647f426d6104db08ed4037484d690fe8baee1f17c5ff8a15b39b5b44d5e8636"
+    },
+    "localize_episode.py": {
+      "source": "demo/g1-task-sim/localize_episode.py",
+      "sha256": "5b8af3afcf93c0db2061066f4f204ee4af63bdacd28d607c086b8c7156aada6f"
+    },
+    "localize_sensors.py": {
+      "source": "demo/g1-task-sim/localize_sensors.py",
+      "sha256": "d4f94e357cb0ecefc2bbd4b6cf25f090ca1b6a8cf328eddfc0b05ac179e59c7b"
+    },
+    "mjlab-policy.lock.json": {
+      "source": "demo/g1-task-sim/mjlab-policy.lock.json",
+      "sha256": "8ab1fd8663b402a24d6b80d2c839fedb60a22fd462bf2860e0895e31cfc887d9"
+    },
+    "site_project.py": {
+      "source": "demo/g1-task-sim/site_project.py",
+      "sha256": "0a8ccba721829186b5c528471427647c89c6df04730f2289bf7bba46fc9e3ef0"
+    },
+    "camera_refined.py": {
+      "source": "demo/g1-task-sim/camera_refined.py",
+      "sha256": "5e696febe34dd74f71e01bb57ee84fe3df24c3a55ce7c3c97adbd175a6f1b526"
+    },
+    "go2_room_robot.py": {
+      "source": "demo/g1-task-sim/go2_room_robot.py",
+      "sha256": "4041a4f41329e4b4443b72bc1a31a4c497aaca77e9c9eaad5140c4f3459deca5"
+    },
+    "benchmark.py": {
+      "source": "demo/g1-task-sim/benchmark.py",
+      "sha256": "788c2359c58fe33800ddc4454b133ed148304e2caeff4fb2a49112c986ebe3ff"
+    },
+    "start-g1.sh": {
+      "source": "demo/g1-task-sim/start-g1.sh",
+      "sha256": "fcd09578333edb4dcc518f6c37c2b2f4413cc725c3188871a6f9a2e208abaef6"
+    },
+    "room_ros.py": {
+      "source": "demo/g1-task-sim/room_ros.py",
+      "sha256": "2534d6132840d01ab8787ac9e4921422be0e34b870ef18733c6402ea9dee7996"
+    },
+    "search_motion.py": {
+      "source": "demo/g1-task-sim/search_motion.py",
+      "sha256": "bcfc0f7f936586df6fd88578571ad4c2c404ed1c6dc59756a9c22c0b3c2316cd"
+    },
+    "camera_localization.py": {
+      "source": "demo/g1-task-sim/camera_localization.py",
+      "sha256": "da96d9f0d184c2ddb808ca5ef132bb35d6be9105df76fead57de76c39e704b50"
+    },
+    "camera_config.py": {
+      "source": "demo/g1-task-sim/camera_config.py",
+      "sha256": "b4be41a1a38c99830782bc13943f3ee5382109ec7b57f45675497adcab06c779"
+    },
+    "reliability_matrix.py": {
+      "source": "demo/g1-task-sim/reliability_matrix.py",
+      "sha256": "ad9a966e86264347a6e61c5c75c1f5de1a4fed73cadde34b5db368e7b2868b14"
+    },
+    "menagerie.lock.json": {
+      "source": "demo/g1-task-sim/menagerie.lock.json",
+      "sha256": "370b4c34c6faa1ca90d8cdd267aee627d0109ed94a43c6e275d42904a8286a85"
+    },
+    "episode_trace.py": {
+      "source": "demo/g1-task-sim/episode_trace.py",
+      "sha256": "f7270b3cb865019a382a366ebadbfd8683b5d3d77a2ed034bd1ae5f74551271d"
+    },
+    "transport_faults.py": {
+      "source": "demo/g1-task-sim/transport_faults.py",
+      "sha256": "38d12a281261b618663b7e62872c119ab2689e7e81fe3c5483834c6f2bbaeed9"
+    },
+    "test_episode_trace.py": {
+      "source": "demo/g1-task-sim/test_episode_trace.py",
+      "sha256": "a843162c21671bc9016830b49ce2a2070b3973f02f978d28ff9c6a4523a0b741"
+    },
+    "test_doorway_benchmark.py": {
+      "source": "demo/g1-task-sim/test_doorway_benchmark.py",
+      "sha256": "95ff74cd53b1d27ed4a72ddda1dd3c4762a75dc6073b0df3a81e3b737211e103"
+    },
+    "twin.js": {
+      "source": "demo/g1-task-sim/twin.js",
+      "sha256": "446841d47538eb818fa5d6cd3d0473779848434c4bce2f4e97d00c2a4980fc85"
+    },
+    "test_search_motion.py": {
+      "source": "demo/g1-task-sim/test_search_motion.py",
+      "sha256": "78a7090df572dafc100ba605eaa32be5fbcf7a12d1e636f81e27b9220881ee42"
+    },
+    "test_reliability_batch.py": {
+      "source": "demo/g1-task-sim/test_reliability_batch.py",
+      "sha256": "8b25b6c456008b0e448e9a3fda11d1ba794d2ba7e761930a54607d4141f84070"
+    },
+    "navigation_control.py": {
+      "source": "demo/g1-task-sim/navigation_control.py",
+      "sha256": "8feb4fe95544493eceed18c6966090d945275e1660f2b416269f4c72550aa53d"
+    },
+    "mjlab_policy.py": {
+      "source": "demo/g1-task-sim/mjlab_policy.py",
+      "sha256": "b6e0dace2c21e528bdd25c5ac5280411a272f7fde6ddbf74dac54516c6bf6ba0"
+    },
+    "approach.py": {
+      "source": "demo/g1-task-sim/approach.py",
+      "sha256": "fd5a56134c4da45b5efa15aa60670db6e89f1b14d159e295e8895ec48896a96d"
+    },
+    "curved_doorway.py": {
+      "source": "demo/g1-task-sim/curved_doorway.py",
+      "sha256": "03c63a46c6b97bc2ec3c922522a2eeb038a7bc05fd02a8110aca092a25c933ff"
+    },
+    "twin.html": {
+      "source": "demo/g1-task-sim/twin.html",
+      "sha256": "9b00f6878650dc03de82bcfccd8e5bad351dec6601dfd4f173958a0b0244235b"
+    },
+    "prepare_dex3.py": {
+      "source": "demo/g1-task-sim/prepare_dex3.py",
+      "sha256": "936bc6ecc092cd2a4af4ed93e0b999177512fedb56f3f972d9d1b7f71f2a8b8c"
+    },
+    "workbench.py": {
+      "source": "demo/g1-task-sim/workbench.py",
+      "sha256": "b180bb076b3d38c3ce9a766dac5bb7d12527a270c52258d8f8b74f1106eccd81"
+    },
+    "room_lidar.py": {
+      "source": "demo/g1-task-sim/room_lidar.py",
+      "sha256": "615b7d9340d0182c611af7ac6c7133230504ac3e1543adf42da6e235b088e43d"
+    },
+    "test_reliability_matrix.py": {
+      "source": "demo/g1-task-sim/test_reliability_matrix.py",
+      "sha256": "7edc55cfc9ddf190880191edcbcec5c2f9ba9fc1bd866c0c9f738e3c364771c5"
+    },
+    "room_robot.py": {
+      "source": "demo/g1-task-sim/room_robot.py",
+      "sha256": "d66d95a9bd1065d280709c572cc2113207aa465c470585e15e33fbbba8a0f480"
+    },
+    "camera-rotation-matrix.json": {
+      "source": "demo/g1-task-sim/camera-rotation-matrix.json",
+      "sha256": "1a07bdf5bf39617b49ba2db00e41818af71ca2c776c08bdadce145d665da5179"
+    },
+    "diagnostic_export.py": {
+      "source": "demo/g1-task-sim/diagnostic_export.py",
+      "sha256": "a4152adab2ee1b59085b11c2566d35ee4e286bb106c5ae4778fb2c3f31a13518"
+    },
+    "start-reliability.py": {
+      "source": "demo/g1-task-sim/start-reliability.py",
+      "sha256": "eb67a36952e6b3c3610370637ed6346aaf5b0a78a3ecfec11b6cf9a480190ac8"
+    },
+    "test_room_motor_profile.py": {
+      "source": "demo/g1-task-sim/test_room_motor_profile.py",
+      "sha256": "bda7a5993f59e2bb1c4fb0d8e2991aa08574bff15600559b0ca2bdc4215a9a8d"
+    },
+    "camera-refinement-matrix.json": {
+      "source": "demo/g1-task-sim/camera-refinement-matrix.json",
+      "sha256": "c1e8aa0e29472bde4d0456759f4476d3d8a403135851f3dc3a3191571c040ca2"
+    },
+    "test_spawn_setup.py": {
+      "source": "demo/g1-task-sim/test_spawn_setup.py",
+      "sha256": "6bb0b61b0cc1e866a105887d661ab74a8d2684c2fe79ed44e83713331b7616e9"
+    },
+    "observation_diagnostics.py": {
+      "source": "demo/g1-task-sim/observation_diagnostics.py",
+      "sha256": "bffcb0cbeba8c0939a9055f8b3f56d144007708804de8d4af6512c14ddc9b7d9"
+    },
+    "native_search.py": {
+      "source": "demo/g1-task-sim/native_search.py",
+      "sha256": "222b41b77d8eab31cb6bb4ba32e58bb2c2dacea95170bd7a3b6d75bb2fa96012"
+    },
+    "sensor_noise.py": {
+      "source": "demo/g1-task-sim/sensor_noise.py",
+      "sha256": "034469591a9c057d1d2d633d7f0d735fa5f4d4f9884b4cad6dcc65c2b3086691"
+    },
+    "test_pose_ingress.py": {
+      "source": "demo/g1-task-sim/test_pose_ingress.py",
+      "sha256": "bdfee821d5000fd06ebd4e713cf0bfd923224c51b53f303752d7a40aab00e92b"
+    },
+    "camera_comparison.py": {
+      "source": "demo/g1-task-sim/camera_comparison.py",
+      "sha256": "e0c081ce362e7342b28cdb699c31689c652c103bad1898adc713a63265393f5f"
+    },
+    "go2-improvements-matrix.json": {
+      "source": "demo/g1-task-sim/go2-improvements-matrix.json",
+      "sha256": "8625f2fd9411d23735f30ce5a904853b93c5801f60d4643962dc3d15372acb3b"
+    },
+    "test_navigation_control.py": {
+      "source": "demo/g1-task-sim/test_navigation_control.py",
+      "sha256": "94bc3cc7b8adbd4934dee05d3b577a6007856a684ed6bb10729956e7f0699103"
+    },
+    "localize.py": {
+      "source": "demo/g1-task-sim/localize.py",
+      "sha256": "526f165b281ea0fcaa8e4e5b951a07c0bbf69019f7d65368d95170265b51b2d7"
+    },
+    "test_curved_doorway.py": {
+      "source": "demo/g1-task-sim/test_curved_doorway.py",
+      "sha256": "81e4ad978d739a1443cce57988eca5fea4bf7aa57098beac33a47ca80e1b4bee"
+    },
+    "test_viewpoint_trial.py": {
+      "source": "demo/g1-task-sim/test_viewpoint_trial.py",
+      "sha256": "8c0395e250f80db73b29f03a2ba76d52c94452d393e1e5b0dc6186a1f4938870"
+    },
+    "camera_multiview.py": {
+      "source": "demo/g1-task-sim/camera_multiview.py",
+      "sha256": "872bcaf5c28456593a888320b75610229b772ae14b4b3b869849d63da1cfe0bf"
+    },
+    "motion_trial.py": {
+      "source": "demo/g1-task-sim/motion_trial.py",
+      "sha256": "f020b87504c03aebdf96e3a013570e78c3073179e224ef0c2050b5881bde06d0"
+    },
+    "native_localize.py": {
+      "source": "demo/g1-task-sim/native_localize.py",
+      "sha256": "0eca83e8e6a72762b473128c21237e1133a9c1d7bcd421f5015774100349a8b5"
+    },
+    "start-go2.sh": {
+      "source": "demo/g1-task-sim/start-go2.sh",
+      "sha256": "d1c7f24ad798e57c8f16c13472f8a9547f49867bc2957a8ebd0c36582afa1681"
+    },
+    "dex3_scene.py": {
+      "source": "demo/g1-task-sim/dex3_scene.py",
+      "sha256": "d434c62a48060eb0a89c8156778e0d077f7ba248b76bcba58545c1f990ac5164"
+    },
+    "stage.py": {
+      "source": "demo/g1-task-sim/stage.py",
+      "sha256": "5b5e823bcaf12741c3a10a637cef64c67def705c4839956a653e363d4c6f86c1"
+    },
+    "test_camera_refined.py": {
+      "source": "demo/g1-task-sim/test_camera_refined.py",
+      "sha256": "0c603b323f3e45d87ec5983ba91e59db4f9c72409d7730d2d56907910f88e7a8"
+    },
+    "doorway_episode.py": {
+      "source": "demo/g1-task-sim/doorway_episode.py",
+      "sha256": "bdba33bbde08369ed845d1e459a438a9b4034647e6d44769bd13a085584a1d87"
+    },
+    "test_go2_physics.py": {
+      "source": "demo/g1-task-sim/test_go2_physics.py",
+      "sha256": "24c113631c22ff4a094cd0ef9d60e0224c273b079247f0b5a944f34f306fade5"
+    },
+    "camera-improved-matrix.json": {
+      "source": "demo/g1-task-sim/camera-improved-matrix.json",
+      "sha256": "4b22c2d73e0ef33fd3a23c4a4b76f97766278a0f91b35e084610841e6ec38cd6"
+    },
+    "replay_observations.py": {
+      "source": "demo/g1-task-sim/replay_observations.py",
+      "sha256": "c37de8d6be13a3f874526e10a10551747cb7ff09f86668d50e485d09b96f8a2f"
+    },
+    "spawn_setup.py": {
+      "source": "demo/g1-task-sim/spawn_setup.py",
+      "sha256": "260f4b67d231dba80923a6cf23c6683e6d6248b70eff70156b5be142fa819184"
+    },
+    "scenario_environment.py": {
+      "source": "demo/g1-task-sim/scenario_environment.py",
+      "sha256": "6e1b3e7a76bbff54f3ac3843572714691938dd8e5e5920649be89ac93dffa3e8"
+    },
+    "native_stage.py": {
+      "source": "demo/g1-task-sim/native_stage.py",
+      "sha256": "2f82a59f6e6ac15fa89df80fa2a20425104991a89a2f2f35aca4a0eae11e1a67"
+    },
+    "doorway_benchmark.py": {
+      "source": "demo/g1-task-sim/doorway_benchmark.py",
+      "sha256": "a08e731f83069fe502ed474daf0461bbad6dd7a9f5b2cc3931728a92db1db477"
+    },
+    "test_observation_diagnostics.py": {
+      "source": "demo/g1-task-sim/test_observation_diagnostics.py",
+      "sha256": "e90e0815d49aa3f94832172856ee82ab7951862857599b02911c4b5ff19e42fa"
+    },
+    "robot_profile.py": {
+      "source": "demo/g1-task-sim/robot_profile.py",
+      "sha256": "40a7d377a446af9f021a2bc042b248f73c9d0d9520b94f6d6cb16ee4c7d6071b"
+    },
+    "reliability_batch.py": {
+      "source": "demo/g1-task-sim/reliability_batch.py",
+      "sha256": "2c9d77fb98484dfd2bd988e61c61e78392ef9c367fafb5b81525766cfab4d8b2"
+    },
+    "native/search.go": {
+      "source": "demo/g1-task-sim/native/search.go",
+      "sha256": "c543ca57b71ba8115ab02e2910a15ad60f96d17485745c2de01d1c664fa190a4"
+    },
+    "native/main.go": {
+      "source": "demo/g1-task-sim/native/main.go",
+      "sha256": "522f249b01dcd7b3b7fa8ad425aaa57a053ae4fb6444e27a606e8ea27bb55be2"
+    },
+    "native/readiness.go": {
+      "source": "demo/g1-task-sim/native/readiness.go",
+      "sha256": "24a0611f3cc9425b8b4fdddc749524f830562e1bbd7e5dfacedf57c25a738577"
+    },
+    "g1_site_localization.py": {
+      "source": "demo/ey-room-perception/g1_site_localization.py",
+      "sha256": "79b61704adf0cd4b7492a3e3c1e196025b1028893704650d13f0da1ff23e8b3b"
+    },
+    "go2_localization.py": {
+      "source": "demo/ey-room-perception/go2_localization.py",
+      "sha256": "13f0979a7793e36ac40fc7682c0d488b1c1f2b521aca7695ff3f1ebf4dac21d7"
+    },
+    "g1_route.py": {
+      "source": "demo/ey-room-perception/g1_route.py",
+      "sha256": "39cded8192e5abce46659fa2811fe62e36874b04575c9a748cb52d21e2bb1307"
+    },
+    "site_route.py": {
+      "source": "demo/ey-room-perception/site_route.py",
+      "sha256": "a5439ea2f4f9416e494af79371b75bdb03a13867ade2efb79ea10fca105dc577"
+    },
+    "navigation.py": {
+      "source": "demo/ey-room-perception/navigation.py",
+      "sha256": "5cde2833f17d890e29213ac5cfaf5f773c069783af66e18ea9110bd373003b5e"
+    },
+    "site_archive.py": {
+      "source": "demo/ey-room-perception/site_archive.py",
+      "sha256": "e4b0c094d05bd9e9231d4da3795478c108b5b62fbc977fdff7deb093cc67f020"
+    },
+    "test_g1_site_localization.py": {
+      "source": "demo/ey-room-perception/tests/test_g1_site_localization.py",
+      "sha256": "7a16f3ada1f2550e40af8552c75e30ebf419d4158fd9f607917afdf37c1554b3"
+    },
+    "test_g1_route.py": {
+      "source": "demo/ey-room-perception/tests/test_g1_route.py",
+      "sha256": "f22b3ca60addfddaae9c7d91fe9cd60aa2351433fddf1bca991e50bf0b69dff7"
+    },
+    "test_go2_localization.py": {
+      "source": "demo/ey-room-perception/tests/test_go2_localization.py",
+      "sha256": "5404319471f23aa10e743452bc27a89bfaa07588269c054b4272f5b97766f2df"
+    },
+    "test_site_route.py": {
+      "source": "demo/ey-room-perception/tests/test_site_route.py",
+      "sha256": "66b245051559f4232f12cadfddded6aff19165a6f0a8ab3df3a7fc1df5c53ce8"
+    },
+    "test_navigation.py": {
+      "source": "demo/ey-room-perception/tests/test_navigation.py",
+      "sha256": "5f584a3db4c945a957f5aead88aa8ec04f269b6888a904057005ba74302a9ed3"
+    },
+    "test_site_archive.py": {
+      "source": "demo/ey-room-perception/tests/test_site_archive.py",
+      "sha256": "925790a8cc64c4489c25e6943dd4cc2253b5ec702ebd9b8f7b6ddcde23395111"
+    },
+    "import-wendy-site.py": {
+      "source": "demo/scripts/import-wendy-site.py",
+      "sha256": "b0aea1ad68479e0dc351aca97fd488df605c5feb2b9eacb38030347c036d1882"
+    },
+    "skills.json": {
+      "source": "frontend/apps/web/src/lib/manipulation-skills.json",
+      "sha256": "c821638df11000d21fb6172c722b2785a8a3c252aa1644b604e413b172ba043c"
+    },
+    "site_camera.py": {
+      "source": "demo/ey-room-perception/site_camera.py",
+      "sha256": "2668c19e14f6859d0c7fe9425d60b21eaff068a093db46419d6a9ac535f892c1"
+    },
+    "site_find.py": {
+      "source": "demo/ey-room-perception/site_find.py",
+      "sha256": "f5641ecf299b7701da6f3a1c764389756335df8761f1df82fe63f822e539c008"
+    }
+  }
+}

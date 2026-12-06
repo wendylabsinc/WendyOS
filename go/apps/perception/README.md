@@ -33,6 +33,8 @@ The HTTP API defaults to `127.0.0.1:8098` on the device. Setting `--listen` to a
 | `GET /healthz` | Process uptime, accepted observations and recording failures. |
 | `GET /v1/state` | Current channels, freshness, stable intervals, gaps and anomalies. Filters: `source`, `entity`, `property`, `origin`, `limit`. |
 | `GET /v1/events?after=<sequence>` | Recent changes and findings, up to 10,000 retained events. |
+| `POST /v1/query` | Read `state`, `timeline`, `episode`, `evidence` or `alerts`; accepts the same JSON as the `perception_read` MCP tool. Physical observations are the default; tests require `origin:"replayed"` or `"simulated"`. |
+| `GET /v1/memory` | Retention settings, timeline export acknowledgements and failures, unexported evictions and media archive errors. |
 | `GET /v1/sources` | Home Assistant/MQTT connection and delivery status. |
 | `GET /v1/media` | Media heartbeat, processed samples, time spent, pending work and drops. Reports stale after 30 seconds without a heartbeat. |
 | `PUT /v1/policy` | Set a channel's tolerance, periodic check interval and anomaly threshold. |
@@ -42,6 +44,10 @@ The HTTP API defaults to `127.0.0.1:8098` on the device. Setting `--listen` to a
 | `POST /v1/evidence/frames`, `/v1/evidence/audio` | Retain bounded JPEG/WAV inputs and return their content-hash record references. |
 
 Run `wendy-perception --check-url http://127.0.0.1:8098` inside the app through Wendy's container execution tool to verify recording, unchanged intervals, a missing cooling response, freshness expiry and learning. It writes explicitly simulated test observations.
+
+In Wendy chat, ask for a room's history with `perception_read({"mode":"timeline","entity":"living-room","from":"2026-12-06T12:00:00Z","until":"2026-12-06T18:00:00Z"})`. Follow returned cursors with the same filters and time range; use an entry's `id` for `mode:"episode"`, or add its `media_kind` and `sha256` for `mode:"evidence"`. Images and WAV clips are native MCP attachments; Wendy's native chat reads images and transcript text but does not directly process audio attachments.
+
+Configure `notifications` in `perception.json` using the example. Conditions are `above`/`below` with a channel, threshold and exact unit, `stale` or `anomaly` with a channel, and `expectation_overdue` with an expectation ID. `dwell_ms`, `recovery_ms` and `cooldown_ms` control persistence, observed recovery and repeat suppression. Alerts remain local unless `user_ids` names explicit Wendy Cloud recipients; inspect the latest 1,024 records with `mode:"alerts"`. Retries preserve notification IDs, stop after 15 minutes, and report uncertain acknowledgements without claiming push delivery.
 
 Learning updates numeric baselines using approved observations; it does not retrain the vision or speech models. Read `GET /v1/learning/baseline` with all channel fields plus `unit` and `context`. Submit the returned revision and up to 32 retained observation IDs:
 
@@ -57,6 +63,8 @@ Learning updates numeric baselines using approved observations; it does not retr
 Post this to `/v1/learning`. Retries use identical contents and ID. `action:"undo"` with the current revision and no observation IDs restores the baseline before its latest explicit update. Mixed units, contexts, unknown clocks, unavailable readings, uncertain hypotheses and already learned samples are rejected. Persistent anomalies never teach themselves as normal.
 
 Wendy Data retains keyframes for 15 minutes within a 2 GiB quota, and audio and observations for one hour within 512 MiB and 1 GiB quotas respectively. Full journals reject new records; the media workers report errors and skip input instead of claiming unrecorded evidence. The state database retains 4,096 channels, 10,000 observations and 128 attention entries. A retained evidence flag means the original write was acknowledged, not that those bytes remain available after expiry.
+
+The local timeline groups readings into five-minute segments and retains up to 30 days, 50,000 entries or 128 MiB, plus 256 MiB of selected evidence and 64 MiB of temporary media. Set `memory.retention_days`, `max_entries`, `max_bytes`, `segment_ms`, `media_max_bytes` or `staging_max_bytes` to override these defaults. Queries report evictions, unavailable evidence and coverage gaps. Wendy Data's separate `timeline` stream retains acknowledged snapshots for up to one hour within 256 MiB; export it like the other streams.
 
 For longer retention, export each stream to another machine before it expires. Continuous export can reclaim acknowledged device storage:
 

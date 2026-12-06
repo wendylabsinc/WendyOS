@@ -1,6 +1,6 @@
 """Static sensor captures from Wendy RoomPlan archives, with explicit import provenance.
 
-Requires the bridge repository's validated site importer and usd-core==26.11.
+Requires the in-repository task simulator's site importer and usd-core==26.11.
 RoomPlan solids are approximated as oriented boxes. Rendered colors are neutral
 synthetic materials, not recovered photographic appearance.
 """
@@ -24,7 +24,7 @@ from g1_sim.lidar import Lidar
 
 
 def default_importer_path():
-    return Path(__file__).resolve().parents[5] / 'bridge/demo/g1-task-sim/site_project.py'
+    return Path(__file__).resolve().parents[2] / 'tasks/site_project.py'
 
 
 def load_archive(path, importer_path=None):
@@ -32,16 +32,16 @@ def load_archive(path, importer_path=None):
     path = Path(path).expanduser().resolve()
     importer_path = Path(importer_path or default_importer_path()).expanduser().resolve()
     if not importer_path.is_file():
-        raise FileNotFoundError(f'Bridge site_project.py importer required: {importer_path}')
+        raise FileNotFoundError(f'Site importer required: {importer_path}')
     helpers = runpy.run_path(str(importer_path))
-    preview_path = importer_path.parents[1] / 'scripts/import-wendy-site.py'
+    preview_path = importer_path.with_name('import-wendy-site.py')
     preview_importer = runpy.run_path(str(preview_path))
     archive = helpers['read_site'](path, preview_importer['SiteArchive'])
     with tempfile.TemporaryDirectory() as work:
         model_path = Path(work) / 'model.usdz'
         model_path.write_bytes(archive.model)
         preview = preview_importer['build_preview'](archive, model_path)
-    sources = [importer_path, preview_path, importer_path.parents[1] / 'ey-room-perception/site_archive.py']
+    sources = [importer_path, preview_path, importer_path.with_name('site_archive.py')]
     provenance = {
         'source_file': path.name, 'archive_sha256': archive.summary()['archive_sha256'],
         'model_sha256': hashlib.sha256(archive.model).hexdigest(),

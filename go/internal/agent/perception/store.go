@@ -1,6 +1,7 @@
 package perception
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -18,7 +19,7 @@ import (
 var ErrConflict = errors.New("observation ID already has different contents")
 var ErrCapacity = errors.New("perception store capacity reached")
 
-var bucketNames = []string{"meta", "states", "policies", "observations", "ids", "events", "baselines", "attention", "rules", "expectations", "learning"}
+var bucketNames = []string{"meta", "states", "policies", "observations", "ids", "events", "baselines", "attention", "rules", "expectations", "learning", "timeline", "timeline_active", "timeline_exports", "timeline_time", "media_blobs", "media_index", "media_staging", "media_pinned", "notification_rules", "incidents", "notifications"}
 
 type Limits struct {
 	Channels  int
@@ -29,8 +30,25 @@ type Limits struct {
 func DefaultLimits() Limits { return Limits{Channels: 4096, History: 10000, Attention: 128} }
 
 type Store struct {
-	db     *bolt.DB
-	limits Limits
+	db       *bolt.DB
+	limits   Limits
+	memory   MemoryConfig
+	appID    string
+	memoryID string
+	clock    func() time.Time
+}
+
+// SetClock configures the service clock before starting workers. Evaluate only
+// after obtaining the write transaction: an earlier scheduler/request timestamp
+// can precede a concurrently committed observation and invent a source outage.
+// Tests and offline replay retain explicit logical times when no clock is set.
+func (s *Store) SetClock(clock func() time.Time) { s.clock = clock }
+
+func (s *Store) evaluationTime(fallback time.Time) time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return fallback
 }
 
 func Open(path string, limits Limits) (*Store, error) {
@@ -44,6 +62,7 @@ func Open(path string, limits Limits) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	var memoryID string
 	err = db.Update(func(tx *bolt.Tx) error {
 		for _, name := range bucketNames {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
@@ -51,6 +70,20 @@ func Open(path string, limits Limits) (*Store, error) {
 			}
 		}
 		meta := tx.Bucket([]byte("meta"))
+		memoryID = string(meta.Get([]byte("memory_id")))
+		if memoryID == "" {
+			var nonce [16]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				return err
+			}
+			memoryID = hex.EncodeToString(nonce[:])
+			if err := meta.Put([]byte("memory_id"), []byte(memoryID)); err != nil {
+				return err
+			}
+		}
+		if decoded, err := hex.DecodeString(memoryID); err != nil || len(decoded) != 16 {
+			return errors.New("invalid perception memory identity")
+		}
 		version := meta.Get([]byte("version"))
 		if version != nil && string(version) != "1" {
 			return errors.New("unsupported perception store version")
@@ -61,7 +94,7 @@ func Open(path string, limits Limits) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, limits: limits}, nil
+	return &Store{db: db, limits: limits, memory: DefaultMemoryConfig(), appID: "dev.wendy.perception", memoryID: memoryID}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -186,15 +219,21 @@ type Query struct {
 	Property string
 	Origin   string
 	Limit    int
+	After    string
 }
 
 func (q Query) matches(c Channel) bool {
-	return (q.Source == "" || c.Source == q.Source) && (q.Entity == "" || c.Entity == q.Entity) && (q.Property == "" || c.Property == q.Property) && (q.Origin == "" || c.Origin == q.Origin)
+	return (q.Source == "" || c.Source == q.Source) && (q.Entity == "" || c.Entity == q.Entity) && (q.Property == "" || c.Property == q.Property) && (q.Origin == "" || c.Origin == q.Origin || q.Origin == "physical" && timelineOriginMatches(q.Origin, c.Origin))
 }
 
 func (q Query) validate() error {
 	if q.Limit < 1 || q.Limit > 1000 {
 		return errors.New("query limit must be 1..1000")
+	}
+	if q.After != "" {
+		if raw, err := hex.DecodeString(q.After); err != nil || len(raw) != 32 {
+			return errors.New("invalid state cursor")
+		}
 	}
 	return nil
 }
@@ -207,8 +246,16 @@ func (s *Store) States(q Query, now time.Time) ([]State, error) {
 	}
 	rows := []State{}
 	err := s.db.View(func(tx *bolt.Tx) error {
+		now = s.evaluationTime(now)
 		c := tx.Bucket([]byte("states")).Cursor()
-		for k, v := c.First(); k != nil && len(rows) < q.Limit; k, v = c.Next() {
+		k, v := c.First()
+		if q.After != "" {
+			k, v = c.Seek([]byte(q.After))
+			if k != nil && string(k) <= q.After {
+				k, v = c.Next()
+			}
+		}
+		for ; k != nil && len(rows) < q.Limit; k, v = c.Next() {
 			var state State
 			if err := json.Unmarshal(v, &state); err != nil {
 				return err

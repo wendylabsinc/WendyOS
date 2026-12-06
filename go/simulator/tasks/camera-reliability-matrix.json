@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "name": "fixed-room-cameras",
+      "command": "camera-localize",
+      "robot": "g1",
+      "seeds": [0, 1, 2, 3, 4],
+      "axes": {
+        "placement": ["corner", "wall"],
+        "fov_knowledge": ["known", "unknown"],
+        "hfov_deg": [55, 68, 85],
+        "noise": ["baseline", "mild"],
+        "reference": ["geometry"]
+      }
+    }
+  ]
+}

@@ -75,15 +75,17 @@ def make_dataset(path):
     (path/"manifest.json").write_text(json.dumps(manifest))
 
 
-def test_train_calibrate_evaluate_and_tamper_checks(tmp_path):
+@pytest.mark.parametrize("hidden", [(64, 32), (128, 64, 32)])
+def test_train_calibrate_evaluate_and_tamper_checks(tmp_path, hidden):
     dataset = tmp_path/"dataset"
     make_dataset(dataset)
     model = tmp_path/"model"
-    train(SimpleNamespace(dataset=dataset, output=model, epochs=3, seed=7))
+    train(SimpleNamespace(dataset=dataset, output=model, epochs=3, seed=7, hidden=hidden))
     data, _ = load_split(dataset, "test")
     for variant, dimension in (("lidar", 36), ("fusion", 64)):
         loaded = load_model(model/variant)
         assert loaded[1]["dimension"] == dimension
+        assert loaded[1]["hidden"] == list(hidden)
         logits, probability = score(loaded, data)
         assert logits.shape == (20, 4) and probability.shape == (20,)
         assert np.isfinite(logits).all() and ((0 <= probability) & (probability <= 1)).all()

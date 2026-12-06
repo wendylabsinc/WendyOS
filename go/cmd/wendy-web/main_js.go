@@ -369,6 +369,12 @@ func (b *bridge) handle(r request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(life, 30*time.Second)
 	defer cancel()
+	if r.Method == "robot-pairings" {
+		return robotPairings(ctx, conn)
+	}
+	if r.Method == "robot-twin" {
+		return robotTwin(ctx, conn, r.Params)
+	}
 	var p struct {
 		App   string   `json:"app"`
 		Image string   `json:"image"`

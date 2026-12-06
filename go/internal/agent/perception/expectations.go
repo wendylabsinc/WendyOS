@@ -177,6 +177,11 @@ func (s *Store) evaluateRules(tx *bolt.Tx, now time.Time) error {
 			}
 		}
 		if state.Status != oldStatus {
+			if haveTarget {
+				if err := s.rememberFinding(tx, state, target, now); err != nil {
+					return err
+				}
+			}
 			if err := s.event(tx, Event{Kind: "expectation_" + state.Status, At: now, Channel: rule.Target, ObservationID: state.LatestID, PreviousID: state.BaselineID, Detail: rule.ID}); err != nil {
 				return err
 			}

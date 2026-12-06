@@ -32,5 +32,27 @@ func (a *API) evidence(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	respond(w, http.StatusOK, map[string]any{"recording": receipt, "evidence": Evidence{SourceID: "app:dev.wendy.perception/" + kind, RecordID: receipt.RecordID, SHA256: receipt.RecordID, Retained: true}})
+	cacheErr := a.Store.CacheMedia(kind, payload, a.Now())
+	if cacheErr != nil {
+		a.archiveErrors.Add(1)
+	}
+	respond(w, http.StatusOK, map[string]any{"recording": receipt, "archive_cached": cacheErr == nil, "evidence": Evidence{SourceID: "app:" + a.Store.appID + "/" + kind, RecordID: receipt.RecordID, SHA256: receipt.RecordID, Retained: true}})
+}
+
+func (a *API) readEvidence(w http.ResponseWriter, r *http.Request) {
+	kind, digest := r.PathValue("kind"), r.PathValue("digest")
+	if _, err := mediaKey(kind, digest); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	meta, payload, err := a.Store.ReadMedia(kind, digest, a.Now())
+	if err != nil {
+		fail(w, http.StatusNotFound, err)
+		return
+	}
+	contentType := "image/jpeg"
+	if kind == "audio" {
+		contentType = "audio/wav"
+	}
+	respond(w, http.StatusOK, map[string]any{"media": meta, "content_type": contentType, "data": payload})
 }

@@ -28,6 +28,9 @@ support this connection path.
 3. If authentication has expired, sign in again with `wendy cloud login`.
 4. Update the CLI and board firmware if the error reports an unsupported protocol.
 
+Temporary connection setup failures are retried twice, after two and five seconds,
+with a fresh Cloud session each time.
+
 Connections have idle and maximum-duration limits. Start the command again if a
 session expires. The connection is also limited by certificate expiry.
 

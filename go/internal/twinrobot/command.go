@@ -12,12 +12,16 @@ import (
 // Command is a finite operator goal, never a velocity or an LLM control loop.
 // Turning reuses the measured 60-degree controller, with a stop between steps.
 type Command struct {
-	Action         string  `json:"action"`
-	DistanceMeters float64 `json:"distance_meters,omitempty"`
-	Degrees        int     `json:"degrees,omitempty"`
-	Frame          string  `json:"frame,omitempty"`
-	X              float64 `json:"x,omitempty"`
-	Z              float64 `json:"z,omitempty"`
+	// Attended task queues bind every step to the original owner and odometry.
+	// These are in-process preconditions, never client-supplied authority.
+	ExpectedCommandSequence *uint64 `json:"-"`
+	ExpectedOdometryEpoch   *uint64 `json:"-"`
+	Action                  string  `json:"action"`
+	DistanceMeters          float64 `json:"distance_meters,omitempty"`
+	Degrees                 int     `json:"degrees,omitempty"`
+	Frame                   string  `json:"frame,omitempty"`
+	X                       float64 `json:"x,omitempty"`
+	Z                       float64 `json:"z,omitempty"`
 	// Object evidence is server-owned and cannot be injected through JSON.
 	ObjectView         *ObjectView `json:"-"`
 	ObjectBox          [4]float64  `json:"-"`
@@ -101,6 +105,11 @@ func (r *SiteRobot) ExecuteCommand(ctx context.Context, q Command) CommandResult
 			return result("failed", err.Error())
 		}
 		return result("completed", "Stop acknowledged.")
+	}
+	if (q.ExpectedCommandSequence != nil && *q.ExpectedCommandSequence != r.commandSequence) ||
+		(q.ExpectedOdometryEpoch != nil && *q.ExpectedOdometryEpoch != r.poseEpoch) {
+		r.mu.Unlock()
+		return result("superseded", "Robot ownership or odometry changed before this task could start.")
 	}
 	if ctx.Err() != nil || r.intentActive || r.moving || r.stopUnconfirmed || r.closed || r.ctx.Err() != nil {
 		r.mu.Unlock()

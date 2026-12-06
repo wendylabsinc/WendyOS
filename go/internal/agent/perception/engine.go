@@ -37,6 +37,7 @@ func (s *Store) Ingest(o Observation, now time.Time) (Result, error) {
 	hash := hex.EncodeToString(hashBytes[:])
 	result := Result{}
 	err = s.db.Update(func(tx *bolt.Tx) error {
+		now = s.evaluationTime(now)
 		prior := tx.Bucket([]byte("ids")).Get([]byte(observationIdentity(o)))
 		if prior != nil {
 			if string(prior) != hash {
@@ -61,6 +62,9 @@ func (s *Store) Ingest(o Observation, now time.Time) (Result, error) {
 		}
 		if exists && (o.At.Before(previous.Observation.At) || o.Epoch == previous.Observation.Epoch && o.Sequence <= previous.Observation.Sequence || o.Epoch != previous.Observation.Epoch && !o.At.After(previous.Observation.At)) {
 			result.Disposition = "historical"
+			if err := s.rememberHistorical(tx, o, now); err != nil {
+				return err
+			}
 			return s.event(tx, Event{Kind: "late_observation", At: now, Channel: o.Channel, ObservationID: o.ID, PreviousID: previous.Observation.ID})
 		}
 		state := State{Observation: o, ReceivedAt: now, StableSince: o.At, StableSamples: 1, StableReference: o.Value}
@@ -126,6 +130,9 @@ func (s *Store) Ingest(o Observation, now time.Time) (Result, error) {
 		if err := put(tx, "states", o.Channel.Key(), state); err != nil {
 			return err
 		}
+		if err := s.remember(tx, state, kind, now); err != nil {
+			return err
+		}
 		previousID := ""
 		if exists {
 			previousID = previous.Observation.ID
@@ -150,7 +157,7 @@ func (s *Store) Ingest(o Observation, now time.Time) (Result, error) {
 		}
 		result.Disposition = "committed"
 		result.State = &state
-		return nil
+		return s.evaluateNotifications(tx, now)
 	})
 	if err != nil {
 		return Result{}, err
@@ -162,6 +169,7 @@ func (s *Store) Ingest(o Observation, now time.Time) (Result, error) {
 // when no camera motion or sensor change triggers an observation.
 func (s *Store) Tick(now time.Time) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
+		now = s.evaluationTime(now)
 		b := tx.Bucket([]byte("states"))
 		c := b.Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
@@ -179,6 +187,9 @@ func (s *Store) Tick(now time.Time) error {
 					return err
 				}
 				if status != "observed" {
+					if err := s.closeTimeline(tx, state.Observation.Channel, status, now); err != nil {
+						return err
+					}
 					if err := s.attend(tx, state, "source_check", 70, now); err != nil {
 						return err
 					}
@@ -202,6 +213,15 @@ func (s *Store) Tick(now time.Time) error {
 				}
 			}
 		}
-		return s.evaluateRules(tx, now)
+		if err := s.pruneTimeline(tx, now); err != nil {
+			return err
+		}
+		if err := s.pruneMedia(tx, now); err != nil {
+			return err
+		}
+		if err := s.evaluateRules(tx, now); err != nil {
+			return err
+		}
+		return s.evaluateNotifications(tx, now)
 	})
 }

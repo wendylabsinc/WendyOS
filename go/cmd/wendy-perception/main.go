@@ -32,10 +32,14 @@ func run() error {
 	dir := flag.String("data-dir", "/data", "Persistent perception state directory")
 	socket := flag.String("recording-socket", "", "Durable Wendy Data observations socket; defaults to WENDY_DATA_STREAM_DIR/observations.sock")
 	checkURL := flag.String("check-url", "", "Verify a running service using labeled synthetic observations")
+	query := flag.String("read-query", "", "Read local perception using a bounded JSON query")
 	configPath := flag.String("config", "", "Perception JSON configuration; defaults to <data-dir>/perception.json when present")
 	mediaPath := flag.String("media-config", "", "Media source configuration; defaults to <data-dir>/media.json when present")
 	accelerator := flag.String("accelerator-plan", "", "Prepare and print a cpu, auto or tensorrt plan for the local media worker")
 	flag.Parse()
+	if *query != "" {
+		return readQuery(*query, os.Getenv("PERCEPTION_API_TOKEN"), os.Stdout)
+	}
 	if *accelerator != "" {
 		return acceleratorPlan(*accelerator, *dir)
 	}
@@ -81,6 +85,17 @@ func run() error {
 		return err
 	}
 	defer store.Close()
+	store.SetClock(time.Now)
+	if id := os.Getenv("WENDY_APP_ID"); id != "" {
+		if err := store.SetAppID(id); err != nil {
+			return err
+		}
+	}
+	if config.Memory != nil {
+		if err := store.ConfigureMemory(*config.Memory); err != nil {
+			return err
+		}
+	}
 	for _, p := range config.Policies {
 		if err := store.SetPolicy(p); err != nil {
 			return err
@@ -90,6 +105,9 @@ func run() error {
 		if err := store.SetExpectation(r); err != nil {
 			return err
 		}
+	}
+	if err := store.ConfigureNotifications(config.Notifications); err != nil {
+		return err
 	}
 	api := &perception.API{Store: store, Recorder: perception.WendyRecorder{Socket: *socket}, Token: token, Now: time.Now}
 	api.EvidenceStreams = map[string]perception.WendyRecorder{}
@@ -116,6 +134,41 @@ func run() error {
 		}
 	}()
 	tickDone := make(chan struct{})
+	exportDone := make(chan struct{})
+	notificationsDone := make(chan struct{})
+	go func() {
+		defer close(notificationsDone)
+		sender := perception.SystemNotificationSender{Socket: os.Getenv("WENDY_SYSTEM_SOCKET")}
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				_, _ = store.DeliverNotification(ctx, sender, now)
+			}
+		}
+	}()
+	go func() {
+		defer close(exportDone)
+		recorder := perception.WendyRecorder{Socket: filepath.Join(filepath.Dir(*socket), "timeline.sock")}
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				for range 16 {
+					written, err := store.ExportTimeline(ctx, recorder, now)
+					if err != nil || !written {
+						break
+					}
+				}
+			}
+		}
+	}()
 	go func() {
 		defer close(tickDone)
 		ticker := time.NewTicker(250 * time.Millisecond)
@@ -173,6 +226,8 @@ func run() error {
 		_ = server.Close()
 	}
 	<-tickDone
+	<-exportDone
+	<-notificationsDone
 	<-sourcesDone
 	<-mediaDone
 	if errors.Is(err, http.ErrServerClosed) {

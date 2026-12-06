@@ -47,11 +47,13 @@ type MQTT struct {
 }
 
 type Config struct {
-	Version       int                      `json:"version"`
-	HomeAssistant []HomeAssistant          `json:"home_assistant,omitempty"`
-	MQTT          []MQTT                   `json:"mqtt,omitempty"`
-	Policies      []perception.Policy      `json:"policies,omitempty"`
-	Expectations  []perception.Expectation `json:"expectations,omitempty"`
+	Notifications []perception.NotificationRule `json:"notifications,omitempty"`
+	Memory        *perception.MemoryConfig      `json:"memory,omitempty"`
+	Version       int                           `json:"version"`
+	HomeAssistant []HomeAssistant               `json:"home_assistant,omitempty"`
+	MQTT          []MQTT                        `json:"mqtt,omitempty"`
+	Policies      []perception.Policy           `json:"policies,omitempty"`
+	Expectations  []perception.Expectation      `json:"expectations,omitempty"`
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -60,7 +62,8 @@ var entityID = regexp.MustCompile(`^[a-z0-9_]+\.[a-z0-9_]+$`)
 func Parse(r io.Reader) (Config, error) {
 	d := json.NewDecoder(io.LimitReader(r, 1<<20))
 	d.DisallowUnknownFields()
-	var config Config
+	memory := perception.DefaultMemoryConfig()
+	config := Config{Memory: &memory}
 	if err := d.Decode(&config); err != nil {
 		return config, err
 	}
@@ -71,6 +74,24 @@ func Parse(r io.Reader) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if len(c.Notifications) > 64 {
+		return errors.New("at most 64 notification rules")
+	}
+	seenNotifications := map[string]bool{}
+	for _, rule := range c.Notifications {
+		if err := rule.Validate(); err != nil {
+			return err
+		}
+		if seenNotifications[rule.ID] {
+			return errors.New("duplicate notification rule")
+		}
+		seenNotifications[rule.ID] = true
+	}
+	if c.Memory != nil {
+		if err := c.Memory.Validate(); err != nil {
+			return err
+		}
+	}
 	if c.Version != 1 || len(c.HomeAssistant)+len(c.MQTT) > 16 || len(c.Policies) > 4096 || len(c.Expectations) > 256 {
 		return errors.New("invalid perception configuration version or limits")
 	}

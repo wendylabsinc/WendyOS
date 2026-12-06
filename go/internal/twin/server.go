@@ -24,6 +24,12 @@ var ErrRobotBusy = errors.New("robot is controlled by another session; close it 
 const desktopSequenceStride = uint64(1_000_000)
 
 type robotSession struct {
+	cameraTargetMu sync.Mutex
+	cameraViews    map[string]cameraTargetView
+	cameraTargets  map[string]cameraFloorTarget
+	tasksMu        sync.Mutex
+	tasks          *robotTaskRun
+	taskRuns       map[string]*robotTaskRun
 	// Drain requests from an old handle before handing its live observer to a new operator.
 	operatorMu                 sync.RWMutex
 	sequenceBase, lastReserved uint64                   // protected by Server.mu
@@ -109,6 +115,7 @@ func (s *Server) Handler() http.Handler {
 		s.capture.Register(mux)
 	}
 	mux.HandleFunc("POST /v1/camera-alignment", s.cameraRequest)
+	mux.HandleFunc("POST /v1/robot/camera-target", s.robotCameraTarget)
 	mux.HandleFunc("GET /v1/robot/localization-diagnostics", s.localizationDiagnostics)
 	mux.HandleFunc("POST /v1/robot/localize-view", s.localizationCameraView)
 	mux.HandleFunc("PUT /v1/rooms/{id}/localization-geometry", s.localizationGeometry)
@@ -165,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/robot", s.robotRequest)
 	mux.HandleFunc("POST /v1/robot/command", s.robotCommand)
+	mux.HandleFunc("POST /v1/robot/tasks", s.robotTasks)
 	mux.HandleFunc("POST /v1/robot/find-object", s.robotFindObject)
 	mux.HandleFunc("POST /v1/robot/snapshot-place", s.robotSnapshotPlace)
 	mux.HandleFunc("POST /v1/robot/find-view", s.activeObjectView)

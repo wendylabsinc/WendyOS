@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,10 +137,15 @@ func TestAgentOnlyPathsRefuseACloudLiteDevice(t *testing.T) {
 type liteRelayStub struct {
 	wcomrelaypb.UnimplementedWendyComRelayServiceServer
 	wcomrelaypb.UnimplementedWendyComRelayDiscoveryServiceServer
-	endpoint    string
-	opened      chan relayStubOpen
-	tlsConfig   *tls.Config
-	resolveHook func() error
+	endpoint           string
+	opened             chan relayStubOpen
+	tlsConfig          *tls.Config
+	resolveHook        func() error
+	dropFirstGrant     bool
+	dropFirstHandshake bool
+	dropDeviceInfo     bool
+	attempts           atomic.Int32
+	infoRequests       atomic.Int32
 }
 
 type relayStubOpen struct {
@@ -227,6 +233,7 @@ func verifyLiteRelayOpen(open *wcomrelaypb.WendyComRelayOpen) error {
 }
 
 func (r *liteRelayStub) WendyComRelay(stream wcomrelaypb.WendyComRelayService_WendyComRelayServer) error {
+	attempt := r.attempts.Add(1)
 	first, err := stream.Recv()
 	if err != nil {
 		return err
@@ -288,6 +295,10 @@ func (r *liteRelayStub) WendyComRelay(stream wcomrelaypb.WendyComRelayService_We
 	if !bytes.Equal(received, grant) {
 		return errors.New("grant was not first TLS plaintext")
 	}
+	if r.dropFirstGrant && attempt == 1 {
+		// Match firmware closing a session without acknowledging its grant.
+		return nil
+	}
 	if _, err := conn.Write([]byte("WLA2")); err != nil {
 		return err
 	}
@@ -308,8 +319,15 @@ func (r *liteRelayStub) WendyComRelay(stream wcomrelaypb.WendyComRelayService_We
 		var reply *wendypb.WendyComMessage
 		switch {
 		case req.GetHandshake() != nil:
+			if r.dropFirstHandshake && attempt == 1 {
+				return nil
+			}
 			reply = req
 		case req.GetCommand().GetGetDeviceInfo() != nil:
+			r.infoRequests.Add(1)
+			if r.dropDeviceInfo {
+				return nil
+			}
 			reply = &wendypb.WendyComMessage{Msg: &wendypb.WendyComMessage_Response{Response: &wendypb.WendyComResponse{
 				RequestId: req.GetCommand().GetRequestId(),
 				Data: &wendypb.WendyComResponse_DeviceInfo{DeviceInfo: &wendypb.WendyComDeviceInfo{
@@ -339,9 +357,15 @@ func TestCloudLiteDeviceInfoGoesThroughTheRelayWithTheSession(t *testing.T) {
 		includeClientChain bool
 		wrongDeviceCA      bool
 		missingDeviceCA    bool
+		dropFirstGrant     bool
+		dropFirstHandshake bool
+		dropDeviceInfo     bool
 	}{
 		{name: "leaf-only Lite identity"},
 		{name: "bundled Lite identity", includeClientChain: true},
+		{name: "closed grant session recovers", dropFirstGrant: true},
+		{name: "closed WendyCom handshake recovers", dropFirstHandshake: true},
+		{name: "device command is not replayed", dropDeviceInfo: true},
 		{name: "wrong device authority", includeClientChain: true, wrongDeviceCA: true},
 		{name: "missing device authority", includeClientChain: true, missingDeviceCA: true},
 	} {
@@ -352,7 +376,10 @@ func TestCloudLiteDeviceInfoGoesThroughTheRelayWithTheSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			relay := &liteRelayStub{opened: make(chan relayStubOpen, 1), endpoint: "http://" + lis.Addr().String()}
+			relay := &liteRelayStub{
+				opened: make(chan relayStubOpen, 3), endpoint: "http://" + lis.Addr().String(),
+				dropFirstGrant: tc.dropFirstGrant, dropFirstHandshake: tc.dropFirstHandshake, dropDeviceInfo: tc.dropDeviceInfo,
+			}
 			srv := grpc.NewServer()
 			wcomrelaypb.RegisterWendyComRelayServiceServer(srv, relay)
 			wcomrelaypb.RegisterWendyComRelayDiscoveryServiceServer(srv, relay)
@@ -415,11 +442,27 @@ func TestCloudLiteDeviceInfoGoesThroughTheRelayWithTheSession(t *testing.T) {
 				}
 				return
 			}
+			if tc.dropDeviceInfo {
+				if err == nil || relay.attempts.Load() != 1 || relay.infoRequests.Load() != 1 {
+					t.Fatalf("device operation replayed: sessions=%d requests=%d err=%v", relay.attempts.Load(), relay.infoRequests.Load(), err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("GetDeviceInfo: %v", err)
 			}
 			if info.OS != "wendy-lite" || info.OSVersion != "0.9.1" || info.DeviceType != "esp32c6" {
 				t.Errorf("device info = %+v, want the board's", info)
+			}
+			wantAttempts := int32(1)
+			if tc.dropFirstGrant || tc.dropFirstHandshake {
+				wantAttempts = 2
+			}
+			if relay.attempts.Load() != wantAttempts {
+				t.Fatalf("opened %d sessions, want %d", relay.attempts.Load(), wantAttempts)
+			}
+			if relay.infoRequests.Load() != 1 {
+				t.Fatalf("sent %d device commands, want 1", relay.infoRequests.Load())
 			}
 			open := <-relay.opened
 			if open.assetID != liteTestAssetID {

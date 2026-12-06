@@ -321,11 +321,11 @@ func (c *WendyLiteClient) ConnectViaRelay(ctx context.Context, cc *grpc.ClientCo
 	var ack [4]byte
 	if _, err := io.ReadFull(conn, ack[:]); err != nil {
 		raw.Close()
-		return fmt.Errorf("device refused Lite session grant: %w", err)
+		return fmt.Errorf("read Lite session grant acknowledgement: %w", err)
 	}
 	if string(ack[:]) != "WLA2" {
 		raw.Close()
-		return fmt.Errorf("device refused Lite session grant")
+		return fmt.Errorf("device returned invalid Lite session grant acknowledgement")
 	}
 	if err := raw.Established(); err != nil {
 		raw.Close()
