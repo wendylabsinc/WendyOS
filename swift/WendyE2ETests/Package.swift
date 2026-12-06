@@ -46,7 +46,7 @@ let package = Package(
         .target(
             name: "WendyE2EWorkspace",
             dependencies: [
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             swiftSettings: swiftSettings
         ),
