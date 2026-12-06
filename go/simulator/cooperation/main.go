@@ -44,6 +44,7 @@ type Bounds struct {
 	YMax float64 `json:"ymax"`
 }
 type Config struct {
+	SensorMode     bool     `json:"sensor_mode"`
 	MissionMode    string   `json:"mission_mode"`
 	Listen         string   `json:"listen"`
 	SimulatorURL   string   `json:"simulator_url"`
@@ -100,6 +101,9 @@ func (c Config) deviceID(id string) string {
 func (c Config) validate() error {
 	if c.MissionMode != "" && c.MissionMode != "two_go2" && c.MissionMode != "air_ground" {
 		return errors.New("mission_mode must be two_go2 or air_ground")
+	}
+	if c.SensorMode && c.mode() != "air_ground" {
+		return errors.New("sensor_mode requires air_ground mission")
 	}
 	if _, err := loopbackURL(c.SimulatorURL); err != nil {
 		return err
@@ -164,12 +168,14 @@ type simTask struct {
 	Result json.RawMessage `json:"result,omitempty"`
 }
 type simRequest struct {
-	Action         string   `json:"action"`
-	X              *float64 `json:"x,omitempty"`
-	Y              *float64 `json:"y,omitempty"`
-	TimeoutSeconds int      `json:"timeout_seconds"`
-	Generation     string   `json:"generation"`
-	RequestID      string   `json:"request_id"`
+	Target         *Point          `json:"target,omitempty"`
+	Evidence       json.RawMessage `json:"evidence,omitempty"`
+	Action         string          `json:"action"`
+	X              *float64        `json:"x,omitempty"`
+	Y              *float64        `json:"y,omitempty"`
+	TimeoutSeconds int             `json:"timeout_seconds"`
+	Generation     string          `json:"generation"`
+	RequestID      string          `json:"request_id"`
 }
 type robotAgent struct {
 	id       string
@@ -354,6 +360,9 @@ func (c *Coordinator) runSim(ctx context.Context, robot string, cmd command, act
 		return simTask{}, errors.New("task exceeds configured world bounds")
 	}
 	req := simRequest{Action: action, TimeoutSeconds: c.cfg.TimeoutSeconds, Generation: cmd.Generation, RequestID: cmd.RequestID + "/" + action}
+	if action == "investigate" {
+		req.Target, req.Evidence = cmd.Target, cmd.Evidence
+	}
 	if point != nil {
 		req.X = &point.X
 		req.Y = &point.Y
@@ -448,12 +457,24 @@ func (c *Coordinator) waitPeer(ctx context.Context, from, to string, task a2a.Ta
 // simulation epoch. This is a synthetic sensor fixture, not image recognition.
 func (c *Coordinator) validateAirEvidence(ctx context.Context, cmd command, raw json.RawMessage) error {
 	var evidence struct {
-		Epoch        *int64 `json:"epoch"`
-		SimulationNS *int64 `json:"simulation_ns"`
-		Sensor       string `json:"sensor"`
+		Epoch         *int64      `json:"epoch"`
+		SimulationNS  *int64      `json:"simulation_ns"`
+		Sensor        string      `json:"sensor"`
+		FrameRecordID string      `json:"frame_record_id"`
+		PoseRecordID  string      `json:"pose_record_id"`
+		Covariance    [][]float64 `json:"covariance_xy"`
 	}
 	if err := json.Unmarshal(raw, &evidence); err != nil || evidence.Epoch == nil || evidence.SimulationNS == nil || *evidence.Epoch < 0 || *evidence.SimulationNS < 0 || strings.TrimSpace(evidence.Sensor) == "" || len(evidence.Sensor) > 512 {
 		return errors.New("air-ground evidence requires bounded sensor identity, simulation epoch and acquisition timestamp")
+	}
+	if c.cfg.SensorMode {
+		v := evidence.Covariance
+		if evidence.FrameRecordID == "" || evidence.PoseRecordID == "" || len(v) != 2 || len(v[0]) != 2 || len(v[1]) != 2 {
+			return errors.New("sensor evidence requires camera/pose record references and XY covariance")
+		}
+		if !finite(v[0][0]) || !finite(v[0][1]) || !finite(v[1][0]) || !finite(v[1][1]) || v[0][0] <= 0 || v[1][1] <= 0 || v[0][0] > .04 || v[1][1] > .04 || math.Abs(v[0][1]-v[1][0]) > 1e-8 || v[0][0]*v[1][1]-v[0][1]*v[1][0] <= 0 {
+			return errors.New("sensor evidence covariance is invalid or too uncertain")
+		}
 	}
 	var current struct {
 		Epoch      *int64   `json:"epoch"`
@@ -499,11 +520,16 @@ func (c *Coordinator) runRobot(ctx context.Context, robot, prompt string) (strin
 				return "", err
 			}
 		}
-		goal := Point{cmd.Target.X - c.cfg.Standoff, cmd.Target.Y}
-		if _, err = c.runSim(runCtx, robot, cmd, "goto", &goal); err != nil {
-			return "", err
+		var result simTask
+		if c.cfg.SensorMode {
+			result, err = c.runSim(runCtx, robot, cmd, "investigate", nil)
+		} else {
+			goal := Point{cmd.Target.X - c.cfg.Standoff, cmd.Target.Y}
+			if _, err = c.runSim(runCtx, robot, cmd, "goto", &goal); err != nil {
+				return "", err
+			}
+			result, err = c.runSim(runCtx, robot, cmd, "inspect", &goal)
 		}
-		result, err := c.runSim(runCtx, robot, cmd, "inspect", &goal)
 		if err != nil {
 			return "", err
 		}

@@ -23,6 +23,7 @@ type fakeSimulator struct {
 	robots          []string
 	stopCount       int
 	block           bool
+	sensor          bool
 	air             bool
 	blockAction     string
 	invalidEvidence bool
@@ -87,7 +88,12 @@ func (f *fakeSimulator) handler(w http.ResponseWriter, r *http.Request) {
 				if f.invalidEvidence {
 					observation["epoch"] = 0
 				}
-				if req.Action == "search" || req.Action == "inspect" {
+				if f.sensor {
+					observation["frame_record_id"] = "run/1"
+					observation["pose_record_id"] = "run/2"
+					observation["covariance_xy"] = [][]float64{{.001, 0}, {0, .001}}
+				}
+				if req.Action == "search" || req.Action == "inspect" || req.Action == "investigate" {
 					task.Result, _ = json.Marshal(map[string]any{"target": f.target, "observation": observation})
 				}
 				if req.Action == "land" {
@@ -128,6 +134,7 @@ func setupMode(t *testing.T, f *fakeSimulator, dir, mode string) (*Coordinator, 
 	server := httptest.NewServer(http.HandlerFunc(f.handler))
 	cfg := defaults()
 	cfg.MissionMode = mode
+	cfg.SensorMode = f.sensor
 	cfg.SimulatorURL = server.URL
 	cfg.StateDir = dir
 	cfg.TimeoutSeconds = 10
@@ -516,5 +523,57 @@ func TestAirGroundEvidenceRejectsMissingStaleFutureAndWrongGeneration(t *testing
 	cfg.MissionMode = "physical"
 	if err := cfg.validate(); err == nil {
 		t.Fatal("unknown mode accepted")
+	}
+}
+
+func TestSensorMissionDelegatesEvidenceWithoutWaypointCoordinates(t *testing.T) {
+	f := newFake()
+	f.air = true
+	f.sensor = true
+	c, sim := setupMode(t, f, t.TempDir(), "air_ground")
+	defer sim.Close()
+	defer c.Close()
+	if _, err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { return c.snapshot().State == "completed" || c.snapshot().State == "failed" })
+	if c.snapshot().State != "completed" {
+		t.Fatal(c.snapshot())
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	count := 0
+	for i, r := range f.requests {
+		if f.robots[i] == "inspector" {
+			count++
+			if r.Action != "investigate" || r.X != nil || r.Y != nil || r.Target == nil || *r.Target != f.target || len(r.Evidence) == 0 {
+				t.Fatal(r)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatal(f.requests)
+	}
+}
+
+func TestSensorEvidenceRejectsMissingInputsAndInvalidCovariance(t *testing.T) {
+	f := newFake()
+	f.air = true
+	f.sensor = true
+	c, sim := setupMode(t, f, t.TempDir(), "air_ground")
+	defer sim.Close()
+	defer c.Close()
+	f.mu.Lock()
+	f.generation = "generation"
+	f.mu.Unlock()
+	cmd := command{Generation: "generation"}
+	for _, cov := range []string{`null`, `[[1,0],[0,1]]`, `[[0.01,0.2],[0.2,0.01]]`, `[[0.01,0.001],[0,0.01]]`, `[[0,0],[0,0]]`} {
+		raw := json.RawMessage(`{"epoch":1,"simulation_ns":11000000000,"sensor":"RGBD","frame_record_id":"a","pose_record_id":"b","covariance_xy":` + cov + `}`)
+		if c.validateAirEvidence(context.Background(), cmd, raw) == nil {
+			t.Fatal("accepted", string(raw))
+		}
+	}
+	if c.validateAirEvidence(context.Background(), cmd, json.RawMessage(`{"epoch":1,"simulation_ns":11000000000,"sensor":"RGBD"}`)) == nil {
+		t.Fatal("missing camera inputs accepted")
 	}
 }

@@ -25,6 +25,7 @@ class FlightClient:
         self.started = time.monotonic()
         self.next_stream = self.next_heartbeat = self.started
         self.measured = self.heartbeat = None
+        self.measured_boot_ms = None
         self.target = None
         self.velocity = np.zeros(3)
         self.acks, self.commands = [], []
@@ -64,7 +65,13 @@ class FlightClient:
                     continue
                 kind = message.get_type()
                 if kind == "LOCAL_POSITION_NED":
-                    self.measured = (np.array([message.y, message.x, -message.z]), now)
+                    stamp = int(message.time_boot_ms)
+                    delta = None if self.measured_boot_ms is None else (stamp-self.measured_boot_ms) % 2**32
+                    position = np.array([message.y, message.x, -message.z])
+                    # Re-transmission of an old acquisition cannot refresh its lease.
+                    if np.isfinite(position).all() and (delta is None or 0 < delta < 2**31):
+                        self.measured = (position, now)
+                        self.measured_boot_ms = stamp
                 elif kind == "HEARTBEAT":
                     self.heartbeat = (bool(message.base_mode & mav.MAV_MODE_FLAG_SAFETY_ARMED), now,
                                       message.autopilot, message.system_status)

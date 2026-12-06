@@ -71,13 +71,82 @@ cleanup; wait for landing and disarm before Start or Reset. Detection uses a
 synthetic downward camera cone and ray visibility, not learned image recognition.
 No physical drone or robot is connected.
 
+## Autonomous camera and LiDAR mission
+
+The sensor mode discovers a marked red beacon from rendered RGB-D images. The
+scout plans camera coverage from the admitted blueprint and returns to its
+measured starting location. The Go2 acquires its pose by matching LiDAR to static
+geometry, plans an approach around measured obstacles, and confirms the beacon
+with its own camera. Mission planning receives no target/spawn coordinates or
+simulator poses. Unknown or stale sensor data cannot authorize forward motion.
+The 3D overview displays evaluation truth; the camera panel and agent cards show
+sensor measurements and estimates.
+
+Build the production Wendy Data journal helper and coordinator at the repo root:
+
+```sh
+go build -o /tmp/wendy-cooperation-record ./go/simulator/cooperation-record
+go build -o /tmp/wendy-cooperation ./go/simulator/cooperation
+cd Examples/MultiRobotCooperation
+uv run --python 3.11 --with-requirements requirements.txt python -m air_ground.server \
+  --sensor-mode --seed 10000 --port 8925 --mavlink-port 14770 \
+  --record-dir "$HOME/Downloads/wendy-sensor-mission"
+```
+
+In another terminal at the repo root:
+
+```sh
+/tmp/wendy-cooperation --config Examples/MultiRobotCooperation/air-ground-sensors.json
+```
+
+Open http://127.0.0.1:8926. Start waits for fresh camera acquisition and an
+unambiguous LiDAR match. Stop revokes both agents; the scout may only finish its
+landing cleanup. Repeated missions require a new Start. Read-only `/api/tools`
+provides camera frame/calibration URLs, `/api/pose`, `/api/map`, and `/api/sensors`.
+Camera responses retain acquisition epoch and simulation timestamps.
+
+The local Wendy Data store durably acknowledges every record, stores actual RGB
+and depth bytes, and keeps evaluation truth in a separate stream. On server
+shutdown it exports `sensors.wdr` and `truth.wdr`, verifies production protobuf
+records, CRC32C and reconstructed blob SHA256, and writes `verification.json`.
+Simulation time is scoped by run ID and reset epoch; original host acquisition
+clocks and recorder submission clocks remain distinct. This is a local recording,
+not a cloud-uploaded episode. Source control must not contain these artifacts.
+
+The detector uses the beacon's red border and white square; it is not a trained
+recognizer. Fit scores and propagated covariance are not calibrated success
+probabilities. The drone uses a generic simulated autopilot over real MAVLink 2
+UDP, with noisy delayed GNSS/IMU telemetry; it does not run PX4 or ArduPilot.
+This mode tests a known static blueprint with movable clutter, not unknown-room
+SLAM or real-device readiness.
+
+Randomized actual missions can run in four isolated workers:
+
+```sh
+python3 Examples/MultiRobotCooperation/benchmark_sensor_missions.py \
+  --output "$HOME/Downloads/wendy-sensor-development" --split dev --workers 4 \
+  --coordinator /tmp/wendy-cooperation
+# Freeze controller/sensors/config before evaluating all 100 held-out seeds.
+python3 Examples/MultiRobotCooperation/benchmark_sensor_missions.py \
+  --output "$HOME/Downloads/wendy-sensor-heldout" --split heldout --workers 4 \
+  --coordinator /tmp/wendy-cooperation
+```
+
+Development seeds are separate from held-out seeds 20000 through 20099. The
+runner retains every attempted mission and refuses changed source or binaries
+when resuming a frozen run. `--split negative --scenario absent`, `occluded`, or
+`obstructed` exercises explicit failure. Reports distinguish completion,
+independent inspection, landing, target error, false verification, reported robot
+contacts and recording verification. A success percentage applies only to the
+recorded scene distribution and sensor model.
+
 ## Checks
 
 ```sh
 # From this directory; requires the pinned assets above.
 uv run --python 3.11 --with-requirements requirements.txt --with pytest python -m pytest -q tests
 # From the repository root.
-go test -race ./go/simulator/cooperation
+go test -race ./go/simulator/cooperation ./go/simulator/cooperation-record
 ```
 
 For drones using the real MAVLink UDP interface, see

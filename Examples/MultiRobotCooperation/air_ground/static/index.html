@@ -15,6 +15,7 @@
     .stage-top{top:14px;left:14px;right:14px;padding:13px 15px;border-radius:10px;background:linear-gradient(90deg,#142330ed,#142330b8)}.view-controls{top:108px}.banner{top:148px}
     @media(max-width:1050px){.shell{grid-template-columns:minmax(0,1fr) 330px}.stage-title{font-size:16px}.stage-subtitle{max-width:70%;font-size:11px}.stage-top{gap:10px}}
     @media(max-width:760px){.shell{grid-template-columns:1fr;min-height:0}.sidebar{overflow:visible}.evidence-card{grid-column:1/-1}.stage-subtitle{max-width:100%}.stage-title{font-size:16px}.mission-title{font-size:18px}}
+    [hidden]{display:none!important}.sensor-cameras{display:grid;grid-template-columns:1fr 1fr;gap:8px}.sensor-camera{margin:0;min-width:0}.sensor-camera img{width:100%;aspect-ratio:16/9;object-fit:contain;background:#0d141b;border:1px solid var(--line);border-radius:5px}.sensor-camera figcaption{font-size:10px;color:var(--muted);overflow-wrap:anywhere}.sensor-camera.stale img{opacity:.5}.sensor-warning{font-size:10px;color:var(--gold);margin:7px 0 0}.estimate{font-size:10px;color:#c5d6e5;margin:8px 0 0;overflow-wrap:anywhere}.sensor-card{grid-column:1/-1}
   </style>
   <script type="importmap">{"imports":{"three":"/three/three.module.js","three/webgpu":"/three/three.webgpu.js","three/tsl":"/three/three.tsl.js","three/addons/":"/three/addons/"}}</script>
 </head>
@@ -31,7 +32,7 @@
       <div class="view-controls"><button id="camera-reset" title="Restore the overview camera">Overview</button></div>
       <div id="stale-banner" class="banner" role="status">Physics updates are stale. Holding the last measured positions.</div>
       <div id="load-message">Loading the shared physics scene…</div>
-      <div class="stage-bottom"><div class="telemetry"><div class="metric"><strong id="sim-time">—</strong><span>Simulation time</span></div><div class="metric"><strong id="flight-height">—</strong><span>Measured air height</span></div><div class="metric"><strong id="flight-mode">—</strong><span>Flight state</span></div></div></div>
+      <div class="stage-bottom"><div class="telemetry"><div class="metric"><strong id="sim-time">—</strong><span>Simulation time</span></div><div class="metric"><strong id="flight-height">—</strong><span id="height-label">Measured air height</span></div><div class="metric"><strong id="flight-mode">—</strong><span>Flight state</span></div></div></div>
       <div class="camera-help">Drag to orbit · Scroll to zoom</div>
     </section>
     <aside class="sidebar">
@@ -51,6 +52,14 @@
         <div class="agent" id="agent-scout"><div class="avatar">S</div><div><div class="agent-name">Air Scout <small>Crazyflie</small></div><div class="agent-detail" id="task-scout">Waiting for agent</div></div><div class="agent-coordinates"><span id="position-scout">—</span><span class="agent-status" id="height-scout">Height unknown</span><span class="agent-status" id="status-scout">Unknown</span></div></div>
         <div class="agent inspector" id="agent-inspector"><div class="avatar">I</div><div><div class="agent-name">Ground Inspector <small>Go2</small></div><div class="agent-detail" id="task-inspector">Waiting for agent</div></div><div class="agent-coordinates"><span id="position-inspector">—</span><span class="agent-status" id="status-inspector">Unknown</span></div></div>
       </section>
+      <section id="sensor-card" class="card sensor-card" hidden aria-label="Acquired camera frames and estimated poses">
+        <div class="card-title"><h2>Robot sensors</h2><span id="sensor-status" class="tag">Waiting</span></div>
+        <p id="sensor-stamp" class="feed-caption">No acquired sensor sample</p>
+        <div id="sensor-cameras" class="sensor-cameras"></div>
+        <p id="estimated-scout" class="estimate">Air estimate unavailable</p>
+        <p id="estimated-inspector" class="estimate">Ground estimate unavailable</p>
+        <p id="sensor-error" class="sensor-warning" role="status"></p>
+      </section>
       <section class="card evidence-card" aria-label="Observed target and A2A handoff evidence">
         <div class="card-title"><h2>Target evidence</h2><span class="tag" id="evidence-state">Awaiting observation</span></div>
         <div id="evidence-position" class="evidence-position">No reported location yet</div>
@@ -65,7 +74,7 @@
         <p class="feed-caption">Messages and task transitions from the local A2A services.</p>
         <ol id="event-feed" class="feed"><li class="empty">The next mission's messages will appear here.</li></ol>
       </section>
-      <div class="footnote"><strong>Measured MuJoCo poses. Real local A2A messages.</strong> The drone receives MAVLink 2 UDP commands. Detection uses a synthetic downward-facing beacon camera and ray visibility. Navigation uses simulator pose; this is not learned image recognition. No physical robot connection.</div>
+      <div id="mode-footnote" class="footnote"><strong>Measured MuJoCo poses. Real local A2A messages.</strong> The drone receives MAVLink 2 UDP commands. Detection uses a synthetic downward-facing beacon camera and ray visibility. Navigation uses simulator pose; this is not learned image recognition. No physical robot connection.</div>
     </aside>
   </main>
   <script type="module" src="/viewer.js"></script>

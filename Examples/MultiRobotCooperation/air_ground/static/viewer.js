@@ -180,6 +180,7 @@ function applyState(state) {
   lastEpoch = state.epoch;
   lastReceived = now;
   latest = state;
+  updateSensors();
   $('sim-time').textContent = `${state.time.toFixed(1)} s`;
   const scout = state.robots?.scout;
   if (epochChanged) {
@@ -219,7 +220,10 @@ function applyState(state) {
   for (const id of ['scout', 'inspector']) {
     const robot = state.robots?.[id];
     if (!robot) continue;
-    $(`position-${id}`).textContent = `${robot.position[0].toFixed(2)}, ${robot.position[1].toFixed(2)} m`;
+    const estimate = state.sensors?.poses?.[id];
+    const display = state.sensor_mode ? (id === 'scout' ? estimate?.position : estimate?.pose) : robot.position;
+    $(`position-${id}`).textContent = display ? `${numeric(display[0])}, ${numeric(display[1])} m${state.sensor_mode ? ' est.' : ''}` : 'Estimate unavailable';
+    if (state.sensor_mode && id === 'scout') $('height-scout').textContent = display ? `${numeric(display[2])} m estimated height` : 'Estimated height unavailable';
     const task = state.robot_tasks?.[id];
     const taskState = task?.state || task?.status?.state;
     const flight = id === 'scout' && typeof robot.armed === 'boolean' ? ` · ${robot.armed ? 'armed' : 'disarmed'}` : '';
@@ -357,7 +361,7 @@ function refreshEvidence() {
   $('evidence-position').textContent = valid ? `x ${target.x.toFixed(2)} · y ${target.y.toFixed(2)} m` : 'No reported location yet';
   $('evidence-range').textContent = valid && Number.isFinite(observation.range_m) ? `${observation.range_m.toFixed(2)} m` : '—';
   $('evidence-time').textContent = valid ? `${(observation.simulation_ns / 1e9).toFixed(3)} s · epoch ${observation.epoch}` : '—';
-  $('evidence-source').textContent = valid ? 'Scout capture: synthetic beacon camera + measured line of sight. The dashed line marks this captured sightline.' : 'Synthetic beacon camera + line-of-sight ray';
+  $('evidence-source').textContent = latest?.sensor_mode ? (valid ? 'Scout capture: rendered RGB/depth and estimated camera pose. Timestamped observation shared over A2A.' : 'Waiting for rendered RGB/depth evidence and an estimated camera pose.') : (valid ? 'Scout capture: synthetic beacon camera + measured line of sight. The dashed line marks this captured sightline.' : 'Synthetic beacon camera + line-of-sight ray');
   $('evidence-source').title = valid ? String(observation.sensor || '') : '';
   $('handoff-status').textContent = handoff ? `Scout → Inspector · accepted task ${String(handoff.task_id || '').slice(0, 12)}` : 'No Scout → Inspector handoff yet';
   $('inspection-status').textContent = inspection ? `Go2 verified the beacon at ${(inspection.data.observation.simulation_ns / 1e9).toFixed(3)} s simulation time.` : handoff ? 'Ground inspection is pending.' : 'Waiting for ground verification';
@@ -367,7 +371,7 @@ function refreshEvidence() {
   $('step-survey').className = valid ? 'done' : active ? 'active' : '';
   $('step-handoff').className = handoff ? 'done' : valid && active ? 'active' : '';
   $('step-inspect').className = inspection ? 'done' : handoff && active ? 'active' : '';
-  sightline.visible = !!(valid && Array.isArray(observation.origin) && observation.origin.length === 3 && observation.origin.every(Number.isFinite) && description?.target?.position);
+  sightline.visible = !!(!latest?.sensor_mode && valid && Array.isArray(observation.origin) && observation.origin.length === 3 && observation.origin.every(Number.isFinite) && description?.target?.position);
   if (sightline.visible) {
     const points = sightlineGeometry.getAttribute('position');
     points.setXYZ(0, ...observation.origin);
@@ -419,6 +423,7 @@ function updateStatus() {
   $('connection').querySelector('span').textContent = lastReceived ? (stale ? 'Updates stale' : 'Live physics') : 'Connecting';
   $('stale-banner').style.display = stale ? 'block' : 'none';
   updateControls();
+  updateSensorFreshness();
 }
 function renderView() {
   for (const label of labels) {
@@ -433,6 +438,109 @@ function renderView() {
   try { renderer.render(world, camera); }
   catch (error) { showViewError(error.message); }
 }
+// Sensor cards are read-only. Scene meshes remain evaluation truth; these
+// images and estimates are the actual acquisition products used by agents.
+const cameraCards = new Map();
+let toolsLoading = false;
+let imagesLoading = false;
+let configuredSensorMode = null;
+function numeric(value, digits = 2) { return Number.isFinite(value) ? value.toFixed(digits) : '—'; }
+function sensorAge(stamp, epoch) {
+  if (!latest || epoch !== latest.epoch || !Number.isFinite(stamp)) return null;
+  return latest.time - stamp / 1e9;
+}
+function sensorFresh(stamp, epoch) {
+  const age = sensorAge(stamp, epoch);
+  return age !== null && age >= -.1 && age <= .9 && performance.now() - lastReceived <= 2000 && performance.now() - lastChanged <= 2000;
+}
+function updateSensors() {
+  const enabled = latest?.sensor_mode === true;
+  $('sensor-card').hidden = !enabled;
+  if (configuredSensorMode !== enabled) {
+    configuredSensorMode = enabled;
+    document.querySelector('.mission-copy').textContent = enabled
+      ? 'The drone plans camera coverage from the map, then shares measured target evidence. The Go2 plans its investigation from LiDAR and estimated poses.'
+      : 'The drone surveys at 1.4 m and shares its observation. The Go2 investigates while the drone returns and lands.';
+    $('mode-footnote').textContent = enabled
+      ? '3D overview: simulator truth for evaluation only. Agents use rendered RGB/depth, LiDAR with a static blueprint, and noisy air GNSS/IMU estimates. Beacon detection is geometric/color-based, not a trained vision model. Real local A2A and MAVLink 2 UDP; no physical robot connection.'
+      : 'Measured MuJoCo poses. Real local A2A messages. The drone receives MAVLink 2 UDP commands. Legacy detection uses a synthetic downward-facing camera cone and ray visibility. Navigation uses simulator pose, not learned image recognition. No physical robot connection.';
+    $('height-label').textContent = enabled ? 'Evaluation air height' : 'Measured air height';
+    document.querySelector('.stage-subtitle').textContent = enabled
+      ? 'Evaluation truth overview · Agent estimates and camera frames below'
+      : 'Crazyflie + Unitree Go2 · One outdoor MuJoCo world';
+    lastEvidenceKey = '';
+    refreshEvidence();
+  }
+  if (!enabled) return;
+  const sensors = latest.sensors || {};
+  $('sensor-stamp').textContent = Number.isFinite(sensors.simulation_ns)
+    ? `Acquired ${(sensors.simulation_ns / 1e9).toFixed(3)} s · epoch ${sensors.epoch}` : 'No acquired sensor sample';
+  const air = sensors.poses?.scout;
+  const ground = sensors.poses?.inspector;
+  $('estimated-scout').textContent = air?.position
+    ? `Air GNSS/IMU estimate: ${air.position.map(v => numeric(v)).join(', ')} m · ${air.valid ? 'valid measurement' : 'invalid measurement'}`
+    : 'Air estimate unavailable';
+  $('estimated-inspector').textContent = ground?.pose
+    ? `Ground LiDAR estimate: ${numeric(ground.pose[0])}, ${numeric(ground.pose[1])} m · yaw ${numeric(ground.pose[2])} rad · fit quality ${numeric(ground.confidence)} (${ground.trusted ? 'trusted' : 'untrusted'}; not calibrated probability). ${ground.reason || ''}`
+    : `Ground estimate unavailable: ${ground?.reason || 'waiting for LiDAR match'}`;
+  $('sensor-error').textContent = sensors.error || '';
+  if (!cameraCards.size && !toolsLoading) discoverCameras();
+  updateSensorFreshness();
+}
+async function discoverCameras() {
+  toolsLoading = true;
+  try {
+    const tools = await request('/api/tools');
+    for (const entry of (tools.cameras || []).slice(0, 4)) {
+      if (!['scout', 'inspector'].includes(entry.id) || typeof entry.frame_url !== 'string' || !entry.frame_url.startsWith('/api/cameras/')) continue;
+      const figure = document.createElement('figure'); figure.className = 'sensor-camera stale';
+      const img = document.createElement('img'); img.alt = `${titleCase(entry.id)} acquired RGB camera frame`; img.hidden = true;
+      const caption = document.createElement('figcaption'); caption.textContent = `${titleCase(entry.id)} · waiting for frame`;
+      figure.append(img, caption); $('sensor-cameras').append(figure);
+      cameraCards.set(entry.id, {id:entry.id, url:entry.frame_url, figure, img, caption, stamp:null, epoch:null, objectURL:null, error:null});
+    }
+  } catch (error) { $('sensor-error').textContent = `Sensor tools unavailable: ${error.message}`; }
+  finally { toolsLoading = false; }
+}
+async function refreshCameraImages() {
+  if (!latest?.sensor_mode || imagesLoading) return;
+  imagesLoading = true;
+  try {
+    await Promise.all([...cameraCards.values()].map(async card => {
+      try {
+        const response = await fetch(card.url, {cache:'no-store', signal:AbortSignal.timeout(3000)});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.headers.get('Content-Type')?.startsWith('image/png')) throw new Error('invalid image content type');
+        const stamp = response.headers.get('X-Simulation-NS');
+        const epoch = response.headers.get('X-Simulation-Epoch');
+        const content = await response.blob();
+        if (content.size > 2 * 1024 * 1024) throw new Error('frame exceeds display limit');
+        const next = URL.createObjectURL(content);
+        const previous = card.objectURL;
+        card.objectURL = next; card.img.src = next; card.img.hidden = false;
+        if (previous) URL.revokeObjectURL(previous);
+        card.stamp = stamp !== null && Number.isFinite(Number(stamp)) ? Number(stamp) : null;
+        card.epoch = epoch !== null && Number.isFinite(Number(epoch)) ? Number(epoch) : null;
+        card.error = null;
+      } catch (error) { card.error = error.message; }
+    }));
+  } finally { imagesLoading = false; updateSensorFreshness(); }
+}
+function updateSensorFreshness() {
+  if (!latest?.sensor_mode) return;
+  const sensors = latest.sensors || {};
+  const fresh = sensorFresh(sensors.simulation_ns, sensors.epoch);
+  $('sensor-status').textContent = !fresh ? 'Stale / unavailable' : sensors.ready ? 'Fresh · ready' : 'Fresh · not trusted';
+  for (const card of cameraCards.values()) {
+    const good = !card.error && sensorFresh(card.stamp, card.epoch);
+    card.figure.classList.toggle('stale', !good);
+    const age = sensorAge(card.stamp, card.epoch);
+    const stamp = card.stamp === null ? 'no capture stamp' : `${(card.stamp/1e9).toFixed(3)} s · epoch ${card.epoch ?? '?'}`;
+    card.caption.textContent = `${titleCase(card.id)} · ${stamp} · ${good ? `${numeric(age, 2)} s old` : 'STALE / unavailable'}${card.error ? ` · ${card.error}` : ''}`;
+  }
+}
+setInterval(refreshCameraImages, 500);
+
 // Render on actual updates. Some native browser hosts suppress animation-frame
 // callbacks while their window is observed externally, despite delivering
 // fetch/timer updates. Event-driven draws also avoid repeating unchanged poses.

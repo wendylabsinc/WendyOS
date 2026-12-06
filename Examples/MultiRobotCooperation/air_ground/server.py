@@ -1,4 +1,5 @@
 """Outdoor air-to-ground fixture using A2A tasks and an external MAVLink client."""
+import argparse
 import copy
 import hashlib
 from http.server import ThreadingHTTPServer
@@ -243,12 +244,38 @@ class AirGroundRuntime(Runtime):
 
 
 def main():
-    runtime = AirGroundRuntime(World(mavlink_bind=("127.0.0.1", int(os.environ.get("AIR_GROUND_MAVLINK_PORT", "14670")))))
-    server = ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("AIR_GROUND_SIM_PORT", "8915"))), Handler)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--sensor-mode', action='store_true')
+    parser.add_argument('--seed', type=int, default=10000)
+    parser.add_argument('--record-dir')
+    parser.add_argument('--port', type=int, default=int(os.environ.get('AIR_GROUND_SIM_PORT', '8915')))
+    parser.add_argument('--mavlink-port', type=int, default=int(os.environ.get('AIR_GROUND_MAVLINK_PORT', '14670')))
+    parser.add_argument('--scenario', choices=['normal', 'absent', 'occluded', 'obstructed'], default='normal')
+    args = parser.parse_args()
+    handler = Handler
+    if args.sensor_mode:
+        from .physics import random_scene
+        from .sensor_runtime import SensorRuntime, SensorHandler
+        config = random_scene(args.seed)
+        if args.scenario == 'absent':
+            config['target_present'] = False
+        elif args.scenario == 'occluded':
+            config['occluders'].append({'name':'target_cover','position':[config['target_position'][0],config['target_position'][1],.35],
+                'half_size':[.35,.35,.35], 'rgba':[.3,.3,.3,1.]})
+        elif args.scenario == 'obstructed':
+            config['sensor_noise']['lidar_dropout'] = 1.
+        world = World(mavlink_bind=('127.0.0.1',args.mavlink_port),scene_config=config,sensor_mode=True)
+        runtime = SensorRuntime(world,args.record_dir)
+        handler = SensorHandler
+    else:
+        runtime = AirGroundRuntime(World(mavlink_bind=('127.0.0.1',args.mavlink_port)))
+    server = ThreadingHTTPServer(('127.0.0.1',args.port), handler)
     server.runtime = runtime
     server.static_root = Path(__file__).resolve().parent/"static"
     runtime.thread = threading.Thread(target=runtime.run, daemon=True)
     runtime.thread.start()
+    if args.sensor_mode:
+        runtime.start_sensors()
     def stop(*_):
         runtime.stop()
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -263,6 +290,17 @@ def main():
             runtime.flight_thread.join(16)
         runtime.quit.set()
         runtime.thread.join(2)
+        if args.sensor_mode and runtime.sensor_thread:
+            runtime.sensor_thread.join(35)
+            if runtime.sensor_thread.is_alive():
+                raise RuntimeError('sensor worker did not finish; durable outbox retained')
+            if runtime.recorder:
+                with runtime.lock:
+                    final_tasks = {'generation':runtime.generation,'tasks':copy.deepcopy(list(runtime.tasks.values())[-20:]),
+                        'flight_phase':runtime.flight_phase,'flight_error':runtime.flight_error,'shutdown':True}
+                    final_stamp = {'epoch':runtime.world.epoch,'simulation_ns':round(runtime.world.data.time*1e9)}
+                runtime.record('task',final_tasks,final_stamp)
+                print(json.dumps(runtime.recorder.close()), flush=True)
         runtime.world.close()
         server.server_close()
 
