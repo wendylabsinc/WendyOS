@@ -924,9 +924,12 @@ keyframe-aligned encoded frames, so the episode can include footage before the
 trigger. The camera source's manifest entry reports the achieved offset, which
 may be shorter than requested when the campaign was recently armed or the
 ring's byte cap was reached. Snapshot cameras do not maintain this video ring.
-Audio, ROS 2, and telemetry start at the trigger. Every source's manifest entry
+SensorLink sensor topics (`ros2: /sensorlink/...`), which the agent records
+itself, keep pre-roll in memory, up to 16 MiB per campaign; a picture of such a
+topic (`store: picture` or `both`) starts at the trigger. Audio, other ROS 2
+topics, and telemetry start at the trigger. Every source's manifest entry
 preserves both the requested offset and the achieved offset; campaign deployment prints a warning
-when audio or ROS 2 pre-roll was requested. Unknown drop counts are displayed
+naming the sources that keep no pre-roll when a buffer was requested. Unknown drop counts are displayed
 as unknown, never as zero.
 
 A record the ring replays into an Episode is written with
