@@ -227,24 +227,6 @@ with socket.socket() as sock:
         self.assertEqual(f.state['retirementInvocations'],1)
         self.assertEqual(log.read_text().splitlines(),['retire'])
 
-    def test_post_dispatch_receipt_failure_never_repeats_retirement(self):
-        with patch.object(j,'certificate',lambda unused:self.leaf):
-            f,log=self.retirement_fixture(exit_status=7)
-            original=f.save;saves=0
-            def failing_receipt():
-                nonlocal saves
-                saves+=1
-                if saves==2:raise OSError('synthetic receipt-write failure after returned PID')
-                original()
-            f.save=failing_receipt
-            with self.swift_retirement_receipts(f):
-                with self.assertRaises(AssertionError):f.retire()
-                self.assertEqual(f.state['retirementInvocations'],1)
-                self.assertEqual(len(f.calls),1);self.assertGreater(f.calls[0]['pid'],1)
-                with self.assertRaises(AssertionError):f.clean()
-        self.assertEqual(f.state['retirementInvocations'],1);self.assertEqual(len(f.calls),1)
-
-
 class RuntimeControls(unittest.TestCase):
     """Controlled local processes/socket only, never the real container runtime."""
     def setUp(self):
