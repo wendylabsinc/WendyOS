@@ -1071,6 +1071,8 @@ run_swift_test_with_timeout() {
   shift 2
 
   python3 - "$timeout_seconds" "$timeout_path" "$@" <<'PY'
+import atexit
+import tempfile
 import json
 import os
 import signal
@@ -1091,10 +1093,38 @@ timeout_seconds = int(sys.argv[1])
 timeout_path = sys.argv[2]
 command = sys.argv[3:]
 started_at = time.time()
-process = subprocess.Popen(command, start_new_session=True)
+# SwiftPM can launch the test worker in a new process group. Its owned
+# supervisors take shared locks before spawning. Unlink closes admission;
+# the exclusive lock below proves their registered commands have drained.
+lease = None
+env = os.environ.copy()
+if os.name == "posix" and timeout_seconds > 0:
+    import fcntl
+    lease_dir = os.path.dirname(os.path.abspath(timeout_path))
+    os.makedirs(lease_dir, exist_ok=True)
+    lease = tempfile.NamedTemporaryFile(prefix=".owned-process-", dir=lease_dir, delete=False)
+    def remove_lease():
+        if os.path.exists(lease.name):
+            os.unlink(lease.name)
+    atexit.register(remove_lease)
+    env["WENDY_E2E_PROCESS_LEASE"] = lease.name
+process = subprocess.Popen(command, start_new_session=True, env=env)
 try:
     exit_status = process.wait(timeout=None if timeout_seconds == 0 else timeout_seconds)
 except subprocess.TimeoutExpired:
+    if lease is not None:
+        remove_lease()
+        drain_deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                print("==> Owned command supervisors released their suite leases", flush=True)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= drain_deadline:
+                    print("==> ERROR: owned supervisor drain was not verified", flush=True)
+                    break
+                time.sleep(0.01)
     elapsed = time.time() - started_at
     message = (
         f"Swift E2E test process exceeded {timeout_seconds} seconds and was "
