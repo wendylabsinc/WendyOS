@@ -423,6 +423,26 @@
         }
 
         @Test
+        func `missing executable is reported and leaves the session usable`() async throws {
+            let session = try await session()
+            let missing = FileManager.default.temporaryDirectory
+                .appendingPathComponent("wendy-e2e-missing-\(UUID().uuidString)")
+            let child = try await session.startProcess(
+                executable: missing.path,
+                timeoutSeconds: 5,
+                recording: .privateCommand
+            )
+            let pid = await child.pid
+            let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+            #expect(exit.code == 126)
+            #expect(!exit.timedOut)
+            absent(pid)
+
+            let followUp = try await session.run(executable: "/usr/bin/true", timeoutSeconds: 5)
+            #expect(followUp.status.isSuccess)
+        }
+
+        @Test
         func `PTY final observation detects an unrestored terminal`() async throws {
             let session = try await session()
             let child = try await session.startProcess(
