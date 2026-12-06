@@ -5,6 +5,10 @@ import WendyE2EWorkspace
 
 #if os(Windows)
     @preconcurrency import WinSDK
+#elseif os(macOS)
+    import Darwin
+#elseif os(Linux)
+    import Glibc
 #endif
 
 struct ResourceFixtureCommand: AsyncParsableCommand {
@@ -306,6 +310,34 @@ struct ResourceFixtureProject {
             token: token,
             target: Target(app: app, fixture: fixture, device: device, addresses: addresses)
         )
+        try claim(owner: owner)
+
+        let source = repository.appendingPathComponent(".github/ci-tests", isDirectory: true)
+            .appendingPathComponent(fixture, isDirectory: true)
+        try FileManager.default.copyItem(at: source, to: project)
+        let manifest = project.appendingPathComponent("wendy.json")
+        let bytes = try Data(contentsOf: manifest)
+        guard var object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+            object["appId"] as? String == "sh.wendy.ci." + fixture
+        else { throw ValidationError("Unexpected source fixture manifest") }
+        object["appId"] = app
+        var updated = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted])
+        updated.append(0x0A)
+        try updated.write(to: manifest, options: .atomic)
+    }
+
+    private func claim(owner: Owner) throws {
+        #if !os(Windows)
+            var blocked = sigset_t()
+            sigemptyset(&blocked)
+            for signal in [SIGTERM, SIGINT, SIGHUP] { sigaddset(&blocked, signal) }
+            var previous = sigset_t()
+            guard pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0 else {
+                throw ValidationError("Could not protect resource fixture ownership creation")
+            }
+            defer { _ = pthread_sigmask(SIG_SETMASK, &previous, nil) }
+        #endif
+
         var attributes: [FileAttributeKey: Any] = [:]
         #if !os(Windows)
             attributes[.posixPermissions] = 0o700
@@ -327,19 +359,6 @@ struct ResourceFixtureProject {
             try? FileManager.default.removeItem(at: directory)
             throw error
         }
-
-        let source = repository.appendingPathComponent(".github/ci-tests", isDirectory: true)
-            .appendingPathComponent(fixture, isDirectory: true)
-        try FileManager.default.copyItem(at: source, to: project)
-        let manifest = project.appendingPathComponent("wendy.json")
-        let bytes = try Data(contentsOf: manifest)
-        guard var object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-            object["appId"] as? String == "sh.wendy.ci." + fixture
-        else { throw ValidationError("Unexpected source fixture manifest") }
-        object["appId"] = app
-        var updated = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted])
-        updated.append(0x0A)
-        try updated.write(to: manifest, options: .atomic)
     }
 
     func authorize(addresses: [String]) throws -> Bool {
