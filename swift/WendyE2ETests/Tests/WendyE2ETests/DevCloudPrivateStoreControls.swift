@@ -360,6 +360,7 @@
                         let privateState: String
                         let privateStateRemoved: Bool
                         let binarySHA256: [String: String]
+                        let nativeCapture: Bool
                         let forcedCleanup: Bool
                         let inspectionFailed: Bool
                         let exit: Int32
@@ -371,7 +372,7 @@
                     try #require(
                         Set(finished.binarySHA256.keys) == ["containerd", "ctr"]
                             && finished.exit == 0 && !finished.forcedCleanup
-                            && !finished.inspectionFailed
+                            && !finished.inspectionFailed && !finished.nativeCapture
                             && finished.privateStateRemoved
                             && !FileManager.default.fileExists(atPath: finished.privateState)
                     )
