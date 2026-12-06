@@ -10,6 +10,9 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
         subcommands: [
             ReferenceCommand.self,
             CaptureCommand.self, SourceCommand.self,
+            SuiteWatchdogCommand.self,
+            ContextFixtureCommand.self,
+            ConnectionObservationCommand.self,
             AggregateCommand.self,
             ReportCommand.self,
             ReviewCommand.self,

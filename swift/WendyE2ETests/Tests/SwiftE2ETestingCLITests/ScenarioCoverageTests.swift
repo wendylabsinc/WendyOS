@@ -3,6 +3,8 @@ import Testing
 
 @testable import SwiftE2ETestingCLI
 
+private final class ScenarioCoverageToolLocation: NSObject {}
+
 @Suite(.serialized)
 struct `scenario coverage lifecycle` {
     @Test func `one real suite attributes CLI and managed Agent operations and cleanup`() throws {
@@ -62,6 +64,17 @@ struct `scenario coverage lifecycle` {
         env["WENDY_E2E_CLI_BIN_DIR"] = f.cli.deletingLastPathComponent().path
         env["WENDY_E2E_CLI_AUTH_CONFIG_PATH"] =
             f.repo.appendingPathComponent("missing-auth.json").path
+        // The extracted watchdog function is a caller of the already-built
+        // companion, just like the stock launcher's post-bootstrap lifecycle.
+        let toolDirectories = [
+            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent(),
+            Bundle(for: ScenarioCoverageToolLocation.self).bundleURL.deletingLastPathComponent(),
+        ]
+        env["SUITE_TOOL"] = try #require(
+            toolDirectories.map {
+                $0.appendingPathComponent("swift-e2e-testing")
+            }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        ).path
         let xml = f.run.appendingPathComponent("test-results.xml")
         let result = try CoverageIO.execute(
             [
@@ -189,7 +202,7 @@ struct `scenario coverage lifecycle` {
                     ] + arguments,
                     environment: env
                 )
-                #expect(exited.status == 124)
+                #expect(exited.status == 124, Comment(rawValue: exited.error + exited.text))
             } else {
                 exited = try CoverageIO.execute(arguments, environment: env)
                 #expect(exited.status != 0)
@@ -225,10 +238,12 @@ private func scenarioPackage(_ f: GoCoverageFixture, request: URL) throws -> URL
         at: package.appendingPathComponent("Sources"),
         withIntermediateDirectories: true
     )
-    try FileManager.default.copyItem(
-        at: original.appendingPathComponent("Sources/WendyE2ETesting"),
-        to: package.appendingPathComponent("Sources/WendyE2ETesting")
-    )
+    for target in ["WendyE2ETesting", "CWendyProcess"] {
+        try FileManager.default.copyItem(
+            at: original.appendingPathComponent("Sources/" + target),
+            to: package.appendingPathComponent("Sources/" + target)
+        )
+    }
     try FileManager.default.copyItem(
         at: original.appendingPathComponent("Tests/WendyE2ETests/CLIAndAgentScenario.swift"),
         to: tests.appendingPathComponent("CLIAndAgentScenario.swift")
@@ -241,7 +256,8 @@ private func scenarioPackage(_ f: GoCoverageFixture, request: URL) throws -> URL
         .package(path: \(String(reflecting: original.appendingPathComponent(".build/checkouts/swift-subprocess").path))),
         .package(path: \(String(reflecting: original.appendingPathComponent(".build/checkouts/swift-system").path)))
     ], targets: [
-        .target(name: "WendyE2ETesting", dependencies: [.product(name: "Subprocess", package: "swift-subprocess"), .product(name: "SystemPackage", package: "swift-system")], swiftSettings: settings),
+        .target(name: "CWendyProcess"),
+        .target(name: "WendyE2ETesting", dependencies: [.target(name: "CWendyProcess", condition: .when(platforms: [.linux, .macOS])), .product(name: "Subprocess", package: "swift-subprocess"), .product(name: "SystemPackage", package: "swift-system")], swiftSettings: settings),
         .testTarget(name: "ScenarioFixtures", dependencies: ["WendyE2ETesting"], swiftSettings: settings)
     ])
     """.write(
