@@ -19,7 +19,7 @@ import (
 
 // The interop tests publish with this package's writer and require real ROS 2
 // nodes to receive the samples. They need a ROS 2 install with rclpy, so they
-// run through .github/scripts/test-rtps-publisher-ros2.sh, which starts them
+// run through `swift-e2e-testing ros2-interop`, which starts them
 // inside a ROS 2 image, and are skipped everywhere else.
 const interopSubscriberEnv = "WENDY_ROS2_INTEROP_SUBSCRIBER"
 
@@ -166,7 +166,7 @@ func temperaturePayload(frameID string, celsius float64) []byte {
 
 func TestROS2NodesReceiveTemperatureSamples(t *testing.T) {
 	if os.Getenv(interopSubscriberEnv) == "" {
-		t.Skip("needs a ROS 2 install; run .github/scripts/test-rtps-publisher-ros2.sh")
+		t.Skip("needs a ROS 2 install; run `swift-e2e-testing ros2-interop`")
 	}
 	const topic, count = "/wendy_interop/temperature", 25
 	domain := 40
@@ -250,7 +250,7 @@ func TestROS2NodesReceiveTemperatureSamples(t *testing.T) {
 
 func TestROS2NodesReceiveRawByteSamples(t *testing.T) {
 	if os.Getenv(interopSubscriberEnv) == "" {
-		t.Skip("needs a ROS 2 install; run .github/scripts/test-rtps-publisher-ros2.sh")
+		t.Skip("needs a ROS 2 install; run `swift-e2e-testing ros2-interop`")
 	}
 	const topic, count = "/wendy_interop/raw", 5
 	domain := 70

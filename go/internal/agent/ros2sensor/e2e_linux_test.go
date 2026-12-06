@@ -28,7 +28,7 @@ import (
 // These tests run the whole path with the real pieces: a simulated SensorLink
 // board that offers only a temperature channel, the agent's supervisor and
 // bridge, and a ROS 2 node subscribed with rclpy. They need a ROS 2 install,
-// so they run through .github/scripts/test-rtps-publisher-ros2.sh and are
+// so they run through `swift-e2e-testing ros2-interop` and are
 // skipped elsewhere.
 
 type tcpDialer struct{}
@@ -55,7 +55,7 @@ func celsius(v float32) []byte {
 func TestROS2NodeReceivesAPairedTemperatureSensor(t *testing.T) {
 	subscriber := os.Getenv("WENDY_ROS2_INTEROP_SUBSCRIBER")
 	if subscriber == "" {
-		t.Skip("needs a ROS 2 install; run .github/scripts/test-rtps-publisher-ros2.sh")
+		t.Skip("needs a ROS 2 install; run `swift-e2e-testing ros2-interop`")
 	}
 	for i, rmw := range []string{"rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"} {
 		t.Run(rmw, func(t *testing.T) { pairedSensorReachesROS2Node(t, subscriber, rmw, 90+i, false) })
@@ -64,12 +64,12 @@ func TestROS2NodeReceivesAPairedTemperatureSensor(t *testing.T) {
 
 // TestIsolatedROS2AppReceivesAPairedTemperatureSensor has the ROS 2 app in a
 // network namespace of its own, as an app is by default, so the agent has to
-// enter that namespace to publish. That takes CAP_SYS_ADMIN; the script runs
-// it in a container that has it.
+// enter that namespace to publish. That takes CAP_SYS_ADMIN; the Swift runner
+// gives this pass the required container capabilities.
 func TestIsolatedROS2AppReceivesAPairedTemperatureSensor(t *testing.T) {
 	subscriber := os.Getenv("WENDY_ROS2_INTEROP_SUBSCRIBER")
 	if subscriber == "" || os.Getenv("WENDY_ROS2_INTEROP_NETNS") == "" {
-		t.Skip("needs a ROS 2 install and the right to enter network namespaces; run .github/scripts/test-rtps-publisher-ros2.sh")
+		t.Skip("needs a ROS 2 install and the right to enter network namespaces; run `swift-e2e-testing ros2-interop`")
 	}
 	for i, rmw := range []string{"rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"} {
 		t.Run(rmw, func(t *testing.T) { pairedSensorReachesROS2Node(t, subscriber, rmw, 95+i, true) })

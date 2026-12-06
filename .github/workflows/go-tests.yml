@@ -429,7 +429,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/ros-scopes/ros-image.tar" "$RUNNER_TEMP/ros-scopes/old-loopback.test" "$RUNNER_TEMP/ros-scopes/fail-open-routes.test"
       - name: Require real ROS 2 nodes to receive samples the agent publishes
         timeout-minutes: 15
-        run: bash .github/scripts/test-rtps-publisher-ros2.sh
+        run: swift run --package-path "$GITHUB_WORKSPACE/swift/WendyE2ETests" swift-e2e-testing ros2-interop --repository "$GITHUB_WORKSPACE"
       - name: Require real kernel driver install, replacement, rollback and reboot
         if: ${{ !cancelled() && steps.runtimes.outcome == 'success' }}
         timeout-minutes: 30

@@ -726,6 +726,14 @@ controls. The fixture copies the talker's domain, RMW and CycloneDDS settings
 into each container exec call. Direct snapshots do not substitute for the
 continuous departure window.
 
+The Go Tests workflow also runs `swift-e2e-testing ros2-interop` on Linux. That
+internal command builds the existing Go test binaries and runs them against the
+real Humble subscriber in loopback-only, wider-discovery and isolated-app
+containers. Swift owns container setup, required-pass checks and cleanup; the
+Go test bodies and Python subscriber remain the workloads. It requires Go and
+Docker, and treats skips or missing expected passes as failures. Use `--scope`
+or `--pattern` to narrow a local diagnostic run.
+
 For the separate device-scoped bus journey, also set `WENDY_E2E_ROS2_DEVICE_BUS=true`
 and select `--filter 'follows host-network chatter'`. It uses a separate two-service
 manifest with an explicit host entitlement and the example's locked Stagefiles.
