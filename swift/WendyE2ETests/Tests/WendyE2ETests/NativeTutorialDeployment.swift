@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WendyE2ETesting
+import WendyE2EWorkspace
 
 struct NativeTutorialDeployment {
     enum Phase { case initial, source, recipe }
