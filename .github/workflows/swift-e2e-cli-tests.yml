@@ -72,6 +72,10 @@ jobs:
             fi
           done
 
+      - name: Run ROS2 bag reader controls
+        working-directory: swift/WendyE2ETests
+        run: swift test --filter ROS2BagReaderTests
+
       - name: Run CLI tests
         working-directory: swift/WendyE2ETests
         run: swift test --filter SwiftE2ETestingCLITests
