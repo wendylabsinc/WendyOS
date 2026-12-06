@@ -181,6 +181,7 @@ function applyState(state) {
   lastReceived = now;
   latest = state;
   updateSensors();
+  refreshCameraImages();
   $('sim-time').textContent = `${state.time.toFixed(1)} s`;
   const scout = state.robots?.scout;
   if (epochChanged) {
@@ -442,7 +443,6 @@ function renderView() {
 // images and estimates are the actual acquisition products used by agents.
 const cameraCards = new Map();
 let toolsLoading = false;
-let imagesLoading = false;
 let configuredSensorMode = null;
 function numeric(value, digits = 2) { return Number.isFinite(value) ? value.toFixed(digits) : '—'; }
 function sensorAge(stamp, epoch) {
@@ -503,28 +503,54 @@ async function discoverCameras() {
   finally { toolsLoading = false; }
 }
 async function refreshCameraImages() {
-  if (!latest?.sensor_mode || imagesLoading) return;
-  imagesLoading = true;
-  try {
-    await Promise.all([...cameraCards.values()].map(async card => {
+  if (!latest?.sensor_mode) return;
+  await Promise.all([...cameraCards.values()].map(async card => {
+      if (card.loading || performance.now() < (card.nextRefreshAt || 0)) return;
+      card.loading = true;
+      card.nextRefreshAt = performance.now() + 500;
+      let next = null;
+      const previous = card.objectURL;
       try {
-        const response = await fetch(card.url, {cache:'no-store', signal:AbortSignal.timeout(3000)});
+        const url = new URL(card.url, location.href);
+        url.searchParams.set('display_request', String(Date.now()));
+        const response = await fetch(url, {cache:'no-store', signal:AbortSignal.timeout(3000)});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         if (!response.headers.get('Content-Type')?.startsWith('image/png')) throw new Error('invalid image content type');
         const stamp = response.headers.get('X-Simulation-NS');
         const epoch = response.headers.get('X-Simulation-Epoch');
         const content = await response.blob();
         if (content.size > 2 * 1024 * 1024) throw new Error('frame exceeds display limit');
-        const next = URL.createObjectURL(content);
-        const previous = card.objectURL;
-        card.objectURL = next; card.img.src = next; card.img.hidden = false;
+        next = URL.createObjectURL(content);
+        // Safari may defer image decoding in background tabs. Do not replace
+        // or revoke a frame while its decode is still pending, and keep each
+        // camera's next fetch behind this complete load/decode transaction.
+        const decoded = new Image();
+        decoded.alt = card.img.alt;
+        decoded.src = next;
+        let decodeTimer;
+        try {
+          await Promise.race([decoded.decode(), new Promise((_, reject) => {
+            decodeTimer = setTimeout(() => reject(new Error('image decode timeout')), 2000);
+          })]);
+        } finally { clearTimeout(decodeTimer); }
+        // Install the decoded element itself. Decoding the same URL again on
+        // an existing image can wait indefinitely in a background Safari tab.
+        card.img.replaceWith(decoded);
+        card.img = decoded;
+        card.objectURL = next; next = null;
         if (previous) URL.revokeObjectURL(previous);
         card.stamp = stamp !== null && Number.isFinite(Number(stamp)) ? Number(stamp) : null;
         card.epoch = epoch !== null && Number.isFinite(Number(epoch)) ? Number(epoch) : null;
         card.error = null;
-      } catch (error) { card.error = error.message; }
-    }));
-  } finally { imagesLoading = false; updateSensorFreshness(); }
+      } catch (error) {
+        if (previous && next) card.img.src = previous;
+        card.error = error.message;
+      } finally {
+        if (next) URL.revokeObjectURL(next);
+        card.loading = false;
+        updateSensorFreshness();
+      }
+  }));
 }
 function updateSensorFreshness() {
   if (!latest?.sensor_mode) return;
@@ -539,7 +565,6 @@ function updateSensorFreshness() {
     card.caption.textContent = `${titleCase(card.id)} · ${stamp} · ${good ? `${numeric(age, 2)} s old` : 'STALE / unavailable'}${card.error ? ` · ${card.error}` : ''}`;
   }
 }
-setInterval(refreshCameraImages, 500);
 
 // Render on actual updates. Some native browser hosts suppress animation-frame
 // callbacks while their window is observed externally, despite delivering
