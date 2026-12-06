@@ -256,7 +256,10 @@ struct `stock Bash coverage lifecycle` {
                 let root = try CoverageIO.temporaryDirectory()
                 defer { try? FileManager.default.removeItem(at: root) }
                 let tool = root.appendingPathComponent("swift-e2e-testing")
-                try Data("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$ARGV_FILE\"\n".utf8).write(to: tool)
+                try Data("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$ARGV_FILE\"\n".utf8).write(
+                    to: tool,
+                    options: .atomic
+                )
                 try FileManager.default.setAttributes(
                     [.posixPermissions: 0o755],
                     ofItemAtPath: tool.path
@@ -265,7 +268,7 @@ struct `stock Bash coverage lifecycle` {
                 try Data(
                     "#!/bin/sh\ncase \"$*\" in *--show-bin-path*) printf '%s\\n' \"$FAKE_BIN\";; esac\n"
                         .utf8
-                ).write(to: swift)
+                ).write(to: swift, options: .atomic)
                 try FileManager.default.setAttributes(
                     [.posixPermissions: 0o755],
                     ofItemAtPath: swift.path
@@ -288,7 +291,13 @@ struct `stock Bash coverage lifecycle` {
                     ["/bin/bash", "-euo", "pipefail", "-c", script],
                     environment: environment
                 )
-                try #require(result.status == 0, Comment(rawValue: result.error))
+                try #require(
+                    result.status == 0,
+                    Comment(
+                        rawValue:
+                            "phase=\(phase), managed=\(managed), guests=\(guests): \(result.error)"
+                    )
+                )
                 let arguments = try String(contentsOf: argv, encoding: .utf8).components(
                     separatedBy: "\0"
                 )
