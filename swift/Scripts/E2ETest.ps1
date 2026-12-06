@@ -416,6 +416,22 @@ $script:CLIAuthConfigPath = Resolve-CLIAuthConfigPath
 Build-CLI
 Test-CLIAuthFixture
 
+$CLITestToolDir = $env:WENDY_E2E_CLI_TEST_TOOL_DIR
+if ($env:WENDY_E2E_LEGACY_INTEGRATION -eq 'true' -and -not $CLITestToolDir) {
+    Write-Output '==> Building Swift resource-fixture host tool'
+    Push-Location $PackageDir
+    try {
+        & swift build --product swift-e2e-testing
+        if ($LASTEXITCODE -ne 0) { throw "ERROR: Swift E2E tool build failed with exit status $LASTEXITCODE." }
+        $CLITestToolDir = ((& swift build --show-bin-path) | Select-Object -Last 1).Trim()
+        if (-not (Test-Path -LiteralPath (Join-Path $CLITestToolDir 'swift-e2e-testing.exe') -PathType Leaf)) {
+            throw 'ERROR: Swift E2E resource-fixture tool was not produced.'
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
 $swiftArgs = @('test')
 if (-not $Parallel) { $swiftArgs += '--no-parallel' }
 if ($TestFilters.Count -eq 1) {
@@ -430,6 +446,7 @@ $env:WENDY_E2E_RUN_DIR = $script:RunDir
 $env:WENDY_E2E_CLI_RUN_DIR = $script:CLIRunDir
 $env:WENDY_E2E_CLI_REPO_DIR = if ($script:CLIRepoDir) { $script:CLIRepoDir } else { '' }
 $env:WENDY_E2E_CLI_BIN_DIR = if ($script:CLIBinDir) { $script:CLIBinDir } else { '' }
+$env:WENDY_E2E_CLI_TEST_TOOL_DIR = if ($CLITestToolDir) { $CLITestToolDir } else { '' }
 $env:WENDY_E2E_CLI_AUTH_CONFIG_PATH = if ($script:CLIAuthConfigPath) { $script:CLIAuthConfigPath } else { '' }
 $env:WENDY_E2E_CLI_USER = if ($CLIUser) { $CLIUser } else { '' }
 $env:WENDY_E2E_CLI_ADDRESS = if ($CLIAddress) { $CLIAddress } else { '' }

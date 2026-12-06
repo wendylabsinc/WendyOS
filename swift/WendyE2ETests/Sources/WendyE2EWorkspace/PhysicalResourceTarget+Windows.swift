@@ -11,7 +11,7 @@
             let host = try hostName(from: selector)
             var startup = WSADATA()
             guard WSAStartup(0x0202, &startup) == 0 else { throw Invalid() }
-            defer { WSACleanup() }
+            defer { _ = WSACleanup() }
 
             var hints = ADDRINFOW()
             hints.ai_family = 0
@@ -30,12 +30,18 @@
                 let info = current.pointee
                 guard let address = info.ai_addr else { throw Invalid() }
                 if info.ai_family == AF_INET {
+                    guard Int(info.ai_addrlen) >= MemoryLayout<SOCKADDR_IN>.size else {
+                        throw Invalid()
+                    }
                     let socketAddress = address.withMemoryRebound(
                         to: SOCKADDR_IN.self,
                         capacity: 1
                     ) { $0.pointee }
                     ipv4.append(withUnsafeBytes(of: socketAddress.sin_addr) { Array($0) })
                 } else if info.ai_family == AF_INET6 {
+                    guard Int(info.ai_addrlen) >= MemoryLayout<SOCKADDR_IN6>.size else {
+                        throw Invalid()
+                    }
                     let socketAddress = address.withMemoryRebound(
                         to: SOCKADDR_IN6.self,
                         capacity: 1
@@ -96,7 +102,8 @@
                 else { throw Invalid() }
             }
             guard !host.isEmpty, !host.utf8.contains(0),
-                host.lowercased().split(separator: ".").last != "localhost"
+                host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    .split(separator: ".").last != "localhost"
             else { throw Invalid() }
             return String(host)
         }
