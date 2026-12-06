@@ -156,27 +156,31 @@ extension SourceBuildFixture {
 
     @discardableResult
     static func recordBuildFailureLog(_ cli: WendyE2ESession, stderr: String) async -> String? {
-        let prefix = "  Build log: "
-        let references = stderr.split(separator: "\n").filter { $0.hasPrefix(prefix) }
-        guard !references.isEmpty else { return nil }  // The CLI can emit the log directly.
-        guard references.count == 1, let reference = references.first else {
-            Issue.record("Multiple build log paths in the failed deployment's stderr")
+        #if os(macOS) || os(Linux)
+            let prefix = "  Build log: "
+            let references = stderr.split(separator: "\n").filter { $0.hasPrefix(prefix) }
+            guard !references.isEmpty else { return nil }  // The CLI can emit the log directly.
+            guard references.count == 1, let reference = references.first else {
+                Issue.record("Multiple build log paths in the failed deployment's stderr")
+                return nil
+            }
+            do {
+                let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
+                    .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
+                let result = try await cli.run(
+                    executable: tool.path,
+                    arguments: ["_build-failure-log", String(reference.dropFirst(prefix.count))],
+                    timeoutSeconds: 30
+                )
+                try result.requireSuccess()
+                return result.stdout
+            } catch {
+                Issue.record(error, "Could not record the CLI-referenced Buildx log")
+                return nil
+            }
+        #else
             return nil
-        }
-        do {
-            let tool = URL(fileURLWithPath: try WendyE2ESession.processRunnerPath())
-                .deletingLastPathComponent().appendingPathComponent("swift-e2e-testing")
-            let result = try await cli.run(
-                executable: tool.path,
-                arguments: ["_build-failure-log", String(reference.dropFirst(prefix.count))],
-                timeoutSeconds: 30
-            )
-            try result.requireSuccess()
-            return result.stdout
-        } catch {
-            Issue.record(error, "Could not record the CLI-referenced Buildx log")
-            return nil
-        }
+        #endif
     }
 
     private func observeDeployment(
