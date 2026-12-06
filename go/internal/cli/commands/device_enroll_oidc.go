@@ -14,6 +14,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -40,17 +41,33 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	if err := cloudenroll.CheckAgentEnrollment(ctx, conn.Conn); err != nil {
 		return nil, "", err
 	}
-	org := cachedCloudOrganizationName(auth)
-	name, err := enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
-	if err != nil {
-		return nil, "", err
+	offline := offlineEnrollmentRequested(ctx)
+	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
+	var observed peer.Peer
+	var staged string
+	if offline {
+		var err error
+		observed, staged, err = offlineEnrollmentStatus(ctx, agent)
+		if err != nil {
+			return nil, "", err
+		}
 	}
-	// The identity is minted here and never derived from the name. device_id is
-	// irreversible -- it becomes the SPIFFE SAN for the life of the device --
-	// while the name is a renameable, organization-unique discovery key, so
-	// deriving one from the other would make a relabelling rewrite an identity
-	// that pki-core has already stamped into certificates.
-	deviceID := uuid.NewString()
+
+	var org string
+	if staged == "" {
+		org = cachedCloudOrganizationName(auth)
+		var err error
+		name, err = enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	// Keep the UUID already reserved for a first-boot handoff.
+	deviceID := staged
+	if deviceID == "" {
+		deviceID = uuid.NewString()
+	}
 	cfg, err := cloudenroll.EnrollmentConfig(auth, deviceID, directoryURL)
 	if err != nil {
 		return nil, "", err
@@ -59,10 +76,33 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 		return nil, "", fmt.Errorf("OIDC session has no Cloud gRPC endpoint")
 	}
 
-	if err := cloudenroll.CheckDeviceInternet(ctx, conn.Conn, cfg.DirectoryURL); err != nil {
-		return nil, "", err
+	rpcCtx := ctx
+	if offline {
+		rpcCtx, err = prepareOfflineEnrollment(ctx, agent, observed, staged, cfg.DirectoryURL)
+		if err != nil {
+			return nil, "", err
+		}
+		if staged != "" {
+			resp, err := agent.StartACMEProvisioning(rpcCtx, &agentpbv2.StartACMEProvisioningRequest{
+				CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
+			})
+			if err != nil {
+				return nil, "", fmt.Errorf("completing staged enrollment: %w", err)
+			}
+			expected, _ := cfg.PrincipalURI()
+			if resp.GetPrincipalUri() != expected {
+				return nil, "", fmt.Errorf("agent returned an unexpected enrollment identity")
+			}
+			identity, err := certs.ParseDevicePrincipal(expected)
+			return &identity, "", err
+		}
 	}
-	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
+
+	if !offline {
+		if err := cloudenroll.CheckDeviceInternet(ctx, conn.Conn, cfg.DirectoryURL); err != nil {
+			return nil, "", err
+		}
+	}
 	hw, err := cloudenroll.ReadHardware(ctx, conn.Conn)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %v; enrolling without hardware details.\n", err)
@@ -92,7 +132,7 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 		return nil, "", err
 	}
 
-	resp, err := agent.StartACMEProvisioning(ctx, &agentpbv2.StartACMEProvisioningRequest{
+	resp, err := agent.StartACMEProvisioning(rpcCtx, &agentpbv2.StartACMEProvisioningRequest{
 		CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
 		EabKeyId: cfg.EABKeyID, EabHmacKey: cfg.EABHMACKey,
 	})
@@ -106,7 +146,9 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	if resp.GetPrincipalUri() != expected {
 		return nil, "", fmt.Errorf("agent returned an unexpected enrollment identity")
 	}
-	fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
+	if !offline {
+		fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
+	}
 	identity, err := certs.ParseDevicePrincipal(expected)
 	return &identity, name, err
 }

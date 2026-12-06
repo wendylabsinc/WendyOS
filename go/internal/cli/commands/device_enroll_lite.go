@@ -39,7 +39,11 @@ type liteEnrollmentDevice interface {
 // Enrollment uses the selected device's protocol, sharing auth and selection
 // with the existing enroll command and the provider's connection handling.
 func runSelectedDeviceEnrollment(cmd *cobra.Command, target *SelectedDevice, auth *config.AuthConfig, name string, orgID int32, acmeDirectoryURL string, opts liteEnrollmentOptions) error {
+	offline, _ := cmd.Flags().GetBool("offline")
 	if target.External != nil && target.External.ProviderKey == "wendy-lite" {
+		if offline {
+			return fmt.Errorf("--offline requires a WendyOS device with USB Ethernet")
+		}
 		if orgID != 0 || acmeDirectoryURL != "" {
 			return fmt.Errorf("Wendy Lite uses the selected session's tenant and CSR enrollment; --org and --acme-directory-url do not apply")
 		}
@@ -52,10 +56,16 @@ func runSelectedDeviceEnrollment(cmd *cobra.Command, target *SelectedDevice, aut
 	if err != nil {
 		return err
 	}
-	if err := promptEnrollmentWifiFn(cmd.Context(), conn); err != nil {
+	ctx := cmd.Context()
+	if offline {
+		proxyPort, _ := cmd.Flags().GetUint16("offline-proxy-port")
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		ctx = context.WithValue(ctx, offlineEnrollmentKey{}, proxyPort)
+	} else if err := promptEnrollmentWifiFn(ctx, conn); err != nil {
 		return err
 	}
-	ctx := cmd.Context()
 	if target.recordEnrollmentBinding != nil {
 		ctx = context.WithValue(ctx, enrollmentBindingRecorderKey{}, target.recordEnrollmentBinding)
 	}
