@@ -128,6 +128,27 @@
             ["PATH": path, "HOME": home]
         }
 
+        static func removeOwnedStore(
+            at url: URL,
+            expectedIdentity: Identity,
+            mountInfo: String
+        ) throws {
+            guard try Identity(url) == expectedIdentity else {
+                throw AppTerminalError("Store identity changed")
+            }
+            for row in mountInfo.split(separator: "\n") {
+                let fields = row.split(separator: " ")
+                guard fields.count > 5, fields[4] != Substring(url.path),
+                    !fields[4].hasPrefix(url.path + "/")
+                else {
+                    throw AppTerminalError(
+                        "Private runtime mount remains or mount inventory is incomplete"
+                    )
+                }
+            }
+            try FileManager.default.removeItem(at: url)
+        }
+
         func start() async throws {
             guard facts.privateState == nil else {
                 throw AppTerminalError("Private store already started")
@@ -328,19 +349,15 @@
             else {
                 throw AppTerminalError("Unconfirmed runtime shutdown; preserve private state")
             }
-            let url = try root
             let mounts = try String(contentsOfFile: "/proc/self/mountinfo", encoding: .utf8)
-            for row in mounts.split(separator: "\n") {
-                let fields = row.split(separator: " ")
-                guard fields.count > 5, fields[4] != Substring(url.path),
-                    !fields[4].hasPrefix(url.path + "/")
-                else {
-                    throw AppTerminalError(
-                        "Private runtime mount remains or mount inventory is incomplete"
-                    )
-                }
+            guard let path = facts.privateState, let identity = facts.directoryIdentity else {
+                throw AppTerminalError("No owned private runtime identity")
             }
-            try files.removeItem(at: url)
+            try Self.removeOwnedStore(
+                at: URL(fileURLWithPath: path),
+                expectedIdentity: identity,
+                mountInfo: mounts
+            )
             facts.privateStateRemoved = true
             try save()
         }

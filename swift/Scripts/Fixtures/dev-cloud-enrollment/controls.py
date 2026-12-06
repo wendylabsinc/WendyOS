@@ -316,13 +316,4 @@ if 'images' in args and pathlib.Path(IMAGES).exists():print('unexpected-image')
             with self.assertRaises(OSError):self.runtime.start()
         self.runtime.stop();self.assertTrue(all(stream.closed for stream in self.runtime.streams))
 
-    def test_replaced_private_runtime_is_not_removed(self):
-        self.runtime.start();self.runtime.stop()
-        original=self.runtime.root;held=original.with_name(original.name+'-original');original.rename(held);original.mkdir(mode=0o700)
-        try:
-            with self.assertRaises(AssertionError):self.runtime.remove()
-            self.assertTrue(original.exists());self.assertTrue(held.exists())
-        finally:original.rmdir();held.rename(original)
-
-
 if __name__ == '__main__': unittest.main(verbosity=2)

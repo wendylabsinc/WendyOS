@@ -192,6 +192,43 @@
             #expect(try DevCloudPrivateStore.Identity(owned) != expected)
         }
 
+        @Test func replacedPrivateRuntimeIsNotRemoved() throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let runtime = root.appendingPathComponent("runtime")
+            let original = root.appendingPathComponent("runtime-original")
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            try files.createDirectory(
+                at: runtime,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            defer { try? files.removeItem(at: root) }
+            let originalMarker = runtime.appendingPathComponent("owned")
+            try Data("original runtime".utf8).write(to: originalMarker)
+            let expected = try DevCloudPrivateStore.Identity(runtime)
+
+            try files.moveItem(at: runtime, to: original)
+            let retainedMarker = original.appendingPathComponent("owned")
+            try files.createDirectory(
+                at: runtime,
+                withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let replacementMarker = runtime.appendingPathComponent("replacement")
+            try Data("replacement runtime".utf8).write(to: replacementMarker)
+
+            #expect(throws: AppTerminalError.self) {
+                try DevCloudPrivateStore.removeOwnedStore(
+                    at: runtime,
+                    expectedIdentity: expected,
+                    mountInfo: ""
+                )
+            }
+            #expect(try Data(contentsOf: retainedMarker) == Data("original runtime".utf8))
+            #expect(try Data(contentsOf: replacementMarker) == Data("replacement runtime".utf8))
+        }
+
         #if os(Linux)
             @Test(
                 .enabled(
