@@ -11,10 +11,20 @@ import WendyE2EWorkspace
 #endif
 
 struct ROSScopePreparationCommand: AsyncParsableCommand {
+    #if os(Linux)
+        private static let subcommands: [any ParsableCommand.Type] = [
+            Prepare.self, ROSScopeRuntimeCommand.self, ROSScopeRuntimeInnerCommand.self,
+        ]
+    #else
+        private static let subcommands: [any ParsableCommand.Type] = [
+            Prepare.self, ROSScopeRuntimeCommand.self,
+        ]
+    #endif
+
     static let configuration = CommandConfiguration(
         commandName: "ros-scope",
         abstract: "Prepare the pinned ROS runtime fixture.",
-        subcommands: [Prepare.self]
+        subcommands: subcommands
     )
 
     struct Prepare: AsyncParsableCommand {
@@ -54,7 +64,8 @@ struct ROSScopePreparationCommand: AsyncParsableCommand {
         static let labelKey = "dev.wendy.regression.ros-scope"
         static let sourceNames = [
             "go/internal/agent/containerd/ros2_scope_runtime_test.go",
-            ".github/scripts/test-ros-scope-runtime.sh",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopeRuntimeCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopeRuntimeValidation.swift",
             ".github/scripts/fixtures/ros-scope-transport.py",
             ".github/scripts/fixtures/ros-scope-smoke.py",
             ".github/scripts/fixtures/ros-observer-transport.py",
@@ -414,7 +425,7 @@ struct ROSScopePreparationCommand: AsyncParsableCommand {
             try data.write(to: output.appendingPathComponent("manifest.json"), options: .atomic)
         }
 
-        private static func sha256(_ file: URL) throws -> String {
+        static func sha256(_ file: URL) throws -> String {
             let descriptor = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
             guard descriptor >= 0 else {
                 throw ValidationError("cannot open regular input: \(file.path)")
