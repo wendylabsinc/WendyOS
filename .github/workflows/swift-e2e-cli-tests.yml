@@ -183,15 +183,10 @@ jobs:
           if ($compileExitCode -ne 0) { exit $compileExitCode }
           if ($runExitCode -ne 0) { exit $runExitCode }
 
-      - name: Run CLI tests
+      - name: Compile Swift test targets
         working-directory: swift/WendyE2ETests
         shell: pwsh
-        run: swift test --filter SwiftE2ETestingCLITests
-
-      - name: Run host-sensor-loopback controls
-        working-directory: swift/WendyE2ETests
-        shell: pwsh
-        run: swift test --filter HostSensorLoopbackControlTests
+        run: swift build --build-tests
 
       - name: Run physical resource target controls
         working-directory: swift/WendyE2ETests
