@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101a22">
+  <title>Robot playground · Wendy</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap">{"imports":{"three":"/three/three.module.js","three/addons/":"/three/addons/"}}</script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Wendy robot playground"><span class="brand-mark" aria-hidden="true">w</span><span>wendy<span class="brand-divider">/</span><strong>Robot playground</strong></span></a>
+    <div class="topbar-actions"><span class="connection" id="connection" role="status"><i></i>Connecting</span><button class="stop-button" id="stop" type="button"><span aria-hidden="true">■</span> Stop all</button></div>
+  </header>
+  <main class="workspace">
+    <aside class="fleet-panel panel" aria-label="Scene and robots">
+      <section class="panel-section scene-intro"><div class="eyebrow">YOUR SCENE</div><h1>Courtyard</h1><p>Add ground and air robots, then give them a task.</p><div class="scene-tags"><span>MuJoCo physics</span><span>Simulation</span></div></section>
+      <section class="panel-section spawn-section" aria-labelledby="add-heading">
+        <div class="section-heading"><h2 id="add-heading">Add a robot</h2><span id="capacity" class="muted">0 / 6</span></div>
+        <div id="catalog" class="catalog" role="group" aria-label="Robot types"><p class="muted">Loading robot catalog…</p></div>
+        <label class="field-label" for="robot-name">Name <span class="muted">optional</span></label><input id="robot-name" maxlength="48" placeholder="Give it a name" autocomplete="off">
+        <button id="spawn" class="primary full" disabled>Add robot &amp; reset scene</button>
+        <p id="edit-help" class="microcopy">Editing the scene resets robot positions. Tasks must finish or be stopped first.</p>
+      </section>
+      <section class="panel-section roster-section" aria-labelledby="roster-heading">
+        <div class="section-heading"><h2 id="roster-heading">Robots <span id="robot-count" class="count">0</span></h2><button class="text-button" id="select-all" disabled>Select all</button></div>
+        <div id="roster" class="roster"><div class="empty-small">Your robots will appear here.</div></div>
+        <button id="remove" class="text-button remove-button" hidden>Remove selected &amp; reset</button>
+      </section>
+      <div class="panel-footer"><button id="reset" class="secondary full" disabled>Reset positions</button><p class="microcopy">Reset ends current tasks and starts a new scene generation.</p></div>
+    </aside>
+    <section class="stage" aria-label="Interactive simulation">
+      <div class="stage-top"><div><span class="eyebrow">LIVE SCENE</span><div class="stage-title"><span id="scene-label">Courtyard</span><span class="stage-count" id="scene-count">No robots yet</span></div></div><div class="view-actions"><button class="view-button" id="focus-view" title="Focus selected robots" disabled>Focus selection</button><button class="view-button" id="reset-view" title="Reset camera">Overview</button></div></div>
+      <div id="viewport"><canvas id="scene" aria-label="3D robot scene. Drag to orbit, right-drag to pan, scroll to zoom. Click a robot to select it." tabindex="0"></canvas><div id="view-message" class="view-message" role="status">Loading the courtyard…</div><div id="robot-labels" aria-hidden="true"></div></div>
+      <div id="scene-empty" class="scene-empty" hidden><span class="empty-symbol" aria-hidden="true">+</span><h2>A place to try things.</h2><p>Add a Go2 or a drone from the left.<br>Choose a robot, then describe its task.</p></div>
+      <div class="stage-bottom"><span><i class="live-dot"></i><span id="sim-time">0.0 s</span><span class="quiet-divider">·</span><span id="sim-mode">Waiting for scene</span></span><span class="view-hint">Drag to orbit <span>·</span> Scroll to zoom <span>·</span> Shift-click to select more</span></div>
+      <div id="connection-banner" class="connection-banner" role="status" hidden>Connection interrupted. Displayed poses may be stale.</div>
+    </section>
+    <aside class="task-panel panel" aria-label="Robot instructions and activity">
+      <section class="panel-section prompt-section">
+        <div class="section-heading"><h2>Give them a task</h2><span id="planner-badge" class="planner-badge">Connecting</span></div>
+        <p id="planner-description" class="microcopy">Select robots in the scene or the list.</p>
+        <div class="recipient-heading"><span class="field-label">Send to</span><span id="selection-count" class="muted">None selected</span></div><div id="recipients" class="recipients"><span class="empty-recipient">Choose at least one robot</span></div>
+        <form id="prompt-form"><label for="prompt" class="sr-only">Task instructions</label><textarea id="prompt" rows="5" maxlength="2000" placeholder="What should these robots do?" spellcheck="true"></textarea><div class="prompt-footer"><span class="microcopy">Ctrl / ⌘ + Enter to send</span><button id="send" class="primary" disabled>Send task <span aria-hidden="true">↗</span></button></div></form>
+        <div id="suggestions" class="suggestions" aria-label="Example instructions"></div>
+        <p id="action-error" class="action-error" role="alert" hidden></p>
+      </section>
+      <section class="panel-section selection-section" id="selection-section" hidden><div class="section-heading"><h2>Selected robot</h2><span id="selected-kind" class="type-pill"></span></div><div id="selection-detail"></div></section>
+      <section class="panel-section activity-section"><div class="section-heading"><h2>Activity</h2><span id="activity-count" class="muted"></span></div><div id="activity" class="activity" aria-live="polite" aria-relevant="additions text"><div class="activity-empty"><span aria-hidden="true">↗</span><strong>Ready when you are</strong><p>Instructions and robot progress will appear here.</p></div></div></section>
+      <div class="task-footer"><span class="live-dot"></span> Synthetic sensors · estimated localization<p>The scene shows simulated physics. Tasks use each robot’s observations.</p></div>
+    </aside>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

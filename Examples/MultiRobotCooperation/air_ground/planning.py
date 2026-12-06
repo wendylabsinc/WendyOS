@@ -43,10 +43,20 @@ class GroundPlanner:
             local = (self.points-np.asarray(box['position'][:2])) @ np.array([[c,-s],[s,c]])
             self.static |= np.all(np.abs(local) < np.asarray(box['half_size'][:2])+clearance, axis=-1)
 
-    def route(self, start, target, scan, pose, standoff=1.05):
+    def route(self, start, target, scan, pose, standoff=1.05, *, dynamic_obstacles=()):
         blocked = self.static.copy()
         for point in scan_points(scan, pose):
             blocked |= np.sum((self.points-point)**2, axis=-1) < self.clearance**2
+        # Peer estimates cover low objects, such as landed drones, that the
+        # horizontal LiDAR plane cannot see. These remain separate observations.
+        for obstacle in dynamic_obstacles:
+            center = np.asarray(obstacle['position_m'], dtype=float)
+            radius = obstacle['radius_m']
+            if (center.shape != (2,) or not np.isfinite(center).all()
+                    or isinstance(radius, bool) or not isinstance(radius, (int, float))
+                    or not math.isfinite(radius) or not 0 < radius <= 3):
+                raise ValueError('invalid dynamic obstacle estimate')
+            blocked |= np.sum((self.points-center)**2, axis=-1) < radius**2
         index = tuple(int(np.argmin(abs(axis-start[i]))) for i, axis in enumerate(self.axes))
         # The current occupied footprint can be exited, but never tunnel through a wall.
         blocked[index] = False

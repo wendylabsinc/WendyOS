@@ -145,6 +145,12 @@ independent inspection, landing, target error, false verification, reported robo
 contacts and recording verification. A success percentage applies only to the
 recorded scene distribution and sensor model.
 
+## Robot playground
+
+From this directory, run `uv run --python 3.11 --with-requirements requirements.txt python -m playground.server --port 8945`, then open http://127.0.0.1:8945. Add up to six Go2s or drones, select robots, and send text instructions. Adding or removing robots resets the scene. **Stop all** cancels pending instructions; airborne drones finish landing cleanup.
+
+The planner uses your saved Wendy chat configuration or `PLAYGROUND_LLM_PROVIDER`, `PLAYGROUND_LLM_MODEL`, `PLAYGROUND_LLM_BASE_URL` and `PLAYGROUND_LLM_API_KEY`. Set `PLAYGROUND_PLANNER=commands` for the explicitly labelled offline commands. Ground robots can approach a peer or visit a named landmark; drone flights return and land. The activity panel reports actual task outcomes. This local playground does not connect to physical robots or independently commission WendyNet peers.
+
 ## Ground peer awareness
 
 Build the recording helper from the repository root with `go build -o /tmp/wendy-cooperation-record ./go/simulator/cooperation-record`. With a random `PEER_BRIDGE_TOKEN` of at least 32 characters set, run `uv run --python 3.11 --with-requirements requirements.txt python -m peer_awareness.server --port 8935 --frame-id courtyard-enu --record-dir /absolute/recordings` from this directory. The viewer shows two Go2s, LiDAR estimates and received peer poses. Controls require the token; approach tasks additionally require the current Start generation. Go2s reject item transfer because they have no grippers.
