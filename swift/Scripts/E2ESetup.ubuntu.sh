@@ -47,6 +47,7 @@ installUbuntuPackages() {
     gnupg2 \
     golang-go \
     libcurl4-openssl-dev \
+    libsqlite3-dev \
     libncurses-dev \
     libpython3-dev \
     libxml2-dev \

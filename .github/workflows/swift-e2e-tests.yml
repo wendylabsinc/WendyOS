@@ -508,8 +508,8 @@ jobs:
       pull-requests: write
     # Failed or cancelled jobs need a diagnosis, a rerun's flake outcome needs
     # every attempt's artifacts, and a manual run's input promises a review. A
-    # green first attempt goes to swift-e2e-passed instead. .github/scripts/
-    # swift_e2e_gate_test.py evaluates both conditions.
+    # green first attempt goes to swift-e2e-passed instead. Swift CLI gate
+    # controls exercise both conditions.
     if: >-
       ${{ always() && !cancelled() && !inputs.quiet &&
           (contains(needs.*.result, 'failure') ||

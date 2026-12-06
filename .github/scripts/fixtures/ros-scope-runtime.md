@@ -6,17 +6,17 @@ The preparation command uses ordinary Docker and unprivileged Go compilation;
 the three runtime cases require the disposable hosted Linux runner.
 
 ```sh
-python3 .github/scripts/ros_scope_runtime_test.py
-python3 .github/scripts/prepare-ros-scope-runtime.py --output "$RUNNER_TEMP/ros-scopes"
+swift test --package-path swift/WendyE2ETests --filter ROSScopeRuntimeControlTests
+swift run --package-path swift/WendyE2ETests swift-e2e-testing ros-scope prepare --repository "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ros-scopes"
 runtime="$RUNNER_TEMP/wendy-runtime/current/root"
 common="$RUNNER_TEMP/wendy-runtime/common/root"
 runtime_path="$runtime/usr/bin:$runtime/usr/sbin:$runtime/bin:$runtime/sbin:$common/usr/bin:$common/usr/sbin:$common/bin:$common/sbin:$PATH"
-for case_name in normal old-loopback fail-open-routes; do
-  binary="$RUNNER_TEMP/ros-scopes/$case_name.test"
-  if [[ $case_name == normal ]]; then binary="$RUNNER_TEMP/containerd.test"; fi
-  sudo env PATH="$runtime_path" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-    bash .github/scripts/test-ros-scope-runtime.sh "$binary" "$RUNNER_TEMP/ros-scopes" "$case_name"
-done
+swift_bin_path="$(swift build --package-path "$GITHUB_WORKSPACE/swift/WendyE2ETests" --show-bin-path)"
+sudo env PATH="$runtime_path" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+  "$swift_bin_path/swift-e2e-testing" ros-scope runtime \
+    --repository "$GITHUB_WORKSPACE" \
+    --prepared "$RUNNER_TEMP/ros-scopes" \
+    --integration-binary "$RUNNER_TEMP/containerd.test"
 ```
 
 Preserve `ros-scopes/*.log` and `ros-scopes/*.json` with `if: always()`. Do not

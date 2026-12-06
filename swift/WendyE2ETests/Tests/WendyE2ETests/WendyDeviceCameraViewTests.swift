@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -82,15 +83,154 @@ struct `'wendy device camera view'` {
     func `streams camera video`() async throws {}
 
     /**
-     `--stdout` writes the encoded video stream to stdout and keeps diagnostics
-     on stderr for safe piping.
+     A ROS Image publisher appears in the device camera list. Selecting its numeric
+     ID streams changing pixels. After cancellation the same camera can be reopened
+     by stable ID to see a later exposure. Removing the publisher restores the
+     camera list while the independent ROS peer continues exchanging heartbeats.
      */
     @Test(
-        .disabled(
-            "WDY-1952: encoded stdout routing needs seeded frames and bounded stream process control."
+        .enabled(
+            if: ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_PERCEPTION"] == "true"
+                && ProcessInfo.processInfo.environment["WENDY_E2E_ROS2_DEVICE_BUS"] == "true"
         )
     )
-    func `writes encoded video to stdout when requested`() async throws {}
+    func `reopens a live ROS camera and observes its removal`() async throws {
+        let fixture = ROS2Fixture(deviceBus: true)
+        let app = fixture.app
+        let camera = CLIAndAgentScenario(
+            before: { cli, agent in
+                try await fixture.prepare(cli, agent: agent)
+                try await ROS2PerceptionProject.prepare(cli, app: app, recordingBag: false)
+                try await ROS2CameraObserver(cli, app: app).recordBaseline()
+            },
+            after: { cli, _ in
+                var errors: [String] = []
+                do { try await fixture.cleanUp(cli) } catch { errors.append("\(error)") }
+                do {
+                    try await ROS2PerceptionProject.restore(cli, app: app)
+                } catch { errors.append("\(error)") }
+                do {
+                    let directory = try #require(cli.recorder?.testDirectoryPath)
+                    let export = LocalCLIAssertions.quote(directory + "/perception")
+                    try await cli.sh(
+                        "if test -d \(app)/perception; then test ! -e \(export) && cp -R \(app)/perception \(export); fi"
+                    )
+                } catch { errors.append("\(error)") }
+                try #require(errors.isEmpty, "\(errors)")
+            }
+        )
+        try await camera.run(authenticated: false) { cli, _ in
+            try await fixture.deployApp(cli)
+            let observer = try ROS2CameraObserver(cli, app: app)
+            try await observer.startPeer()
+            try await observer.observePeer(.present)
+            try await observer.watch()
+            try await fixture.remove(cli)
+            try await observer.requireDeparture()
+        }
+    }
+
+    /**
+     An encoded viewer of the selected camera receives the known input while a raw
+     reader joins, cancels and rejoins. Cancelling the last reader releases the device.
+     */
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_V4L2_OWNER"] != nil))
+    func `writes encoded video to stdout when requested`() async throws {
+        #if os(Linux)
+            let fixture = try MediaEpisodeFixture()
+            let idle: CLIAndAgentScenario.Hook = { cli, agent in
+                _ = try V4L2Capture.binding(cli, agent: agent)
+                try await fixture.idle()
+            }
+            try await CLIAndAgentScenario(before: idle, after: idle).run(authenticated: false) {
+                cli,
+                agent in
+                let binding = try V4L2Capture.binding(cli, agent: agent)
+                try await V4L2Capture(fixture: fixture, cli: cli, owner: binding).capture()
+            }
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
+
+    /**
+     An unpaired ONVIF camera appears in discovery and is hidden from the default list.
+     After storing its login, the same camera appears in the default list. Its credentials
+     pass the RTSP challenge, and selecting its MAC-based stable ID streams the changing
+     images from its advertised profile.
+     */
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_IP_CAMERA"] == "true"))
+    func `streams advancing frames from a paired network camera by stable ID`() async throws {
+        #if os(Linux)
+            try #require(
+                WendyE2EMachineOS.current == .linux && WendyE2EEnvironment.cliAddress == nil
+                    && WendyE2EEnvironment.agentAddress == nil
+            )
+            try #require(WendyE2EEnvironment.isolation == .perTest && !WendyE2EEnvironment.parallel)
+            let wendy = #"exec "$WENDY_E2E_CLI_BIN_DIR/wendy" --device "$WENDY_E2E_DEVICE_ADDRESS""#
+            let camera = CLIAndAgentScenario(
+                before: { cli, _ in try await IPCameraFixture(cli).prepare() },
+                after: { cli, _ in try await IPCameraFixture.cleanup(cli) }
+            )
+            struct Camera: Decodable {
+                let id: Int
+                let stable_id: String?
+                let address: String?
+                let mac: String?
+                let transport: Int?
+                let online: Bool?
+                let has_credentials: Bool?
+            }
+            let mac = "02:70:40:00:00:02"
+            let stableID = "ip-mac:" + mac
+            try await camera.run(authenticated: false) { cli, _ in
+                func list(_ options: String = "") async throws -> [Camera] {
+                    try await cli.sh("\(wendy) --json device camera list \(options)") { result in
+                        try result.requireSuccess()
+                        return try JSONDecoder().decode(
+                            [Camera].self,
+                            from: Data(result.stdout.utf8)
+                        )
+                    }
+                }
+                let discovered = try await list("--all --refresh").filter {
+                    $0.stable_id == stableID
+                }
+                try #require(discovered.count == 1)
+                let owned = discovered[0]
+                try #require(
+                    (200...255).contains(owned.id) && owned.mac == mac
+                        && owned.address == "192.0.2.2"
+                )
+                try #require(
+                    owned.transport == 3 && owned.online == true && owned.has_credentials != true
+                )
+                let unpaired = try await list()
+                try #require(!unpaired.contains { $0.stable_id == stableID })
+
+                let fixture = try IPCameraFixture(cli)
+                try await fixture.login(owned.id)
+                let visible = try await list().filter { $0.stable_id == stableID }
+                try #require(
+                    visible.count == 1 && visible[0].id == owned.id
+                        && visible[0].mac == mac && visible[0].address == owned.address
+                        && visible[0].online == true && visible[0].transport == 3
+                        && visible[0].has_credentials == true
+                )
+                try await cli.sh("\(wendy) device camera test \(owned.id)") { result in
+                    try result.requireSuccess()
+                    let expected =
+                        "Camera \(owned.id): credentials accepted (192.0.2.2): camera \(owned.id) at 192.0.2.2 accepted the credentials."
+                    try #require(
+                        result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == expected
+                    )
+                }
+                try await fixture.view(stableID, id: owned.id)
+            }
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
 
     /**
      Invalid camera ids, dimensions, or frame rates fail before a remote camera

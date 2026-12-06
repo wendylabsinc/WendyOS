@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import WendyE2ETesting
 
@@ -82,15 +83,23 @@ struct `'wendy device audio listen'` {
     func `streams microphone audio`() async throws {}
 
     /**
-     `--stdout` writes raw PCM bytes to stdout and sends diagnostics to stderr
-     so piping to another process is safe.
+     `--stdout` streams mono, 16 kHz signed little-endian PCM from the input
+     selected by its listed ID. Diagnostics go to stderr. Cancelling the stream
+     releases the input so a second listener can capture new audio from it.
      */
-    @Test(
-        .disabled(
-            "WDY-1952: raw PCM routing needs seeded managed-agent audio frames and stream process control."
-        )
-    )
-    func `writes raw PCM to stdout when requested`() async throws {}
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["WENDY_E2E_ALOOP_CARD"] != nil))
+    func `writes raw PCM to stdout when requested`() async throws {
+        #if os(Linux)
+            let idle: CLIAndAgentScenario.Hook = { cli, agent in
+                try await ALSACapture(cli, agent: agent).idle(seconds: 3)
+            }
+            try await CLIAndAgentScenario(before: idle, after: idle).run(authenticated: false) { cli, agent in
+                try await ALSACapture(cli, agent: agent).capture(cli)
+            }
+        #else
+            throw CocoaError(.featureUnsupported)
+        #endif
+    }
 
     /**
      Invalid ids, channel counts, or sample rates fail before a stream is

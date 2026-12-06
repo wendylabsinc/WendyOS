@@ -2035,14 +2035,16 @@
         {
           "tests": [
             "go/internal/agent/containerd/ros2_scope_runtime_test.go",
-            ".github/scripts/prepare-ros-scope-runtime.py",
-            ".github/scripts/test-ros-scope-runtime.sh",
-            ".github/scripts/ros_scope_runtime_test.py",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopePreparationCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopeRuntimeCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopeRuntimeValidation.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopePreparationTests.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopeRuntimeControlTests.swift",
             ".github/scripts/fixtures/ros-scope-runtime.md",
             ".github/scripts/fixtures/ros-scope-transport.py",
             ".github/scripts/fixtures/ros-scope-smoke.py"
           ],
-          "result": "Prepared real containerd/ROS topology with device-only, wired peripheral and default-uplink publishers. Production CreateContainerWithProgress resolves scope and injects DDS configuration; nonce-bound changing topic payloads must prove allowed visibility and excluded-peer isolation. Unreadable/oversized IPv6 route views must fall back to device-only visibility. Physical-device sysfs markers are fixture-only; actual veth links/routes and DDS transport remain real. Pinned-base ROS image passes ordinary unprivileged process smoke; normal and both control Linux binaries compile, existing scope/route tests pass, and all three cleanup tests pass without skips in ordinary Linux. Direct interruption or uncertain namespace drain retains owned work and records failed cleanup. Registered in existing containerd job without a new runner. Full privileged normal/control execution remains pending. The historical contract intentionally accepts an absent IPv6 table on IPv4-only kernels; this fixture does not change that behavior."
+          "result": "Prepared real containerd/ROS topology with device-only, wired peripheral and default-uplink publishers. Production CreateContainerWithProgress resolves scope and injects DDS configuration; nonce-bound changing topic payloads must prove allowed visibility and excluded-peer isolation. Unreadable/oversized IPv6 route views must fall back to device-only visibility. Physical-device sysfs markers are fixture-only; actual veth links/routes and DDS transport remain real. The pinned-base image passes ordinary unprivileged smoke; normal and both control Linux binaries compile, and existing scope/route tests pass. Runtime orchestration is now the Swift E2E CLI; native controls verify prepared-input identity, exact PASS/expected-failure gates and conservative cleanup decisions without privileged setup. Direct interruption or uncertain namespace drain retains owned work and records failed cleanup. The actual privileged Linux runtime cases remain hosted-only. The historical contract intentionally accepts an absent IPv6 table on IPv4-only kernels; this fixture does not change that behavior."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43346265125/job/131626456277",
@@ -2062,14 +2064,16 @@
         {
           "tests": [
             "go/internal/agent/containerd/ros2_scope_runtime_test.go",
-            ".github/scripts/prepare-ros-scope-runtime.py",
-            ".github/scripts/test-ros-scope-runtime.sh",
-            ".github/scripts/ros_scope_runtime_test.py",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopePreparationCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopeRuntimeCommand.swift",
+            "swift/WendyE2ETests/Sources/SwiftE2ETestingCLI/ROSScopeRuntimeValidation.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopePreparationTests.swift",
+            "swift/WendyE2ETests/Tests/SwiftE2ETestingCLITests/ROSScopeRuntimeControlTests.swift",
             ".github/scripts/fixtures/ros-scope-runtime.md",
             ".github/scripts/fixtures/ros-scope-transport.py",
             ".github/scripts/fixtures/ros-scope-smoke.py"
           ],
-          "result": "Prepared real containerd/ROS topology with device-only, wired peripheral and default-uplink publishers. Production CreateContainerWithProgress resolves scope and injects DDS configuration; nonce-bound changing topic payloads must prove allowed visibility and excluded-peer isolation. Unreadable/oversized IPv6 route views must fall back to device-only visibility. Physical-device sysfs markers are fixture-only; actual veth links/routes and DDS transport remain real. Pinned-base ROS image passes ordinary unprivileged process smoke; normal and both control Linux binaries compile, existing scope/route tests pass, and all three cleanup tests pass without skips in ordinary Linux. Direct interruption or uncertain namespace drain retains owned work and records failed cleanup. Registered in existing containerd job without a new runner. Full privileged normal/control execution remains pending. The historical contract intentionally accepts an absent IPv6 table on IPv4-only kernels; this fixture does not change that behavior."
+          "result": "Prepared real containerd/ROS topology with device-only, wired peripheral and default-uplink publishers. Production CreateContainerWithProgress resolves scope and injects DDS configuration; nonce-bound changing topic payloads must prove allowed visibility and excluded-peer isolation. Unreadable/oversized IPv6 route views must fall back to device-only visibility. Physical-device sysfs markers are fixture-only; actual veth links/routes and DDS transport remain real. The pinned-base image passes ordinary unprivileged smoke; normal and both control Linux binaries compile, and existing scope/route tests pass. Runtime orchestration is now the Swift E2E CLI; native controls verify prepared-input identity, exact PASS/expected-failure gates and conservative cleanup decisions without privileged setup. Direct interruption or uncertain namespace drain retains owned work and records failed cleanup. The actual privileged Linux runtime cases remain hosted-only. The historical contract intentionally accepts an absent IPv6 table on IPv4-only kernels; this fixture does not change that behavior."
         },
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43346265125/job/131626456277",

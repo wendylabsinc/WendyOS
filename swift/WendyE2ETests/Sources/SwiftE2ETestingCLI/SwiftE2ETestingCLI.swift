@@ -10,9 +10,11 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
         subcommands: [
             ReferenceCommand.self,
             HostSensorLoopbackCommand.self,
+            ROSScopePreparationCommand.self,
             DeviceCacheCommand.self, LimitedAuthCommand.self, ManagedPortCommand.self,
             BuildFailureLogCommand.self, HTTPAppTCPProbe.self, HTTPAppAddressCommand.self,
             FirstAppSnapshotCommand.self, FirstAppAuthoringCommand.self, ManagedAgentCommand.self,
+            CameraDHCPFixtureCommand.self, V4L2FeedCommand.self, ROS2LoopbackCommand.self,
             DevEnrollmentReceiptCommand.self,
             CaptureCommand.self, SourceCommand.self,
             SuiteWatchdogCommand.self,
@@ -25,6 +27,21 @@ struct SwiftE2ETestingCLI: AsyncParsableCommand {
             ReviewCommand.self,
         ]
     )
+
+    static func main() async {
+        if CameraDHCPCallback.isRequested(environment: ProcessInfo.processInfo.environment) {
+            do {
+                try await CameraDHCPFixtureCommand.runCallback(
+                    arguments: Array(CommandLine.arguments.dropFirst())
+                )
+            } catch {
+                exit(withError: error)
+            }
+            return
+        }
+
+        await main(nil)
+    }
 }
 
 struct ReferenceCommand: ParsableCommand {

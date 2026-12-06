@@ -278,6 +278,16 @@ jobs:
       - uses: ./.github/actions/setup-go-ci
         with:
           cache-name: containerd-regressions
+      - name: Set up Swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash swift/Scripts/E2ESetup.sh
+          for dir in "$HOME/.swiftly/bin" "$HOME/.local/share/swiftly/bin" /usr/share/swift/usr/bin; do
+            if [[ -d "$dir" ]]; then
+              echo "$dir" >> "$GITHUB_PATH"
+            fi
+          done
       - name: Compile integration tests
         env:
           CGO_ENABLED: '0'
@@ -391,21 +401,19 @@ jobs:
           path: ${{ runner.temp }}/watch-container/*.log
           if-no-files-found: ignore
           retention-days: 7
-      - name: Prepare real ROS scope image and regression controls
-        run: |
-          python3 .github/scripts/ros_scope_runtime_test.py
-          python3 .github/scripts/prepare-ros-scope-runtime.py --output "$RUNNER_TEMP/ros-scopes"
+      - name: Prepare real ROS scope image
+        run: swift run --package-path "$GITHUB_WORKSPACE/swift/WendyE2ETests" swift-e2e-testing ros-scope prepare --repository "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/ros-scopes"
       - name: Require actual DDS visibility for network and peripheral scopes
         run: |
           runtime="$RUNNER_TEMP/wendy-runtime/current/root"
           common="$RUNNER_TEMP/wendy-runtime/common/root"
           runtime_path="$runtime/usr/bin:$runtime/usr/sbin:$runtime/bin:$runtime/sbin:$common/usr/bin:$common/usr/sbin:$common/bin:$common/sbin:$PATH"
-          for case_name in normal old-loopback fail-open-routes; do
-            binary="$RUNNER_TEMP/ros-scopes/$case_name.test"
-            if [[ $case_name == normal ]]; then binary="$RUNNER_TEMP/containerd.test"; fi
-            sudo env PATH="$runtime_path" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-              bash .github/scripts/test-ros-scope-runtime.sh "$binary" "$RUNNER_TEMP/ros-scopes" "$case_name"
-          done
+          swift_bin_path="$(swift build --package-path "$GITHUB_WORKSPACE/swift/WendyE2ETests" --show-bin-path)"
+          sudo env PATH="$runtime_path" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            "$swift_bin_path/swift-e2e-testing" ros-scope runtime \
+              --repository "$GITHUB_WORKSPACE" \
+              --prepared "$RUNNER_TEMP/ros-scopes" \
+              --integration-binary "$RUNNER_TEMP/containerd.test"
       - name: Preserve ROS scope visibility evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -91,6 +91,10 @@
             self.openTargets = targets
         }
 
+        func ownsAll(_ targets: Set<String>) -> Bool {
+            !targets.isEmpty && targets.isSubset(of: openTargets)
+        }
+
         func requireLogStore() throws {
             let store = config.appendingPathComponent("state/telemetry")
             for name in try FileManager.default.contentsOfDirectory(atPath: store.path)
