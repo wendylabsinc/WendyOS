@@ -20,6 +20,7 @@ struct DoctorReportTests {
         try check(deadline)
         for (original, invalid) in [
             ("schema_version\":1", "schema_version\":true"),
+            ("schema_version\":1", "schema_version\":1.0"),
             ("required\":true", "required\":1"),
             ("ok\":false", "ok\":true"),
             ("diagnostic_timeout", "device_unreachable"),

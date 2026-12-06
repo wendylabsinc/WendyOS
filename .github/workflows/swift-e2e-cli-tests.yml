@@ -79,3 +79,126 @@ jobs:
       - name: Run host-sensor-loopback controls
         working-directory: swift/WendyE2ETests
         run: swift test --filter HostSensorLoopbackControlTests
+
+  windows-cli-tests:
+    name: Windows CLI Tests
+    # Swift 6.4.3's Windows toolchain requires the VS 2022 C++ tools and a
+    # Windows SDK. The windows-2022 image provides both; windows-2025 now
+    # carries Visual Studio 2026.
+    runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Swift
+        shell: pwsh
+        run: |
+          New-Item `
+            -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' `
+            -Force | Out-Null
+          New-ItemProperty `
+            -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' `
+            -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
+          git config --global core.longpaths true
+          $installer = Join-Path $env:TEMP 'swift-6.4.3-RELEASE-windows10.exe'
+          $installerURL = 'https://download.swift.org/swift-6.4.3-release/windows10/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-windows10.exe'
+          $expectedSHA256 = 'A4F1369833F77DE28DBAC998C8DEBE1C1D6044410DC6380238AE61A0D7CE5F77'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -Uri $installerURL -OutFile $installer -UseBasicParsing
+          $actualSHA256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+          if ($actualSHA256 -ne $expectedSHA256) {
+            throw "Swift installer SHA-256 mismatch: $actualSHA256"
+          }
+          $install = Start-Process -FilePath $installer -ArgumentList @('/quiet', '/norestart') -Wait -PassThru
+          Remove-Item -LiteralPath $installer -Force
+          if ($install.ExitCode -ne 0) { exit $install.ExitCode }
+          $swiftPath = (Get-Command swift -ErrorAction SilentlyContinue).Source
+          if (-not $swiftPath) {
+            $swiftPath = (Get-ChildItem "$env:LOCALAPPDATA\Programs\Swift" -Filter swift.exe -Recurse `
+              -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            ).FullName
+          }
+          if (-not $swiftPath) { throw 'Swift was not installed.' }
+          $swiftDirectory = Split-Path -Parent $swiftPath
+          $swiftDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $runtimeDirectory = Get-ChildItem -LiteralPath (Join-Path $swiftRoot 'Runtimes') `
+            -Filter swiftCore.dll -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 |
+            ForEach-Object { $_.DirectoryName }
+          if (-not $runtimeDirectory) { throw 'Swift runtime DLL was not installed.' }
+          $runtimeDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$runtimeDirectory;$env:PATH"
+
+          # The Swift installer writes SDKROOT to the user environment. GitHub
+          # Actions steps do not inherit environment changes made by installers,
+          # so carry the installed SDK path into every later step explicitly.
+          $sdkRoot = $env:SDKROOT
+          if (-not $sdkRoot) {
+            $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', 'User')
+          }
+          if (-not $sdkRoot) {
+            $sdkRoot = [Environment]::GetEnvironmentVariable('SDKROOT', 'Machine')
+          }
+          if (-not $sdkRoot) {
+            $platforms = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Platforms'
+            $sdkRoot = Get-ChildItem -LiteralPath $platforms -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending |
+              ForEach-Object {
+                Join-Path $_.FullName 'Windows.platform\Developer\SDKs\Windows.sdk'
+              } |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
+              Select-Object -First 1
+          }
+          if (-not $sdkRoot -or -not (Test-Path -LiteralPath $sdkRoot -PathType Container)) {
+            throw "Swift Windows SDKROOT is missing or does not exist: '$sdkRoot'"
+          }
+          $sdkRoot = (Resolve-Path -LiteralPath $sdkRoot).Path
+          $env:SDKROOT = $sdkRoot
+          "SDKROOT=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          & $swiftPath --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $smokeSource = Join-Path $env:TEMP 'swift-windows-sdk-smoke.swift'
+          $smokeExecutable = Join-Path $env:TEMP 'swift-windows-sdk-smoke.exe'
+          'func swiftWindowsSDKSmoke() -> Int { 1 }' |
+            Set-Content -LiteralPath $smokeSource -Encoding utf8
+          $swiftcPath = Join-Path $swiftDirectory 'swiftc.exe'
+          & $swiftcPath $smokeSource -o $smokeExecutable
+          $compileExitCode = $LASTEXITCODE
+          if ($compileExitCode -eq 0) {
+            & $smokeExecutable
+            $runExitCode = $LASTEXITCODE
+          }
+          Remove-Item -LiteralPath $smokeSource -Force
+          if (Test-Path -LiteralPath $smokeExecutable) {
+            Remove-Item -LiteralPath $smokeExecutable -Force
+          }
+          if ($compileExitCode -ne 0) { exit $compileExitCode }
+          if ($runExitCode -ne 0) { exit $runExitCode }
+
+      - name: Compile Swift test targets
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift build --build-tests
+
+      - name: Run physical resource target controls
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter PhysicalResourceTargetWindowsTests
+
+      - name: Run limited-auth file controls
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter LimitedAuthWindowsTests
+
+      - name: Run resource fixture project controls
+        working-directory: swift/WendyE2ETests
+        shell: pwsh
+        run: swift test --filter ResourceFixtureProjectTests

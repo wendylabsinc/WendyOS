@@ -46,7 +46,7 @@ let package = Package(
         .target(
             name: "WendyE2EWorkspace",
             dependencies: [
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             swiftSettings: swiftSettings,
             linkerSettings: [.linkedLibrary("Ws2_32", .when(platforms: [.windows]))]
@@ -95,7 +95,7 @@ let package = Package(
                 .target(name: "CLinuxProcess", condition: .when(platforms: [.linux])),
                 "WendyE2EWorkspace",
                 "WendyE2ETesting",
-                .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .macOS])),
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "X509", package: "swift-certificates", condition: .when(platforms: [.linux, .macOS])),
                 .product(name: "SwiftASN1", package: "swift-asn1", condition: .when(platforms: [.linux, .macOS])),
             ],
