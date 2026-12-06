@@ -195,7 +195,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: transport-regressions
+          cache-name: linux-fixtures
 
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libusb-1.0-0-dev iproute2 dnsmasq-base busybox
@@ -277,7 +277,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: containerd-regressions
+          cache-name: linux-fixtures
       - name: Compile integration tests
         env:
           CGO_ENABLED: '0'
@@ -461,7 +461,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: install-host
+          cache-name: linux-fixtures
       - name: Install disposable block-device tools
         run: |
           sudo apt-get update --error-on=any
@@ -547,7 +547,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: network-regressions
+          cache-name: linux-fixtures
       - name: Install network fixture dependencies
         run: |
           sudo apt-get update --error-on=any
@@ -744,7 +744,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: packet-backends
+          cache-name: linux-fixtures
       - name: Install kernel networking tools
         run: |
           sudo apt-get update --error-on=any
@@ -802,7 +802,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: multicast-interfaces
+          cache-name: linux-fixtures
       - name: Install namespace tools
         run: |
           sudo apt-get update --error-on=any
@@ -861,7 +861,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: operator-policy
+          cache-name: linux-fixtures
       - name: Install kernel policy test dependencies
         run: |
           sudo apt-get update --error-on=any
@@ -908,7 +908,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: hostname-restart
+          cache-name: linux-fixtures
       - name: Install namespace and advertisement tools
         run: |
           sudo apt-get update --error-on=any
@@ -1079,7 +1079,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: media-regressions
+          cache-name: linux-fixtures
       - name: Install camera and GStreamer fixture dependencies
         run: |
           sudo apt-get update --error-on=any
@@ -1272,7 +1272,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: camera-node
+          cache-name: linux-fixtures
       - name: Install a real loopback control device
         run: |
           sudo apt-get update --error-on=any
@@ -1334,7 +1334,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: gstreamer
+          cache-name: linux-fixtures
       - name: Install GStreamer core elements
         run: |
           sudo apt-get update --error-on=any
@@ -1443,7 +1443,8 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
+          # The restore missed every run; saving took 103-236 s on Windows.
+          cache: false
 
       - name: Install GNU Make for the native Windows recipe
         shell: pwsh
@@ -1572,7 +1573,7 @@ jobs:
       - name: Set up Go for camera campaign runtime
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: camera-campaign-runtime
+          cache-name: linux-fixtures
       - name: Install camera campaign compile dependencies
         working-directory: .
         run: |
@@ -1698,7 +1699,7 @@ jobs:
         if: matrix.robot == 'go2'
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: go2-bridge-deadlines
+          cache-name: linux-fixtures
       - name: Require ROS callbacks, Patrol flags and robot transport deadlines
         if: matrix.robot == 'go2'
         run: python3 .github/scripts/test-go2-bridge-deadlines.py --output "$RUNNER_TEMP/go2-bridge-deadlines"
@@ -1833,7 +1834,7 @@ jobs:
       - name: Set up Go
         uses: ./.github/actions/setup-go-ci
         with:
-          cache-name: agent-startup
+          cache-name: linux-fixtures
       - name: Build Linux agent
         run: CGO_ENABLED=0 go build -o /tmp/wendy-agent ./go/cmd/wendy-agent
       - name: Check setup startup and Avahi failures
