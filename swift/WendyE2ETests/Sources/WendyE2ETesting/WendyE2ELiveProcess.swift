@@ -285,7 +285,8 @@ import Subprocess
             terminationGraceSeconds: Double,
             transcriptLimit: Int,
             recording: WendyProcessRecording,
-            runnerURL: URL
+            runnerURL: URL,
+            temporaryDirectory: URL? = nil
         ) throws {
             guard timeoutSeconds.isFinite, timeoutSeconds >= 0.001, timeoutSeconds <= 86400,
                 terminationGraceSeconds.isFinite, terminationGraceSeconds >= 0,
@@ -300,9 +301,8 @@ import Subprocess
             self.transcriptLimit = transcriptLimit
             self.capture = capture
             self.cleanupSeconds = terminationGraceSeconds + 5
-            self.directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-                "wendy-live-\(UUID().uuidString)"
-            )
+            self.directory = (temporaryDirectory ?? FileManager.default.temporaryDirectory)
+                .appendingPathComponent("wendy-live-\(UUID().uuidString)")
             try FileManager.default.createDirectory(
                 at: directory,
                 withIntermediateDirectories: false,

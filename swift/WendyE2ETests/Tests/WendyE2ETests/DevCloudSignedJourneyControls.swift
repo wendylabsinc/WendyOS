@@ -89,6 +89,53 @@
             #expect(journal.calls.count == 2)
         }
 
+        @Test func missingLocalCliLeavesRetirementDispatchAvailable() throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: root) }
+            let binary = root.appendingPathComponent("wendy")
+            let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
+            var journal = DevCloudSignedJourney.Journal(
+                name: "owned",
+                privateState: root.appendingPathComponent("state").path,
+                privateProjection: root.appendingPathComponent("config.json").path
+            )
+
+            #expect(throws: AppTerminalError.self) {
+                _ = try DevCloudSignedJourney.reserveIfExecutable(
+                    binary,
+                    journal: &journal,
+                    arguments: arguments,
+                    direct: true
+                )
+            }
+            #expect(!journal.retirementDispatched && journal.calls.isEmpty)
+
+            try Data("synthetic executable".utf8).write(to: binary)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: binary.path)
+            #expect(throws: AppTerminalError.self) {
+                _ = try DevCloudSignedJourney.reserveIfExecutable(
+                    binary,
+                    journal: &journal,
+                    arguments: arguments,
+                    direct: true
+                )
+            }
+            #expect(!journal.retirementDispatched && journal.calls.isEmpty)
+
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            let index = try DevCloudSignedJourney.reserveIfExecutable(
+                binary,
+                journal: &journal,
+                arguments: arguments,
+                direct: true
+            )
+            #expect(index == 0)
+            #expect(journal.retirementDispatched && journal.calls.count == 1)
+            #expect(journal.calls[index].arguments == arguments)
+        }
+
         @Test func stateRemovalWaitsForVerifiedOpenRestartAfterEnrollment() throws {
             var journal = DevCloudSignedJourney.Journal(
                 name: "owned",
@@ -198,26 +245,68 @@
             )
         }
 
-        @Test func failedRetirementReceiptCannotBeDispatchedAgain() throws {
-            var journal = DevCloudSignedJourney.Journal(
-                name: "owned",
-                privateState: "/stage/state",
-                privateProjection: "/stage/cli/config.json"
+        @Test func diagnosticWriteFailureCannotRepeatRetirement() async throws {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try files.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: root) }
+            let session = try await WendyE2ESession.begin(
+                for: .current,
+                workingDirectory: root.path
             )
             let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
-            let index = try journal.reserve(arguments, direct: true)
-            journal.calls[index].pid = "812"
-            journal.calls[index].exit = 7
-            journal.calls[index].reapedAtNs = journal.calls[index].dispatchedAtNs + 1
+            let journalURL = root.appendingPathComponent("dev-cloud-signed-journal.json")
+            let journey = try DevCloudSignedJourney(
+                cli: session,
+                binary: URL(fileURLWithPath: "/bin/sh"),
+                state: root.appendingPathComponent("state"),
+                artifacts: root,
+                source: root.appendingPathComponent("owner.json"),
+                config: root.appendingPathComponent("config.json"),
+                environment: ["PATH": "/usr/bin:/bin"]
+            )
+            let index = try await journey.reserveCall(arguments, direct: true)
+            let retirementLog = root.appendingPathComponent("retirement.log")
+            let result = try await session.run(
+                executable: "/bin/sh",
+                arguments: [
+                    "-c", "printf retire >> \"$1\"; printf '{}\\n'; exit 7", "sh",
+                    retirementLog.path,
+                ],
+                environment: ["PATH": "/usr/bin:/bin"],
+                timeoutSeconds: 5,
+                requireUTF8: true,
+                recording: .privateCommand
+            )
+            #expect(result.status.exitCode == 7)
+            #expect(result.status.terminationSignal == nil)
+            #expect(!result.timedOut)
+            #expect(result.status.isFailure)
 
-            let encoded = try JSONEncoder().encode(journal)
-            var recovered = try JSONDecoder().decode(
+            let diagnosticsURL = root.appendingPathComponent("dev-cloud-cli-diagnostics.json")
+            try files.createDirectory(at: diagnosticsURL, withIntermediateDirectories: false)
+            await #expect(throws: POSIXError.self) {
+                try await journey.recordCallResult(
+                    index,
+                    arguments: arguments,
+                    processID: result.processID,
+                    exitCode: result.status.exitCode,
+                    terminationSignal: result.status.terminationSignal,
+                    failed: result.status.isFailure,
+                    timedOut: result.timedOut,
+                    stdout: result.stdout,
+                    stderr: "synthetic failure\n",
+                    diagnosticSecrets: { [] }
+                )
+            }
+
+            let recovered = try JSONDecoder().decode(
                 DevCloudSignedJourney.Journal.self,
-                from: encoded
+                from: Data(contentsOf: journalURL)
             )
             #expect(recovered.calls.count == 1)
             #expect(recovered.calls[index].arguments == arguments)
-            #expect(recovered.calls[index].pid == "812")
+            #expect(recovered.calls[index].pid == result.processID)
             #expect(try #require(Int(recovered.calls[index].pid ?? "")) > 1)
             #expect(recovered.calls[index].exit == 7)
             #expect(recovered.calls[index].dispatchedAtNs > 0)
@@ -226,10 +315,82 @@
                     >= recovered.calls[index].dispatchedAtNs
             )
             #expect(recovered.retirementDispatched && !recovered.retired)
-            #expect(throws: AppTerminalError.self) {
-                _ = try recovered.reserve(arguments, direct: true)
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.reserveCall(arguments, direct: true)
             }
             #expect(recovered.calls.count == 1)
+            #expect(try String(contentsOf: retirementLog, encoding: .utf8) == "retire")
+            #expect(
+                (try files.contentsOfDirectory(atPath: root.path)).filter {
+                    $0.hasPrefix(".dev-cloud-cli-diagnostics.json.")
+                }.isEmpty
+            )
+        }
+
+        @Test func localObservationFailureLeavesOneCleanupDispatchAvailable() async throws {
+            let fixture = try DevCloudPrivateObservationControls.Fixture()
+            defer { fixture.cleanup() }
+            let files = FileManager.default
+            let artifacts = fixture.root.appendingPathComponent("artifacts")
+            try files.createDirectory(at: artifacts, withIntermediateDirectories: false)
+            let binary = URL(fileURLWithPath: "/usr/bin/false")
+            let session = try await WendyE2ESession.begin(
+                for: .current,
+                workingDirectory: fixture.root.path
+            )
+            let journey = try DevCloudSignedJourney(
+                cli: session,
+                binary: binary,
+                state: fixture.state,
+                artifacts: artifacts,
+                source: fixture.source,
+                config: fixture.config,
+                environment: ["PATH": "/usr/bin:/bin"]
+            )
+            let arguments = ["device", "unenroll", "--asset-id", "owned", "--yes"]
+            let parkedConfig = fixture.root.appendingPathComponent("config.parked")
+            try files.moveItem(at: fixture.config, to: parkedConfig)
+
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.call(arguments)
+            }
+            var journal = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: Data(
+                    contentsOf: artifacts.appendingPathComponent("dev-cloud-signed-journal.json")
+                )
+            )
+            #expect(journal.calls.isEmpty)
+            #expect(!journal.retirementDispatched)
+
+            try files.moveItem(at: parkedConfig, to: fixture.config)
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.call(arguments)
+            }
+            journal = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: Data(
+                    contentsOf: artifacts.appendingPathComponent("dev-cloud-signed-journal.json")
+                )
+            )
+            #expect(journal.calls.count == 1)
+            #expect(journal.retirementDispatched)
+            #expect(journal.calls[0].pid != nil)
+            #expect(journal.calls[0].exit == 1)
+            #expect(journal.calls[0].reapedAtNs != nil)
+            let firstDispatchPID = try #require(journal.calls[0].pid)
+
+            await #expect(throws: AppTerminalError.self) {
+                _ = try await journey.call(arguments)
+            }
+            journal = try JSONDecoder().decode(
+                DevCloudSignedJourney.Journal.self,
+                from: Data(
+                    contentsOf: artifacts.appendingPathComponent("dev-cloud-signed-journal.json")
+                )
+            )
+            #expect(journal.calls.count == 1)
+            #expect(journal.calls[0].pid == firstDispatchPID)
         }
     }
 #endif

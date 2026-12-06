@@ -1150,9 +1150,8 @@ must be able to inspect that runtime. Neither process receives operator credenti
 The Swift scenario owns the full enrollment, roster, retirement and reset
 lifecycle, including its private runtime and process receipts. It checks the
 installed CLI profile, public device leaf and final reset state in process.
-Offline profile controls also run in Swift. The remaining Python controls cover
-journal, CLI/process integration, cleanup and private-runtime failure cases;
-port those before removing the fixture files.
+Offline profile, journal, process-failure and private-store controls also run in
+Swift. Run them with `swift test --package-path WendyE2ETests --filter DevCloud`.
 One unique name and normal CLI-issued UUID bind the actual Cloud row, installed
 public leaf and direct authenticated retirement. Revocation is required in the normal CLI result
 for that exact leaf; Cloud absence and restarted Open state/key removal are
@@ -1166,8 +1165,9 @@ refusal leaves the one cleanup dispatch available; an actual retirement dispatch
 is never repeated. Failed/uncertain retirement keeps private Agent/runtime state
 for reconciliation and earns no coverage. Do not retire the outer
 allocation or export private inputs while its `cloudMayExist` is true. Operator
-copies are removed independently of other cleanup. Local guard controls run with
-`python3 -BI Scripts/Fixtures/dev-cloud-enrollment/controls.py` from `swift/`.
+copies are removed independently of other cleanup. The Linux opt-in also
+exercises a real private containerd across two disposable Agent lifetimes; the
+ordinary `DevCloud` filter keeps its process and private-store controls offline.
 
 For repeated explicit-device inner loops with the Bash runner, add
 `--device-cache-fixture /absolute/path/to/e2e-target-cache.json` (or

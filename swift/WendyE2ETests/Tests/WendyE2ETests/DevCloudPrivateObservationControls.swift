@@ -506,7 +506,7 @@
             try fixture.write(Data(contentsOf: fixture.source), to: fixture.config)
         }
 
-        private struct Fixture {
+        struct Fixture {
             private static let tenant = "45daaa8d-c04a-44b7-929e-b70aa6c124b9"
             private static let endpoint = "api.dev.wendy.sh:443"
             let root: URL
