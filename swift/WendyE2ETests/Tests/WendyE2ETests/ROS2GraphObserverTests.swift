@@ -13,7 +13,9 @@ struct ROS2GraphObserverTests {
 
     @Test func presenceRequiresFreshObserverAndBothPeers() throws {
         var window = ROS2GraphWindow(observer: observer, departed: false, start: 5)
-        func accepts(_ sample: ROS2GraphSample?, at now: Double) -> Bool { window.accepts(sample, at: now) }
+        func accepts(_ sample: ROS2GraphSample?, at now: Double) -> Bool {
+            window.accepts(sample, at: now)
+        }
         let all = [observer, "/talker", "/listener"]
         #expect(!accepts(try sample(4.9, all), at: 5))
         #expect(!accepts(try sample(5.1, all), at: 5))
@@ -25,7 +27,9 @@ struct ROS2GraphObserverTests {
 
     @Test func disappearanceRequiresThreeContinuousSecondsFromSameObserver() throws {
         var window = ROS2GraphWindow(observer: observer, departed: true, start: 0)
-        func accepts(_ sample: ROS2GraphSample?, at now: Double) -> Bool { window.accepts(sample, at: now) }
+        func accepts(_ sample: ROS2GraphSample?, at now: Double) -> Bool {
+            window.accepts(sample, at: now)
+        }
         for t in stride(from: 0.0, through: 2.5, by: 0.5) {
             #expect(!accepts(try sample(t, [observer]), at: t))
         }
@@ -36,5 +40,25 @@ struct ROS2GraphObserverTests {
             #expect(!accepts(try sample(t, [observer]), at: t))
         }
         #expect(accepts(try sample(8, [observer]), at: 8))
+    }
+
+    @Test func daemonGraphRequiresOneWellFormedDaemonForTheRequestedDomain() throws {
+        let daemon = "/_ros2cli_daemon_42_0123456789abcdef0123456789abcdef"
+        let parsed = try ROS2DaemonGraph.parse("\(daemon)\n/listener\n/talker\n")
+        #expect(parsed.daemon == daemon)
+        #expect(Set(parsed.nodes) == [daemon, "/listener", "/talker"])
+
+        for invalid in [
+            "",
+            "talker\n\(daemon)",
+            "/_ros2cli_daemon_7_0123456789abcdef0123456789abcdef\n/talker",
+            "/_ros2cli_daemon_42_short\n/talker",
+            "\(daemon)\n\(daemon)",
+            "\(daemon)\n/_ros2cli_node_list_42_ephemeral\n/talker",
+        ] {
+            #expect(throws: ROS2ServiceProcesses.Invalid.self) {
+                try ROS2DaemonGraph.parse(invalid)
+            }
+        }
     }
 }

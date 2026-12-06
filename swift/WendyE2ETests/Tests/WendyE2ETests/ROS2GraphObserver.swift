@@ -13,11 +13,42 @@ struct ROS2GraphSample: Decodable {
     let stamp: Double
     let nodes: [String]
 
+    init(stamp: Double, nodes: [String]) {
+        self.stamp = stamp
+        self.nodes = nodes
+    }
+
     init(from decoder: Decoder) throws {
         var row = try decoder.unkeyedContainer()
         stamp = try row.decode(Double.self)
         nodes = try row.decode([String].self)
         guard row.isAtEnd else { throw CocoaError(.coderReadCorrupt) }
+    }
+}
+
+/// A normal `ros2 node list --all` result served by one persistent Humble CLI daemon.
+struct ROS2DaemonGraph {
+    let daemon: String
+    let nodes: [String]
+
+    static func parse(_ output: String, domain: Int = 42) throws -> Self {
+        let nodes = output.split(whereSeparator: \.isNewline).map(String.init)
+        guard !nodes.isEmpty, nodes.allSatisfy({ $0.hasPrefix("/") }) else {
+            throw ROS2ServiceProcesses.Invalid("Malformed ROS node-list output")
+        }
+        let prefix = "/_ros2cli_daemon_\(domain)_"
+        let daemons = nodes.filter { $0.hasPrefix(prefix) }
+        guard daemons.count == 1, let daemon = daemons.first else {
+            throw ROS2ServiceProcesses.Invalid("Expected one ROS CLI daemon for domain \(domain)")
+        }
+        let uuid = daemon.dropFirst(prefix.count)
+        guard uuid.count == 32, uuid.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else {
+            throw ROS2ServiceProcesses.Invalid("Malformed ROS CLI daemon identity")
+        }
+        guard nodes.filter({ $0.hasPrefix("/_ros2cli_") }) == [daemon] else {
+            throw ROS2ServiceProcesses.Invalid("Unexpected transient ROS CLI participant")
+        }
+        return Self(daemon: daemon, nodes: nodes)
     }
 }
 
