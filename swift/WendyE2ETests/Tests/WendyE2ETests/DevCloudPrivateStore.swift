@@ -117,8 +117,15 @@
 
         private var environment: [String: String] {
             get throws {
-                ["PATH": searchPath, "HOME": try root.appendingPathComponent("home").path]
+                Self.processEnvironment(
+                    path: searchPath,
+                    home: try root.appendingPathComponent("home").path
+                )
             }
+        }
+
+        static func processEnvironment(path: String, home: String) -> [String: String] {
+            ["PATH": path, "HOME": home]
         }
 
         func start() async throws {
