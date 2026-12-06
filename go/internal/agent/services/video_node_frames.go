@@ -44,7 +44,7 @@ var isDepthOrInfraredNode = isRealSenseDepthNode
 // a source that takes a camera's frames from elsewhere than its node.
 func (s *VideoService) notCapturedForNodes(dev *agentpb.VideoDevice) string {
 	if s.capturedOffNode(dev.GetPath()) {
-		return ""
+		return s.whyNodeless(dev.GetPath())
 	}
 	switch dev.GetTransport() {
 	case agentpb.VideoTransport_VIDEO_TRANSPORT_USB:

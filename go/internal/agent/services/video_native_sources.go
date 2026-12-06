@@ -57,11 +57,15 @@ type nativeCaptureSource struct {
 	// gaveWay reports that capture ended with nothing to show for this camera,
 	// so the next source may have it, and why.
 	gaveWay func(s *VideoService, cam localCamera, err error) (why string, ok bool)
+	// nodeless, when set, is why no app gets a node of its own for a camera
+	// this source captures: such a node stands at the camera's own path, and
+	// this source's cameras have no node there.
+	nodeless string
 }
 
 // A source that takes its frames from elsewhere than the camera's node goes
 // before the ones that read the node.
-var nativeCaptureSources = []nativeCaptureSource{nativeSensorLinkSource, nativeH264Source, nativeJPEGSource}
+var nativeCaptureSources = []nativeCaptureSource{nativeSensorLinkSource, nativeUSBThermalSource, nativeH264Source, nativeJPEGSource}
 
 func (s *VideoService) captureNatively(ctx context.Context, cam localCamera) (whyNotNative string, err error) {
 	var reasons []string
@@ -130,6 +134,17 @@ func (s *VideoService) capturedOffNode(path string) bool {
 		}
 	}
 	return false
+}
+
+// whyNodeless is why the camera at path, captured off its node, can have no
+// app's node, or "".
+func (s *VideoService) whyNodeless(path string) string {
+	for _, source := range nativeCaptureSources {
+		if source.nodeless != "" && source.applies != nil && source.applies(s, path) {
+			return source.nodeless
+		}
+	}
+	return ""
 }
 
 func (s *VideoService) nativeH264Frames(path string, req *agentpb.StreamVideoRequest) (frames ownFrames, declined string, passes bool) {
