@@ -149,7 +149,9 @@ recorded scene distribution and sensor model.
 
 From this directory, run `uv run --python 3.11 --with-requirements requirements.txt python -m playground.server --port 8945`, then open http://127.0.0.1:8945. Add up to six Go2s or drones, select robots, and send text instructions. Adding or removing robots resets the scene. **Stop all** cancels pending instructions; airborne drones finish landing cleanup.
 
-The planner uses your saved Wendy chat configuration or `PLAYGROUND_LLM_PROVIDER`, `PLAYGROUND_LLM_MODEL`, `PLAYGROUND_LLM_BASE_URL` and `PLAYGROUND_LLM_API_KEY`. Set `PLAYGROUND_PLANNER=commands` for the explicitly labelled offline commands. Ground robots can approach a peer or visit a named landmark; drone flights return and land. The activity panel reports actual task outcomes. This local playground does not connect to physical robots or independently commission WendyNet peers.
+Click a colored landmark label to draft a navigation instruction, then press **Send task**. Robots can visit named landmarks or approach peers; drones also accept directions such as “land 1.5 metres behind Helper.” Three selected robots, including at most one drone, can form a triangle with 1.5–3 metre spacing. The controller checks measured positions and clearance, and the activity panel reports achieved distances. Ordinary drone visits return and land; relative landing and triangle tasks land at their assigned destination.
+
+The planner uses your saved Wendy chat configuration or `PLAYGROUND_LLM_PROVIDER`, `PLAYGROUND_LLM_MODEL`, `PLAYGROUND_LLM_BASE_URL` and `PLAYGROUND_LLM_API_KEY`. Set `PLAYGROUND_PLANNER=commands` for the explicitly labelled offline commands. This local playground does not connect to physical robots or independently commission WendyNet peers.
 
 ## Ground peer awareness
 

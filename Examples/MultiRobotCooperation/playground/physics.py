@@ -22,8 +22,19 @@ from drone_formation.mavlink import MavlinkSwarmAdapter
 from pymavlink.dialects.v20 import common as mav
 
 TIMESTEP = .002
-CAPABILITIES = {'go2': ['observe', 'hold', 'navigate', 'approach_peer'],
-                'drone': ['observe', 'hold', 'navigate', 'takeoff', 'land']}
+CAPABILITIES = {'go2': ['observe', 'hold', 'navigate', 'approach_peer', 'form_triangle'],
+                'drone': ['observe', 'hold', 'navigate', 'takeoff', 'land', 'approach_peer', 'form_triangle']}
+LANDMARK_COLORS = ('#d4a84b', '#a885d6', '#63b4bd', '#de8874', '#91b66a')
+
+
+def landmark_metadata():
+    result = []
+    for box, color in zip(LANDMARKS, LANDMARK_COLORS):
+        rgba = [int(color[i:i+2], 16)/255 for i in (1, 3, 5)]+[1.]
+        result.append({'id': box['name'], 'label': box['name'].replace('_', ' '),
+            'position_m': list(box['position']), 'half_size_m': list(box['half_size']),
+            'yaw_rad': box['yaw'], 'geom_names': [box['name']], 'color': color, 'rgba': rgba})
+    return result
 
 
 class RevocableMavlinkAdapter(MavlinkSwarmAdapter):
@@ -67,10 +78,10 @@ def compose(specs):
     root.find('option').set('integrator', 'Euler')
     world = root.find('worldbody')
     world.remove(world.find("geom[@name='red_target']"))
-    for box in LANDMARKS:
+    for box, metadata in zip(LANDMARKS, landmark_metadata()):
         ET.SubElement(world, 'geom', name=box['name'], type='box',
             pos=' '.join(map(str, box['position'])), size=' '.join(map(str, box['half_size'])),
-            euler=f"0 0 {box['yaw']}", rgba='.30 .37 .44 1')
+            euler=f"0 0 {box['yaw']}", rgba=' '.join(map(str, metadata['rgba'])))
     source = ET.parse(assets/'robot/go2.xml').getroot()
     for i, spec in enumerate(specs):
         if spec['kind'] != 'go2':
@@ -271,6 +282,7 @@ class World:
             value = ground.export_scene(self.model)
             value['robot_bodies'] = {name: robot.body_id for name, robot in self.robots.items()}
             value['bounds'] = self.blueprint()['bounds']
+            value['landmarks'] = landmark_metadata()
             value.pop('id', None)
             value['id'] = hashlib.sha256(ground.compact_json(value)).hexdigest()
             self._scene = value

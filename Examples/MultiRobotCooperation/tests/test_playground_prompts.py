@@ -11,7 +11,7 @@ import time
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from playground.prompts import Planner, ProviderConfig, TOOL_NAME, validate_plan
+from playground.prompts import Planner, ProviderConfig, TOOL_NAME, _scene, validate_plan
 
 
 @pytest.fixture
@@ -55,6 +55,113 @@ def test_model_plans_with_selected_robot_capabilities_and_only_allowed_context(s
     content = json.loads(wire['input'][0]['content'])
     assert content['scene']['selected_robot_ids'] == ['go2-a']
     assert content['scene']['robots'][0]['estimate']['position_m'] == [0., 0., .3]
+
+
+def test_admitted_map_geometry_and_estimated_distances_reach_model_without_truth(scene):
+    scene['scene_bounds'] = {'x': [-10, 10], 'y': [-10, 10]}
+    scene['landmarks'] = [
+        {'id': 'near', 'label': 'Blue bench', 'position_m': [3., 4., .6], 'half_size_m': [.7, .2, .6],
+         'yaw_rad': .2, 'color': '#3291D0', 'rgba': [.2, .57, .82, 1.], 'renderer_secret': 'private'},
+        {'id': 'far', 'label': 'Amber cabinet', 'position_m': [-6., 8., .7], 'half_size_m': [.3, .6, .7]},
+        {'id': 'tied', 'label': 'Other bench', 'position_m': [-3., -4., .6], 'half_size_m': [.7, .2, .6]}]
+    scene['robots'][0]['position'] = [999, 999, 999]  # Renderer truth must not affect ranking.
+    captured = []
+    def transport(_, payload):
+        captured.append(json.loads(payload['input'][0]['content'])['scene'])
+        return response({'actions': [], 'timeout_s': 60, 'message': 'The amber cabinet is farthest by estimated horizontal distance.'})
+    planner = Planner(ProviderConfig('local', 'model', 'http://127.0.0.1:1234/v1', api='responses'), transport=transport)
+    planner.plan('Which landmark is farthest?', ['go2-a'], scene)
+    sent = captured[0]
+    assert sent['scene_bounds'] == scene['scene_bounds'] and sent['enclosing_walls'] is False
+    assert sent['landmarks'][0] == {key: value for key, value in scene['landmarks'][0].items() if key != 'renderer_secret'}
+    distances = sent['robots'][0]['estimated_landmark_distances']
+    assert distances == [
+        {'landmark': 'near', 'horizontal_distance_m': 5., 'nearest_rank': 1, 'farthest_rank': 2},
+        {'landmark': 'tied', 'horizontal_distance_m': 5., 'nearest_rank': 1, 'farthest_rank': 2},
+        {'landmark': 'far', 'horizontal_distance_m': 10., 'nearest_rank': 3, 'farthest_rank': 1}]
+    assert '999' not in json.dumps(sent) and 'private' not in json.dumps(sent)
+    scene['robots'][0]['estimate']['available'] = False
+    unavailable, _, _ = _scene(scene, ['go2-a'])
+    assert 'estimated_landmark_distances' not in unavailable['robots'][0]
+    assert 'position_m' not in unavailable['robots'][0]['estimate']
+
+
+@pytest.mark.parametrize('field,value', [
+    ('position_m', [1., float('nan'), 0.]), ('half_size_m', [-1., .2, .6]),
+    ('yaw_rad', float('inf')), ('color', 'not-a-color'), ('rgba', [0., 1., 2., 1.]),
+    ('label', {'private': 'must not be serialized'}),
+])
+def test_invalid_map_metadata_is_refused(scene, field, value):
+    scene['landmarks'][0][field] = value
+    with pytest.raises(ValueError, match='landmark'):
+        _scene(scene, ['go2-a'])
+
+
+@pytest.mark.parametrize('relation,distance,landing', [('near', 1.5, False), ('behind', 1., False), ('behind', 1.5, True), ('left', 3., True)])
+def test_drone_relative_peer_proposals_keep_offsets_for_fresh_controller_resolution(scene, relation, distance, landing):
+    scene['robots'][-1]['capabilities'].append('approach_peer')
+    action = {'robot_id': 'drone-a', 'action': 'approach_peer',
+              'target': {'peer': 'go2-b', 'relation': relation, 'distance_m': distance}, 'land_at_target': landing}
+    plan = {'actions': [action], 'timeout_s': 60, 'message': 'Attempt the measured peer-relative approach.'}
+    planner = Planner(ProviderConfig('local', 'model', 'http://127.0.0.1:1234/v1', api='responses'), transport=lambda *_: response(plan))
+    result = planner.plan('Go behind Bob.', ['drone-a'], scene)
+    assert result['actions'] == [action]
+    assert ('return to launch' in result['message']) is (not landing)
+    assert 'land' in result['message']
+
+
+@pytest.mark.parametrize('bad', ['distance_small', 'distance_large', 'distance_bool', 'direction', 'coordinates', 'land_type', 'ground_offset', 'ground_land', 'missing_capability'])
+def test_relative_peer_proposal_cannot_expand_geometry_or_capability(scene, bad):
+    scene['robots'][-1]['capabilities'].append('approach_peer')
+    action = {'robot_id': 'drone-a', 'action': 'approach_peer',
+              'target': {'peer': 'go2-b', 'relation': 'behind', 'distance_m': 1.5}, 'land_at_target': True}
+    if bad == 'distance_small': action['target']['distance_m'] = .9
+    if bad == 'distance_large': action['target']['distance_m'] = 3.1
+    if bad == 'distance_bool': action['target']['distance_m'] = True
+    if bad == 'direction': action['target']['relation'] = 'north'
+    if bad == 'coordinates': action['target']['position_m'] = [1., 2., 0.]
+    if bad == 'land_type': action['land_at_target'] = 'yes'
+    if bad in ('ground_offset', 'ground_land'): action['robot_id'] = 'go2-a'
+    if bad == 'ground_land': action['target'] = {'peer': 'go2-b'}
+    if bad == 'missing_capability': scene['robots'][-1]['capabilities'].remove('approach_peer')
+    with pytest.raises(ValueError):
+        validate_plan({'actions': [action], 'timeout_s': 60, 'message': 'Attempt.'}, [action['robot_id']], scene)
+
+
+def test_peer_defaults_and_strict_schema_nulls_are_normalized_by_kind(scene):
+    scene['robots'][-1]['capabilities'].append('approach_peer')
+    plan = {'actions': [{'robot_id': 'drone-a', 'action': 'approach_peer',
+             'target': {'peer': 'go2-b', 'relation': None, 'distance_m': None}, 'land_at_target': None}],
+            'timeout_s': 60, 'message': 'Approach.'}
+    result = validate_plan(plan, ['drone-a'], scene)['actions'][0]
+    assert result['target'] == {'peer': 'go2-b', 'relation': 'near', 'distance_m': 1.5}
+    assert result['land_at_target'] is False
+    plan['actions'][0]['robot_id'] = 'go2-a'
+    assert validate_plan(plan, ['go2-a'], scene)['actions'][0] == {'robot_id': 'go2-a', 'action': 'approach_peer', 'target': {'peer': 'go2-b'}}
+
+
+@pytest.mark.parametrize('bad', [None, 'too_close', 'too_large', 'bool', 'mismatch', 'fewer', 'extra_action', 'two_drones'])
+def test_triangle_plan_requires_exact_group_spacing_and_clearance(scene, bad):
+    for robot in scene['robots']: robot['capabilities'].append('form_triangle')
+    ids = [r['id'] for r in scene['robots']]
+    plan = {'actions': [{'robot_id': identity, 'action': 'form_triangle', 'spacing_m': 1.8} for identity in ids],
+            'timeout_s': 90, 'message': 'Attempt the measured triangle formation.'}
+    if bad == 'too_close':
+        for action in plan['actions']: action['spacing_m'] = 1.
+    if bad == 'too_large':
+        for action in plan['actions']: action['spacing_m'] = 3.1
+    if bad == 'bool': plan['actions'][0]['spacing_m'] = True
+    if bad == 'mismatch': plan['actions'][0]['spacing_m'] = 2.
+    if bad == 'fewer': plan['actions'].pop()
+    if bad == 'extra_action': plan['actions'][-1] = {'robot_id': 'drone-a', 'action': 'observe'}
+    if bad == 'two_drones': scene['robots'][0]['kind'] = 'drone'
+    if bad:
+        with pytest.raises(ValueError) as error: validate_plan(plan, ids, scene)
+        if bad == 'too_close': assert 'clearance minimum is 1.5' in str(error.value)
+    else:
+        result = validate_plan(plan, ids, scene)
+        assert result['actions'] == plan['actions'] and 'land' in result['message']
+        assert 'return to launch' not in result['message']
 
 
 @pytest.mark.parametrize('bad', ['unselected', 'unknown_robot', 'duplicate', 'coordinate', 'code', 'unknown_landmark', 'self_peer', 'unknown_peer', 'gripper', 'takeoff_go2', 'bool_budget', 'oversized_budget', 'unknown_field', 'hold_over_budget'])
@@ -108,6 +215,20 @@ def test_offline_is_labelled_and_does_not_guess_arbitrary_prompts(scene):
     assert unknown['actions'] == [] and 'Built-in command mode' in unknown['message']
     with pytest.raises(ValueError): planner.plan('take off', ['go2-a'], scene)
     assert planner.plan('approach go2-b', ['go2-a'], scene)['actions'][0]['target'] == {'peer': 'go2-b'}
+
+
+def test_offline_relative_and_triangle_commands_use_same_typed_validation(scene):
+    planner = Planner()
+    scene['robots'][-1]['capabilities'].append('approach_peer')
+    relative = planner.plan('approach go2-b left 1.8 land', ['drone-a'], scene)['actions'][0]
+    assert relative == {'robot_id': 'drone-a', 'action': 'approach_peer',
+                        'target': {'peer': 'go2-b', 'relation': 'left', 'distance_m': 1.8}, 'land_at_target': True}
+    for robot in scene['robots']: robot['capabilities'].append('form_triangle')
+    ids = [r['id'] for r in scene['robots']]
+    triangle = planner.plan('form triangle 1.8', ids, scene)['actions']
+    assert len(triangle) == 3 and all(a['action'] == 'form_triangle' and a['spacing_m'] == 1.8 for a in triangle)
+    with pytest.raises(ValueError, match='configured clearance minimum'):
+        planner.plan('form triangle 1', ids, scene)
 
 
 def test_grounded_drone_hold_has_no_flight_note_and_drone_tasks_are_serial(scene):

@@ -13,7 +13,8 @@ from pymavlink.dialects.v20 import common as mav
 
 from air_ground.localization import BlueprintLocalizer, wrap
 from air_ground.planning import GroundPlanner
-from .physics import CAPABILITIES, TIMESTEP, World
+from .physics import CAPABILITIES, TIMESTEP, World, landmark_metadata
+from .formation import triangle_goals
 
 
 class Cancelled(RuntimeError):
@@ -33,6 +34,7 @@ class DroneClient:
         self.target, self.velocity, self.acks, self.heartbeat = None, np.zeros(3), [], None
         self.landing = self.armed_requested = False
         self.ownership_requested = self.released = False
+        self.commanded_travel_m = 0.
         self.sender = (*self.socket.getsockname(), 241, 190)
 
     def write(self, data):
@@ -125,8 +127,10 @@ class DroneClient:
             delta = goal-self.target; distance = float(np.linalg.norm(delta))
             self.velocity = delta/max(distance, 1e-9)*min(.45, distance/max(dt, .001))
             self.target += self.velocity*dt
+            self.commanded_travel_m += float(np.linalg.norm(self.velocity))*dt
+            if self.commanded_travel_m > 15.: raise ValueError('flight travel budget exhausted')
             self.pump()
-            if np.linalg.norm(self.pose()-goal) < .13 and np.linalg.norm(self.target-goal) < .02:
+            if np.linalg.norm(self.pose()-goal) < .05 and np.linalg.norm(self.target-goal) < .02:
                 self.target, self.velocity = goal.copy(), np.zeros(3)
                 return
         raise RuntimeError('flight waypoint deadline exhausted')
@@ -165,13 +169,17 @@ class Runtime:
         self.world = World(self.specs)
         self.blueprint = self.world.blueprint()
         self.planner = GroundPlanner(self.blueprint, clearance=.45)
+        flight_map = copy.deepcopy(self.blueprint)
+        self.flight_guard_bounds = {key: [limits[0]+.18, limits[1]-.18] for key, limits in self.blueprint['bounds'].items()}
+        flight_map['bounds'] = {key: [limits[0]+.10, limits[1]-.10] for key, limits in self.flight_guard_bounds.items()}
+        self.flight_planner = GroundPlanner(flight_map, resolution=.10, clearance=.38)
         self.estimates, self.scans = {}, {}
         self.error, self.cleanup = None, set()
 
     def catalog(self):
         return {'max_robots': 6, 'robots': [
             {'kind': 'go2', 'label': 'Unitree Go2', 'description': 'Pinned ONNX walking policy, joint torque physics and noisy LiDAR.', 'capabilities': CAPABILITIES['go2']},
-            {'kind': 'drone', 'label': 'Crazyflie drone', 'description': 'Four physical rotors controlled through loopback MAVLink; bounded flights automatically return and land.', 'capabilities': CAPABILITIES['drone']} ]}
+            {'kind': 'drone', 'label': 'Crazyflie drone', 'description': 'Four physical rotors controlled through loopback MAVLink; bounded flights with measured landing confirmation.', 'capabilities': CAPABILITIES['drone']} ]}
 
     def start(self):
         if self.threads:
@@ -276,8 +284,7 @@ class Runtime:
                     'capabilities': CAPABILITIES[spec['kind']], 'estimate': estimate,
                     'airborne': spec['kind'] == 'drone' and self._airborne(spec['id'])})
             return {'generation': self.generation, 'scene_revision': self.scene_revision,
-                'robots': robots, 'landmarks': [{'id': b['name'], 'label': b['name'].replace('_', ' '),
-                    'position_m': b['position'], 'half_size_m': b['half_size']} for b in self.blueprint['objects']],
+                'robots': robots, 'landmarks': landmark_metadata(), 'scene_bounds': copy.deepcopy(self.blueprint['bounds']),
                 'transport': 'Local simulator sensor estimates; playground is not connected to WendyNet mesh',
                 'flight_behavior': 'One drone flight at a time. Bounded flights return to measured launch and land before completion.'}
 
@@ -309,9 +316,21 @@ class Runtime:
             raise ValueError('plan timeout must be 1..90 seconds')
         robots = {v['id']: v for v in self.specs}; seen = set(); validated = []
         landmarks = {v['name']: v for v in self.blueprint['objects']}
+        formation = None
+        if any(isinstance(a, dict) and a.get('action') == 'form_triangle' for a in plan['actions']):
+            if len(plan['actions']) != 3 or any(not isinstance(a, dict) or a.get('action') != 'form_triangle' for a in plan['actions']):
+                raise ValueError('a triangle requires exactly three formation actions and no other actions')
+            if self.active or self.clients or self.cleanup: raise ValueError('finish current movement before forming a triangle')
+            names = [a.get('robot_id') for a in plan['actions']]
+            if any(name not in robots for name in names) or len(set(names)) != 3: raise ValueError('triangle needs three distinct scene robots')
+            spacing = plan['actions'][0].get('spacing_m', 2.)
+            if any(a.get('spacing_m', 2.) != spacing for a in plan['actions']): raise ValueError('triangle spacing must match for all three robots')
+            members = [{**robots[name], 'position_m': self._estimate(name)['position_m']} for name in names]
+            formation = triangle_goals(self.blueprint, members, spacing,
+                [self._estimate(name)['position_m'] for name in robots if name not in names])
         flight_reserved = bool(self.clients) or any(robots[name]['kind'] == 'drone' for name in self.active)
         for action in plan['actions']:
-            if not isinstance(action, dict) or set(action)-{'robot_id', 'action', 'target', 'altitude_m', 'duration_s'}:
+            if not isinstance(action, dict) or set(action)-{'robot_id', 'action', 'target', 'altitude_m', 'duration_s', 'land_at_target', 'spacing_m'}:
                 raise ValueError('unknown action field')
             name, verb = action.get('robot_id'), action.get('action')
             if name not in robots or name in seen:
@@ -324,6 +343,11 @@ class Runtime:
             if kind == 'drone' and verb not in ('observe', 'land'):
                 if flight_reserved: raise ValueError('only one drone flight at a time; wait for landing before starting another')
                 flight_reserved = True
+            if kind == 'go2' and verb not in ('observe', 'hold') and any(
+                    task['kind'] == 'drone' and task['action'] in ('approach_peer', 'form_triangle') and task['state'] == 'running' for task in self.tasks.values()):
+                raise ValueError('ground robots must remain stationary during a peer-relative drone flight')
+            if any(t['action'] == 'form_triangle' and t['state'] == 'running' for t in self.tasks.values()) and verb != 'observe':
+                raise ValueError('wait for the active triangle formation to finish')
             seen.add(name)
             item = copy.deepcopy(action)
             if verb == 'navigate':
@@ -332,16 +356,35 @@ class Runtime:
                     raise ValueError('navigate requires one known landmark')
             elif verb == 'approach_peer':
                 target = action.get('target', {})
-                if set(target) != {'peer'} or target['peer'] not in robots or target['peer'] == name:
+                allowed = {'peer', 'relation', 'distance_m'} if kind == 'drone' else {'peer'}
+                if not isinstance(target, dict) or set(target)-allowed or 'peer' not in target or target['peer'] not in robots or target['peer'] == name:
                     raise ValueError('approach requires a different scene peer')
                 self._estimate(target['peer'])
+                if kind == 'drone':
+                    relation, distance = target.get('relation', 'near'), target.get('distance_m', 1.5)
+                    if relation not in ('near', 'ahead', 'behind', 'left', 'right'): raise ValueError('unknown peer-relative direction')
+                    if isinstance(distance, bool) or not isinstance(distance, (int, float)) or not math.isfinite(distance) or not 1. <= distance <= 3.:
+                        raise ValueError('peer-relative distance must be 1..3 metres')
+                    item['target'] = {**target, 'relation': relation, 'distance_m': float(distance)}
+                    ground_motion = any(t['kind'] == 'go2' and t['state'] == 'running' and t['action'] not in ('hold', 'observe') for t in self.tasks.values())
+                    ground_motion |= any(robots.get(a.get('robot_id'), {}).get('kind') == 'go2' and a.get('action') not in ('observe', 'hold') for a in plan['actions'] if isinstance(a, dict))
+                    if ground_motion: raise ValueError('finish ground movement before a peer-relative drone flight')
             elif 'target' in action: raise ValueError('this action does not accept a target')
+            if 'spacing_m' in action and verb != 'form_triangle': raise ValueError('spacing_m belongs to form_triangle only')
+            if 'land_at_target' in action and (kind != 'drone' or verb != 'approach_peer' or not isinstance(action['land_at_target'], bool)):
+                raise ValueError('land_at_target is a boolean for drone peer approaches only')
             altitude, duration = action.get('altitude_m', 1.8), action.get('duration_s', 3.)
             if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (altitude, duration)):
                 raise ValueError('action bounds must be finite')
             if not 1.6 <= altitude <= 2.8 or not 1 <= duration <= 10: raise ValueError('altitude/duration exceeds bounded action limits')
             if verb != 'observe': self._estimate(name)
             item.update(kind=kind, altitude_m=float(altitude), duration_s=float(duration), timeout_s=float(timeout))
+            if formation:
+                item.update(formation_goal_m=formation['goals'][name], spacing_m=formation['spacing_m'],
+                            arrival_tolerance_m=formation['arrival_tolerance_m'])
+            if kind == 'drone' and verb == 'approach_peer':
+                goal = self._peer_goal(item, self._estimate(name)['position_m'])
+                self._flight_clear(name, goal)
             validated.append(item)
         return validated
 
@@ -375,6 +418,11 @@ class Runtime:
                 if action['kind'] == 'drone':
                     thread = threading.Thread(target=self.fly, args=(identity,), daemon=True)
                     self.flight_threads.append(thread); thread.start()
+            if actions and actions[0]['action'] == 'form_triangle':
+                ordered = sorted(identities, key=lambda identity: self.tasks[identity]['kind'] == 'drone')
+                for index, identity in enumerate(ordered):
+                    self.tasks[identity].update(wait_for=ordered[:index], formation_ids=ordered,
+                        land_at_target=self.tasks[identity]['kind'] == 'drone')
             return {'task_ids': identities, 'generation': generation}
 
     def _finish(self, task, state='succeeded', **values):
@@ -383,6 +431,16 @@ class Runtime:
         task.update(state=state, **values)
         if self.active.get(task['robot_id']) == task['id']: self.active.pop(task['robot_id'], None)
         self.world.stop(task['robot_id'])
+        if state in ('failed', 'cancelled'):
+            for identity in task.get('formation_ids', []):
+                sibling = self.tasks[identity]
+                if sibling['state'] != 'running': continue
+                sibling.update(state='cancelled', phase='formation stopped', error='formation participant '+task['robot_id']+' did not complete')
+                self.active.pop(sibling['robot_id'], None)
+                self.world.stop(sibling['robot_id'])
+                if sibling['kind'] == 'drone':
+                    self.cleanup.add(sibling['robot_id'])
+                    if identity in self.clients: self.world.revoke_flight(sibling['robot_id'], self.clients[identity].sender)
 
     def _authority(self, task):
         if task['generation'] != self.generation or task['state'] != 'running' or self.quit.is_set():
@@ -391,12 +449,32 @@ class Runtime:
         if time.monotonic()-task['started'] > task['timeout_s'] or self.world.data.time-task['started_simulation_s'] > task['timeout_s']:
             raise TimeoutError('task time budget exhausted')
 
+    def _waiting(self, task):
+        dependencies = [self.tasks[identity] for identity in task.get('wait_for', [])]
+        if any(t['state'] in ('failed', 'cancelled') for t in dependencies): raise ValueError('formation participant did not arrive; remaining movement cancelled')
+        return any(t['state'] != 'succeeded' for t in dependencies)
+
+    def _formation_receipt(self, task):
+        members = [self.tasks[identity] for identity in task['formation_ids']]
+        poses = {t['robot_id']: np.asarray(self._estimate(t['robot_id'])['position_m'][:2]) for t in members}
+        errors = {t['robot_id']: float(np.linalg.norm(poses[t['robot_id']]-t['formation_goal_m'])) for t in members}
+        distances = [{'robots': [a['robot_id'], b['robot_id']], 'distance_m': float(np.linalg.norm(poses[a['robot_id']]-poses[b['robot_id']]))}
+                     for i, a in enumerate(members) for b in members[i+1:]]
+        position_tolerance = task['arrival_tolerance_m']+.08
+        spacing_tolerance = 2*task['arrival_tolerance_m']+.10
+        if max(errors.values()) > position_tolerance or any(abs(v['distance_m']-task['spacing_m']) > spacing_tolerance for v in distances):
+            raise ValueError('measured formation exceeds placement tolerance; exact spacing was not achieved')
+        return {'formation': 'triangle', 'requested_spacing_m': task['spacing_m'], 'position_errors_m': errors,
+                'pair_distances': distances, 'position_tolerance_m': position_tolerance, 'spacing_tolerance_m': spacing_tolerance}
+
     def control(self):
         for name, identity in list(self.active.items()):
             task = self.tasks[identity]
             if task['kind'] != 'go2': continue
             try:
                 self._authority(task)
+                if self._waiting(task):
+                    self.world.stop(name); task['phase'] = 'waiting for preceding formation member'; continue
                 estimate = self._estimate(name); scan = self.scans[name]
                 if scan['body_height_m'] < .15 or max(abs(v) for v in scan['imu']['rpy_rad'][:2]) > .6: raise ValueError('unsafe measured posture')
                 if task['action'] == 'hold':
@@ -415,15 +493,19 @@ class Runtime:
                 for other_task in self.tasks.values():
                     if other_task['kind'] == 'drone' and (other_task['state'] == 'running' or other_task['id'] in self.clients) and 'launch_position_m' in other_task:
                         dynamic.append({'position_m': other_task['launch_position_m'][:2], 'radius_m': 1.1})
-                target = (np.array(self._estimate(task['target']['peer'])['position_m'][:2]) if task['action'] == 'approach_peer'
-                          else np.array(next(v['position'][:2] for v in self.blueprint['objects'] if v['name'] == task['target']['landmark'])))
+                target = (np.array(task['formation_goal_m']) if task['action'] == 'form_triangle' else
+                          np.array(self._estimate(task['target']['peer'])['position_m'][:2]) if task['action'] == 'approach_peer' else
+                          np.array(next(v['position'][:2] for v in self.blueprint['objects'] if v['name'] == task['target']['landmark'])))
                 delta = target-pose[:2]; distance = float(np.linalg.norm(delta)); task['distance_m'] = distance
-                standoff = 1.25 if task['action'] == 'approach_peer' else 1.05
-                if distance <= standoff+.23:
-                    self._finish(task, phase='arrived', result={'arrived': True, 'item_transferred': False, 'distance_m': distance}); continue
+                standoff = 0. if task['action'] == 'form_triangle' else 1.25 if task['action'] == 'approach_peer' else 1.05
+                if distance <= (task['arrival_tolerance_m'] if task['action'] == 'form_triangle' else standoff+.23):
+                    result = {'arrived': True, 'item_transferred': False, 'distance_m': distance}
+                    if task['action'] == 'form_triangle' and task['formation_ids'][-1] == identity: result.update(self._formation_receipt(task))
+                    self._finish(task, phase='arrived', result=result); continue
                 now = float(self.world.data.time)
                 if now >= task['next_plan'] or not task['route']:
                     task['route'] = self.planner.route(pose[:2], target, scan, pose, standoff=standoff, dynamic_obstacles=dynamic)
+                    if task['action'] == 'form_triangle': task['route'].append(target.tolist())
                     task['waypoint'], task['next_plan'] = 1, now+.45
                 route = task['route']
                 while task['waypoint'] < len(route)-1 and np.linalg.norm(np.asarray(route[task['waypoint']])-pose[:2]) < .35: task['waypoint'] += 1
@@ -433,6 +515,9 @@ class Runtime:
                 if ranges.min() < .3: raise ValueError('obstacle clearance exhausted')
                 clear = np.count_nonzero(np.isfinite(ranges[front])) >= math.ceil(np.count_nonzero(front)*.6) and ranges[front].min() > .65
                 vx = min(.45, max(.3, float(np.linalg.norm(delta))*.9)) if clear and abs(heading) < .5 else 0.
+                # The pinned Go2 gait stalls below 0.3 m/s. Keep its tested
+                # walking command and use the measured arrival gate to stop.
+                if task['action'] == 'form_triangle' and distance < .6: vx = min(vx, .3)
                 # Other robots are dynamic obstacles, using estimates only.
                 for obstacle in dynamic:
                     if np.linalg.norm(np.asarray(obstacle['position_m'])-pose[:2]) < 1.0: vx = 0.
@@ -442,12 +527,137 @@ class Runtime:
             except Exception as error:
                 self._finish(task, 'cancelled' if isinstance(error, Cancelled) else 'failed', phase='stopped', error=str(error))
 
-    def _flight_goal(self, landmark, home, altitude):
+    def _flight_goal(self, name, landmark, home, altitude):
         box = next(v for v in self.blueprint['objects'] if v['name'] == landmark)
         center = np.array(box['position'][:2]); direction = np.asarray(home[:2])-center
-        point = center+direction/max(np.linalg.norm(direction), 1e-9)*(float(np.linalg.norm(box['half_size'][:2]))+.9)
-        point = np.clip(point, [-2.7, -1.8], [2.7, 1.8])
-        return np.r_[point, altitude]
+        radius = float(np.linalg.norm(box['half_size'][:2]))+.9
+        bearing = math.atan2(direction[1], direction[0])
+        candidates = [center+radius*np.array([math.cos(angle), math.sin(angle)])
+                      for angle in bearing+np.arange(12)*2*math.pi/12]
+        candidates.sort(key=lambda point: float(np.linalg.norm(point-np.asarray(home[:2]))))
+        deadline = time.monotonic()+.45
+        reason = 'no clear viewpoint within the surveyed flight area'
+        for point in candidates:
+            if time.monotonic() > deadline:
+                reason = 'bounded viewpoint planning budget exhausted'; break
+            # Missing observations are not evidence that a different viewpoint
+            # is clear. All peers must remain current throughout the search.
+            for spec in self.specs: self._estimate(spec['id'])
+            goal = np.r_[point, altitude]
+            try:
+                self._flight_route(name, home, goal)
+                return goal
+            except ValueError as error:
+                reason = str(error)
+        raise ValueError('no reachable clear approach to '+landmark+': '+reason)
+
+    def _peer_goal(self, task, observer):
+        target = task['target']; peer = self._estimate(target['peer'])
+        center = np.asarray(peer['position_m'][:2], dtype=float)
+        relation, distance = target.get('relation', 'near'), target.get('distance_m', 1.5)
+        if relation == 'near':
+            direction = np.asarray(observer[:2])-center
+            if np.linalg.norm(direction) < .1: raise ValueError('peer direction is ambiguous at overlapping positions')
+            direction /= np.linalg.norm(direction)
+        else:
+            yaw = peer.get('yaw')
+            if not isinstance(yaw, (int, float)) or not math.isfinite(yaw): raise ValueError('peer heading is unavailable')
+            angle = yaw+{'ahead': 0., 'behind': math.pi, 'left': math.pi/2, 'right': -math.pi/2}[relation]
+            direction = np.array([math.cos(angle), math.sin(angle)])
+        return np.r_[center+direction*distance, task['altitude_m']]
+
+    def _flight_clear(self, name, point):
+        """Surveyed footprint plus fresh peer footprints; never simulation poses."""
+        point = np.asarray(point[:2], dtype=float)
+        for i, key in enumerate(('x', 'y')):
+            limits = self.flight_guard_bounds[key]
+            if not limits[0] <= point[i] <= limits[1]:
+                raise ValueError('requested flight/landing point is outside the surveyed area with rotor clearance')
+        for box in self.blueprint['objects']:
+            c, s = math.cos(box.get('yaw', 0.)), math.sin(box.get('yaw', 0.))
+            local = (point-np.asarray(box['position'][:2])) @ np.array([[c, -s], [s, c]])
+            if np.all(np.abs(local) < np.asarray(box['half_size'][:2])+.24):
+                raise ValueError('requested flight/landing point lacks clearance from '+box['name'])
+        for spec in self.specs:
+            if spec['id'] == name: continue
+            peer = self._estimate(spec['id'])
+            if np.linalg.norm(point-np.asarray(peer['position_m'][:2])) < .80:
+                raise ValueError('flight/landing point is too close to peer '+spec['name'])
+
+    def _flight_route(self, name, start, goal):
+        self._flight_clear(name, start); self._flight_clear(name, goal)
+        dynamic = []
+        for spec in self.specs:
+            if spec['id'] == name: continue
+            point = self._estimate(spec['id'])['position_m'][:2]
+            nearest_endpoint = min(np.linalg.norm(np.asarray(p[:2])-point) for p in (start, goal))
+            if nearest_endpoint < .95:
+                raise ValueError('flight endpoint needs 0.95m peer clearance for tracking; requested position was not changed')
+            # A requested 1m peer-relative endpoint stays exactly 1m. Keep
+            # 15cm tracking margin above the .8m guard for that peer, and
+            # 25cm for all other transit obstacles.
+            dynamic.append({'position_m': point, 'radius_m': .95 if nearest_endpoint < 1.05 else 1.05})
+        # This is a surveyed-map path. Drone observations are GNSS/attitude,
+        # so there are no invented LiDAR returns in its obstacle input.
+        empty_scan = {'ranges_m': [], 'angles_rad': [], 'max_range_m': 10., 'sensor_offset_body_m': [0., 0., 0.]}
+        route = self.flight_planner.route(start[:2], np.asarray(goal[:2]), empty_scan,
+                                           np.r_[start[:2], 0.], standoff=0., dynamic_obstacles=dynamic)
+        route = [list(start[:2]), *route[1:], list(goal[:2])]
+        def segment_clear(a, b):
+            return self._flight_segment_clear(a, b, dynamic)
+        compressed, index = [], 0
+        while index < len(route)-1:
+            last = index+1
+            if not segment_clear(route[index], route[last]): raise ValueError('no measured-peer-clear flight route')
+            for end in range(last+1, len(route)):
+                if segment_clear(route[index], route[end]): last = end
+            compressed.append([*route[last], float(goal[2])]); index = last
+        return compressed
+
+    def _flight_segment_clear(self, a, b, obstacles):
+        """Exact swept line tests retain planning margins after compression."""
+        a, b = np.asarray(a[:2], dtype=float), np.asarray(b[:2], dtype=float)
+        for i, key in enumerate(('x', 'y')):
+            lo, hi = self.flight_planner.blueprint['bounds'][key]
+            if min(a[i], b[i]) < lo or max(a[i], b[i]) > hi: return False
+        delta = b-a; length2 = float(delta@delta)
+        for obstacle in obstacles:
+            center = np.asarray(obstacle['position_m'])
+            fraction = float(np.clip((center-a)@delta/max(length2, 1e-12), 0., 1.))
+            if np.linalg.norm(a+fraction*delta-center) < obstacle['radius_m']: return False
+        for box in self.blueprint['objects']:
+            c, s = math.cos(box.get('yaw', 0.)), math.sin(box.get('yaw', 0.))
+            rotation = np.array([[c, -s], [s, c]])
+            local = (a-np.asarray(box['position'][:2]))@rotation
+            direction = delta@rotation; half = np.asarray(box['half_size'][:2])+self.flight_planner.clearance
+            enter, leave = 0., 1.
+            for axis in range(2):
+                if abs(direction[axis]) < 1e-12:
+                    if abs(local[axis]) > half[axis]: enter, leave = 1., 0.; break
+                else:
+                    first, last = sorted(((-half[axis]-local[axis])/direction[axis], (half[axis]-local[axis])/direction[axis]))
+                    enter, leave = max(enter, first), min(leave, last)
+                    if enter > leave: break
+            if enter <= leave: return False
+        return True
+
+    def _fly_to(self, client, task, goal):
+        with self.lock:
+            start = self._estimate(task['robot_id'])['position_m']
+            route = self._flight_route(task['robot_id'], start, goal)
+            task['flight_route_m'] = copy.deepcopy(route)
+        for point in route:
+            with self.lock: self._flight_clear(task['robot_id'], point)
+            client.goto(point)
+
+    def _flight_guard(self, task):
+        name = task['robot_id']
+        self._flight_clear(name, self._estimate(name)['position_m'])
+        if task['action'] == 'approach_peer' and 'peer_reference' in task:
+            peer = self._estimate(task['target']['peer']); reference = task['peer_reference']
+            if (np.linalg.norm(np.asarray(peer['position_m'][:2])-reference['position_m'][:2]) > .2
+                    or abs(wrap(peer['yaw']-reference['yaw'])) > .2):
+                raise ValueError('peer moved; relative flight cancelled instead of chasing a changing landing point')
 
     def fly(self, identity):
         with self.lock:
@@ -456,11 +666,15 @@ class Runtime:
         def pose():
             with self.lock: return np.asarray(self._estimate(name)['position_m']).copy()
         def authority():
-            with self.lock: self._authority(task)
+            with self.lock:
+                self._authority(task)
+                if task['action'] not in ('hold', 'land'): self._flight_guard(task)
         def admit(send, cleanup):
             with self.lock:
                 if self.world is not world: raise Cancelled('scene changed')
-                if not cleanup: self._authority(task)
+                if not cleanup:
+                    self._authority(task)
+                    if task['action'] not in ('hold', 'land'): self._flight_guard(task)
                 send()
         def phase(value):
             with self.lock: task['phase'] = value
@@ -468,6 +682,12 @@ class Runtime:
         with self.lock: self.clients[identity] = client
         try:
             authority()
+            while True:
+                with self.lock:
+                    waiting = self._waiting(task)
+                    if waiting: task['phase'] = 'waiting for ground formation members'
+                if not waiting: break
+                client.wait(.05)
             if task['action'] == 'hold':
                 if pose()[2] >= .1: raise ValueError('hold requires a landed drone; use the bounded takeoff action to hover')
                 phase('holding on the ground'); client.wait(task['duration_s'])
@@ -475,18 +695,54 @@ class Runtime:
             elif task['action'] == 'land':
                 phase('landing'); client.land()
             else:
-                with self.lock: task['launch_position_m'] = pose().tolist()
+                with self.lock:
+                    task['launch_position_m'] = pose().tolist()
+                    if task['action'] == 'approach_peer':
+                        task['peer_reference'] = copy.deepcopy(self._estimate(task['target']['peer']))
+                        task['target_position_m'] = self._peer_goal(task, pose()).tolist()
+                        self._flight_route(name, pose(), task['target_position_m'])
+                    elif task['action'] == 'form_triangle':
+                        task['target_position_m'] = [*task['formation_goal_m'], task['altitude_m']]
+                        self._flight_route(name, pose(), task['target_position_m'])
+                    elif task['action'] == 'navigate':
+                        task['target_position_m'] = self._flight_goal(name, task['target']['landmark'], pose(), task['altitude_m']).tolist()
                 phase('taking off over MAVLink')
                 home = client.takeoff(task['altitude_m'])
                 if task['action'] == 'navigate':
                     phase('visiting measured landmark approach')
-                    client.goto(self._flight_goal(task['target']['landmark'], home, task['altitude_m']))
+                    self._fly_to(client, task, task['target_position_m'])
+                elif task['action'] in ('approach_peer', 'form_triangle'):
+                    phase('approaching measured peer-relative point' if task['action'] == 'approach_peer' else 'approaching assigned triangle point')
+                    self._fly_to(client, task, task['target_position_m'])
+                if 'target_position_m' in task:
+                    with self.lock:
+                        observation = self._estimate(name)
+                        error = float(np.linalg.norm(np.asarray(observation['position_m'])-task['target_position_m']))
+                        if error > .25: raise ValueError('measured visit is outside the 0.25m target tolerance')
+                        task['visit_receipt'] = {'target': copy.deepcopy(task.get('target', {'formation': 'triangle'})),
+                            'target_position_m': list(task['target_position_m']), 'measured_position_m': list(observation['position_m']),
+                            'position_error_m': error, 'tolerance_m': .25, 'simulation_ns': observation['simulation_ns'],
+                            'host_unix_ns': observation.get('host_unix_ns'), 'source': observation.get('source')}
                 phase('bounded hover'); client.wait(task['duration_s'])
-                phase('returning to measured launch'); client.goto([home[0], home[1], task['altitude_m']])
+                if not task.get('land_at_target'):
+                    phase('returning to measured launch'); self._fly_to(client, task, [home[0], home[1], task['altitude_m']])
+                else:
+                    with self.lock:
+                        self._flight_guard(task)
+                        self._flight_clear(name, task['target_position_m'])
                 phase('landing'); client.land()
             with self.lock:
                 self._authority(task)
-                self._finish(task, phase='landed', result={'landed': True, 'transport': 'MAVLink 2 UDP'})
+                result = {'landed': True, 'transport': 'MAVLink 2 UDP', 'commanded_travel_m': getattr(client, 'commanded_travel_m', 0.)}
+                if 'visit_receipt' in task: result['visit'] = copy.deepcopy(task['visit_receipt'])
+                if task.get('land_at_target'):
+                    goal = self._peer_goal(task, pose()) if task['action'] == 'approach_peer' else np.asarray(task['target_position_m'])
+                    error = float(np.linalg.norm(pose()[:2]-goal[:2]))
+                    if error > .25: raise ValueError('landed, but measured relative placement exceeds 0.25m tolerance')
+                    result.update(relative_placement_error_m=error, placement_tolerance_m=.25)
+                    if task['action'] == 'approach_peer': result['peer_id'] = task['target']['peer']
+                    else: result.update(self._formation_receipt(task))
+                self._finish(task, phase='landed', result=result)
         except Exception as error:
             with self.lock:
                 world.revoke_flight(name, client.sender)

@@ -4,21 +4,30 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 // This view only displays received MuJoCo body poses. Selecting or moving the
 // camera never supplies a navigation target or substitutes a localization pose.
 export class PlaygroundViewer {
-  constructor(canvas, status, labelHost, onSelect) {
+  constructor(canvas, status, labelHost, onSelect, {landmarkHost, compass, onLandmark, layoutLabels} = {}) {
     this.canvas = canvas;
     this.status = status;
     this.labelHost = labelHost;
     this.onSelect = onSelect;
+    this.landmarkHost = landmarkHost;
+    this.compass = compass;
+    this.onLandmark = onLandmark;
+    this.layoutLabels = layoutLabels;
+    this.landmarks = new Map();
+    this.landmarkTarget = null;
     this.bodies = new Map();
     this.robotBodies = new Map();
     this.markers = new Map();
     this.labels = new Map();
+    this.robotLeaders = new Map();
     this.selection = new Set();
     this.robotState = {};
     this.revision = null;
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
     this.projected = new THREE.Vector3();
+    this.viewRotation = new THREE.Quaternion();
+    this.axisDirection = new THREE.Vector3();
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#101b25');
     this.scene.fog = new THREE.Fog('#101b25', 20, 46);
@@ -65,8 +74,9 @@ export class PlaygroundViewer {
       const bounds = canvas.getBoundingClientRect();
       this.pointer.set((event.clientX - bounds.left) / bounds.width * 2 - 1, 1 - (event.clientY - bounds.top) / bounds.height * 2);
       this.raycaster.setFromCamera(this.pointer, this.camera);
-      const hit = this.raycaster.intersectObject(this.world, true).find(value => value.object.userData.robotID);
-      onSelect(hit?.object.userData.robotID || null, event.shiftKey || event.metaKey || event.ctrlKey);
+      const hit = this.raycaster.intersectObject(this.world, true).find(value => value.object.userData.robotID || value.object.userData.landmarkID);
+      if (hit?.object.userData.landmarkID) this.onLandmark?.(hit.object.userData.landmarkID);
+      else onSelect(hit?.object.userData.robotID || null, event.shiftKey || event.metaKey || event.ctrlKey);
       this.down = null;
     });
     this.resize();
@@ -102,7 +112,10 @@ export class PlaygroundViewer {
     this.robotBodies.clear();
     this.markers.clear();
     this.labels.clear();
+    this.robotLeaders.clear();
     this.labelHost.replaceChildren();
+    this.landmarks.clear();
+    this.landmarkHost?.replaceChildren();
   }
 
   loadScene(value) {
@@ -123,6 +136,20 @@ export class PlaygroundViewer {
       this.world.add(group);
     }
     for (const [id, body] of Object.entries(value.robot_bodies || {})) this.robotBodies.set(id, body);
+    for (const landmark of value.landmarks || []) {
+      const label = document.createElement('button');
+      label.type = 'button';
+      label.className = 'landmark-label';
+      label.textContent = landmark.label;
+      label.title = `Draft navigation to ${landmark.label}`;
+      label.style.setProperty('--landmark-color', landmark.color);
+      label.addEventListener('click', () => this.onLandmark?.(landmark.id));
+      const leader = document.createElement('i');
+      leader.className = 'scene-label-leader';
+      leader.style.setProperty('--leader-color', landmark.color);
+      this.landmarkHost?.append(leader, label);
+      this.landmarks.set(landmark.id, {data: landmark, label, leader, surfaces: [], outlines: [], anchor: new THREE.Vector3(landmark.position_m[0], landmark.position_m[1], landmark.position_m[2] + landmark.half_size_m[2] + .12)});
+    }
     const geometry = surface => {
       const s = surface.size;
       if (surface.type === 'mesh') return meshes.get(surface.mesh);
@@ -146,6 +173,20 @@ export class PlaygroundViewer {
       if (!body) throw Error('A scene surface has no body.');
       const id = [...this.robotBodies].find(([id, root]) => root === surface.body || body.name.startsWith(`${id}/`))?.[0];
       if (id) mesh.userData.robotID = id;
+      const landmark = [...this.landmarks.values()].find(item => item.data.geom_names.includes(surface.name));
+      if (landmark) {
+        mesh.userData.landmarkID = landmark.data.id;
+        material.color.set(landmark.data.color);
+        material.emissive.set(landmark.data.color);
+        material.emissiveIntensity = 0;
+        landmark.surfaces.push(mesh);
+        const outline = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 30), new THREE.LineBasicMaterial({color: '#effff7', depthTest: false, transparent: true, opacity: .9}));
+        outline.scale.setScalar(1.015);
+        outline.visible = false;
+        outline.renderOrder = 2;
+        landmark.outlines.push(outline);
+        mesh.add(outline);
+      }
       body.add(mesh);
     }
     for (const id of this.robotBodies.keys()) {
@@ -157,10 +198,14 @@ export class PlaygroundViewer {
       label.className = 'robot-label';
       label.textContent = id;
       this.labels.set(id, label);
-      this.labelHost.append(label);
+      const leader = document.createElement('i');
+      leader.className = 'scene-label-leader';
+      this.robotLeaders.set(id, leader);
+      this.labelHost.append(leader, label);
     }
     this.revision = value.scene_revision;
     this.status.hidden = true;
+    this.setLandmarkTarget(this.landmarkTarget);
     this.setSelection(this.selection);
     this.paint();
   }
@@ -169,6 +214,18 @@ export class PlaygroundViewer {
     this.selection = new Set(ids);
     for (const [id, marker] of this.markers) marker.visible = this.selection.has(id);
     for (const [id, label] of this.labels) label.classList.toggle('selected', this.selection.has(id));
+    this.paint();
+  }
+
+  setLandmarkTarget(id) {
+    this.landmarkTarget = this.landmarks.has(id) ? id : null;
+    for (const [name, landmark] of this.landmarks) {
+      const selected = name === this.landmarkTarget;
+      landmark.label.classList.toggle('selected', selected);
+      landmark.label.setAttribute('aria-pressed', String(selected));
+      for (const mesh of landmark.surfaces) mesh.material.emissiveIntensity = selected ? .25 : 0;
+      for (const outline of landmark.outlines) outline.visible = selected;
+    }
     this.paint();
   }
 
@@ -202,14 +259,53 @@ export class PlaygroundViewer {
   paint() {
     if (!this.renderer) return;
     const width = this.canvas.clientWidth, height = this.canvas.clientHeight;
+    const pending = [];
     for (const [id, label] of this.labels) {
       const body = this.bodies.get(this.robotBodies.get(id));
       this.projected.copy(body.position);
       this.projected.z += this.robotState[id]?.kind === 'drone' ? .3 : .55;
       this.projected.project(this.camera);
       label.hidden = this.projected.z > 1 || this.projected.z < -1 || Math.abs(this.projected.x) > 1 || Math.abs(this.projected.y) > 1;
-      label.style.left = `${(this.projected.x * .5 + .5) * width}px`;
-      label.style.top = `${(-this.projected.y * .5 + .5) * height}px`;
+      const leader = this.robotLeaders.get(id);
+      leader.hidden = label.hidden;
+      if (!label.hidden) pending.push({id: `robot/${id}`, label, leader, priority: this.selection.has(id) ? 0 : 1, x: (this.projected.x * .5 + .5) * width, y: (-this.projected.y * .5 + .5) * height, width: label.offsetWidth, height: label.offsetHeight});
+    }
+    for (const landmark of this.landmarks.values()) {
+      this.projected.copy(landmark.anchor).project(this.camera);
+      landmark.label.hidden = this.projected.z > 1 || this.projected.z < -1 || Math.abs(this.projected.x) > 1 || Math.abs(this.projected.y) > 1;
+      landmark.leader.hidden = landmark.label.hidden;
+      if (!landmark.label.hidden) pending.push({id: `landmark/${landmark.data.id}`, label: landmark.label, leader: landmark.leader, priority: landmark.data.id === this.landmarkTarget ? 2 : 3, x: (this.projected.x * .5 + .5) * width, y: (-this.projected.y * .5 + .5) * height, width: landmark.label.offsetWidth, height: landmark.label.offsetHeight});
+    }
+    if (pending.length) {
+      const canvasBounds = this.canvas.getBoundingClientRect(), compassBounds = this.compass?.getBoundingClientRect();
+      const obstacles = compassBounds ? [{x: compassBounds.left - canvasBounds.left, y: compassBounds.top - canvasBounds.top, width: compassBounds.width, height: compassBounds.height}] : [];
+      const placed = this.layoutLabels ? this.layoutLabels(pending, width, height, obstacles) : pending.map(item => ({...item, x: item.x - item.width / 2, y: item.y - item.height - 8}));
+      for (let i = 0; i < pending.length; i += 1) {
+        const item = pending[i], box = placed[i];
+        item.label.style.left = `${box.x + box.width / 2}px`;
+        item.label.style.top = `${box.y + box.height}px`;
+        const startX = Math.max(box.x, Math.min(item.x, box.x + box.width));
+        const startY = Math.max(box.y, Math.min(item.y, box.y + box.height));
+        const dx = item.x - startX, dy = item.y - startY;
+        item.leader.style.left = `${startX}px`; item.leader.style.top = `${startY}px`;
+        item.leader.style.width = `${Math.hypot(dx, dy)}px`;
+        item.leader.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+      }
+    }
+    if (this.compass) {
+      this.viewRotation.copy(this.camera.quaternion).invert();
+      for (const [axis, opposite, x, y] of [['north', 'south', 0, 1], ['east', 'west', 1, 0]]) {
+        this.axisDirection.set(x, y, 0).applyQuaternion(this.viewRotation);
+        const dx = this.axisDirection.x, dy = -this.axisDirection.y;
+        const line = this.compass.querySelector(`[data-axis="${axis}"]`);
+        line.style.width = `${Math.hypot(dx, dy) * 22}px`;
+        line.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+        for (const [direction, sign] of [[axis, 1], [opposite, -1]]) {
+          const label = this.compass.querySelector(`[data-direction="${direction}"]`);
+          label.style.left = `${32 + dx * 26 * sign}px`;
+          label.style.top = `${32 + dy * 26 * sign}px`;
+        }
+      }
     }
     this.renderer.render(this.scene, this.camera);
   }
