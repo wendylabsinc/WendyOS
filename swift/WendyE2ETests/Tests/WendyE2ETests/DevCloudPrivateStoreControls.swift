@@ -21,6 +21,42 @@
             func count() -> Int { value }
         }
 
+        private actor ProcessCapture {
+            private var value: Int32?
+
+            func record(_ pid: Int32) { value = pid }
+            func pid() -> Int32? { value }
+        }
+
+        private enum SimulatedFailure: Error {
+            case scenarioAssertionFailed
+        }
+
+        @Test func failedScenarioAssertionReapsTheOwnedProcessAndKeepsTheSessionUsable() async throws {
+            let session = try await WendyE2ESession.begin(for: .current)
+            let capture = ProcessCapture()
+
+            do {
+                try await session.withProcess(
+                    executable: "/bin/sleep",
+                    arguments: ["30"],
+                    timeoutSeconds: 5
+                ) { process in
+                    await capture.record(await process.pid)
+                    throw SimulatedFailure.scenarioAssertionFailed
+                }
+                Issue.record("The simulated CLI assertion failure was hidden")
+            } catch is SimulatedFailure {
+                // Preserve the primary assertion failure after child cleanup.
+            }
+
+            let pid = try #require(await capture.pid())
+            #expect(kill(pid, 0) == -1 && errno == ESRCH)
+            let followUp = try await session.run(executable: "/usr/bin/true", timeoutSeconds: 5)
+            #expect(followUp.status.isSuccess)
+            try await session.end()
+        }
+
         @Test func inventoryRefusalStillStopsTheOwnedRuntime() async throws {
             let stopCounter = StopCounter()
             let session = try await WendyE2ESession.begin(for: .current)
