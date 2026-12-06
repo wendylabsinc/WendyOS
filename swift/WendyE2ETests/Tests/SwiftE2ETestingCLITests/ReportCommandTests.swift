@@ -465,7 +465,7 @@ private func setReviewOutcome(_ outcome: String?) throws {
                 SetEnvironmentVariableW(name, nil)
             }
         }
-        guard changed != 0 else { throw NSError(domain: "SetEnvironmentVariableW", code: 1) }
+        guard changed else { throw NSError(domain: "SetEnvironmentVariableW", code: 1) }
     #else
         let changed: Int32
         if let outcome {
