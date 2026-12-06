@@ -37,3 +37,14 @@ resolution problem on the selected network; a certificate error needs the
 reported identity, certificate or clock problem corrected. Cloud registration
 can take time to recover, particularly after an ownership change; it is not an
 immediate takeover mechanism.
+
+## Deployment not starting
+
+A Cloud-connected device holds a deployment when it cannot verify the
+checkpoint authorizing that deployment. An older Agent may be missing
+the platform root normally omitted from enrollment. A signed Agent update
+containing the packaged platform roots allows the device to use its existing
+enrollment. Private builds require their own independently provisioned root
+and the PKI certificate hierarchy.
+
+See [deployment troubleshooting](/docs/errors) for other app-start failures.

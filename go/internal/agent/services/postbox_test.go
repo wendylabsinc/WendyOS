@@ -175,6 +175,7 @@ type pbFixture struct {
 	stampAt                   time.Time // entry token genTime; zero = now
 	tsaCA, tsaSigner          *x509.Certificate
 	tsaKey                    *mldsa.PrivateKey
+	tsaCAKey                  *ecdsa.PrivateKey
 	cloud                     *fakePostboxCloud
 	ctr                       *mockContainerdClient
 	p                         *Postbox
@@ -184,7 +185,8 @@ func mkCert(t *testing.T, tmpl, parent *x509.Certificate, pub any, key any) *x50
 	t.Helper()
 	tmpl.SerialNumber = big.NewInt(time.Now().UnixNano())
 	if tmpl.NotBefore.IsZero() {
-		tmpl.NotBefore, tmpl.NotAfter = time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+		// Keep the fixture identity valid across the clock-jump tests.
+		tmpl.NotBefore, tmpl.NotAfter = time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour)
 	}
 	if parent == nil {
 		parent = tmpl
@@ -201,13 +203,19 @@ func mkCert(t *testing.T, tmpl, parent *x509.Certificate, pub any, key any) *x50
 }
 
 func mkCA(t *testing.T, cn string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	return mkCAWithPathLen(t, cn, parent, parentKey, -1)
+}
+
+func mkCAWithPathLen(t *testing.T, cn string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, pathLen int) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if parentKey == nil {
 		parentKey = key
 	}
 	ca := mkCert(t, &x509.Certificate{
 		Subject: pkix.Name{CommonName: cn}, IsCA: true, BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign,
+		KeyUsage: x509.KeyUsageCertSign, MaxPathLen: pathLen, MaxPathLenZero: pathLen == 0,
 	}, parent, &key.PublicKey, parentKey)
 	return ca, key
 }
@@ -232,10 +240,11 @@ func newPBFixture(t *testing.T) *pbFixture {
 	t.Helper()
 	f := &pbFixture{t: t, tenant: uuid.NewString(), uuid: uuid.NewString(), dir: t.TempDir(), now: time.Now().Truncate(time.Second)}
 	f.uri = "spiffe://wendy.sh/tenant/" + f.tenant + "/device/" + f.uuid
-	f.root, f.rootKey = mkCA(t, "platform root", nil, nil)
-	f.tenantCA, f.tenantCAKey = mkCA(t, "tenant intermediate", f.root, f.rootKey)
-	f.deviceCA, f.deviceCAKey = mkCA(t, "device identity CA", f.tenantCA, f.tenantCAKey)
-	f.opCA, f.opCAKey = mkCA(t, "operator authority", f.tenantCA, f.tenantCAKey)
+	f.root, f.rootKey = mkCAWithPathLen(t, "platform root", nil, nil, 3)
+	customerCA, customerKey := mkCAWithPathLen(t, "customer intermediate", f.root, f.rootKey, 2)
+	f.tenantCA, f.tenantCAKey = mkCAWithPathLen(t, "tenant intermediate", customerCA, customerKey, 1)
+	f.deviceCA, f.deviceCAKey = mkCAWithPathLen(t, "device identity CA", f.tenantCA, f.tenantCAKey, 0)
+	f.opCA, f.opCAKey = mkCAWithPathLen(t, "operator authority", f.tenantCA, f.tenantCAKey, 0)
 
 	var err error
 	if f.keyPEM, err = certs.GenerateMLDSAKeyPair(); err != nil {
@@ -246,7 +255,7 @@ func newPBFixture(t *testing.T) *pbFixture {
 		t.Fatal(err)
 	}
 	f.certPEM = pemOf(mkLeaf(t, f.uri, signer.Public(), f.deviceCA, f.deviceCAKey))
-	f.chainPEM = pemOf(f.deviceCA, f.tenantCA, f.root)
+	f.chainPEM = pemOf(f.deviceCA, f.tenantCA, customerCA)
 
 	if f.opKey, err = mldsa.GenerateKey(mldsa.MLDSA65()); err != nil {
 		t.Fatal(err)
@@ -255,15 +264,14 @@ func newPBFixture(t *testing.T) *pbFixture {
 
 	// The platform TSA, as pki-core's: an ML-DSA signer under a platform
 	// intermediate that only the checkpoint x5c carries.
-	var tsaCAKey *ecdsa.PrivateKey
-	f.tsaCA, tsaCAKey = mkCA(t, "platform TSA intermediate", f.root, f.rootKey)
+	f.tsaCA, f.tsaCAKey = mkCAWithPathLen(t, "platform TSA intermediate", f.root, f.rootKey, 1)
 	if f.tsaKey, err = mldsa.GenerateKey(mldsa.MLDSA65()); err != nil {
 		t.Fatal(err)
 	}
 	f.tsaSigner = mkCert(t, &x509.Certificate{
 		Subject: pkix.Name{CommonName: "platform TSA"}, KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
-	}, f.tsaCA, f.tsaKey.PublicKey(), tsaCAKey)
+	}, f.tsaCA, f.tsaKey.PublicKey(), f.tsaCAKey)
 
 	f.cloud = &fakePostboxCloud{tenant: f.tenant, target: f.uri, pulls: make(chan int64, 16), inter: []*x509.Certificate{f.tsaCA}}
 	f.cloud.stamp = func(jws []byte) []byte {
@@ -286,6 +294,11 @@ func (f *pbFixture) newPostbox() *Postbox {
 		return f.cloud, io.NopCloser(nil), nil
 	}
 	p.checkpoint = f.cloud.notarize
+	p.platformRoots = func() (*x509.CertPool, error) {
+		roots := x509.NewCertPool()
+		roots.AddCert(f.root)
+		return roots, nil
+	}
 	p.dialArtifacts = refuseArtifacts
 	p.UpdateIdentity("https://cloud.test", f.certPEM, f.keyPEM, f.chainPEM)
 	return p

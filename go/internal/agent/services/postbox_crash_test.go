@@ -21,7 +21,7 @@ import (
 type postboxCrashFixture struct {
 	Tenant, UUID, URI, Cert, Key, Chain string
 	Now                                 time.Time
-	TSACA, Entry                        []byte
+	TSACA, Root, Entry                  []byte
 }
 
 type durablePostboxControl struct{ path string }
@@ -71,7 +71,7 @@ func TestPostboxProcessCrash(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fixture := postboxCrashFixture{f.tenant, f.uuid, f.uri, f.certPEM, f.keyPEM, f.chainPEM, f.now, f.tsaCA.Raw, raw}
+			fixture := postboxCrashFixture{f.tenant, f.uuid, f.uri, f.certPEM, f.keyPEM, f.chainPEM, f.now, f.tsaCA.Raw, f.root.Raw, raw}
 			data, err := json.Marshal(fixture)
 			if err != nil {
 				t.Fatal(err)
@@ -126,7 +126,11 @@ func runPostboxCrashChild(t *testing.T, path, phase string) {
 	if err := proto.Unmarshal(input.Entry, entry); err != nil {
 		t.Fatal(err)
 	}
-	f := &pbFixture{t: t, tenant: input.Tenant, uuid: input.UUID, uri: input.URI, certPEM: input.Cert, keyPEM: input.Key, chainPEM: input.Chain, now: input.Now, dir: filepath.Dir(path)}
+	root, err := x509.ParseCertificate(input.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &pbFixture{t: t, root: root, tenant: input.Tenant, uuid: input.UUID, uri: input.URI, certPEM: input.Cert, keyPEM: input.Key, chainPEM: input.Chain, now: input.Now, dir: filepath.Dir(path)}
 	f.cloud = &fakePostboxCloud{tenant: f.tenant, target: f.uri, entries: []*cloudpbv2.PostboxEntry{entry}, pulls: make(chan int64, 16), inter: []*x509.Certificate{tsa}}
 	f.ctr = &mockContainerdClient{}
 	f.p = f.newPostbox()
