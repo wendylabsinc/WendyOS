@@ -72,6 +72,24 @@
         }
 
         @Test
+        func `merged pipes preserve one ordered byte stream without a terminal`() async throws {
+            let session = try await session()
+            let child = try await session.startProcess(
+                executable: "/bin/sh",
+                arguments: ["-c", "printf out; printf err >&2"],
+                mode: .mergedPipes,
+                timeoutSeconds: 5
+            )
+
+            let output = try await all(child)
+            let exit = try await child.wait(deadline: .now.advanced(by: .seconds(2)))
+            #expect(String(decoding: output, as: UTF8.self) == "outerr")
+            #expect(exit.isSuccess)
+            #expect(try await child.stderrSnapshot().isEmpty)
+            absent(exit.pid)
+        }
+
+        @Test
         func `ready barrier includes pending partial bytes and stderr drains independently`()
             async throws
         {

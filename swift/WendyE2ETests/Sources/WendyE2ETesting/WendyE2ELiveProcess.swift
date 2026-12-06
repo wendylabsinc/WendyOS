@@ -11,6 +11,8 @@ import Subprocess
 
     public enum WendyE2EProcessMode: Sendable {
         case pipes
+        /// Stdout and stderr share one pipe without terminal behavior.
+        case mergedPipes
         /// Stdout and stderr are merged by the terminal, as with a real terminal.
         case pty(rows: UInt16, columns: UInt16, term: String = "xterm-256color")
     }
@@ -337,6 +339,17 @@ import Subprocess
                         stdin.fileHandleForReading, stdout.fileHandleForWriting,
                         stderr.fileHandleForWriting,
                     ]
+                case .mergedPipes:
+                    self.isPTY = false
+                    let stdin = Pipe()
+                    let output = Pipe()
+                    process.standardInput = stdin
+                    process.standardOutput = output
+                    process.standardError = output
+                    self.input = stdin.fileHandleForWriting
+                    self.output = output.fileHandleForReading
+                    self.errorOutput = nil
+                    parentHandles = [stdin.fileHandleForReading, output.fileHandleForWriting]
                 case .pty(let rows, let columns, let term):
                     guard capture == .boundedTranscript, rows > 0, columns > 0,
                         !term.isEmpty, !term.utf8.contains(0)
