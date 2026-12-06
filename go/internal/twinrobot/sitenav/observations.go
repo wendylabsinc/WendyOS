@@ -402,6 +402,12 @@ func (o *Observations) acceptCloud(points []Vertex, capture float64, received, c
 	if err != nil {
 		o.setGrid(Grid{})
 		o.FloorFault = err.Error()
+		// An occluded quadrant blocks navigation, but a well-supported,
+		// unambiguous floor height can still anchor surface registration.
+		// Never populate the navigation grid or clear FloorFault here.
+		if matchingFloor, matchErr := measuredFloorHeight(points, o.Pose.Position, false); matchErr == nil {
+			o.Surfaces = ExtractSurfaces(points, matchingFloor)
+		}
 		return
 	}
 	// Include supported lower walls even when upper returns pass readiness.
@@ -543,6 +549,10 @@ func wallStripLandmarks(points []Vertex, bottom, top float64) []Point {
 // body clearance. Outlying columns remain obstacles/unknown in navigationGrid;
 // accepting a floor reference never makes the whole neighborhood traversable.
 func observedFloorHeight(points []Vertex, origin Point) (float64, error) {
+	return measuredFloorHeight(points, origin, true)
+}
+
+func measuredFloorHeight(points []Vertex, origin Point, surrounding bool) (float64, error) {
 	tops := map[Cell]float64{}
 	for _, v := range points {
 		p := Point{v.X, v.Y}
@@ -607,6 +617,9 @@ func observedFloorHeight(points []Vertex, origin Point) (float64, error) {
 		if competesWithBand || math.Abs(z-height) > .12 && float64(n)*1.5 >= float64(support) {
 			return 0, fail
 		}
+	}
+	if !surrounding {
+		return height, nil
 	}
 	var quadrants [4]int
 	for c, z := range tops {

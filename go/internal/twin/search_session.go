@@ -43,7 +43,7 @@ func StartSearchSession(parent context.Context, robot *twinrobot.SiteRobot, inpu
 	runner := &SearchSession{session: session, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(runner.done)
-		(&Server{}).search(ctx, cancel, session, session.searchRoot, input)
+		(&Server{}).searchWithCamera(ctx, cancel, session, session.searchRoot, input, nil)
 	}()
 	return runner, nil
 }
