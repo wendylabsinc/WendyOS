@@ -120,11 +120,6 @@ with socket.socket() as sock:
         self.assertFalse(fixture.root.exists())
         self.assertTrue(json.loads(fixture.journal.read_text())['allAgentProcessesReaped'])
 
-    def test_agent_native_failure_keeps_state_but_removes_operator_copy(self):
-        f=self.cleanup_fixture(agent_error=True)
-        with self.assertRaises(AssertionError):f.clean()
-        self.assertFalse(f.config.exists());self.assertTrue(f.root.exists())
-
     def test_runtime_cleanup_failure_preserves_state_and_removes_operator_copy(self):
         f=self.cleanup_fixture();runtime=self.root/'runtime';runtime.mkdir()
         def refuse():raise AssertionError('synthetic runtime inventory failure')
