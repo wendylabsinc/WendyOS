@@ -33,7 +33,9 @@
             handle = nil
 
             let output = try ROS2BagReader.output(from: directory)
-            let rows = try #require(JSONSerialization.jsonObject(with: output) as? [[String: Any]])
+            let rows = try output.split(separator: 10).map { line in
+                try #require(JSONSerialization.jsonObject(with: Data(line)) as? [String: Any])
+            }
             #expect(rows.count == 3)
             #expect(
                 (rows[0]["topics"] as? [[String]]) == [
